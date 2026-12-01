@@ -17,6 +17,7 @@ pub mod elixir;
 pub mod erlang;
 pub mod fortran;
 pub mod fsharp;
+mod generated;
 pub mod go;
 pub mod graphql;
 pub mod groovy;

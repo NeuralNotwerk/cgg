@@ -137,7 +137,21 @@ impl<'a> ScopedSimple<'a> {
     /// The candidates named `name`, at most `cap` of them: `None` when
     /// there are none or more than `cap` (the caller treats both as no
     /// scoped answer, so counting stops at `cap + 1`).
+    #[cfg(test)]
     fn get_capped(&self, name: &str, cap: usize) -> Option<Vec<CallableId>> {
+        self.get_capped_by(name, cap, |c| c)
+    }
+
+    /// As [`Self::get_capped`], counting toward `cap` one per distinct
+    /// `(file, callee(c))`: the overloads of one callee (one file, one
+    /// qualified name) are one candidate, as everywhere else in the
+    /// resolver. A class with nine constructors is one callee, not nine.
+    fn get_capped_by<K: Eq + std::hash::Hash>(
+        &self,
+        name: &str,
+        cap: usize,
+        callee: impl Fn(CallableId) -> K,
+    ) -> Option<Vec<CallableId>> {
         let index = self.index?;
         if self.fragments.is_empty() {
             return None;
@@ -145,14 +159,20 @@ impl<'a> ScopedSimple<'a> {
         let defs = index.by_name.get(name)?;
         let mut matched = self.matched.borrow_mut();
         let mut out = Vec::new();
+        let mut callees: std::collections::HashSet<(u32, K)> =
+            std::collections::HashSet::new();
         for (pos, cid) in defs {
             let hit = *matched.entry(*pos).or_insert_with(|| {
                 let path = index.files[*pos as usize].1.as_str();
                 self.fragments.iter().any(|f| path.contains(f.as_str()))
             });
             if hit {
-                if out.len() == cap {
-                    return None;
+                let key = (*pos, callee(*cid));
+                if !callees.contains(&key) {
+                    if callees.len() == cap {
+                        return None;
+                    }
+                    callees.insert(key);
                 }
                 out.push(*cid);
             }
@@ -6852,8 +6872,11 @@ fn try_resolve_ref(
         // defined in files whose path matches one of this file's
         // import prefixes. This carries Haskell/OCaml/Dart over the
         // gap where the plugin omits the module prefix from
-        // qualified_name. Cap candidates at 8 to bound noise.
-        if let Some(cids) = scoped_simple.get_capped(&r.name, 8) {
+        // qualified_name. Cap candidates at 8 callees to bound noise
+        // (an overload set is one).
+        if let Some(cids) = scoped_simple.get_capped_by(&r.name, 8, |c| {
+            graph.callables.get(&c).map(|n| n.qualified_name.clone())
+        }) {
             // FINDINGS A6: only what a bare name can reach from here.
             let reach: Vec<CallableId> = cids
                 .iter()

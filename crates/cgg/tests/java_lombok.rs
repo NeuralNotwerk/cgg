@@ -149,3 +149,36 @@ fn a_value_annotation_from_spring_mints_nothing() {
         .collect();
     assert!(names.is_empty(), "{names:?}");
 }
+
+/// The overloads of one constructor are one callee: a class with nine
+/// constructors still binds `new C(…)` through an import. (Step 1c capped
+/// its candidates at 8 definitions rather than 8 callees, so a ninth
+/// overload — often a record's canonical constructor — dropped every call.)
+#[test]
+fn nine_overloads_are_one_callee_through_an_import() {
+    let tmp = TempDir::new().unwrap();
+    let ctors: String = (1..=9)
+        .map(|k| {
+            let ps: Vec<String> = (0..k).map(|i| format!("int a{i}")).collect();
+            format!("    public C({}) {{ }}\n", ps.join(", "))
+        })
+        .collect();
+    write(
+        tmp.path(),
+        "a/b/Cfg.java",
+        &format!(
+            "package a.b;\npublic class Cfg {{\n  public static class C {{\n{ctors}  }}\n}}\n"
+        ),
+    );
+    write(
+        tmp.path(),
+        "a/b/Use.java",
+        "package a.b;\nimport a.b.Cfg.C;\npublic class Use {\n  Object f() { return new C(1, 2, 3); }\n}\n",
+    );
+    let e = edges(&graph(tmp.path()));
+    assert!(
+        e.iter()
+            .any(|(s, t, c, _)| s == "a.b.Use.f" && t == "a.b.Cfg.C.C" && c == "high"),
+        "{e:?}"
+    );
+}

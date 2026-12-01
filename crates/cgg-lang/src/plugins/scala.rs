@@ -40,6 +40,9 @@ impl LanguagePlugin for ScalaPlugin {
             package: String::new(),
         };
         w.walk(tree.root_node());
+        // A case class's `copy`/`apply`/…: call targets the source never
+        // writes.
+        super::generated::scala(tree.root_node(), source, &mut facts);
         // `val`/`var`/`lazy val` members and class parameters are data: a
         // bare name of one is that field, never a function value.
         if ctx.reference_sites {

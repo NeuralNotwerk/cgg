@@ -5814,6 +5814,9 @@ fn groovy_error_shapes_keep_their_class() {
     let c = g["callables"].as_object().unwrap();
     let mut defs: Vec<(String, u64)> = c
         .values()
+        // Generated property accessors (`getHelper`) are not the
+        // shapes under test.
+        .filter(|v| !v["synthetic"].as_bool().unwrap_or(false))
         .map(|v| {
             (
                 v["qualified_name"].as_str().unwrap().to_string(),

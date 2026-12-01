@@ -46,6 +46,9 @@ impl LanguagePlugin for KotlinPlugin {
             implicit: Vec::new(),
         };
         w.walk(tree.root_node());
+        // A data class's `copy`/`componentN`/… : call targets the source
+        // never writes.
+        super::generated::kotlin(tree.root_node(), source, &mut facts);
         facts
     }
 }

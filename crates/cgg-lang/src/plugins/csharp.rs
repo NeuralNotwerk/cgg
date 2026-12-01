@@ -79,6 +79,9 @@ impl LanguagePlugin for CSharpPlugin {
             bases: Vec::new(),
         };
         w.walk(tree.root_node());
+        // A positional record's constructor and `Deconstruct`/…: call
+        // targets the source never writes.
+        super::generated::csharp(tree.root_node(), source, &mut facts);
         if ctx.deadcode_signals {
             facts.dyn_uses = super::dynuse::extract(tree, source, "csharp");
         }

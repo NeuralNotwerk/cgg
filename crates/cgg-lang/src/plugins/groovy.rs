@@ -56,6 +56,9 @@ impl LanguagePlugin for GroovyPlugin {
             reference_sites: ctx.reference_sites,
         };
         w.walk(tree.root_node());
+        // Property accessors and `groovy.transform` members: call targets
+        // the source never writes.
+        super::generated::groovy(tree.root_node(), source, &mut facts);
         facts
     }
 }

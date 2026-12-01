@@ -71,7 +71,9 @@ const ROWS: &[(&str, &str, &str, &str)] = &[
     (
         "groovy",
         "a.groovy",
-        "class A { int plain = 0\n int getSize() { 1 } }\n\
+        // `private`: a Groovy field with no access modifier is a
+        // property, and reading it calls its generated getter.
+        "class A { private int plain = 0\n int getSize() { 1 } }\n\
          class B { int g(A a) { return a.size + a.plain } }\n",
         "B.g",
     ),
