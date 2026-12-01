@@ -325,6 +325,13 @@ impl<'a> JsWalker<'a> {
                 self.record_import(node);
                 return;
             }
+            // `<MDPreview value={…} />`: React renders the component, a
+            // call cgg reads off the element's name.
+            "jsx_opening_element" | "jsx_self_closing_element" => {
+                self.record_jsx_element(node);
+                self.walk_children(node);
+                return;
+            }
             "call_expression" | "new_expression" => {
                 self.record_call(node);
                 self.extract_named_fn_args(node);
@@ -1606,6 +1613,42 @@ impl<'a> JsWalker<'a> {
                 ..Default::default()
             });
         }
+    }
+
+    /// A JSX element naming a component (`<UserCard />`, `<UI.Button>`)
+    /// is a call of that component by the renderer, recorded as one. A
+    /// lowercase name (`<div>`) is a DOM element, and a namespaced one
+    /// (`<svg:rect>`) is markup: neither names a function.
+    fn record_jsx_element(&mut self, node: Node) {
+        let Some(name_node) = node.child_by_field_name("name") else {
+            return;
+        };
+        let written = self.text(name_node).trim().to_string();
+        if written.contains(':') || written.is_empty() {
+            return;
+        }
+        let (recv, name) = match written.rsplit_once('.') {
+            Some((r, n)) => (r.to_string(), n.to_string()),
+            None => (String::new(), written.clone()),
+        };
+        // `<UI.Button>` names a component through a namespace; a bare
+        // name must be capitalized to be one.
+        let component = if recv.is_empty() {
+            name.starts_with(|c: char| c.is_ascii_uppercase())
+        } else {
+            !name.is_empty()
+        };
+        if !component {
+            return;
+        }
+        self.facts.references.push(RefRecord {
+            property_read: false,
+            name,
+            receiver_hint: recv,
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: node.start_byte() as u32,
+            ..Default::default()
+        });
     }
 
     fn record_call(&mut self, node: Node) {
