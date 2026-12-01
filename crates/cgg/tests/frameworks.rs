@@ -246,6 +246,135 @@ fn user_rules_cover_private_rpc_shapes() {
     }
 }
 
+/// Tornado: the IOLoop calls a `RequestHandler`'s verb methods and
+/// hooks, and a `WebSocketHandler`'s message callbacks; helpers are not
+/// entries, and a same-named base outside Tornado is not one.
+#[test]
+fn tornado_handler_verbs_are_entries() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "blog.py",
+        "import tornado.web\nimport tornado.websocket\n\n\
+         class Base(tornado.web.RequestHandler):\n\
+         \x20   def prepare(self):\n        pass\n\
+         \x20   def helper(self):\n        return 1\n\n\
+         class Home(Base):\n\
+         \x20   def get(self):\n        self.write(self.helper())\n\n\
+         class Echo(tornado.websocket.WebSocketHandler):\n\
+         \x20   def on_message(self, m):\n        self.write_message(m)\n",
+    );
+    write(
+        tmp.path(),
+        "plain.py",
+        "class RequestHandler:\n    pass\n\n\
+         class Mine(RequestHandler):\n    def get(self):\n        return 2\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    for entered in [
+        "network::tornado::blog.Base.prepare ",
+        "network::tornado::blog.Home.get ",
+        "network::tornado::blog.Echo.on_message ",
+    ] {
+        assert!(g.contains(entered), "{entered}:\n{g}");
+    }
+    assert!(!g.contains("tornado::blog.Base.helper "), "{g}");
+    assert!(!g.contains("tornado::plain.Mine.get "), "{g}");
+}
+
+/// Starlette: `Route`/`WebSocketRoute` endpoints (positional or
+/// `endpoint=`, inside a `Mount` too), `HTTPEndpoint` verbs. A
+/// `.route(…)` in a file that does not import Starlette (Playwright's
+/// `context.route`) is not one.
+#[test]
+fn starlette_routes_are_entries_and_playwright_route_is_not() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app.py",
+        "from starlette.applications import Starlette\n\
+         from starlette.endpoints import HTTPEndpoint\n\
+         from starlette.routing import Mount, Route, WebSocketRoute\n\n\
+         def homepage(request):\n    return 1\n\n\
+         def users(request):\n    return 2\n\n\
+         async def ws(websocket):\n    pass\n\n\
+         class Things(HTTPEndpoint):\n\
+         \x20   async def get(self, request):\n        return 3\n\n\
+         def unused(request):\n    return None\n\n\
+         app = Starlette(routes=[\n\
+         \x20   Route(\"/\", endpoint=homepage),\n\
+         \x20   Mount(\"/users\", routes=[Route(\"/list\", users)]),\n\
+         \x20   WebSocketRoute(\"/ws\", ws),\n\
+         \x20   Route(\"/things\", Things),\n])\n",
+    );
+    write(
+        tmp.path(),
+        "browser.py",
+        "async def _route(r):\n    await r.continue_()\n\n\
+         async def setup(context):\n    await context.route(\"**/*\", _route)\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    for entered in [
+        "network::starlette::route('/')",
+        "network::starlette::route('/list')",
+        "network::starlette::websocketroute('/ws')",
+        "network::starlette::app.Things.get ",
+    ] {
+        assert!(g.contains(entered), "{entered}:\n{g}");
+    }
+    assert!(
+        !g.contains("route('**/*')"),
+        "Playwright route is not Starlette:\n{g}"
+    );
+    assert!(!g.contains("starlette::app.unused"), "{g}");
+}
+
+/// Jupyter Server: handlers on `JupyterHandler`/`APIHandler` (whose
+/// Tornado base is outside the tree) are network entries, and the
+/// extension hooks the server calls by name are roots.
+#[test]
+fn jupyter_server_handlers_and_extension_hooks_are_entries() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "ext/handlers.py",
+        "from jupyter_server.base.handlers import JupyterHandler\n\n\
+         class Default(JupyterHandler):\n\
+         \x20   def get(self):\n        self.write(self.body())\n\
+         \x20   def body(self):\n        return 'x'\n",
+    );
+    write(
+        tmp.path(),
+        "ext/__init__.py",
+        "from jupyter_server.extension.application import ExtensionApp\n\n\
+         def _load_jupyter_server_extension(serverapp):\n    serverapp.log.info('ok')\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    assert!(
+        g.contains("network::jupyter-server::ext.handlers.Default.get "),
+        "{g}"
+    );
+    assert!(
+        !g.contains("jupyter-server::ext.handlers.Default.body "),
+        "{g}"
+    );
+    let out = tmp.path().join("dead.json");
+    cgg()
+        .args(["--no-graph", "--dead-code", "--dead-code-format", "json"])
+        .arg("--dead-code-report")
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let dead: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let findings = dead["findings"].to_string();
+    assert!(
+        !findings.contains("_load_jupyter_server_extension"),
+        "{findings}"
+    );
+}
+
 #[test]
 fn shape_a_php_symfony_attribute_is_captured() {
     let tmp = TempDir::new().unwrap();

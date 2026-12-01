@@ -3123,11 +3123,27 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        // The IOLoop calls a handler's verb methods and its per-request
+        // hooks; the `(regex, Handler)` route tuples are not read, so the
+        // entries carry no route.
+        base_types: &["RequestHandler", "WebSocketHandler"],
+        methods: &[
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "head",
+            "options",
+            "prepare",
+            "on_finish",
+            "open",
+            "on_message",
+            "on_close",
+        ],
         string_targets: false,
-        node: false,
-        gap: "cgg has no entry rules for Tornado. Its entry points are the HTTP verb methods (get/post/put/patch/delete/head/options) plus prepare/on_finish defined on tornado.web.RequestHandler subclasses, and the open/on_message/on_close methods of tornado.websocket.WebSocketHandler subclasses. Those classes are bound to URLs in the (regex, HandlerClass) tuple list passed to tornado.web.Application([...]) or to app.add_handlers(). Nothing in the source calls those methods - the IOLoop does - so read the Application route list and each RequestHandler subclass by hand.",
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -3169,16 +3185,104 @@ pub const SPECS: &[RuleSpec] = &[
         id: "starlette",
         language: "python",
         kind: TrustKind::Network,
-        detect: &["starlette.applications", "starlette.endpoints"],
+        detect: &[
+            "starlette.applications",
+            "starlette.endpoints",
+            "starlette.routing",
+            "starlette.middleware",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        // `Route("/", homepage)` / `Route("/", endpoint=homepage)`; a
+        // `Mount`'s routes are `Route`s of their own.
+        registrars: &[
+            "Route",
+            "WebSocketRoute",
+            "add_route",
+            "add_websocket_route",
+        ],
+        base_types: &["HTTPEndpoint", "WebSocketEndpoint", "BaseHTTPMiddleware"],
+        methods: &[
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "head",
+            "options",
+            "on_connect",
+            "on_receive",
+            "on_disconnect",
+            "dispatch",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "jupyter-server",
+        language: "python",
+        kind: TrustKind::Network,
+        detect: &["jupyter_server", "notebook.base"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        // Jupyter's handler bases extend Tornado's `RequestHandler` out of
+        // the tree, so the tornado rule never sees them.
+        base_types: &[
+            "JupyterHandler",
+            "APIHandler",
+            "IPythonHandler",
+            "ExtensionHandlerMixin",
+        ],
+        methods: &[
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "head",
+            "options",
+            "prepare",
+            "open",
+            "on_message",
+            "on_close",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "jupyter-server-extension",
+        language: "python",
+        kind: TrustKind::Lifecycle,
+        detect: &["jupyter_server", "notebook"],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
         base_types: NONE,
-        methods: NONE,
+        // The server imports an extension package and calls these by
+        // name; an `ExtensionApp` subclass's hooks are called by its base.
+        methods: &[
+            "_load_jupyter_server_extension",
+            "load_jupyter_server_extension",
+            "_jupyter_server_extension_points",
+            "_jupyter_server_extension_paths",
+            "_load_jupyter_extension",
+            "initialize_handlers",
+            "initialize_settings",
+            "initialize_templates",
+        ],
         string_targets: false,
         node: false,
-        gap: "cgg has no entry rules for bare Starlette (FastAPI, which is built on Starlette, has its own rule and is already enumerated). Starlette's entry points are the endpoint callables named inside the Route('/x', endpoint)/WebSocketRoute(...)/Mount(...) entries of the routes=[] list passed to Starlette(), the HTTP verb methods of starlette.endpoints.HTTPEndpoint subclasses, the on_connect/on_receive/on_disconnect methods of WebSocketEndpoint subclasses, handlers added via app.add_route/app.add_websocket_route, and the dispatch() method of BaseHTTPMiddleware subclasses. Read the routes list by hand.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -24051,13 +24155,15 @@ pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
 /// MCP libraries register through `s.AddTool(…)`/`AddPrompt(…)`, and a
 /// repository importing one of them anywhere (a load-test tool) would
 /// otherwise label every other library's registrations as its own.
+/// Starlette's `Route`/`add_route` read case-insensitively as Playwright's
+/// `context.route(…)` and aiohttp's `router.add_route(…)`.
 pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         (
             "mcp-go" | "mcp-go-hooks" | "mcp-go-sdk" | "mcp-go-sdk-middleware",
             "go"
-        )
+        ) | ("starlette", "python")
     )
 }
 
