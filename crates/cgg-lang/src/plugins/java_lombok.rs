@@ -609,6 +609,26 @@ impl<'a> Cx<'a> {
         let body_r = (body.start_byte() as u32, body.end_byte() as u32);
         let header = (node.start_byte() as u32, body_r.0);
         let (mut declared, has_ctor) = self.declared(body);
+        // Members of nested classes the source writes itself: a builder
+        // class written in part keeps its own setters.
+        let nested_declared: HashSet<(String, String, usize)> = Self::members(body)
+            .into_iter()
+            .filter(|m| m.kind() == "class_declaration")
+            .filter_map(|m| {
+                let n = self.text(m.child_by_field_name("name")?).to_string();
+                let b = Self::body(m)?;
+                let owner = format!("{qn}.{n}");
+                Some(
+                    self.declared(b)
+                        .0
+                        .into_iter()
+                        .map(move |(x, a)| (owner.clone(), x, a))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .collect();
+        let is_abstract = self.modifier(node, "abstract");
         let is_final_class = self.modifier(node, "final");
         let extends = node.child_by_field_name("superclass").is_some();
         let cls = |n: &str| class_anns.iter().find(|a| a.name == n);
@@ -627,6 +647,11 @@ impl<'a> Cx<'a> {
                    attr: &str,
                    near: (u32, u32)| {
             let key = (mname.to_lowercase(), arity);
+            if owner != qn
+                && nested_declared.contains(&(owner.to_string(), key.0.clone(), key.1))
+            {
+                return;
+            }
             if owner == qn && !declared.insert(key) {
                 return;
             }
@@ -657,7 +682,7 @@ impl<'a> Cx<'a> {
         // Accessors and withers, field by field.
         for f in fields
             .iter()
-            .filter(|f| !f.is_static && !f.name.starts_with('$'))
+            .filter(|f| !f.is_static && (!f.name.starts_with('$') || !f.anns.is_empty()))
         {
             let acc = Accessors::from(f.ann("Accessors"))
                 .or_else(|| class_acc.clone())
@@ -985,7 +1010,10 @@ impl<'a> Cx<'a> {
             let bmethod = ann
                 .string("builderMethodName")
                 .unwrap_or_else(|| "builder".into());
-            if !bmethod.is_empty() {
+            // An abstract class's `@SuperBuilder` has no `builder()`,
+            // `toBuilder()` or `…BuilderImpl`: only a subclass builds.
+            let concrete = !(is_super && is_abstract);
+            if concrete && !bmethod.is_empty() {
                 add(
                     &mut declared,
                     &mut want,
@@ -999,7 +1027,24 @@ impl<'a> Cx<'a> {
                     header,
                 );
             }
-            if ann.flag("toBuilder") {
+            if is_super && ann.flag("toBuilder") {
+                for m in ["$fillValuesFrom", "$fillValuesFromInstanceIntoBuilder"] {
+                    add(
+                        &mut declared,
+                        &mut want,
+                        &bqn,
+                        m,
+                        usize::from(m == "$fillValuesFrom")
+                            + 2 * usize::from(m != "$fillValuesFrom"),
+                        DefVariant::StaticMethod,
+                        format!("private static void {m}()"),
+                        cgg_core::Vis::Private,
+                        attr,
+                        header,
+                    );
+                }
+            }
+            if concrete && ann.flag("toBuilder") {
                 add(
                     &mut declared,
                     &mut want,
@@ -1070,6 +1115,20 @@ impl<'a> Cx<'a> {
                     near,
                 );
             }
+            for f in fields.iter().filter(|f| f.ann("Builder.Default").is_some()) {
+                add(
+                    &mut declared,
+                    &mut want,
+                    qn,
+                    &format!("$default${}", f.name),
+                    0,
+                    DefVariant::StaticMethod,
+                    format!("private static {} $default${}()", f.ty, f.name),
+                    cgg_core::Vis::Private,
+                    attr,
+                    f.range,
+                );
+            }
             let build = ann
                 .string("buildMethodName")
                 .unwrap_or_else(|| "build".into());
@@ -1111,34 +1170,36 @@ impl<'a> Cx<'a> {
                     header,
                 );
                 let impl_qn = format!("{qn}.{bclass}Impl");
-                add(
-                    &mut declared,
-                    &mut want,
-                    &impl_qn,
-                    &format!("{bclass}Impl"),
-                    0,
-                    DefVariant::Constructor,
-                    format!("private {bclass}Impl()"),
-                    cgg_core::Vis::Private,
-                    attr,
-                    header,
-                );
-                for (m, sig) in [
-                    ("self", format!("protected {bclass}Impl self()")),
-                    ("build", format!("public {built} build()")),
-                ] {
+                if concrete {
                     add(
                         &mut declared,
                         &mut want,
                         &impl_qn,
-                        m,
+                        &format!("{bclass}Impl"),
                         0,
-                        DefVariant::InherentMethod,
-                        sig,
-                        cgg_core::Vis::Public,
+                        DefVariant::Constructor,
+                        format!("private {bclass}Impl()"),
+                        cgg_core::Vis::Private,
                         attr,
                         header,
                     );
+                    for (m, sig) in [
+                        ("self", format!("protected {bclass}Impl self()")),
+                        ("build", format!("public {built} build()")),
+                    ] {
+                        add(
+                            &mut declared,
+                            &mut want,
+                            &impl_qn,
+                            m,
+                            0,
+                            DefVariant::InherentMethod,
+                            sig,
+                            cgg_core::Vis::Public,
+                            attr,
+                            header,
+                        );
+                    }
                 }
                 add(
                     &mut declared,
