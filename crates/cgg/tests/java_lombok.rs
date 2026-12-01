@@ -182,3 +182,80 @@ fn nine_overloads_are_one_callee_through_an_import() {
         "{e:?}"
     );
 }
+
+/// `static { … }` and instance `{ … }` blocks are callables the JVM runs:
+/// what they call has a caller, and they are never dead themselves.
+#[test]
+fn initializer_blocks_are_rooted_callers() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "p/Boot.java",
+        "package p;\npublic class Boot {\n  static { boot(); }\n  static { second(); }\n  { wire(); }\n\
+         \x20 static void boot() {}\n  static void second() {}\n  void wire() {}\n  static void unused() {}\n}\n",
+    );
+    write(
+        tmp.path(),
+        "G.groovy",
+        "class G {\n  static { setup() }\n  static void setup() {}\n}\n",
+    );
+    let e = edges(&graph(tmp.path()));
+    for (from, to) in [
+        ("p.Boot.<clinit>", "p.Boot.boot"),
+        ("p.Boot.<clinit>", "p.Boot.second"),
+        ("p.Boot.<instance-init>", "p.Boot.wire"),
+        ("G.<clinit>", "G.setup"),
+    ] {
+        assert!(
+            e.iter().any(|(s, t, _, _)| s == from && t == to),
+            "{from} -> {to}: {e:?}"
+        );
+    }
+    let out = tmp.path().join("dead.json");
+    Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["--no-graph", "--dead-code", "--dead-code-format", "json"])
+        .args(["--dead-code-confidence", "low"])
+        .arg("--dead-code-report")
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let report: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let dead: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["qualified_name"].as_str())
+        .collect();
+    assert_eq!(dead, ["p.Boot.unused"], "{dead:?}");
+}
+
+/// C#'s analogue: a static constructor runs on the type's first use.
+#[test]
+fn a_csharp_static_constructor_is_a_root() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Cfg.cs",
+        "namespace N { public class Cfg {\n  static Cfg() { Load(); }\n  static void Load() {}\n  static void Unused() {}\n} }\n",
+    );
+    let out = tmp.path().join("dead.json");
+    Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["--no-graph", "--dead-code", "--dead-code-format", "json"])
+        .args(["--dead-code-confidence", "low"])
+        .arg("--dead-code-report")
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let report: Value = serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let dead: Vec<&str> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["qualified_name"].as_str())
+        .collect();
+    assert_eq!(dead, ["N.Cfg.Unused"], "{dead:?}");
+}

@@ -176,6 +176,22 @@ impl<'a> GroovyWalker<'a> {
                 return;
             }
             "method_declaration" => self.record_method(node),
+            // `static { … }`: run when the class loads (see the Java plugin).
+            "static_initializer" => {
+                let at = self.facts.definitions.len();
+                self.record_def(
+                    node,
+                    cgg_core::STATIC_INITIALIZER_NAME,
+                    DefVariant::StaticMethod,
+                );
+                if let Some(d) = self.facts.definitions.get_mut(at) {
+                    d.signature_hint = format!(
+                        "{} at line {}",
+                        cgg_core::STATIC_INITIALIZER_NAME,
+                        d.start_line
+                    );
+                }
+            }
             // `Box(int x) { … }`: a constructor, named after its class as
             // Java's is, so `new Box(…)` and `this(…)` reach it.
             "constructor_declaration" => {

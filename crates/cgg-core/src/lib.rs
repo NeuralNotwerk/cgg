@@ -77,3 +77,11 @@ pub use ids::{CallableId, FileId, ResolverId};
 pub use lang_family::{language_family, same_family};
 pub use testfile::{TestFileReason, classify_test_file};
 pub use version::CGG_VERSION;
+
+/// The name a JVM static initializer block (`static { … }`) is extracted
+/// under: the JVM's own name for it.
+pub const STATIC_INITIALIZER_NAME: &str = "<clinit>";
+
+/// The name an instance initializer block (Java/Groovy `{ … }` in a class
+/// body, Kotlin `init { … }`) is extracted under.
+pub const INSTANCE_INITIALIZER_NAME: &str = "<instance-init>";

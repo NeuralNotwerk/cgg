@@ -120,9 +120,14 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
             "handle_continue",
         ],
     ),
+    // `<clinit>`/`<instance-init>`: initializer blocks, which the JVM runs
+    // when the class loads or with every constructor.
+    ("groovy", &["<clinit>", "<instance-init>"]),
     (
         "java",
         &[
+            "<clinit>",
+            "<instance-init>",
             "main",
             "run",
             "call",
@@ -1124,7 +1129,16 @@ pub(crate) fn discover(
             .find(|(l, _)| *l == lang)
             .map(|(_, n)| *n)
             .unwrap_or(&[]);
+        // A C# static constructor (`static Foo() { … }`) runs on the
+        // type's first use, like a JVM `static { … }` block.
+        let static_ctor = lang == "csharp"
+            && node.kind == CallableKind::Constructor
+            && node
+                .signature_hint
+                .split_whitespace()
+                .any(|w| w == "static");
         if lifecycle.contains(&node.simple_name.as_str())
+            || static_ctor
             || CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
             || (DUNDER_LANGS.contains(&lang) && is_dunder(&node.simple_name))
         {

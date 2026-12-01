@@ -144,6 +144,20 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `static { … }` and an instance `{ … }` block: code the JVM
+            // runs when the class loads or with every constructor. Named
+            // `<clinit>` (the JVM's own name) and `<instance-init>`, so the
+            // calls inside have a caller and the block is a root.
+            "static_initializer" => {
+                self.record_initializer(node, cgg_core::STATIC_INITIALIZER_NAME);
+                self.walk_children(node);
+                return;
+            }
+            "block" if node.parent().is_some_and(|p| p.kind() == "class_body") => {
+                self.record_initializer(node, cgg_core::INSTANCE_INITIALIZER_NAME);
+                self.walk_children(node);
+                return;
+            }
             "constructor_declaration" => {
                 let name = node
                     .child_by_field_name("name")
@@ -270,6 +284,21 @@ impl<'a> JavaWalker<'a> {
             from,
             node.child_by_field_name("body").is_none() && !has_native_modifier(node),
         );
+    }
+
+    /// An initializer block, signed by its line so two blocks of one class
+    /// stay two callables.
+    fn record_initializer(&mut self, node: Node, name: &str) {
+        let at = self.facts.definitions.len();
+        let variant = if name == cgg_core::STATIC_INITIALIZER_NAME {
+            DefVariant::StaticMethod
+        } else {
+            DefVariant::InherentMethod
+        };
+        self.record_def(node, name, variant);
+        if let Some(d) = self.facts.definitions.get_mut(at) {
+            d.signature_hint = format!("{name} at line {}", d.start_line);
+        }
     }
 
     fn record_def(&mut self, node: Node, simple: &str, variant: DefVariant) {
