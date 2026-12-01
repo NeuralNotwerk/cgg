@@ -3510,6 +3510,76 @@ gemini-cli, kestra) against the 400 MB clone limit.
 - simonpcouch/side (47; ellmer; 9 of 9 tool impls dead)
 - mattt/iMCP (2,002; MCP Swift SDK; 0 handlers dead, no entries)
 
+### Addendum: MCP SDK sweep over all 46 languages (2026-12-01)
+
+nkb plus two ddgs queries per language. The official SDK list
+(modelcontextprotocol.io, 10 SDKs) leaves Java `java-sdk`, Kotlin
+`kotlin-sdk` and Swift `swift-sdk` without a rule; all three are listed
+above and each waits on an extraction fix. Candidates not named above
+(stars and last push from the GitHub API on 2026-12-01):
+
+- **Bash** `muthuishere/mcp-server-bash-sdk` (517, Sep 2026): tools are
+  `tool_<name>()` functions called through a string-built name, reported
+  dead today. A Bash `tool_*` method-pattern rule would do.
+- **C++** `GopherSecurity/gopher-mcp` (157, Nov 2026):
+  `server->registerTool(t, lambda)`, the same shape as `cpp-mcp` above, so
+  one row covers both.
+- **C** `micl2e2/mcpc` (37): small.
+- **Perl** CPAN `MCP` (`mojolicious/mojo-mcp`, 24, Oct 2026):
+  `$server->tool(name => 'echo', code => sub {…})`; current with the
+  2026-07-28 spec. A row keyed on the `code` slot, route from `name`.
+- **Clojure** `bhauman/clojure-mcp` (789, Oct 2026): tools are
+  `defmethod`s on the library's multimethods. Dead code is already right
+  (`clojure:external-contract`); only entry nodes are missing. Supersedes
+  the "not worth a rule" note above.
+- **Elixir** Elixir LangChain (`brainlid/langchain`, 1.2k): closures in
+  `Function.new!(%{function: …})`, entry nodes only. Ash AI (196) is out
+  of reach: tools are DSL entries naming Ash actions.
+- **Julia** `ModelContextProtocol.jl` (55, Nov 2026): `MCPTool(handler =
+  f)`. Julia now has value references and registrar capture, so this is a
+  plain row.
+- **Dart** `mcp_dart` (116, Dec 2026): `server.registerTool('name',
+  callback: …)`. Smaller: `dart_agent_core` (47), dartantic (95).
+- **Scala** SoftwareMill `chimp` (105): `tool[…].handle(i => …)` closures,
+  entry nodes only. `llm4s` (281): `ToolBuilder` into a `ToolRegistry`.
+- **Lua** `mcphub.nvim` (1.8k): native Lua MCP servers in a Neovim plugin;
+  API not yet read. Every other Lua library found has under 5 stars.
+
+Not worth a rule: Erlang (`erlmcp` 22, `barrel_mcp` 16), Haskell (Hackage
+`mcp`/`mcp-server`, `hs-mcp` 26, `langchain-hs`), OCaml (`ocaml-mcp-sdk`
+61, borderline), F# (`FsMcp` 21; the C# SDK rule covers F#), PowerShell
+(the PSAI/PSMCP entry above stands). Nothing in Zig, Objective-C or Lean.
+The config, descriptor and HDL languages have no SDK of their own; every
+hit was an MCP server in another language working on those files.
+
+Corrections to this section: "R and Julia record no value refs" is now
+wrong for Julia (it still holds for R, so ellmer and `mcptools` stay
+blocked). The TypeScript SDK v2 package `@modelcontextprotocol/server` is
+already in the `mcp-sdk` detect list.
+
+## Framework and language coverage work items (2026-12-01)
+
+The full specification, with pinned public test repos, 0.14.1 baselines
+and expected results, is `dev_docs/coverage-work-items-2026-12-01.md`.
+The maintainer ranked the whole set P1 on receipt. Status per item:
+
+| Item | Scope | Release class | Status |
+| --- | --- | --- | --- |
+| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | open |
+| P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | open |
+| P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | open |
+| P3-0 | Private RPC user-rule docs | docs | open |
+| P1-1 | Lombok synthetic members | patch | open |
+| P1-2 | Lambda handlers in SAM/CFN/serverless.yml | minor (new config read) | open |
+| P1-3 | Spring MVC view and exception dispatch | minor (XML read) | open |
+| P1-4 | AWS SSM documents | minor (embedded parse) | open |
+| P1-5 | SQL procedural code | minor (language) | open |
+| P1-6 | AngularJS 1.x, HAML/Pug | rule: patch; HAML: minor | open |
+| P2-1 | React function components | patch | open |
+| P2-2 | Shared-state edges (opt-in) | minor (new flag) | open |
+| P2-3 | Starlette, Tornado, Jupyter, Next.js, inversify, Java initializers, GWT | patch | open |
+| P3 | Externals attribution for JS/TS/C# | patch | open |
+
 ## Process
 
 - Re-score the parity matrix (`dev_docs/matrix/` sections 02, 05, 06, 07,
