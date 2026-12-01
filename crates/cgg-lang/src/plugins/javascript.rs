@@ -1631,13 +1631,10 @@ impl<'a> JsWalker<'a> {
             Some((r, n)) => (r.to_string(), n.to_string()),
             None => (String::new(), written.clone()),
         };
-        // `<UI.Button>` names a component through a namespace; a bare
-        // name must be capitalized to be one.
-        let component = if recv.is_empty() {
-            name.starts_with(|c: char| c.is_ascii_uppercase())
-        } else {
-            !name.is_empty()
-        };
+        // A component's name is capitalized, bare (`<UserCard>`) or through
+        // a namespace (`<UI.Button>`); `<div>` and framer-motion's
+        // `<motion.div>` are DOM elements.
+        let component = name.starts_with(|c: char| c.is_ascii_uppercase());
         if !component {
             return;
         }
