@@ -323,9 +323,13 @@ impl<'a> Cx<'a> {
                 let qn = scope.join(".");
                 match node.kind() {
                     "class_declaration" | "enum_declaration" => {
-                        self.class(node, &qn, &name)
+                        self.class(node, &qn, &name, Vec::new())
                     }
-                    "record_declaration" => self.record(node, &qn, &name),
+                    "record_declaration" => {
+                        self.record(node, &qn, &name);
+                        let comps = self.components(node);
+                        self.class(node, &qn, &name, comps);
+                    }
                     _ => {}
                 }
                 self.walk_children(node, scope);
@@ -589,12 +593,39 @@ impl<'a> Cx<'a> {
         }
     }
 
-    fn class(&mut self, node: Node, qn: &str, name: &str) {
+    /// A record's components, read as the final fields they are.
+    fn components(&self, node: Node) -> Vec<Field> {
+        let Some(p) = node.child_by_field_name("parameters") else {
+            return Vec::new();
+        };
+        let mut c = p.walk();
+        p.named_children(&mut c)
+            .filter(|x| x.kind() == "formal_parameter")
+            .filter_map(|x| {
+                Some(Field {
+                    name: self.text(x.child_by_field_name("name")?).to_string(),
+                    ty: self.text(x.child_by_field_name("type")?).to_string(),
+                    is_static: false,
+                    is_final: true,
+                    has_init: false,
+                    anns: self.anns(x),
+                    range: (x.start_byte() as u32, x.end_byte() as u32),
+                })
+            })
+            .collect()
+    }
+
+    /// Lombok members of a class, enum or record. A record's components
+    /// come in as `components`; it has its canonical constructor and
+    /// object methods already ([`Self::record`]).
+    fn class(&mut self, node: Node, qn: &str, name: &str, components: Vec<Field>) {
         let Some(body) = Self::body(node) else {
             return;
         };
+        let is_record = node.kind() == "record_declaration";
         let class_anns = self.anns(node);
-        let fields = self.fields(body);
+        let mut fields = components;
+        fields.extend(self.fields(body));
         let any_field_ann = fields.iter().any(|f| !f.anns.is_empty());
         let has_builder_member = Self::members(body).iter().any(|m| {
             matches!(m.kind(), "constructor_declaration" | "method_declaration")
@@ -609,6 +640,7 @@ impl<'a> Cx<'a> {
         let body_r = (body.start_byte() as u32, body.end_byte() as u32);
         let header = (node.start_byte() as u32, body_r.0);
         let (mut declared, has_ctor) = self.declared(body);
+        let has_ctor = has_ctor || is_record;
         // Members of nested classes the source writes itself: a builder
         // class written in part keeps its own setters.
         let nested_declared: HashSet<(String, String, usize)> = Self::members(body)
@@ -703,9 +735,10 @@ impl<'a> Cx<'a> {
             let getter = if f.ann("Getter").is_some() {
                 !none(f.ann("Getter"))
             } else {
-                (cls("Getter").is_some() && !none(cls("Getter")))
-                    || data.is_some()
-                    || value.is_some()
+                match cls("Getter") {
+                    Some(a) => !none(Some(a)),
+                    None => data.is_some() || value.is_some(),
+                }
             };
             if getter {
                 let gname = if acc.fluent {
@@ -744,7 +777,10 @@ impl<'a> Cx<'a> {
             let setter = if f.ann("Setter").is_some() {
                 !none(f.ann("Setter"))
             } else {
-                (cls("Setter").is_some() && !none(cls("Setter"))) || data.is_some()
+                match cls("Setter") {
+                    Some(a) => !none(Some(a)),
+                    None => data.is_some(),
+                }
             };
             if setter && !field_final {
                 let sname = if acc.fluent {
@@ -767,6 +803,25 @@ impl<'a> Cx<'a> {
                     format!("public void {sname}({} {})", f.ty, f.name),
                     vis_of(f.ann("Setter").or(cls("Setter"))),
                     attr,
+                    f.range,
+                );
+            }
+            let with_by = f.ann("WithBy").or(cls("WithBy"));
+            if with_by.is_some() && !none(with_by) && !(f.is_final && f.has_init) {
+                let wname = format!("with{stem}By");
+                add(
+                    &mut declared,
+                    &mut want,
+                    qn,
+                    &wname,
+                    1,
+                    DefVariant::InherentMethod,
+                    format!(
+                        "public {name} {wname}(java.util.function.UnaryOperator<{}> transformer)",
+                        f.ty
+                    ),
+                    vis_of(with_by),
+                    "WithBy",
                     f.range,
                 );
             }
@@ -879,6 +934,49 @@ impl<'a> Cx<'a> {
             }
         }
 
+        // `@UtilityClass` hides its constructor; `@StandardException`
+        // writes the four exception constructors.
+        if !has_ctor && cls("UtilityClass").is_some() {
+            add(
+                &mut declared,
+                &mut want,
+                qn,
+                name,
+                0,
+                DefVariant::Constructor,
+                format!("private {name}()"),
+                cgg_core::Vis::Private,
+                "UtilityClass",
+                header,
+            );
+        }
+        if !has_ctor && cls("StandardException").is_some() {
+            for params in [
+                "",
+                "String message",
+                "Throwable cause",
+                "String message, Throwable cause",
+            ] {
+                let arity = if params.is_empty() {
+                    0
+                } else {
+                    params.matches(',').count() + 1
+                };
+                add(
+                    &mut declared,
+                    &mut want,
+                    qn,
+                    name,
+                    arity,
+                    DefVariant::Constructor,
+                    format!("public {name}({params})"),
+                    cgg_core::Vis::Public,
+                    "StandardException",
+                    header,
+                );
+            }
+        }
+
         // equals / hashCode / canEqual / toString.
         let eq = cls("EqualsAndHashCode")
             .map(|_| "EqualsAndHashCode")
@@ -957,9 +1055,17 @@ impl<'a> Cx<'a> {
             Vec::new();
         for (ann_name, is_super) in [("Builder", false), ("SuperBuilder", true)] {
             if let Some(a) = cls(ann_name) {
+                // A builder setter is named by the field with its
+                // `@Accessors` prefix removed.
                 let props = all_args
                     .iter()
-                    .map(|f| (f.name.clone(), f.ty.clone(), f.ann("Singular").cloned()))
+                    .filter_map(|f| {
+                        let acc = Accessors::from(f.ann("Accessors"))
+                            .or_else(|| class_acc.clone())
+                            .unwrap_or_default();
+                        let base = acc.base(&f.name).unwrap_or_else(|| f.name.clone());
+                        Some((base, f.ty.clone(), f.ann("Singular").cloned()))
+                    })
                     .collect();
                 builders.push((a.clone(), props, name.to_string(), is_super));
             }
