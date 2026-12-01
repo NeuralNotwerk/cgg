@@ -201,6 +201,49 @@ module that does. A base type the language imports implicitly
 handlers live in files that never import the framework themselves
 enters nothing there: point `detect` at what those files do import.
 
+### Worked example: an in-house RPC framework
+
+Private RPC frameworks usually come in three shapes. Each one is a single
+rule, and all three share the framework's import as `detect`:
+
+```toml
+# An operation: an annotation on a method.
+[[framework]]
+id         = "acme-rpc-ops"
+language   = "java"
+kind       = "network"
+detect     = ["org.acme.rpc"]
+attributes = ["Operation"]
+
+# An activity: an override of a generated base class that is not in the
+# tree. The base-type pattern takes every `Abstract…Activity`.
+[[framework]]
+id         = "acme-rpc-activity"
+language   = "java"
+kind       = "network"
+detect     = ["org.acme.rpc"]
+base_types = ["Abstract*Activity"]
+methods    = ["enact"]
+
+# Interceptors: they run on every request, so they are `network` too.
+[[framework]]
+id         = "acme-rpc-handler"
+language   = "java"
+kind       = "network"
+detect     = ["org.acme.rpc"]
+base_types = ["Handler"]
+methods    = ["before", "after"]
+```
+
+Over classes that import `org.acme.rpc.*`, these rules enter
+`GetThing.getThing` (annotated `@Operation`) but not its unannotated
+`notAnOp`. They enter `PutThingActivity.enact` (the class extends
+`AbstractPutThingActivity`) but not `other`, and `AuthHandler.before` and
+`AuthHandler.after` but not `unrelated`. Interceptors are `network`
+rather than `lifecycle`, because request data reaches them before any
+operation runs. `crates/cgg/tests/frameworks.rs::
+user_rules_cover_private_rpc_shapes` checks exactly this.
+
 ### The `detect` hazard, in both directions
 
 `detect` is **not** uniformly a gate, and getting this wrong fails

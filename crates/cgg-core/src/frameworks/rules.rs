@@ -2747,7 +2747,14 @@ pub const SPECS: &[RuleSpec] = &[
         id: "aspnet-mvc",
         language: "csharp",
         kind: TrustKind::Network,
-        detect: &["Microsoft.AspNetCore.Mvc", "Microsoft.AspNetCore"],
+        // ASP.NET Core, and classic ASP.NET MVC 5 / Web API 2 on .NET
+        // Framework (`System.Web.Mvc`, `System.Web.Http`).
+        detect: &[
+            "Microsoft.AspNetCore.Mvc",
+            "Microsoft.AspNetCore",
+            "System.Web.Mvc",
+            "System.Web.Http",
+        ],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: &[
@@ -2761,7 +2768,13 @@ pub const SPECS: &[RuleSpec] = &[
             "Route",
         ],
         registrars: NONE,
-        base_types: &["Controller", "ControllerBase", "PageModel"],
+        base_types: &[
+            "Controller",
+            "ControllerBase",
+            "PageModel",
+            "ApiController",
+            "AsyncController",
+        ],
         methods: NONE,
         string_targets: false,
         node: true,
@@ -24100,7 +24113,22 @@ pub fn public_members_are_entries(id: &str, language: &str) -> bool {
         (id, language),
         ("livewire" | "nextcloud", "php")
             | ("cloudflare-workers-rpc", "javascript" | "typescript")
+            | ("aspnet-mvc", "csharp")
     )
+}
+
+/// Public members a [`public_members_are_entries`] host never dispatches
+/// to, as (attributes, simple names): ASP.NET's action selection skips a
+/// `[NonAction]` method and `IDisposable.Dispose` (convention routing
+/// makes every other public instance method of a controller an action).
+pub fn public_member_exclusions(
+    id: &str,
+    language: &str,
+) -> (&'static [&'static str], &'static [&'static str]) {
+    match (id, language) {
+        ("aspnet-mvc", "csharp") => (&["NonAction"], &["Dispose"]),
+        _ => (NONE, NONE),
+    }
 }
 
 /// Call names that alone prove a framework is present, for ecosystems

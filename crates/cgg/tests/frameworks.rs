@@ -106,6 +106,146 @@ fn shape_a_csharp_attribute_is_captured() {
     assert!(g.contains("network::aspnet-mvc::"), "{g}");
 }
 
+/// Classic ASP.NET MVC 5 and Web API 2 (.NET Framework): convention
+/// routing makes every public instance method of a controller an action,
+/// with no attribute. Constructors, `[NonAction]`, static methods,
+/// non-public helpers and `Dispose` are not actions.
+#[test]
+fn classic_aspnet_controllers_enter_their_public_actions_only() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Controllers/CatalogController.cs",
+        "using System.Web.Mvc;\n\
+         namespace Shop.Controllers {\n\
+         public class CatalogController : Controller {\n\
+         \x20 public CatalogController(ISvc s) { }\n\
+         \x20 public ActionResult Index() { return View(); }\n\
+         \x20 [HttpPost]\n\
+         \x20 public ActionResult Create(Item i) { Normalize(i); return View(); }\n\
+         \x20 [NonAction]\n\
+         \x20 public void Helper() { }\n\
+         \x20 public static string Format(string s) { return s; }\n\
+         \x20 private void Normalize(Item i) { }\n\
+         \x20 protected override void Dispose(bool d) { base.Dispose(d); }\n\
+         }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "Controllers/WebApi/BrandsController.cs",
+        "using System.Web.Http;\n\
+         namespace Shop.Controllers.WebApi {\n\
+         public class BrandsController : ApiController {\n\
+         \x20 public string Get() { return Names(); }\n\
+         \x20 private string Names() { return \"\"; }\n\
+         \x20 public void Dispose() { }\n\
+         }\n}\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    for entered in [
+        "aspnet-mvc::Shop.Controllers.CatalogController.Index ",
+        "aspnet-mvc::Shop.Controllers.CatalogController.Create ",
+        "aspnet-mvc::Shop.Controllers.WebApi.BrandsController.Get ",
+    ] {
+        assert!(g.contains(entered), "{entered} must be an entry:\n{g}");
+    }
+    for skipped in [
+        "CatalogController.CatalogController ",
+        "CatalogController.Helper ",
+        "CatalogController.Format ",
+        "CatalogController.Normalize ",
+        "CatalogController.Dispose ",
+        "BrandsController.Names ",
+        "BrandsController.Dispose ",
+    ] {
+        assert!(
+            !g.contains(&format!("aspnet-mvc::Shop.Controllers.{skipped}"))
+                && !g.contains(&format!("aspnet-mvc::Shop.Controllers.WebApi.{skipped}")),
+            "{skipped} must not be an entry:\n{g}"
+        );
+    }
+}
+
+/// A class named `Controller` in a tree that imports no ASP.NET
+/// namespace is not a framework base.
+#[test]
+fn a_controller_class_without_aspnet_is_not_an_entry() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Plain.cs",
+        "namespace Other {\n\
+         public class Controller { }\n\
+         public class FakeController : Controller { public void Index() { } }\n}\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    assert!(!g.contains("aspnet-mvc"), "{g}");
+}
+
+/// The worked example in `skills/cgg-frameworks/SKILL.md`: user rules
+/// for the three usual shapes of an in-house RPC framework.
+#[test]
+fn user_rules_cover_private_rpc_shapes() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "cgg-deadcode.toml",
+        "[[framework]]\nid = \"acme-rpc-ops\"\nlanguage = \"java\"\n\
+         kind = \"network\"\ndetect = [\"org.acme.rpc\"]\n\
+         attributes = [\"Operation\"]\n\n\
+         [[framework]]\nid = \"acme-rpc-activity\"\nlanguage = \"java\"\n\
+         kind = \"network\"\ndetect = [\"org.acme.rpc\"]\n\
+         base_types = [\"Abstract*Activity\"]\nmethods = [\"enact\"]\n\n\
+         [[framework]]\nid = \"acme-rpc-handler\"\nlanguage = \"java\"\n\
+         kind = \"network\"\ndetect = [\"org.acme.rpc\"]\n\
+         base_types = [\"Handler\"]\nmethods = [\"before\", \"after\"]\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/GetThing.java",
+        "package com.ex;\nimport org.acme.rpc.*;\n@Service\n\
+         public class GetThing {\n\
+         \x20 @Operation\n  public String getThing(String id) { return id; }\n\
+         \x20 public String notAnOp() { return \"x\"; }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/PutThingActivity.java",
+        "package com.ex;\nimport org.acme.rpc.*;\n\
+         public class PutThingActivity extends AbstractPutThingActivity {\n\
+         \x20 @Override\n  public void enact(Object in) { }\n\
+         \x20 public void other() { }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/AuthHandler.java",
+        "package com.ex;\nimport org.acme.rpc.*;\n\
+         public class AuthHandler implements Handler {\n\
+         \x20 public void before(Object c) { }\n\
+         \x20 public void after(Object c) { }\n\
+         \x20 public void unrelated() { }\n}\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    for entered in [
+        "network::acme-rpc-ops::com.ex.GetThing.getThing ",
+        "network::acme-rpc-activity::com.ex.PutThingActivity.enact ",
+        "network::acme-rpc-handler::com.ex.AuthHandler.before ",
+        "network::acme-rpc-handler::com.ex.AuthHandler.after ",
+    ] {
+        assert!(g.contains(entered), "{entered} must be an entry:\n{g}");
+    }
+    for skipped in [
+        "GetThing.notAnOp",
+        "PutThingActivity.other",
+        "AuthHandler.unrelated",
+    ] {
+        assert!(
+            !g.contains(&format!("::com.ex.{skipped} ")),
+            "{skipped}:\n{g}"
+        );
+    }
+}
+
 #[test]
 fn shape_a_php_symfony_attribute_is_captured() {
     let tmp = TempDir::new().unwrap();

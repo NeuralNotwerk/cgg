@@ -2149,8 +2149,18 @@ fn match_base_types(
         // Nextcloud controller endpoint) takes the public ones on top of
         // the named hooks; with no names listed, the public ones only.
         let named = if rules::public_members_are_entries(&rule.id, &rule.language) {
+            let (skip_attrs, skip_names) =
+                rules::public_member_exclusions(&rule.id, &rule.language);
+            // A constructor is the host's to call, never a dispatched
+            // member: only `<init>` in `methods` names it.
+            let dispatched = node.kind != CallableKind::Constructor
+                && !skip_names.contains(&node.simple_name.as_str())
+                && !node.attributes.iter().any(|a| {
+                    skip_attrs.contains(&crate::deadcode::roots::attribute_verb(a))
+                })
+                && declared_public_instance_member(node);
             (!rule.methods.is_empty() && callable_matches_methods(rule, node))
-                || declared_public_instance_member(node)
+                || dispatched
                 || constructor
         } else {
             rule.methods.is_empty() || callable_matches_methods(rule, node) || constructor
