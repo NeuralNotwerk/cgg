@@ -663,7 +663,25 @@ impl<'a> Cx<'a> {
         let is_abstract = self.modifier(node, "abstract");
         let is_final_class = self.modifier(node, "final");
         let extends = node.child_by_field_name("superclass").is_some();
-        let cls = |n: &str| class_anns.iter().find(|a| a.name == n);
+        // On a record Lombok ignores what the record already has (its
+        // accessors, constructor and object methods) and what cannot
+        // apply to final fields.
+        let cls = |n: &str| {
+            let ignored = is_record
+                && matches!(
+                    n,
+                    "Data"
+                        | "Value"
+                        | "Getter"
+                        | "Setter"
+                        | "EqualsAndHashCode"
+                        | "ToString"
+                        | "NoArgsConstructor"
+                        | "AllArgsConstructor"
+                        | "RequiredArgsConstructor"
+                );
+            class_anns.iter().find(|a| a.name == n).filter(|_| !ignored)
+        };
         let value = cls("Value");
         let data = cls("Data");
         let class_acc = Accessors::from(cls("Accessors"));
@@ -740,6 +758,19 @@ impl<'a> Cx<'a> {
                     None => data.is_some() || value.is_some(),
                 }
             };
+            // A boolean's accessors have alternate names, and an existing
+            // method under any of them stops Lombok generating the member.
+            let alt_exists = |prefixes: &[&str], arity: usize| {
+                f.is_boolean()
+                    && prefixes.iter().any(|p| {
+                        [format!("{p}{stem}"), format!("{p}{}", cap(&base))]
+                            .iter()
+                            .any(|n| declared.contains(&(n.to_lowercase(), arity)))
+                    })
+            };
+            let getter = getter && !alt_exists(&["is", "get"], 0);
+            let setter_alt = alt_exists(&["set"], 1);
+            let wither_alt = alt_exists(&["with"], 1);
             if getter {
                 let gname = if acc.fluent {
                     base.clone()
@@ -782,7 +813,7 @@ impl<'a> Cx<'a> {
                     None => data.is_some(),
                 }
             };
-            if setter && !field_final {
+            if setter && !field_final && !setter_alt {
                 let sname = if acc.fluent {
                     base.clone()
                 } else {
@@ -830,7 +861,12 @@ impl<'a> Cx<'a> {
                 .or(f.ann("Wither"))
                 .or(cls("With"))
                 .or(cls("Wither"));
-            if wither.is_some() && !none(wither) && !(f.is_final && f.has_init) {
+            if wither.is_some()
+                && !none(wither)
+                && !wither_alt
+                && !f.name.starts_with('$')
+                && !(f.is_final && f.has_init)
+            {
                 let wname = format!("with{stem}");
                 add(
                     &mut declared,
@@ -897,6 +933,9 @@ impl<'a> Cx<'a> {
             }
         }
         for (why, params, ann) in ctors {
+            if none(ann) {
+                continue;
+            }
             let list: Vec<String> = params
                 .iter()
                 .map(|f| format!("{} {}", f.ty, f.name))
