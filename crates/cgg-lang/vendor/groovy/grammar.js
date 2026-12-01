@@ -119,6 +119,13 @@ function weighted(steps, rule) {
  */
 const TYPED_FIELD_WEIGHT = 4;
 const MODIFIER_ONLY_FIELD_WEIGHT = -1;
+
+/**
+ * The weight of a script's field (`_script_field_declaration`), below a
+ * local's forms (TYPED_LOCAL_WEIGHT and no weight), so that where the only
+ * modifier is `final` the words stay a local_variable_declaration.
+ */
+const SCRIPT_FIELD_WEIGHT = -1;
 const COMPACT_CONSTRUCTOR_WEIGHT = TYPED_FIELD_WEIGHT - MODIFIER_ONLY_FIELD_WEIGHT + 1;
 
 /*
@@ -407,6 +414,7 @@ function classMembers($, constructor) {
 function memberDeclarations($, constructor) {
   return [
     $.method_declaration,
+    alias($._def_typed_method_declaration, $.method_declaration),
     alias($._default_method_declaration, $.method_declaration),
     alias($._untyped_method_declaration, $.method_declaration),
     $.field_declaration,
@@ -455,9 +463,9 @@ function sealedModifier($) {
 
 /**
  * The `var` that stands where `def` or a type can, before a declared
- * name. The scanner emits it only when a name, or the `(` of a
- * multi-assignment after `final`, follows (SPECIFICATION.md §6.16), so
- * `var` is a name everywhere else (`int var = 1`, `var.foo()`,
+ * name. The scanner emits it only when a name, an annotation, or the `(`
+ * of a multi-assignment after `final`, follows (SPECIFICATION.md §6.16),
+ * so `var` is a name everywhere else (`int var = 1`, `var.foo()`,
  * `def f(var)`).
  *
  * @param {GrammarSymbols<string>} $ Grammar reference symbols.
@@ -509,7 +517,7 @@ function methodHead($, beforeParameters = choice(
     repeat($.annotation),
     optional($._modifiers),
     optional(field('type_parameters', $.method_type_parameters)),
-    choice('def', field('return_type', $._type)),
+    choice($._def_modifier, field('return_type', $._type)),
     field('name', $._property_name),
   ),
   seq(
@@ -588,15 +596,61 @@ function finalModifier($) {
 }
 
 /**
+ * `def` or `var` and the modifiers after it, with no annotations: a
+ * resource's and a catch parameter's (`try (def final r = open())`,
+ * `catch (def final e)`).
+ *
+ * @param {GrammarSymbols<string>} $ Grammar reference symbols.
+ * @returns {SeqRule} The keyword and its modifiers.
+ */
+function defOrVarModifiers($) {
+  return seq(choice('def', varKeyword($)), repeat($._modifier));
+}
+
+/**
+ * `def` in a method's head, with type parameters or a return type after
+ * it and its modifiers and annotations (`_def_modifier`).
+ * Apache's `methodDeclaration` is `modifiersOpt typeParameters?
+ * (returnType nls)? methodName`, and `modifiersOpt` takes `def`, so
+ * `def static <T> T first(xs)` and `def final String toString()` are
+ * methods with a return type. The scanner's `_method_type_start` opens
+ * the type: Groovy takes one only where a name and `(` follow it, past a
+ * line break too, and reads a lowercase simple name there as no type
+ * (SPECIFICATION.md §6.21). Without either, a method's head takes
+ * `_def_modifier` alone (`methodHead`), and the name after it is the
+ * method's. Only a script and a type body take this head
+ * (`_def_typed_method_declaration`); a block takes none.
+ *
+ * @param {GrammarSymbols<string>} $ Grammar reference symbols.
+ * @returns {SeqRule} `def` and what follows it.
+ */
+function defMethodModifier($) {
+  const returnType = seq($._method_type_start, field('return_type', $._type));
+  return seq(
+    $._def_modifier,
+    choice(
+      seq(
+        field('type_parameters', $.method_type_parameters),
+        optional(returnType),
+      ),
+      returnType,
+    ),
+  );
+}
+
+/**
  * A method parameter or a closure parameter. Apache's `closure` takes
  * the `formalParameterList` of a method, so the two have one shape:
  * annotations, `final` and annotations after it (`finalModifier`), then
- * `def`, `var` or a type (a `varargs_type` included), the name, and a
- * default value.
+ * `def` or `var` with the modifiers and annotations after them
+ * (`_def_modifier`, `_var_modifier`) or a type (a `varargs_type`
+ * included), the name, and a default value.
  *
  * Apache's `variableModifiersOpt` is wider: `def` or `var` together
  * with a type, and `...` with no type. Those are not accepted
- * (divergence 14).
+ * (divergence 14). After `def` or `var` it is narrower: Apache's
+ * `variableModifier` leaves out `synchronized`, `native`, `transient`
+ * and `volatile`, which the list here takes, as a local's does.
  *
  * @param {GrammarSymbols<string>} $ Grammar reference symbols.
  * @param {RuleOrLiteral} [value] The rule of a default value.
@@ -608,7 +662,7 @@ function parameter($, value = $._expression) {
     seq(
       repeat($.annotation),
       optional(finalModifier($)),
-      optional(choice('def', varKeyword($), field('type', choice($._type, $.varargs_type)))),
+      optional(choice($._def_modifier, $._var_modifier, field('type', choice($._type, $.varargs_type)))),
       field('name', $.identifier),
       defaultValue,
     ),
@@ -668,11 +722,12 @@ function multiAssignmentName($) {
  * parser has reduced (`_multi_assignment_tail`).
  *
  * @param {GrammarSymbols<string>} $ Grammar reference symbols.
+ * @param {RuleOrLiteral} [open] The opening parenthesis.
  * @returns {RuleOrLiteral[]} The parentheses and what they hold, in order.
  */
-function multiAssignmentNames($) {
+function multiAssignmentNames($, open = '(') {
   return [
-    '(',
+    open,
     $._multi_assignment_list,
     repeat(seq(',', multiAssignmentName($))),
     ')',
@@ -691,6 +746,7 @@ function commandArgumentsAfterFirst($) {
   return repeat(seq(',', field('argument', choice(
     alias($._command_named_argument, $.named_argument),
     alias($._command_continued_named_argument, $.named_argument),
+    alias($._command_literal_named_argument, $.named_argument),
     $._expression,
     $.spread_arguments,
     $.spread_map_entry,
@@ -710,6 +766,7 @@ function commandArguments($) {
     field('argument', choice(
       $._expression,
       alias($._command_named_argument, $.named_argument),
+      alias($._command_literal_named_argument, $.named_argument),
     )),
     commandArgumentsAfterFirst($),
   );
@@ -718,13 +775,15 @@ function commandArguments($) {
 /**
  * The member accesses that may join the names of a parenthesis-free
  * call's receiver (§5.5 item 2): the node each one is in an expression,
- * its operator, and the field of the name after the operator.
+ * its operator, the field of the name after the operator, and whether
+ * explicit type arguments may come before that name (Apache
+ * `pathElement`: not after `.&` or `.@`).
  */
 const COMMAND_PATH_ACCESSES = [
-  ['field_access', '.', 'field'],
-  ['safe_navigation_expression', '?.', 'property'],
-  ['safe_chain_dot_expression', '??.', 'property'],
-  ['spread_dot_expression', '*.', 'property'],
+  ['field_access', '.', 'field', true],
+  ['safe_navigation_expression', '?.', 'property', true],
+  ['safe_chain_dot_expression', '??.', 'property', true],
+  ['spread_dot_expression', '*.', 'property', true],
   ['method_pointer_expression', '.&', 'method'],
   ['direct_field_access_expression', '.@', 'field'],
   ['safe_direct_field_access_expression', '?.@', 'field'],
@@ -749,10 +808,11 @@ function commandPathRules(path, first) {
     [path]: $ => choice(...COMMAND_PATH_ACCESSES.map(([kind]) =>
       alias($[`${path}_${kind}`], $[kind]))),
   };
-  for (const [kind, operator, nameField] of COMMAND_PATH_ACCESSES) {
+  for (const [kind, operator, nameField, typeArguments] of COMMAND_PATH_ACCESSES) {
     rules[`${path}_${kind}`] = $ => seq(
       choice(first($), field('object', $[path])),
       operator,
+      ...(typeArguments ? [optional(field('type_arguments', $.type_arguments))] : []),
       field(nameField, reserved('property', $.identifier)),
     );
   }
@@ -950,6 +1010,19 @@ function argumentList(argument) {
   );
 }
 
+/**
+ * The operators of `assignment_expression`: plain `=`, every augmented
+ * form and Elvis-assign `?=`, as in Apache's `#assignmentExprAlt`.
+ * `_element_assignment` takes the same ones.
+ */
+const ASSIGNMENT_OPERATORS = [
+  '=',
+  '+=', '-=', '*=', '/=', '%=', '**=',
+  '<<=', '>>=', '>>>=',
+  '&=', '^=', '|=',
+  '?=',
+];
+
 module.exports = grammar({
   name: 'groovy',
 
@@ -966,7 +1039,7 @@ module.exports = grammar({
   // call `(Foo)(y)(z)`. With the element directly in the list the cast
   // wins, as at v0.6.0 and as in Groovy; a hidden `_list_element` node
   // made the runtime keep the call. Inlined, it costs 3 parse states.
-  inline: $ => [$._list_element],
+  inline: $ => [$._list_element, $._modifiers, $._def_modifier, $._var_modifier],
 
   // §5.2 — `new` is a hard keyword. Keyword extraction alone still
   // lexes it as `identifier` wherever the keyword has no action,
@@ -1041,11 +1114,15 @@ module.exports = grammar({
   // orders must match. No rule references `_lambda_body_reread` either:
   // the scanner emits it where no rule takes it (§6.19, §6.22). The scanner
   // never emits `_string_body`, `_type_start`, `_closure_parameters_start`,
-  // `_type_only_close` or `_body_block_end`, nor `_error_sentinel`: a string
+  // `_type_only_close`, `_body_block_end`, `_slash_divides` or
+  // `_annotation_arguments_may_follow`, nor `_error_sentinel`: a string
   // body, a type, closure parameters, the cast of an array or generic type
-  // whose operand is on a later line and the block that is the body of `if`,
-  // `else`, a loop or an arrow case reference the first five so that the
-  // scanner can tell it is inside one or where one may start or end.
+  // whose operand is on a later line, the block that is the body of `if`,
+  // `else`, a loop or an arrow case, the `)` of a condition or of a
+  // method's parameters and the `}` of a block or a type's body, and an
+  // annotation whose arguments may follow its name reference the first
+  // seven so that the scanner can tell it is inside one or where one may
+  // start or end.
   // New tokens go last but for the sentinel, so that they renumber no
   // symbol before them: `_statement_paren`, first listed after
   // `_subscript_open`, renumbered the symbols after it there, which changed
@@ -1217,27 +1294,49 @@ module.exports = grammar({
     // `def` and no return type may come and `(` follows on the line: Groovy
     // takes none of them as that name (see `_untyped_method_name`).
     $._excluded_method_name,
+    // §6.2 — never emitted: valid after the `)` of the condition of `if` or
+    // a loop and of a method's parameters, and after the `}` of a block or
+    // of a type's body, where no expression ends and a statement may start.
+    // Groovy's lexer reads a `/` on the line of such a `)` or `}` as
+    // division, so the scanner opens no slashy string there that starts
+    // with a space or runs across lines.
+    $._slash_divides,
+    // §6.26 — the `@` of `@interface`, emitted only when the keyword
+    // `interface` follows it. A separate token from the `@` of an
+    // annotation, so that after a complete list of modifiers the `@` of
+    // an annotation is not valid: a reparse that reuses the list before
+    // an inserted annotation (`private` then `@A int b`) breaks it down
+    // and reads the annotation into it.
+    $._annotation_type_at,
+    // §6.26 — the `(` of a multi-assignment after modifiers alone, or after
+    // `final` and annotations (`_modified_multi_assignment_tail`); right
+    // after an annotation's name it is emitted only when two or more names,
+    // or names, `)` and `=`, follow.
+    $._multi_assignment_open,
+    // §6.27 — `_command_value_start` where `_element_assignment` is valid
+    // too, which then takes the call.
+    $._command_key_value_start,
+    // §6.26 — never emitted: valid only right after an annotation's
+    // name, where its arguments may follow. The scanner reads the `(` of
+    // a multi-assignment after modifiers with a look-ahead only there;
+    // after a modifier keyword or an annotation's arguments no
+    // annotation's arguments can open, so the `(` is the names'.
+    $._annotation_arguments_may_follow,
+    // §6.28 — empty token before a statement's first name that only
+    // trivia follows on its line and a literal after the line break
+    // (`foo` then `1`), which makes the name the whole statement: a
+    // parenthesis-free call takes no first argument from the next line.
+    $._name_statement_start,
+    // §6.21 — an empty token before the return type of a method after
+    // `def` and its modifiers (`def static String m()`), emitted where a
+    // method's name and `(` follow the type, past a line break too.
+    $._method_type_start,
     // Never referenced by a rule: valid only during error recovery, when
     // the scanner must not emit context-sensitive tokens.
     $._error_sentinel,
   ],
 
   conflicts: $ => [
-    // After a modifier an `@` opens an annotation among the modifiers or
-    // `@interface` (`public @Deprecated @interface X { }`): the word after
-    // it decides, one token past what the table sees.
-    [$._modifiers],
-    // The same fork after `default`, which a type (divergence 20) and a
-    // method may carry: `default @interface Z { }` and
-    // `default @A @interface Z { }` against `default @A class K { }` and
-    // `default @Override void b() { }`. `_type_modifiers` takes the
-    // precedence of the method's head, so that the reduction before
-    // `@interface` is a fork rather than a static shift.
-    [$._type_modifiers, $._default_method_declaration],
-    // An annotation among a field's modifiers before the parentheses of a
-    // multi-assignment (`private @Lazy (int x, String y) = load()`): the
-    // `(` opens its arguments or the names, and the `=` after them decides.
-    [$.annotation],
     // `final def x` / `final x = 1` in a block vs. a modified member at top level.
     [$._modifier, $.local_variable_declaration],
     // `final def (a, b) = …` takes the same fork at `final`: the
@@ -1361,14 +1460,6 @@ module.exports = grammar({
     // On invalid input the parameter reading can win, because a missing
     // `->` is a cheaper repair than an ERROR: `{ x = 1, y }` recovers as
     // two parameters.
-    //
-    // A string followed by `:` in a command's arguments is a key
-    // (`attributes 'Main-Class': 'a.B'`) or, in a ternary's consequence,
-    // the last argument before the ternary's `:` (`c ? x = foo 'a' : 'b'`).
-    // Both readings are kept; the key carries dynamic precedence, so it
-    // wins where both complete, and the ternary survives where the key
-    // leaves it with no `:`.
-    [$._command_named_argument, $._expression],
   ],
 
   rules: {
@@ -1376,7 +1467,12 @@ module.exports = grammar({
     // SPECIFICATION.md §4 (statement and declaration coverage).
     source_file: $ => seq(
       optional($.shebang),
-      statementList($, alias($._script_method_declaration, $.method_declaration)),
+      statementList(
+        $,
+        alias($._script_method_declaration, $.method_declaration),
+        alias($._def_typed_method_declaration, $.method_declaration),
+        alias($._script_field_declaration, $.field_declaration),
+      ),
     ),
 
     // §4 — `#!/usr/bin/env groovy` line at file start. Single
@@ -1448,8 +1544,11 @@ module.exports = grammar({
     // statement whose receiver is one name and whose first argument is
     // a literal that is the whole argument, a closure or a named argument,
     // which no other statement starts with, so it needs no scanner token.
-    // The other forms are aliased to it: a dotted receiver, and a first
-    // argument that is a `new`, an array type, a name, such a call in
+    // A literal on the line after the name is the next statement: there
+    // the scanner emits `_name_statement_start` before the name, which
+    // `expression_statement` takes (§6.28), so that a call's form costs
+    // no token. The other forms are aliased to it: a dotted receiver, and
+    // a first argument that is a `new`, an array type, a name, such a call in
     // parentheses or a literal that the argument goes on past
     // (`println 'a' + b`), in `_path_command_chain`, and a call that is a
     // value in `_value_command_chain`. After a comma an argument is a named
@@ -1458,7 +1557,11 @@ module.exports = grammar({
     // (`foo a bar`) are not taken. Closes a subset of murtaza64 #5.
     command_chain: $ => prec(2, seq(
       field('receiver', $.identifier),
-      field('argument', choice($._command_argument, alias($._command_named_argument, $.named_argument))),
+      field('argument', choice(
+        $._command_argument,
+        alias($._command_named_argument, $.named_argument),
+        alias($._command_literal_named_argument, $.named_argument),
+      )),
       commandArgumentsAfterFirst($),
     )),
 
@@ -1479,6 +1582,42 @@ module.exports = grammar({
     // (`def r = obj.method 1`), which the scanner reads with the name.
     _value_command_chain: $ => prec.right(seq(
       $._command_value_start,
+      field('receiver', choice($.identifier, $._command_path)),
+      commandArguments($),
+    )),
+
+    // §6.27 — an assignment whose value is a parenthesis-free call, as a
+    // list element or a call's argument (`[x = foo 'a': 1]`,
+    // `bar(x = foo 'a': 1)`), aliased to `assignment_expression`. There an
+    // assignment may also be the key of a map entry or a named argument
+    // (`map_entry` takes any `_expression`), so a `:` may follow its value,
+    // and the -1 of `_command_literal_named_argument` gave the `:` after a
+    // string argument to that key: `[x = foo 'a': 1]` was a map entry keyed
+    // by `x = foo 'a'`. Groovy takes no assignment as a key
+    // (`mapEntryLabel`, `namedPropertyArgLabel`) and calls `foo` with
+    // `'a': 1`. This twin is live beside `assignment_expression` there, and
+    // the scanner emits `_command_key_value_start` in place of
+    // `_command_value_start` where it is valid, so the call is the twin's,
+    // which is no key: only the key's `:` follows the string or the
+    // number. Both shift the same tokens up to the call, so it costs no
+    // reduction and no fork. A key narrowed to exclude assignments cost a
+    // reduction per list element and argument instead. An assignment whose
+    // value is a call is then no key: `[x = foo 1: 2]` is `[x = foo(1: 2)]`,
+    // as Groovy reads it.
+    _element_assignment: $ => choice(...ASSIGNMENT_OPERATORS.map(op =>
+      prec.right(PREC.ASSIGN, seq(
+        field('left', $._expression),
+        field('operator', op),
+        field('right', choice(
+          alias($._key_value_command_chain, $.command_chain),
+          alias($._element_assignment, $.assignment_expression),
+        )),
+      )))),
+
+    // §6.27 — `_value_command_chain` opened by `_command_key_value_start`,
+    // the value of `_element_assignment`.
+    _key_value_command_chain: $ => prec.right(seq(
+      $._command_key_value_start,
       field('receiver', choice($.identifier, $._command_path)),
       commandArguments($),
     )),
@@ -1562,24 +1701,37 @@ module.exports = grammar({
     // reads past the word to tell `it in: 1` from `it in xs`, and the
     // keyword it may emit instead must end at the word, where an empty
     // key cannot (§6.16).
-    //
-    // A string key (`attributes 'Main-Class': 'a.B'`, Apache's
-    // `namedArgPrimary`) needs no token. A `:` after a string argument is
-    // a key's, except where the command is a ternary's consequence and
-    // the `:` is the ternary's (`c ? x = foo 'a' : 'b'`). The conflict
-    // entry keeps both readings, and the dynamic precedence ranks the key
-    // first where both complete.
-    _command_named_argument: $ => choice(
-      seq(
-        choice(
-          seq($._command_named_key, field('key', reserved('property', $.identifier))),
-          field('key', alias($._contextual_key, $.identifier)),
-        ),
-        ':',
-        field('value', $._expression),
+    _command_named_argument: $ => seq(
+      choice(
+        seq($._command_named_key, field('key', reserved('property', $.identifier))),
+        field('key', alias($._contextual_key, $.identifier)),
       ),
-      prec.dynamic(1, prec.right(seq(field('key', $.string_literal), ':', field('value', $._expression)))),
+      ':',
+      field('value', $._expression),
     ),
+
+    // A string or a number key (`attributes 'Main-Class': 'a.B'`,
+    // `foo 1: 'a'`, Apache's `namedArgPrimary`, which takes any literal)
+    // needs no token. After a statement, and after most
+    // values (`def m = foo 'a': 1`), no other construct's `:` follows, so
+    // the `:` has one reading. Where the call is in a ternary's
+    // consequence, an `assert` condition, a `case` value or the key of a
+    // map entry or a named argument, the `:` may be that construct's
+    // (`y = c ? x = foo 'a' : 'b'`, `assert x = foo 'a' : 'msg'`). The -1
+    // ranks the shift of that `:` below the reduction of the string to an
+    // argument, so those keep the string as an argument. That is Apache's
+    // order, `expressionListElement` before `namedArg`; with no precedence
+    // the two tie and the conflict is unresolved, and a key that won
+    // (tried first for #113) broke the ternary (§6.8). In a list element
+    // or a call's argument, `_element_assignment` takes the call, which no
+    // key is, so the key is the call's there (§6.27). A step's precedence
+    // holds for the position after it, so the -1 covers the key and the
+    // `:`, and the value is back at 0, where `prec.right` keeps
+    // `foo 'b': c = 2` one argument, as for a name.
+    _command_literal_named_argument: $ => prec.right(seq(
+      prec(-1, seq(field('key', choice($.string_literal, $.number_literal)), ':')),
+      field('value', $._expression),
+    )),
 
     // After a comma a newline cannot end the statement, so a key on a
     // continuation line (`sh script: 'make',` then `returnStdout: true`)
@@ -1641,10 +1793,17 @@ module.exports = grammar({
     // (§5.8). A `prec(1, …)` keeps block preferred at use sites where
     // both `block` and a closure-bearing `_statement` are valid
     // alternatives (e.g. the body slot of `if` / `while`).
+    //
+    // `_slash_divides`, which the scanner never emits, is valid after the
+    // `}` (§6.2). It is the last symbol of the rule, so it adds no reduction
+    // and no weight, and the tokens that end a lambda's body or a
+    // statement's block (§6.19, §6.22) are lexed in the same state as
+    // before.
     block: $ => prec(1, seq(
       '{',
       statementList($),
       '}',
+      optional($._slash_divides),
     )),
 
     // §4 — if / else. `prec.right` resolves the dangling-else
@@ -1660,7 +1819,7 @@ module.exports = grammar({
       'if',
       '(',
       field('condition', $._statement_expression),
-      ')',
+      $._condition_close,
       field('consequence', $._if_consequence),
       optional(';'),
       optional(seq(
@@ -1682,7 +1841,7 @@ module.exports = grammar({
       'while',
       '(',
       field('condition', $._statement_expression),
-      ')',
+      $._condition_close,
       field('body', choice($._body_block, $._statement)),
     ),
 
@@ -1707,7 +1866,7 @@ module.exports = grammar({
       optional(field('condition', $._expression)),
       ';',
       optional(field('update', $._expression)),
-      ')',
+      $._condition_close,
       field('body', choice($._body_block, $._statement)),
     ),
 
@@ -1723,7 +1882,7 @@ module.exports = grammar({
       'while',
       '(',
       field('condition', $._statement_expression),
-      ')',
+      $._condition_close,
     ),
 
     // §4 — return / break / continue / throw / assert. A line break
@@ -1833,9 +1992,13 @@ module.exports = grammar({
       ')',
     ),
 
+    // After `def` or `var` a resource and a catch parameter take
+    // modifiers (`try (def final r = open())`, `catch (def final e)`), as
+    // Apache's `variableModifier` does, and no annotations: an annotation
+    // on a catch parameter is an `ERROR` (divergence §5.9).
     resource: $ => seq(
       optional('final'),
-      optional(choice('def', varKeyword($), field('type', $._type))),
+      optional(choice(defOrVarModifiers($), field('type', $._type))),
       field('name', $.identifier),
       '=',
       field('value', $._expression),
@@ -1855,7 +2018,7 @@ module.exports = grammar({
     // bare `catch (e) { … }`, implicitly typed as Exception.
     catch_formal_parameter: $ => seq(
       optional('final'),
-      optional(choice('def', varKeyword($), field('type', choice($._type, $.multi_type)))),
+      optional(choice(defOrVarModifiers($), field('type', choice($._type, $.multi_type)))),
       field('name', $.identifier),
     ),
 
@@ -1936,20 +2099,25 @@ module.exports = grammar({
       )),
     ),
 
-    // §4 — class has a single super and zero-or-more interfaces.
-    superclass: $ => seq('extends', $._type),
+    // §4 — class has a single super and zero-or-more interfaces. Each type
+    // may carry type annotations (`extends @Marked Object`): Apache's
+    // `superClass` and `typeList` take `typeType`, which takes
+    // `annotationsOpt`.
+    superclass: $ => seq('extends', repeat($.annotation), $._type),
 
     super_interfaces: $ => seq(
       'implements',
+      repeat($.annotation),
       $._type,
-      repeat(seq(',', $._type)),
+      repeat(seq(',', repeat($.annotation), $._type)),
     ),
 
     // §4 — trait / interface list their super-interfaces with `extends`.
     extends_interfaces: $ => seq(
       'extends',
+      repeat($.annotation),
       $._type,
-      repeat(seq(',', $._type)),
+      repeat(seq(',', repeat($.annotation), $._type)),
     ),
 
     // §4 — Java-style modifiers. Each one is a hard reserved keyword
@@ -1974,11 +2142,26 @@ module.exports = grammar({
     // (divergence 20). A hidden rule rather than `repeat($._modifier)`
     // in each declaration: the modifiers reduce to it at the
     // declaration keyword, so the header after it has one production
-    // whether or not `default` is there. For the precedence, see
-    // `conflicts`.
+    // whether or not `default` is there.
+    // Apache's `memberDeclaration` takes `modifiersOpt classDeclaration`,
+    // and `modifiersOpt` takes `def`, so a nested type may follow `def`
+    // and its modifiers (`def static class Inner { }`). Groovy's
+    // `typeDeclaration` takes no `def`, and here a type at the top level
+    // takes it all the same.
     _type_modifiers: $ => choice(
       $._modifiers,
-      prec(2, seq(optional($._modifiers), 'default', optional($._annotated_modifiers))),
+      $._default_modifiers,
+      seq(optional($._modifiers), $._def_modifier),
+    ),
+
+    // Modifiers with `default` among them, which a type (divergence 20)
+    // and an interface method (`_default_method_declaration`) may carry:
+    // one rule for both, so that the list after `default` is one
+    // production whichever declaration follows.
+    _default_modifiers: $ => seq(
+      optional($._modifiers),
+      'default',
+      optional($._annotated_modifiers),
     ),
 
     // One or more modifiers, with annotations among them after the
@@ -1987,9 +2170,19 @@ module.exports = grammar({
     // come before its annotation, as may a method's `public`. Annotations
     // before the first modifier stay in the declaration's own
     // `repeat($.annotation)`, so each annotation has one place to go.
-    // Every declaration takes its modifiers through this rule, so that
-    // after a modifier the `@` of an annotation and of `@interface` meet
-    // in one state (see `conflicts`).
+    // Every member and type declaration takes its modifiers through this
+    // rule, but for the constructor after an enum's trailing comma
+    // (`_modified_constructor_declaration`, access modifiers only); locals,
+    // parameters and a for-in variable take `finalModifier`, and after
+    // `def` or `var` the same list (`_def_modifier`, `_var_modifier`). It is
+    // inlined, so the modifiers are leaves of the declaration, as at
+    // v0.6.0: a reparse reuses them leaf by leaf, and the stack versions
+    // after the member before them merge where they did (as a node of
+    // its own, the list was reused by one version and read again by the
+    // others). The `@` of `@interface` and the `(` of a multi-assignment
+    // after modifiers alone are scanner tokens (§6.26), so after a
+    // complete list neither the `@` of an annotation nor the `(` of its
+    // arguments is valid, and the table has no fork at either.
     _modifiers: $ => seq($._modifier, optional($._annotated_modifiers)),
 
     // Modifiers and annotations in any order: what follows the first
@@ -1998,6 +2191,42 @@ module.exports = grammar({
     // `_default_method_declaration`). One rule holds that list
     // everywhere.
     _annotated_modifiers: $ => repeat1(choice($._modifier, $.annotation)),
+
+    // `def` and the modifiers and annotations after it, in any order:
+    // `def @A x = 1`, `def @A foo() { }`, `def f(def @A x)`,
+    // `for (def @A x in xs)`, `def final String x`, `def static next() { }`.
+    // Apache's `modifier` and `variableModifier` count `def` as a
+    // modifier, so either may follow it, as they follow any other
+    // modifier (`_modifiers`). Annotations before `def` stay in the
+    // declaration's own `repeat($.annotation)`. A hidden rule rather than a
+    // `seq` in each declaration: it costs 167 states, where a copy of `def`
+    // and its annotations in each cost 423. The compact constructor's
+    // `def` takes it too, or the two conflict at `def`. A method's head
+    // takes type parameters and a return type after it
+    // (`defMethodModifier`), and a nested type's modifiers take it
+    // (`_type_modifiers`).
+    _def_modifier: $ => seq('def', optional($._declaration_modifiers)),
+
+    // A method's head from `def` to its name when type parameters or a
+    // return type follow `def` and its modifiers (`defMethodModifier`):
+    // `def static String m()`, `def @A <T> T first(xs)`. One hidden rule
+    // for `_def_typed_method_declaration` and `_default_method_declaration`
+    // costs 246 states, where a copy in each head cost 413.
+    _def_method_head: $ => seq(defMethodModifier($), field('name', $._property_name)),
+
+    // The same after `var`: `var @A x = 1`, `for (var @A x in xs)`. The
+    // scanner emits the keyword before `@` (§6.16).
+    _var_modifier: $ => seq(varKeyword($), optional($._declaration_modifiers)),
+
+    // What follows `def` or `var`: modifiers, annotations and the other
+    // keyword, in any order (`def @A var x = 1`), as in Apache's
+    // `modifiers`.
+    _declaration_modifiers: $ => repeat1(choice(
+      $._modifier,
+      $.annotation,
+      'def',
+      varKeyword($),
+    )),
 
     permits_clause: $ => seq(
       'permits',
@@ -2013,7 +2242,7 @@ module.exports = grammar({
     annotation_type_declaration: $ => seq(
       repeat($.annotation),
       optional($._type_modifiers),
-      '@',
+      alias($._annotation_type_at, '@'),
       'interface',
       field('name', $.identifier),
       field('body', alias($._annotation_type_body, $.class_body)),
@@ -2034,6 +2263,7 @@ module.exports = grammar({
         ';',
       )),
       '}',
+      optional($._slash_divides),
     ),
 
     // §4 — `String value() default 'x'`, Apache's `methodDeclaration`
@@ -2069,10 +2299,24 @@ module.exports = grammar({
     // plus initializer) and, once that is resolved, silently accepts
     // `A { }` (a constant with an anonymous class body, unsupported)
     // as constant-plus-initializer.
+    //
+    // `_slash_divides`, never emitted, is valid after the `}` of this body
+    // and of an annotation type's and a record's (§6.2).
+    //
+    // A method with no body and no return type
+    // (`_bodyless_untyped_method_declaration`) is a member here and in a
+    // record's body, but not in `enum_body`, where a member may follow the
+    // constants with no `;` and `@A f()` would be a constant too.
     class_body: $ => seq(
       '{',
-      repeat(choice($._class_member, $.block, ';')),
+      repeat(choice(
+        $._class_member,
+        alias($._bodyless_untyped_method_declaration, $.method_declaration),
+        $.block,
+        ';',
+      )),
       '}',
+      optional($._slash_divides),
     ),
 
     // Nested type declarations are members, as in Apache's
@@ -2096,6 +2340,24 @@ module.exports = grammar({
     // and no return type precedes it.
     constructor_declaration: $ => constructorDeclaration($, optional($._modifiers)),
 
+    // §4 — a method with no `def`, no return type and no body after
+    // annotations or modifiers (`protected abstract search()`, an
+    // interface's `@Option flag4()`): Apache's `methodDeclaration` takes
+    // `methodBody?`, and Groovy declares an abstract method. Its head is
+    // the constructor's, at the constructor's precedence, so the two share
+    // their states up to where a body would start; without the rule the
+    // constructor's took the name and the missing body was an ERROR that
+    // ran on to the next member.
+    _bodyless_untyped_method_declaration: $ => prec.right(3, seq(
+      choice(
+        seq(repeat1($.annotation), optional($._modifiers)),
+        $._modifiers,
+      ),
+      field('name', $.identifier),
+      field('parameters', $.formal_parameters),
+      optional($.throws_clause),
+    )),
+
     // The constructor form for the member directly after an enum's
     // trailing comma (see `enum_declaration`). Only access modifiers
     // qualify, with annotations among them after the first
@@ -2107,13 +2369,16 @@ module.exports = grammar({
     // constructor. The weight is above
     // a method with a body, which matches the same text through its
     // modifier-only form.
-    _modified_constructor_declaration: $ => weighted(4, constructorDeclaration(
-      $,
-      seq(
-        repeat1(choice('public', 'private', 'protected')),
-        repeat(seq($.annotation, repeat(choice('public', 'private', 'protected')))),
-      ),
-    )),
+    _modified_constructor_declaration: $ => {
+      // The access modifiers, the subset of `_modifier` a constructor
+      // takes here; a change to the modifiers of `_modifiers` may need to
+      // reach this list too.
+      const access = choice('public', 'private', 'protected');
+      return weighted(4, constructorDeclaration(
+        $,
+        seq(repeat1(access), repeat(seq($.annotation, repeat(access)))),
+      ));
+    },
 
     // §4 — `static { … }` class-body initializer block. Runs once
     // when the class is loaded. Distinct node kind so downstream
@@ -2148,9 +2413,9 @@ module.exports = grammar({
         // name without a fork at every `def`. `var` is a modifier as well
         // (Apache's `modifier`), which the scanner emits before a name.
         choice(
-          choice('def', varKeyword($)),
+          choice($._def_modifier, $._var_modifier),
           field('type', $._type),
-          seq(choice('def', varKeyword($)), $._declaration_start,
+          seq(choice($._def_modifier, $._var_modifier), $._declaration_start,
             field('type', $._type)),
         ),
         $.variable_declarator,
@@ -2177,6 +2442,36 @@ module.exports = grammar({
         repeat(seq(',', $.variable_declarator)),
       ),
     ),
+
+    // §4 — a script's field: modifiers other than `final` where a script
+    // statement starts (`@Field static Integer delay = 333`,
+    // `@Field private static final int Z = 4`). Apache's
+    // `localVariableDeclaration` takes any `modifiers`, and Groovy compiles
+    // these when `@Field` makes the local a field; without `@Field` its
+    // AstBuilder rejects the modifier ("Modifier 'static' not allowed
+    // here"), which this grammar does not check. With `final` alone
+    // among the modifiers the words are a local_variable_declaration as
+    // well, which SCRIPT_FIELD_WEIGHT lets win: `final String s = 'a'`
+    // stays a local.
+    // Only a script takes the rule: in a block Groovy declares no field.
+    _script_field_declaration: $ => {
+      const head = seq(repeat($.annotation), $._modifiers);
+      return choice(
+        weighted(SCRIPT_FIELD_WEIGHT, seq(
+          head,
+          field('type', $._type),
+          $.variable_declarator,
+          repeat(seq(',', $.variable_declarator)),
+        )),
+        // With no type the first name needs a value, so `static f(x) { }`
+        // stays a method without a fork at the name.
+        weighted(SCRIPT_FIELD_WEIGHT, seq(
+          head,
+          alias($._initialized_declarator, $.variable_declarator),
+          repeat(seq(',', $.variable_declarator)),
+        )),
+      );
+    },
 
     // §4 — `def name(params) body`, or a return type in place of
     // `def`, with modifiers and a throws clause. The static precedence
@@ -2223,6 +2518,18 @@ module.exports = grammar({
     _untyped_method_declaration: $ =>
       methodDeclaration($, untypedMethodHead($)),
 
+    // §4 — a method whose `def` type parameters or a return type follow
+    // (`def static String m() { }`, `_def_method_head`), in a script and in
+    // a type body. A block takes `method_declaration`, as at v0.6.0, but not
+    // this one: Groovy declares no method in a block, where `def Foo` then
+    // `bar(x)` on the next line is a local and a call, and without the rule
+    // the scanner's `_method_type_start` is not valid there.
+    _def_typed_method_declaration: $ => methodDeclaration($, methodHead($, seq(
+      repeat($.annotation),
+      optional($._modifiers),
+      $._def_method_head,
+    ))),
+
     // §4 — a method with the `default` modifier, aliased to
     // `method_declaration` (divergence 20). Apache's `modifier` takes
     // `default` before any declaration; Groovy 3 ignores it except on
@@ -2242,12 +2549,15 @@ module.exports = grammar({
     // outrank it.
     _default_method_declaration: $ => methodDeclaration($, methodHead($, seq(
       repeat($.annotation),
-      optional($._modifiers),
-      'default',
-      optional($._annotated_modifiers),
-      optional(field('type_parameters', $.method_type_parameters)),
-      optional(choice('def', field('return_type', $._type))),
-      field('name', $._property_name),
+      $._default_modifiers,
+      choice(
+        seq(
+          optional(field('type_parameters', $.method_type_parameters)),
+          optional(choice($._def_modifier, field('return_type', $._type))),
+          field('name', $._property_name),
+        ),
+        $._def_method_head,
+      ),
     ))),
 
     // §4 / §5.14 — method-level generic type parameters
@@ -2276,16 +2586,20 @@ module.exports = grammar({
         repeat(seq(',', $.formal_parameter)),
       )),
       ')',
+      // §6.2 — never emitted: a method with no body ends at this `)`, and a
+      // statement may start after it (`def f() / 2`).
+      optional($._slash_divides),
     ),
 
     // §5.13 — formal parameter with optional annotations (Spring's
     // `@PathVariable`, `@RequestBody`, JPA's `@Param`, … — ubiquitous
     // on framework-facing methods), optional type, optional varargs
     // marker (`Type... name`), and optional default value
-    // (`name = expr`). `final` is the only modifier accepted here.
-    // `def` and `var` stand in place of the type and are keywords, so
-    // `def f(def a)` has no `type`. The shape is `parameter()`, shared
-    // with `closure_parameter`.
+    // (`name = expr`). `final` is the only modifier accepted before `def`,
+    // `var` or a type; after `def` or `var` modifiers and annotations follow
+    // in any order (`def f(def @A x)`). `def` and `var` stand in place of
+    // the type and are keywords, so `def f(def a)` has no `type`. The shape
+    // is `parameter()`, shared with `closure_parameter`.
     formal_parameter: $ => parameter($),
 
     varargs_type: $ => seq($._type, '...'),
@@ -2345,6 +2659,9 @@ module.exports = grammar({
       field('name', $.identifier),
       optional($.super_interfaces),
       field('body', $.enum_body),
+      // §6.2 — after the body rather than after its `}`, which took 48 more
+      // states: the body has four shapes, and each would end with the token.
+      optional($._slash_divides),
     ),
 
     enum_body: $ => seq(
@@ -2436,12 +2753,14 @@ module.exports = grammar({
       '{',
       repeat(choice(
         ...memberDeclarations($, $.constructor_declaration),
+        alias($._bodyless_untyped_method_declaration, $.method_declaration),
         $._record_type_member,
         $.compact_constructor_declaration,
         $.block,
         ';',
       )),
       '}',
+      optional($._slash_divides),
     ),
 
     // A type nested in a record, weighted above the split of its header
@@ -2473,7 +2792,7 @@ module.exports = grammar({
     compact_constructor_declaration: $ => weighted(COMPACT_CONSTRUCTOR_WEIGHT, prec(1, seq(
       repeat($.annotation),
       optional($._modifiers),
-      optional('def'),
+      optional($._def_modifier),
       field('name', $.identifier),
       field('body', $.block),
     ))),
@@ -2555,10 +2874,12 @@ module.exports = grammar({
     // - `final x` followed by a line that starts with an identifier
     //   reads `x` as the type and that identifier as the name. `y = 2`
     //   becomes `final x y = 2`, the same resolution modifier-only
-    //   fields get (`static x` then `y = 1`). A typed declaration on that
-    //   line is one of its own: `final x` then `String s`,
-    //   `String s = 'a'` or `String s = y -> z` declares `x` and `s`, as
-    //   the scanner emits `_declaration_start` there (§6.21).
+    //   fields get (`static x` then `y = 1`), and `foo` before a literal
+    //   line is still the name (`final x` then `foo` then `1`, §6.28).
+    //   A typed declaration on that line is one of its own: `final x`
+    //   then `String s`, `String s = 'a'` or `String s = y -> z` declares
+    //   `x` and `s`, as the scanner emits `_declaration_start` there
+    //   (§6.21).
     // - `final String name` followed by a line reading `foo() { }` is
     //   `final String` followed by the method `name foo() { }`. A
     //   method with a body outranks the blank form, so that
@@ -2573,7 +2894,7 @@ module.exports = grammar({
       seq(
         repeat($.annotation),
         optional(finalModifier($)),
-        choice('def', varKeyword($)),
+        choice($._def_modifier, $._var_modifier),
         $.variable_declarator,
         repeat(seq(',', $.variable_declarator)),
       ),
@@ -2592,24 +2913,29 @@ module.exports = grammar({
       ),
       // A statement may follow `final Type`, a declaration of `Type`, so
       // the scanner may emit `_command_statement_start` before the name
-      // (§6.14); `final String s new Foo()` still declares `s`.
+      // (§6.14) or `_name_statement_start` (§6.28); `final String s new
+      // Foo()` and `final String s` then `1` still declare `s`.
       weighted(2, seq(
         repeat($.annotation),
         finalModifier($),
         field('type', $._type),
-        optional($._command_statement_start),
+        optional(choice($._command_statement_start, $._name_statement_start)),
         field('name', $.identifier),
       )),
       // With more names the blank final weighs what the typed form with an
       // initializer does. A later name's value may hold a lambda
       // (`final String a, b = (x) -> y`), which LAMBDA_WEIGHT ranks against
       // that weight: at 2, `{ final String a, b = (T) (x, y) -> z }` tied
-      // the closure with two parameters, and the declaration won.
+      // the closure with two parameters, and the declaration won. The
+      // scanner never emits `_name_statement_start` before a list of names,
+      // as it needs a literal after the name, but taking it as the form
+      // above does keeps the two forms' states shared: without it the
+      // parser has 12 more.
       weighted(TYPED_LOCAL_WEIGHT, seq(
         repeat($.annotation),
         finalModifier($),
         field('type', $._type),
-        optional($._command_statement_start),
+        optional(choice($._command_statement_start, $._name_statement_start)),
         field('name', $.identifier),
         repeat1(seq(',', $._typed_declarator)),
       )),
@@ -2633,13 +2959,56 @@ module.exports = grammar({
       // (Apache's `modifier` lists `VAR`): `var String s = 'a'`.
       seq(
         repeat($.annotation),
-        optional(seq(optional(finalModifier($)), choice('def', varKeyword($)))),
+        optional(seq(optional(finalModifier($)), choice($._def_modifier, $._var_modifier))),
         $._declaration_start,
         field('type', $._type),
         $._typed_declarator,
         repeat(seq(',', $._typed_declarator)),
       ),
+      // An error production: `_missing_value` matches no input, so only
+      // recovery completes it. After annotations that follow `final`, the
+      // declaration that the same words may open (`_modifiers`, §6.26) is a
+      // stack version of its own, and the local's had no action for a
+      // modifier or a declaration keyword, so the keyword lexed as a name:
+      // `final @A class X { }` was a local `X` of type `class` and a block,
+      // and `final @A static int x = 1` a local `static`. Here each of those
+      // words has an action, so it lexes as the keyword, and this reading
+      // ends at the token after it. The scanner's keywords are among them,
+      // as no reserved set holds a word the scanner decides.
+      // `_final_reserved_name` makes every other keyword of Groovy one here
+      // too (`final @A while = 1`).
+      seq(
+        repeat($.annotation),
+        'final',
+        repeat1($.annotation),
+        choice(
+          seq(
+            choice(
+              $._modifier,
+              'default',
+              'class',
+              'interface',
+              'enum',
+              alias($._trait_keyword, 'trait'),
+              alias($._record_keyword, 'record'),
+              alias($._sealed_keyword, 'sealed'),
+              token('non-sealed'),
+              alias($._annotation_type_at, '@'),
+            ),
+            field('name', alias($._missing_value, $.identifier)),
+          ),
+          seq(field('name', $._final_reserved_name), $._missing_value),
+        ),
+      ),
     )),
+
+    // A name of the error production above, with the reserved set of a
+    // method's name. A rule of its own: the token after the annotations
+    // is lexed in the state that completes the last of them, whose
+    // reserved set comes from the rules that may follow it, never from a
+    // token's own `reserved`. After `final` alone the state holds the items
+    // of an untyped method's name, which carry that set already.
+    _final_reserved_name: $ => reserved('untyped_method_name', $.identifier),
 
     // A declarator of a typed form, with or without an initializer. The
     // name and the value are fields of the declaration, as in
@@ -2731,10 +3100,12 @@ module.exports = grammar({
     // §4 — `def (a, b) = expr`, Apache `variableDeclaration` with
     // `typeNamePairs`. Closes murtaza64 #22. The form without `def` is
     // `multi_assignment_expression`. It takes annotations, then `def`,
-    // `final def`, `final var`, `final` alone or `var` alone. Apache
-    // takes any modifiers, and annotations alone. Like a local here it
-    // does not take `static` and the rest, and it does not take
-    // annotations alone: in `@A (a, b) = …` the `(` would open the
+    // `final def`, `final var`, `final` alone or `var` alone, and after
+    // `def` or `var` modifiers and annotations in any order
+    // (`def static (a, b) = l`, `var @A (a, b) = l`). Apache takes any
+    // modifiers, and annotations alone. Like a local here it takes no
+    // modifier other than `final` before `def` or `var`, and it does not
+    // take annotations alone: in `@A (a, b) = …` the `(` would open the
     // annotation's arguments or the names, a fork at every annotation
     // with arguments where a statement starts.
     //
@@ -2745,11 +3116,29 @@ module.exports = grammar({
     multi_assignment_declaration: $ => seq(
       repeat($.annotation),
       choice(
-        seq(optional(finalModifier($)), 'def'),
-        seq(finalModifier($), optional(varKeyword($))),
-        alias($._var_names_keyword, 'var'),
+        seq(
+          choice(
+            seq(optional(finalModifier($)), 'def'),
+            seq('final', optional(varKeyword($))),
+            seq('final', repeat1($.annotation), varKeyword($)),
+            alias($._var_names_keyword, 'var'),
+          ),
+          $._multi_assignment_tail,
+        ),
+        // Annotations after `final` and no `var`: the `(` is the token of
+        // `_modified_multi_assignment_tail`, so that a plain `(` there
+        // opens the last annotation's arguments.
+        seq('final', repeat1($.annotation), $._modified_multi_assignment_tail),
+        // The same after `def` or `var` and annotations or modifiers
+        // (`def @A (a, b) = l`, `var final (c, d) = m`). Before `@` and a
+        // modifier the scanner emits `var` (§6.16).
+        seq(
+          optional(finalModifier($)),
+          choice('def', varKeyword($)),
+          $._declaration_modifiers,
+          $._modified_multi_assignment_tail,
+        ),
       ),
-      $._multi_assignment_tail,
     ),
 
     // The same in a type body, Apache `fieldDeclaration`, with the
@@ -2760,10 +3149,63 @@ module.exports = grammar({
     _multi_assignment_field: $ => seq(
       repeat($.annotation),
       choice(
-        seq(optional($._modifiers), choice('def', alias($._var_names_keyword, 'var'))),
-        $._modifiers,
+        seq(
+          optional($._modifiers),
+          choice('def', alias($._var_names_keyword, 'var')),
+          $._multi_assignment_tail,
+        ),
+        seq($._modifiers, $._modified_multi_assignment_tail),
+        seq(
+          optional($._modifiers),
+          choice('def', varKeyword($)),
+          $._declaration_modifiers,
+          $._modified_multi_assignment_tail,
+        ),
       ),
-      $._multi_assignment_tail,
+    ),
+
+    // The names after modifiers alone (`private @Lazy (int x, String y) =
+    // load()`), opened by a `(` of its own (§6.26). Right after an
+    // annotation's name, where the `(` may open the annotation's
+    // arguments, the scanner emits it only when the names, `)` and `=`
+    // follow, as for `var` alone (§6.16), or two or more names do: a plain
+    // `(` there opens the arguments, so the table needs no fork. Without an
+    // `=`, as while the declaration is typed, two or more names are still
+    // the names (`private @A(e, f)`), as an annotation's arguments never
+    // are; one name is not. After a modifier keyword or an annotation's
+    // arguments no arguments can open, and the scanner emits it before any
+    // names (`private (a)` misses its value). After a list of modifiers
+    // that a reparse reuses, a plain `(` is not valid, so the parser
+    // breaks the list down and reads an annotation's arguments into it.
+    _modified_multi_assignment_tail: $ => choice(
+      seq(
+        ...multiAssignmentNames($, alias($._multi_assignment_open, '(')),
+        '=',
+        field('value', enhancedStatementExpression($)),
+      ),
+      seq($._modified_multi_assignment_valueless, optional(',')),
+    ),
+
+    // The error productions of `_multi_assignment_valueless`, with the `(`
+    // of `_modified_multi_assignment_tail`. A rule of their own for the
+    // reason that one is: the runtime inserts the missing value only where
+    // the next token then reduces a rule, so that a `,` after the `=`
+    // (`private (a, b) =,` before the next member) recovers with the value
+    // missing rather than in an `ERROR` that takes the next member.
+    _modified_multi_assignment_valueless: $ => choice(
+      weighted(MISSING_VALUE_WEIGHT, seq(
+        $._modified_multi_assignment_names,
+        field('value', alias($._missing_value, $.identifier)),
+      )),
+      seq(
+        ...multiAssignmentNames($, alias($._multi_assignment_open, '(')),
+        '=',
+        field('value', alias($._missing_value, $.identifier)),
+      ),
+    ),
+
+    _modified_multi_assignment_names: $ => seq(
+      ...multiAssignmentNames($, alias($._multi_assignment_open, '(')),
     ),
 
     // The names in their parentheses, then the `=` and the value, which
@@ -2873,7 +3315,10 @@ module.exports = grammar({
     annotation: $ => seq(
       '@',
       field('name', $.qualified_name),
-      optional(field('arguments', alias($._annotation_arguments, $.argument_list))),
+      optional(choice(
+        field('arguments', alias($._annotation_arguments, $.argument_list)),
+        $._annotation_arguments_may_follow,
+      )),
     ),
 
     // Apache's `elementValues` is one element value or a list of pairs.
@@ -2933,16 +3378,23 @@ module.exports = grammar({
     // for-header is not an expression position. The `in` is the
     // operator's scanner token (§6.16), so the loop variable and an
     // expression in a classic `for` init still fork on one token.
+    // The variable takes annotations before and after `final`, as
+    // Apache's `variableModifiersOpt` does (`for (@A final @B x in xs)`).
+    // They are children of the statement, after the `(`, as the loop's own
+    // are before `for`: with a field of their own the annotations would
+    // be another repeat than those of the classic for's local, whose
+    // tokens are the same up to `in` or `:`, and that conflicts.
     for_in_statement: $ => seq(
       repeat($.annotation),
       'for',
       '(',
-      optional('final'),
-      optional(choice('def', varKeyword($), field('type', $._type))),
+      repeat($.annotation),
+      optional(finalModifier($)),
+      optional(choice($._def_modifier, $._var_modifier, field('type', $._type))),
       field('variable', $.identifier),
       choice(alias($._in_keyword, 'in'), ':'),
       field('value', $._expression),
-      ')',
+      $._condition_close,
       field('body', choice($._body_block, $._statement)),
     ),
 
@@ -2959,9 +3411,14 @@ module.exports = grammar({
     // The form is limited to the start of a statement. Inside an
     // expression it would take `b = 1` out of `a + b = 1`, which the
     // operator precedence reads as `(a + b) = 1`.
+    //
+    // §6.28 — a name that ends its line before a literal on the next one
+    // is a statement of its own, which `_name_statement_start` opens: the
+    // literal is not `command_chain`'s first argument.
     expression_statement: $ => choice(
       $._expression,
       alias($._statement_assignment, $.assignment_expression),
+      seq($._name_statement_start, $.identifier),
     ),
 
     _statement_assignment: $ => prec.right(PREC.ASSIGN, seq(
@@ -3478,15 +3935,21 @@ module.exports = grammar({
     // unique node kind so downstream tooling (`get_op_type()`) can
     // discriminate without tree-shape heuristics.
 
+    // Apache `pathElement` takes explicit type arguments before the name
+    // after `.`, `?.`, `??.` and `*.`, in the place of a direct field
+    // access's `@`: `Collections.<String>emptyList()`. No comparison may
+    // start after the dot, so the `<` has one reading.
     field_access: $ => prec.left(PREC.ACCESS, seq(
       field('object', $._expression),
       '.',
+      optional(field('type_arguments', $.type_arguments)),
       field('field', $._property_name),
     )),
 
     safe_navigation_expression: $ => prec.left(PREC.ACCESS, seq(
       field('object', $._expression),
       '?.',
+      optional(field('type_arguments', $.type_arguments)),
       field('property', $._property_name),
     )),
 
@@ -3496,12 +3959,14 @@ module.exports = grammar({
     safe_chain_dot_expression: $ => prec.left(PREC.ACCESS, seq(
       field('object', $._expression),
       '??.',
+      optional(field('type_arguments', $.type_arguments)),
       field('property', $._property_name),
     )),
 
     spread_dot_expression: $ => prec.left(PREC.ACCESS, seq(
       field('object', $._expression),
       '*.',
+      optional(field('type_arguments', $.type_arguments)),
       field('property', $._property_name),
     )),
 
@@ -3686,6 +4151,7 @@ module.exports = grammar({
 
     _argument: $ => choice(
       enhancedExpression($),
+      alias($._element_assignment, $.assignment_expression),
       alias($.map_entry, $.named_argument),
       $.spread_arguments,
       // Apache `namedArg: … | MUL COLON nls expression`: `foo(*:m, x: 1)`.
@@ -3767,20 +4233,12 @@ module.exports = grammar({
     // and Elvis-assign `?=`. The operator field distinguishes them.
     // Right-associative per Apache. ASSIGN is the loosest precedence
     // tier and binds looser than CONDITIONAL above it.
-    assignment_expression: $ => {
-      const ops = [
-        '=',
-        '+=', '-=', '*=', '/=', '%=', '**=',
-        '<<=', '>>=', '>>>=',
-        '&=', '^=', '|=',
-        '?=',
-      ];
-      return choice(...ops.map(op => prec.right(PREC.ASSIGN, seq(
+    assignment_expression: $ => choice(...ASSIGNMENT_OPERATORS.map(op =>
+      prec.right(PREC.ASSIGN, seq(
         field('left', $._expression),
         field('operator', op),
         field('right', enhancedStatementExpression($)),
-      ))));
-    },
+      )))),
 
     // §4 — `(a, b) = expr`, Apache `#multipleAssignmentExprAlt`: two or
     // more names and `=` alone. Apache lists it in `expression`, so it
@@ -4066,6 +4524,14 @@ module.exports = grammar({
     // and the token tells the scanner that a `(` there may open a lambda
     // statement, as it does where a reparse that reused the body lexes the
     // `(` at a statement's start (§6.17).
+    // The `)` of the condition of `if`, `while` and `do`-`while` and of the
+    // header of a `for`. `_slash_divides`, which the scanner never emits, is
+    // valid after it (§6.2). A rule of its own keeps the statements that may
+    // follow the `)` in one set of states: the token inline after each `)`
+    // would be lexed in a state before a statement's start, and so would
+    // copy those states.
+    _condition_close: $ => seq(')', optional($._slash_divides)),
+
     _body_block: $ => weighted(BODY_BLOCK_WEIGHT, seq(
       alias($.block, $.block),
       optional($._body_block_end),
@@ -4122,7 +4588,11 @@ module.exports = grammar({
     // Apache `list: LBRACK expressionList[true]? COMMA? RBRACK`: an element
     // may be a spread (`[*a, 1]`), the `spread_arguments` of a call.
     // Inlined (see `inline` above).
-    _list_element: $ => choice($._expression, $.spread_arguments),
+    _list_element: $ => choice(
+      $._expression,
+      alias($._element_assignment, $.assignment_expression),
+      $.spread_arguments,
+    ),
 
     // §3.2 PRIMARY / §5.3 — map literal. `[:]` is the empty map;
     // anything else is one-or-more `key: value` entries. The

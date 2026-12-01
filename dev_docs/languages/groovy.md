@@ -1,6 +1,6 @@
 # groovy
 
-> Revised 2026-11-25 against cgg 0.13.3: rewritten for the vendored dekobon grammar (constructors, traits, records, string-named methods, paren-less command calls, method pointers, arity, locals and call-result typing now work; Spock now enumerates). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Revised 2026-11-30 for cgg 0.14.1: explicit type arguments, script fields after a modifier other than `final` and bodyless untyped methods now parse (vendored grammar refreshed to upstream PR #132). Revised 2026-11-25 against cgg 0.13.3: rewritten for the vendored dekobon grammar (constructors, traits, records, string-named methods, paren-less command calls, method pointers, arity, locals and call-result typing now work; Spock now enumerates). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Groovy plugin is `GroovyPlugin` in `crates/cgg-lang/src/plugins/groovy.rs` (954 lines, 13 inline tests), registered at `crates/cgg-lang/src/plugins.rs:150`. It parses `.groovy` and `.gradle` files (groovy.rs:35-37) with the dekobon/tree-sitter-groovy grammar vendored in `crates/cgg-lang/vendor/groovy` (issue #11; provenance, fork commit and refresh steps in `vendor/groovy/PROVENANCE.md`). `crates/cgg-lang/build.rs:55-64` compiles its `parser.c` and `scanner.c`, with the C symbols renamed `tree_sitter_groovy_dekobon*`; the plugin binds `tree_sitter_groovy_dekobon` through `LanguageFn` (groovy.rs:15-26). The old `tree-sitter-groovy` 0.1 crate and the `groovy_rewrite.rs` source-rewrite layer are gone. `crates/cgg-lang/src/plugins/groovy_next.rs` (test-only) pins the shapes the old crate rejected.
 
@@ -30,7 +30,7 @@ Fixtures cited below live under `<scratch>/lang-docs/groovy/` (f1 … f10) and w
 - **Not detected**: `.gvy`, `.gy`, `.gsh`, a bare `Jenkinsfile`, and an extensionless file starting `#!/usr/bin/env groovy`. Fixture f5: each is `file_skipped … unknown-extension`. `.gradle.kts` is Kotlin's.
 - **Shebangs and file names**: none (no `shebangs()` or `filenames()` override).
 - **Grammar**: one grammar for both extensions. Idiomatic semicolon-free Groovy, untyped parameters, closure-valued fields and `trait` declarations now parse cleanly: every file in f1 (traits, records, `@interface`, constructors, closures, command calls, method pointers, a string-named method) is `parse_status: ok`.
-- **Remaining parse failure seen**: a call with explicit type arguments (`this.<String>id("a")`, `Collections.<String>emptyList()`) puts the file in `parse_status: error`, and error recovery reads each such statement as a bodiless method declaration. Fixture f9 mints bogus callables `U.id` (line 4) and `U.emptyList` (line 5), both tagged `abstract`, and records no call.
+- **Explicit type arguments**: a call with explicit type arguments (`this.<String>id("a")`, `T.<String>make()`, `Collections.<String>emptyList()`) parses (`parse_status: ok`, since 0.14.1) and is recorded under its bare name; before 0.14.1 it put the file in `parse_status: error` and error recovery minted bogus `abstract` callables (fixture f9).
 - **Re-parse or fallback**: none. A file with errors is extracted anyway.
 - **Depth skip**: shared by every language (`MAX_TREE_DEPTH` = 4000, `SkipReason::TooDeep`).
 - **Minified or long-line handling**: no `max_line_bytes` override; the generic locals rule (no locals in a file with a line over 2,000 bytes) applies.
@@ -89,7 +89,6 @@ Supported shapes (fixture f1 unless stated):
 Not supported, or partial:
 
 - **Calling a closure variable**: `lam(3)` with `lam` a field is `<external>::lam` under `--include-external` (f1 line 58). A local closure `def helper = { 1 }; helper()` is `shadowed-by-local` (f7 line 11).
-- **Explicit type arguments** (`obj.<T>m()`) break the parse and record no call (§01, f9).
 - **Operator calls** (`a + b` to `plus`, `a[i]` to `getAt`, `obj()` to `call`) are not recorded.
 - **Registrar arguments**: none.
 
@@ -324,17 +323,16 @@ What forces **medium**:
 ## 16. Known gaps & limitations
 
 1. **Closures are never callables**, and script, `.gradle`, Jenkinsfile bodies have no enclosing callable: their calls are `no-enclosing-callable` (f1, f5).
-2. **Explicit type arguments** (`obj.<T>m()`) break the parse and mint bogus `abstract` callables (f9).
-3. **Imports**: `as` aliases are recorded but not read by the JVM import arm; wildcard `.*` imports are recorded without the `*`; default imports are not modelled; no `FileFacts::packages`; no `external-module` refusal, which produced a wrong medium edge to an unrelated workspace method (f1 line 48).
-4. **Typing**: parameters, constructions, casts (`(T)` and `as`), declared return types and call-result locals (weak) only. Typed locals (`Dog d = …`, `def d = new Dog()`), typed fields and closure parameters are untyped (f2). No delegate typing.
-5. **Bare calls ignore class scope**: they fan out to unrelated classes (f1 line 40), bind high to an unrelated same-file class's method (f7 line 8), and do not prefer the caller's own class (f7 line 9).
-6. **No `overrides_below`** for typed receivers, and `super` is always medium.
-7. **No JVM-family linking** (lang_family.rs:32 commented out).
-8. **Unmodelled constructs**: anonymous class methods are named under the enclosing class; trait composition, AST-transform codegen, GORM dynamic finders and `metaClass` are not modelled.
-9. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
-10. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
-11. **Construction of a class with no declared constructor** leaves an unresolved `no-candidate-in-file` record (f1 line 44 `new Lib()`, f2 lines 8, 12, 14, 16, f6 line 3); Java leaves none for the same shape (f10).
-12. **Stale rule prose**: the `gradle-task` and `grails` gap strings (rules.rs:5999, 6061) still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`.
+2. **Imports**: `as` aliases are recorded but not read by the JVM import arm; wildcard `.*` imports are recorded without the `*`; default imports are not modelled; no `FileFacts::packages`; no `external-module` refusal, which produced a wrong medium edge to an unrelated workspace method (f1 line 48).
+3. **Typing**: parameters, constructions, casts (`(T)` and `as`), declared return types and call-result locals (weak) only. Typed locals (`Dog d = …`, `def d = new Dog()`), typed fields and closure parameters are untyped (f2). No delegate typing.
+4. **Bare calls ignore class scope**: they fan out to unrelated classes (f1 line 40), bind high to an unrelated same-file class's method (f7 line 8), and do not prefer the caller's own class (f7 line 9).
+5. **No `overrides_below`** for typed receivers, and `super` is always medium.
+6. **No JVM-family linking** (lang_family.rs:32 commented out).
+7. **Unmodelled constructs**: anonymous class methods are named under the enclosing class; trait composition, AST-transform codegen, GORM dynamic finders and `metaClass` are not modelled.
+8. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
+9. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
+10. **Construction of a class with no declared constructor** leaves an unresolved `no-candidate-in-file` record (f1 line 44 `new Lib()`, f2 lines 8, 12, 14, 16, f6 line 3); Java leaves none for the same shape (f10).
+11. **Stale rule prose**: the `gradle-task` and `grails` gap strings (rules.rs:5999, 6061) still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`.
 
 The plugin's 13 inline tests (groovy.rs:594-954) cover method pointers, string-named methods, packages, every call form, continued chains, imports, closures, script functions, empty and malformed input, `abstract` tagging, constructors and call-result locals; `groovy_next.rs` pins the grammar's shapes.
 
@@ -342,7 +340,7 @@ The plugin's 13 inline tests (groovy.rs:594-954) cover method pointers, string-n
 
 | section | support | note |
 |---|---|---|
-| 01 Detection & parsing | partial | `.groovy`/`.gradle` only; no shebang, `.gvy`/`.gsh` or Jenkinsfile; vendored dekobon grammar parses idiomatic Groovy; explicit type arguments still error |
+| 01 Detection & parsing | partial | `.groovy`/`.gradle` only; no shebang, `.gvy`/`.gsh` or Jenkinsfile; vendored dekobon grammar parses idiomatic Groovy, explicit type arguments included |
 | 02 Callables extracted | good | methods, constructors, traits, records, annotation types, string-named and script methods; no closures or script body; anonymous classes mis-scoped |
 | 03 Call-site forms | good | parenthesised and command calls, constructions, `this(…)`/`super(…)`, `?.`/`*.`, quoted names, method pointers, arity; no operators, closure-variable calls or type-argument calls |
 | 04 Imports & module resolution | partial | single and static imports work; `as` aliases and wildcards broken; no packages, external-module refusal or JVM family |

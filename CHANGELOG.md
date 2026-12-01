@@ -9,6 +9,129 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-01
+
+A Groovy parsing release. The vendored Groovy grammar moves to upstream
+`dekobon/tree-sitter-groovy` release v0.7.0 plus the head of upstream
+PR #132 (open upstream). **No other language's parser, plugin or resolver
+changes.** The Groovy graph changes in two corpus repositories (see
+*Compatibility*).
+
+### Fixed
+
+> **These defects shipped in 0.14.0 and earlier releases.** Each affected
+> Groovy files. Some put the file into `parse_status: error`. Others
+> produced a wrong tree with no `ERROR` node, so nothing in the audit
+> showed the problem. If you analyze Groovy or Gradle code, re-run it.
+>
+> - **A call with explicit type arguments broke the parse and created
+>   callables that do not exist.** Examples: `this.<String>id("a")`,
+>   `T.<String>make()`, `Collections.<String>emptyList()`. Error recovery
+>   read each such statement as a bodiless method declaration, created a
+>   bogus callable tagged `abstract` (`U.id`, `U.emptyList`), and recorded
+>   no call. The call now parses and is recorded under its bare name. The
+>   form is also accepted in a parenthesis-free call's receiver.
+> - **A script field with a modifier other than `final` failed to parse.**
+>   Examples: `@Field static String FOO`, `@Field private static final int
+>   Z = 4`, `static def x = 1`. It is now a `field_declaration`.
+>   `final String s = 'a'` alone is still a local.
+> - **A method with no `def`, no return type and no body ended in an
+>   `ERROR` that ran into the next member.** Examples: `protected abstract
+>   search()`, an interface's `@Option flag4()`. It is now a
+>   `method_declaration` in class and record bodies. In an `enum` body
+>   `@A f()` can also be a constant, so that case is unchanged.
+> - **`def` followed by a return type was misread** (`def static String
+>   m()`, `def final String toString()`, `def @A <T> T first(xs)`). These
+>   methods now parse as such, so calls cgg used to guess by name bind
+>   through a type or within the same file.
+> - **A name alone on its line took the literal on the next line as its
+>   argument.** `foo`, then `1` on the next line, parsed as `foo(1)`. They
+>   are now two statements, as Groovy reads them (upstream PR #129).
+
+Other trees the new grammar corrects:
+
+| Form | Before | Now |
+| --- | --- | --- |
+| Type annotations on a supertype (`extends @Marked Object`, `implements @A I`) | parse error | annotation on the supertype |
+| Modifiers and annotations after `def`/`var` (`def @A x = 1`, `def f(def @A x)`, `for (def @A x in xs)`, `def static (a, b) = l`) | parse error or a different tree | declaration with its modifiers |
+| A string or number key in a parenthesis-free call (`foo 1: 'a'`) | number key not accepted | named argument |
+| An assignment whose value is a parenthesis-free call, inside a list or argument (`[x = foo 'a': 1]`) | map entry keyed by `x = foo 'a'` | assignment; `foo` gets `'a': 1`, as Groovy does |
+| A `/` after the `)` of a condition or parameter list, or after a block's `}` | could open a slashy string | division |
+| `try (def final r = open())`, `catch (def final e)` | parse error | resource or catch parameter |
+| A reparse after editing near `_def_modifier`/`_var_modifier` (upstream #128) | could differ from a parse from scratch | identical |
+
+cgg never reparses incrementally, so the last row did not affect cgg
+output; it is listed because the vendored grammar is the one upstream
+PR #132 proposes.
+
+### Changed
+
+- **Vendored Groovy grammar source.** The grammar now comes from branch
+  `fix/script-field-modifiers` of the `NeuralNotwerk/tree-sitter-groovy`
+  fork, commit `50bfd10`: upstream v0.7.0 (`fc6c8f5`) plus the two commits
+  of upstream PR #132. 0.14.0 vendored `59095a0` (`cgg/vendor-0.14.0`).
+  The `tree_sitter_groovy_dekobon*` symbol rename is applied as before;
+  `vendor/groovy/PROVENANCE.md` records the source, the per-change commits
+  and the refresh steps.
+- **Why not v0.7.0 as released.** Its error recovery on a script-level
+  `@Field static …` is much worse than the grammar 0.14.0 vendored:
+  unresolved call sites in one corpus Hubitat app went from 1,200 to
+  2,309. PR #132 fixes that construct.
+- `dev_docs/languages/groovy.md` no longer lists explicit type arguments
+  as a parse failure or known gap.
+
+### Compatibility
+
+A patch release under the project's versioning policy: a bugfix to an
+existing parser. **The default graph changes for Groovy only.**
+
+- Over 23,237 real Groovy files (the cgg corpus plus apache/groovy,
+  grails-core and spock):
+  - against v0.7.0, 122 more files parse without an `ERROR` and none
+    newly errors; `ERROR` bytes fall from 54,640 to 24,208 and `MISSING`
+    nodes from 426 to 404;
+  - against the grammar 0.14.0 vendored, 238 more files parse without an
+    `ERROR`; 29 trees without an `ERROR` change, 26 by upstream PR #128
+    and 3 by upstream PR #129.
+- Over the 486-repository release comparison, the graph changes in two
+  repositories, both Groovy:
+  - `groovy-gradle`: 142,406 → 142,408 callables, 385,821 → 385,807 edges
+    (45 out, 31 in), unresolved sites 339,302 → 339,268. Typed or
+    same-file bindings replace by-name guesses, through `def Type m()`
+    methods and `Type.<T>m()` calls.
+  - `app-saplib-jenkins`: 8,978 → 8,982 callables, 28,420 → 28,425 edges
+    (5 in), unresolved sites 6,528 → 6,526.
+- Dead-code findings move with the callables: `groovy-gradle` 40,205 →
+  40,203, `app-saplib-jenkins` 1,173 → 1,177. Groovy files that used to
+  contain the bogus `abstract` callables described above lose them, so
+  `--write-roots` baselines and dead-code reports that listed them will
+  differ.
+- The code diff touches only `crates/cgg-lang/vendor/groovy/`, version
+  numbers and the regenerated `crates/cgg-node/index.js`.
+
+### Performance
+
+Paired comparison (`scripts/compare-release.py`, `--jobs 1`) against
+0.14.0 over all 486 corpus repositories (total budget 7,200 s; all 486
+measured): total wall 467.3 s → 469.2 s (+0.4%), median per-repo delta
++0.1%, 238 of 486 faster. No repository is outside the max(10%, 1 s)
+runway. The Groovy repositories: groovy-gradle 9,082 → 9,182 ms (+1.1%),
+app-openboxes-grails 1,088 → 1,085 ms, app-libchecker-gradle 486 →
+490 ms, app-streama-grails 415 → 436 ms, app-saplib-jenkins 680 →
+675 ms, app-inovelli-hubitat 145 → 136 ms.
+
+### Not verified
+
+- **Upstream PR #132 is still open.** cgg vendors a branch head, not an
+  upstream release. If upstream changes the PR before merging it, a later
+  cgg will re-vendor or move to the published crate.
+- **Upstream issue #133 is not fixed.** After `var x = 1`, typing `{ }` or
+  `<` at the start of the next line can produce a reparse that differs
+  from a parse from scratch. cgg never reparses incrementally, so it is
+  not affected.
+- **No fuzzing or sanitizer run of the new `parser.c`/`scanner.c`** is
+  recorded for this release.
+
 ## [0.14.0] - 2026-11-25
 
 A framework-coverage release: every P1 item of the 2026-11-25 framework

@@ -10,36 +10,39 @@ The Groovy plugin parses with it (issue #11). It replaced the unmaintained
 before it (`groovy_rewrite.rs`). `src/plugins/groovy_next.rs` pins the
 shapes the old crate rejected.
 
-**Source:** branch `cgg/vendor-0.14.0` of the fork
-[`NeuralNotwerk/tree-sitter-groovy`](https://github.com/NeuralNotwerk/tree-sitter-groovy/tree/cgg/vendor-0.14.0),
-commit `59095a049a72c6d09f6f40693df442f38efe731e`. It is upstream `main` at
-`724a7a6` (after upstream PR #122; the only release, v0.6.0, parses worse)
-with the five branches below merged in this order, each the head revised
-after review and rebased on `724a7a6`, and `src/parser.c` regenerated
-rather than merged:
+**Source:** branch `fix/script-field-modifiers` of the fork
+[`NeuralNotwerk/tree-sitter-groovy`](https://github.com/NeuralNotwerk/tree-sitter-groovy/tree/fix/script-field-modifiers),
+commit `50bfd108fcf7d627faa267f209241980b57e1fd0`, the head of upstream
+PR #132 (open when vendored). It is upstream release v0.7.0 (`fc6c8f5`,
+which carries the five fixes cgg 0.14.0 vendored, upstream
+PRs #127, #128 and #129) plus two commits:
 
-| Change | Upstream | Branch head |
-| --- | --- | --- |
-| `?.@`, `??.@`, `*.@` direct field access | issue #112, PR #115 | `12a30c4` |
-| String keys in parenthesis-free calls (`attributes 'Main-Class': 'a.B'`); the `:` after a string in a ternary's consequence stays the ternary's | issue #113, PR #116 | `8b98a36` |
-| Annotated untyped declarations (`@Field FOO = …`, `@Subject svc = …`) | issue #114, PR #117 | `8963c7c` |
-| Annotations and modifiers in any order (`private @Autowired Foo f`, `public @interface X`, `sealed abstract class W`, `final @A x`, `enum F { A, private @Foo F() {} }` a constructor) | issue #92, PR #120 | `92d0214` |
-| A slashy string spans lines, and may start with a space, where no division may follow (`x = /a` then `b/`); never during error recovery | issue #119, PR #121 | `9025b28` |
+| Change | Commit |
+| --- | --- |
+| Script fields after a modifier other than `final` (`@Field static String FOO`, `static def x = 1`); explicit type arguments after a member access (`Type.<T>of()`, also in a parenthesis-free call's receiver); methods with no body and no return type after annotations or modifiers; type annotations on supertypes; `_def_modifier` and `_var_modifier` inlined, which fixes a reparse that disagreed with a parse from scratch (introduced upstream by #128) | `123157c` |
+| CHANGELOG, SPECIFICATION and divergences for the above | `50bfd10` |
 
-One commit on top (`59095a0`) re-pins the expected tree of the corpus
-test "A slash during error recovery opens no slashy string across lines"
-(#121), which changes once #117 is merged too: the recovery holds one
-`ERROR` instead of two. The previous vendored commit was `7d525a3`
-(upstream `eeb38537` plus the pre-review PR heads), still the head of
-the fork's `cgg/vendor` branch.
+v0.7.0 as released is not vendored because its error recovery on a
+script-level `@Field static …` (a gap since before #120) is much worse
+than the previous vendored commit's: unresolved call sites in one corpus
+Hubitat app went from 1,200 to 2,309.
 
-Over 21,667 real Groovy files (the cgg corpus plus apache/groovy,
-grails-core and spock), this commit has 147 more error-free files than
-upstream `main` at `724a7a6` (21,009 → 21,156; the sum of the five PRs
-measured alone) and none newly erroring; 4 files that already had an
-`ERROR` have a longer one (PR #120's documented cases). Against the
-previous vendored commit `7d525a3` it changes 5 trees, all in files that
-already had an `ERROR`, 3 with shorter ones.
+Over 23,237 real Groovy files (the cgg corpus plus apache/groovy,
+grails-core and spock), this commit has 122 more error-free files than
+v0.7.0 and none newly erroring; `ERROR` bytes fall from 54,640 to
+24,208 and `MISSING` nodes from 426 to 404. Against the previous
+vendored commit (`59095a0`, branch `cgg/vendor-0.14.0`) it has 238 more
+error-free files; 29 trees without an `ERROR` change, 26 by upstream
+PR #128 and 3 by upstream PR #129 (a line break ends a parenthesis-free call
+before a literal on the next line). Over the 32 corpus repositories with
+Groovy, the cgg graph changes in two: `groovy-gradle` (45 edges out, 31
+in: `def Type m()` methods and `Type.<T>m()` calls now read as such, so
+by-name guesses give way to typed or same-file bindings) and
+`app-saplib-jenkins` (5 edges in).
+
+Not fixed (upstream issue #133): a reparse after typing `{ }` or `<` at
+the start of the line after `var x = 1` can differ from a parse from
+scratch. cgg never reparses incrementally, so it is not affected.
 
 **Local patch** (applied to the generated C, not to `grammar.js`): every
 exported symbol is renamed from `tree_sitter_groovy*` to
