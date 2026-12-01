@@ -48,6 +48,9 @@ impl LanguagePlugin for JavaPlugin {
             bases: Vec::new(),
         };
         w.walk(tree.root_node());
+        // Members Lombok and the compiler generate (accessors, builders,
+        // a record's accessors): call targets the source never writes.
+        super::java_lombok::synthesize(tree.root_node(), source, &mut facts);
         let mut out = facts;
         if ctx.deadcode_signals {
             out.unreachable =

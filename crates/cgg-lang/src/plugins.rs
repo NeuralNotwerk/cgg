@@ -25,6 +25,7 @@ mod groovy_next;
 pub mod haskell;
 pub mod hcl;
 pub mod java;
+mod java_lombok;
 pub mod javascript;
 pub mod julia;
 pub mod kivy;
