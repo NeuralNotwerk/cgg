@@ -23326,6 +23326,74 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // AngularJS 1.x: the injector instantiates what a module registers
+    // (`app.controller('C', ['$http', function C($http) {…}])`), and
+    // `run`/`config` blocks run at bootstrap. Detected by the
+    // `angular.module(…)` call (the global `angular`, usually never
+    // imported) or an `angular` import. Templates (`ng-click`) and the
+    // string-named dependency injection are not read.
+    RuleSpec {
+        id: "angularjs",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["angular"],
+        detect_paths: NONE,
+        detect_calls: &["angular.module"],
+        attributes: NONE,
+        registrars: &[
+            "controller",
+            "directive",
+            "component",
+            "factory",
+            "service",
+            "provider",
+            "filter",
+            "config",
+            "run",
+            "decorator",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // AngularJS 1.x: the injector instantiates what a module registers
+    // (`app.controller('C', ['$http', function C($http) {…}])`), and
+    // `run`/`config` blocks run at bootstrap. Detected by the
+    // `angular.module(…)` call (the global `angular`, usually never
+    // imported) or an `angular` import. Templates (`ng-click`) and the
+    // string-named dependency injection are not read.
+    RuleSpec {
+        id: "angularjs",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["angular"],
+        detect_paths: NONE,
+        detect_calls: &["angular.module"],
+        attributes: NONE,
+        registrars: &[
+            "controller",
+            "directive",
+            "component",
+            "factory",
+            "service",
+            "provider",
+            "filter",
+            "config",
+            "run",
+            "decorator",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "angular",
         language: "typescript",
@@ -24157,6 +24225,28 @@ pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
 /// otherwise label every other library's registrations as its own.
 /// Starlette's `Route`/`add_route` read case-insensitively as Playwright's
 /// `context.route(…)` and aiohttp's `router.add_route(…)`.
+/// Registrar verbs that are ordinary method names elsewhere in their
+/// language (`arr.filter(fn)`, Angular 2+'s `Component({…})`), admitted
+/// at extraction only in their framework's shape: a string name as the
+/// first argument (`app.filter('checkmark', fn)`), or for the verbs in
+/// the second list, which take no name, a call chained off `.module(…)`
+/// (`angular.module('m').run(fn)`). As (languages, named verbs,
+/// module-chained verbs).
+pub const NAMED_REGISTRATION_VERBS: &[(&[&str], &[&str], &[&str])] = &[(
+    &["javascript", "typescript"],
+    &[
+        "controller",
+        "directive",
+        "component",
+        "factory",
+        "service",
+        "provider",
+        "filter",
+        "decorator",
+    ],
+    &["config", "run"],
+)];
+
 pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
@@ -24164,6 +24254,7 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             "mcp-go" | "mcp-go-hooks" | "mcp-go-sdk" | "mcp-go-sdk-middleware",
             "go"
         ) | ("starlette", "python")
+            | ("angularjs", "javascript" | "typescript")
     )
 }
 

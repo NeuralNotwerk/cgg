@@ -3567,17 +3567,17 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 | --- | --- | --- | --- |
 | P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | open |
 | P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | open |
-| P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | open |
-| P3-0 | Private RPC user-rule docs | docs | open |
-| P1-1 | Lombok synthetic members | patch | open |
-| P1-2 | Lambda handlers in SAM/CFN/serverless.yml | minor (new config read) | open |
+| P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | rule done (7893004d); Razor, `View()` edges open |
+| P3-0 | Private RPC user-rule docs | docs | done (7893004d) |
+| P1-1 | Lombok synthetic members | patch | done (24468a55), plus records, Kotlin/Scala/C#/Groovy generated members; `lombok.config`, `@Delegate` open |
+| P1-2 | Lambda handlers in SAM/CFN/serverless.yml | minor (new config read) | done; Express-wrapping adapters open |
 | P1-3 | Spring MVC view and exception dispatch | minor (XML read) | open |
 | P1-4 | AWS SSM documents | minor (embedded parse) | open |
 | P1-5 | SQL procedural code | minor (language) | open |
 | P1-6 | AngularJS 1.x, HAML/Pug | rule: patch; HAML: minor | open |
 | P2-1 | React function components | patch | open |
 | P2-2 | Shared-state edges (opt-in) | minor (new flag) | open |
-| P2-3 | Starlette, Tornado, Jupyter, Next.js, inversify, Java initializers, GWT | patch | open |
+| P2-3 | Starlette, Tornado, Jupyter, Next.js, inversify, Java initializers, GWT | patch | Starlette, Tornado, Jupyter done (689e52d5); rest open |
 | P3 | Externals attribution for JS/TS/C# | patch | open |
 
 ## Process

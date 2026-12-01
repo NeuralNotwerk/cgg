@@ -889,13 +889,39 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             cgg_resolve::type_hints::settle_python_member_refs(facts, &field_types);
         });
     }
-    let known_names = build_known_names(&all_facts);
+    // The names a call can be "known" by — defined somewhere in the tree,
+    // so not an external call — per language family. A TypeScript
+    // `@Input()` from `@angular/core` is not made in-tree by a Java record
+    // named `Input`; only languages that call each other's definitions
+    // directly share names (`known_family`).
+    let known_names_by_family: HashMap<String, std::collections::HashSet<String>> = {
+        let mut by: HashMap<String, Vec<&FileFacts>> = HashMap::new();
+        for f in &all_facts {
+            by.entry(known_family(&f.language)).or_default().push(f);
+        }
+        by.into_iter()
+            .map(|(fam, fs)| (fam, build_known_names_of(&fs)))
+            .collect()
+    };
+    let empty_known: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Hoisted out of the per-file loop below. It was rebuilt for every
-    // file from the same `known_names`, which is O(files x names) — on
-    // netbox that is 1,273 files times ~10,000 names, rebuilt 1,273
-    // times to produce the identical set each pass.
-    let known_refs: std::collections::HashSet<&str> =
-        known_names.iter().map(|s| s.as_str()).collect();
+    // file from the same names, which is O(files x names) — on netbox that
+    // is 1,273 files times ~10,000 names, rebuilt 1,273 times to produce
+    // the identical set each pass.
+    let known_refs_by_family: HashMap<&str, std::collections::HashSet<&str>> =
+        known_names_by_family
+            .iter()
+            .map(|(fam, names)| {
+                (fam.as_str(), names.iter().map(|s| s.as_str()).collect())
+            })
+            .collect();
+    let empty_refs: std::collections::HashSet<&str> =
+        empty_known.iter().map(|s| s.as_str()).collect();
+    let known_refs_for = |lang: &str| {
+        known_refs_by_family
+            .get(known_family(lang).as_str())
+            .unwrap_or(&empty_refs)
+    };
     // A Clojure file also knows the `letfn` functions it defines outside
     // any callable (WS37): a call of one in the form's body has no caller,
     // and stays a top-level invocation (a dead-code root) instead of
@@ -926,7 +952,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 .map(|d| d.simple_name.as_str())
                 .collect();
             (!toplevel.is_empty()).then(|| {
-                let mut k = known_refs.clone();
+                let mut k = known_refs_for(&f.language).clone();
                 k.extend(toplevel);
                 (f.file, k)
             })
@@ -953,7 +979,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 let aliases = FileAliases::from_facts(facts);
                 let mut per_file_aliases = std::collections::HashMap::new();
                 per_file_aliases.insert(facts.file, aliases);
-                let known = known_refs_by_file.get(&facts.file).unwrap_or(&known_refs);
+                let known = known_refs_by_file
+                    .get(&facts.file)
+                    .unwrap_or_else(|| known_refs_for(&facts.language));
                 let classified = classify_external(
                     outcome.unresolved,
                     known,
@@ -2533,6 +2561,33 @@ fn deploy_templates(
             })
         })
         .collect()
+}
+
+/// The languages that call each other's definitions by plain name and so
+/// share "known" names for external classification: JS/TS, the C family
+/// with assembly, the JVM languages, .NET and Python with Kivy. Every other language is
+/// its own family.
+fn known_family(lang: &str) -> String {
+    match lang {
+        "javascript" | "typescript" => "js",
+        // Assembly is glued to C: its calls and `.word` tables name C
+        // functions directly.
+        "c" | "cpp" | "objc" | "cuda" | "asm" => "c",
+        "java" | "kotlin" | "scala" | "groovy" => "jvm",
+        "csharp" | "fsharp" => "dotnet",
+        "python" | "kivy" => "python",
+        other => other,
+    }
+    .to_string()
+}
+
+/// [`build_known_names`] over a subset of the files.
+fn build_known_names_of(facts: &[&FileFacts]) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    for f in facts {
+        names.extend(build_known_names(std::slice::from_ref(*f)));
+    }
+    names
 }
 
 fn read_file(path: &std::path::Path) -> Result<Vec<u8>> {

@@ -179,8 +179,10 @@ pub(crate) fn last_segment(path: &str) -> &str {
         .into_iter()
         .chain(p.rfind(['.', '/', '>', '\\']).map(|i| i + 1))
         .max();
+    // A chain split across lines (`angular.\n  module('m').\n  component`)
+    // leaves the line break and indent in front of the segment.
     match cut {
-        Some(i) if i < p.len() => &p[i..],
+        Some(i) if i < p.len() => p[i..].trim_start(),
         _ => p,
     }
 }
@@ -201,6 +203,41 @@ pub(crate) fn admits(ctx: &crate::ExtractCtx<'_>, context: &str) -> bool {
     context
         .split('.')
         .all(|seg| ctx.is_harness_verb(seg.trim()))
+}
+
+/// Whether a call to a verb of [`cgg_core::frameworks::rules::NAMED_REGISTRATION_VERBS`]
+/// has its framework's shape: a string first argument, or (for the
+/// module-chained verbs) a callee chained off `.module(…)`. Every other
+/// verb passes.
+pub(crate) fn named_registration_ok(
+    language: &str,
+    context: &str,
+    call: Node,
+    source: &[u8],
+) -> bool {
+    // Registrar verbs are admitted case-insensitively, so `Component({…})`
+    // reaches here as the verb `component`.
+    let verb = last_segment(context).to_ascii_lowercase();
+    let verb = verb.as_str();
+    for (langs, named, chained) in cgg_core::frameworks::rules::NAMED_REGISTRATION_VERBS {
+        if !langs.contains(&language) {
+            continue;
+        }
+        if chained.contains(&verb) {
+            return context.contains(".module(");
+        }
+        if named.contains(&verb) {
+            let first = arguments_of(call).and_then(|a| {
+                let mut c = a.walk();
+                a.named_children(&mut c).next()
+            });
+            return first.is_some_and(|f| {
+                matches!(f.kind(), "string" | "template_string")
+                    && !unquote(f.utf8_text(source).unwrap_or("")).is_empty()
+            });
+        }
+    }
+    true
 }
 
 /// Find the argument-list node of a call.
@@ -270,6 +307,11 @@ pub(crate) fn is_registration_shape(call: Node, source: &[u8]) -> Option<String>
                 options_handlers(*n, 0, &mut found);
                 !found.is_empty()
             })
+            // An AngularJS dependency-injection array: `['$http', fn]`.
+            || (n.kind() == "array" && {
+                let mut ac = n.walk();
+                n.named_children(&mut ac).any(|e| is_closure(e))
+            })
     });
     if !has_closure && trailing_block(call).is_none() {
         return None;
@@ -309,6 +351,12 @@ pub(crate) fn inline_closures<'t>(call: Node<'t>) -> Vec<Node<'t>> {
             // An options object's handlers.
             if arg.kind() == "object" {
                 options_handlers(arg, 0, &mut out);
+            }
+            // An AngularJS dependency-injection array, whose last element
+            // is the function: `['$http', function Ctrl($http) {…}]`.
+            if arg.kind() == "array" {
+                let mut ac = arg.walk();
+                out.extend(arg.named_children(&mut ac).filter(|e| is_closure(*e)));
             }
             // Swift's labelled slot (`handler: { … }`).
             if arg.kind() == "value_argument" {
@@ -563,7 +611,9 @@ pub(crate) fn capture(
     // this gate every `foo(x)` in the tree pays for an argument scan and
     // contributes an inert record — measured on TypeORM that was the
     // whole of a 74% slowdown.
-    if !admits(ctx, context) {
+    if !admits(ctx, context)
+        || !named_registration_ok(ctx.language, context, call, source)
+    {
         return out;
     }
     let _s = cgg_core::profile::span("extract::registrar-capture");

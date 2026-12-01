@@ -172,6 +172,13 @@ impl<'a> JsWalker<'a> {
     /// The registrar a callee written through a file-level alias stands
     /// for; the callee itself otherwise.
     fn registrar_context(&self, callee: String) -> String {
+        // A chain split across lines (`angular.\n  module('m').\n
+        // component`) is the same callee as the one-line form.
+        let callee = if callee.contains(char::is_whitespace) {
+            callee.split_whitespace().collect::<String>()
+        } else {
+            callee
+        };
         match self.registrar_aliases.get(&callee) {
             Some(target) => target.clone(),
             None => callee,
@@ -325,8 +332,9 @@ impl<'a> JsWalker<'a> {
                 self.walk_children(node);
                 return;
             }
-            "return_statement" | "pair" => {
+            "return_statement" | "pair" | "array" => {
                 // return function name() {...} OR { key: function name() {...} }
+                // OR ['$http', function Ctrl($http) {...}] (AngularJS DI)
                 self.extract_named_fn_child(node);
                 self.walk_children(node);
                 return;
@@ -1713,7 +1721,14 @@ impl<'a> JsWalker<'a> {
         // registration. Gating on the verb is what keeps a test suite
         // from minting a synthesized handler per block — four thousand
         // of them on TypeORM, none of which any rule could use.
-        if !super::registrar::admits(&self.ctx, &context) {
+        if !super::registrar::admits(&self.ctx, &context)
+            || !super::registrar::named_registration_ok(
+                self.ctx.language,
+                &context,
+                node,
+                self.source,
+            )
+        {
             return;
         }
         let Some(route) = super::registrar::is_registration_shape(node, self.source)
@@ -1732,22 +1747,39 @@ impl<'a> JsWalker<'a> {
                 self.minted_methods.insert(closure.start_byte() as u32);
             }
             let line = (closure.start_position().row as u32) + 1;
-            let simple = format!("handler_at_{line}");
-            let qn = self.qn(&simple);
-            let (sl, el) = line_range(closure);
-            self.facts.definitions.push(DefRecord {
-                simple_name: simple.clone(),
-                qualified_name: qn,
-                variant: DefVariant::NamedClosure,
-                start_line: sl,
-                end_line: el,
-                start_byte: closure.start_byte() as u32,
-                end_byte: closure.end_byte() as u32,
-                signature_hint: super::extract_signature(self.text(closure)),
-                visibility: String::new(),
-                attributes: vec!["synthetic".to_string()],
-                ..Default::default()
-            });
+            // A named function expression (`function List(req, res) {}`,
+            // AngularJS's `['$http', function Ctrl($http) {}]`) is already
+            // a definition under its own name (`extract_named_fn_args`,
+            // `extract_named_fn_child`): the registration names it, and a
+            // `handler_at_<line>` copy would only duplicate it.
+            let own_name = matches!(
+                closure.kind(),
+                "function_expression" | "function" | "generator_function"
+            )
+            .then(|| closure.child_by_field_name("name"))
+            .flatten()
+            .map(|n| self.text(n).to_string())
+            .filter(|n| !n.is_empty());
+            let simple = own_name
+                .clone()
+                .unwrap_or_else(|| format!("handler_at_{line}"));
+            if own_name.is_none() {
+                let qn = self.qn(&simple);
+                let (sl, el) = line_range(closure);
+                self.facts.definitions.push(DefRecord {
+                    simple_name: simple.clone(),
+                    qualified_name: qn,
+                    variant: DefVariant::NamedClosure,
+                    start_line: sl,
+                    end_line: el,
+                    start_byte: closure.start_byte() as u32,
+                    end_byte: closure.end_byte() as u32,
+                    signature_hint: super::extract_signature(self.text(closure)),
+                    visibility: String::new(),
+                    attributes: vec!["synthetic".to_string()],
+                    ..Default::default()
+                });
+            }
             self.facts.references.push(RefRecord {
                 property_read: false,
                 arg_labels: Vec::new(),

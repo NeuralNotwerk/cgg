@@ -139,18 +139,20 @@ impl<'a> ScopedSimple<'a> {
     /// scoped answer, so counting stops at `cap + 1`).
     #[cfg(test)]
     fn get_capped(&self, name: &str, cap: usize) -> Option<Vec<CallableId>> {
-        self.get_capped_by(name, cap, |c| c)
+        self.get_capped_by(name, cap, |_| None::<()>)
     }
 
     /// As [`Self::get_capped`], counting toward `cap` one per distinct
-    /// `(file, callee(c))`: the overloads of one callee (one file, one
-    /// qualified name) are one candidate, as everywhere else in the
-    /// resolver. A class with nine constructors is one callee, not nine.
+    /// `(file, k)` for the definitions where `callee` gives a key `k`
+    /// (the overloads of one callee, one file and one qualified name, are
+    /// one candidate: a class with nine constructors is one callee, not
+    /// nine) and one per entry where it gives `None`, as the plain cap
+    /// does.
     fn get_capped_by<K: Eq + std::hash::Hash>(
         &self,
         name: &str,
         cap: usize,
-        callee: impl Fn(CallableId) -> K,
+        callee: impl Fn(CallableId) -> Option<K>,
     ) -> Option<Vec<CallableId>> {
         let index = self.index?;
         if self.fragments.is_empty() {
@@ -161,18 +163,22 @@ impl<'a> ScopedSimple<'a> {
         let mut out = Vec::new();
         let mut callees: std::collections::HashSet<(u32, K)> =
             std::collections::HashSet::new();
+        let mut counted = 0usize;
         for (pos, cid) in defs {
             let hit = *matched.entry(*pos).or_insert_with(|| {
                 let path = index.files[*pos as usize].1.as_str();
                 self.fragments.iter().any(|f| path.contains(f.as_str()))
             });
             if hit {
-                let key = (*pos, callee(*cid));
-                if !callees.contains(&key) {
-                    if callees.len() == cap {
+                let new_candidate = match callee(*cid) {
+                    Some(k) => callees.insert((*pos, k)),
+                    None => true,
+                };
+                if new_candidate {
+                    if counted == cap {
                         return None;
                     }
-                    callees.insert(key);
+                    counted += 1;
                 }
                 out.push(*cid);
             }
@@ -6874,8 +6880,19 @@ fn try_resolve_ref(
         // gap where the plugin omits the module prefix from
         // qualified_name. Cap candidates at 8 callees to bound noise
         // (an overload set is one).
+        // In an overloading language one qualified name in one file is one
+        // callee however many overloads it has (`one_method`); a clause
+        // language's clauses and every other language's definitions count
+        // one each, as before: there the cap is what keeps a bare name off
+        // same-named helpers of every module an import prefix covers.
+        let overloads = crate::intra_file::binds_same_name_set(lang)
+            && !crate::intra_file::is_clause_language(lang);
         if let Some(cids) = scoped_simple.get_capped_by(&r.name, 8, |c| {
-            graph.callables.get(&c).map(|n| n.qualified_name.clone())
+            if overloads {
+                graph.callables.get(&c).map(|n| n.qualified_name.clone())
+            } else {
+                None
+            }
         }) {
             // FINDINGS A6: only what a bare name can reach from here.
             let reach: Vec<CallableId> = cids

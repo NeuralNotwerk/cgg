@@ -260,7 +260,7 @@ APPS=(
     "app-arduinoagent-goa|https://github.com/arduino/arduino-create-agent.git|gin,net-http,~cocoa-delegate,~go-encoding,~py-signal,~uikit-appdelegate,~uikit-lifecycle,~goa"
     "app-concordium-gotham|https://github.com/Concordium/concordium-node.git|ffi-export,rust-std-traits,~hspec,~gotham"
     "app-sdwebui-gradio|https://github.com/AUTOMATIC1111/stable-diffusion-webui.git|fastapi,py-context-manager,py-signal,py-threading,torch,~py-argparse,~pydantic,~gradio"
-    "app-streama-grails|https://github.com/streamaserver/streama.git|~grails"
+    "app-streama-grails|https://github.com/streamaserver/streama.git|~grails,angularjs"
     "app-toiletmap-yoga|https://github.com/public-convenience-ltd/toiletmap.git|~react,~graphql-yoga"
     "app-terminus-hanami|https://github.com/usetrmnl/terminus.git|rails,sidekiq,~hanami"
     "app-aiproxy-hangfire|https://github.com/unfish/AI_Proxy_United.git|aspnet-mvc,ef-core,~aspnet-minimal,~csharp-disposable,~rust-std-traits,~hangfire"

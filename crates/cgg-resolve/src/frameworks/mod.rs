@@ -318,6 +318,14 @@ impl Detection {
                 })
                 .map(|r| r.name.as_str())
                 .collect();
+            // `angular.module`: a `detect_calls` entry with a receiver
+            // matches only calls through that receiver.
+            let qualified_calls: HashSet<String> = f
+                .references
+                .iter()
+                .filter(|r| !r.receiver_hint.is_empty())
+                .map(|r| format!("{}.{}", r.receiver_hint, r.name))
+                .collect();
 
             // Which rules this file's imports could possibly match,
             // looked up rather than scanned. The table went from 51
@@ -390,7 +398,13 @@ impl Detection {
                 }
                 if !hit {
                     let calls = rules::detect_calls_for(&rule.id, &rule.language);
-                    hit = calls.iter().any(|c| call_names.contains(c));
+                    hit = calls.iter().any(|c| {
+                        if c.contains('.') {
+                            qualified_calls.contains(*c)
+                        } else {
+                            call_names.contains(c)
+                        }
+                    });
                 }
                 // A class declared with one of the rule's bases written
                 // namespace-qualified (`class Weather < RubyLLM::Tool`) is

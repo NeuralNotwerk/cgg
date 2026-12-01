@@ -375,6 +375,53 @@ fn jupyter_server_handlers_and_extension_hooks_are_entries() {
     );
 }
 
+/// AngularJS 1.x: what a module registers (a controller in a DI array,
+/// a component's controller, a factory, a `run` block chained off
+/// `.module(…)`) is a lifecycle entry, whatever the line breaks in the
+/// chain. A named function keeps its own name.
+#[test]
+fn angularjs_registrations_are_entries() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app.js",
+        "angular.module('app', []);\n\
+         angular.module('app').controller('ListCtrl', ['$scope', function ListCtrl($scope) {}]);\n\
+         angular.\n  module('app').\n  component('detail', {\n    controller: ['$x', function DetailController($x) {}]\n  });\n\
+         angular.module('app').factory('Phone', ['$resource', function ($resource) { return 1; }]);\n\
+         angular.module('app').run(function boot($rootScope) {});\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    for entry in [
+        "lifecycle::angularjs::controller('ListCtrl')",
+        "lifecycle::angularjs::component('detail')",
+        "lifecycle::angularjs::factory('Phone')",
+        "lifecycle::angularjs::boot ",
+    ] {
+        assert!(g.contains(entry), "{entry}:\n{g}");
+    }
+    assert!(g.contains("DetailController"), "{g}");
+}
+
+/// The same verbs in their ordinary meanings are not registrations:
+/// `arr.filter(fn)`, Angular 2+'s `Component({…})`, `runner.run(fn)`.
+#[test]
+fn angularjs_verbs_in_other_shapes_mint_nothing() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app.js",
+        "angular.module('app', []);\n\
+         const xs = [1, 2].filter(x => x > 1);\n\
+         function Component(o) { return o; }\n\
+         Component({ providers: [{ useExisting: forwardRef(() => 1) }] });\n\
+         runner.run(() => 1);\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    assert!(!g.contains("angularjs::"), "{g}");
+    assert!(!g.contains("handler_at_"), "no closure is minted:\n{g}");
+}
+
 #[test]
 fn shape_a_php_symfony_attribute_is_captured() {
     let tmp = TempDir::new().unwrap();
