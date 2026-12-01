@@ -43,7 +43,28 @@ pub struct Unmatched {
 }
 
 /// The entries `templates` name, and the handlers that name nothing.
-pub fn entries(graph: &Graph, templates: &[DeployTemplate]) -> (Vec<FrameworkEntry>, Vec<Unmatched>) {
+pub fn entries(
+    graph: &Graph,
+    facts: &[cgg_core::FileFacts],
+    templates: &[DeployTemplate],
+) -> (Vec<FrameworkEntry>, Vec<Unmatched>) {
+    // `export { del as delete }`: the name a handler string uses, by
+    // file, to the local function it exports.
+    let mut renamed: BTreeMap<(String, String), String> = BTreeMap::new();
+    for f in facts {
+        let path = f.path.to_string_lossy().replace('\\', "/");
+        for imp in f.imports.iter().filter(|i| i.kind == "local-export") {
+            // `a, b as c`: one specifier per comma.
+            for (local, exported) in
+                imp.alias.split(',').filter_map(|s| s.split_once(" as "))
+            {
+                renamed.insert(
+                    (path.clone(), exported.trim().to_string()),
+                    local.trim().to_string(),
+                );
+            }
+        }
+    }
     // Callables by (file path, simple name), and by qualified name.
     let paths: BTreeMap<cgg_core::ids::FileId, String> = graph
         .files
@@ -62,14 +83,17 @@ pub fn entries(graph: &Graph, templates: &[DeployTemplate]) -> (Vec<FrameworkEnt
                 .or_default()
                 .push(*id);
         }
-        by_qn.entry(c.qualified_name.as_str()).or_default().push(*id);
+        by_qn
+            .entry(c.qualified_name.as_str())
+            .or_default()
+            .push(*id);
     }
     let mut out = Vec::new();
     let mut unmatched = Vec::new();
     for t in templates {
         let dir = t.path.rsplit_once('/').map_or("", |(d, _)| d);
         for h in &t.handlers {
-            let targets = resolve(h, dir, &by_file, &by_qn, graph);
+            let targets = resolve(h, dir, &by_file, &by_qn, &renamed, graph);
             if targets.is_empty() {
                 if !skipped_runtime(&h.runtime) {
                     unmatched.push(Unmatched {
@@ -82,7 +106,9 @@ pub fn entries(graph: &Graph, templates: &[DeployTemplate]) -> (Vec<FrameworkEnt
             }
             let kind = kind_of(&h.events);
             for id in targets {
-                let Some(c) = graph.callables.get(&id) else { continue };
+                let Some(c) = graph.callables.get(&id) else {
+                    continue;
+                };
                 out.push(FrameworkEntry {
                     framework: h.source.to_string(),
                     kind,
@@ -115,16 +141,30 @@ fn kind_of(events: &[String]) -> TrustKind {
     let network = events.iter().any(|e| {
         matches!(
             e.as_str(),
-            "api" | "httpapi" | "http" | "alb" | "websocket" | "functionurl" | "cloudfrontevent"
-                | "alexaskill" | "iot" | "iotrule" | "cognito" | "cognitouserpool" | "appsync"
+            "api"
+                | "httpapi"
+                | "http"
+                | "alb"
+                | "websocket"
+                | "functionurl"
+                | "cloudfrontevent"
+                | "alexaskill"
+                | "iot"
+                | "iotrule"
+                | "cognito"
+                | "cognitouserpool"
+                | "appsync"
         )
     });
     if network {
         return TrustKind::Network;
     }
-    let schedule_only = events
-        .iter()
-        .all(|e| matches!(e.as_str(), "schedule" | "schedulev2" | "cloudwatchevent" | "eventbridgerule"));
+    let schedule_only = events.iter().all(|e| {
+        matches!(
+            e.as_str(),
+            "schedule" | "schedulev2" | "cloudwatchevent" | "eventbridgerule"
+        )
+    });
     if schedule_only && events.iter().any(|e| e.starts_with("schedule")) {
         return TrustKind::Schedule;
     }
@@ -136,6 +176,7 @@ fn resolve(
     dir: &str,
     by_file: &BTreeMap<(&str, &str), Vec<CallableId>>,
     by_qn: &BTreeMap<&str, Vec<CallableId>>,
+    renamed: &BTreeMap<(String, String), String>,
     graph: &Graph,
 ) -> Vec<CallableId> {
     if skipped_runtime(&h.runtime) {
@@ -163,7 +204,13 @@ fn resolve(
         .copied()
         .collect::<Vec<_>>()
         .join("/");
-    let join = |m: &str| if base.is_empty() { m.to_string() } else { format!("{base}/{m}") };
+    let join = |m: &str| {
+        if base.is_empty() {
+            m.to_string()
+        } else {
+            format!("{base}/{m}")
+        }
+    };
     let mut stems = vec![join(module)];
     // Python names a module with dots: `pkg.handlers.create`.
     if (rt.is_empty() || rt.starts_with("python")) && module.contains('.') {
@@ -181,7 +228,10 @@ fn resolve(
     for stem in &stems {
         for ext in exts {
             let path = format!("{stem}.{ext}");
-            if let Some(ids) = by_file.get(&(path.as_str(), export)) {
+            let local = renamed
+                .get(&(path.clone(), export.to_string()))
+                .map_or(export, String::as_str);
+            if let Some(ids) = by_file.get(&(path.as_str(), local)) {
                 // A top-level export: no owner, or the file's own module
                 // name as owner. A same-named method of a class is not.
                 let top: Vec<CallableId> = ids
@@ -189,8 +239,8 @@ fn resolve(
                     .copied()
                     .filter(|id| {
                         graph.callables.get(id).is_some_and(|c| {
-                            let owner =
-                                crate::names::owner_from_qn(&c.qualified_name).unwrap_or("");
+                            let owner = crate::names::owner_from_qn(&c.qualified_name)
+                                .unwrap_or("");
                             let file_stem = stem.rsplit('/').next().unwrap_or(stem);
                             owner.is_empty()
                                 || owner == file_stem
@@ -208,13 +258,69 @@ fn resolve(
     Vec::new()
 }
 
+/// The coverage rows for template entries: one per (template kind,
+/// language, trust kind), and the handlers no callable answers to as a
+/// gap, so a template the tree cannot satisfy is named, not silent.
+pub fn add_coverage(
+    cov: &mut cgg_core::frameworks::FrameworkCoverage,
+    entries: &[FrameworkEntry],
+    unmatched: &[Unmatched],
+    graph: &Graph,
+) {
+    let mut rows: BTreeMap<(String, String, TrustKind), u32> = BTreeMap::new();
+    for e in entries {
+        if !matches!(
+            e.framework.as_str(),
+            "serverless" | "aws-sam" | "aws-cloudformation"
+        ) {
+            continue;
+        }
+        let lang = graph
+            .callables
+            .get(&e.target)
+            .map(|c| c.language.clone())
+            .unwrap_or_default();
+        *rows.entry((e.framework.clone(), lang, e.kind)).or_default() += 1;
+    }
+    for ((id, language, kind), n) in rows {
+        cov.recognised
+            .push(cgg_core::frameworks::RecognisedFramework {
+                id,
+                language,
+                kind,
+                entries: n,
+            });
+    }
+    let mut gaps: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for u in unmatched {
+        gaps.entry(u.source)
+            .or_default()
+            .push(format!("{} in {}", u.handler, u.template));
+    }
+    for (source, list) in gaps {
+        let shown: Vec<&str> = list.iter().take(8).map(String::as_str).collect();
+        cov.seen_no_rules.push(cgg_core::frameworks::SeenFramework {
+            id: source.to_string(),
+            language: "config".to_string(),
+            files: list.len() as u32,
+            reason: format!(
+                "{} Lambda handler(s) named in deployment templates resolve to no callable in the analyzed tree (code outside the tree, a build output such as dist/, or a handler written in a language cgg does not read): {}{}. Treat each as an entry point by hand.",
+                list.len(),
+                shown.join(", "),
+                if list.len() > shown.len() { ", …" } else { "" }
+            ),
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn kinds_follow_event_sources() {
-        let k = |e: &[&str]| kind_of(&e.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let k =
+            |e: &[&str]| kind_of(&e.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(k(&[]), TrustKind::Network);
         assert_eq!(k(&["httpapi"]), TrustKind::Network);
         assert_eq!(k(&["sqs"]), TrustKind::Queue);

@@ -1227,7 +1227,8 @@ impl<'a> JsWalker<'a> {
     fn export_specifiers(&self, clause: Node) -> String {
         let mut items: Vec<String> = Vec::new();
         let mut c = clause.walk();
-        for spec in clause.children(&mut c) {
+        let kids: Vec<Node> = clause.children(&mut c).collect();
+        for (i, spec) in kids.iter().enumerate() {
             if spec.kind() != "export_specifier" {
                 continue;
             }
@@ -1238,10 +1239,34 @@ impl<'a> JsWalker<'a> {
             if name.is_empty() {
                 continue;
             }
-            match spec.child_by_field_name("alias").map(|n| self.unquote(n)) {
-                Some(alias) if !alias.is_empty() && alias != name => {
-                    items.push(format!("{name} as {alias}"))
-                }
+            // A reserved word as the exported name (`export { del as
+            // delete }`) ends the specifier at `del`; the grammar reads `as
+            // delete` as an ERROR (or bare tokens) after it.
+            let alias = spec
+                .child_by_field_name("alias")
+                .map(|n| self.unquote(n))
+                .filter(|a| !a.is_empty())
+                .or_else(|| {
+                    let next = kids.get(i + 1)?;
+                    let rest = match next.kind() {
+                        // `ERROR "as delete"`.
+                        "ERROR" => self
+                            .text(*next)
+                            .trim()
+                            .strip_prefix("as")?
+                            .trim()
+                            .to_string(),
+                        "as" => self.text(*kids.get(i + 2)?).trim().to_string(),
+                        _ => return None,
+                    };
+                    let ok = !rest.is_empty()
+                        && rest
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+                    ok.then_some(rest)
+                });
+            match alias {
+                Some(alias) if alias != name => items.push(format!("{name} as {alias}")),
                 _ => items.push(name),
             }
         }

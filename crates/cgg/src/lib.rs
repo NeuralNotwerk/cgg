@@ -1460,7 +1460,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let mut framework_out = if opts.no_entry_nodes {
         cgg_resolve::frameworks::FrameworkOutcome::default()
     } else {
-        cgg_resolve::frameworks::detect(&graph, &all_facts, &config.frameworks)
+        let templates = deploy_templates(&outcome.candidates);
+        cgg_resolve::frameworks::detect_with_templates(
+            &graph,
+            &all_facts,
+            &config.frameworks,
+            &templates,
+        )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but
     // mints no node, so the graph loses one `entry` arrow per case.
@@ -2489,6 +2495,44 @@ fn count_lines(bytes: &[u8]) -> u32 {
         n += 1;
     }
     n
+}
+
+/// The deployment templates (SAM, CloudFormation, `serverless.yml`)
+/// among the walked files, in walk order, with the Lambda handlers each
+/// names. A file is read only when its name or extension could be one,
+/// and then only its first 8 KiB until that head names a Lambda function.
+fn deploy_templates(
+    candidates: &[cgg_walk::FileCandidate],
+) -> Vec<cgg_resolve::frameworks::deploy::DeployTemplate> {
+    use std::io::Read;
+    let _s = cgg_core::profile::span("frameworks::deploy-templates");
+    candidates
+        .par_iter()
+        .filter_map(|cand| {
+            let path = &cand.path;
+            let name = path.file_name()?.to_str()?;
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !name.starts_with("serverless.")
+                && !matches!(ext, "yml" | "yaml" | "json" | "template")
+            {
+                return None;
+            }
+            let mut head = vec![0u8; 8 << 10];
+            let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
+            head.truncate(n);
+            if !cgg_lang::deploy::is_candidate(path, &head) {
+                return None;
+            }
+            let bytes = read_file(path).ok()?;
+            let handlers = cgg_lang::deploy::read(path, &bytes);
+            (!handlers.is_empty()).then(|| {
+                cgg_resolve::frameworks::deploy::DeployTemplate {
+                    path: path.to_string_lossy().replace('\\', "/"),
+                    handlers,
+                }
+            })
+        })
+        .collect()
 }
 
 fn read_file(path: &std::path::Path) -> Result<Vec<u8>> {

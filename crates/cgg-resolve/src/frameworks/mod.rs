@@ -26,6 +26,8 @@
 
 pub use cgg_core::frameworks::rules;
 
+pub mod deploy;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rayon::prelude::*;
@@ -59,6 +61,17 @@ pub fn detect(
     graph: &Graph,
     facts: &[FileFacts],
     user_rules: &[FrameworkRule],
+) -> FrameworkOutcome {
+    detect_with_templates(graph, facts, user_rules, &[])
+}
+
+/// [`detect`], plus the Lambda handlers the deployment `templates` name
+/// (`cgg_lang::deploy`).
+pub fn detect_with_templates(
+    graph: &Graph,
+    facts: &[FileFacts],
+    user_rules: &[FrameworkRule],
+    templates: &[deploy::DeployTemplate],
 ) -> FrameworkOutcome {
     let mut all: Vec<FrameworkRule> = user_rules.to_vec();
     all.extend(rules::builtin());
@@ -195,8 +208,15 @@ pub fn detect(
         })
         .collect();
 
+    // Lambda handlers named in deployment templates. Before dedup, so a
+    // template's entry (its function name as route, its event source as
+    // kind) replaces the name-convention match on the same handler.
+    let (deployed, unmatched) = deploy::entries(graph, facts, templates);
+    entries.extend(deployed);
+
     dedup(&mut entries, graph);
-    let coverage = evidence.into_coverage(&all, &entries, graph);
+    let mut coverage = evidence.into_coverage(&all, &entries, graph);
+    deploy::add_coverage(&mut coverage, &entries, &unmatched, graph);
     FrameworkOutcome { entries, coverage }
 }
 

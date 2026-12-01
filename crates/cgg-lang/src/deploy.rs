@@ -19,7 +19,9 @@ use std::path::Path;
 
 use tree_sitter::{Node, Parser};
 
-use crate::plugins::structured::{document_root, get, mapping_entries, scalar_text, unwrap};
+use crate::plugins::structured::{
+    document_root, get, mapping_entries, scalar_text, unwrap,
+};
 
 /// Templates over this size are not read.
 pub const MAX_TEMPLATE_BYTES: usize = 4 << 20;
@@ -163,11 +165,33 @@ fn serverless(top: Node, src: &[u8], out: &mut Vec<DeployHandler>) {
 fn cloudformation(top: Node, src: &[u8], out: &mut Vec<DeployHandler>) {
     let globals = get(top, &["Globals", "Function"], src);
     let global = |key: &str| text(globals.and_then(|g| get(g, &[key], src)), src);
-    let resources =
-        get(top, &["Resources"], src).or_else(|| get(top, &["resources", "Resources"], src));
+    let resources = get(top, &["Resources"], src)
+        .or_else(|| get(top, &["resources", "Resources"], src));
     let Some(resources) = resources else {
         return;
     };
+    // `AWS::Lambda::EventSourceMapping` wires a queue or stream to a
+    // function from outside it: `FunctionName: !Ref Fn` (or `!GetAtt
+    // Fn.Arn`). The source type is read off the `EventSourceArn` when it
+    // names one.
+    let mut mapped: Vec<(String, String)> = Vec::new();
+    for (_, res) in mapping_entries(resources, src) {
+        if text(get(res, &["Type"], src), src) != "AWS::Lambda::EventSourceMapping" {
+            continue;
+        }
+        let props = get(res, &["Properties"], src);
+        let target = text(props.and_then(|p| get(p, &["FunctionName"], src)), src);
+        let target = target.trim_end_matches(".Arn").to_string();
+        let arn = text(props.and_then(|p| get(p, &["EventSourceArn"], src)), src)
+            .to_lowercase();
+        let kind = ["sqs", "kinesis", "dynamodb", "kafka", "mq", "docdb"]
+            .into_iter()
+            .find(|k| arn.contains(k))
+            .unwrap_or("eventsourcemapping");
+        if !target.is_empty() {
+            mapped.push((target, kind.to_string()));
+        }
+    }
     for (id, res) in mapping_entries(resources, src) {
         let ty = text(get(res, &["Type"], src), src);
         let source = match ty.as_str() {
@@ -194,7 +218,11 @@ fn cloudformation(top: Node, src: &[u8], out: &mut Vec<DeployHandler>) {
         let code_dir = Some(text(prop("CodeUri"), src))
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| global("CodeUri"));
-        let code_dir = if code_dir.starts_with("s3://") { String::new() } else { code_dir };
+        let code_dir = if code_dir.starts_with("s3://") {
+            String::new()
+        } else {
+            code_dir
+        };
         let mut events = Vec::new();
         if let Some(ev) = prop("Events") {
             for (_, e) in mapping_entries(ev, src) {
@@ -204,14 +232,25 @@ fn cloudformation(top: Node, src: &[u8], out: &mut Vec<DeployHandler>) {
                 }
             }
         }
+        events.extend(
+            mapped
+                .iter()
+                .filter(|(f, _)| *f == id)
+                .map(|(_, k)| k.clone()),
+        );
         out.push(DeployHandler {
             source,
             function: id,
             handler,
             runtime,
-            code_dir: code_dir.trim_end_matches('/').trim_start_matches("./").to_string(),
+            code_dir: code_dir
+                .trim_end_matches('/')
+                .trim_start_matches("./")
+                .to_string(),
             events,
-            line: handler_node.or(prop("CodeUri")).map_or_else(|| line(res), line),
+            line: handler_node
+                .or(prop("CodeUri"))
+                .map_or_else(|| line(res), line),
         });
     }
 }
@@ -238,7 +277,10 @@ mod tests {
         assert!(is_candidate(Path::new("template.yaml"), src));
         let h = read(Path::new("template.yaml"), src);
         assert_eq!(h.len(), 2, "{h:?}");
-        assert_eq!((h[0].code_dir.as_str(), h[0].runtime.as_str()), ("src", "nodejs20.x"));
+        assert_eq!(
+            (h[0].code_dir.as_str(), h[0].runtime.as_str()),
+            ("src", "nodejs20.x")
+        );
         assert_eq!(h[1].events, ["sqs"]);
         assert_eq!(h[1].code_dir, "java");
     }
@@ -249,12 +291,28 @@ mod tests {
         assert!(is_candidate(Path::new("stack.json"), src));
         let h = read(Path::new("stack.json"), src);
         assert_eq!(h.len(), 1, "{h:?}");
-        assert_eq!((h[0].source, h[0].handler.as_str()), ("aws-cloudformation", "index.main"));
+        assert_eq!(
+            (h[0].source, h[0].handler.as_str()),
+            ("aws-cloudformation", "index.main")
+        );
+    }
+
+    #[test]
+    fn an_event_source_mapping_is_an_event_of_its_function() {
+        let src = b"Resources:\n  Worker:\n    Type: AWS::Lambda::Function\n    Properties:\n      Handler: w.main\n  Map:\n    Type: AWS::Lambda::EventSourceMapping\n    Properties:\n      FunctionName: !Ref Worker\n      EventSourceArn: !GetAtt Jobs.Arn\n";
+        let h = read(Path::new("t.yaml"), src);
+        assert_eq!(h[0].events, ["eventsourcemapping"]);
     }
 
     #[test]
     fn ordinary_yaml_is_not_a_candidate() {
-        assert!(!is_candidate(Path::new("config.yml"), b"name: x\nitems: [1, 2]\n"));
-        assert!(!is_candidate(Path::new("main.py"), b"AWS::Lambda::Function"));
+        assert!(!is_candidate(
+            Path::new("config.yml"),
+            b"name: x\nitems: [1, 2]\n"
+        ));
+        assert!(!is_candidate(
+            Path::new("main.py"),
+            b"AWS::Lambda::Function"
+        ));
     }
 }
