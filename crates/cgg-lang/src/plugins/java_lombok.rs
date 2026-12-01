@@ -610,6 +610,7 @@ impl<'a> Cx<'a> {
         let header = (node.start_byte() as u32, body_r.0);
         let (mut declared, has_ctor) = self.declared(body);
         let is_final_class = self.modifier(node, "final");
+        let extends = node.child_by_field_name("superclass").is_some();
         let cls = |n: &str| class_anns.iter().find(|a| a.name == n);
         let value = cls("Value");
         let data = cls("Data");
@@ -886,7 +887,11 @@ impl<'a> Cx<'a> {
                     why,
                     header,
                 );
-                if !is_final_class && value.is_none() {
+                // Lombok omits `canEqual` only where no subclass can exist and
+                // equality is `Object`'s: a final class extending nothing.
+                let final_class =
+                    is_final_class || value.is_some() && cls("NonFinal").is_none();
+                if !(final_class && !extends) {
                     add(
                         &mut declared,
                         &mut want,
@@ -1106,6 +1111,18 @@ impl<'a> Cx<'a> {
                     header,
                 );
                 let impl_qn = format!("{qn}.{bclass}Impl");
+                add(
+                    &mut declared,
+                    &mut want,
+                    &impl_qn,
+                    &format!("{bclass}Impl"),
+                    0,
+                    DefVariant::Constructor,
+                    format!("private {bclass}Impl()"),
+                    cgg_core::Vis::Private,
+                    attr,
+                    header,
+                );
                 for (m, sig) in [
                     ("self", format!("protected {bclass}Impl self()")),
                     ("build", format!("public {built} build()")),
@@ -1165,6 +1182,29 @@ impl<'a> Cx<'a> {
 /// `item`, `entries` -> `entry`, `boxes` -> `box`. `None` when the name
 /// does not end in a plural form Lombok recognises.
 fn depluralize(plural: &str) -> Option<String> {
+    // Irregular forms Lombok's table carries, matched on the word's end.
+    for (from, to) in [
+        ("children", "child"),
+        ("people", "person"),
+        ("men", "man"),
+        ("geese", "goose"),
+        ("mice", "mouse"),
+        ("feet", "foot"),
+        ("teeth", "tooth"),
+        ("indices", "index"),
+        ("vertices", "vertex"),
+        ("matrices", "matrix"),
+        ("quizzes", "quiz"),
+        ("ves", "f"),
+    ] {
+        if let Some(stem) = plural.strip_suffix(from) {
+            return Some(format!("{stem}{to}"));
+        }
+        let upper = format!("{}{}", from[..1].to_uppercase(), &from[1..]);
+        if let Some(stem) = plural.strip_suffix(upper.as_str()) {
+            return Some(format!("{stem}{}{}", to[..1].to_uppercase(), &to[1..]));
+        }
+    }
     for (from, to) in [
         ("ies", "y"),
         ("xes", "x"),
