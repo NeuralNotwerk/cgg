@@ -55,6 +55,10 @@ pub const EXTERNALS_NA: &[(&str, &str)] = &[
         "apex",
         "Apex has no import mechanism: platform namespaces (System, Database, Schema) are built in, and a managed package's classes are named only by namespace prefix",
     ),
+    (
+        "sql",
+        "SQL has no import mechanism: a procedure names another by schema, and a schema belongs to the database, not to a library or package",
+    ),
 ];
 
 struct Row {

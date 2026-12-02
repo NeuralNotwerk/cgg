@@ -56,6 +56,7 @@ fn grammar(dir: &str, lib: &str, scanner: bool) {
 fn main() {
     grammar("vendor/smithy", "tree_sitter_smithy", false);
     grammar("vendor/kivy", "tree_sitter_kivy", true);
+    grammar("vendor/sqlproc", "tree_sitter_sqlproc", false);
     grammar("vendor/lean4", "tree_sitter_lean", true);
     grammar("vendor/groovy", "tree_sitter_groovy_dekobon", true);
 }

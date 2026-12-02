@@ -64,6 +64,7 @@ REPOS=(
     "go-fzf|https://github.com/junegunn/fzf.git|go|src|Go|f"
     "java-gson|https://github.com/google/gson.git|java|gson/src/main|Java|m"
     "apex-recipes|https://github.com/trailheadapps/apex-recipes.git|apex|force-app|Apex|m"
+    "sql-tsqlt|https://github.com/tSQLt-org/tSQLt.git|sql|Source|SQL|fpT"
     "kotlin-okio|https://github.com/square/okio.git|kotlin|okio/src|Kotlin|m"
     "c-jq|https://github.com/jqlang/jq.git|c|src|C|fp"
     "cpp-nlohmann-json|https://github.com/nlohmann/json.git|cpp|include|C++|f"

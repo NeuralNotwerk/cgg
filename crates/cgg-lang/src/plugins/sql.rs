@@ -1,0 +1,1086 @@
+//! Procedural SQL: stored procedures, functions and triggers of Db2 SQL
+//! PL, PL/pgSQL, T-SQL and MySQL, read off one dialect-agnostic token
+//! grammar (`vendor/sqlproc`).
+//!
+//! - **Definitions**: `CREATE [OR REPLACE | OR ALTER] PROCEDURE | PROC |
+//!   FUNCTION | TRIGGER name` (and T-SQL `ALTER PROCEDURE`). A body is a
+//!   balanced `BEGIN … END` block, a dollar-quoted PL/pgSQL body
+//!   (`$$ … $$`, `$tag$ … $tag$`), or, with neither, runs to the next
+//!   statement terminator `@`, T-SQL `GO` line, next `CREATE`/`ALTER` or
+//!   the end of the file.
+//! - **Calls**: `CALL p(…)`, T-SQL `EXEC[UTE] [@rc =] p`, PL/pgSQL
+//!   `PERFORM f(…)`, and function invocations `f(…)` that are not SQL
+//!   keywords or types, nor a table or column list (`INSERT INTO t (…)`).
+//!   Builtin functions resolve as stdlib (`stdlib/sql.txt`).
+//! - **Attributes**: `dynamic-sql` on a body that runs a statement built
+//!   at run time (`EXECUTE IMMEDIATE`, `PREPARE … FROM`, `EXEC(@sql)`,
+//!   `sp_executesql`, PL/pgSQL `EXECUTE`), `dynamic-sql:parameter` when
+//!   that statement's variable is assigned from a concatenation naming a
+//!   parameter, `admin-command` for `SYSPROC.ADMIN_CMD`, and
+//!   `shell-command` for `xp_cmdshell`. A trigger carries `trigger`.
+//!
+//! Unquoted names are recorded as written; a call that matches a same-file
+//! definition only ignoring case is rewritten to the definition's spelling.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord, ids::FileId};
+use tree_sitter::Tree;
+use tree_sitter_language::LanguageFn;
+
+use crate::LanguagePlugin;
+
+unsafe extern "C" {
+    fn tree_sitter_sqlproc() -> *const ();
+}
+/// Raw binding to the vendored SQL token grammar's C entry point.
+const SQL_LANGUAGE: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_sqlproc) };
+
+#[derive(Debug)]
+pub struct SqlPlugin;
+
+impl LanguagePlugin for SqlPlugin {
+    fn id(&self) -> &'static str {
+        "sql"
+    }
+    fn extensions(&self) -> &'static [&'static str] {
+        &[".sql", ".db2", ".sqlsp"]
+    }
+    fn ts_language(&self) -> tree_sitter::Language {
+        SQL_LANGUAGE.into()
+    }
+    fn extract(
+        &self,
+        _ctx: &crate::ExtractCtx<'_>,
+        file: FileId,
+        path: &Path,
+        tree: &Tree,
+        source: &[u8],
+    ) -> FileFacts {
+        let mut facts = FileFacts::new(file, path.to_path_buf(), "sql");
+        let toks = tokens(tree, source);
+        extract_tokens(&toks, source, &mut facts);
+        facts
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Tok<'a> {
+    kind: Kind,
+    text: &'a str,
+    start: u32,
+    end: u32,
+    line: u32,
+    /// The first token on its line.
+    line_start: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Word,
+    Quoted,
+    Str,
+    Num,
+    Punct,
+}
+
+impl Tok<'_> {
+    fn is(&self, kw: &str) -> bool {
+        self.kind == Kind::Word && self.text.eq_ignore_ascii_case(kw)
+    }
+    fn punct(&self, p: &str) -> bool {
+        self.kind == Kind::Punct && self.text == p
+    }
+    /// An identifier: a word or a quoted identifier, unquoted.
+    fn ident(&self) -> Option<&str> {
+        match self.kind {
+            Kind::Word => Some(self.text),
+            Kind::Quoted => Some(&self.text[1..self.text.len() - 1]),
+            _ => None,
+        }
+    }
+    /// A PL/pgSQL dollar quote: `$$`, `$body$`.
+    fn dollar_quote(&self) -> bool {
+        self.kind == Kind::Word
+            && self.text.len() >= 2
+            && self.text.starts_with('$')
+            && self.text.ends_with('$')
+    }
+}
+
+fn tokens<'a>(tree: &Tree, source: &'a [u8]) -> Vec<Tok<'a>> {
+    let root = tree.root_node();
+    let mut out = Vec::new();
+    let mut last_row = usize::MAX;
+    let mut c = root.walk();
+    for n in root.children(&mut c) {
+        let kind = match n.kind() {
+            "word" => Kind::Word,
+            "quoted_identifier" => Kind::Quoted,
+            "string" => Kind::Str,
+            "number" => Kind::Num,
+            "punct" => Kind::Punct,
+            _ => continue, // comments, errors
+        };
+        let row = n.start_position().row;
+        let text =
+            std::str::from_utf8(&source[n.start_byte()..n.end_byte()]).unwrap_or("");
+        out.push(Tok {
+            kind,
+            text,
+            start: n.start_byte() as u32,
+            end: n.end_byte() as u32,
+            line: row as u32 + 1,
+            line_start: row != last_row,
+        });
+        last_row = n.end_position().row;
+    }
+    out
+}
+
+/// Words that may precede `(` without being a call.
+const NOT_CALLEES: &[&str] = &[
+    "ALL",
+    "AND",
+    "ANY",
+    "AS",
+    "ATOMIC",
+    "BEGIN",
+    "BETWEEN",
+    "BY",
+    "CASE",
+    "CHECK",
+    "CURSOR",
+    "DEFAULT",
+    "DO",
+    "ELSE",
+    "ELSEIF",
+    "ELSIF",
+    "END",
+    "EXISTS",
+    "FOR",
+    "FROM",
+    "GROUP",
+    "HAVING",
+    "IF",
+    "IN",
+    "INOUT",
+    "INTO",
+    "IS",
+    "JOIN",
+    "KEY",
+    "LIKE",
+    "NOT",
+    "OF",
+    "ON",
+    "OR",
+    "ORDER",
+    "OUT",
+    "OVER",
+    "PARTITION",
+    "PRIMARY",
+    "RETURN",
+    "RETURNS",
+    "SELECT",
+    "SET",
+    "SOME",
+    "TABLE",
+    "THEN",
+    "UNION",
+    "UNIQUE",
+    "USING",
+    "VALUES",
+    "WHEN",
+    "WHERE",
+    "WHILE",
+    "WITH",
+    "UNTIL",
+    "EXCEPT",
+    "INTERSECT",
+    "LATERAL",
+    "FOREIGN",
+    "REFERENCES",
+    "INCLUDE",
+    "OUTPUT",
+    "MERGE",
+    "OPTION",
+    "TOP",
+    "PIVOT",
+    "UNPIVOT",
+    "CONTAINS",
+    "FREETEXT",
+    "WITHIN",
+    "FILTER",
+    "ROWS",
+    "RANGE",
+    "INDEX",
+    "UPDATE",
+    "DELETE",
+    "INSERT",
+    "TRIGGER",
+    "VIEW",
+    "PROCEDURE",
+    "FUNCTION",
+    "PROC",
+    "TYPE",
+    "CONSTRAINT",
+    "RECURSIVE",
+    "SIGNAL",
+    "RESIGNAL",
+    "DECLARE",
+    "LOOP",
+    "REPEAT",
+    "ARRAY",
+    "ROW",
+    "MULTISET",
+    "NEXT",
+    "LIMIT",
+    "OFFSET",
+    "FETCH",
+    "CLUSTERED",
+    "NONCLUSTERED",
+    "WINDOW",
+    "QUALIFY",
+    "MATCHED",
+    "SOURCE",
+    "TARGET",
+    "TABLESAMPLE",
+    "COLUMNS",
+    "IDENTITY",
+    "PERIOD",
+    "SYSTEM_TIME",
+    "SYSTEM_VERSIONING",
+    "HISTORY_TABLE",
+    "DATA_COMPRESSION",
+    "FILLFACTOR",
+    "PAD_INDEX",
+    "MAXDOP",
+    "RAISERROR",
+    "THROW",
+    "PRINT",
+    "GRANT",
+    "REVOKE",
+    "ROOT",
+    "PATH",
+];
+
+/// Type names: `VARCHAR(10)` declares, never calls.
+const TYPES: &[&str] = &[
+    "BIGINT",
+    "BINARY",
+    "BIT",
+    "BLOB",
+    "BOOLEAN",
+    "CHAR",
+    "CHARACTER",
+    "CLOB",
+    "DATE",
+    "DATETIME",
+    "DATETIME2",
+    "DATETIMEOFFSET",
+    "DBCLOB",
+    "DEC",
+    "DECIMAL",
+    "DECFLOAT",
+    "DOUBLE",
+    "FLOAT",
+    "GRAPHIC",
+    "INT",
+    "INTEGER",
+    "MONEY",
+    "NCHAR",
+    "NUMBER",
+    "NUMERIC",
+    "NVARCHAR",
+    "REAL",
+    "SMALLINT",
+    "TIME",
+    "TIMESTAMP",
+    "TINYINT",
+    "VARBINARY",
+    "VARCHAR",
+    "VARCHAR2",
+    "VARGRAPHIC",
+    "XML",
+    "TEXT",
+    "NTEXT",
+    "IMAGE",
+    "UNIQUEIDENTIFIER",
+    "SMALLDATETIME",
+    "SMALLMONEY",
+    "GEOGRAPHY",
+    "GEOMETRY",
+    "HIERARCHYID",
+    "SQL_VARIANT",
+    "ROWVERSION",
+    "SERIAL",
+    "BIGSERIAL",
+    "BYTEA",
+    "JSON",
+    "JSONB",
+    "UUID",
+    "INTERVAL",
+    "VARYING",
+    "PRECISION",
+    "TIMESTAMPTZ",
+    "TIMETZ",
+    "CITEXT",
+    "INET",
+    "CIDR",
+    "MEDIUMINT",
+    "MEDIUMTEXT",
+    "LONGTEXT",
+    "TINYTEXT",
+    "ENUM",
+    "VECTOR",
+    "BINARY_DOUBLE",
+    "BINARY_FLOAT",
+    "NVARCHAR2",
+    "RAW",
+];
+
+/// Tokens before `(` that make it a table or column list.
+const TABLE_CONTEXT: &[&str] = &[
+    "INTO",
+    "INSERT",
+    "TABLE",
+    "VIEW",
+    "INDEX",
+    "ON",
+    "REFERENCES",
+    "UPDATE",
+    "KEY",
+    "TYPE",
+    "MERGE",
+    "CONSTRAINT",
+    "FROM",
+    "JOIN",
+    "AS",
+    "EXEC",
+    "EXECUTE",
+    "CALL",
+    "PERFORM",
+    "PROCEDURE",
+    "FUNCTION",
+    "PROC",
+    "TRIGGER",
+    "CURSOR",
+];
+
+struct Def {
+    rec: DefRecord,
+    params: Vec<String>,
+}
+
+fn extract_tokens(toks: &[Tok<'_>], source: &[u8], facts: &mut FileFacts) {
+    let mut defs: Vec<Def> = Vec::new();
+    // Bodies, as token index ranges, so calls are attributed by byte.
+    let mut i = 0;
+    while i < toks.len() {
+        if let Some((def, next)) = definition(toks, i, source) {
+            defs.push(def);
+            i = next;
+        } else {
+            i += 1;
+        }
+    }
+    let not_callee: HashSet<&str> = NOT_CALLEES.iter().chain(TYPES).copied().collect();
+    let upper = |s: &str| s.to_ascii_uppercase();
+    let mut refs: Vec<RefRecord> = Vec::new();
+    // (callable index, attribute)
+    let mut attrs: Vec<(usize, String)> = Vec::new();
+    let owner_of = |byte: u32| {
+        defs.iter()
+            .enumerate()
+            .filter(|(_, d)| d.rec.start_byte <= byte && byte < d.rec.end_byte)
+            .min_by_key(|(_, d)| d.rec.end_byte - d.rec.start_byte)
+            .map(|(k, _)| k)
+    };
+    // Definition header names, never calls.
+    let def_name_bytes: HashSet<u32> = def_name_sites(toks);
+    // Prepared statement names: `EXECUTE s1` runs one, it calls nothing.
+    let prepared: HashSet<String> = toks
+        .windows(3)
+        .filter(|w| w[0].is("PREPARE") && w[2].is("FROM"))
+        .filter_map(|w| w[1].ident().map(str::to_ascii_uppercase))
+        .collect();
+    for (k, t) in toks.iter().enumerate() {
+        let in_dollar = owner_of(t.start)
+            .is_some_and(|d| defs[d].rec.attributes.iter().any(|a| a == "plpgsql"));
+        // `CALL p(…)`, `PERFORM f(…)`.
+        if t.is("CALL") || t.is("PERFORM") {
+            if let Some((name, at)) = dotted_name(toks, k + 1) {
+                refs.push(call(&name, t.line, toks[at].start));
+            }
+            continue;
+        }
+        // T-SQL `EXEC[UTE] [@rc =] p`, dynamic forms, `EXECUTE IMMEDIATE`.
+        if t.is("EXEC") || t.is("EXECUTE") {
+            let mut j = k + 1;
+            let Some(n) = toks.get(j) else { continue };
+            let dynamic = |attrs: &mut Vec<(usize, String)>, var: Option<&str>| {
+                if let Some(o) = owner_of(t.start) {
+                    attrs.push((o, "dynamic-sql".into()));
+                    if let Some(v) = var
+                        && built_from_parameter(toks, &defs[o], v)
+                    {
+                        attrs.push((o, "dynamic-sql:parameter".into()));
+                    }
+                }
+            };
+            // `EXECUTE AS OWNER` / `EXECUTE AS USER = …`: a security
+            // context, not a call.
+            if n.is("AS") {
+                continue;
+            }
+            if n.is("IMMEDIATE") {
+                let var = toks.get(j + 1).and_then(|t| t.ident());
+                dynamic(&mut attrs, var);
+                continue;
+            }
+            if in_dollar || n.punct("(") || n.kind == Kind::Str {
+                let var = if n.punct("(") {
+                    toks.get(j + 1).and_then(|t| t.ident())
+                } else {
+                    n.ident()
+                };
+                dynamic(&mut attrs, var);
+                continue;
+            }
+            // `@rc =`.
+            if n.kind == Kind::Word
+                && n.text.starts_with('@')
+                && toks.get(j + 1).is_some_and(|t| t.punct("="))
+            {
+                j += 2;
+            }
+            if n.ident()
+                .is_some_and(|x| prepared.contains(&x.to_ascii_uppercase()))
+            {
+                continue;
+            }
+            let Some((name, at)) = dotted_name(toks, j) else {
+                continue;
+            };
+            let last = name.rsplit('.').next().unwrap_or(&name);
+            if last.starts_with('@') {
+                // `EXEC @proc_name`: the procedure is a variable.
+                dynamic(&mut attrs, None);
+                continue;
+            }
+            if last.eq_ignore_ascii_case("sp_executesql") {
+                let var = toks.get(at + 1).and_then(|t| t.ident());
+                dynamic(&mut attrs, var);
+                continue;
+            }
+            if last.eq_ignore_ascii_case("xp_cmdshell")
+                && let Some(o) = owner_of(t.start)
+            {
+                attrs.push((o, "shell-command".into()));
+            }
+            refs.push(call(&name, toks[at].line, toks[at].start));
+            continue;
+        }
+        // Db2 `PREPARE s1 FROM stmt`.
+        if t.is("PREPARE")
+            && toks.get(k + 2).is_some_and(|f| f.is("FROM"))
+            && let Some(o) = owner_of(t.start)
+        {
+            attrs.push((o, "dynamic-sql".into()));
+            if let Some(v) = toks.get(k + 3).and_then(|t| t.ident())
+                && built_from_parameter(toks, &defs[o], v)
+            {
+                attrs.push((o, "dynamic-sql:parameter".into()));
+            }
+            continue;
+        }
+        // `f(…)`.
+        if !(t.kind == Kind::Word || t.kind == Kind::Quoted)
+            || !toks.get(k + 1).is_some_and(|n| n.punct("("))
+        {
+            continue;
+        }
+        if def_name_bytes.contains(&t.start) {
+            continue;
+        }
+        // Part of a dotted name: only its last segment calls.
+        if toks.get(k + 1).is_some_and(|n| n.punct(".")) {
+            continue;
+        }
+        let mut head = k;
+        while head >= 2 && toks[head - 1].punct(".") && toks[head - 2].ident().is_some() {
+            head -= 2;
+        }
+        let before = head.checked_sub(1).map(|p| &toks[p]);
+        // `geography::STGeomFromWKB(…)`: a CLR type's static method.
+        if before.is_some_and(|b| b.punct(":")) {
+            continue;
+        }
+        if before.is_some_and(|b| TABLE_CONTEXT.iter().any(|w| b.is(w))) {
+            continue;
+        }
+        let Some(simple) = t.ident() else { continue };
+        if t.kind == Kind::Word
+            && (not_callee.contains(upper(simple).as_str())
+                || simple.starts_with('@')
+                || simple.starts_with('$')
+                || simple.starts_with('#'))
+        {
+            continue;
+        }
+        let name: Vec<&str> = (head..=k)
+            .step_by(2)
+            .filter_map(|x| toks[x].ident())
+            .collect();
+        refs.push(call(&name.join("."), t.line, t.start));
+        if name.len() > 1
+            && name
+                .last()
+                .is_some_and(|n| n.eq_ignore_ascii_case("ADMIN_CMD"))
+            && let Some(o) = owner_of(t.start)
+        {
+            attrs.push((o, "admin-command".into()));
+        }
+    }
+    for (o, a) in attrs {
+        if !defs[o].rec.attributes.contains(&a) {
+            defs[o].rec.attributes.push(a);
+        }
+    }
+    // A call spelled differently from its same-file definition.
+    let spelled: Vec<String> = defs.iter().map(|d| d.rec.simple_name.clone()).collect();
+    for r in &mut refs {
+        if !spelled.contains(&r.name)
+            && let Some(s) = spelled.iter().find(|s| s.eq_ignore_ascii_case(&r.name))
+        {
+            r.name = s.clone();
+        }
+    }
+    for d in defs {
+        let mut rec = d.rec;
+        rec.attributes.retain(|a| a != "plpgsql");
+        facts.definitions.push(rec);
+    }
+    facts.references = refs;
+}
+
+/// Across the run: a call whose name no definition spells exactly but
+/// exactly one spelling matches ignoring case takes that spelling.
+pub fn settle_case(facts: &mut [&mut FileFacts]) {
+    use std::collections::HashMap;
+    let mut spellings: HashMap<String, Vec<String>> = HashMap::new();
+    for f in facts.iter() {
+        for d in &f.definitions {
+            let v = spellings
+                .entry(d.simple_name.to_ascii_uppercase())
+                .or_default();
+            if !v.contains(&d.simple_name) {
+                v.push(d.simple_name.clone());
+            }
+        }
+    }
+    for f in facts.iter_mut() {
+        for r in &mut f.references {
+            if let Some(v) = spellings.get(&r.name.to_ascii_uppercase())
+                && v.len() == 1
+                && v[0] != r.name
+            {
+                r.name = v[0].clone();
+            }
+        }
+    }
+}
+
+/// `schema.name` from token `k`, with the index of its last segment.
+fn dotted_name(toks: &[Tok<'_>], k: usize) -> Option<(String, usize)> {
+    let first = toks.get(k)?.ident()?;
+    let mut parts = vec![first.to_string()];
+    let mut at = k;
+    while toks.get(at + 1).is_some_and(|t| t.punct("."))
+        && let Some(n) = toks.get(at + 2).and_then(|t| t.ident())
+    {
+        parts.push(n.to_string());
+        at += 2;
+    }
+    Some((parts.join("."), at))
+}
+
+/// Schemas whose procedures and functions ship with the database.
+const SYSTEM_SCHEMAS: &[&str] = &[
+    "sys",
+    "dbo",
+    "master.dbo",
+    "msdb.dbo",
+    "master.sys",
+    "SYSPROC",
+    "SYSIBM",
+    "SYSFUN",
+    "SYSIBMADM",
+    "pg_catalog",
+    "information_schema",
+];
+
+fn call(name: &str, line: u32, byte: u32) -> RefRecord {
+    let (qual, simple) = name.rsplit_once('.').map_or(("", name), |(q, s)| (q, s));
+    // Builtins are listed uppercase; SQL names ignore case. A system
+    // schema's qualifier (`sys.sp_rename`, `SYSPROC.ADMIN_CMD`) is dropped
+    // for them.
+    let up = simple.to_ascii_uppercase();
+    let builtin =
+        cgg_core::stdlib::stdlib_names("sql").is_some_and(|s| s.contains(up.as_str()));
+    let qual = if builtin && SYSTEM_SCHEMAS.iter().any(|s| qual.eq_ignore_ascii_case(s)) {
+        ""
+    } else {
+        qual
+    };
+    let simple = if qual.is_empty() && builtin {
+        up.as_str()
+    } else {
+        simple
+    };
+    RefRecord {
+        name: simple.to_string(),
+        receiver_hint: qual.to_string(),
+        site_line: line,
+        site_byte: byte,
+        ..Default::default()
+    }
+}
+
+/// The start bytes of definition names (`CREATE PROCEDURE p(`).
+fn def_name_sites(toks: &[Tok<'_>]) -> HashSet<u32> {
+    let mut out = HashSet::new();
+    for (k, t) in toks.iter().enumerate() {
+        if ["PROCEDURE", "PROC", "FUNCTION", "TRIGGER"]
+            .iter()
+            .any(|w| t.is(w))
+            && let Some((_, at)) = dotted_name(toks, k + 1)
+        {
+            out.insert(toks[at].start);
+        }
+    }
+    out
+}
+
+/// A definition starting at token `i`, and the token index after it.
+fn definition(toks: &[Tok<'_>], i: usize, source: &[u8]) -> Option<(Def, usize)> {
+    let t = &toks[i];
+    if !(t.is("CREATE") || t.is("ALTER")) {
+        return None;
+    }
+    let mut j = i + 1;
+    if toks.get(j).is_some_and(|t| t.is("OR")) {
+        j += 2; // OR REPLACE | OR ALTER
+    }
+    // MySQL `DEFINER = user@host`.
+    if toks.get(j).is_some_and(|t| t.is("DEFINER")) {
+        j += 1;
+        while toks
+            .get(j)
+            .is_some_and(|t| !(t.is("PROCEDURE") || t.is("FUNCTION") || t.is("TRIGGER")))
+            && j < i + 12
+        {
+            j += 1;
+        }
+    }
+    let kw = toks.get(j)?;
+    let trigger = kw.is("TRIGGER");
+    if !(kw.is("PROCEDURE") || kw.is("PROC") || kw.is("FUNCTION") || trigger) {
+        return None;
+    }
+    if t.is("ALTER") && trigger {
+        return None;
+    }
+    let (qn, name_at) = dotted_name(toks, j + 1)?;
+    let simple = qn.rsplit('.').next().unwrap_or(&qn).to_string();
+    let params = parameters(toks, name_at + 1);
+    // The body.
+    let mut k = name_at + 1;
+    let mut end = None;
+    let mut plpgsql = false;
+    let mut paren = 0i32;
+    // T-SQL `AS` followed by statements: `;` separates them, `GO` ends.
+    let mut tsql_body = false;
+    while k < toks.len() {
+        let u = &toks[k];
+        if u.punct("(") {
+            paren += 1;
+        } else if u.punct(")") {
+            paren -= 1;
+        }
+        if paren == 0 && u.is("BEGIN") && !begin_without_end(toks, k) {
+            end = block_end(toks, k);
+            break;
+        }
+        if u.dollar_quote() {
+            plpgsql = true;
+            end = toks[k + 1..]
+                .iter()
+                .position(|v| v.text == u.text)
+                .map(|p| k + 1 + p);
+            break;
+        }
+        if k > name_at + 1
+            && (u.is("GO") && u.line_start
+                || (paren == 0
+                    && (u.is("CREATE") || u.is("ALTER"))
+                    && statement_start(toks, k)))
+        {
+            end = Some(k - 1);
+            break;
+        }
+        if paren == 0
+            && u.is("AS")
+            && toks
+                .get(k + 1)
+                .is_some_and(|n| n.kind == Kind::Word && !n.dollar_quote())
+        {
+            tsql_body = true;
+        }
+        if paren == 0 && (u.punct("@") || (u.punct(";") && !tsql_body)) {
+            end = Some(k);
+            break;
+        }
+        k += 1;
+    }
+    let last = end.unwrap_or(toks.len() - 1).min(toks.len() - 1);
+    let end_tok = &toks[last];
+    let start = t.start as usize;
+    let head_end = toks.get(name_at + 1).map_or(t.end, |x| x.start) as usize;
+    let sig = std::str::from_utf8(&source[start..head_end.max(start)])
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut attributes = Vec::new();
+    if trigger {
+        attributes.push("trigger".to_string());
+    }
+    if plpgsql {
+        attributes.push("plpgsql".to_string());
+    }
+    let rec = DefRecord {
+        simple_name: simple,
+        qualified_name: qn,
+        variant: DefVariant::FreeFunction,
+        start_line: t.line,
+        end_line: end_tok.line,
+        start_byte: t.start,
+        end_byte: end_tok.end,
+        signature_hint: sig,
+        visibility: "public".into(),
+        attributes,
+        ..Default::default()
+    };
+    Some((Def { rec, params }, last + 1))
+}
+
+/// `CREATE` heading a statement: first on its line, or after `;`/`@`.
+fn statement_start(toks: &[Tok<'_>], k: usize) -> bool {
+    toks[k].line_start || k == 0 || toks[k - 1].punct(";") || toks[k - 1].punct("@")
+}
+
+/// T-SQL `BEGIN TRAN[SACTION]`, `BEGIN DISTRIBUTED`, `BEGIN DIALOG`,
+/// `BEGIN CONVERSATION`: no `END` closes them.
+fn begin_without_end(toks: &[Tok<'_>], k: usize) -> bool {
+    toks.get(k + 1).is_some_and(|n| {
+        [
+            "TRAN",
+            "TRANSACTION",
+            "DISTRIBUTED",
+            "DIALOG",
+            "CONVERSATION",
+            "WORK",
+        ]
+        .iter()
+        .any(|w| n.is(w))
+    })
+}
+
+/// The token closing the `BEGIN` at `k`.
+fn block_end(toks: &[Tok<'_>], k: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut x = k;
+    while x < toks.len() {
+        let u = &toks[x];
+        if u.is("BEGIN") && !begin_without_end(toks, x) {
+            depth += 1;
+        } else if u.is("CASE")
+            && !toks.get(x.wrapping_sub(1)).is_some_and(|p| p.is("END"))
+        {
+            depth += 1;
+        } else if u.is("END") {
+            let next = toks.get(x + 1);
+            // `END IF`, `END LOOP`, `END WHILE`, `END FOR`, `END REPEAT`
+            // close constructs that opened nothing here.
+            let closes_other = next.is_some_and(|n| {
+                ["IF", "LOOP", "WHILE", "FOR", "REPEAT"]
+                    .iter()
+                    .any(|w| n.is(w))
+                    && n.line == u.line
+            });
+            if !closes_other {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(x);
+                }
+            }
+        }
+        x += 1;
+    }
+    None
+}
+
+/// Parameter names: `(IN a INT, OUT b INT)` or T-SQL `@a int, @b int`.
+fn parameters(toks: &[Tok<'_>], k: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    if toks.get(k).is_some_and(|t| t.punct("(")) {
+        let mut depth = 0;
+        let mut expect = true;
+        for t in &toks[k..] {
+            if t.punct("(") {
+                depth += 1;
+                if depth == 1 {
+                    expect = true;
+                    continue;
+                }
+            } else if t.punct(")") {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            } else if t.punct(",") && depth == 1 {
+                expect = true;
+                continue;
+            }
+            if expect && depth == 1 {
+                if ["IN", "OUT", "INOUT", "VARIADIC"].iter().any(|w| t.is(w)) {
+                    continue;
+                }
+                if let Some(n) = t.ident() {
+                    out.push(n.trim_start_matches('@').to_ascii_uppercase());
+                }
+                expect = false;
+            }
+        }
+    } else {
+        for t in &toks[k..] {
+            if t.is("AS") || t.is("BEGIN") || t.is("WITH") {
+                break;
+            }
+            if t.kind == Kind::Word && t.text.starts_with('@') && t.text.len() > 1 {
+                out.push(t.text[1..].to_ascii_uppercase());
+            }
+        }
+    }
+    out
+}
+
+/// Whether `var` holds, inside `def`, a value built from one of its
+/// parameters: assigned (`SET v = …`, `v := …`, `DECLARE @v t = …`) from
+/// an expression naming a parameter or a variable that itself does, to
+/// any depth (`SET n = 'DEPT_' || dept; SET stmt = 'DROP ' || n`).
+fn built_from_parameter(toks: &[Tok<'_>], def: &Def, var: &str) -> bool {
+    if def.params.is_empty() {
+        return false;
+    }
+    let norm = |s: &str| s.trim_start_matches('@').to_ascii_uppercase();
+    let body: Vec<&Tok<'_>> = toks
+        .iter()
+        .filter(|t| def.rec.start_byte <= t.start && t.end <= def.rec.end_byte)
+        .collect();
+    // (assigned variable, names read on the right).
+    let mut assigns: Vec<(String, Vec<String>)> = Vec::new();
+    for (k, t) in body.iter().enumerate() {
+        let Some(name) = t.ident() else { continue };
+        let Some(eq) = body[k + 1..]
+            .iter()
+            .take(8)
+            .take_while(|u| !(u.punct(";") || u.punct(",") || u.punct("@")))
+            .position(|u| u.punct("="))
+            .map(|p| k + 1 + p)
+        else {
+            continue;
+        };
+        // Only a statement's target: after `SET`/`DECLARE`, or first on
+        // its line (`v := …`), never a comparison inside a condition.
+        let prev = k.checked_sub(1).map(|p| body[p]);
+        let target = prev.is_some_and(|p| p.is("SET") || p.is("DECLARE") || p.punct(","))
+            || t.line_start;
+        if !target {
+            continue;
+        }
+        let mut reads = Vec::new();
+        for u in body.iter().skip(eq + 1) {
+            if u.punct(";")
+                || u.punct("@")
+                || (u.line_start
+                    && ["SET", "EXEC", "EXECUTE", "PREPARE", "DECLARE", "IF", "END"]
+                        .iter()
+                        .any(|w| u.is(w)))
+            {
+                break;
+            }
+            if let Some(n) = u.ident() {
+                reads.push(norm(n));
+            }
+        }
+        assigns.push((norm(name), reads));
+    }
+    let mut tainted: HashSet<String> = def.params.iter().cloned().collect();
+    loop {
+        let before = tainted.len();
+        for (v, reads) in &assigns {
+            if reads.iter().any(|r| tainted.contains(r)) {
+                tainted.insert(v.clone());
+            }
+        }
+        if tainted.len() == before {
+            break;
+        }
+    }
+    let var = norm(var);
+    // A parameter run as written is still built from a parameter.
+    tainted.contains(&var)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use tree_sitter::Parser;
+
+    fn extract(src: &str, path: &str) -> FileFacts {
+        let mut p = Parser::new();
+        p.set_language(&SQL_LANGUAGE.into()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        SqlPlugin.extract(
+            &crate::ExtractCtx::plain(),
+            FileId::new(0),
+            &PathBuf::from(path),
+            &tree,
+            src.as_bytes(),
+        )
+    }
+
+    fn calls(f: &FileFacts) -> Vec<(String, u32)> {
+        f.references
+            .iter()
+            .map(|r| (r.name.clone(), r.site_line))
+            .collect()
+    }
+
+    #[test]
+    fn db2_nested_procedures_and_calls() {
+        let src = "CONNECT TO sample@\n\
+CREATE PROCEDURE MAX_SALARY (OUT maxSalary DOUBLE)\nLANGUAGE SQL\nBEGIN\n  SELECT MAX(salary) INTO maxSalary FROM staff;\nEND @\n\
+CREATE PROCEDURE OUT_MEDIAN (OUT medianSalary DOUBLE, OUT maxSalary DOUBLE)\nBEGIN\n  CASE v_mod\n    WHEN 0 THEN\n      WHILE v < 1 DO\n        SET v = v + 1;\n      END WHILE;\n  END CASE;\n  IF v > 1 THEN SET v = 0; END IF;\n  CALL max_salary(maxSalary);\nEND @\n\
+CREATE PROCEDURE OUT_AVERAGE (OUT a DOUBLE)\nBEGIN\n  CALL OUT_MEDIAN(a, a);\nEND @\n\
+CALL OUT_AVERAGE(?)@\n";
+        let f = extract(src, "nestedsp.db2");
+        let names: Vec<_> = f
+            .definitions
+            .iter()
+            .map(|d| (d.qualified_name.as_str(), d.start_line, d.end_line))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("MAX_SALARY", 2, 6),
+                ("OUT_MEDIAN", 7, 17),
+                ("OUT_AVERAGE", 18, 21)
+            ]
+        );
+        let c = calls(&f);
+        assert!(c.contains(&("MAX_SALARY".into(), 16)), "{c:?}");
+        assert!(c.contains(&("OUT_MEDIAN".into(), 20)), "{c:?}");
+        assert!(c.contains(&("OUT_AVERAGE".into(), 22)), "{c:?}");
+        assert!(c.contains(&("MAX".into(), 5)), "{c:?}");
+        // No table, type or keyword is a call.
+        assert!(
+            !c.iter().any(|(n, _)| n == "DOUBLE" || n == "staff"),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn dynamic_sql_built_from_a_parameter() {
+        let src = "CREATE PROCEDURE create_dept_table (IN deptNumber VARCHAR(3), OUT table_name VARCHAR(30))\n\
+LANGUAGE SQL\nBEGIN\n  DECLARE stmt VARCHAR(1000);\n  SET table_name = 'DEPT_'||deptNumber||'_T';\n  SET stmt = 'CREATE TABLE '||table_name||'( empno CHAR(6) NOT NULL)';\n  PREPARE s1 FROM stmt;\n  EXECUTE s1;\nEND@\n\
+CREATE PROCEDURE fixed ()\nBEGIN\n  DECLARE stmt VARCHAR(100);\n  SET stmt = 'DELETE FROM t';\n  EXECUTE IMMEDIATE stmt;\nEND@\n";
+        let f = extract(src, "dynamic.db2");
+        let a = |n: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.simple_name == n)
+                .unwrap()
+                .attributes
+                .clone()
+        };
+        assert_eq!(
+            a("create_dept_table"),
+            ["dynamic-sql", "dynamic-sql:parameter"]
+        );
+        assert!(
+            !f.references.iter().any(|r| r.name == "s1"),
+            "{:?}",
+            f.references
+        );
+        assert_eq!(a("fixed"), ["dynamic-sql"]);
+        // `EXECUTE s1` runs a prepared statement, not a procedure.
+        let src2 = "CREATE PROCEDURE p (IN dept VARCHAR(3))\nBEGIN\n  DECLARE stmt VARCHAR(100);\n  SET stmt = 'DROP TABLE T_' || dept;\n  PREPARE s1 FROM stmt;\nEND@\n";
+        let f2 = extract(src2, "p.db2");
+        assert_eq!(
+            f2.definitions[0].attributes,
+            ["dynamic-sql", "dynamic-sql:parameter"]
+        );
+    }
+
+    #[test]
+    fn tsql_procedures_exec_and_batches() {
+        let src = "CREATE PROCEDURE [DataLoadSimulation].[Deactivate]\nAS BEGIN\n  SET NOCOUNT ON;\n  BEGIN TRAN;\n  ALTER TABLE x SET (SYSTEM_VERSIONING = OFF);\n  COMMIT;\nEND;\nGO\n\
+CREATE PROC dbo.Runner @Name nvarchar(50)\nAS\n  DECLARE @sql nvarchar(max) = N'SELECT * FROM ' + @Name;\n  EXEC sp_executesql @sql;\n  EXEC @rc = DataLoadSimulation.Deactivate;\n  EXECUTE [Application].Configuration_ApplyAuditing;\nGO\n\
+EXEC DataLoadSimulation.Deactivate;\n";
+        let f = extract(src, "x.sql");
+        let names: Vec<_> = f
+            .definitions
+            .iter()
+            .map(|d| (d.qualified_name.as_str(), d.start_line, d.end_line))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("DataLoadSimulation.Deactivate", 1, 7),
+                ("dbo.Runner", 9, 14)
+            ]
+        );
+        assert_eq!(
+            f.definitions[1].attributes,
+            ["dynamic-sql", "dynamic-sql:parameter"]
+        );
+        let c = calls(&f);
+        assert!(c.contains(&("Deactivate".into(), 13)), "{c:?}");
+        assert!(
+            c.contains(&("Configuration_ApplyAuditing".into(), 14)),
+            "{c:?}"
+        );
+        assert!(c.contains(&("Deactivate".into(), 16)), "{c:?}");
+        assert!(
+            !c.iter()
+                .any(|(n, _)| n == "sp_executesql" || n == "nvarchar"),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn plpgsql_dollar_bodies() {
+        let src = "CREATE OR REPLACE FUNCTION app.refresh(p_id int) RETURNS void AS $$\nBEGIN\n  PERFORM app.audit(p_id);\n  EXECUTE format('DELETE FROM %I', p_id);\n  INSERT INTO log (id) VALUES (p_id);\nEND;\n$$ LANGUAGE plpgsql;\n\
+CREATE FUNCTION app.audit(x int) RETURNS void AS $body$ BEGIN END; $body$ LANGUAGE plpgsql;\n";
+        let f = extract(src, "fn.sql");
+        assert_eq!(f.definitions.len(), 2);
+        assert_eq!(f.definitions[0].attributes, ["dynamic-sql"]);
+        let c = calls(&f);
+        assert!(c.contains(&("audit".into(), 3)), "{c:?}");
+        assert!(!c.iter().any(|(n, _)| n == "log" || n == "int"), "{c:?}");
+    }
+}

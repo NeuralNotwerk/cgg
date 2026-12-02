@@ -635,6 +635,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_lang::plugins::clojure::settle_defn_macros(&mut clojure_facts);
     }
 
+    // SQL: unquoted names ignore case, so a call spelled differently from
+    // the one definition it names takes that definition's spelling.
+    {
+        let mut sql_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "sql"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                sql_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::sql::settle_case(&mut sql_facts);
+    }
+
     // R: `tar_source()` sources every script under a directory, which
     // only the whole file list can expand into includes.
     {

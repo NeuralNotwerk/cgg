@@ -54,6 +54,7 @@ mod rust_macro;
 pub mod scala;
 pub mod smithy;
 pub mod solidity;
+pub mod sql;
 pub mod starlark;
 pub mod structured;
 pub mod swift;
@@ -176,6 +177,7 @@ pub fn register_all(reg: &mut PluginRegistry) {
     reg.register(Box::new(openapi::OpenApiPlugin));
     reg.register(Box::new(asyncapi::AsyncApiPlugin));
     reg.register(Box::new(lean::LeanPlugin));
+    reg.register(Box::new(sql::SqlPlugin));
 }
 
 #[cfg(test)]

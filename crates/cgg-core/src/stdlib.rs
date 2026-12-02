@@ -971,6 +971,7 @@ static FORTRAN: &str = include_str!("stdlib/fortran.txt");
 static CLOJURE: &str = include_str!("stdlib/clojure.txt");
 static HASKELL: &str = include_str!("stdlib/haskell.txt");
 static OCAML: &str = include_str!("stdlib/ocaml.txt");
+static SQL: &str = include_str!("stdlib/sql.txt");
 
 fn parse(src: &str) -> HashSet<&str> {
     src.lines().filter(|l| !l.is_empty()).collect()
@@ -1008,6 +1009,7 @@ pub fn stdlib_names(lang: &str) -> Option<&'static HashSet<&'static str>> {
             ("perl", parse(PERL)),
             ("elixir", parse(ELIXIR)),
             ("erlang", parse(ERLANG)),
+            ("sql", parse(SQL)),
             ("fortran", parse(FORTRAN)),
             ("clojure", parse(CLOJURE)),
             ("haskell", parse(HASKELL)),

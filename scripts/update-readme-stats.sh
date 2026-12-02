@@ -65,6 +65,7 @@ declare -a ENTRIES=(
     "fzf|go-fzf|go|src"
     "gson|java-gson|java|gson/src/main"
     "apex-recipes|apex-recipes|apex|force-app"
+    "tSQLt|sql-tsqlt|sql|Source"
     "okio|kotlin-okio|kotlin|okio/src"
     "jq|c-jq|c|src"
     "nlohmann/json|cpp-nlohmann-json|cpp|include"
