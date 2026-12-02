@@ -24307,6 +24307,9 @@ pub fn methods_case_sensitive(id: &str, language: &str) -> bool {
 /// extension (`routes/users/[id].dart` serves `/users/[id]`, an `index`
 /// file its directory). Every dart_frog handler is a top-level
 /// `onRequest`, so without the path they would all share one node.
+/// `(file stem, exports the framework calls)` pairs of a [`FileRouter`].
+pub type StemExports = &'static [(&'static str, &'static [&'static str])];
+
 /// File-system routers: a framework that turns a file's place under a
 /// directory into a route and calls what the file exports.
 #[derive(Debug)]
@@ -24316,13 +24319,10 @@ pub struct FileRouter {
     /// The routing directory (`app`, `pages`), and, by file stem, the
     /// exports the framework calls (`default` is the default export). A
     /// stem of `*` is every file under the directory.
-    pub dirs: &'static [(
-        &'static str,
-        &'static [(&'static str, &'static [&'static str])],
-    )],
+    pub dirs: &'static [(&'static str, StemExports)],
     /// Exports a root-level file of this stem holds (`middleware`), read
     /// only beside a routing directory.
-    pub root_files: &'static [(&'static str, &'static [&'static str])],
+    pub root_files: StemExports,
     /// The router's config file stems (`next.config`): with an import
     /// under the rule's `detect` prefixes, what marks a project as using
     /// the router.

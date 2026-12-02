@@ -58,6 +58,11 @@ pub(super) fn synthesize(root: Node, src: &[u8], facts: &mut FileFacts) {
 }
 
 /// Which Lombok annotation names the file may use unqualified.
+/// A `@Builder`/`@SuperBuilder`: its annotation, its properties (name,
+/// type, `@Singular`), the class it builds and whether it is a super
+/// builder.
+type Builder = (Ann, Vec<(String, String, Option<Ann>)>, String, bool);
+
 struct LombokImports {
     star: bool,
     star_experimental: bool,
@@ -861,12 +866,12 @@ impl<'a> Cx<'a> {
                 .or(f.ann("Wither"))
                 .or(cls("With"))
                 .or(cls("Wither"));
-            if wither.is_some()
-                && !none(wither)
-                && !wither_alt
-                && !f.name.starts_with('$')
-                && !(f.is_final && f.has_init)
-            {
+            let skip = wither.is_none()
+                || none(wither)
+                || wither_alt
+                || f.name.starts_with('$')
+                || (f.is_final && f.has_init);
+            if !skip {
                 let wname = format!("with{stem}");
                 add(
                     &mut declared,
@@ -1053,7 +1058,7 @@ impl<'a> Cx<'a> {
                 // equality is `Object`'s: a final class extending nothing.
                 let final_class =
                     is_final_class || value.is_some() && cls("NonFinal").is_none();
-                if !(final_class && !extends) {
+                if !final_class || extends {
                     add(
                         &mut declared,
                         &mut want,
@@ -1090,20 +1095,19 @@ impl<'a> Cx<'a> {
 
         // Builders: on the class, or on one of its constructors or static
         // methods (whose parameters are the builder's properties).
-        let mut builders: Vec<(Ann, Vec<(String, String, Option<Ann>)>, String, bool)> =
-            Vec::new();
+        let mut builders: Vec<Builder> = Vec::new();
         for (ann_name, is_super) in [("Builder", false), ("SuperBuilder", true)] {
             if let Some(a) = cls(ann_name) {
                 // A builder setter is named by the field with its
                 // `@Accessors` prefix removed.
                 let props = all_args
                     .iter()
-                    .filter_map(|f| {
+                    .map(|f| {
                         let acc = Accessors::from(f.ann("Accessors"))
                             .or_else(|| class_acc.clone())
                             .unwrap_or_default();
                         let base = acc.base(&f.name).unwrap_or_else(|| f.name.clone());
-                        Some((base, f.ty.clone(), f.ann("Singular").cloned()))
+                        (base, f.ty.clone(), f.ann("Singular").cloned())
                     })
                     .collect();
                 builders.push((a.clone(), props, name.to_string(), is_super));

@@ -177,6 +177,7 @@ fn range(n: Node) -> (u32, u32) {
     (n.start_byte() as u32, n.end_byte() as u32)
 }
 
+#[allow(clippy::too_many_arguments)] // one per `Generated` field
 fn member(
     owner: &str,
     sep: &'static str,

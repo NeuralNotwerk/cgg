@@ -171,7 +171,7 @@ pub fn dispatch_edges(
                     // Spring's order: a handler of the type in the
                     // controller, then its catch-all, then the same two in
                     // a @ControllerAdvice. The first tier with any wins.
-                    let exact = |t: &[String]| t.iter().any(|t| *t == v.name);
+                    let exact = |t: &[String]| t.contains(&v.name);
                     let catch_all = |t: &[String]| {
                         t.is_empty() || t.iter().any(|t| CATCH_ALL.contains(&t.as_str()))
                     };

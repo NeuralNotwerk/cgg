@@ -803,11 +803,9 @@ fn block_end(toks: &[Tok<'_>], k: usize) -> Option<usize> {
     let mut x = k;
     while x < toks.len() {
         let u = &toks[x];
-        if u.is("BEGIN") && !begin_without_end(toks, x) {
-            depth += 1;
-        } else if u.is("CASE")
-            && !toks.get(x.wrapping_sub(1)).is_some_and(|p| p.is("END"))
-        {
+        let opens_case =
+            u.is("CASE") && !toks.get(x.wrapping_sub(1)).is_some_and(|p| p.is("END"));
+        if (u.is("BEGIN") && !begin_without_end(toks, x)) || opens_case {
             depth += 1;
         } else if u.is("END") {
             let next = toks.get(x + 1);

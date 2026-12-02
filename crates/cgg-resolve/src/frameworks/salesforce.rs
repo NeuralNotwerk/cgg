@@ -118,7 +118,7 @@ pub fn entries(graph: &Graph, docs: &[MarkupDoc]) -> Vec<FrameworkEntry> {
             let dir = doc.path.rsplit_once('/').map_or("", |(d, _)| d);
             for c in graph.callables.values() {
                 if !matches!(c.language.as_str(), "javascript" | "typescript")
-                    || !m.expressions.iter().any(|n| *n == c.simple_name)
+                    || !m.expressions.contains(&c.simple_name)
                 {
                     continue;
                 }

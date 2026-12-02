@@ -1735,7 +1735,7 @@ fn match_file_routes(
     for f in facts.iter().filter(|f| f.language == rule.language) {
         let path = normalize_path(&f.path.to_string_lossy());
         let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-        if segs.iter().any(|s| *s == "node_modules") {
+        if segs.contains(&"node_modules") {
             continue;
         }
         let Some((file, parents)) = segs.split_last() else {
@@ -1765,7 +1765,7 @@ fn match_file_routes(
                 .iter()
                 .copied()
                 .filter(|s| {
-                    !(s.starts_with('(') && s.ends_with(')')) && !s.starts_with('@')
+                    !(s.starts_with('@') || (s.starts_with('(') && s.ends_with(')')))
                 })
                 .collect();
             if stems.iter().any(|(s, _)| *s == "*") && stem != "index" {
