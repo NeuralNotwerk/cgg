@@ -1137,8 +1137,15 @@ pub(crate) fn discover(
                 .signature_hint
                 .split_whitespace()
                 .any(|w| w == "static");
+        // A JSP page's body (`cgg_lang::jsp`): the servlet container runs
+        // it for a request, and its `_jspService_N` continuations with it.
+        let jsp_page = lang == "java"
+            && node.simple_name.starts_with(cgg_core::JSP_SERVICE_METHOD)
+            && crate::names::owner_from_qn(&node.qualified_name)
+                .is_some_and(|o| o.starts_with("Jsp_"));
         if lifecycle.contains(&node.simple_name.as_str())
             || static_ctor
+            || jsp_page
             || CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
             || (DUNDER_LANGS.contains(&lang) && is_dunder(&node.simple_name))
         {

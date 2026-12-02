@@ -85,3 +85,7 @@ pub const STATIC_INITIALIZER_NAME: &str = "<clinit>";
 /// The name an instance initializer block (Java/Groovy `{ … }` in a class
 /// body, Kotlin `init { … }`) is extracted under.
 pub const INSTANCE_INITIALIZER_NAME: &str = "<instance-init>";
+
+/// The method a JSP page's body becomes (`cgg_lang::jsp`); the page's
+/// class is `Jsp_<stem>`, a tag file's `Tag_<stem>` with `doTag()`.
+pub const JSP_SERVICE_METHOD: &str = "_jspService";

@@ -322,25 +322,12 @@ fn is_local_page(url: &str) -> bool {
         })
 }
 
-/// A tag whose EL only feeds another attribute's value (no output):
-/// conditions, loops and variable setters.
+/// A tag whose attributes are handed to the tag rather than written:
+/// every library or custom tag (`<spring:param value="${x}">`,
+/// `<c:forEach items="${v}">`, `<p:date value="${d}">`). An EL in a plain
+/// HTML element's attribute (`<img src="${u}">`) is output.
 fn is_attribute_only(name: &str) -> bool {
-    matches!(
-        name,
-        "c:if"
-            | "c:when"
-            | "c:forEach"
-            | "c:forTokens"
-            | "c:set"
-            | "c:choose"
-            | "c:param"
-            | "c:url"
-            | "c:redirect"
-            | "c:remove"
-            | "c:catch"
-            | "fmt:message"
-            | "fmt:param"
-    ) || name.starts_with("jsp:")
+    name.contains(':')
 }
 
 /// The end of a tag starting at `rest[0] == '<'`, quotes respected.

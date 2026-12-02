@@ -513,7 +513,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | JavaScript | ESM import, CJS require() | `new Foo()` | exports.fn, defineGetter | `.js` `.mjs` `.cjs` `.jsx` |
 | TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()` | Interface methods, func literals | `.go` |
-| Java | import, import static | params, `Type var`, `new Foo()` | Local variable types | `.java` |
+| Java | import, import static | params, `Type var`, `new Foo()` | Local variable types | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Kotlin | import, as alias | params, `val x: T`, `Foo()` | Class-as-constructor | `.kt` `.kts` |
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables | `.c` `.h` |
@@ -557,7 +557,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(5729 callables, 18952 edges, 5450 cross-file, 658ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(5755 callables, 19010 edges, 5458 cross-file, 591ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -620,62 +620,64 @@ flowchart LR
   N49["cgg_lang::detect::LanguageDetector&lt;'r&gt;::new"]
   N50["cgg_lang::detect::LanguageDetector&lt;'r&gt;::detect"]
   N51["cgg_lang::externals::extract"]
-  N52["cgg_lang::ExtractCtx&lt;'a&gt;::new"]
-  N53["cgg_lang::ExtractCtx&lt;'a&gt;::with_reference_sites"]
-  N54["cgg_lang::ExtractCtx&lt;'a&gt;::with_externals"]
-  N55["cgg_lang::ExtractCtx&lt;'a&gt;::with_property_sites"]
-  N56["cgg_lang::ExtractCtx&lt;'a&gt;::for_language"]
-  N57["cgg_lang::ExtractCtx&lt;'a&gt;::for_test_file"]
-  N58["cgg_lang::longest_line_bytes"]
-  N59["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N60["cgg_lang::LanguagePlugin::parse_source"]
-  N61["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N62["cgg_lang::locals::collect"]
-  N63["cgg_lang::member_aliases::collect"]
-  N64["cgg_lang::notebook::extract_python_source"]
-  N65["cgg_lang::parser::ParserPool&lt;'r&gt;::new"]
-  N66["cgg_lang::parser::ParserPool&lt;'r&gt;::parse_file"]
-  N67["cgg_lang::parser::ParserPool&lt;'r&gt;::plugin"]
-  N68["cgg_lang::parser::exceeds_depth"]
-  N69["cgg_lang::plugins::c_macro::expand"]
-  N70["cgg_lang::plugins::clojure::settle_defn_macros"]
-  N71["cgg_lang::plugins::cpp::unify_declarations"]
-  N72["cgg_lang::plugins::kivy::&lt;KivyPlugin as LanguagePlugin&gt;::max_line_bytes"]
-  N73["cgg_lang::plugins::r::expand_source_dirs"]
-  N74["cgg_lang::property_reads::collect"]
-  N75["cgg_resolve::cross_file::resolve"]
-  N76["cgg_resolve::descriptor::link_descriptors"]
-  N77["cgg_resolve::dispatch::fanout"]
-  N78["cgg_resolve::dispatch::inheritance_fanout"]
-  N79["cgg_resolve::externals::inventory"]
-  N80["cgg_resolve::externals::fill_branches"]
-  N81["cgg_resolve::ffi::link_ffi"]
-  N82["cgg_resolve::frameworks::detect_with_templates"]
-  N83["cgg_resolve::go_iface::go_interface_fanout"]
-  N84["cgg_resolve::go_iface::go_interface_site_edges"]
-  N85["cgg_resolve::intra_file::link_file_with_cap"]
-  N86["cgg_resolve::names::owner_from_qn"]
-  N87["cgg_resolve::property_edges::emit"]
-  N88["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N89["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N90["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N91["cgg_resolve::type_hints::field_index"]
-  N92["cgg_resolve::type_hints::settle_python_member_refs"]
-  N93["cgg_resolve::type_hints::type_alias_index"]
-  N94["cgg_resolve::type_hints::macro_index"]
-  N95["cgg_resolve::type_hints::resolve_macro_types"]
-  N96["cgg_resolve::type_hints::build_return_type_map"]
-  N97["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N98["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N99["cgg_resolve::type_hints::settle_closure_args"]
-  N100["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N101["cgg_resolve::type_hints::go_result_functions"]
-  N102["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N103["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N104["cgg_resolve::value_refs::prune"]
-  N105["cgg_resolve::value_refs::prune_paren_less"]
-  N106["cgg_resolve::value_refs::tag_reference_edges"]
-  N107["cgg_walk::walk"]
+  N52["cgg_lang::jsp::is_jsp"]
+  N53["cgg_lang::jsp::to_java"]
+  N54["cgg_lang::ExtractCtx&lt;'a&gt;::new"]
+  N55["cgg_lang::ExtractCtx&lt;'a&gt;::with_reference_sites"]
+  N56["cgg_lang::ExtractCtx&lt;'a&gt;::with_externals"]
+  N57["cgg_lang::ExtractCtx&lt;'a&gt;::with_property_sites"]
+  N58["cgg_lang::ExtractCtx&lt;'a&gt;::for_language"]
+  N59["cgg_lang::ExtractCtx&lt;'a&gt;::for_test_file"]
+  N60["cgg_lang::longest_line_bytes"]
+  N61["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N62["cgg_lang::LanguagePlugin::parse_source"]
+  N63["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N64["cgg_lang::locals::collect"]
+  N65["cgg_lang::member_aliases::collect"]
+  N66["cgg_lang::notebook::extract_python_source"]
+  N67["cgg_lang::parser::ParserPool&lt;'r&gt;::new"]
+  N68["cgg_lang::parser::ParserPool&lt;'r&gt;::parse_file"]
+  N69["cgg_lang::parser::ParserPool&lt;'r&gt;::plugin"]
+  N70["cgg_lang::parser::exceeds_depth"]
+  N71["cgg_lang::plugins::c_macro::expand"]
+  N72["cgg_lang::plugins::clojure::settle_defn_macros"]
+  N73["cgg_lang::plugins::cpp::unify_declarations"]
+  N74["cgg_lang::plugins::kivy::&lt;KivyPlugin as LanguagePlugin&gt;::max_line_bytes"]
+  N75["cgg_lang::plugins::r::expand_source_dirs"]
+  N76["cgg_lang::property_reads::collect"]
+  N77["cgg_resolve::cross_file::resolve"]
+  N78["cgg_resolve::descriptor::link_descriptors"]
+  N79["cgg_resolve::dispatch::fanout"]
+  N80["cgg_resolve::dispatch::inheritance_fanout"]
+  N81["cgg_resolve::externals::inventory"]
+  N82["cgg_resolve::externals::fill_branches"]
+  N83["cgg_resolve::ffi::link_ffi"]
+  N84["cgg_resolve::frameworks::detect_with_templates"]
+  N85["cgg_resolve::go_iface::go_interface_fanout"]
+  N86["cgg_resolve::go_iface::go_interface_site_edges"]
+  N87["cgg_resolve::intra_file::link_file_with_cap"]
+  N88["cgg_resolve::names::owner_from_qn"]
+  N89["cgg_resolve::property_edges::emit"]
+  N90["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N91["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N92["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N93["cgg_resolve::type_hints::field_index"]
+  N94["cgg_resolve::type_hints::settle_python_member_refs"]
+  N95["cgg_resolve::type_hints::type_alias_index"]
+  N96["cgg_resolve::type_hints::macro_index"]
+  N97["cgg_resolve::type_hints::resolve_macro_types"]
+  N98["cgg_resolve::type_hints::build_return_type_map"]
+  N99["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N100["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N101["cgg_resolve::type_hints::settle_closure_args"]
+  N102["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N103["cgg_resolve::type_hints::go_result_functions"]
+  N104["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N105["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N106["cgg_resolve::value_refs::prune"]
+  N107["cgg_resolve::value_refs::prune_paren_less"]
+  N108["cgg_resolve::value_refs::tag_reference_edges"]
+  N109["cgg_walk::walk"]
   N2 --> N3
   N3 --> N4
   N3 --> N17
@@ -705,92 +707,94 @@ flowchart LR
   N3 --> N1
   N3 --> N0
   N3 --> N39
+  N3 --> N57
+  N3 --> N56
   N3 --> N55
   N3 --> N54
-  N3 --> N53
-  N3 --> N52
   N3 --> N46
-  N3 --> N107
-  N3 --> N61
+  N3 --> N109
+  N3 --> N63
   N3 --> N49
-  N3 --> N65
+  N3 --> N67
   N3 --> N33
   N3 --> N32
   N3 --> N40
   N3 --> N50
-  N3 --> N64
-  N3 -->|23x| N47
-  N3 -->|3x| N67
-  N3 -->|?| N59
-  N3 -->|?| N72
-  N3 -->|2x| N58
-  N3 -->|?| N60
   N3 --> N66
+  N3 --> N52
+  N3 --> N53
+  N3 -->|23x| N47
+  N3 -->|3x| N69
+  N3 -->|?| N61
+  N3 -->|?| N74
+  N3 -->|2x| N60
+  N3 -->|?| N62
   N3 --> N68
-  N3 -->|?| N57
-  N3 --> N56
+  N3 --> N70
+  N3 -->|?| N59
+  N3 --> N58
   N3 -->|2x| N48
   N3 --> N44
   N3 --> N51
-  N3 --> N74
-  N3 --> N62
-  N3 --> N63
+  N3 --> N76
+  N3 --> N64
+  N3 --> N65
   N3 --> N45
-  N3 --> N69
   N3 --> N71
-  N3 --> N70
   N3 --> N73
+  N3 --> N72
+  N3 --> N75
   N3 --> N31
   N3 --> N34
   N3 --> N42
   N3 -->|?| N38
-  N3 --> N86
+  N3 --> N88
   N3 --> N35
   N3 --> N41
-  N3 --> N104
-  N3 --> N105
-  N3 --> N96
-  N3 -->|?| N89
-  N3 --> N90
-  N3 --> N88
-  N3 --> N101
-  N3 --> N102
-  N3 --> N91
-  N3 --> N94
-  N3 --> N95
-  N3 --> N93
-  N3 --> N99
+  N3 --> N106
+  N3 --> N107
   N3 --> N98
-  N3 --> N97
-  N3 --> N100
+  N3 -->|?| N91
   N3 --> N92
-  N3 --> N85
+  N3 --> N90
+  N3 --> N103
+  N3 --> N104
+  N3 --> N93
+  N3 --> N96
+  N3 --> N97
+  N3 --> N95
+  N3 --> N101
+  N3 --> N100
+  N3 --> N99
+  N3 --> N102
+  N3 --> N94
+  N3 --> N87
   N3 --> N36
   N3 --> N37
-  N3 --> N75
-  N3 --> N87
-  N3 --> N81
-  N3 --> N76
-  N3 --> N106
-  N3 --> N103
-  N3 --> N79
-  N3 --> N82
   N3 --> N77
-  N3 -->|4x| N43
-  N3 --> N78
+  N3 --> N89
   N3 --> N83
+  N3 --> N78
+  N3 --> N108
+  N3 --> N105
+  N3 --> N81
   N3 --> N84
+  N3 --> N79
+  N3 -->|4x| N43
+  N3 --> N80
+  N3 --> N85
+  N3 --> N86
   N3 -->|5x| N26
   N3 --> N30
   N3 -->|2x| N27
-  N3 --> N80
+  N3 --> N82
   N3 --> N28
   N3 --> N29
   N9 --> N47
   N9 --> N33
   N9 -->|3x| N27
   N9 --> N26
-  N10 --> N61
+  N10 --> N63
   N10 --> N27
   N10 --> N26
   N11 --> N27
@@ -811,21 +815,21 @@ flowchart LR
   N21 --> N41
   N21 --> N43
   N28 --> N40
-  N69 --> N56
-  N71 -->|3x| N45
-  N75 -->|6x| N47
-  N75 -->|6x| N86
-  N75 --> N45
-  N76 -->|3x| N86
-  N77 --> N86
-  N78 -->|2x| N86
-  N79 -->|3x| N47
-  N81 --> N45
-  N82 -->|17x| N47
-  N85 -->|7x| N86
-  N97 -->|3x| N47
-  N98 --> N86
-  N100 --> N86
+  N71 --> N58
+  N73 -->|3x| N45
+  N77 -->|6x| N47
+  N77 -->|6x| N88
+  N77 --> N45
+  N78 -->|3x| N88
+  N79 --> N88
+  N80 -->|2x| N88
+  N81 -->|3x| N47
+  N83 --> N45
+  N84 -->|17x| N47
+  N87 -->|7x| N88
+  N99 -->|3x| N47
+  N100 --> N88
+  N102 --> N88
 ```
 <!-- cgg:end:self -->
 
