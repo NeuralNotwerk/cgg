@@ -444,6 +444,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         };
                     }
                 }
+            } else if lang == "java" && cgg_lang::jsp::is_jsp(&cand.path) {
+                // A JSP page or tag file: its Java, line for line.
+                cgg_lang::jsp::to_java(&cand.path, &raw_bytes)
             } else {
                 raw_bytes
             };

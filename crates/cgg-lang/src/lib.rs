@@ -17,6 +17,7 @@ pub mod closure_types;
 pub mod deploy;
 pub mod detect;
 pub mod externals;
+pub mod jsp;
 pub mod locals;
 pub mod member_aliases;
 pub mod notebook;

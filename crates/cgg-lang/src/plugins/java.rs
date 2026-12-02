@@ -13,7 +13,7 @@ impl LanguagePlugin for JavaPlugin {
         "java"
     }
     fn extensions(&self) -> &'static [&'static str] {
-        &[".java"]
+        &[".java", ".jsp", ".jspf", ".jspx", ".tag", ".tagx"]
     }
     fn signals(&self) -> crate::PluginSignals {
         crate::PluginSignals {
