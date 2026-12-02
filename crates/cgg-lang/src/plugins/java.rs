@@ -153,7 +153,16 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
-            "block" if node.parent().is_some_and(|p| p.kind() == "class_body") => {
+            // Only a named class's: an anonymous class's initializer
+            // (`new Task<>() {{ task.cancel(); }}`) runs inside the method
+            // that creates it, whose locals its calls are typed by.
+            "block"
+                if node.parent().is_some_and(|p| {
+                    p.kind() == "class_body"
+                        && p.parent()
+                            .is_some_and(|c| c.kind() != "object_creation_expression")
+                }) =>
+            {
                 self.record_initializer(node, cgg_core::INSTANCE_INITIALIZER_NAME);
                 self.walk_children(node);
                 return;

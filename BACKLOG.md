@@ -3580,6 +3580,17 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 | P2-3 | Starlette, Tornado, Jupyter, Next.js, inversify, Java initializers, GWT | patch | Starlette, Tornado, Jupyter done (689e52d5); rest open |
 | P3 | Externals attribution for JS/TS/C# | patch | open |
 
+### Follow-ups found during the 2026-12-01 coverage work
+
+- **CDI observer methods.** `void m(@Observes Router r)` (and
+  `@ObservesAsync`) is called by the container, but parameter annotations
+  are not captured, so no rule can enter it (3 high dead findings on
+  app-eddi-quarkus once initializer blocks removed a spurious doubt).
+- **AngularJS DI and templates.** `['Phone', fn]` → the `factory('Phone')`,
+  `$routeProvider.when` → component, `ng-click` in templates, HAML/Pug.
+- **JSP TLD tag classes.** A taglib `uri` tag's `<tag-class>` handler
+  (`doTag`/`doStartTag`/`doEndTag`) is not linked; only `tagdir` tag files.
+
 ## Process
 
 - Re-score the parity matrix (`dev_docs/matrix/` sections 02, 05, 06, 07,
