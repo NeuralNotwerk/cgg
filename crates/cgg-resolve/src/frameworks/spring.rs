@@ -168,22 +168,43 @@ pub fn dispatch_edges(
                         .and_then(|c| crate::names::owner_from_qn(&c.qualified_name))
                         .unwrap_or("")
                         .to_string();
-                    for (h, h_owner, types) in &handlers {
-                        let scope =
-                            *h_owner == owner || advices.contains(h_owner.as_str());
-                        let takes = types.is_empty()
-                            || types
-                                .iter()
-                                .any(|t| *t == v.name || CATCH_ALL.contains(&t.as_str()));
-                        if scope && takes {
-                            push(
-                                src,
-                                *h,
-                                v.site_line,
-                                v.site_byte,
-                                "spring-error",
-                                &mut out,
-                            );
+                    // Spring's order: a handler of the type in the
+                    // controller, then its catch-all, then the same two in
+                    // a @ControllerAdvice. The first tier with any wins.
+                    let exact = |t: &[String]| t.iter().any(|t| *t == v.name);
+                    let catch_all = |t: &[String]| {
+                        t.is_empty() || t.iter().any(|t| CATCH_ALL.contains(&t.as_str()))
+                    };
+                    for tier in 0..4 {
+                        let hit: Vec<CallableId> = handlers
+                            .iter()
+                            .filter(|(_, o, t)| {
+                                let scope = if tier < 2 {
+                                    *o == owner
+                                } else {
+                                    advices.contains(o.as_str())
+                                };
+                                scope
+                                    && if tier % 2 == 0 {
+                                        exact(t)
+                                    } else {
+                                        catch_all(t)
+                                    }
+                            })
+                            .map(|(h, _, _)| *h)
+                            .collect();
+                        if !hit.is_empty() {
+                            for h in hit {
+                                push(
+                                    src,
+                                    h,
+                                    v.site_line,
+                                    v.site_byte,
+                                    "spring-error",
+                                    &mut out,
+                                );
+                            }
+                            break;
                         }
                     }
                     let mut views: Vec<&str> = cfg

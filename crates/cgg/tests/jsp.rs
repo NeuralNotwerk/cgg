@@ -119,7 +119,9 @@ fn spring_views_and_errors_dispatch_to_pages_and_handlers() {
          \x20 public String save() { return \"redirect:/vets\"; }\n\
          \x20 public String crash() { throw new IllegalStateException(\"boom\"); }\n\
          \x20 @org.springframework.web.bind.annotation.ExceptionHandler(IllegalStateException.class)\n\
-         \x20 public String onState() { return \"exception\"; }\n}\n",
+         \x20 public String onState() { return \"exception\"; }\n\
+         \x20 @org.springframework.web.bind.annotation.ExceptionHandler(Exception.class)\n\
+         \x20 public String onAny() { return \"exception\"; }\n}\n",
     );
     for (page, body) in [
         ("vets/vetList.jsp", "<p>vets</p>\n"),
@@ -168,6 +170,14 @@ fn spring_views_and_errors_dispatch_to_pages_and_handlers() {
             "{from} -> {to}: {dispatch:?}"
         );
     }
+    // The specific handler wins over the catch-all.
+    assert!(
+        !dispatch
+            .iter()
+            .any(|(s, t)| s == "app.web.VetController.crash"
+                && t == "app.web.VetController.onAny"),
+        "{dispatch:?}"
+    );
     assert!(
         !dispatch
             .iter()
