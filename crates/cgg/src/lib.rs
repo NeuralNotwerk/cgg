@@ -1204,10 +1204,22 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     graph.unresolved.extend(cf_unresolved);
 
     // --- Phase 3d: FFI linker (cross-language edges) ----------------------
-    let ffi_out = {
+    // Salesforce markup (Visualforce pages, Aura bundles): entries and
+    // the Aura → Apex calls. Read only when the run holds Apex.
+    let sf_markup = if graph.callables.values().any(|c| c.language == "apex") {
+        salesforce_markup(&outcome.candidates)
+    } else {
+        Vec::new()
+    };
+    let mut ffi_out = {
         let _s = cgg_core::profile::span("resolve::ffi");
         cgg_resolve::ffi::link_ffi(&graph, &all_facts, opts.fanout_cap as usize)
     };
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::salesforce::aura_edges(
+            &graph, &sf_markup,
+        ));
     for e in &ffi_out.edges {
         match e.confidence {
             cgg_core::graph::Confidence::High => metrics.confidence_histogram.high += 1,
@@ -1497,6 +1509,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &all_facts,
             &config.frameworks,
             &templates,
+            &sf_markup,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but
@@ -2591,6 +2604,43 @@ fn build_known_names_of(facts: &[&FileFacts]) -> std::collections::HashSet<Strin
         names.extend(build_known_names(std::slice::from_ref(*f)));
     }
     names
+}
+
+/// The Visualforce pages and Aura bundles among the walked files, in walk
+/// order; an Aura bundle carries its JavaScript's `c.method` sites.
+fn salesforce_markup(
+    candidates: &[cgg_walk::FileCandidate],
+) -> Vec<cgg_resolve::frameworks::salesforce::MarkupDoc> {
+    let _s = cgg_core::profile::span("frameworks::salesforce-markup");
+    candidates
+        .par_iter()
+        .filter(|c| cgg_lang::salesforce::is_markup(&c.path))
+        .filter_map(|cand| {
+            let bytes = read_file(&cand.path).ok()?;
+            let mut markup = cgg_lang::salesforce::read(&cand.path, &bytes)?;
+            if markup.kind == "aura"
+                && let Some(dir) = cand.path.parent()
+                && let Ok(rd) = std::fs::read_dir(dir)
+            {
+                let mut js: Vec<std::path::PathBuf> = rd
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|e| e == "js"))
+                    .collect();
+                js.sort();
+                for p in js {
+                    if let Ok(src) = std::fs::read(&p) {
+                        for (byte, m) in cgg_lang::salesforce::aura_apex_calls(&src) {
+                            markup.apex_calls.push((p.clone(), byte, m));
+                        }
+                    }
+                }
+            }
+            Some(cgg_resolve::frameworks::salesforce::MarkupDoc {
+                path: cand.path.to_string_lossy().replace('\\', "/"),
+                markup,
+            })
+        })
+        .collect()
 }
 
 fn read_file(path: &std::path::Path) -> Result<Vec<u8>> {

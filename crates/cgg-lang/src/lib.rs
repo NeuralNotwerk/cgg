@@ -25,6 +25,7 @@ pub mod parser;
 pub mod plugins;
 pub mod property_reads;
 pub mod receiver;
+pub mod salesforce;
 
 use std::fmt;
 use std::path::Path;

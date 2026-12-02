@@ -201,6 +201,7 @@ impl<'a> JsWalker<'a> {
         if node.kind() == "program" && node.parent().is_none() {
             self.registrar_aliases =
                 super::registrar::file_aliases(&self.ctx, node, self.source);
+            self.record_aura_object(node);
         }
         if self.ctx.reference_sites {
             self.capture_value_positions(node);
@@ -1646,6 +1647,71 @@ impl<'a> JsWalker<'a> {
             site_byte: node.start_byte() as u32,
             ..Default::default()
         });
+    }
+
+    /// A Salesforce Aura controller or helper: a file whose one statement
+    /// is a parenthesized object literal, `({ doInit: function (cmp) {…},
+    /// … })`. The framework calls each function-valued key by name, so
+    /// each is a callable named by its key.
+    fn record_aura_object(&mut self, program: Node) {
+        let mut c = program.walk();
+        let stmts: Vec<Node> = program
+            .named_children(&mut c)
+            .filter(|n| n.kind() != "comment")
+            .collect();
+        let [stmt] = stmts.as_slice() else {
+            return;
+        };
+        let Some(paren) = stmt.named_child(0).filter(|n| {
+            stmt.kind() == "expression_statement"
+                && n.kind() == "parenthesized_expression"
+        }) else {
+            return;
+        };
+        let Some(obj) = paren.named_child(0).filter(|n| n.kind() == "object") else {
+            return;
+        };
+        let mut oc = obj.walk();
+        for pair in obj.named_children(&mut oc) {
+            let (key, func) = match pair.kind() {
+                "pair" => (
+                    pair.child_by_field_name("key"),
+                    pair.child_by_field_name("value"),
+                ),
+                "method_definition" => (pair.child_by_field_name("name"), Some(pair)),
+                _ => continue,
+            };
+            let (Some(key), Some(func)) = (key, func) else {
+                continue;
+            };
+            if !matches!(
+                func.kind(),
+                "function_expression"
+                    | "function"
+                    | "arrow_function"
+                    | "method_definition"
+            ) {
+                continue;
+            }
+            let name = self.unquote(key);
+            if name.is_empty() {
+                continue;
+            }
+            let (sl, el) = line_range(func);
+            self.facts.definitions.push(DefRecord {
+                simple_name: name.clone(),
+                qualified_name: self.qn(&name),
+                variant: DefVariant::FreeFunction,
+                start_line: sl,
+                end_line: el,
+                start_byte: func.start_byte() as u32,
+                end_byte: func.end_byte() as u32,
+                signature_hint: super::extract_signature(self.text(func)),
+                visibility: String::new(),
+                attributes: Vec::new(),
+                ..Default::default()
+            });
+        }
     }
 
     fn record_call(&mut self, node: Node) {

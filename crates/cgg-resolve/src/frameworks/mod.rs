@@ -27,6 +27,7 @@
 pub use cgg_core::frameworks::rules;
 
 pub mod deploy;
+pub mod salesforce;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -62,7 +63,7 @@ pub fn detect(
     facts: &[FileFacts],
     user_rules: &[FrameworkRule],
 ) -> FrameworkOutcome {
-    detect_with_templates(graph, facts, user_rules, &[])
+    detect_with_templates(graph, facts, user_rules, &[], &[])
 }
 
 /// [`detect`], plus the Lambda handlers the deployment `templates` name
@@ -72,6 +73,7 @@ pub fn detect_with_templates(
     facts: &[FileFacts],
     user_rules: &[FrameworkRule],
     templates: &[deploy::DeployTemplate],
+    markup: &[salesforce::MarkupDoc],
 ) -> FrameworkOutcome {
     let mut all: Vec<FrameworkRule> = user_rules.to_vec();
     all.extend(rules::builtin());
@@ -217,6 +219,8 @@ pub fn detect_with_templates(
     // kind) replaces the name-convention match on the same handler.
     let (deployed, unmatched) = deploy::entries(graph, facts, templates);
     entries.extend(deployed);
+    let markup_entries = salesforce::entries(graph, markup);
+    entries.extend(markup_entries);
 
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);

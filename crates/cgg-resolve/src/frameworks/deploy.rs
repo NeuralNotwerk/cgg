@@ -271,7 +271,7 @@ pub fn add_coverage(
     for e in entries {
         if !matches!(
             e.framework.as_str(),
-            "serverless" | "aws-sam" | "aws-cloudformation"
+            "serverless" | "aws-sam" | "aws-cloudformation" | "visualforce" | "aura"
         ) {
             continue;
         }

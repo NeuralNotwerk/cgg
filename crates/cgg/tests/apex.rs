@@ -131,3 +131,75 @@ fn apex_entries_and_lwc_links() {
         "a LaTeX class is not analyzed: {files}"
     );
 }
+
+/// Visualforce pages enter their controller and the actions their
+/// expressions name; an Aura bundle's `component.get("c.m")` calls the
+/// controller's Apex method, and `{!c.h}` enters its JS controller.
+#[test]
+fn visualforce_and_aura() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "force-app/classes/Panel_CTRL.cls",
+        "public with sharing class Panel_CTRL {\n  public Panel_CTRL() {}\n\
+         \x20 public PageReference saveSettings() { return null; }\n  public void unused() {}\n}\n",
+    );
+    write(
+        tmp.path(),
+        "force-app/pages/Panel.page",
+        "<apex:page controller=\"Panel_CTRL\">\n  <apex:commandButton action=\"{!saveSettings}\"/>\n</apex:page>\n",
+    );
+    write(
+        tmp.path(),
+        "force-app/classes/HH_LCTRL.cls",
+        "public class HH_LCTRL {\n  @AuraEnabled\n  public static Object getHousehold(Id id) { return null; }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "force-app/aura/HH/HH.cmp",
+        "<aura:component controller=\"HH_LCTRL\">\n  <aura:handler name=\"init\" value=\"{!this}\" action=\"{!c.doInit}\"/>\n</aura:component>\n",
+    );
+    write(
+        tmp.path(),
+        "force-app/aura/HH/HHController.js",
+        "({\n  doInit: function (component, event, helper) {\n    helper.load(component);\n  }\n})\n",
+    );
+    write(
+        tmp.path(),
+        "force-app/aura/HH/HHHelper.js",
+        "({\n  load: function (component) {\n    const action = component.get(\"c.getHousehold\");\n    $A.enqueueAction(action);\n  }\n})\n",
+    );
+    let (g, json) = run(tmp.path());
+    for entry in ["network::visualforce::/apex/Panel ", "ui::aura::HH:doInit "] {
+        assert!(g.contains(entry), "{entry}:\n{g}");
+    }
+    let cs = &json["callables"];
+    let qn = |id: &serde_json::Value| {
+        cs[id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let edges: Vec<(String, String)> = json["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect();
+    assert!(
+        edges.contains(&("load".into(), "HH_LCTRL.getHousehold".into())),
+        "{edges:?}"
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|(s, t)| s.contains("visualforce") && t == "Panel_CTRL.saveSettings"),
+        "{edges:?}"
+    );
+    assert!(
+        !edges
+            .iter()
+            .any(|(s, t)| s.contains("visualforce") && t == "Panel_CTRL.unused"),
+        "{edges:?}"
+    );
+}

@@ -3566,7 +3566,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 | Item | Scope | Release class | Status |
 | --- | --- | --- | --- |
 | P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | JSP done (60e26683); TLD tag classes, ERB/EEx/Jinja open |
-| P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | Apex + LWC imports done (a4998e9c); Visualforce, Aura, `@wire` fields open |
+| P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | done; LWC `@wire` on class fields open |
 | P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | rule done (7893004d); Razor, `View()` edges open |
 | P3-0 | Private RPC user-rule docs | docs | done (7893004d) |
 | P1-1 | Lombok synthetic members | patch | done (24468a55), plus records, Kotlin/Scala/C#/Groovy generated members; `lombok.config`, `@Delegate` open |
