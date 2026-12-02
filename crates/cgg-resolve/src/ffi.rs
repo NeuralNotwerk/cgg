@@ -189,6 +189,8 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         &mut out,
     );
 
+    link_lwc_apex(graph, facts, &mut seen_ffi_edges, &resolver, &mut out);
+
     // --- Pass B: existing attribute-driven FFI ---------------------
 
     // For each callable with FFI attributes, find matching call sites
@@ -269,6 +271,93 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
 /// Kivy `.kv` event bindings call Python methods (`root.foo()`,
 /// `app.root.controller.estop()`). Same-language resolve cannot see
 /// across the markup/host boundary; this is the asm↔C equivalent.
+/// Salesforce Lightning: a JS/TS module importing
+/// `@salesforce/apex/Class.method` (an LWC component, `import getList from
+/// '@salesforce/apex/ContactController.getList'`) calls that Apex method
+/// through the local name. Every call or value use of the name inside a
+/// callable becomes an edge to the Apex method of that qualified name
+/// (`high` when one method carries it). A namespaced import
+/// (`ns.Class.method`) is read by its last two segments.
+fn link_lwc_apex(
+    graph: &Graph,
+    facts: &[FileFacts],
+    seen: &mut std::collections::HashSet<(CallableId, CallableId, u32)>,
+    resolver: &ResolverId,
+    out: &mut FfiOutput,
+) {
+    const PREFIX: &str = "@salesforce/apex/";
+    let mut apex: HashMap<&str, Vec<CallableId>> = HashMap::new();
+    for c in graph.callables.values().filter(|c| c.language == "apex") {
+        apex.entry(c.qualified_name.as_str())
+            .or_default()
+            .push(c.id);
+    }
+    if apex.is_empty() {
+        return;
+    }
+    for f in facts
+        .iter()
+        .filter(|f| matches!(f.language.as_str(), "javascript" | "typescript"))
+    {
+        // local name -> `Class.method`
+        let mut locals: HashMap<&str, String> = HashMap::new();
+        for imp in f.imports.iter().filter(|i| i.path.starts_with(PREFIX)) {
+            let target = &imp.path[PREFIX.len()..];
+            let segs: Vec<&str> = target.split('.').collect();
+            if segs.len() < 2 {
+                continue;
+            }
+            let qn = segs[segs.len() - 2..].join(".");
+            for item in imp.alias.split(',') {
+                let item = item.trim();
+                let local = item.split_once(" as ").map_or(item, |(_, l)| l.trim());
+                if !local.is_empty() {
+                    locals.insert(local, qn.clone());
+                }
+            }
+        }
+        if locals.is_empty() {
+            continue;
+        }
+        for r in &f.references {
+            let Some(qn) = locals.get(r.name.as_str()) else {
+                continue;
+            };
+            if !(r.receiver_hint.is_empty()
+                || r.receiver_hint == cgg_core::VALUE_REF_HINT)
+            {
+                continue;
+            }
+            let Some(targets) = apex.get(qn.as_str()) else {
+                continue;
+            };
+            let Some(src) = enclosing_callable(graph, f, r.site_byte) else {
+                continue;
+            };
+            let confidence = if targets.len() == 1 {
+                Confidence::High
+            } else {
+                Confidence::Medium
+            };
+            for &dst in targets {
+                if !seen.insert((src, dst, r.site_byte)) {
+                    continue;
+                }
+                out.edges.push(CallEdge {
+                    src,
+                    dst,
+                    site_line: r.site_line,
+                    site_byte: r.site_byte,
+                    confidence,
+                    via: Via::Ffi("lwc-apex".into()),
+                    resolver: resolver.clone(),
+                    weight: 1,
+                });
+            }
+        }
+    }
+}
+
 fn link_kivy_python(
     graph: &Graph,
     facts: &[FileFacts],

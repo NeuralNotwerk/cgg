@@ -351,7 +351,7 @@ source files
 │  cgg-walk      file discovery (.gitignore, deny-list)     │
 ├───────────────────────────────────────────────────────────┤
 │  cgg-lang      tree-sitter parse → extract callables      │
-│                46 language plugins (+ .ipynb notebooks)   │
+│                47 language plugins (+ .ipynb notebooks)   │
 ├───────────────────────────────────────────────────────────┤
 │  cgg-resolve   link calls to definitions                  │
 │                ├── type propagation (params, locals,      │
@@ -487,7 +487,7 @@ confirm caller/callee impact. Grep finds string matches; `cgg` finds
 resolved calls — including method dispatch and cross-file edges that
 grep will miss or over-match.
 
-## Supported languages (46)
+## Supported languages (47)
 
 The last five are interface/descriptor languages: cgg maps their shape
 graphs onto the call-graph model, so an API model renders as a topology of
@@ -514,6 +514,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()` | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
+| Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
 | Kotlin | import, as alias | params, `val x: T`, `Foo()` | Class-as-constructor | `.kt` `.kts` |
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables | `.c` `.h` |
@@ -557,7 +558,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(5755 callables, 19010 edges, 5458 cross-file, 597ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(5770 callables, 19046 edges, 5464 cross-file, 653ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -882,132 +883,134 @@ flowchart LR
   N1["cgg_lang::detect::LanguageDetector<'r>::detect"]
   N2["cgg_lang::detect::LanguageDetector<'r>::match_ext"]
   N3["cgg_lang::detect::extension"]
-  N4["cgg_lang::detect::sniff_structured_descriptor"]
-  N5["cgg_lang::detect::read_shebang"]
-  N6["cgg_lang::detect::shebang_interpreter"]
-  N7["cgg_lang::detect::basename"]
-  N8["cgg_lang::detect::interpreter_matches"]
-  N9["cgg_lang::detect::header_verdict"]
-  N10["cgg_lang::detect::has_cpp_content"]
-  N11["cgg_lang::detect::is_cpp_stdlib_header"]
-  N12["cgg_lang::detect::has_cpp_include"]
-  N13["cgg_lang::detect::has_enum_class"]
-  N14["cgg_lang::detect::has_cxx_base_clause"]
-  N15["cgg_lang::detect::has_access_specifier"]
-  N16["cgg_lang::detect::has_virtual_member"]
-  N17["cgg_lang::detect::contains_word"]
-  N18["cgg_lang::detect::is_ident_byte"]
-  N19["cgg_lang::detect::strip_c_lexemes"]
-  N59["cgg_lang::parser::ParserPool<'r>::new"]
-  N60["cgg_lang::parser::ParserPool<'r>::parse"]
-  N61["cgg_lang::parser::ParserPool<'r>::parse_file"]
-  N62["cgg_lang::parser::ParserPool<'r>::plugin"]
-  N63["cgg_lang::parser::set_language"]
-  N64["cgg_lang::parser::exceeds_depth"]
-  N68["cgg_lang::parser::depth_tests::parse_python"]
-  N69["cgg_lang::parser::depth_tests::shallow_tree_is_within_any_reasonable_cap"]
-  N70["cgg_lang::parser::depth_tests::nested_tree_exceeds_a_cap_below_its_depth_and_not_one_above"]
-  N71["cgg_lang::parser::depth_tests::check_is_iterative_on_a_very_deep_tree"]
-  N72["cgg_lang::registrar_verb"]
-  N73["cgg_lang::builtin_verbs"]
-  N74["cgg_lang::builtin_verbs_for"]
-  N75["cgg_lang::is_harness"]
-  N76["cgg_lang::builtin_harness_verbs_for"]
-  N77["cgg_lang::builtin_registrar_paths_for"]
-  N78["cgg_lang::no_extra_verbs"]
-  N79["cgg_lang::ExtractCtx<'a>::new"]
-  N80["cgg_lang::ExtractCtx<'a>::with_reference_sites"]
-  N81["cgg_lang::ExtractCtx<'a>::with_externals"]
-  N82["cgg_lang::ExtractCtx<'a>::with_property_sites"]
-  N83["cgg_lang::ExtractCtx<'a>::for_language"]
-  N84["cgg_lang::ExtractCtx<'a>::for_test_file"]
-  N85["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
-  N86["cgg_lang::ExtractCtx<'a>::plain"]
-  N87["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
-  N88["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
-  N89["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
-  N90["cgg_lang::longest_line_bytes"]
-  N91["cgg_lang::LanguagePlugin::id"]
-  N92["cgg_lang::LanguagePlugin::extensions"]
-  N93["cgg_lang::LanguagePlugin::shebangs"]
-  N94["cgg_lang::LanguagePlugin::filenames"]
-  N95["cgg_lang::LanguagePlugin::signals"]
-  N96["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N97["cgg_lang::LanguagePlugin::parse_source"]
-  N98["cgg_lang::LanguagePlugin::ts_language"]
-  N99["cgg_lang::LanguagePlugin::ts_language_for"]
-  N100["cgg_lang::LanguagePlugin::extract"]
-  N101["cgg_lang::PluginRegistry::new"]
-  N102["cgg_lang::PluginRegistry::register"]
-  N103["cgg_lang::PluginRegistry::all"]
-  N104["cgg_lang::PluginRegistry::by_id"]
-  N105["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N112["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
-  N1 -->|2x| N103
+  N4["cgg_lang::detect::is_latex"]
+  N5["cgg_lang::detect::sniff_structured_descriptor"]
+  N6["cgg_lang::detect::read_shebang"]
+  N7["cgg_lang::detect::shebang_interpreter"]
+  N8["cgg_lang::detect::basename"]
+  N9["cgg_lang::detect::interpreter_matches"]
+  N10["cgg_lang::detect::header_verdict"]
+  N11["cgg_lang::detect::has_cpp_content"]
+  N12["cgg_lang::detect::is_cpp_stdlib_header"]
+  N13["cgg_lang::detect::has_cpp_include"]
+  N14["cgg_lang::detect::has_enum_class"]
+  N15["cgg_lang::detect::has_cxx_base_clause"]
+  N16["cgg_lang::detect::has_access_specifier"]
+  N17["cgg_lang::detect::has_virtual_member"]
+  N18["cgg_lang::detect::contains_word"]
+  N19["cgg_lang::detect::is_ident_byte"]
+  N20["cgg_lang::detect::strip_c_lexemes"]
+  N60["cgg_lang::parser::ParserPool<'r>::new"]
+  N61["cgg_lang::parser::ParserPool<'r>::parse"]
+  N62["cgg_lang::parser::ParserPool<'r>::parse_file"]
+  N63["cgg_lang::parser::ParserPool<'r>::plugin"]
+  N64["cgg_lang::parser::set_language"]
+  N65["cgg_lang::parser::exceeds_depth"]
+  N69["cgg_lang::parser::depth_tests::parse_python"]
+  N70["cgg_lang::parser::depth_tests::shallow_tree_is_within_any_reasonable_cap"]
+  N71["cgg_lang::parser::depth_tests::nested_tree_exceeds_a_cap_below_its_depth_and_not_one_above"]
+  N72["cgg_lang::parser::depth_tests::check_is_iterative_on_a_very_deep_tree"]
+  N73["cgg_lang::registrar_verb"]
+  N74["cgg_lang::builtin_verbs"]
+  N75["cgg_lang::builtin_verbs_for"]
+  N76["cgg_lang::is_harness"]
+  N77["cgg_lang::builtin_harness_verbs_for"]
+  N78["cgg_lang::builtin_registrar_paths_for"]
+  N79["cgg_lang::no_extra_verbs"]
+  N80["cgg_lang::ExtractCtx<'a>::new"]
+  N81["cgg_lang::ExtractCtx<'a>::with_reference_sites"]
+  N82["cgg_lang::ExtractCtx<'a>::with_externals"]
+  N83["cgg_lang::ExtractCtx<'a>::with_property_sites"]
+  N84["cgg_lang::ExtractCtx<'a>::for_language"]
+  N85["cgg_lang::ExtractCtx<'a>::for_test_file"]
+  N86["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
+  N87["cgg_lang::ExtractCtx<'a>::plain"]
+  N88["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
+  N89["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
+  N90["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
+  N91["cgg_lang::longest_line_bytes"]
+  N92["cgg_lang::LanguagePlugin::id"]
+  N93["cgg_lang::LanguagePlugin::extensions"]
+  N94["cgg_lang::LanguagePlugin::shebangs"]
+  N95["cgg_lang::LanguagePlugin::filenames"]
+  N96["cgg_lang::LanguagePlugin::signals"]
+  N97["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N98["cgg_lang::LanguagePlugin::parse_source"]
+  N99["cgg_lang::LanguagePlugin::ts_language"]
+  N100["cgg_lang::LanguagePlugin::ts_language_for"]
+  N101["cgg_lang::LanguagePlugin::extract"]
+  N102["cgg_lang::PluginRegistry::new"]
+  N103["cgg_lang::PluginRegistry::register"]
+  N104["cgg_lang::PluginRegistry::all"]
+  N105["cgg_lang::PluginRegistry::by_id"]
+  N106["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N113["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
+  N1 -->|2x| N10
+  N1 -->|2x| N104
   N1 -->|2x| N2
-  N1 -->|2x| N3
+  N1 -->|3x| N3
   N1 --> N4
   N1 --> N5
   N1 --> N6
-  N1 --> N8
-  N1 -->|2x| N9
-  N1 -->|?2x| N91
-  N1 -->|?| N93
+  N1 --> N7
+  N1 --> N9
+  N1 -->|?2x| N92
   N1 -->|?| N94
-  N10 --> N12
-  N10 --> N13
-  N10 --> N14
-  N10 --> N15
-  N10 --> N16
-  N10 -->|2x| N17
-  N10 --> N19
-  N100 --> N91
-  N104 -->|?| N91
-  N105 --> N101
-  N112 -->|entry| N69
-  N112 -->|entry| N70
-  N112 -->|entry| N71
-  N12 --> N11
-  N14 --> N17
-  N17 -->|2x| N18
-  N2 --> N103
-  N2 -->|?| N91
+  N1 -->|?| N95
+  N10 --> N11
+  N100 --> N99
+  N101 --> N92
+  N105 -->|?| N92
+  N106 --> N102
+  N11 --> N13
+  N11 --> N14
+  N11 --> N15
+  N11 --> N16
+  N11 --> N17
+  N11 -->|2x| N18
+  N11 --> N20
+  N113 -->|entry| N70
+  N113 -->|entry| N71
+  N113 -->|entry| N72
+  N13 --> N12
+  N15 --> N18
+  N18 -->|2x| N19
+  N2 --> N104
   N2 -->|?| N92
-  N6 -->|4x| N7
-  N60 --> N61
-  N61 --> N104
-  N61 --> N60
-  N61 --> N63
-  N61 -->|?| N98
-  N61 -->|?| N99
-  N62 --> N104
-  N68 --> N105
-  N68 --> N59
-  N68 -->|?| N60
-  N69 --> N64
-  N69 --> N68
-  N70 -->|2x| N64
-  N70 --> N68
-  N71 --> N64
-  N71 --> N68
-  N73 --> N72
-  N74 --> N72
-  N74 --> N75
-  N76 --> N72
-  N76 --> N75
-  N77 --> N75
-  N85 --> N76
-  N85 --> N77
-  N85 --> N87
+  N2 -->|?| N93
+  N61 --> N62
+  N62 -->|?| N100
+  N62 --> N105
+  N62 --> N61
+  N62 --> N64
+  N62 -->|?| N99
+  N63 --> N105
+  N69 --> N106
+  N69 --> N60
+  N69 -->|?| N61
+  N7 -->|4x| N8
+  N70 --> N65
+  N70 --> N69
+  N71 -->|2x| N65
+  N71 --> N69
+  N72 --> N65
+  N72 --> N69
+  N74 --> N73
+  N75 --> N73
+  N75 --> N76
+  N77 --> N73
+  N77 --> N76
+  N78 --> N76
+  N86 --> N77
   N86 --> N78
-  N87 --> N73
-  N87 --> N74
-  N87 -->|2x| N89
+  N86 --> N88
+  N87 --> N79
   N88 --> N74
-  N88 --> N89
-  N89 --> N76
-  N9 --> N10
-  N99 --> N98
+  N88 --> N75
+  N88 -->|2x| N90
+  N89 --> N75
+  N89 --> N90
+  N90 --> N77
 ```
 <!-- cgg:end:lang -->
 
@@ -1419,9 +1422,9 @@ Python (`cgg.analyze(path, externals=True)` → `graph.externals`,
 `graph.externals_text()`), Node (`externals: true` → `externalsJson()`,
 `externalsText()`) and the C ABI (`"externals"` option,
 `cgg_graph_render(g, "externals-json")`) return the same document.
-Every one of the 46 languages has a fixture in
-`crates/cgg/tests/externals.rs` (GraphQL is recorded as having no import
-mechanism), and the per-language status lives in
+Every one of the 47 languages has a fixture in
+`crates/cgg/tests/externals.rs` (GraphQL and Apex are recorded as having no
+import mechanism), and the per-language status lives in
 [`dev_docs/matrix/17-external-dependencies.md`](dev_docs/matrix/17-external-dependencies.md).
 
 ## Framework entry points

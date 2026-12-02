@@ -63,6 +63,7 @@ REPOS=(
     "ts-zod|https://github.com/colinhacks/zod.git|typescript|packages/zod/src|TypeScript|fmG"
     "go-fzf|https://github.com/junegunn/fzf.git|go|src|Go|f"
     "java-gson|https://github.com/google/gson.git|java|gson/src/main|Java|m"
+    "apex-recipes|https://github.com/trailheadapps/apex-recipes.git|apex|force-app|Apex|m"
     "kotlin-okio|https://github.com/square/okio.git|kotlin|okio/src|Kotlin|m"
     "c-jq|https://github.com/jqlang/jq.git|c|src|C|fp"
     "cpp-nlohmann-json|https://github.com/nlohmann/json.git|cpp|include|C++|f"
@@ -132,6 +133,7 @@ REPOS=(
 #                          with a variable path). These are the ones to
 #                          fix; the marker is a to-do, not an excuse.
 APPS=(
+    "app-npsp-apex|https://github.com/SalesforceFoundation/NPSP.git|apex-async,apex-aura,apex-invocable,apex-schedulable,apex-test,apex-trigger,apex-webservice,jest,py-unittest"
     "app-fastapi-dispatch|https://github.com/Netflix/dispatch.git|click,fastapi,py-signal,pydantic,slack-bolt,~py-context-manager,~py-threading,~py-unittest,~react,starlette"
     "app-django-netbox|https://github.com/netbox-community/netbox.git|django,django-admin,django-hooks,django-lifecycle,drf-serializers,py-unittest,rq,strawberry,~py-argparse,~py-context-manager,~py-threading"
     "app-flaskbb-flask|https://github.com/flaskbb/flaskbb.git|celery,click,flask,~py-context-manager,sqlalchemy-events"
@@ -693,6 +695,7 @@ APPS=(
 #
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
+    "apex-rest|NPSP (the Apex app in APPS) declares no @RestResource class; the row is verified on apex-recipes (CustomRestEndpointRecipes, 5 entries) and by crates/cgg/tests/apex.rs"
     "ansys-user-material|ANSYS USERMAT sources found on GitHub are single-file course exercises, not applications"
     "lsdyna-user-material|no public LS-DYNA user-material application found; the UMAT4x names are fixed by the solver"
     "apisix-plugin|no third-party APISIX plugin repository with real use was found (searches for custom-plugin repos over 30 stars returned none); measured on APISIX itself (app-apisix-openresty): 317 phase-function entries"

@@ -271,7 +271,7 @@ Notes that save a round trip:
 - If the framework has no import (PHP's WordPress, an ambient global),
   use `detect_paths` with a path-suffix convention instead.
 - `attributes` only works where cgg captures attributes — rust, python,
-  java, csharp, javascript, typescript, php, kotlin and cpp. On other
+  java, csharp, javascript, typescript, php, kotlin, cpp and apex. On other
   languages it matches nothing; use `registrars` or `base_types`.
 - Verify the config was found. Discovery searches upward from each
   analyzed path and then the working directory, so
@@ -497,7 +497,7 @@ Be honest rather than writing a rule that silently does nothing:
   `use Mod` and `@behaviour Mod` are its base types, so Elixir rules
   can use `base_types`.)
 - **Attribute capture does not cover every language.** `attributes` and
-  `root_attributes` work on the nine plugins listed in Step 2 and match
+  `root_attributes` work on the ten plugins listed in Step 2 and match
   nothing on the rest. Don't guess the list from memory — a run whose
   `--ignore-attributes` matched nothing prints the current one, and the
   dead-code report's capability table has an `attrs` column per

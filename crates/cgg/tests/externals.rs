@@ -46,10 +46,16 @@ fn report(dir: &Path) -> serde_json::Value {
 }
 
 /// Languages with no external-library concept cgg can read, and why.
-pub const EXTERNALS_NA: &[(&str, &str)] = &[(
-    "graphql",
-    "SDL has no import mechanism; a schema names only its own types",
-)];
+pub const EXTERNALS_NA: &[(&str, &str)] = &[
+    (
+        "graphql",
+        "SDL has no import mechanism; a schema names only its own types",
+    ),
+    (
+        "apex",
+        "Apex has no import mechanism: platform namespaces (System, Database, Schema) are built in, and a managed package's classes are named only by namespace prefix",
+    ),
+];
 
 struct Row {
     lang: &'static str,

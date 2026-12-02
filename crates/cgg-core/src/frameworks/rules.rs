@@ -2981,6 +2981,153 @@ pub const SPECS: &[RuleSpec] = &[
     // ---------------------------------------------------------------
     // C / C++ — compute
     // ---------------------------------------------------------------
+    // Salesforce Apex. Apex has no imports, so each rule is detected by
+    // its own markers (annotations, the `webservice` modifier, a trigger,
+    // a platform interface). `@AuraEnabled`/`@RemoteAction` methods are
+    // called from Lightning and Visualforce pages, `@Http*` methods of a
+    // `@RestResource` class over REST, `webservice` methods over SOAP.
+    RuleSpec {
+        id: "apex-aura",
+        language: "apex",
+        kind: TrustKind::Network,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["AuraEnabled", "RemoteAction"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "apex-rest",
+        language: "apex",
+        kind: TrustKind::Network,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["HttpGet", "HttpPost", "HttpPut", "HttpPatch", "HttpDelete"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "apex-webservice",
+        language: "apex",
+        kind: TrustKind::Network,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["webservice"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `@InvocableMethod`: called by Flows and Process Builder.
+    RuleSpec {
+        id: "apex-invocable",
+        language: "apex",
+        kind: TrustKind::Public,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["InvocableMethod"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `trigger T on Obj (before insert, …)`: the platform runs it on the
+    // object's data events.
+    RuleSpec {
+        id: "apex-trigger",
+        language: "apex",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["trigger:*"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Asynchronous Apex: `@future` methods, `Queueable.execute` and
+    // `Database.Batchable` `start`/`execute`/`finish`.
+    RuleSpec {
+        id: "apex-async",
+        language: "apex",
+        kind: TrustKind::Queue,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["future"],
+        registrars: NONE,
+        base_types: &["Queueable", "Batchable"],
+        methods: &["execute", "start", "finish"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "apex-schedulable",
+        language: "apex",
+        kind: TrustKind::Schedule,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Schedulable"],
+        methods: &["execute"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `@IsTest` methods and `@TestSetup` fixtures run by the test runner.
+    RuleSpec {
+        id: "apex-test",
+        language: "apex",
+        kind: TrustKind::Test,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["IsTest", "TestSetup"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "cuda",
         language: "cpp",
@@ -24534,6 +24681,17 @@ mod tests {
                     // and mkinitcpio's `run_*hook` functions.
                     | "love2d"
                     | "mkinitcpio"
+                    // Apex has no imports: annotations, the `webservice`
+                    // modifier, triggers and platform interfaces are the
+                    // evidence.
+                    | "apex-aura"
+                    | "apex-rest"
+                    | "apex-webservice"
+                    | "apex-invocable"
+                    | "apex-trigger"
+                    | "apex-async"
+                    | "apex-schedulable"
+                    | "apex-test"
             );
             assert!(
                 detectable || marker_is_the_evidence,
