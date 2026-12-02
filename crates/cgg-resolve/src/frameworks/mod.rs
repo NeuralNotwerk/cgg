@@ -26,8 +26,10 @@
 
 pub use cgg_core::frameworks::rules;
 
+pub mod angularjs;
 pub mod aspnet;
 pub mod deploy;
+pub mod haml;
 pub mod salesforce;
 pub mod spring;
 
@@ -65,7 +67,7 @@ pub fn detect(
     facts: &[FileFacts],
     user_rules: &[FrameworkRule],
 ) -> FrameworkOutcome {
-    detect_with_templates(graph, facts, user_rules, &[], &[])
+    detect_with_templates(graph, facts, user_rules, &[], &[], &[])
 }
 
 /// [`detect`], plus the Lambda handlers the deployment `templates` name
@@ -76,6 +78,7 @@ pub fn detect_with_templates(
     user_rules: &[FrameworkRule],
     templates: &[deploy::DeployTemplate],
     markup: &[salesforce::MarkupDoc],
+    ng_templates: &[cgg_lang::angularjs::Template],
 ) -> FrameworkOutcome {
     let mut all: Vec<FrameworkRule> = user_rules.to_vec();
     all.extend(rules::builtin());
@@ -223,6 +226,7 @@ pub fn detect_with_templates(
     entries.extend(deployed);
     let markup_entries = salesforce::entries(graph, markup);
     entries.extend(markup_entries);
+    entries.extend(angularjs::entries(graph, facts, ng_templates));
 
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);

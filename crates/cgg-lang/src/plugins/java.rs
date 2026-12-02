@@ -168,6 +168,7 @@ impl<'a> JavaWalker<'a> {
                             name: qn,
                             site_line: (node.start_position().row as u32) + 1,
                             site_byte: node.start_byte() as u32,
+                            detail: String::new(),
                         });
                     }
                     self.controllers.push((controller.0, controller.1));
@@ -309,6 +310,7 @@ impl<'a> JavaWalker<'a> {
                         name,
                         site_line: (node.start_position().row as u32) + 1,
                         site_byte: node.start_byte() as u32,
+                        detail: String::new(),
                     });
                 }
                 self.walk_children(node);
@@ -410,6 +412,7 @@ impl<'a> JavaWalker<'a> {
             name,
             site_line: (lit.start_position().row as u32) + 1,
             site_byte: lit.start_byte() as u32,
+            detail: String::new(),
         });
     }
 

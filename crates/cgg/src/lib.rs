@@ -436,6 +436,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else {
                 Vec::new()
             };
+            // A HAML view's unescaped-output lines (`!=`, `raw`).
+            let haml_unencoded = if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path)
+            {
+                cgg_lang::haml::unencoded_lines(&cand.path, &raw_bytes)
+            } else {
+                Vec::new()
+            };
             let bytes = if lang == "python"
                 && cand.path.extension().and_then(|e| e.to_str()) == Some("ipynb")
             {
@@ -456,6 +463,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else if lang == "csharp" && cgg_lang::razor::is_razor(&cand.path) {
                 // A Razor view: its C#, line for line.
                 cgg_lang::razor::to_csharp(&cand.path, &raw_bytes)
+            } else if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path) {
+                // A HAML view: its Ruby, line for line.
+                cgg_lang::haml::to_ruby(&cand.path, &raw_bytes)
             } else if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
                 // An SSM document: the scripts its steps run, line for line.
                 cgg_lang::ssm::to_script(&cand.path, &raw_bytes).unwrap_or_default()
@@ -526,6 +536,28 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &out.tree,
                             &bytes,
                         );
+                        // AngularJS registrations, routes and injections
+                        // (`cgg_lang::angularjs`), a side channel.
+                        // Not in a minified bundle: its closures are all
+                        // `handler_at_1`, so names would link noise.
+                        if matches!(lang, "javascript" | "typescript")
+                            && cgg_lang::angularjs::applies(&bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::angularjs::collect(&out.tree, &bytes, &mut f);
+                        }
+                        if !haml_unencoded.is_empty() {
+                            let lines: Vec<String> =
+                                haml_unencoded.iter().map(u32::to_string).collect();
+                            let attr = format!("unencoded-output:{}", lines.join(","));
+                            for d in f.definitions.iter_mut().filter(|d| {
+                                d.simple_name == cgg_lang::haml::VIEW_METHOD
+                                    && d.qualified_name
+                                        .starts_with(cgg_lang::haml::CLASS_PREFIX)
+                            }) {
+                                d.attributes.push(attr.clone());
+                            }
+                        }
                         if det.detected_via == cgg_lang::ssm::DETECTED_VIA
                             && let Some(doc) = cgg_lang::ssm::read(&raw_ssm)
                         {
@@ -665,6 +697,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::plugins::sql::settle_case(&mut sql_facts);
+    }
+
+    // HAML views see every application helper module (Rails'
+    // `include_all_helpers`).
+    {
+        let mut ruby_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "ruby"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                ruby_facts.push(facts);
+            }
+        }
+        cgg_lang::haml::settle_helpers(&mut ruby_facts);
     }
 
     // R: `tar_source()` sources every script under a directory, which
@@ -1243,6 +1290,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     } else {
         Vec::new()
     };
+    // AngularJS templates (`ng-click`, …): read only when some JavaScript
+    // registers with an `angular.module`.
+    let ng_templates = if all_facts
+        .iter()
+        .any(|f| f.view_refs.iter().any(|v| v.kind == "ng-register"))
+    {
+        angular_templates(&outcome.candidates)
+    } else {
+        Vec::new()
+    };
     let mut ffi_out = {
         let _s = cgg_core::profile::span("resolve::ffi");
         cgg_resolve::ffi::link_ffi(&graph, &all_facts, opts.fanout_cap as usize)
@@ -1265,6 +1322,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &graph, &all_facts, &cfg,
             ));
     }
+    // AngularJS dependency injection, by service name.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::angularjs::di_edges(
+            &graph, &all_facts,
+        ));
     // ASP.NET MVC `View()` to its Razor view.
     ffi_out
         .edges
@@ -1507,6 +1570,15 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         });
     }
 
+    // A HAML view's call of an application helper binds through Rails'
+    // convention, not the source: `low`.
+    {
+        let (high, medium) = cgg_resolve::frameworks::haml::cap_helper_edges(&mut graph);
+        metrics.confidence_histogram.high -= high;
+        metrics.confidence_histogram.medium -= medium;
+        metrics.confidence_histogram.low += high + medium;
+    }
+
     // A call after `return`/`throw` never runs: its edge is not
     // structurally certain. Regions exist only under `--dead-code`.
     {
@@ -1561,6 +1633,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &config.frameworks,
             &templates,
             &sf_markup,
+            &ng_templates,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but
@@ -2663,6 +2736,32 @@ fn build_known_names_of(facts: &[&FileFacts]) -> std::collections::HashSet<Strin
         names.extend(build_known_names(std::slice::from_ref(*f)));
     }
     names
+}
+
+/// The walked HTML files holding AngularJS bindings, in walk order.
+fn angular_templates(
+    candidates: &[cgg_walk::FileCandidate],
+) -> Vec<cgg_lang::angularjs::Template> {
+    let _s = cgg_core::profile::span("frameworks::angular-templates");
+    candidates
+        .par_iter()
+        .filter(|c| {
+            matches!(
+                c.path.extension().and_then(|e| e.to_str()),
+                Some("html" | "htm")
+            )
+        })
+        .filter_map(|cand| {
+            let bytes = read_file(&cand.path).ok()?;
+            if !cgg_lang::angularjs::is_template_candidate(&bytes) {
+                return None;
+            }
+            cgg_lang::angularjs::read_template(
+                &cand.path.to_string_lossy().replace('\\', "/"),
+                &bytes,
+            )
+        })
+        .collect()
 }
 
 /// The Visualforce pages and Aura bundles among the walked files, in walk

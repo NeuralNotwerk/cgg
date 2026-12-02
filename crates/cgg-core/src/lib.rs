@@ -93,3 +93,54 @@ pub const JSP_SERVICE_METHOD: &str = "_jspService";
 /// The method a Razor view's body becomes (`cgg_lang::razor`); the view's
 /// class is `Razor_<stem>`, its `@functions` continuations `Execute_N`.
 pub const RAZOR_PAGE_METHOD: &str = "Execute";
+
+/// The method a HAML view's Ruby runs in (`cgg_lang::haml`), and the
+/// prefix of its class (`Haml_<stem>`).
+pub const HAML_VIEW_METHOD: &str = "render";
+pub const HAML_CLASS_PREFIX: &str = "Haml_";
+
+/// The class prefixes the view rewrites (`cgg_lang::jsp`, `razor`, `haml`)
+/// give a template's class, by the language the template is read as.
+pub const VIEW_CLASS_PREFIXES: &[(&str, &[&str])] = &[
+    ("java", &["Jsp_", "Tag_"]),
+    ("csharp", &["Razor_"]),
+    ("ruby", &[HAML_CLASS_PREFIX]),
+];
+
+/// Whether `qualified_name` is a member of a class a view rewrite made of
+/// a template (JSP page or tag file, Razor view, HAML view). Such a member
+/// is reached through its class (an include, partial or tag call) or by
+/// dispatch, never by its name alone: a view's `render`/`Execute` would
+/// otherwise join every same-named by-name candidate set and push real
+/// callees over the fan-out cap.
+pub fn is_view_member(language: &str, qualified_name: &str) -> bool {
+    let Some((_, prefixes)) = VIEW_CLASS_PREFIXES.iter().find(|(l, _)| *l == language) else {
+        return false;
+    };
+    let segments: Vec<&str> = qualified_name
+        .split("::")
+        .flat_map(|s| s.split('.'))
+        .collect();
+    segments.len() >= 2
+        && segments[..segments.len() - 1]
+            .iter()
+            .any(|seg| prefixes.iter().any(|p| seg.starts_with(p)))
+}
+
+#[cfg(test)]
+mod view_member_tests {
+    use super::is_view_member;
+
+    #[test]
+    fn view_members_by_language() {
+        assert!(is_view_member("ruby", "Haml_show::render"));
+        assert!(is_view_member("csharp", "Razor_Index.Execute"));
+        assert!(is_view_member("csharp", "Razor_Index::Execute_1"));
+        assert!(is_view_member("java", "Jsp_index._jspService"));
+        assert!(is_view_member("java", "Tag_layout::doTag"));
+        assert!(!is_view_member("ruby", "Haml_show"));
+        assert!(!is_view_member("ruby", "InlineRenderer::render"));
+        assert!(!is_view_member("csharp", "Haml_x::render"));
+        assert!(!is_view_member("python", "Haml_x::render"));
+    }
+}

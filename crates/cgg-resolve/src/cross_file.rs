@@ -1078,7 +1078,10 @@ pub fn resolve(
             && c.attributes
                 .iter()
                 .any(|a| a == cgg_core::CLOJURE_LETFN_ATTR);
-        if !macro_generated && !letfn {
+        // A template's view class (JSP, Razor, HAML) is reached through
+        // the class or by dispatch, never by name alone.
+        let view_member = cgg_core::is_view_member(&c.language, &c.qualified_name);
+        if !macro_generated && !letfn && !view_member {
             by_simple
                 .entry((c.language.clone(), c.simple_name.clone()))
                 .or_default()

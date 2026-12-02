@@ -175,6 +175,7 @@ impl<'a> Walker<'a> {
             name: view,
             site_line: (node.start_position().row as u32) + 1,
             site_byte: node.start_byte() as u32,
+            detail: String::new(),
         });
     }
 

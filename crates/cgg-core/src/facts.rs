@@ -918,6 +918,10 @@ pub struct ViewRef {
     pub name: String,
     pub site_line: u32,
     pub site_byte: u32,
+    /// Kind-specific `key=value` lines (AngularJS registrations and
+    /// routes: see `cgg_lang::angularjs`); empty for the others.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
 }
 
 /// One markup event binding (see [`FileFacts::markup_bindings`]).

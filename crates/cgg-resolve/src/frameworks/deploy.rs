@@ -319,6 +319,8 @@ pub fn add_coverage(
                 | "aws-sam"
                 | "aws-cloudformation"
                 | "aws-ssm"
+                | "angularjs-route"
+                | "angularjs-template"
                 | "visualforce"
                 | "aura"
         ) {

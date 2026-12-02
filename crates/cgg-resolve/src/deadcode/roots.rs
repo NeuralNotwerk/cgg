@@ -1149,10 +1149,16 @@ pub(crate) fn discover(
             && node.simple_name.starts_with(cgg_core::RAZOR_PAGE_METHOD)
             && crate::names::owner_from_qn(&node.qualified_name)
                 .is_some_and(|o| o.starts_with("Razor_"));
+        // A HAML view's body (`cgg_lang::haml`): Rails renders it.
+        let haml_view = lang == "ruby"
+            && node.simple_name == cgg_core::HAML_VIEW_METHOD
+            && crate::names::owner_from_qn(&node.qualified_name)
+                .is_some_and(|o| o.starts_with(cgg_core::HAML_CLASS_PREFIX));
         if lifecycle.contains(&node.simple_name.as_str())
             || static_ctor
             || jsp_page
             || razor_view
+            || haml_view
             || CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
             || (DUNDER_LANGS.contains(&lang) && is_dunder(&node.simple_name))
         {

@@ -13,10 +13,12 @@
 // *today* — the point is the day a field lands.
 #![allow(clippy::needless_update)]
 
+pub mod angularjs;
 pub mod closure_types;
 pub mod deploy;
 pub mod detect;
 pub mod externals;
+pub mod haml;
 pub mod jsp;
 pub mod locals;
 pub mod member_aliases;

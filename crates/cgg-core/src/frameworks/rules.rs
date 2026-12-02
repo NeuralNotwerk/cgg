@@ -23477,8 +23477,9 @@ pub const SPECS: &[RuleSpec] = &[
     // (`app.controller('C', ['$http', function C($http) {…}])`), and
     // `run`/`config` blocks run at bootstrap. Detected by the
     // `angular.module(…)` call (the global `angular`, usually never
-    // imported) or an `angular` import. Templates (`ng-click`) and the
-    // string-named dependency injection are not read.
+    // imported) or an `angular` import. Injection, `$routeProvider`
+    // routes and template bindings (`ng-click`) are read by
+    // `cgg_resolve::frameworks::angularjs`, not by this rule.
     RuleSpec {
         id: "angularjs",
         language: "javascript",
@@ -23511,8 +23512,9 @@ pub const SPECS: &[RuleSpec] = &[
     // (`app.controller('C', ['$http', function C($http) {…}])`), and
     // `run`/`config` blocks run at bootstrap. Detected by the
     // `angular.module(…)` call (the global `angular`, usually never
-    // imported) or an `angular` import. Templates (`ng-click`) and the
-    // string-named dependency injection are not read.
+    // imported) or an `angular` import. Injection, `$routeProvider`
+    // routes and template bindings (`ng-click`) are read by
+    // `cgg_resolve::frameworks::angularjs`, not by this rule.
     RuleSpec {
         id: "angularjs",
         language: "typescript",
