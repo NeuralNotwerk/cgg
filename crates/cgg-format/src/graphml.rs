@@ -19,6 +19,7 @@ fn via_slug(via: &Via) -> &'static str {
         Via::Stdlib => "stdlib",
         Via::Ffi(_) => "ffi",
         Via::Descriptor(_) => "descriptor",
+        Via::Dispatch(_) => "dispatch",
         Via::FrameworkEntry(_) => "framework-entry",
     }
 }

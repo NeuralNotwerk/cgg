@@ -25,6 +25,7 @@ fn via_dot(via: &Via) -> (&'static str, &'static str) {
         Via::Ffi(_) => ("ffi", ", color=\"#cc6622\""),
         // Same hue family as FFI: both cross a language boundary.
         Via::Descriptor(_) => ("desc", ", color=\"#cc9922\", style=bold"),
+        Via::Dispatch(_) => ("dispatch", ", color=\"#7a5cc4\", style=dashed"),
         // Bold, because an entry node is where control comes *in*: on a
         // rendered graph these are the sources a reader traces from.
         Via::FrameworkEntry(_) => ("entry", ", color=\"#aa22cc\", style=bold"),

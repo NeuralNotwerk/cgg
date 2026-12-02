@@ -36,6 +36,7 @@ fn via_tag(via: &Via) -> &'static str {
         Via::Stdlib => "std",
         Via::Ffi(_) => "ffi",
         Via::Descriptor(_) => "desc",
+        Via::Dispatch(_) => "dispatch",
         Via::FrameworkEntry(_) => "entry",
     }
 }

@@ -28,6 +28,7 @@ pub use cgg_core::frameworks::rules;
 
 pub mod deploy;
 pub mod salesforce;
+pub mod spring;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

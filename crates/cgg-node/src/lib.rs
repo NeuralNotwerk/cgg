@@ -227,6 +227,7 @@ fn via_str(v: &cgg::Via) -> &'static str {
         // name, which the graph carries but the JS view does not need.
         cgg::Via::Ffi(_) => "ffi",
         cgg::Via::Descriptor(_) => "descriptor",
+        cgg::Via::Dispatch(_) => "dispatch",
         cgg::Via::FrameworkEntry(_) => "framework_entry",
     }
 }

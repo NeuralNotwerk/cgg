@@ -817,6 +817,13 @@ pub struct FileFacts {
     /// method this file defines. Read only by framework detection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markup_bindings: Vec<MarkupBinding>,
+    /// Framework hand-offs with no call expression, read by
+    /// `cgg_resolve::frameworks::spring`: view names a Spring `@Controller`
+    /// returns or sets, and the exceptions controllers throw. Never a call
+    /// site: no resolver reads it, so a string cannot become an edge or
+    /// an unresolved call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view_refs: Vec<ViewRef>,
     /// Names whose type is written and whose scope is narrower than any
     /// callable: a closure's typed parameter (`(Foo x) => …`, `(x: Foo)
     /// => …`) or a typed pattern (`case x: Foo => …`), each with the span
@@ -899,6 +906,18 @@ pub struct ScopedType {
     pub type_name: String,
     pub start_byte: u32,
     pub end_byte: u32,
+}
+
+/// One framework hand-off (see [`FileFacts::view_refs`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewRef {
+    /// `view` (a view name) or `throw` (an exception type).
+    pub kind: String,
+    /// The view name as written (`vets/vetList`) or the exception type's
+    /// last segment (`RuntimeException`).
+    pub name: String,
+    pub site_line: u32,
+    pub site_byte: u32,
 }
 
 /// One markup event binding (see [`FileFacts::markup_bindings`]).
@@ -1239,6 +1258,7 @@ impl FileFacts {
             module_scope: None,
             attributed_containers: Vec::new(),
             markup_bindings: Vec::new(),
+            view_refs: Vec::new(),
             scoped_types: Vec::new(),
             closure_args: Vec::new(),
             fn_macros: Vec::new(),

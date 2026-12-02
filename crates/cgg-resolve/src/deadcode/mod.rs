@@ -1486,6 +1486,7 @@ pub fn why_live(
                         Via::Stdlib => "stdlib".into(),
                         Via::Ffi(f) => format!("ffi:{f}"),
                         Via::Descriptor(f) => format!("descriptor:{f}"),
+                        Via::Dispatch(f) => format!("dispatch:{f}"),
                         Via::FrameworkEntry(f) => format!("framework-entry:{f}"),
                     },
                     confidence: e.confidence,

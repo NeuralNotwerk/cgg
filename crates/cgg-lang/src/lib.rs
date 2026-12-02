@@ -26,6 +26,7 @@ pub mod plugins;
 pub mod property_reads;
 pub mod receiver;
 pub mod salesforce;
+pub mod spring;
 
 use std::fmt;
 use std::path::Path;

@@ -62,8 +62,8 @@ pub use facts::{
     MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias, MacroInvocation,
     MarkupBinding, MemberAlias, MemberPtrTake, NameMention, OBJC_SELECTOR_RECEIVER,
     PARTIAL_DECLARATION, REASSIGNED_LOCAL, RefRecord, STRING_REF_HINT, ScopedType,
-    TestRole, TypeSpan, UnreachableRegion, VALUE_REF_HINT, Vis, first_template_arg,
-    last_scope_segment, looks_like_type_name, template_pointee,
+    TestRole, TypeSpan, UnreachableRegion, VALUE_REF_HINT, ViewRef, Vis,
+    first_template_arg, last_scope_segment, looks_like_type_name, template_pointee,
 };
 pub use frameworks::{
     EntryShape, FRAMEWORK_ENTRY_DISCLAIMER, FRAMEWORK_ENTRY_SENTINEL, FrameworkCoverage,

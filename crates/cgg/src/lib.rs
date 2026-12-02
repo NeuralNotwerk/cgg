@@ -1220,6 +1220,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .extend(cgg_resolve::frameworks::salesforce::aura_edges(
             &graph, &sf_markup,
         ));
+    // Spring MVC view and error dispatch, read only when a controller
+    // returned a view name or threw.
+    if all_facts.iter().any(|f| !f.view_refs.is_empty()) {
+        let cfg = spring_config(&outcome.candidates);
+        ffi_out
+            .edges
+            .extend(cgg_resolve::frameworks::spring::dispatch_edges(
+                &graph, &all_facts, &cfg,
+            ));
+    }
     for e in &ffi_out.edges {
         match e.confidence {
             cgg_core::graph::Confidence::High => metrics.confidence_histogram.high += 1,
@@ -2641,6 +2651,39 @@ fn salesforce_markup(
             })
         })
         .collect()
+}
+
+/// The Spring dispatch configuration of the walked XML and properties
+/// files, merged in walk order. A file is read whole only when its first
+/// 8 KiB mention Spring or a `web-app`.
+fn spring_config(
+    candidates: &[cgg_walk::FileCandidate],
+) -> cgg_lang::spring::SpringConfig {
+    use std::io::Read;
+    let _s = cgg_core::profile::span("frameworks::spring-config");
+    let parts: Vec<cgg_lang::spring::SpringConfig> = candidates
+        .par_iter()
+        .filter(|c| cgg_lang::spring::is_candidate(&c.path))
+        .filter_map(|cand| {
+            let mut head = vec![0u8; 8 << 10];
+            let n = std::fs::File::open(&cand.path).ok()?.read(&mut head).ok()?;
+            let head = String::from_utf8_lossy(&head[..n]);
+            if !(head.contains("springframework")
+                || head.contains("<web-app")
+                || head.contains("spring.mvc."))
+            {
+                return None;
+            }
+            let bytes = read_file(&cand.path).ok()?;
+            let cfg = cgg_lang::spring::read(&cand.path, &bytes);
+            (!cfg.is_empty()).then_some(cfg)
+        })
+        .collect();
+    let mut cfg = cgg_lang::spring::SpringConfig::default();
+    for p in parts {
+        cfg.merge(p);
+    }
+    cfg
 }
 
 fn read_file(path: &std::path::Path) -> Result<Vec<u8>> {

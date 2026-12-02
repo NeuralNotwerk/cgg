@@ -62,6 +62,8 @@ pub(super) fn extract_java_like(
             scope: Vec::new(),
             bases: Vec::new(),
             sharing: Vec::new(),
+            controllers: Vec::new(),
+            string_constants: Vec::new(),
         };
         w.walk(tree.root_node());
         // Members Lombok and the compiler generate (accessors, builders,
@@ -92,6 +94,13 @@ struct JavaWalker<'a> {
     /// Apex: the enclosing class's sharing mode (`with`, `without`,
     /// `inherited`, `unspecified`), innermost last.
     sharing: Vec<&'static str>,
+    /// Spring: whether the enclosing class is a view `@Controller`
+    /// (returned strings are view names) and whether it is any web
+    /// controller (its throws reach exception handlers), innermost last.
+    controllers: Vec<(bool, bool)>,
+    /// `static final String NAME = "literal";` of the enclosing classes,
+    /// innermost last: a controller often returns a view-name constant.
+    string_constants: Vec<std::collections::HashMap<String, String>>,
 }
 
 impl<'a> JavaWalker<'a> {
@@ -149,7 +158,24 @@ impl<'a> JavaWalker<'a> {
                     self.scope.push(name);
                     self.bases.push(bases);
                     self.sharing.push(apex_sharing(node));
+                    let controller = spring_controller(node, self.source);
+                    if controller.2 {
+                        // A `@ControllerAdvice`: its `@ExceptionHandler`s
+                        // receive every controller's throws.
+                        let qn = self.scope.join(".");
+                        self.facts.view_refs.push(cgg_core::ViewRef {
+                            kind: "advice".into(),
+                            name: qn,
+                            site_line: (node.start_position().row as u32) + 1,
+                            site_byte: node.start_byte() as u32,
+                        });
+                    }
+                    self.controllers.push((controller.0, controller.1));
+                    self.string_constants
+                        .push(string_constants(node, self.source));
                     self.walk_children(node);
+                    self.string_constants.pop();
+                    self.controllers.pop();
                     self.sharing.pop();
                     self.bases.pop();
                     self.scope.pop();
@@ -236,6 +262,55 @@ impl<'a> JavaWalker<'a> {
             }
             "method_invocation" => {
                 self.record_call(node);
+                // `mav.setViewName("x")`.
+                if self.in_view_controller()
+                    && node
+                        .child_by_field_name("name")
+                        .is_some_and(|n| self.text(n) == "setViewName")
+                {
+                    self.record_view_arg(node);
+                }
+                self.walk_children(node);
+                return;
+            }
+            // `return "vets/vetList";` in a view controller.
+            "return_statement" if self.in_view_controller() => {
+                match node.named_child(0) {
+                    Some(s) if s.kind() == "string_literal" => self.record_view(s),
+                    // `return VIEWS_OWNER_FORM;`: a constant of the class.
+                    Some(id) if id.kind() == "identifier" => {
+                        let name = self.text(id).to_string();
+                        if let Some(view) = self
+                            .string_constants
+                            .iter()
+                            .rev()
+                            .find_map(|m| m.get(&name).cloned())
+                        {
+                            self.record_view_name(view, id);
+                        }
+                    }
+                    _ => {}
+                }
+                self.walk_children(node);
+                return;
+            }
+            // `throw new IllegalStateException(…)` in a web controller.
+            "throw_statement" if self.controllers.last().is_some_and(|c| c.1) => {
+                if let Some(t) = node
+                    .named_child(0)
+                    .filter(|n| n.kind() == "object_creation_expression")
+                    .and_then(|n| n.child_by_field_name("type"))
+                {
+                    let ty = self.text(t);
+                    let ty = ty.split('<').next().unwrap_or(ty);
+                    let name = ty.rsplit('.').next().unwrap_or(ty).to_string();
+                    self.facts.view_refs.push(cgg_core::ViewRef {
+                        kind: "throw".into(),
+                        name,
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                    });
+                }
                 self.walk_children(node);
                 return;
             }
@@ -252,6 +327,14 @@ impl<'a> JavaWalker<'a> {
                 return;
             }
             "object_creation_expression" => {
+                // `new ModelAndView("x", …)` in a view controller.
+                if self.in_view_controller()
+                    && node
+                        .child_by_field_name("type")
+                        .is_some_and(|t| self.text(t).ends_with("ModelAndView"))
+                {
+                    self.record_view_arg(node);
+                }
                 // new Foo(...)
                 if let Some(t) = node.child_by_field_name("type") {
                     let name = self.text(t).to_string();
@@ -304,6 +387,40 @@ impl<'a> JavaWalker<'a> {
                     break;
                 }
             }
+        }
+    }
+
+    fn in_view_controller(&self) -> bool {
+        self.facts.language == "java" && self.controllers.last().is_some_and(|c| c.0)
+    }
+
+    /// A view name written as a string literal (`"vets/vetList"`), not a
+    /// redirect or forward.
+    fn record_view(&mut self, lit: Node) {
+        let name = self.text(lit).trim_matches('"').to_string();
+        self.record_view_name(name, lit);
+    }
+
+    fn record_view_name(&mut self, name: String, lit: Node) {
+        if name.is_empty() || name.contains(':') || name.contains(' ') {
+            return;
+        }
+        self.facts.view_refs.push(cgg_core::ViewRef {
+            kind: "view".into(),
+            name,
+            site_line: (lit.start_position().row as u32) + 1,
+            site_byte: lit.start_byte() as u32,
+        });
+    }
+
+    /// The first argument of a call or construction, when a literal view name.
+    fn record_view_arg(&mut self, node: Node) {
+        if let Some(first) = node
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .filter(|n| n.kind() == "string_literal")
+        {
+            self.record_view(first);
         }
     }
 
@@ -654,6 +771,61 @@ fn has_modifier(node: Node, kw: &str) -> bool {
 }
 
 /// Does this declaration carry the `native` modifier?
+/// Whether a class is a Spring `@Controller` (its returned strings are
+/// view names) and whether it is any web controller or advice (its throws
+/// reach `@ExceptionHandler`s).
+fn spring_controller(class: Node, source: &[u8]) -> (bool, bool, bool) {
+    let anns = super::attrs::collect(class, source);
+    let has = |n: &str| {
+        anns.iter().any(|a| {
+            let key = a.trim_start_matches('@').split('(').next().unwrap_or("");
+            key.rsplit('.').next() == Some(n)
+        })
+    };
+    let view = has("Controller");
+    let advice = has("ControllerAdvice") || has("RestControllerAdvice");
+    (view, view || has("RestController") || advice, advice)
+}
+
+/// A class's `static final String NAME = "literal";` fields.
+fn string_constants(
+    class: Node,
+    source: &[u8],
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let Some(body) = class.child_by_field_name("body") else {
+        return out;
+    };
+    let mut c = body.walk();
+    for f in body
+        .children(&mut c)
+        .filter(|n| n.kind() == "field_declaration")
+    {
+        if !(has_modifier(f, "static") && has_modifier(f, "final")) {
+            continue;
+        }
+        let mut dc = f.walk();
+        for d in f.children_by_field_name("declarator", &mut dc) {
+            let (Some(n), Some(v)) = (
+                d.child_by_field_name("name"),
+                d.child_by_field_name("value"),
+            ) else {
+                continue;
+            };
+            if v.kind() == "string_literal" {
+                let name = n.utf8_text(source).unwrap_or("").to_string();
+                let val = v
+                    .utf8_text(source)
+                    .unwrap_or("")
+                    .trim_matches('"')
+                    .to_string();
+                out.insert(name, val);
+            }
+        }
+    }
+    out
+}
+
 /// An Apex class's sharing mode, from its modifiers.
 fn apex_sharing(class: Node) -> &'static str {
     if has_modifier(class, "with_sharing") {

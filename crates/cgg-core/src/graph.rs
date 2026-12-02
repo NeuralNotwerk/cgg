@@ -99,6 +99,12 @@ pub enum Via {
     /// *declaration* to an implementation across one. Both describe a
     /// call that is real and that no single language's parser can see.
     Descriptor(String),
+    /// A hand-off a framework makes with no call expression in the
+    /// source, read from configuration and conventions: a Spring
+    /// controller's returned view name to the JSP it renders, a `throw`
+    /// to the `@ExceptionHandler` or error page that receives it. The
+    /// payload names it (`"spring-view"`, `"spring-error"`). Always `low`.
+    Dispatch(String),
     /// An edge from a synthesized `<framework-entry>` node into the
     /// handler a framework invokes. The payload names the framework
     /// (`"flask"`, `"spring"`, `"gin"`).
