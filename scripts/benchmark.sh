@@ -123,9 +123,8 @@ REPOS=(
 # gap visible instead of silently reporting zero. Two reasons a rule sits
 # here, both real and both worth tracking:
 #
-#   ~nextjs, ~blazor       the rule ships a `gap:` string: routes live in
-#                          file-system layout / `.razor` markup, neither
-#                          of which cgg parses.
+#   ~blazor                the rule ships a `gap:` string: routes live in
+#                          `.razor` markup, which cgg does not parse.
 #   ~chi, ~sinatra, …      the rule has matchers, but the application
 #                          writes the idiom in a form they miss (handlers
 #                          wrapped in `chain.ToHandlerFunc(...)`, Sinatra
@@ -197,14 +196,14 @@ APPS=(
     "app-hertz-examples|https://github.com/cloudwego/hertz-examples.git|hertz,net-http,~go-encoding,~go-runtime,~go-signal,go-testing"
     "app-litestar-fullstack|https://github.com/litestar-org/litestar-fullstack.git|click,litestar,~py-argparse,~py-context-manager,~py-threading,~py-unittest,~pydantic,~react,pytest,~react-hooks,vitest"
     "app-gs-batch-processing|https://github.com/spring-guides/gs-batch-processing.git|junit,spring-batch,~spring"
-    "app-metabase-compojure|https://github.com/metabase/metabase.git|angular,compojure,express,node-event-emitter,react,~angular-host,~angular-router,~bun-serve,~clojure-test,~nextjs,~react-hooks,~ring,vitest"
+    "app-metabase-compojure|https://github.com/metabase/metabase.git|angular,compojure,express,node-event-emitter,react,~angular-host,~angular-router,~bun-serve,~clojure-test,nextjs,~react-hooks,~ring,vitest"
     "kivy-carvera|https://github.com/Carvera-Community/Carvera_Controller.git|kivy,py-threading,uikit-lifecycle,~cocoa-delegate,~py-argparse,~py-unittest,~uikit-appdelegate"
     "app-salvo-examples|https://github.com/salvo-rs/salvo.git|react,rust-std-traits,salvo,~criterion,~react-hooks,~rust-runtime,~serde"
     "app-avalonia-samples|https://github.com/AvaloniaUI/Avalonia.Samples.git|avalonia,csharp-disposable,mvvm-toolkit,~avalonia-xaml,~csharp-runtime,~fsharp-entrypoint,~nunit,xunit"
     "app-monogame-samples|https://github.com/MonoGame/MonoGame.Samples.git|csharp-disposable,monogame,~csharp-runtime"
     "app-godot-demos|https://github.com/godotengine/godot-demo-projects.git|godot,~csharp-disposable,~csharp-runtime,godot-signal,godot-rpc"
     "app-jabref-javafx|https://github.com/JabRef/jabref.git|jakarta-rs,java-closeable,java-concurrent,javafx,junit,swing,~py-argparse,~java-runtime,~java-serviceloader,~junit-params,~kotlin-runtime,~nix,junit-sources,eventbus"
-    "app-shuttle-examples|https://github.com/shuttle-hq/shuttle-examples.git|actix-web,axum,rocket,rust-std-traits,salvo,shuttle,~react,~nextjs,~poem,~react-hooks,~rust-runtime,~serde,~warp,rmcp"
+    "app-shuttle-examples|https://github.com/shuttle-hq/shuttle-examples.git|actix-web,axum,rocket,rust-std-traits,salvo,shuttle,~react,nextjs,~poem,~react-hooks,~rust-runtime,~serde,~warp,rmcp"
     "app-blazor-samples|https://github.com/dotnet/blazor-samples.git|aspnet-minimal,aspnet-mvc,blazor-jsinterop,blazor-lifecycle,csharp-disposable,ef-core,signalr,~dotnet-hosting,~react,~blazor,~csharp-runtime,~maui,~react-hooks,dotnet-ffi-export,razor"
     "app-orleans-samples|https://github.com/dotnet/samples.git|android-activity,aspnet-mvc,csharp-disposable,dotnet-hosting,mstest,orleans,uikit-appdelegate,uikit-lifecycle,~aspnet-minimal,~azure-functions,~blazor-lifecycle,~cocoa-delegate,~signalr,~blazor,~c-runtime,~cpp-runtime,~csharp-runtime,~fsharp-entrypoint,fsharp-nunit,~nunit,~objc-main,~objc-selector,~wcf,~wpf-winforms,xunit,xaml"
     "app-rn-expensify|https://github.com/Expensify/App.git|android-broadcastreceiver,android-jobservice,android-service-bind,android-service-start,react-native,uikit-appdelegate,uikit-lifecycle,~android-activity,android-application,android-service,~cocoa-delegate,~java-closeable,java-concurrent,~react,~bun-serve,~java-runtime,jest,~kotlin-runtime,~objc-main,~objc-selector,~react-hooks,~swiftui"
@@ -229,7 +228,7 @@ APPS=(
     "py-falcon|https://github.com/falconry/falcon.git|django,falcon,flask,py-context-manager,py-threading,py-unittest,~django-admin,~py-argparse,~py-signal,~bottle,py-atexit,~py-setuptools-entrypoints,pytest"
     "py-huey|https://github.com/coleifer/huey.git|django,django-admin,flask,huey,py-context-manager,py-signal,py-threading,py-unittest,py-atexit,~py-setuptools-entrypoints"
     "py-quart|https://github.com/pallets/quart.git|click,flask,py-context-manager,py-signal,quart,~py-threading,~py-unittest,pytest"
-    "py-robyn|https://github.com/sparckles/Robyn.git|actix-actor,ffi-export,py-signal,py-threading,robyn,rust-std-traits,~actix-web,~py-argparse,~py-unittest,~pydantic,~react,~nextjs,pytest,~react-hooks,~rust-runtime,~serde"
+    "py-robyn|https://github.com/sparckles/Robyn.git|actix-actor,ffi-export,py-signal,py-threading,robyn,rust-std-traits,~actix-web,~py-argparse,~py-unittest,~pydantic,~react,nextjs,pytest,~react-hooks,~rust-runtime,~serde"
     "r-ggplot2|https://github.com/tidyverse/ggplot2.git|r-package-hooks,~r-s3-dispatch,~testthat"
     "rust-ntex|https://github.com/ntex-rs/ntex.git|ntex,rust-std-traits,~rust-runtime,~serde,cargo-test,cargo-bench"
     "rust-rtic|https://github.com/rtic-rs/rtic.git|embedded-rt,rust-std-traits,~clap,~rust-runtime,rtic"
@@ -364,7 +363,7 @@ APPS=(
     "app-codegraph-rig|https://github.com/Jakedismo/codegraph-rust.git|axum,cargo-test,py-unittest,rig,rmcp,rust-std-traits,~clap,~criterion,~py-argparse,~py-context-manager,~rig-hooks,~rmcp-handlers,~rust-runtime,~serde"
     "app-ck-rmcp|https://github.com/BeaconBay/ck.git|cargo-test,net-http,node-test,py-unittest,rmcp,rmcp-handlers,rust-std-traits,~clap,~go-runtime,~py-argparse,~py-context-manager,~rust-runtime,~serde"
     "app-qbit-rig|https://github.com/qbit-ai/qbit.git|cargo-test,playwright,react,rmcp-handlers,rust-std-traits,tauri,vitest,~clap,~py-argparse,~react-hooks,~rig,~rig-hooks,~rmcp,~rust-runtime,~serde"
-    "app-spacebot-rig|https://github.com/spacedriveapp/spacebot.git|axum,cargo-test,js-test-globals,react,rig,rig-hooks,rmcp-handlers,rust-std-traits,serenity,tauri,~appkit,~clap,~cloudflare-workers,~cocoa-delegate,~nextjs,~nix,~react-hooks,~rmcp,~rust-runtime,~serde,~teloxide,~tokio-cron,~uikit-appdelegate,~uikit-lifecycle"
+    "app-spacebot-rig|https://github.com/spacedriveapp/spacebot.git|axum,cargo-test,js-test-globals,react,rig,rig-hooks,rmcp-handlers,rust-std-traits,serenity,tauri,~appkit,~clap,~cloudflare-workers,~cocoa-delegate,nextjs,~nix,~react-hooks,~rmcp,~rust-runtime,~serde,~teloxide,~tokio-cron,~uikit-appdelegate,~uikit-lifecycle"
     "app-orbfirmware-zephyr|https://github.com/worldcoin/orb-firmware.git|py-threading,zephyr,ztest,~c-runtime,~cmake,~nix,~py-argparse"
     # Every corpus directory is an APPS entry, so framework coverage and the
     # manifest sync measure all of them. Claims are measured, not hand-written
@@ -496,8 +495,8 @@ APPS=(
     "app-hexstrike-mcp|https://github.com/0x4m4/hexstrike-ai.git|flask,mcp-python,py-threading,~aiohttp,~py-argparse,~py-signal"
     "app-storm-dspy|https://github.com/stanford-oval/storm.git|dspy,~dspy-tools,~py-argparse,~py-context-manager,~py-setuptools-entrypoints,~py-threading,~streamlit"
     "app-compounding-eng-dspy|https://github.com/Strategic-Automation/dspy-compounding-engineering.git|click,dspy,dspy-tools,mcp-python,py-threading,py-unittest,pytest,~py-argparse,~py-context-manager,~pydantic"
-    "app-deerflow-langchain|https://github.com/bytedance/deer-flow.git|discord-py,discord-py-extension,fastapi,js-test-globals,langchain-python,langchain-python-middleware,langgraph-python,langgraph-python-tools,mcp-python,node-event-emitter,node-test,playwright,py-argparse,py-atexit,py-context-manager,py-signal,py-threading,py-unittest,pydantic,pytest,react,sqlalchemy-events,textual,~nextjs,~react-hooks,starlette"
-    "app-gpt-researcher-langgraph|https://github.com/assafelovic/gpt-researcher.git|express,fastapi,langchain-python,langgraph-python,node-test,py-context-manager,py-unittest,pytest,~aiohttp,~click,~langchain-python-middleware,~langgraph-python-tools,~nextjs,~py-argparse,~py-threading,~pydantic,~react,~react-hooks"
+    "app-deerflow-langchain|https://github.com/bytedance/deer-flow.git|discord-py,discord-py-extension,fastapi,js-test-globals,langchain-python,langchain-python-middleware,langgraph-python,langgraph-python-tools,mcp-python,node-event-emitter,node-test,playwright,py-argparse,py-atexit,py-context-manager,py-signal,py-threading,py-unittest,pydantic,pytest,react,sqlalchemy-events,textual,nextjs,~react-hooks,starlette"
+    "app-gpt-researcher-langgraph|https://github.com/assafelovic/gpt-researcher.git|express,fastapi,langchain-python,langgraph-python,node-test,py-context-manager,py-unittest,pytest,~aiohttp,~click,~langchain-python-middleware,~langgraph-python-tools,nextjs,~py-argparse,~py-threading,~pydantic,~react,~react-hooks"
     "app-mobilerun-llamaindex|https://github.com/droidrun/mobilerun.git|click,llamaindex-workflows,py-context-manager,py-threading,py-unittest,pytest,~llamaindex-tools,~mcp-python,~py-setuptools-entrypoints,~pydantic"
     "app-pygpt-llamaindex|https://github.com/szczyglis-dev/py-gpt.git|llamaindex-tools,llamaindex-workflows,node-test,openai-agents-python,py-context-manager,py-signal,py-threading,pydantic,pytest,qt,~langchain-python,~langchain-python-middleware,~mcp-python,~openai-agents-python-hooks,~py-argparse,~py-unittest,~sqlalchemy-events,~torch"
     "app-gmail-automation-crewai|https://github.com/tonykipkemboi/crewai-gmail-automation.git|crewai-project,crewai-tools,~crewai-flow,~pydantic"
@@ -518,9 +517,9 @@ APPS=(
     "app-retraced-tsoa|https://github.com/retracedhq/retraced.git|express,mocha,tsoa"
     "app-wiredoor-routingcontrollers|https://github.com/wiredoor/wiredoor.git|express,jest,routing-controllers,~typeorm-listeners,~typeorm-subscribers,~vue"
     "app-standardnotes-inversify|https://github.com/standardnotes/server.git|express,inversify-express-utils,js-test-globals,node-event-emitter,~jest,~typeorm-listeners,~typeorm-subscribers"
-    "app-waifuvault-tsed|https://github.com/waifuvault/WaifuVault.git|express,fiber,go-testing,node-event-emitter,tsed,vitest,~go-encoding,~go-runtime,~go-signal,~net-http,~nextjs,~react,~react-hooks,~socket-io,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
+    "app-waifuvault-tsed|https://github.com/waifuvault/WaifuVault.git|express,fiber,go-testing,node-event-emitter,tsed,vitest,~go-encoding,~go-runtime,~go-signal,~net-http,nextjs,~react,~react-hooks,~socket-io,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
     "app-certd-midway|https://github.com/certd/certd.git|jest,midway,mocha,node-event-emitter,node-test,vitest,~bash-dispatch,~go-encoding,~go-runtime,~java-closeable,~java-runtime,~java-serialization,~koa,~net-http,~typeorm-listeners,~typeorm-subscribers,~vue"
-    "app-cromwell-typegraphql|https://github.com/CromwellCMS/Cromwell.git|jest,nestjs,react,type-graphql,~apollo-server,~fastify,~nextjs,~react-hooks,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
+    "app-cromwell-typegraphql|https://github.com/CromwellCMS/Cromwell.git|jest,nestjs,react,type-graphql,~apollo-server,~fastify,nextjs,~react-hooks,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
     "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,express,node-event-emitter,react,sequelize-typescript,vitest,~koa,~react-hooks,~socket-io"
     "app-kresus-typeorm|https://github.com/kresusapp/kresus.git|js-test-globals,node-event-emitter,react,typeorm-subscribers,~express,~py-argparse,~react-hooks,~typeorm-listeners"
     "app-shoot-typeorm|https://github.com/MaddyUnderStars/shoot.git|bullmq,express,node-event-emitter,typeorm-listeners,vitest,~typeorm-subscribers"
@@ -630,19 +629,19 @@ APPS=(
     "app-context7-mcp|https://github.com/upstash/context7.git|express,hono,mcp-handler,mcp-sdk,node-event-emitter,vercel-ai,vitest,~js-test-globals,~react,~react-hooks,~vercel-ai-hooks"
     "app-zero-cfagents|https://github.com/Mail-0/Zero.git|cloudflare-agents-lifecycle,cloudflare-workers,cloudflare-workers-rpc,hono,mcp-sdk,playwright,vercel-ai,vitest,~cloudflare-agents,~react,~react-hooks,~trpc,~vercel-ai-hooks"
     "app-coworkers-cfagents|https://github.com/fayazara/coworkers.git|cloudflare-agents,cloudflare-agents-lifecycle,cloudflare-workers,cloudflare-workers-rpc,mcp-sdk,vercel-ai,vitest,~react,~react-hooks,~vercel-ai-hooks"
-    "app-morphic-vercelai|https://github.com/miurla/morphic.git|node-event-emitter,vercel-ai,vitest,~nextjs,~react,~react-hooks,~vercel-ai-hooks"
-    "app-inboxzero-vercelai|https://github.com/elie222/inbox-zero.git|bullmq,electron,mcp-sdk,node-event-emitter,node-test,playwright,react,vercel-ai,vercel-ai-hooks,vitest,~nextjs,~react-hooks"
-    "app-dataagent-mastra|https://github.com/datagallery-ai/dataagent.git|click,fastapi,mastra,mcp-sdk,node-event-emitter,node-test,pytest,vitest,~mastra-agent,~mastra-workflows,~nextjs,~py-argparse,~py-unittest,~pydantic,~react,~react-hooks,~sqlalchemy-events"
-    "app-openreels-mastra|https://github.com/tsensei/OpenReels.git|bullmq,mastra-workflows,node-event-emitter,vitest,~fastify,~mastra,~mastra-agent,~nextjs,~react,~react-hooks,~vercel-ai,~vercel-ai-hooks"
+    "app-morphic-vercelai|https://github.com/miurla/morphic.git|node-event-emitter,vercel-ai,vitest,nextjs,~react,~react-hooks,~vercel-ai-hooks"
+    "app-inboxzero-vercelai|https://github.com/elie222/inbox-zero.git|bullmq,electron,mcp-sdk,node-event-emitter,node-test,playwright,react,vercel-ai,vercel-ai-hooks,vitest,nextjs,~react-hooks"
+    "app-dataagent-mastra|https://github.com/datagallery-ai/dataagent.git|click,fastapi,mastra,mcp-sdk,node-event-emitter,node-test,pytest,vitest,~mastra-agent,~mastra-workflows,nextjs,~py-argparse,~py-unittest,~pydantic,~react,~react-hooks,~sqlalchemy-events"
+    "app-openreels-mastra|https://github.com/tsensei/OpenReels.git|bullmq,mastra-workflows,node-event-emitter,vitest,~fastify,~mastra,~mastra-agent,nextjs,~react,~react-hooks,~vercel-ai,~vercel-ai-hooks"
     "app-wingman-langchain|https://github.com/RussellCanfield/wingman-ai-vscode-extension.git|langchain-js,vitest,vscode-extension,~langchain-js-callbacks,~react,~react-hooks,~vscode-lm-tools"
     "app-refly-langchain|https://github.com/refly-ai/refly.git|bullmq,langchain-js,langchain-js-callbacks,nestjs,nestjs-schedule,node-event-emitter,react,vitest,~express,~jest,~mcp-sdk,~py-argparse,~react-hooks"
     "app-wordpecker-openaiagents|https://github.com/baturyilmaz/wordpecker-app.git|express,openai-agents,~jest,~js-test-globals,~openai-agents-handoffs,~openai-agents-hooks,~react,~react-hooks"
-    "app-codepilot-claudeagent|https://github.com/op7418/CodePilot.git|claude-agent-sdk,electron,mcp-sdk,node-event-emitter,node-test,playwright,react,vercel-ai,vercel-ai-hooks,~js-test-globals,~nextjs,~react-hooks,~worker-threads"
+    "app-codepilot-claudeagent|https://github.com/op7418/CodePilot.git|claude-agent-sdk,electron,mcp-sdk,node-event-emitter,node-test,playwright,react,vercel-ai,vercel-ai-hooks,~js-test-globals,nextjs,~react-hooks,~worker-threads"
     "app-vscodeprgithub-vscode|https://github.com/microsoft/vscode-pull-request-github.git|mocha,node-event-emitter,react,vscode-extension,vscode-lm-tools,~react-hooks"
     "app-kaset-foundationmodels|https://github.com/sozercan/kaset.git|appintents,appkit,cocoa-delegate,foundation-models,py-context-manager,py-signal,py-threading,py-unittest,uikit-appdelegate,uikit-lifecycle,xctest,~apple-app-extension,~py-argparse,~swift-testing,~swiftui"
     "app-equibles-mcp|https://github.com/daniel3303/Equibles.git|aspnet-mvc,benchmarkdotnet,csharp-disposable,dotnet-hosting,ef-core,masstransit,mcp-csharp-sdk,xunit,xunit-data,~aspnet-minimal,~csharp-runtime,~dotnet-serialization"
     "app-openclaw-semantickernel|https://github.com/clawdotnet/openclaw.net.git|aspnet-minimal,avalonia,csharp-disposable,dotnet-hosting,mcp-csharp-sdk,microsoft-agent-framework,microsoft-extensions-ai,mvvm-toolkit,node-event-emitter,py-signal,py-unittest,semantic-kernel,xaml,xunit,xunit-data,~aspnet-mvc,~avalonia-xaml,~blazor,~blazor-jsinterop,~blazor-lifecycle,~csharp-runtime,~go-encoding,~go-runtime,~net-http,~py-argparse,~py-threading,~semantic-kernel-hooks"
-    "app-bookworm-agentframework|https://github.com/foxminchan/BookWorm.git|azure-functions,csharp-disposable,ef-core,fluentvalidation,grpc-dotnet,mcp-csharp-sdk,microsoft-agent-framework,microsoft-agent-framework-workflows,microsoft-extensions-ai,quartz,vitest,~aspnet-minimal,~aspnet-mvc,~csharp-runtime,~dotnet-hosting,~dotnet-serialization,~nextjs,~node-event-emitter,~playwright,~react,~react-hooks"
+    "app-bookworm-agentframework|https://github.com/foxminchan/BookWorm.git|azure-functions,csharp-disposable,ef-core,fluentvalidation,grpc-dotnet,mcp-csharp-sdk,microsoft-agent-framework,microsoft-agent-framework-workflows,microsoft-extensions-ai,quartz,vitest,~aspnet-minimal,~aspnet-mvc,~csharp-runtime,~dotnet-hosting,~dotnet-serialization,nextjs,~node-event-emitter,~playwright,~react,~react-hooks"
     "app-netcorekevin-meai|https://github.com/junkai-li/NetCoreKevin.git|aspnet-mvc,csharp-disposable,dotnetcore-cap,ef-core,mediatr,microsoft-extensions-ai,signalr,xunit,~aspnet-minimal,~csharp-runtime,~dotnet-hosting,~dotnet-serialization,~hangfire,~mcp-csharp-sdk,~microsoft-agent-framework,~vue,~xunit-data"
     "app-blazorgpt-semantickernel|https://github.com/magols/BlazorGPT.git|aspnet-mvc,blazor-lifecycle,csharp-disposable,ef-core,razor,semantic-kernel,semantic-kernel-hooks,~aspnet-minimal,~blazor,~blazor-jsinterop,~csharp-runtime,~js-test-globals"
     "app-githubmcp-gosdk|https://github.com/github/github-mcp-server.git|chi,go-encoding,go-testing,mcp-go-sdk,mcp-go-sdk-middleware,net-http,node-test,~cobra,~go-runtime,~go-signal,~react,~react-hooks"

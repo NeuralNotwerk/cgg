@@ -2010,7 +2010,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "routes come from file-system layout, not from anything written in source",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -2027,7 +2027,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "routes come from file-system layout, not from anything written in source",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -24160,6 +24160,64 @@ pub fn methods_case_sensitive(id: &str, language: &str) -> bool {
 /// extension (`routes/users/[id].dart` serves `/users/[id]`, an `index`
 /// file its directory). Every dart_frog handler is a top-level
 /// `onRequest`, so without the path they would all share one node.
+/// File-system routers: a framework that turns a file's place under a
+/// directory into a route and calls what the file exports.
+#[derive(Debug)]
+pub struct FileRouter {
+    pub id: &'static str,
+    pub languages: &'static [&'static str],
+    /// The routing directory (`app`, `pages`), and, by file stem, the
+    /// exports the framework calls (`default` is the default export). A
+    /// stem of `*` is every file under the directory.
+    pub dirs: &'static [(
+        &'static str,
+        &'static [(&'static str, &'static [&'static str])],
+    )],
+    /// Exports a root-level file of this stem holds (`middleware`), read
+    /// only beside a routing directory.
+    pub root_files: &'static [(&'static str, &'static [&'static str])],
+    /// The router's config file stems (`next.config`): with an import
+    /// under the rule's `detect` prefixes, what marks a project as using
+    /// the router.
+    pub config_files: &'static [&'static str],
+}
+
+const NEXT_ROUTE_METHODS: &[&str] =
+    &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// Next.js: the App Router's `page` default exports and `route` handlers,
+/// and every Pages Router file's default export and data functions.
+pub const FILE_ROUTERS: &[FileRouter] = &[FileRouter {
+    id: "nextjs",
+    languages: &["javascript", "typescript"],
+    dirs: &[
+        (
+            "app",
+            &[
+                (
+                    "page",
+                    &["default", "generateMetadata", "generateStaticParams"],
+                ),
+                ("route", NEXT_ROUTE_METHODS),
+            ],
+        ),
+        (
+            "pages",
+            &[(
+                "*",
+                &[
+                    "default",
+                    "getServerSideProps",
+                    "getStaticProps",
+                    "getStaticPaths",
+                ],
+            )],
+        ),
+    ],
+    root_files: &[("middleware", &["middleware", "default"])],
+    config_files: &["next.config"],
+}];
+
 pub fn path_route_dir(id: &str, language: &str) -> Option<&'static str> {
     match (id, language) {
         ("dart-frog", "dart") => Some("routes"),

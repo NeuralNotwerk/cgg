@@ -363,6 +363,9 @@ impl FrameworkRule {
             || !rules::signature_methods_for(&self.id, &self.language).is_empty()
             || !rules::container_attributes_for(&self.id, &self.language).is_empty()
             || !rules::markup_kinds_for(&self.id, &self.language).is_empty()
+            || rules::FILE_ROUTERS
+                .iter()
+                .any(|r| r.id == self.id && r.languages.contains(&self.language.as_str()))
             || !self.observer_types.is_empty()
     }
 }

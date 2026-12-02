@@ -204,6 +204,10 @@ pub fn detect_with_templates(
                 let _s = cgg_core::profile::span("frameworks::match-markup");
                 match_markup_bindings(graph, facts, rule, &mut entries);
             }
+            {
+                let _s = cgg_core::profile::span("frameworks::match-file-routes");
+                match_file_routes(graph, facts, rule, &mut entries);
+            }
             entries.into_iter()
         })
         .collect();
@@ -1659,6 +1663,207 @@ fn match_container_attributes(
 /// **Shape B, written in markup** — `Click="OnSave"` in the sibling
 /// `.xaml` of a code-behind. The handler is the code-behind's own method;
 /// the event is the entry's key.
+/// A file-system router's entries ([`rules::FILE_ROUTERS`]): each file
+/// under a routing directory exports what the framework calls, and the
+/// file's place is the route. Route groups (`(marketing)`) and parallel
+/// slots (`@modal`) are not path segments; `[id]` stays as written.
+fn match_file_routes(
+    graph: &Graph,
+    facts: &[FileFacts],
+    rule: &FrameworkRule,
+    out: &mut Vec<FrameworkEntry>,
+) {
+    let Some(router) = rules::FILE_ROUTERS
+        .iter()
+        .find(|r| r.id == rule.id && r.languages.contains(&rule.language.as_str()))
+    else {
+        return;
+    };
+    // Callables of the language by (file, simple name), top-level only.
+    let mut by_file: HashMap<(FileId, &str), Vec<CallableId>> = HashMap::new();
+    for (id, c) in &graph.callables {
+        if c.language == rule.language && !c.synthetic && !c.qualified_name.contains('.')
+        {
+            by_file
+                .entry((c.file, c.simple_name.as_str()))
+                .or_default()
+                .push(*id);
+        }
+    }
+    let dirs_of_files: Vec<String> = facts
+        .iter()
+        .filter(|f| f.language == rule.language)
+        .map(|f| normalize_path(&f.path.to_string_lossy()))
+        .collect();
+    // Directories holding a file with the router's own evidence (an
+    // import under one of the rule's `detect` prefixes, or the router's
+    // config file), with every ancestor: a routing directory counts only
+    // inside a project that uses the router, not in any `pages/` of a
+    // repository that uses it somewhere.
+    let mut evidenced: HashSet<String> = HashSet::new();
+    for f in facts {
+        if !router.languages.contains(&f.language.as_str()) {
+            continue;
+        }
+        let path = normalize_path(&f.path.to_string_lossy());
+        let name = path.rsplit('/').next().unwrap_or("");
+        let config = router
+            .config_files
+            .iter()
+            .any(|c| name.strip_prefix(*c).is_some_and(|r| r.starts_with('.')));
+        let imports = f.imports.iter().any(|i| {
+            rule.detect.iter().any(|d| {
+                i.path == d.trim_end_matches('/') || i.path.starts_with(d.as_str())
+            })
+        });
+        if !(config || imports) {
+            continue;
+        }
+        let mut dir = path.as_str();
+        while let Some((parent, _)) = dir.rsplit_once('/') {
+            evidenced.insert(parent.to_string());
+            dir = parent;
+        }
+        evidenced.insert(String::new());
+    }
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        let path = normalize_path(&f.path.to_string_lossy());
+        let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if segs.iter().any(|s| *s == "node_modules") {
+            continue;
+        }
+        let Some((file, parents)) = segs.split_last() else {
+            continue;
+        };
+        let stem = file.split('.').next().unwrap_or(file);
+        // The exports this file holds for the router, and its route.
+        let mut found: Option<(&[&str], String)> = None;
+        for (dir, stems) in router.dirs {
+            // The routing directory is the outer one (`src/app/app/…` has
+            // a route segment named `app`): the one directly under `src`,
+            // else the leftmost.
+            let positions: Vec<usize> =
+                (0..parents.len()).filter(|&i| parents[i] == *dir).collect();
+            let Some(&at) = positions
+                .iter()
+                .find(|&&i| i > 0 && parents[i - 1] == "src")
+                .or_else(|| positions.first())
+            else {
+                continue;
+            };
+            let Some((_, exports)) = stems.iter().find(|(s, _)| *s == "*" || *s == stem)
+            else {
+                continue;
+            };
+            let mut route: Vec<&str> = parents[at + 1..]
+                .iter()
+                .copied()
+                .filter(|s| {
+                    !(s.starts_with('(') && s.ends_with(')')) && !s.starts_with('@')
+                })
+                .collect();
+            if stems.iter().any(|(s, _)| *s == "*") && stem != "index" {
+                route.push(stem);
+            }
+            // The project root: the routing directory's parent, above `src`.
+            let mut root_end = at;
+            if root_end > 0 && parents[root_end - 1] == "src" {
+                root_end -= 1;
+            }
+            let root = parents[..root_end].join("/");
+            let root = if path.starts_with('/') && !root.is_empty() {
+                format!("/{root}")
+            } else {
+                root
+            };
+            if !evidenced.contains(&root) {
+                continue;
+            }
+            found = Some((exports, format!("/{}", route.join("/"))));
+            break;
+        }
+        if found.is_none()
+            && let Some((_, exports)) = router.root_files.iter().find(|(s, _)| *s == stem)
+        {
+            // Beside a routing directory only: `src/middleware.ts` next to
+            // `src/app/`, not any file of that name.
+            let parent = parents.join("/");
+            let beside = router.dirs.iter().any(|(dir, _)| {
+                let prefix = if parent.is_empty() {
+                    format!("{dir}/")
+                } else {
+                    format!("/{parent}/{dir}/")
+                };
+                dirs_of_files.iter().any(|p| {
+                    let p = if p.starts_with('/') {
+                        p.clone()
+                    } else {
+                        format!("/{p}")
+                    };
+                    p.contains(&prefix)
+                })
+            });
+            if beside {
+                found = Some((exports, String::from("/")));
+            }
+        }
+        let Some((exports, route)) = found else {
+            continue;
+        };
+        // The default export's local name, from the file's export records.
+        let default_local: Option<&str> = f
+            .imports
+            .iter()
+            .filter(|i| i.kind == "local-export")
+            .flat_map(|i| i.alias.split(','))
+            .find_map(|s| {
+                let (local, exported) = s.split_once(" as ")?;
+                (exported.trim() == "default").then(|| local.trim())
+            });
+        for export in exports.iter() {
+            let name = if *export == "default" {
+                match default_local {
+                    Some(n) => n,
+                    None => continue,
+                }
+            } else {
+                export
+            };
+            let Some(ids) = by_file.get(&(f.file, name)) else {
+                continue;
+            };
+            for id in ids {
+                let Some(c) = graph.callables.get(id) else {
+                    continue;
+                };
+                out.push(FrameworkEntry {
+                    framework: rule.id.clone(),
+                    kind: rule.kind,
+                    shape: EntryShape::ModulePath,
+                    route: if route == "/" && *export != "default" && stem != "middleware"
+                    {
+                        format!("{export} /")
+                    } else if NEXT_LIKE_METHOD.contains(export) {
+                        format!("{export} {route}")
+                    } else {
+                        route.clone()
+                    },
+                    target: *id,
+                    target_name: c.qualified_name.clone(),
+                    evidence: format!("{path} exports `{export}`"),
+                    file: c.file,
+                    site_line: c.start_line,
+                    node: rule.node,
+                });
+            }
+        }
+    }
+}
+
+/// HTTP-method exports, whose route reads `GET /users`.
+const NEXT_LIKE_METHOD: &[&str] =
+    &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
 fn match_markup_bindings(
     graph: &Graph,
     facts: &[FileFacts],
