@@ -546,6 +546,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::angularjs::collect(&out.tree, &bytes, &mut f);
                         }
+                        // InversifyJS bindings and injections
+                        // (`cgg_lang::inversify`), a side channel.
+                        if matches!(lang, "javascript" | "typescript")
+                            && cgg_lang::inversify::applies(&bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::inversify::collect(&out.tree, &bytes, &mut f);
+                        }
                         if !haml_unencoded.is_empty() {
                             let lines: Vec<String> =
                                 haml_unencoded.iter().map(u32::to_string).collect();
@@ -1326,6 +1334,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     ffi_out
         .edges
         .extend(cgg_resolve::frameworks::angularjs::di_edges(
+            &graph, &all_facts,
+        ));
+    // InversifyJS: calls through injected members to the bound classes.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::inversify::di_edges(
             &graph, &all_facts,
         ));
     // ASP.NET MVC `View()` to its Razor view.

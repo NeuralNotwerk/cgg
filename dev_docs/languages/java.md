@@ -255,6 +255,9 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
 | vaadin | 10288 | network | no | detect only; **gap** |
 | jsf | 10305 | network | no | detect only; **gap** (EL strings) |
 | javafx | 11169 | lifecycle | no | attr FXML; bases Application/Preloader/Initializable/EventHandler/ChangeListener/…; start/init/stop/initialize/handle/changed/… |
+| gwt | — | lifecycle | no | bases EntryPoint/AsyncCallback/*Handler/Command; onModuleLoad/onSuccess/onFailure/on*/execute |
+| gwt-uibinder | — | ui | yes | attr UiHandler |
+| gwt-rpc | — | network | yes | base RemoteServiceServlet; every public instance member |
 | swing | 11216 | lifecycle | no | methods actionPerformed/mouseClicked/… (listener methods by name) |
 
 - **member_sources_for** (rules.rs:11719-11733): `("junit-sources","java")` handles `MethodSource` (`default_self: true`) and `ArgumentsSource` (`type_members: ["provideArguments"]`). Fixture f3: `@MethodSource("cases")` rooted `WebTest.cases` via `<framework-entry>::test::junit-sources`. Tests `method_source_roots_the_named_member_and_not_its_neighbours` and `member_sources_need_the_framework_detected`.

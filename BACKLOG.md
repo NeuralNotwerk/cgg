@@ -3577,7 +3577,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 | P1-6 | AngularJS 1.x, HAML/Pug | rule: patch; HAML: minor | registrations done (8200a4ec); DI, routes, templates done (`frameworks::angularjs`); HAML done (`cgg_lang::haml`); Pug open |
 | P2-1 | React function components | patch | JSX calls done (8f0668f8); `on*` props, hooks, HTML sinks open |
 | P2-2 | Shared-state edges (opt-in) | minor (new flag) | open |
-| P2-3 | Starlette, Tornado, Jupyter, Next.js, inversify, Java initializers, GWT | patch | Starlette, Tornado, Jupyter, Next.js, initializers done; inversify, GWT open |
+| P2-3 | Starlette, Tornado, Jupyter, Next.js, inversify, Java initializers, GWT | patch | Starlette, Tornado, Jupyter, Next.js, initializers done; inversify done (`frameworks::inversify`); GWT done (`gwt`, `gwt-uibinder`, `gwt-rpc` rows) |
 | P3 | Externals attribution for JS/TS/C# | patch | open |
 
 ### Follow-ups found during the 2026-12-01 coverage work

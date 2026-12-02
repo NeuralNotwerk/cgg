@@ -114,7 +114,8 @@ pub const VIEW_CLASS_PREFIXES: &[(&str, &[&str])] = &[
 /// otherwise join every same-named by-name candidate set and push real
 /// callees over the fan-out cap.
 pub fn is_view_member(language: &str, qualified_name: &str) -> bool {
-    let Some((_, prefixes)) = VIEW_CLASS_PREFIXES.iter().find(|(l, _)| *l == language) else {
+    let Some((_, prefixes)) = VIEW_CLASS_PREFIXES.iter().find(|(l, _)| *l == language)
+    else {
         return false;
     };
     let segments: Vec<&str> = qualified_name

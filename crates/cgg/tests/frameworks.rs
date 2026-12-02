@@ -2433,3 +2433,79 @@ fn elixir_contract_rows_match_the_modules_that_use_the_contract() {
         "{g}"
     );
 }
+
+#[test]
+fn gwt_rows() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "client/App.java",
+        "package com.example.client;\n\
+         import com.google.gwt.core.client.EntryPoint;\n\
+         import com.google.gwt.event.dom.client.ClickEvent;\n\
+         import com.google.gwt.event.dom.client.ClickHandler;\n\
+         import com.google.gwt.uibinder.client.UiHandler;\n\
+         import com.google.gwt.user.client.rpc.AsyncCallback;\n\
+         public class App implements EntryPoint {\n\
+         \x20 public void onModuleLoad() { start(); }\n\
+         \x20 void start() {\n\
+         \x20   button.addClickHandler(new ClickHandler() { public void onClick(ClickEvent e) { go(); } });\n\
+         \x20   svc.greet(\"x\", new AsyncCallback<String>() {\n\
+         \x20     public void onSuccess(String s) { show(s); }\n\
+         \x20     public void onFailure(Throwable t) { }\n\
+         \x20   });\n\
+         \x20 }\n\
+         \x20 @UiHandler(\"send\") void onSend(ClickEvent e) { go(); }\n\
+         \x20 void go() {}\n\
+         \x20 void show(String s) {}\n\
+         \x20 void unused() {}\n\
+         }\n",
+    );
+    write(
+        tmp.path(),
+        "server/BaseServlet.java",
+        "package com.example.server;\n\
+         import com.google.gwt.user.server.rpc.RemoteServiceServlet;\n\
+         public abstract class BaseServlet extends RemoteServiceServlet { }\n",
+    );
+    write(
+        tmp.path(),
+        "server/GreetingServiceImpl.java",
+        "package com.example.server;\n\
+         public class GreetingServiceImpl extends BaseServlet implements GreetingService {\n\
+         \x20 public String greet(String name) { return helper(name); }\n\
+         \x20 private String helper(String n) { return n; }\n\
+         \x20 public static String util() { return \"\"; }\n\
+         }\n",
+    );
+    // No GWT import: the `on*` and `execute` names mean nothing here.
+    write(
+        tmp.path(),
+        "Plain.java",
+        "package com.example;\n\
+         public class Plain implements Handler { public void onEvent() {} public void execute() {} }\n",
+    );
+    let (g, err) = run(tmp.path(), &["--dead-code"]);
+    assert!(err.contains("gwt (lifecycle, 4 entries)"), "{err}");
+    assert!(err.contains("gwt-rpc (network, 1 entry)"), "{err}");
+    assert!(err.contains("gwt-uibinder (ui, 1 entry)"), "{err}");
+    assert!(g.contains("ui::gwt-uibinder::UiHandler('send')"), "{g}");
+    assert!(
+        g.contains("network::gwt-rpc::com.example.server.GreetingServiceImpl.greet "),
+        "{g}"
+    );
+    assert!(
+        !g.contains("gwt-rpc::com.example.server.GreetingServiceImpl.util"),
+        "{g}"
+    );
+    let dead = fs::read_to_string(tmp.path().join("g.mmd.deadcode.txt")).unwrap();
+    for live in [
+        "App.onModuleLoad",
+        "App.go",
+        "App.show",
+        "GreetingServiceImpl.helper",
+    ] {
+        assert!(!dead.contains(live), "{live} reported dead:\n{dead}");
+    }
+    assert!(dead.contains("App.unused"), "{dead}");
+}

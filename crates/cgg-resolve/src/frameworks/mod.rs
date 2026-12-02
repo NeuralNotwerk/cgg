@@ -30,6 +30,7 @@ pub mod angularjs;
 pub mod aspnet;
 pub mod deploy;
 pub mod haml;
+pub mod inversify;
 pub mod salesforce;
 pub mod spring;
 

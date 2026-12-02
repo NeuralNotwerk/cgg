@@ -23310,6 +23310,72 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // GWT (Java only: the GWT compiler takes Java source). The module's
+    // `EntryPoint.onModuleLoad` is the client's main; event-handler and
+    // `AsyncCallback` callbacks are invoked by the widget/RPC runtime.
+    RuleSpec {
+        id: "gwt",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &["com.google.gwt"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "EntryPoint",
+            "AsyncCallback",
+            "*Handler",
+            "Command",
+            "ScheduledCommand",
+            "RepeatingCommand",
+        ],
+        methods: &["onModuleLoad", "onSuccess", "onFailure", "on*", "execute"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // `@UiHandler("button") void onClick(ClickEvent e)`: UiBinder wires
+    // the method to the named widget's event.
+    RuleSpec {
+        id: "gwt-uibinder",
+        language: "java",
+        kind: TrustKind::Ui,
+        detect: &["com.google.gwt.uibinder"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["UiHandler"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // GWT RPC: every public method of a `RemoteServiceServlet` subclass is
+    // callable from the browser through the service's async proxy
+    // (`public_members_are_entries`).
+    RuleSpec {
+        id: "gwt-rpc",
+        language: "java",
+        kind: TrustKind::Network,
+        detect: &["com.google.gwt.user.server.rpc"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["RemoteServiceServlet"],
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "swing",
         language: "java",
@@ -24518,6 +24584,7 @@ pub fn public_members_are_entries(id: &str, language: &str) -> bool {
         ("livewire" | "nextcloud", "php")
             | ("cloudflare-workers-rpc", "javascript" | "typescript")
             | ("aspnet-mvc", "csharp")
+            | ("gwt-rpc", "java")
     )
 }
 

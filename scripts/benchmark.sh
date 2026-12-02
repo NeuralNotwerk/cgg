@@ -242,7 +242,7 @@ APPS=(
     "app-casdoor-beego|https://github.com/casdoor/casdoor.git|net-http,react,robfig-cron,~beego"
     "app-golangflow-buffalo|https://github.com/bscott/golangflow.git|~go-encoding,~buffalo"
     "app-passbolt-cakephp|https://github.com/passbolt/passbolt_api.git|phpunit,~cakephp"
-    "app-kapua-camel|https://github.com/eclipse-kapua/kapua.git|jakarta-rs,java-closeable,java-concurrent,jpa-lifecycle,junit,servlet,~spring,~camel,cucumber"
+    "app-kapua-camel|https://github.com/eclipse-kapua/kapua.git|jakarta-rs,java-closeable,java-concurrent,jpa-lifecycle,junit,servlet,gwt,gwt-rpc,~spring,~camel,cucumber"
     "app-metacpan-catalyst|https://github.com/metacpan/metacpan-web.git|~node-event-emitter,~catalyst"
     "app-ghcli-cobra|https://github.com/cli/cli.git|go-encoding,net-http,~gorilla-mux,~cobra"
     "app-codeedit-combine|https://github.com/CodeEditApp/CodeEdit.git|appkit,cocoa-delegate,uikit-appdelegate,uikit-lifecycle,~combine"
@@ -696,6 +696,7 @@ APPS=(
 #
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
+    "gwt-uibinder|the corpus GWT app (Kapua console) builds its UI with GXT widgets and declares no @UiHandler method; the row is verified by crates/cgg/tests/frameworks.rs::gwt_rows"
     "apex-rest|NPSP (the Apex app in APPS) declares no @RestResource class; the row is verified on apex-recipes (CustomRestEndpointRecipes, 5 entries) and by crates/cgg/tests/apex.rs"
     "ansys-user-material|ANSYS USERMAT sources found on GitHub are single-file course exercises, not applications"
     "lsdyna-user-material|no public LS-DYNA user-material application found; the UMAT4x names are fixed by the solver"
