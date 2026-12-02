@@ -126,6 +126,7 @@ tree-sitter-graphql     = "0.1"
 # YAML grammar — also parses JSON (JSON is flow-style YAML). Used by the
 # OpenAPI/Swagger and AsyncAPI structured-document plugins.
 tree-sitter-yaml        = "0.7"
+tree-sitter-sfapex      = "3.0.2"
 # Raw LanguageFn binding for the vendored Smithy grammar (see cgg-lang/build.rs).
 tree-sitter-language    = "0.1"
 # Compiles the vendored Smithy parser.c in cgg-lang/build.rs.

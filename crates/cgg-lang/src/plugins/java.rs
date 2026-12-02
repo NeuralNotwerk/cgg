@@ -39,13 +39,29 @@ impl LanguagePlugin for JavaPlugin {
         tree: &Tree,
         source: &[u8],
     ) -> FileFacts {
-        let mut facts = FileFacts::new(file, path.to_path_buf(), "java");
+        extract_java_like("java", ctx, file, path, tree, source)
+    }
+}
+
+/// The Java walker over a tree of `language` (Java, or Apex, whose
+/// grammar has Java's shape).
+pub(super) fn extract_java_like(
+    language: &'static str,
+    ctx: &crate::ExtractCtx<'_>,
+    file: FileId,
+    path: &Path,
+    tree: &Tree,
+    source: &[u8],
+) -> FileFacts {
+    {
+        let mut facts = FileFacts::new(file, path.to_path_buf(), language);
         let mut w = JavaWalker {
             ctx: *ctx,
             source,
             facts: &mut facts,
             scope: Vec::new(),
             bases: Vec::new(),
+            sharing: Vec::new(),
         };
         w.walk(tree.root_node());
         // Members Lombok and the compiler generate (accessors, builders,
@@ -57,7 +73,7 @@ impl LanguagePlugin for JavaPlugin {
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::JAVA);
         }
         if ctx.deadcode_signals {
-            out.dyn_uses = super::dynuse::extract(tree, source, "java");
+            out.dyn_uses = super::dynuse::extract(tree, source, language);
         }
         out
     }
@@ -73,6 +89,9 @@ struct JavaWalker<'a> {
     /// carries its owner's supertypes because the framework rule marks a
     /// callable, and only the class declares the contract.
     bases: Vec<Vec<String>>,
+    /// Apex: the enclosing class's sharing mode (`with`, `without`,
+    /// `inherited`, `unspecified`), innermost last.
+    sharing: Vec<&'static str>,
 }
 
 impl<'a> JavaWalker<'a> {
@@ -129,7 +148,9 @@ impl<'a> JavaWalker<'a> {
                     });
                     self.scope.push(name);
                     self.bases.push(bases);
+                    self.sharing.push(apex_sharing(node));
                     self.walk_children(node);
+                    self.sharing.pop();
                     self.bases.pop();
                     self.scope.pop();
                 } else {
@@ -141,6 +162,35 @@ impl<'a> JavaWalker<'a> {
             }
             "method_declaration" => {
                 self.record_method(node);
+                self.walk_children(node);
+                return;
+            }
+            // Apex `trigger T on Account (before insert, …) { … }`: a
+            // callable the platform runs on the object's data events,
+            // carrying `trigger:<object>(<events>)`.
+            "trigger_declaration" => {
+                let name = node
+                    .child_by_field_name("name")
+                    .map(|n| self.text(n).to_string())
+                    .unwrap_or_default();
+                if !name.is_empty() {
+                    let object = node
+                        .child_by_field_name("object")
+                        .map(|n| self.text(n).to_string())
+                        .unwrap_or_default();
+                    let mut c = node.walk();
+                    let events: Vec<String> = node
+                        .children_by_field_name("events", &mut c)
+                        .filter(|e| e.is_named())
+                        .map(|e| self.text(e).trim().to_string())
+                        .collect();
+                    let at = self.facts.definitions.len();
+                    self.record_def(node, &name, DefVariant::FreeFunction);
+                    if let Some(d) = self.facts.definitions.get_mut(at) {
+                        d.attributes
+                            .push(format!("trigger:{object}({})", events.join(", ")));
+                    }
+                }
                 self.walk_children(node);
                 return;
             }
@@ -274,10 +324,7 @@ impl<'a> JavaWalker<'a> {
         // The `static` keyword token among the modifiers — not the text,
         // which an annotation argument (`@SuppressWarnings("static-access")`)
         // or name (`@StaticResource`) also contains.
-        let is_static = node
-            .children(&mut node.walk())
-            .filter(|c| c.kind() == "modifiers")
-            .any(|m| m.children(&mut m.walk()).any(|t| t.kind() == "static"));
+        let is_static = has_modifier(node, "static");
         let variant = if is_static {
             DefVariant::StaticMethod
         } else {
@@ -331,6 +378,17 @@ impl<'a> JavaWalker<'a> {
             // `attribute_key` would discard and an entry node needs.
             attributes: {
                 let mut a = super::attrs::collect(node, self.source);
+                if self.facts.language == "apex" {
+                    // `webservice` is a modifier, not an annotation; the
+                    // class's sharing mode is the method's authorization
+                    // context.
+                    if has_modifier(node, "webservice") {
+                        a.push("webservice".to_string());
+                    }
+                    if let Some(s) = self.sharing.last() {
+                        a.push(format!("sharing:{s}"));
+                    }
+                }
                 // `native` is a modifier, not an annotation, so
                 // `attrs::collect` never sees it — which left the JNI
                 // family in `classify_ffi` unreachable from Java source
@@ -412,7 +470,8 @@ impl<'a> JavaWalker<'a> {
         // type the receiver's shape stands for (`crate::receiver`).
         let (recv, typed_receiver) = match obj {
             Some(o) => {
-                let p = crate::receiver::peel("java", o, self.source);
+                let lang = self.facts.language.clone();
+                let p = crate::receiver::peel(&lang, o, self.source);
                 match p.type_name() {
                     Some(t) => (t, true),
                     None => (self.text(p.node).to_string(), false),
@@ -582,12 +641,32 @@ impl<'a> JavaWalker<'a> {
 /// argument such as `@SuppressWarnings("unchecked")` standing in front
 /// of `public`, can neither fake a modifier nor hide one.
 fn has_modifier(node: Node, kw: &str) -> bool {
+    // Apex wraps each keyword in a `modifier` node (`modifier (static)`).
     node.children(&mut node.walk())
         .filter(|c| c.kind() == "modifiers")
-        .any(|m| m.children(&mut m.walk()).any(|t| t.kind() == kw))
+        .any(|m| {
+            m.children(&mut m.walk()).any(|t| {
+                t.kind() == kw
+                    || (t.kind() == "modifier"
+                        && t.children(&mut t.walk()).any(|k| k.kind() == kw))
+            })
+        })
 }
 
 /// Does this declaration carry the `native` modifier?
+/// An Apex class's sharing mode, from its modifiers.
+fn apex_sharing(class: Node) -> &'static str {
+    if has_modifier(class, "with_sharing") {
+        "with"
+    } else if has_modifier(class, "without_sharing") {
+        "without"
+    } else if has_modifier(class, "inherited_sharing") {
+        "inherited"
+    } else {
+        "unspecified"
+    }
+}
+
 fn has_native_modifier(node: Node) -> bool {
     has_modifier(node, "native")
 }

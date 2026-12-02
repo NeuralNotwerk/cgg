@@ -1,3 +1,4 @@
+pub mod apex;
 pub mod asm;
 pub mod asyncapi;
 pub(crate) mod attrs;
@@ -135,6 +136,7 @@ pub fn register_all(reg: &mut PluginRegistry) {
     reg.register(Box::new(typescript::TypeScriptPlugin));
     reg.register(Box::new(go::GoPlugin));
     reg.register(Box::new(java::JavaPlugin));
+    reg.register(Box::new(apex::ApexPlugin));
     reg.register(Box::new(kotlin::KotlinPlugin));
     reg.register(Box::new(c::CPlugin));
     reg.register(Box::new(cpp::CppPlugin));

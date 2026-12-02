@@ -265,6 +265,7 @@ dependencies = [
  "tree-sitter-ruby",
  "tree-sitter-rust",
  "tree-sitter-scala",
+ "tree-sitter-sfapex",
  "tree-sitter-solidity",
  "tree-sitter-starlark",
  "tree-sitter-swift",
@@ -1736,6 +1737,16 @@ name = "tree-sitter-scala"
 version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "de5a4a7ff23a55474ce6a741d52aaeca7a82fe9421bb982b86e98c6ac8629397"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-sfapex"
+version = "3.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baebc0cf886c29ab2e81085ab7aa589f75e04fc8719a49cfb628db1faff0113f"
 dependencies = [
  "cc",
  "tree-sitter-language",

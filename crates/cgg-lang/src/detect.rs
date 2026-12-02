@@ -126,6 +126,17 @@ impl<'r> LanguageDetector<'r> {
             }
         }
 
+        // `.cls` is an Apex class or a LaTeX document class; the latter
+        // opens with `%` comments or `\` commands.
+        if extension(path).is_some_and(|e| e.eq_ignore_ascii_case(".cls"))
+            && is_latex(path)
+        {
+            return DetectResult {
+                verdict: DetectVerdict::Unknown,
+                detected_via: "content:latex".to_string(),
+            };
+        }
+
         // --- Rule 2: extension ------------------------------------------------
         if let Some(ext) = extension(path) {
             // Case-sensitive match first (so `.C` stays C++).
@@ -186,6 +197,22 @@ fn extension(path: &Path) -> Option<String> {
 /// document; we read only a small head. Two matchers cover both layouts:
 /// a line-leading `key:` (block YAML and pretty-printed JSON) and a quoted
 /// `"key"` near the start of brace-led (minified) JSON.
+/// Whether the file's first meaningful line is LaTeX: a `%` comment or a
+/// `\command`.
+fn is_latex(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 2048];
+    let n = f.read(&mut buf).unwrap_or(0);
+    let head = String::from_utf8_lossy(&buf[..n]);
+    head.lines()
+        .map(str::trim_start)
+        .find(|l| !l.is_empty())
+        .is_some_and(|l| l.starts_with('%') || l.starts_with('\\'))
+}
+
 fn sniff_structured_descriptor(path: &Path) -> Option<&'static str> {
     use std::io::Read;
     let mut f = fs::File::open(path).ok()?;
