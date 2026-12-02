@@ -24562,7 +24562,10 @@ mod tests {
                 || !member_sources_for(s.id, s.language).is_empty()
                 || !signature_methods_for(s.id, s.language).is_empty()
                 || !container_attributes_for(s.id, s.language).is_empty()
-                || !markup_kinds_for(s.id, s.language).is_empty();
+                || !markup_kinds_for(s.id, s.language).is_empty()
+                || FILE_ROUTERS
+                    .iter()
+                    .any(|r| r.id == s.id && r.languages.contains(&s.language));
             assert!(
                 has_matchers || !s.gap.is_empty(),
                 "{}/{} has no matchers and no stated gap",

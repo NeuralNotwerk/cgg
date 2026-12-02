@@ -557,7 +557,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(5724 callables, 18937 edges, 5447 cross-file, 571ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(5729 callables, 18952 edges, 5450 cross-file, 658ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -821,7 +821,7 @@ flowchart LR
   N78 -->|2x| N86
   N79 -->|3x| N47
   N81 --> N45
-  N82 -->|16x| N47
+  N82 -->|17x| N47
   N85 -->|7x| N86
   N97 -->|3x| N47
   N98 --> N86
