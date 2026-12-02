@@ -559,7 +559,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(6085 callables, 19938 edges, 5660 cross-file, 574ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(6100 callables, 19999 edges, 5663 cross-file, 576ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -1703,6 +1703,19 @@ identifier (else to the injection's declared type). A class bound to its
 own type adds nothing, since the typed receiver already reaches it. Not
 read: `toSelf`, `toDynamicValue`, factories, named and tagged bindings,
 `@multiInject`, and methods a bound class inherits.
+
+**Servlets, filters and beans declared in XML.** A `web.xml` `<servlet>`,
+`<filter>` or `<listener>`, and a Spring XML `<bean>` or `<mvc:interceptors>`
+bean, name a class the container or Spring instantiates and calls. Its
+`service`/`doGet`/…, `doFilter` or `preHandle`/`postHandle`/
+`afterCompletion` methods are `network` entries routed by their
+`<url-pattern>`s or `<mvc:mapping path>`s (`web-xml`, `spring-xml`). A
+listener's callbacks are `lifecycle` entries. A bean's constructor and its
+`init-method`, `destroy-method`, `factory-method` and the setter of each
+`<property>` are lifecycle root marks. A method the class inherits from an
+in-tree base counts too. Not read: `<context:component-scan>` (its
+annotations are read where they are written), `parent=` bean definitions,
+`autowire`, and classes outside the tree.
 
 Each convention rule's coverage line states its own limit. Without a
 template, the trust boundary is unknown and `cgg` reports `network`

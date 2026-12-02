@@ -1364,17 +1364,24 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .extend(cgg_resolve::frameworks::salesforce::aura_edges(
             &graph, &sf_markup,
         ));
-    // Spring MVC view and error dispatch, read only when a controller
-    // returned a view name or threw.
+    // Spring and `web.xml` configuration: read when the run holds Java,
+    // for view and error dispatch and for the classes the XML declares.
+    let spring_cfg = if all_facts.iter().any(|f| f.language == "java") {
+        spring_config(&outcome.candidates)
+    } else {
+        cgg_lang::spring::SpringConfig::default()
+    };
+    // Spring MVC view and error dispatch, when a controller returned a view
+    // name or threw.
     if all_facts
         .iter()
         .any(|f| f.language == "java" && !f.view_refs.is_empty())
     {
-        let cfg = spring_config(&outcome.candidates);
+        let cfg = &spring_cfg;
         ffi_out
             .edges
             .extend(cgg_resolve::frameworks::spring::dispatch_edges(
-                &graph, &all_facts, &cfg,
+                &graph, &all_facts, cfg,
             ));
     }
     // AngularJS dependency injection, by service name.
@@ -1706,6 +1713,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &templates,
             &sf_markup,
             &ng_templates,
+            &spring_cfg,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but

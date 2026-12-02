@@ -2509,3 +2509,141 @@ fn gwt_rows() {
     }
     assert!(dead.contains("App.unused"), "{dead}");
 }
+
+/// P1-3: classes `web.xml` and Spring XML name are entries — a servlet's
+/// handlers routed by its URL patterns (through an in-tree base), a
+/// filter's `doFilter`, a listener's callbacks, an interceptor's
+/// `preHandle`, a bean's constructor, init/destroy methods and property
+/// setters; a class the XML does not name stays dead.
+#[test]
+fn xml_declared_servlets_filters_and_beans() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/main/webapp/WEB-INF/web.xml",
+        "<web-app>\n\
+         <servlet><servlet-name>hi</servlet-name><servlet-class>com.x.Hi</servlet-class></servlet>\n\
+         <servlet-mapping><servlet-name>hi</servlet-name><url-pattern>/hi/*</url-pattern></servlet-mapping>\n\
+         <filter><filter-name>f</filter-name><filter-class>com.x.Auth</filter-class></filter>\n\
+         <filter-mapping><filter-name>f</filter-name><url-pattern>/*</url-pattern></filter-mapping>\n\
+         <listener><listener-class>com.x.Boot</listener-class></listener>\n\
+         </web-app>\n",
+    );
+    write(
+        tmp.path(),
+        "src/main/resources/app-context.xml",
+        "<beans xmlns=\"http://www.springframework.org/schema/beans\">\n\
+         <bean id=\"svc\" class=\"com.x.Svc\" init-method=\"start\">\n\
+         \x20 <property name=\"repo\" ref=\"repo\"/>\n\
+         </bean>\n\
+         <mvc:interceptors><mvc:interceptor><mvc:mapping path=\"/admin/**\"/><bean class=\"com.x.Guard\"/></mvc:interceptor></mvc:interceptors>\n\
+         </beans>\n",
+    );
+    let java = |name: &str, body: &str| {
+        (
+            format!("src/main/java/com/x/{name}.java"),
+            format!("package com.x;\n{body}\n"),
+        )
+    };
+    for (p, b) in [
+        java(
+            "Base",
+            "public abstract class Base extends javax.servlet.http.HttpServlet {\n  protected void doGet(Object q, Object r) { }\n}",
+        ),
+        java("Hi", "public class Hi extends Base { }"),
+        java(
+            "Auth",
+            "public class Auth implements javax.servlet.Filter {\n  public void doFilter(Object a, Object b, Object c) { }\n}",
+        ),
+        java(
+            "Boot",
+            "public class Boot implements javax.servlet.ServletContextListener {\n  public void contextInitialized(Object e) { }\n}",
+        ),
+        java(
+            "Svc",
+            "public class Svc {\n  public Svc() { }\n  public void start() { }\n  public void setRepo(Object r) { }\n  public void unused() { }\n}",
+        ),
+        java(
+            "Guard",
+            "public class Guard {\n  public boolean preHandle(Object a, Object b, Object c) { return true; }\n}",
+        ),
+    ] {
+        write(tmp.path(), &p, &b);
+    }
+    let (_, err) = run(tmp.path(), &["--dead-code"]);
+    assert!(err.contains("web-xml"), "{err}");
+    let (json, _) = run(tmp.path(), &["-t", "json"]);
+    let g: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let c = g["callables"].as_object().unwrap();
+    let qn = |id: &serde_json::Value| {
+        c[id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let entries: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| qn(&e["src"]).starts_with("<framework-entry>"))
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect();
+    let has = |src: &str, dst: &str| entries.iter().any(|(s, d)| s == src && d == dst);
+    assert!(
+        has(
+            "<framework-entry>::network::web-xml::/hi/*",
+            "com.x.Base.doGet"
+        ),
+        "{entries:#?}"
+    );
+    assert!(
+        has(
+            "<framework-entry>::network::web-xml::/*",
+            "com.x.Auth.doFilter"
+        ),
+        "{entries:#?}"
+    );
+    assert!(
+        has(
+            "<framework-entry>::lifecycle::web-xml::Boot",
+            "com.x.Boot.contextInitialized"
+        ),
+        "{entries:#?}"
+    );
+    assert!(
+        has(
+            "<framework-entry>::network::spring-xml::/admin/**",
+            "com.x.Guard.preHandle"
+        ),
+        "{entries:#?}"
+    );
+    // Beans are root marks: no node, but never dead.
+    let out = cgg()
+        .arg(tmp.path())
+        .args([
+            "--dead-code",
+            "--dead-code-format",
+            "json",
+            "--no-graph",
+            "-o",
+        ])
+        .arg(tmp.path().join("g.json"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let report = fs::read_to_string(tmp.path().join("g.json.deadcode.json")).unwrap();
+    let r: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let dead: Vec<String> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["qualified_name"].as_str().unwrap_or("").to_string())
+        .collect();
+    for live in ["com.x.Svc.start", "com.x.Svc.setRepo", "com.x.Svc.Svc"] {
+        assert!(
+            !dead.iter().any(|d| d == live),
+            "{live} reported dead: {dead:?}"
+        );
+    }
+    assert!(dead.iter().any(|d| d == "com.x.Svc.unused"), "{dead:?}");
+}

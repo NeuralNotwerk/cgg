@@ -253,3 +253,187 @@ pub fn dispatch_edges(
     }
     out
 }
+
+/// What each XML role's class is called through, by the container or
+/// Spring: the methods an entry is minted on.
+fn role_methods(role: &str) -> &'static [&'static str] {
+    match role {
+        "servlet" => &[
+            "service",
+            "doGet",
+            "doPost",
+            "doPut",
+            "doDelete",
+            "doHead",
+            "doOptions",
+            "doTrace",
+            "doPatch",
+            "init",
+            "destroy",
+        ],
+        "filter" => &["doFilter", "doFilterInternal", "init", "destroy"],
+        "listener" => &[
+            "contextInitialized",
+            "contextDestroyed",
+            "sessionCreated",
+            "sessionDestroyed",
+            "requestInitialized",
+            "requestDestroyed",
+            "attributeAdded",
+            "attributeRemoved",
+            "attributeReplaced",
+            "sessionDidActivate",
+            "sessionWillPassivate",
+            "valueBound",
+            "valueUnbound",
+            "sessionIdChanged",
+        ],
+        "interceptor" => &["preHandle", "postHandle", "afterCompletion"],
+        _ => &[],
+    }
+}
+
+/// Entries for the classes Spring and `web.xml` configuration names
+/// (`cgg_lang::spring::XmlComponent`): a servlet's `service`/`doGet`/…, a
+/// filter's `doFilter`, an interceptor's `preHandle`/…, routed by their URL
+/// patterns (framework `web-xml` / `spring-xml`, kind `network`); a
+/// listener's callbacks and a bean's constructor, init, destroy, factory
+/// and property-setter methods (`lifecycle`; a bean's are root marks, no
+/// node). A method the class does not declare is looked up its in-tree
+/// base chain (depth 8). Classes outside the tree give nothing.
+pub fn xml_entries(
+    graph: &Graph,
+    facts: &[FileFacts],
+    cfg: &SpringConfig,
+) -> Vec<cgg_core::frameworks::FrameworkEntry> {
+    use cgg_core::frameworks::{EntryShape, FrameworkEntry, TrustKind};
+    if cfg.components.is_empty() {
+        return Vec::new();
+    }
+    // (class FQN, method) -> callables; constructors under `<init>`.
+    let mut members: BTreeMap<(String, String), Vec<CallableId>> = BTreeMap::new();
+    for c in graph.callables.values().filter(|c| c.language == "java") {
+        let Some((owner, _)) = c.qualified_name.rsplit_once('.') else {
+            continue;
+        };
+        let name = if c.kind == cgg_core::CallableKind::Constructor {
+            "<init>".to_string()
+        } else {
+            c.simple_name.clone()
+        };
+        members
+            .entry((owner.to_string(), name))
+            .or_default()
+            .push(c.id);
+    }
+    // Class FQN -> declared bases, and simple name -> FQNs.
+    let mut bases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut by_simple: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for f in facts.iter().filter(|f| f.language == "java") {
+        for d in &f.classes {
+            bases.insert(d.class_qn.clone(), d.base_types.clone());
+            let simple = d.class_qn.rsplit('.').next().unwrap_or(&d.class_qn);
+            by_simple
+                .entry(simple.to_string())
+                .or_default()
+                .push(d.class_qn.clone());
+        }
+    }
+    let package = |qn: &str| {
+        qn.rsplit_once('.')
+            .map_or(String::new(), |(p, _)| p.to_string())
+    };
+    // The in-tree base a written base type names: exact, else same package,
+    // else the only class of that simple name.
+    let resolve_base = |from: &str, written: &str| -> Option<String> {
+        let written = written.split('<').next().unwrap_or(written).trim();
+        if bases.contains_key(written) {
+            return Some(written.to_string());
+        }
+        let simple = written.rsplit('.').next().unwrap_or(written);
+        let cands = by_simple.get(simple)?;
+        let pkg = package(from);
+        cands
+            .iter()
+            .find(|c| package(c) == pkg)
+            .or_else(|| (cands.len() == 1).then(|| &cands[0]))
+            .cloned()
+    };
+    let find = |class: &str, method: &str| -> Vec<CallableId> {
+        let mut cur = class.to_string();
+        let mut seen = BTreeSet::new();
+        for _ in 0..8 {
+            if let Some(ids) = members.get(&(cur.clone(), method.to_string())) {
+                return ids.clone();
+            }
+            if method == "<init>" || !seen.insert(cur.clone()) {
+                break;
+            }
+            let Some(next) = bases
+                .get(&cur)
+                .and_then(|b| b.iter().find_map(|w| resolve_base(&cur, w)))
+            else {
+                break;
+            };
+            cur = next;
+        }
+        Vec::new()
+    };
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<(CallableId, String)> = BTreeSet::new();
+    for comp in &cfg.components {
+        let (framework, kind, node) = match comp.role.as_str() {
+            "servlet" | "filter" => ("web-xml", TrustKind::Network, true),
+            "listener" => ("web-xml", TrustKind::Lifecycle, true),
+            "interceptor" => ("spring-xml", TrustKind::Network, true),
+            _ => ("spring-xml", TrustKind::Lifecycle, false),
+        };
+        let mut methods: Vec<String> = role_methods(&comp.role)
+            .iter()
+            .map(|m| m.to_string())
+            .collect();
+        methods.extend(comp.methods.iter().cloned());
+        if comp.role == "bean" {
+            methods.push("<init>".into());
+        }
+        let routes: Vec<String> = if comp.routes.is_empty() {
+            vec![
+                comp.class
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&comp.class)
+                    .to_string(),
+            ]
+        } else {
+            comp.routes.clone()
+        };
+        for m in &methods {
+            for id in find(&comp.class, m) {
+                let Some(c) = graph.callables.get(&id) else {
+                    continue;
+                };
+                for route in &routes {
+                    if !seen.insert((id, route.clone())) {
+                        continue;
+                    }
+                    out.push(FrameworkEntry {
+                        framework: framework.to_string(),
+                        kind,
+                        shape: EntryShape::StringTarget,
+                        route: route.clone(),
+                        target: id,
+                        target_name: c.qualified_name.clone(),
+                        evidence: format!(
+                            "{} line {} {}",
+                            comp.path, comp.line, comp.role
+                        ),
+                        file: c.file,
+                        site_line: c.start_line,
+                        node,
+                    });
+                }
+            }
+        }
+    }
+    out
+}

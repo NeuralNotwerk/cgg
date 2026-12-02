@@ -323,6 +323,8 @@ pub fn add_coverage(
                 | "angularjs-template"
                 | "visualforce"
                 | "aura"
+                | "web-xml"
+                | "spring-xml"
         ) {
             continue;
         }

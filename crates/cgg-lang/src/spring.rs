@@ -18,6 +18,27 @@ pub struct SpringConfig {
     /// `web.xml` `<error-page>`: (exception type's last segment, or empty
     /// for an error code, the page location).
     pub error_pages: Vec<(String, String)>,
+    /// Classes the XML declares the container or Spring instantiates.
+    pub components: Vec<XmlComponent>,
+}
+
+/// A class an XML file names for the container or Spring to instantiate and
+/// call: a `web.xml` servlet, filter or listener, a Spring `<bean>`, or an
+/// `<mvc:interceptors>` bean.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct XmlComponent {
+    /// `servlet`, `filter`, `listener`, `bean` or `interceptor`.
+    pub role: String,
+    /// The class as written (`com.x.Hi`; a nested `Outer$Inner` with `.`).
+    pub class: String,
+    /// URL patterns it serves (servlet, filter, interceptor).
+    pub routes: Vec<String>,
+    /// Methods the XML names: `init-method`, `destroy-method`,
+    /// `factory-method`, and `setX` for each `<property name="x">`.
+    pub methods: Vec<String>,
+    /// The XML file, `/`-separated, and the line the class is named on.
+    pub path: String,
+    pub line: u32,
 }
 
 impl SpringConfig {
@@ -26,6 +47,7 @@ impl SpringConfig {
             && self.default_error_views.is_empty()
             && self.exception_views.is_empty()
             && self.error_pages.is_empty()
+            && self.components.is_empty()
     }
 
     pub fn merge(&mut self, other: SpringConfig) {
@@ -37,6 +59,7 @@ impl SpringConfig {
         self.default_error_views.extend(other.default_error_views);
         self.exception_views.extend(other.exception_views);
         self.error_pages.extend(other.error_pages);
+        self.components.extend(other.components);
     }
 }
 
@@ -110,7 +133,190 @@ pub fn read(path: &Path, src: &[u8]) -> SpringConfig {
             .unwrap_or_default();
         cfg.error_pages.push((ex, location));
     }
+    cfg.components = components(&path.to_string_lossy().replace('\\', "/"), &text);
     cfg
+}
+
+fn line_at(text: &str, at: usize) -> u32 {
+    text[..at].matches('\n').count() as u32 + 1
+}
+
+fn class_name(raw: &str) -> String {
+    raw.trim().replace('$', ".")
+}
+
+/// The first child element `<name>…</name>`'s text, each of them.
+fn texts(element: &str, name: &str) -> Vec<String> {
+    elements(element, name)
+        .iter()
+        .filter_map(|e| inner_text(e))
+        .collect()
+}
+
+/// Servlets, filters and listeners of a `web.xml`, and Spring beans and
+/// interceptors of a Spring XML file.
+fn components(path: &str, text: &str) -> Vec<XmlComponent> {
+    let mut out = Vec::new();
+    // web.xml: `<servlet>`/`<filter>` named, then mapped by name.
+    for (role, name_tag, class_tag, map_tag) in [
+        (
+            "servlet",
+            "servlet-name",
+            "servlet-class",
+            "servlet-mapping",
+        ),
+        ("filter", "filter-name", "filter-class", "filter-mapping"),
+    ] {
+        let mut routes: std::collections::BTreeMap<String, Vec<String>> =
+            Default::default();
+        for m in elements(text, map_tag) {
+            if let Some(name) = texts(m, name_tag).into_iter().next() {
+                let r = routes.entry(name).or_default();
+                r.extend(texts(m, "url-pattern"));
+                if role == "filter" {
+                    r.extend(
+                        texts(m, "servlet-name")
+                            .into_iter()
+                            .map(|s| format!("servlet:{s}")),
+                    );
+                }
+            }
+        }
+        let mut from = 0;
+        for e in elements(text, role) {
+            let at = text[from..].find(e).map_or(from, |i| from + i);
+            from = at + e.len();
+            let (Some(name), Some(class)) = (
+                texts(e, name_tag).into_iter().next(),
+                texts(e, class_tag).into_iter().next(),
+            ) else {
+                continue;
+            };
+            out.push(XmlComponent {
+                role: role.into(),
+                class: class_name(&class),
+                routes: routes.get(&name).cloned().unwrap_or_default(),
+                methods: Vec::new(),
+                path: path.into(),
+                line: line_at(text, at + e.find(class_tag).unwrap_or(0)),
+            });
+        }
+    }
+    let mut from = 0;
+    for e in elements(text, "listener") {
+        let at = text[from..].find(e).map_or(from, |i| from + i);
+        from = at + e.len();
+        for class in texts(e, "listener-class") {
+            out.push(XmlComponent {
+                role: "listener".into(),
+                class: class_name(&class),
+                path: path.into(),
+                line: line_at(text, at),
+                ..Default::default()
+            });
+        }
+    }
+    // Spring beans: each `<bean …>` opening tag, its properties up to the
+    // next bean tag or its close. Interceptors are beans inside
+    // `<mvc:interceptors>`, routed by the `<mvc:mapping path>`s of their
+    // `<mvc:interceptor>`.
+    let interceptor_spans: Vec<(usize, usize)> = {
+        let mut v = Vec::new();
+        let mut from = 0;
+        while let Some(i) = text[from..].find("<mvc:interceptors") {
+            let at = from + i;
+            let end = text[at..]
+                .find("</mvc:interceptors>")
+                .map_or(text.len(), |e| at + e);
+            v.push((at, end));
+            from = end.max(at + 1);
+        }
+        v
+    };
+    let mut from = 0;
+    while let Some(i) = text[from..].find("bean") {
+        let at = from + i;
+        from = at + 4;
+        // `<bean` or `<beans:bean`, followed by whitespace or `>`.
+        let open = if text[..at].ends_with('<') {
+            at - 1
+        } else if text[..at].ends_with("<beans:") {
+            at - "<beans:".len()
+        } else {
+            continue;
+        };
+        if !text[at + 4..]
+            .starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        {
+            continue;
+        }
+        let head_end = text[open..].find('>').map_or(text.len(), |e| open + e + 1);
+        let head = &text[open..head_end];
+        let Some(class) = attr(head, "class") else {
+            continue;
+        };
+        let mut methods = Vec::new();
+        for key in ["init-method", "destroy-method", "factory-method"] {
+            if let Some(m) = attr(head, key) {
+                methods.push(m);
+            }
+        }
+        if !head.ends_with("/>") {
+            let body_end = [
+                text[head_end..].find("<bean"),
+                text[head_end..].find("</bean"),
+                text[head_end..].find("<beans:bean"),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .map_or(text.len(), |e| head_end + e);
+            for p in tags(&text[head_end..body_end], "property") {
+                if let Some(name) = attr(p, "name") {
+                    let mut c = name.chars();
+                    if let Some(f) = c.next() {
+                        methods.push(format!(
+                            "set{}{}",
+                            f.to_ascii_uppercase(),
+                            c.as_str()
+                        ));
+                    }
+                }
+            }
+        }
+        let interceptor = interceptor_spans
+            .iter()
+            .find(|(s, e)| *s < open && open < *e);
+        let routes = interceptor
+            .map(|(s, _)| {
+                // The `<mvc:interceptor>` holding this bean, if any.
+                let block_start =
+                    text[*s..open].rfind("<mvc:interceptor>").map(|b| s + b);
+                block_start
+                    .map(|b| {
+                        tags(&text[b..open], "mvc:mapping")
+                            .iter()
+                            .filter_map(|t| attr(t, "path"))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        out.push(XmlComponent {
+            role: if interceptor.is_some() {
+                "interceptor"
+            } else {
+                "bean"
+            }
+            .into(),
+            class: class_name(&class),
+            routes,
+            methods,
+            path: path.into(),
+            line: line_at(text, open),
+        });
+    }
+    out
 }
 
 /// Every opening tag `<name …>` in `text`.
@@ -196,6 +402,79 @@ fn attr(tag: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_xml_components() {
+        let w = read(
+            Path::new("WEB-INF/web.xml"),
+            b"<web-app>\n<servlet><servlet-name>hi</servlet-name><servlet-class>com.x.Hi</servlet-class></servlet>\n\
+              <servlet-mapping><servlet-name>hi</servlet-name><url-pattern>/hi/*</url-pattern><url-pattern>*.do</url-pattern></servlet-mapping>\n\
+              <filter><filter-name>f</filter-name><filter-class>com.x.Auth$Inner</filter-class></filter>\n\
+              <filter-mapping><filter-name>f</filter-name><servlet-name>hi</servlet-name></filter-mapping>\n\
+              <listener><listener-class>com.x.Boot</listener-class></listener></web-app>",
+        );
+        let c: Vec<(&str, &str, Vec<String>, u32)> = w
+            .components
+            .iter()
+            .map(|c| (c.role.as_str(), c.class.as_str(), c.routes.clone(), c.line))
+            .collect();
+        assert_eq!(
+            c,
+            [
+                (
+                    "servlet",
+                    "com.x.Hi",
+                    vec!["/hi/*".to_string(), "*.do".to_string()],
+                    2
+                ),
+                (
+                    "filter",
+                    "com.x.Auth.Inner",
+                    vec!["servlet:hi".to_string()],
+                    4
+                ),
+                ("listener", "com.x.Boot", vec![], 6),
+            ]
+        );
+        let s = read(
+            Path::new("app-context.xml"),
+            b"<beans xmlns=\"http://www.springframework.org/schema/beans\">\n\
+              <bean id=\"svc\" class=\"com.x.Svc\" init-method=\"start\" destroy-method=\"stop\">\n\
+              \x20 <property name=\"repo\" ref=\"repo\"/>\n\
+              \x20 <property name=\"inner\"><bean class=\"com.x.Inner\"><property name=\"deep\" value=\"1\"/></bean></property>\n\
+              </bean>\n\
+              <bean class=\"com.x.Make\" factory-method=\"create\"/>\n\
+              <mvc:interceptors><mvc:interceptor><mvc:mapping path=\"/admin/**\"/><bean class=\"com.x.Guard\"/></mvc:interceptor></mvc:interceptors>\n\
+              </beans>",
+        );
+        let c: Vec<(&str, &str, Vec<String>, Vec<String>)> = s
+            .components
+            .iter()
+            .map(|c| {
+                (
+                    c.role.as_str(),
+                    c.class.as_str(),
+                    c.routes.clone(),
+                    c.methods.clone(),
+                )
+            })
+            .collect();
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            c,
+            [
+                (
+                    "bean",
+                    "com.x.Svc",
+                    v(&[]),
+                    v(&["start", "stop", "setRepo", "setInner"])
+                ),
+                ("bean", "com.x.Inner", v(&[]), v(&["setDeep"])),
+                ("bean", "com.x.Make", v(&[]), v(&["create"])),
+                ("interceptor", "com.x.Guard", v(&["/admin/**"]), v(&[])),
+            ]
+        );
+    }
 
     #[test]
     fn reads_view_resolvers_and_error_views() {
