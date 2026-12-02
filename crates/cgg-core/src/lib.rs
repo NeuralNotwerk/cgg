@@ -96,15 +96,33 @@ pub const RAZOR_PAGE_METHOD: &str = "Execute";
 
 /// The method a HAML view's Ruby runs in (`cgg_lang::haml`), and the
 /// prefix of its class (`Haml_<stem>`).
-pub const HAML_VIEW_METHOD: &str = "render";
+/// Named as ActionView's own internal step, never `render`: templates call
+/// Rails' `render partial: …` all the time, which must not bind the view
+/// to itself.
+pub const HAML_VIEW_METHOD: &str = "_render_template";
 pub const HAML_CLASS_PREFIX: &str = "Haml_";
 
-/// The class prefixes the view rewrites (`cgg_lang::jsp`, `razor`, `haml`)
+/// The prefix of an ERB template's class (`cgg_lang::erb`); its method is
+/// [`HAML_VIEW_METHOD`] too.
+pub const ERB_CLASS_PREFIX: &str = "Erb_";
+
+/// The Ruby view classes the template rewrites make (HAML, ERB).
+pub const RUBY_VIEW_CLASS_PREFIXES: &[&str] = &[HAML_CLASS_PREFIX, ERB_CLASS_PREFIX];
+
+/// Whether `qualified_name` is a Ruby view class or one of its members
+/// (`Haml_show`, `Erb__form_html::_render_template`).
+pub fn is_ruby_view_class(qualified_name: &str) -> bool {
+    RUBY_VIEW_CLASS_PREFIXES
+        .iter()
+        .any(|p| qualified_name.starts_with(p))
+}
+
+/// The class prefixes the view rewrites (`cgg_lang::jsp`, `razor`, `haml`, `erb`)
 /// give a template's class, by the language the template is read as.
 pub const VIEW_CLASS_PREFIXES: &[(&str, &[&str])] = &[
     ("java", &["Jsp_", "Tag_"]),
     ("csharp", &["Razor_"]),
-    ("ruby", &[HAML_CLASS_PREFIX]),
+    ("ruby", RUBY_VIEW_CLASS_PREFIXES),
 ];
 
 /// Whether `qualified_name` is a member of a class a view rewrite made of
@@ -135,6 +153,7 @@ mod view_member_tests {
     #[test]
     fn view_members_by_language() {
         assert!(is_view_member("ruby", "Haml_show::render"));
+        assert!(is_view_member("ruby", "Erb__form_html::render"));
         assert!(is_view_member("csharp", "Razor_Index.Execute"));
         assert!(is_view_member("csharp", "Razor_Index::Execute_1"));
         assert!(is_view_member("java", "Jsp_index._jspService"));

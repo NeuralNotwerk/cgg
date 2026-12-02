@@ -63,7 +63,7 @@ fn views_call_helpers_and_flag_unescaped_output() {
     };
     let view = c
         .values()
-        .find(|v| v["qualified_name"] == "Haml__show::render")
+        .find(|v| v["qualified_name"] == "Haml__show::_render_template")
         .expect("the view's render method");
     assert_eq!(view["start_line"], 1);
     let attrs = view["attributes"].to_string();
@@ -85,7 +85,7 @@ fn views_call_helpers_and_flag_unescaped_output() {
     let call = |dst: &str| {
         edges
             .iter()
-            .find(|(s, d, ..)| s == "Haml__show::render" && d == dst)
+            .find(|(s, d, ..)| s == "Haml__show::_render_template" && d == dst)
             .cloned()
     };
     let p = call("PeopleHelper::person_image_link").expect("person_image_link");

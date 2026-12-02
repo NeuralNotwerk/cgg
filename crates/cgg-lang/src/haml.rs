@@ -21,6 +21,7 @@ pub const VIEW_METHOD: &str = cgg_core::HAML_VIEW_METHOD;
 pub const CLASS_PREFIX: &str = cgg_core::HAML_CLASS_PREFIX;
 
 /// Rails mixes every helper module of the application into its views
+/// (HAML and ERB alike)
 /// (`include_all_helpers`, the default): give each view class the modules
 /// Ruby files under a `helpers/` directory declare (named `…Helper`) as
 /// bases, so a view's bare `person_image_link(…)` reaches
@@ -51,13 +52,13 @@ pub fn settle_helpers(facts: &mut [&mut cgg_core::FileFacts]) {
     }
     let helpers: Vec<String> = helpers.into_iter().collect();
     for f in facts.iter_mut() {
-        if !is_haml(&f.path) {
+        if !is_haml(&f.path) && !crate::erb::is_erb(&f.path) {
             continue;
         }
         for d in f
             .definitions
             .iter_mut()
-            .filter(|d| d.qualified_name.starts_with(CLASS_PREFIX))
+            .filter(|d| cgg_core::is_ruby_view_class(&d.qualified_name))
         {
             for h in &helpers {
                 if !d.base_types.contains(h) {
@@ -68,7 +69,7 @@ pub fn settle_helpers(facts: &mut [&mut cgg_core::FileFacts]) {
         for c in f
             .classes
             .iter_mut()
-            .filter(|c| c.class_qn.starts_with(CLASS_PREFIX))
+            .filter(|c| cgg_core::is_ruby_view_class(&c.class_qn))
         {
             for h in &helpers {
                 if !c.base_types.contains(h) {
@@ -524,7 +525,10 @@ mod tests {
         let out = rb(src);
         let lines: Vec<&str> = out.split('\n').collect();
         assert_eq!(lines.len(), src.split('\n').count(), "{out}");
-        assert_eq!(lines[0], "class Haml__show_mobile; def render; ", "{out}");
+        assert_eq!(
+            lines[0], "class Haml__show_mobile; def _render_template; ",
+            "{out}"
+        );
         assert_eq!(lines[1], "");
         assert_eq!(lines[3], "@reports.each do |report|");
         assert_eq!(lines[5], "report_content(report)");

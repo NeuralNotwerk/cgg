@@ -14,8 +14,9 @@ impl LanguagePlugin for RubyPlugin {
         "ruby"
     }
     fn extensions(&self) -> &'static [&'static str] {
-        // `.haml` views are rewritten to Ruby first (`crate::haml`).
-        &[".rb", ".rake", ".gemspec", ".haml"]
+        // `.haml` and `.erb` views are rewritten to Ruby first
+        // (`crate::haml`, `crate::erb`).
+        &[".rb", ".rake", ".gemspec", ".haml", ".erb", ".rhtml"]
     }
     fn filenames(&self) -> &'static [&'static str] {
         &["Gemfile", "Rakefile", "config.ru"]

@@ -3565,7 +3565,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 
 | Item | Scope | Release class | Status |
 | --- | --- | --- | --- |
-| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | JSP done (60e26683); TLD tag classes, ERB/EEx/Jinja open |
+| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | JSP done (60e26683); ERB done (`cgg_lang::erb`, `rails-partial` edges; HAML/ERB view method renamed `_render_template`); TLD tag classes, EEx/Jinja open |
 | P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | done; LWC `@wire` on class fields open |
 | P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | done (rule 7893004d; Razor `.cshtml` rewrite and `View()` dispatch edges); Autofac/Unity/Ninject DI (P2) open |
 | P3-0 | Private RPC user-rule docs | docs | done (7893004d) |

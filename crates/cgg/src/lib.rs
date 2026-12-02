@@ -436,10 +436,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else {
                 Vec::new()
             };
-            // A HAML view's unescaped-output lines (`!=`, `raw`).
+            // A HAML or ERB view's unescaped-output lines (`!=`, `<%==`,
+            // `raw`).
             let haml_unencoded = if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path)
             {
                 cgg_lang::haml::unencoded_lines(&cand.path, &raw_bytes)
+            } else if lang == "ruby" && cgg_lang::erb::is_erb(&cand.path) {
+                cgg_lang::erb::unencoded_lines(&cand.path, &raw_bytes)
             } else {
                 Vec::new()
             };
@@ -466,6 +469,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path) {
                 // A HAML view: its Ruby, line for line.
                 cgg_lang::haml::to_ruby(&cand.path, &raw_bytes)
+            } else if lang == "ruby" && cgg_lang::erb::is_erb(&cand.path) {
+                // An ERB template: its Ruby, line for line.
+                cgg_lang::erb::to_ruby(&cand.path, &raw_bytes)
             } else if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
                 // An SSM document: the scripts its steps run, line for line.
                 cgg_lang::ssm::to_script(&cand.path, &raw_bytes).unwrap_or_default()
@@ -526,9 +532,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // makes each language pay for the others'.
                         // A test file admits its harness's block verbs
                         // (`describe`, `it`) to the same gate.
-                        let ctx = extract_ctx.for_language(lang).for_test_file(
-                            cgg_core::classify_test_file(&cand.path, lang).is_some(),
-                        );
+                        // A view template registers nothing.
+                        let ctx = extract_ctx
+                            .for_language(lang)
+                            .for_test_file(
+                                cgg_core::classify_test_file(&cand.path, lang).is_some(),
+                            )
+                            .for_template(
+                                cgg_lang::jsp::is_jsp(&cand.path)
+                                    || cgg_lang::razor::is_razor(&cand.path)
+                                    || cgg_lang::haml::is_haml(&cand.path)
+                                    || cgg_lang::erb::is_erb(&cand.path),
+                            );
                         let mut f = p.extract(
                             &ctx,
                             FileId::new(0),
@@ -554,14 +569,20 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::inversify::collect(&out.tree, &bytes, &mut f);
                         }
+                        // Partials a HAML or ERB view renders by name.
+                        if lang == "ruby"
+                            && (cgg_lang::haml::is_haml(&cand.path)
+                                || cgg_lang::erb::is_erb(&cand.path))
+                        {
+                            f.view_refs.extend(cgg_lang::erb::render_refs(&bytes));
+                        }
                         if !haml_unencoded.is_empty() {
                             let lines: Vec<String> =
                                 haml_unencoded.iter().map(u32::to_string).collect();
                             let attr = format!("unencoded-output:{}", lines.join(","));
                             for d in f.definitions.iter_mut().filter(|d| {
                                 d.simple_name == cgg_lang::haml::VIEW_METHOD
-                                    && d.qualified_name
-                                        .starts_with(cgg_lang::haml::CLASS_PREFIX)
+                                    && cgg_core::is_ruby_view_class(&d.qualified_name)
                             }) {
                                 d.attributes.push(attr.clone());
                             }
@@ -1334,6 +1355,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     ffi_out
         .edges
         .extend(cgg_resolve::frameworks::angularjs::di_edges(
+            &graph, &all_facts,
+        ));
+    // Rails views: `render 'x'` to the partial `_x` it names.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::haml::partial_edges(
             &graph, &all_facts,
         ));
     // InversifyJS: calls through injected members to the bound classes.

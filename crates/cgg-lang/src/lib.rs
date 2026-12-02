@@ -17,6 +17,7 @@ pub mod angularjs;
 pub mod closure_types;
 pub mod deploy;
 pub mod detect;
+pub mod erb;
 pub mod externals;
 pub mod haml;
 pub mod inversify;
@@ -106,6 +107,12 @@ pub struct ExtractCtx<'a> {
     /// (`cgg_core::classify_test_file`), so a test harness's verbs count
     /// as registrar verbs in it.
     test_file: bool,
+
+    /// The file is a view template read as code (JSP, Razor, HAML, ERB
+    /// rewrites): no call in it registers anything. A template's
+    /// `scope(:field, key: :width)` or `match` is a view helper, never a
+    /// route, so registrar capture is off for the whole file.
+    template: bool,
 }
 
 /// The verb a registrar gates on, lowercased. A rule may name the
@@ -270,6 +277,7 @@ impl<'a> ExtractCtx<'a> {
             extra_verbs,
             language: "",
             test_file: false,
+            template: false,
         }
     }
 
@@ -321,6 +329,13 @@ impl<'a> ExtractCtx<'a> {
         Self { test_file, ..self }
     }
 
+    /// The same context for a view template (see the `template` field):
+    /// no registrar verbs at all.
+    #[must_use]
+    pub fn for_template(self, template: bool) -> Self {
+        Self { template, ..self }
+    }
+
     /// Whether a call written as `context` (`Lambda.run`, `app.get`) is a
     /// registration some rule of this language names *with its receiver*
     /// when it names one.
@@ -332,6 +347,9 @@ impl<'a> ExtractCtx<'a> {
     /// `MainActor.run { … }` becomes a handler because some rule
     /// registers `Lambda.run`.
     pub fn is_registrar_context(&self, context: &str) -> bool {
+        if self.template {
+            return false;
+        }
         let verb = context.rsplit(['.', ':']).next().unwrap_or(context);
         if !self.is_registrar_verb(verb) {
             return false;
@@ -371,6 +389,7 @@ impl<'a> ExtractCtx<'a> {
             extra_verbs: no_extra_verbs(),
             language: "",
             test_file: false,
+            template: false,
         }
     }
 
@@ -388,7 +407,7 @@ impl<'a> ExtractCtx<'a> {
     /// and showed up as a ~25% extraction regression.
     #[inline]
     pub fn is_registrar_verb(&self, verb: &str) -> bool {
-        if verb.is_empty() {
+        if verb.is_empty() || self.template {
             return false;
         }
         // Narrowed to this file's language when the caller named one.
