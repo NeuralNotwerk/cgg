@@ -430,6 +430,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
             // `.ipynb` is JSON, not Python source. Pull the code cells
             // out so the Python plugin sees ordinary Python text.
+            // An SSM document's own text, for the step attributes.
+            let raw_ssm = if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
+                raw_bytes.clone()
+            } else {
+                Vec::new()
+            };
             let bytes = if lang == "python"
                 && cand.path.extension().and_then(|e| e.to_str()) == Some("ipynb")
             {
@@ -450,6 +456,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else if lang == "csharp" && cgg_lang::razor::is_razor(&cand.path) {
                 // A Razor view: its C#, line for line.
                 cgg_lang::razor::to_csharp(&cand.path, &raw_bytes)
+            } else if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
+                // An SSM document: the scripts its steps run, line for line.
+                cgg_lang::ssm::to_script(&cand.path, &raw_bytes).unwrap_or_default()
             } else {
                 raw_bytes
             };
@@ -517,6 +526,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &out.tree,
                             &bytes,
                         );
+                        if det.detected_via == cgg_lang::ssm::DETECTED_VIA
+                            && let Some(doc) = cgg_lang::ssm::read(&raw_ssm)
+                        {
+                            cgg_lang::ssm::annotate(&doc, &mut f);
+                        }
                         // `--externals`: process spawns and library loads,
                         // in a side channel no resolver reads.
                         if ctx.externals {
@@ -2598,14 +2612,22 @@ fn deploy_templates(
             {
                 return None;
             }
-            let mut head = vec![0u8; 8 << 10];
-            let n = std::fs::File::open(path).ok()?.read(&mut head).ok()?;
-            head.truncate(n);
-            if !cgg_lang::deploy::is_candidate(path, &head) {
+            let mut head = Vec::new();
+            std::fs::File::open(path)
+                .ok()?
+                .take(64 << 10)
+                .read_to_end(&mut head)
+                .ok()?;
+            let ssm = ext != "template" && cgg_lang::ssm::may_be_document(&head);
+            head.truncate(8 << 10);
+            if !ssm && !cgg_lang::deploy::is_candidate(path, &head) {
                 return None;
             }
             let bytes = read_file(path).ok()?;
-            let handlers = cgg_lang::deploy::read(path, &bytes);
+            let mut handlers = cgg_lang::deploy::read(path, &bytes);
+            if ssm {
+                handlers.extend(cgg_lang::ssm::handlers(&bytes));
+            }
             (!handlers.is_empty()).then(|| {
                 cgg_resolve::frameworks::deploy::DeployTemplate {
                     path: path.to_string_lossy().replace('\\', "/"),

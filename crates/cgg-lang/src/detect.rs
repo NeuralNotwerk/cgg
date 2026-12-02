@@ -113,10 +113,19 @@ impl<'r> LanguageDetector<'r> {
         if let Some(ext) = extension(path) {
             let lower = ext.to_ascii_lowercase();
             if matches!(lower.as_str(), ".yaml" | ".yml" | ".json") {
-                if let Some(id) = sniff_structured_descriptor(path) {
+                let head = read_head(path, 64 << 10);
+                if let Some(id) = sniff_descriptor_head(&head) {
                     return DetectResult {
                         verdict: DetectVerdict::Language(id),
                         detected_via: format!("content:{id}"),
+                    };
+                }
+                // An AWS Systems Manager document: read as the language of
+                // the scripts its steps run (`cgg_lang::ssm`).
+                if let Some(id) = sniff_ssm_document(path, &head) {
+                    return DetectResult {
+                        verdict: DetectVerdict::Language(id),
+                        detected_via: crate::ssm::DETECTED_VIA.to_string(),
                     };
                 }
                 return DetectResult {
@@ -213,12 +222,37 @@ fn is_latex(path: &Path) -> bool {
         .is_some_and(|l| l.starts_with('%') || l.starts_with('\\'))
 }
 
-fn sniff_structured_descriptor(path: &Path) -> Option<&'static str> {
+/// The script language of an SSM document at `path`: a `schemaVersion` in
+/// its first 64 KiB, then the whole document read.
+fn sniff_ssm_document(path: &Path, head: &[u8]) -> Option<&'static str> {
+    if !crate::ssm::may_be_document(head) {
+        return None;
+    }
+    if fs::metadata(path).ok()?.len() > crate::ssm::MAX_DOCUMENT_BYTES as u64 {
+        return None;
+    }
+    crate::ssm::language(&fs::read(path).ok()?)
+}
+
+/// Up to `limit` leading bytes of `path` (empty when unreadable).
+fn read_head(path: &Path, limit: u64) -> Vec<u8> {
     use std::io::Read;
-    let mut f = fs::File::open(path).ok()?;
-    let mut buf = [0u8; 8192];
-    let n = f.read(&mut buf).ok()?;
-    let head = String::from_utf8_lossy(&buf[..n]);
+    let mut head = Vec::new();
+    if let Ok(f) = fs::File::open(path) {
+        let _ = f.take(limit).read_to_end(&mut head);
+    }
+    head
+}
+
+#[cfg(test)]
+fn sniff_structured_descriptor(path: &Path) -> Option<&'static str> {
+    sniff_descriptor_head(&read_head(path, 64 << 10))
+}
+
+/// The API-descriptor language a YAML/JSON file's head names: its first
+/// 8 KiB, as before the head was shared with the SSM sniff.
+fn sniff_descriptor_head(head: &[u8]) -> Option<&'static str> {
+    let head = String::from_utf8_lossy(&head[..head.len().min(8192)]);
 
     const KEYS: &[(&str, &str)] = &[
         ("openapi", "openapi"),

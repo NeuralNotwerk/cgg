@@ -93,7 +93,11 @@ pub fn entries(
     for t in templates {
         let dir = t.path.rsplit_once('/').map_or("", |(d, _)| d);
         for h in &t.handlers {
-            let targets = resolve(h, dir, &by_file, &by_qn, &renamed, graph);
+            let targets = if h.source == "aws-ssm" {
+                resolve_ssm(h, &t.path, &by_file)
+            } else {
+                resolve(h, dir, &by_file, &by_qn, &renamed, graph)
+            };
             if targets.is_empty() {
                 if !skipped_runtime(&h.runtime) {
                     unmatched.push(Unmatched {
@@ -125,6 +129,46 @@ pub fn entries(
         }
     }
     (out, unmatched)
+}
+
+/// An SSM step's function (`file#function`): in the document itself
+/// (`#f`), or in the `%%SCRIPT=` include, the file whose path ends in it
+/// nearest the document (most leading directories shared).
+fn resolve_ssm(
+    h: &DeployHandler,
+    document: &str,
+    by_file: &BTreeMap<(&str, &str), Vec<CallableId>>,
+) -> Vec<CallableId> {
+    let Some((file, function)) = h.handler.split_once('#') else {
+        return Vec::new();
+    };
+    if file.is_empty() {
+        return by_file
+            .get(&(document, function))
+            .cloned()
+            .unwrap_or_default();
+    }
+    let file = file.trim_start_matches("./");
+    let shared = |p: &str| {
+        p.split('/')
+            .zip(document.split('/'))
+            .take_while(|(a, b)| a == b)
+            .count()
+    };
+    let mut best: Vec<(&str, &Vec<CallableId>)> = Vec::new();
+    for ((path, name), ids) in by_file {
+        if *name != function || !(*path == file || path.ends_with(&format!("/{file}"))) {
+            continue;
+        }
+        match best.first() {
+            Some((p, _)) if shared(p) > shared(path) => {}
+            Some((p, _)) if shared(p) == shared(path) => best.push((path, ids)),
+            _ => best = vec![(path, ids)],
+        }
+    }
+    best.into_iter()
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect()
 }
 
 /// Runtimes whose handler names a binary, not a function.
@@ -271,7 +315,12 @@ pub fn add_coverage(
     for e in entries {
         if !matches!(
             e.framework.as_str(),
-            "serverless" | "aws-sam" | "aws-cloudformation" | "visualforce" | "aura"
+            "serverless"
+                | "aws-sam"
+                | "aws-cloudformation"
+                | "aws-ssm"
+                | "visualforce"
+                | "aura"
         ) {
             continue;
         }
@@ -303,12 +352,19 @@ pub fn add_coverage(
             id: source.to_string(),
             language: "config".to_string(),
             files: list.len() as u32,
-            reason: format!(
+            reason: if source == "aws-ssm" {
+                format!(
+                    "{} script step handler(s) of Systems Manager documents resolve to no callable in the analyzed tree (an include outside the tree, or a step in another language than the document is read as): {}{}. Treat each as an entry point by hand.",
+                    list.len(),
+                    shown.join(", "),
+                    if list.len() > shown.len() { ", …" } else { "" }
+                )
+            } else { format!(
                 "{} Lambda handler(s) named in deployment templates resolve to no callable in the analyzed tree (code outside the tree, a build output such as dist/, or a handler written in a language cgg does not read): {}{}. Treat each as an entry point by hand.",
                 list.len(),
                 shown.join(", "),
                 if list.len() > shown.len() { ", …" } else { "" }
-            ),
+            ) },
         });
     }
 }

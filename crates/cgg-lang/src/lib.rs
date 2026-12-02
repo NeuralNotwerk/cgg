@@ -28,6 +28,7 @@ pub mod razor;
 pub mod receiver;
 pub mod salesforce;
 pub mod spring;
+pub mod ssm;
 
 use std::fmt;
 use std::path::Path;

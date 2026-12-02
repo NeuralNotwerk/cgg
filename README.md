@@ -559,7 +559,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(5920 callables, 19496 edges, 5540 cross-file, 602ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(5935 callables, 19542 edges, 5548 cross-file, 665ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -652,42 +652,45 @@ flowchart LR
   N79["cgg_lang::property_reads::collect"]
   N80["cgg_lang::razor::is_razor"]
   N81["cgg_lang::razor::to_csharp"]
-  N82["cgg_resolve::cross_file::resolve"]
-  N83["cgg_resolve::descriptor::link_descriptors"]
-  N84["cgg_resolve::dispatch::fanout"]
-  N85["cgg_resolve::dispatch::inheritance_fanout"]
-  N86["cgg_resolve::externals::inventory"]
-  N87["cgg_resolve::externals::fill_branches"]
-  N88["cgg_resolve::ffi::link_ffi"]
-  N89["cgg_resolve::frameworks::aspnet::view_edges"]
-  N90["cgg_resolve::frameworks::detect_with_templates"]
-  N91["cgg_resolve::frameworks::salesforce::aura_edges"]
-  N92["cgg_resolve::frameworks::spring::dispatch_edges"]
-  N93["cgg_resolve::go_iface::go_interface_fanout"]
-  N94["cgg_resolve::go_iface::go_interface_site_edges"]
-  N95["cgg_resolve::intra_file::link_file_with_cap"]
-  N96["cgg_resolve::names::owner_from_qn"]
-  N97["cgg_resolve::property_edges::emit"]
-  N98["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N99["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N100["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N101["cgg_resolve::type_hints::field_index"]
-  N102["cgg_resolve::type_hints::settle_python_member_refs"]
-  N103["cgg_resolve::type_hints::type_alias_index"]
-  N104["cgg_resolve::type_hints::macro_index"]
-  N105["cgg_resolve::type_hints::resolve_macro_types"]
-  N106["cgg_resolve::type_hints::build_return_type_map"]
-  N107["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N108["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N109["cgg_resolve::type_hints::settle_closure_args"]
-  N110["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N111["cgg_resolve::type_hints::go_result_functions"]
-  N112["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N113["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N114["cgg_resolve::value_refs::prune"]
-  N115["cgg_resolve::value_refs::prune_paren_less"]
-  N116["cgg_resolve::value_refs::tag_reference_edges"]
-  N117["cgg_walk::walk"]
+  N82["cgg_lang::ssm::read"]
+  N83["cgg_lang::ssm::to_script"]
+  N84["cgg_lang::ssm::annotate"]
+  N85["cgg_resolve::cross_file::resolve"]
+  N86["cgg_resolve::descriptor::link_descriptors"]
+  N87["cgg_resolve::dispatch::fanout"]
+  N88["cgg_resolve::dispatch::inheritance_fanout"]
+  N89["cgg_resolve::externals::inventory"]
+  N90["cgg_resolve::externals::fill_branches"]
+  N91["cgg_resolve::ffi::link_ffi"]
+  N92["cgg_resolve::frameworks::aspnet::view_edges"]
+  N93["cgg_resolve::frameworks::detect_with_templates"]
+  N94["cgg_resolve::frameworks::salesforce::aura_edges"]
+  N95["cgg_resolve::frameworks::spring::dispatch_edges"]
+  N96["cgg_resolve::go_iface::go_interface_fanout"]
+  N97["cgg_resolve::go_iface::go_interface_site_edges"]
+  N98["cgg_resolve::intra_file::link_file_with_cap"]
+  N99["cgg_resolve::names::owner_from_qn"]
+  N100["cgg_resolve::property_edges::emit"]
+  N101["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N102["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N103["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N104["cgg_resolve::type_hints::field_index"]
+  N105["cgg_resolve::type_hints::settle_python_member_refs"]
+  N106["cgg_resolve::type_hints::type_alias_index"]
+  N107["cgg_resolve::type_hints::macro_index"]
+  N108["cgg_resolve::type_hints::resolve_macro_types"]
+  N109["cgg_resolve::type_hints::build_return_type_map"]
+  N110["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N111["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N112["cgg_resolve::type_hints::settle_closure_args"]
+  N113["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N114["cgg_resolve::type_hints::go_result_functions"]
+  N115["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N116["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N117["cgg_resolve::value_refs::prune"]
+  N118["cgg_resolve::value_refs::prune_paren_less"]
+  N119["cgg_resolve::value_refs::tag_reference_edges"]
+  N120["cgg_walk::walk"]
   N2 --> N3
   N3 --> N4
   N3 --> N19
@@ -726,7 +729,7 @@ flowchart LR
   N3 --> N57
   N3 --> N56
   N3 --> N48
-  N3 --> N117
+  N3 --> N120
   N3 --> N65
   N3 --> N51
   N3 --> N69
@@ -739,6 +742,7 @@ flowchart LR
   N3 --> N55
   N3 --> N80
   N3 --> N81
+  N3 --> N83
   N3 -->|23x| N49
   N3 -->|3x| N71
   N3 -->|?| N63
@@ -751,6 +755,8 @@ flowchart LR
   N3 --> N60
   N3 -->|2x| N50
   N3 --> N46
+  N3 --> N82
+  N3 --> N84
   N3 --> N53
   N3 --> N79
   N3 --> N66
@@ -765,49 +771,49 @@ flowchart LR
   N3 --> N36
   N3 --> N44
   N3 -->|?| N40
-  N3 --> N96
+  N3 --> N99
   N3 --> N37
   N3 --> N43
+  N3 --> N117
+  N3 --> N118
+  N3 --> N109
+  N3 -->|?| N102
+  N3 --> N103
+  N3 --> N101
   N3 --> N114
   N3 --> N115
-  N3 --> N106
-  N3 -->|?| N99
-  N3 --> N100
-  N3 --> N98
-  N3 --> N111
-  N3 --> N112
-  N3 --> N101
   N3 --> N104
-  N3 --> N105
-  N3 --> N103
-  N3 --> N109
-  N3 --> N108
   N3 --> N107
+  N3 --> N108
+  N3 --> N106
+  N3 --> N112
+  N3 --> N111
   N3 --> N110
-  N3 --> N102
-  N3 --> N95
+  N3 --> N113
+  N3 --> N105
+  N3 --> N98
   N3 --> N38
   N3 --> N39
-  N3 --> N82
-  N3 --> N97
-  N3 --> N88
-  N3 --> N91
-  N3 --> N92
-  N3 --> N89
-  N3 --> N83
-  N3 --> N116
-  N3 --> N113
-  N3 --> N86
-  N3 --> N90
-  N3 --> N84
-  N3 -->|4x| N45
   N3 --> N85
-  N3 --> N93
+  N3 --> N100
+  N3 --> N91
   N3 --> N94
+  N3 --> N95
+  N3 --> N92
+  N3 --> N86
+  N3 --> N119
+  N3 --> N116
+  N3 --> N89
+  N3 --> N93
+  N3 --> N87
+  N3 -->|4x| N45
+  N3 --> N88
+  N3 --> N96
+  N3 --> N97
   N3 -->|5x| N28
   N3 --> N32
   N3 -->|2x| N29
-  N3 --> N87
+  N3 --> N90
   N3 --> N30
   N3 --> N31
   N9 --> N49
@@ -839,20 +845,20 @@ flowchart LR
   N30 --> N42
   N73 --> N60
   N75 -->|3x| N47
-  N82 -->|6x| N49
-  N82 -->|6x| N96
-  N82 --> N47
-  N83 -->|3x| N96
-  N84 --> N96
-  N85 -->|2x| N96
-  N86 -->|3x| N49
-  N88 --> N47
-  N90 -->|17x| N49
-  N92 -->|2x| N96
-  N95 -->|7x| N96
-  N107 -->|3x| N49
-  N108 --> N96
-  N110 --> N96
+  N85 -->|6x| N49
+  N85 -->|6x| N99
+  N85 --> N47
+  N86 -->|3x| N99
+  N87 --> N99
+  N88 -->|2x| N99
+  N89 -->|3x| N49
+  N91 --> N47
+  N93 -->|17x| N49
+  N95 -->|2x| N99
+  N98 -->|7x| N99
+  N110 -->|3x| N49
+  N111 --> N99
+  N113 --> N99
 ```
 <!-- cgg:end:self -->
 
@@ -906,133 +912,140 @@ flowchart LR
   N2["cgg_lang::detect::LanguageDetector<'r>::match_ext"]
   N3["cgg_lang::detect::extension"]
   N4["cgg_lang::detect::is_latex"]
-  N5["cgg_lang::detect::sniff_structured_descriptor"]
-  N6["cgg_lang::detect::read_shebang"]
-  N7["cgg_lang::detect::shebang_interpreter"]
-  N8["cgg_lang::detect::basename"]
-  N9["cgg_lang::detect::interpreter_matches"]
-  N10["cgg_lang::detect::header_verdict"]
-  N11["cgg_lang::detect::has_cpp_content"]
-  N12["cgg_lang::detect::is_cpp_stdlib_header"]
-  N13["cgg_lang::detect::has_cpp_include"]
-  N14["cgg_lang::detect::has_enum_class"]
-  N15["cgg_lang::detect::has_cxx_base_clause"]
-  N16["cgg_lang::detect::has_access_specifier"]
-  N17["cgg_lang::detect::has_virtual_member"]
-  N18["cgg_lang::detect::contains_word"]
-  N19["cgg_lang::detect::is_ident_byte"]
-  N20["cgg_lang::detect::strip_c_lexemes"]
-  N60["cgg_lang::parser::ParserPool<'r>::new"]
-  N61["cgg_lang::parser::ParserPool<'r>::parse"]
-  N62["cgg_lang::parser::ParserPool<'r>::parse_file"]
-  N63["cgg_lang::parser::ParserPool<'r>::plugin"]
-  N64["cgg_lang::parser::set_language"]
-  N65["cgg_lang::parser::exceeds_depth"]
-  N69["cgg_lang::parser::depth_tests::parse_python"]
-  N70["cgg_lang::parser::depth_tests::shallow_tree_is_within_any_reasonable_cap"]
-  N71["cgg_lang::parser::depth_tests::nested_tree_exceeds_a_cap_below_its_depth_and_not_one_above"]
-  N72["cgg_lang::parser::depth_tests::check_is_iterative_on_a_very_deep_tree"]
-  N73["cgg_lang::registrar_verb"]
-  N74["cgg_lang::builtin_verbs"]
-  N75["cgg_lang::builtin_verbs_for"]
-  N76["cgg_lang::is_harness"]
-  N77["cgg_lang::builtin_harness_verbs_for"]
-  N78["cgg_lang::builtin_registrar_paths_for"]
-  N79["cgg_lang::no_extra_verbs"]
-  N80["cgg_lang::ExtractCtx<'a>::new"]
-  N81["cgg_lang::ExtractCtx<'a>::with_reference_sites"]
-  N82["cgg_lang::ExtractCtx<'a>::with_externals"]
-  N83["cgg_lang::ExtractCtx<'a>::with_property_sites"]
-  N84["cgg_lang::ExtractCtx<'a>::for_language"]
-  N85["cgg_lang::ExtractCtx<'a>::for_test_file"]
-  N86["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
-  N87["cgg_lang::ExtractCtx<'a>::plain"]
-  N88["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
-  N89["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
-  N90["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
-  N91["cgg_lang::longest_line_bytes"]
-  N92["cgg_lang::LanguagePlugin::id"]
-  N93["cgg_lang::LanguagePlugin::extensions"]
-  N94["cgg_lang::LanguagePlugin::shebangs"]
-  N95["cgg_lang::LanguagePlugin::filenames"]
-  N96["cgg_lang::LanguagePlugin::signals"]
-  N97["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N98["cgg_lang::LanguagePlugin::parse_source"]
-  N99["cgg_lang::LanguagePlugin::ts_language"]
-  N100["cgg_lang::LanguagePlugin::ts_language_for"]
-  N101["cgg_lang::LanguagePlugin::extract"]
-  N102["cgg_lang::PluginRegistry::new"]
-  N103["cgg_lang::PluginRegistry::register"]
-  N104["cgg_lang::PluginRegistry::all"]
-  N105["cgg_lang::PluginRegistry::by_id"]
-  N106["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N113["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
-  N1 -->|2x| N10
-  N1 -->|2x| N104
+  N5["cgg_lang::detect::sniff_ssm_document"]
+  N6["cgg_lang::detect::read_head"]
+  N7["cgg_lang::detect::sniff_structured_descriptor"]
+  N8["cgg_lang::detect::sniff_descriptor_head"]
+  N9["cgg_lang::detect::read_shebang"]
+  N10["cgg_lang::detect::shebang_interpreter"]
+  N11["cgg_lang::detect::basename"]
+  N12["cgg_lang::detect::interpreter_matches"]
+  N13["cgg_lang::detect::header_verdict"]
+  N14["cgg_lang::detect::has_cpp_content"]
+  N15["cgg_lang::detect::is_cpp_stdlib_header"]
+  N16["cgg_lang::detect::has_cpp_include"]
+  N17["cgg_lang::detect::has_enum_class"]
+  N18["cgg_lang::detect::has_cxx_base_clause"]
+  N19["cgg_lang::detect::has_access_specifier"]
+  N20["cgg_lang::detect::has_virtual_member"]
+  N21["cgg_lang::detect::contains_word"]
+  N22["cgg_lang::detect::is_ident_byte"]
+  N23["cgg_lang::detect::strip_c_lexemes"]
+  N63["cgg_lang::parser::ParserPool<'r>::new"]
+  N64["cgg_lang::parser::ParserPool<'r>::parse"]
+  N65["cgg_lang::parser::ParserPool<'r>::parse_file"]
+  N66["cgg_lang::parser::ParserPool<'r>::plugin"]
+  N67["cgg_lang::parser::set_language"]
+  N68["cgg_lang::parser::exceeds_depth"]
+  N72["cgg_lang::parser::depth_tests::parse_python"]
+  N73["cgg_lang::parser::depth_tests::shallow_tree_is_within_any_reasonable_cap"]
+  N74["cgg_lang::parser::depth_tests::nested_tree_exceeds_a_cap_below_its_depth_and_not_one_above"]
+  N75["cgg_lang::parser::depth_tests::check_is_iterative_on_a_very_deep_tree"]
+  N76["cgg_lang::registrar_verb"]
+  N77["cgg_lang::builtin_verbs"]
+  N78["cgg_lang::builtin_verbs_for"]
+  N79["cgg_lang::is_harness"]
+  N80["cgg_lang::builtin_harness_verbs_for"]
+  N81["cgg_lang::builtin_registrar_paths_for"]
+  N82["cgg_lang::no_extra_verbs"]
+  N83["cgg_lang::ExtractCtx<'a>::new"]
+  N84["cgg_lang::ExtractCtx<'a>::with_reference_sites"]
+  N85["cgg_lang::ExtractCtx<'a>::with_externals"]
+  N86["cgg_lang::ExtractCtx<'a>::with_property_sites"]
+  N87["cgg_lang::ExtractCtx<'a>::for_language"]
+  N88["cgg_lang::ExtractCtx<'a>::for_test_file"]
+  N89["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
+  N90["cgg_lang::ExtractCtx<'a>::plain"]
+  N91["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
+  N92["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
+  N93["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
+  N94["cgg_lang::longest_line_bytes"]
+  N95["cgg_lang::LanguagePlugin::id"]
+  N96["cgg_lang::LanguagePlugin::extensions"]
+  N97["cgg_lang::LanguagePlugin::shebangs"]
+  N98["cgg_lang::LanguagePlugin::filenames"]
+  N99["cgg_lang::LanguagePlugin::signals"]
+  N100["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N101["cgg_lang::LanguagePlugin::parse_source"]
+  N102["cgg_lang::LanguagePlugin::ts_language"]
+  N103["cgg_lang::LanguagePlugin::ts_language_for"]
+  N104["cgg_lang::LanguagePlugin::extract"]
+  N105["cgg_lang::PluginRegistry::new"]
+  N106["cgg_lang::PluginRegistry::register"]
+  N107["cgg_lang::PluginRegistry::all"]
+  N108["cgg_lang::PluginRegistry::by_id"]
+  N109["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N116["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
+  N1 --> N10
+  N1 -->|2x| N107
+  N1 --> N12
+  N1 -->|2x| N13
   N1 -->|2x| N2
   N1 -->|3x| N3
   N1 --> N4
   N1 --> N5
   N1 --> N6
-  N1 --> N7
+  N1 --> N8
   N1 --> N9
-  N1 -->|?2x| N92
-  N1 -->|?| N94
-  N1 -->|?| N95
-  N10 --> N11
-  N100 --> N99
-  N101 --> N92
-  N105 -->|?| N92
-  N106 --> N102
-  N11 --> N13
-  N11 --> N14
-  N11 --> N15
-  N11 --> N16
-  N11 --> N17
-  N11 -->|2x| N18
-  N11 --> N20
-  N113 -->|entry| N70
-  N113 -->|entry| N71
-  N113 -->|entry| N72
-  N13 --> N12
-  N15 --> N18
-  N18 -->|2x| N19
-  N2 --> N104
-  N2 -->|?| N92
-  N2 -->|?| N93
-  N61 --> N62
-  N62 -->|?| N100
-  N62 --> N105
-  N62 --> N61
-  N62 --> N64
-  N62 -->|?| N99
-  N63 --> N105
-  N69 --> N106
-  N69 --> N60
-  N69 -->|?| N61
-  N7 -->|4x| N8
-  N70 --> N65
-  N70 --> N69
-  N71 -->|2x| N65
-  N71 --> N69
-  N72 --> N65
-  N72 --> N69
-  N74 --> N73
-  N75 --> N73
-  N75 --> N76
-  N77 --> N73
+  N1 -->|?2x| N95
+  N1 -->|?| N97
+  N1 -->|?| N98
+  N10 -->|4x| N11
+  N103 --> N102
+  N104 --> N95
+  N108 -->|?| N95
+  N109 --> N105
+  N116 -->|entry| N73
+  N116 -->|entry| N74
+  N116 -->|entry| N75
+  N13 --> N14
+  N14 --> N16
+  N14 --> N17
+  N14 --> N18
+  N14 --> N19
+  N14 --> N20
+  N14 -->|2x| N21
+  N14 --> N23
+  N16 --> N15
+  N18 --> N21
+  N2 --> N107
+  N2 -->|?| N95
+  N2 -->|?| N96
+  N21 -->|2x| N22
+  N64 --> N65
+  N65 -->|?| N102
+  N65 -->|?| N103
+  N65 --> N108
+  N65 --> N64
+  N65 --> N67
+  N66 --> N108
+  N7 --> N6
+  N7 --> N8
+  N72 --> N109
+  N72 --> N63
+  N72 -->|?| N64
+  N73 --> N68
+  N73 --> N72
+  N74 -->|2x| N68
+  N74 --> N72
+  N75 --> N68
+  N75 --> N72
   N77 --> N76
   N78 --> N76
-  N86 --> N77
-  N86 --> N78
-  N86 --> N88
-  N87 --> N79
-  N88 --> N74
-  N88 --> N75
-  N88 -->|2x| N90
-  N89 --> N75
-  N89 --> N90
-  N90 --> N77
+  N78 --> N79
+  N80 --> N76
+  N80 --> N79
+  N81 --> N79
+  N89 --> N80
+  N89 --> N81
+  N89 --> N91
+  N90 --> N82
+  N91 --> N77
+  N91 --> N78
+  N91 -->|2x| N93
+  N92 --> N78
+  N92 --> N93
+  N93 --> N80
 ```
 <!-- cgg:end:lang -->
 
@@ -1585,6 +1598,24 @@ tree (built code under `dist/`, a template outside the analyzed paths) is
 listed in the coverage table rather than dropped. Still invisible: a
 handler set only in the console or in `aws-lambda-tools-defaults.json`;
 declare it in `cgg-deadcode.toml`.
+
+**AWS Systems Manager documents too.** A YAML or JSON file with a root
+`schemaVersion` and `mainSteps` (or schema 1.2 `runtimeConfig`) holding
+script steps is read as the language of most of those steps: the
+`Script` of an `aws:executeScript` step as Python (or PowerShell, by its
+`Runtime`), the `runCommand` lines of `aws:runShellScript` and
+`aws:runPowerShellScript` as Bash and PowerShell, each line where the
+document has it. A command step becomes a function `ssm_step_<Name>`.
+Every step's handler (`Handler`, or the command step's function) is an
+`aws-ssm` `network` entry routed by the step's name; a
+`%%SCRIPT=common/parse_input.py%%` build-time include enters `Handler` in
+the script file whose path ends that way, nearest the document. A step
+in another language than the document is read as, and a handler naming
+nothing, are listed in the coverage table. The step's function carries
+`ssm-interpolated:<Param>` for each `{{ Param }}` written into its code
+(the caller controls it) and `ssm-input:<Param>` for each one passed as
+data through `InputPayload`. Documents with no script step
+(`aws:executeAwsApi` only) are not read.
 
 Each convention rule's coverage line states its own limit. Without a
 template, the trust boundary is unknown and `cgg` reports `network`

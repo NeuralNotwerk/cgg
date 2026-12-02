@@ -3572,7 +3572,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 | P1-1 | Lombok synthetic members | patch | done (24468a55), plus records, Kotlin/Scala/C#/Groovy generated members; `lombok.config`, `@Delegate` open |
 | P1-2 | Lambda handlers in SAM/CFN/serverless.yml | minor (new config read) | done; Express-wrapping adapters open |
 | P1-3 | Spring MVC view and exception dispatch | minor (XML read) | views and errors done; XML beans, `web.xml` servlet/filter routes open |
-| P1-4 | AWS SSM documents | minor (embedded parse) | open |
+| P1-4 | AWS SSM documents | minor (embedded parse) | done (`cgg_lang::ssm`, `aws-ssm` entries) |
 | P1-5 | SQL procedural code | minor (language) | done (48th language `sql`; shell callers `db2 -tvf`/`psql -f`/`sqlcmd -i` → P3 externals; `.sqc` embedded SQL open) |
 | P1-6 | AngularJS 1.x, HAML/Pug | rule: patch; HAML: minor | registrations done (8200a4ec); DI, routes, templates, HAML open |
 | P2-1 | React function components | patch | JSX calls done (8f0668f8); `on*` props, hooks, HTML sinks open |
