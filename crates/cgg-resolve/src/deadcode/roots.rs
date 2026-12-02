@@ -1143,9 +1143,16 @@ pub(crate) fn discover(
             && node.simple_name.starts_with(cgg_core::JSP_SERVICE_METHOD)
             && crate::names::owner_from_qn(&node.qualified_name)
                 .is_some_and(|o| o.starts_with("Jsp_"));
+        // A Razor view's body (`cgg_lang::razor`): the MVC runtime renders
+        // it, and its `Execute_N` continuations with it.
+        let razor_view = lang == "csharp"
+            && node.simple_name.starts_with(cgg_core::RAZOR_PAGE_METHOD)
+            && crate::names::owner_from_qn(&node.qualified_name)
+                .is_some_and(|o| o.starts_with("Razor_"));
         if lifecycle.contains(&node.simple_name.as_str())
             || static_ctor
             || jsp_page
+            || razor_view
             || CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
             || (DUNDER_LANGS.contains(&lang) && is_dunder(&node.simple_name))
         {

@@ -3567,7 +3567,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 | --- | --- | --- | --- |
 | P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | JSP done (60e26683); TLD tag classes, ERB/EEx/Jinja open |
 | P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | done; LWC `@wire` on class fields open |
-| P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | rule done (7893004d); Razor, `View()` edges open |
+| P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | done (rule 7893004d; Razor `.cshtml` rewrite and `View()` dispatch edges); Autofac/Unity/Ninject DI (P2) open |
 | P3-0 | Private RPC user-rule docs | docs | done (7893004d) |
 | P1-1 | Lombok synthetic members | patch | done (24468a55), plus records, Kotlin/Scala/C#/Groovy generated members; `lombok.config`, `@Delegate` open |
 | P1-2 | Lambda handlers in SAM/CFN/serverless.yml | minor (new config read) | done; Express-wrapping adapters open |

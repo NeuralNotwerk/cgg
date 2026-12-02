@@ -447,6 +447,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else if lang == "java" && cgg_lang::jsp::is_jsp(&cand.path) {
                 // A JSP page or tag file: its Java, line for line.
                 cgg_lang::jsp::to_java(&cand.path, &raw_bytes)
+            } else if lang == "csharp" && cgg_lang::razor::is_razor(&cand.path) {
+                // A Razor view: its C#, line for line.
+                cgg_lang::razor::to_csharp(&cand.path, &raw_bytes)
             } else {
                 raw_bytes
             };
@@ -1237,7 +1240,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         ));
     // Spring MVC view and error dispatch, read only when a controller
     // returned a view name or threw.
-    if all_facts.iter().any(|f| !f.view_refs.is_empty()) {
+    if all_facts
+        .iter()
+        .any(|f| f.language == "java" && !f.view_refs.is_empty())
+    {
         let cfg = spring_config(&outcome.candidates);
         ffi_out
             .edges
@@ -1245,6 +1251,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &graph, &all_facts, &cfg,
             ));
     }
+    // ASP.NET MVC `View()` to its Razor view.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::aspnet::view_edges(
+            &graph, &all_facts,
+        ));
     for e in &ffi_out.edges {
         match e.confidence {
             cgg_core::graph::Confidence::High => metrics.confidence_histogram.high += 1,

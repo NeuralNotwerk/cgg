@@ -26,6 +26,7 @@
 
 pub use cgg_core::frameworks::rules;
 
+pub mod aspnet;
 pub mod deploy;
 pub mod salesforce;
 pub mod spring;

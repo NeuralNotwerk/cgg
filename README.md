@@ -520,7 +520,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables | `.c` `.h` |
 | C++ | `#include` transitive | params, locals, fields (one hop), `new T()`, object-like macro receivers | Templates, operators; prototypes unify with out-of-line bodies; virtual and member-pointer-table fan-out with `--dynamic-dispatch`; a `.h` is parsed as C++ when its first 8 KB has C++-only syntax (`namespace`, `template<`, `::`, `virtual`, a C++ standard header…) or a same-stem C++ file sits beside it, otherwise as C | `.cc` `.cpp` `.cxx` `.C` `.hpp` `.hh` `.hxx`, C++ `.h` |
-| C# | using, using static, alias | params, `Type var`, `new Foo()` | Accessors | `.cs` `.csx` |
+| C# | using, using static, alias | params, `Type var`, `new Foo()` | Accessors; Razor views read as a class `Razor_<stem>` whose `Execute()` holds the view's code, `View()` in an MVC controller linked to the view it renders (`dispatch`, low) | `.cs` `.csx`, Razor `.cshtml` |
 | Bash | `source ./file.sh` | — | Builtin filter; bats `@test` blocks are test-case callables | `.sh` `.bash` `.bats`, `PKGBUILD` |
 | Ruby | require/require_relative | — | initialize → Constructor | `.rb` `.rake` `.gemspec`, `Gemfile`, `Rakefile`, `config.ru` |
 | PHP | require_once/include | params | — | `.php` `.phtml` |
@@ -559,7 +559,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(5852 callables, 19299 edges, 5500 cross-file, 597ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(5889 callables, 19399 edges, 5505 cross-file, 620ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -650,41 +650,44 @@ flowchart LR
   N77["cgg_lang::plugins::r::expand_source_dirs"]
   N78["cgg_lang::plugins::sql::settle_case"]
   N79["cgg_lang::property_reads::collect"]
-  N80["cgg_resolve::cross_file::resolve"]
-  N81["cgg_resolve::descriptor::link_descriptors"]
-  N82["cgg_resolve::dispatch::fanout"]
-  N83["cgg_resolve::dispatch::inheritance_fanout"]
-  N84["cgg_resolve::externals::inventory"]
-  N85["cgg_resolve::externals::fill_branches"]
-  N86["cgg_resolve::ffi::link_ffi"]
-  N87["cgg_resolve::frameworks::detect_with_templates"]
-  N88["cgg_resolve::frameworks::salesforce::aura_edges"]
-  N89["cgg_resolve::frameworks::spring::dispatch_edges"]
-  N90["cgg_resolve::go_iface::go_interface_fanout"]
-  N91["cgg_resolve::go_iface::go_interface_site_edges"]
-  N92["cgg_resolve::intra_file::link_file_with_cap"]
-  N93["cgg_resolve::names::owner_from_qn"]
-  N94["cgg_resolve::property_edges::emit"]
-  N95["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N96["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N97["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N98["cgg_resolve::type_hints::field_index"]
-  N99["cgg_resolve::type_hints::settle_python_member_refs"]
-  N100["cgg_resolve::type_hints::type_alias_index"]
-  N101["cgg_resolve::type_hints::macro_index"]
-  N102["cgg_resolve::type_hints::resolve_macro_types"]
-  N103["cgg_resolve::type_hints::build_return_type_map"]
-  N104["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N105["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N106["cgg_resolve::type_hints::settle_closure_args"]
-  N107["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N108["cgg_resolve::type_hints::go_result_functions"]
-  N109["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N110["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N111["cgg_resolve::value_refs::prune"]
-  N112["cgg_resolve::value_refs::prune_paren_less"]
-  N113["cgg_resolve::value_refs::tag_reference_edges"]
-  N114["cgg_walk::walk"]
+  N80["cgg_lang::razor::is_razor"]
+  N81["cgg_lang::razor::to_csharp"]
+  N82["cgg_resolve::cross_file::resolve"]
+  N83["cgg_resolve::descriptor::link_descriptors"]
+  N84["cgg_resolve::dispatch::fanout"]
+  N85["cgg_resolve::dispatch::inheritance_fanout"]
+  N86["cgg_resolve::externals::inventory"]
+  N87["cgg_resolve::externals::fill_branches"]
+  N88["cgg_resolve::ffi::link_ffi"]
+  N89["cgg_resolve::frameworks::aspnet::view_edges"]
+  N90["cgg_resolve::frameworks::detect_with_templates"]
+  N91["cgg_resolve::frameworks::salesforce::aura_edges"]
+  N92["cgg_resolve::frameworks::spring::dispatch_edges"]
+  N93["cgg_resolve::go_iface::go_interface_fanout"]
+  N94["cgg_resolve::go_iface::go_interface_site_edges"]
+  N95["cgg_resolve::intra_file::link_file_with_cap"]
+  N96["cgg_resolve::names::owner_from_qn"]
+  N97["cgg_resolve::property_edges::emit"]
+  N98["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N99["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N100["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N101["cgg_resolve::type_hints::field_index"]
+  N102["cgg_resolve::type_hints::settle_python_member_refs"]
+  N103["cgg_resolve::type_hints::type_alias_index"]
+  N104["cgg_resolve::type_hints::macro_index"]
+  N105["cgg_resolve::type_hints::resolve_macro_types"]
+  N106["cgg_resolve::type_hints::build_return_type_map"]
+  N107["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N108["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N109["cgg_resolve::type_hints::settle_closure_args"]
+  N110["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N111["cgg_resolve::type_hints::go_result_functions"]
+  N112["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N113["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N114["cgg_resolve::value_refs::prune"]
+  N115["cgg_resolve::value_refs::prune_paren_less"]
+  N116["cgg_resolve::value_refs::tag_reference_edges"]
+  N117["cgg_walk::walk"]
   N2 --> N3
   N3 --> N4
   N3 --> N19
@@ -723,7 +726,7 @@ flowchart LR
   N3 --> N57
   N3 --> N56
   N3 --> N48
-  N3 --> N114
+  N3 --> N117
   N3 --> N65
   N3 --> N51
   N3 --> N69
@@ -734,6 +737,8 @@ flowchart LR
   N3 --> N68
   N3 --> N54
   N3 --> N55
+  N3 --> N80
+  N3 --> N81
   N3 -->|23x| N49
   N3 -->|3x| N71
   N3 -->|?| N63
@@ -760,48 +765,49 @@ flowchart LR
   N3 --> N36
   N3 --> N44
   N3 -->|?| N40
-  N3 --> N93
+  N3 --> N96
   N3 --> N37
   N3 --> N43
+  N3 --> N114
+  N3 --> N115
+  N3 --> N106
+  N3 -->|?| N99
+  N3 --> N100
+  N3 --> N98
   N3 --> N111
   N3 --> N112
-  N3 --> N103
-  N3 -->|?| N96
-  N3 --> N97
-  N3 --> N95
-  N3 --> N108
-  N3 --> N109
-  N3 --> N98
   N3 --> N101
-  N3 --> N102
-  N3 --> N100
-  N3 --> N106
-  N3 --> N105
   N3 --> N104
+  N3 --> N105
+  N3 --> N103
+  N3 --> N109
+  N3 --> N108
   N3 --> N107
-  N3 --> N99
-  N3 --> N92
+  N3 --> N110
+  N3 --> N102
+  N3 --> N95
   N3 --> N38
   N3 --> N39
-  N3 --> N80
-  N3 --> N94
-  N3 --> N86
-  N3 --> N88
-  N3 --> N89
-  N3 --> N81
-  N3 --> N113
-  N3 --> N110
-  N3 --> N84
-  N3 --> N87
   N3 --> N82
-  N3 -->|4x| N45
-  N3 --> N83
-  N3 --> N90
+  N3 --> N97
+  N3 --> N88
   N3 --> N91
+  N3 --> N92
+  N3 --> N89
+  N3 --> N83
+  N3 --> N116
+  N3 --> N113
+  N3 --> N86
+  N3 --> N90
+  N3 --> N84
+  N3 -->|4x| N45
+  N3 --> N85
+  N3 --> N93
+  N3 --> N94
   N3 -->|5x| N28
   N3 --> N32
   N3 -->|2x| N29
-  N3 --> N85
+  N3 --> N87
   N3 --> N30
   N3 --> N31
   N9 --> N49
@@ -833,20 +839,20 @@ flowchart LR
   N30 --> N42
   N73 --> N60
   N75 -->|3x| N47
-  N80 -->|6x| N49
-  N80 -->|6x| N93
-  N80 --> N47
-  N81 -->|3x| N93
-  N82 --> N93
-  N83 -->|2x| N93
-  N84 -->|3x| N49
-  N86 --> N47
-  N87 -->|17x| N49
-  N89 -->|2x| N93
-  N92 -->|7x| N93
-  N104 -->|3x| N49
-  N105 --> N93
-  N107 --> N93
+  N82 -->|6x| N49
+  N82 -->|6x| N96
+  N82 --> N47
+  N83 -->|3x| N96
+  N84 --> N96
+  N85 -->|2x| N96
+  N86 -->|3x| N49
+  N88 --> N47
+  N90 -->|17x| N49
+  N92 -->|2x| N96
+  N95 -->|7x| N96
+  N107 -->|3x| N49
+  N108 --> N96
+  N110 --> N96
 ```
 <!-- cgg:end:self -->
 

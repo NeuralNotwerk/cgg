@@ -37,7 +37,7 @@ impl LanguagePlugin for CSharpPlugin {
         "csharp"
     }
     fn extensions(&self) -> &'static [&'static str] {
-        &[".cs", ".csx"]
+        &[".cs", ".csx", ".cshtml"]
     }
     fn signals(&self) -> crate::PluginSignals {
         crate::PluginSignals {
@@ -129,6 +129,53 @@ struct Walker<'a> {
 impl<'a> Walker<'a> {
     fn text(&self, n: Node) -> &str {
         n.utf8_text(self.source).unwrap_or("")
+    }
+
+    /// `View()`, `View("Name", model)`, `PartialView(…)` in an MVC
+    /// controller (`XController`): the view it renders, as
+    /// `X/Name` (`X/` when the action's own name is the view's).
+    fn record_mvc_view(&mut self, node: Node) {
+        let Some(Scope::Type(class)) = self.scope.last() else {
+            return;
+        };
+        let Some(stem) = class.strip_suffix("Controller").filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let Some(f) = node.child_by_field_name("function") else {
+            return;
+        };
+        let callee = self.text(f);
+        let callee = callee
+            .strip_prefix("this.")
+            .or_else(|| callee.strip_prefix("base."))
+            .unwrap_or(callee);
+        if callee != "View" && callee != "PartialView" {
+            return;
+        }
+        let first = node
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .and_then(|a| a.named_child(0).or(Some(a)));
+        let name = match first {
+            Some(a)
+                if a.kind() == "string_literal"
+                    || a.kind() == "verbatim_string_literal" =>
+            {
+                self.text(a)
+                    .trim_start_matches('@')
+                    .trim_matches('"')
+                    .to_string()
+            }
+            _ => String::new(),
+        };
+        let view = format!("{stem}/{name}");
+        self.facts.view_refs.push(cgg_core::ViewRef {
+            kind: "mvc-view".into(),
+            name: view,
+            site_line: (node.start_position().row as u32) + 1,
+            site_byte: node.start_byte() as u32,
+        });
     }
 
     fn walk(&mut self, node: Node) {
@@ -372,6 +419,7 @@ impl<'a> Walker<'a> {
                 return;
             }
             "invocation_expression" => {
+                self.record_mvc_view(node);
                 if let Some(r) = self.ref_from_invoke(node) {
                     // Shape B: `app.MapGet("/x", Handler)` — the minimal
                     // API's whole routing surface lives in argument
