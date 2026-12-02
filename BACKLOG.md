@@ -1511,9 +1511,10 @@ Corpus additions:
 
 New coverage (ranked):
 
-- **P2 ERB templates** (minor) lift `<% %>` code into Ruby as the `.ipynb`
-  extractor does; dead helpers: mastodon 156, casa 102, rubygems.org 71, huginn
-  51 (EEx, Jinja, JSP alike).
+- **P2 ERB templates** — DONE (ERB and EEx, coverage P0-1). (minor) lift
+  `<% %>` code into Ruby as the `.ipynb` extractor does; dead helpers:
+  mastodon 156, casa 102, rubygems.org 71, huginn 51 (EEx, Jinja, JSP
+  alike).
 - **P2 gRPC Ruby and gruf** (network; row after qualified bases) generated
   `X::Service` subclasses. ubicloud csi: 42 entries.
 - **P2 Queue consumers and schedulers** (rows) Shoryuken, SuckerPunch, Faktory
@@ -2001,6 +2002,7 @@ Corpus additions:
 - **HEEx components.** `<.button>` in `~H` sigils is not read and no rule
   detects `use Phoenix.Component`. Scan `~H` for `<.name`/`<Mod.name` (patch),
   add a detect-only row; `.html.heex` files are minor. Reproduced (fixture).
+  `.heex` files are now read (`cgg_lang::eex`); `~H` sigils still are not.
 - **APPS claims.** `plug-router` is claimed only by elixir-phoenix (the
   framework repo). Code only.
 
@@ -3565,7 +3567,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 
 | Item | Scope | Release class | Status |
 | --- | --- | --- | --- |
-| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | JSP done (60e26683); ERB done (`cgg_lang::erb`, `rails-partial` edges; HAML/ERB view method renamed `_render_template`); TLD tag classes, EEx/Jinja open |
+| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | JSP done (60e26683); ERB done (`cgg_lang::erb`, `rails-partial` edges; HAML/ERB view method renamed `_render_template`); EEx/HEEx done (`cgg_lang::eex`, Phoenix view scope, `phoenix-render`); TLD tag classes, Jinja open |
 | P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | done; LWC `@wire` on class fields open |
 | P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | done (rule 7893004d; Razor `.cshtml` rewrite and `View()` dispatch edges); Autofac/Unity/Ninject DI (P2) open |
 | P3-0 | Private RPC user-rule docs | docs | done (7893004d) |

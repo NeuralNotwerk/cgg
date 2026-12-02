@@ -13,7 +13,8 @@ impl LanguagePlugin for ElixirPlugin {
         "elixir"
     }
     fn extensions(&self) -> &'static [&'static str] {
-        &[".ex", ".exs"]
+        // Templates are rewritten to Elixir first (`crate::eex`).
+        &[".ex", ".exs", ".eex", ".heex", ".leex"]
     }
     fn shebangs(&self) -> &'static [&'static str] {
         &["elixir"]

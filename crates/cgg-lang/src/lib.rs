@@ -17,6 +17,7 @@ pub mod angularjs;
 pub mod closure_types;
 pub mod deploy;
 pub mod detect;
+pub mod eex;
 pub mod erb;
 pub mod externals;
 pub mod haml;

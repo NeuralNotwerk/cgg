@@ -106,6 +106,10 @@ pub const HAML_CLASS_PREFIX: &str = "Haml_";
 /// [`HAML_VIEW_METHOD`] too.
 pub const ERB_CLASS_PREFIX: &str = "Erb_";
 
+/// The prefix of an EEx/HEEx template's module (`cgg_lang::eex`); its
+/// function is [`HAML_VIEW_METHOD`] too.
+pub const EEX_CLASS_PREFIX: &str = "Eex_";
+
 /// The Ruby view classes the template rewrites make (HAML, ERB).
 pub const RUBY_VIEW_CLASS_PREFIXES: &[&str] = &[HAML_CLASS_PREFIX, ERB_CLASS_PREFIX];
 
@@ -123,6 +127,7 @@ pub const VIEW_CLASS_PREFIXES: &[(&str, &[&str])] = &[
     ("java", &["Jsp_", "Tag_"]),
     ("csharp", &["Razor_"]),
     ("ruby", RUBY_VIEW_CLASS_PREFIXES),
+    ("elixir", &[EEX_CLASS_PREFIX]),
 ];
 
 /// Whether `qualified_name` is a member of a class a view rewrite made of
@@ -154,6 +159,7 @@ mod view_member_tests {
     fn view_members_by_language() {
         assert!(is_view_member("ruby", "Haml_show::render"));
         assert!(is_view_member("ruby", "Erb__form_html::render"));
+        assert!(is_view_member("elixir", "Eex_show_html::_render_template"));
         assert!(is_view_member("csharp", "Razor_Index.Execute"));
         assert!(is_view_member("csharp", "Razor_Index::Execute_1"));
         assert!(is_view_member("java", "Jsp_index._jspService"));

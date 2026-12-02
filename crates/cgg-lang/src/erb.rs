@@ -44,38 +44,56 @@ fn raw(code: &str) -> bool {
     code.contains("raw(") || code.contains("raw ") || code.contains(".html_safe")
 }
 
-fn line_of(src: &[u8], at: usize) -> u32 {
+pub(crate) fn line_of(src: &[u8], at: usize) -> u32 {
     src[..at].iter().filter(|b| **b == b'\n').count() as u32 + 1
 }
 
 /// Keep only the newlines of `s` (blanking text and comments).
-fn blank(out: &mut Vec<u8>, s: &[u8]) {
+pub(crate) fn blank(out: &mut Vec<u8>, s: &[u8]) {
     out.extend(s.iter().map(|b| if *b == b'\n' { b'\n' } else { b' ' }));
 }
 
-/// The template's Ruby (see the module docs), and the lines (1-based) that
-/// write unescaped HTML.
-pub fn convert(path: &Path, src: &[u8]) -> (Vec<u8>, Vec<u32>) {
-    let src = src.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(src);
-    let mut body: Vec<u8> = Vec::with_capacity(src.len() + 16);
-    let mut unescaped: Vec<u32> = Vec::new();
+/// A piece of code in a template: its source span (`start..end`, the whole
+/// tag or interpolation), where its code starts (`code_at`) and ends in the
+/// source (`code_end`), the code to write there, and whether it writes
+/// unescaped output. The template rewrites share it (`crate::eex`).
+#[derive(Debug, Clone)]
+pub(crate) struct Piece {
+    pub start: usize,
+    pub code_at: usize,
+    pub code_end: usize,
+    pub end: usize,
+    pub code: Vec<u8>,
+    pub unescaped: bool,
+}
+
+/// The `<% … %>` tags of an ERB/EEx template, as pieces: `<%= %>`,
+/// `<%== %>` (unescaped), `<%- -%>` trims, `<% %>`. Comments (`<%# %>`,
+/// `<%!-- --%>`, code starting `#`) and `<%%` literals give no piece.
+/// `raw` says whether a tag's code writes unescaped output.
+pub(crate) fn tag_pieces(src: &[u8], raw: fn(&str) -> bool) -> Vec<Piece> {
+    let mut out = Vec::new();
     let mut i = 0;
-    while i < src.len() {
-        let Some(open) = find(src, i, b"<%") else {
-            blank(&mut body, &src[i..]);
-            break;
-        };
-        blank(&mut body, &src[i..open]);
+    while let Some(open) = find(src, i, b"<%") {
         // `<%%` is a literal `<%` in the output.
         if src.get(open + 2) == Some(&b'%') {
-            blank(&mut body, &src[open..open + 3]);
             i = open + 3;
             continue;
         }
+        // `<%!-- … --%>` (HEEx) may hold `%>`.
+        if src[open..].starts_with(b"<%!--") {
+            match find(src, open + 5, b"--%>") {
+                Some(c) => {
+                    i = c + 4;
+                    continue;
+                }
+                None => break,
+            }
+        }
         let Some(close) = find(src, open + 2, b"%>") else {
-            blank(&mut body, &src[open..]);
             break;
         };
+        i = close + 2;
         // Tag marker and trim modifiers: `<%=`, `<%==`, `<%-`, `<%#`,
         // closing `-%>` / `=%>`.
         let mut start = open + 2;
@@ -89,7 +107,7 @@ pub fn convert(path: &Path, src: &[u8]) -> (Vec<u8>, Vec<u32>) {
                     start += 1;
                 }
             }
-            Some(b'#') => kind = b'#',
+            Some(b'#' | b'!') => continue,
             Some(b'-') => start += 1,
             _ => {}
         }
@@ -97,40 +115,122 @@ pub fn convert(path: &Path, src: &[u8]) -> (Vec<u8>, Vec<u32>) {
         if end > start && matches!(src[end - 1], b'-' | b'=') {
             end -= 1;
         }
-        blank(&mut body, &src[open..start]);
         let code = &src[start..end];
         let text = String::from_utf8_lossy(code);
-        let comment = kind == b'#' || text.trim_start().starts_with('#');
-        if comment {
-            blank(&mut body, code);
-        } else {
-            body.extend_from_slice(code);
-            if kind == b'!'
-                || (kind == b'=' && raw(&text))
-                || (kind == b' ' && raw(&text))
-            {
-                unescaped.push(line_of(src, start));
-            }
+        if text.trim_start().starts_with('#') {
+            continue;
         }
-        // The tag's closing bytes: `;` then blanks, so the next tag on the
-        // line is a new statement.
-        let tail = &src[end..close + 2];
-        if comment || tail.is_empty() {
-            blank(&mut body, tail);
-        } else {
-            body.push(b';');
-            blank(&mut body, &tail[1..]);
-        }
-        i = close + 2;
+        out.push(Piece {
+            start: open,
+            code_at: start,
+            code_end: end,
+            end: close + 2,
+            code: code.to_vec(),
+            unescaped: kind == b'!' || raw(&text),
+        });
     }
+    out
+}
+
+/// The template's code: each piece written where it stands and ended with
+/// `;`, every other byte blank but newlines, so each line keeps its number.
+/// Pieces must be in source order and not overlap. Returns the body and
+/// the (1-based, deduplicated) lines that write unescaped output.
+/// `elixir` picks the separator rule: Ruby ends every piece with `;` (an
+/// `if x` before an `else` on the same line needs it), while Elixir's
+/// grammar rejects `x -> ;` and `g() ; end`.
+pub(crate) fn assemble(
+    src: &[u8],
+    pieces: &[Piece],
+    elixir: bool,
+) -> (Vec<u8>, Vec<u32>) {
+    let mut body: Vec<u8> = Vec::with_capacity(src.len() + 16);
+    let mut unescaped: Vec<u32> = Vec::new();
+    let mut i = 0;
+    for (k, p) in pieces.iter().enumerate() {
+        if p.start < i {
+            continue;
+        }
+        blank(&mut body, &src[i..p.code_at]);
+        body.extend_from_slice(&p.code);
+        // A written call standing for source over several lines keeps them.
+        let lost = src[p.code_at..p.code_end]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count()
+            .saturating_sub(p.code.iter().filter(|b| **b == b'\n').count());
+        body.extend(std::iter::repeat_n(b'\n', lost));
+        if p.unescaped {
+            unescaped.push(line_of(src, p.code_at));
+        }
+        // `;` then blanks, so a next piece on the same line is a new
+        // statement; never after an opening (`do`, `->`, `else`, `fn`, `(`,
+        // `,`), whose body follows, or before a closing (`end`, `else`, a
+        // clause head): an Elixir `x -> ;` or `g() ; end` does not parse.
+        let next = pieces[k + 1..].iter().find(|n| n.start >= p.end);
+        let same_line = next.is_some_and(|n| !src[p.end..n.code_at].contains(&b'\n'));
+        if !elixir
+            || (same_line
+                && !opens_block(&p.code)
+                && !next.is_some_and(|n| closes_block(&n.code)))
+        {
+            body.push(b';');
+        }
+        blank(&mut body, &src[p.code_end..p.end]);
+        i = p.end;
+    }
+    blank(&mut body, &src[i..]);
+    unescaped.dedup();
+    (body, unescaped)
+}
+
+/// Whether `code` ends by opening a block or clause whose body follows.
+fn opens_block(code: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(code);
+    let s = s.trim_end();
+    s.ends_with("->")
+        || s.ends_with(['(', '[', '{', ','])
+        || ["do", "else", "fn"].iter().any(|w| {
+            s.strip_suffix(w)
+                .is_some_and(|h| h.is_empty() || h.ends_with([' ', '\t', '\n', ')', ';']))
+        })
+}
+
+/// Whether `code` starts by closing a block or clause (`end`, `else`, …,
+/// or a clause head `pattern ->`).
+pub(crate) fn closes_block(code: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(code);
+    let s = s.trim();
+    let word = s
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()
+        .unwrap_or("");
+    matches!(
+        word,
+        "end"
+            | "else"
+            | "elsif"
+            | "when"
+            | "in"
+            | "after"
+            | "rescue"
+            | "catch"
+            | "ensure"
+    ) || s.ends_with("->")
+}
+
+/// The template's Ruby (see the module docs), and the lines (1-based) that
+/// write unescaped HTML.
+pub fn convert(path: &Path, src: &[u8]) -> (Vec<u8>, Vec<u32>) {
+    let src = src.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(src);
+    let (body, unescaped) = assemble(src, &tag_pieces(src, raw), false);
     let mut out = format!("class {}; def {VIEW_METHOD}; ", class_name(path)).into_bytes();
     out.extend_from_slice(&body);
     out.extend_from_slice(b"\nend; end\n");
-    unescaped.dedup();
     (out, unescaped)
 }
 
-fn find(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     hay.get(from..)?
         .windows(needle.len())
         .position(|w| w == needle)
@@ -236,12 +336,12 @@ mod tests {
             lines[0].starts_with("class Erb__form_html; def _render_template;"),
             "{out}"
         );
-        assert!(lines[0].contains(" title ;"), "{out}");
+        assert!(lines[0].ends_with(" title ;"), "{out}");
         assert!(lines[1].contains("@posts.each do |p| ;"), "{out}");
-        assert!(lines[2].contains("link_to p.name, p ;"), "{out}");
-        assert!(lines[2].contains("p.body ;"), "{out}");
+        assert!(lines[2].contains("link_to p.name, p ; p.body ;"), "{out}");
+
         assert!(!lines[3].contains("comment"), "{out}");
-        assert!(lines[4].contains("end ;"), "{out}");
+        assert!(lines[4].trim() == "end ;", "{out}");
         assert_eq!(
             out.split('\n').count(),
             src.split('\n').count() + 1,
@@ -255,10 +355,10 @@ mod tests {
         let src = "<%- if x -%>\n<%%= not code %>\n<%= raw(y) %>\n<%= z.html_safe =%>\n<% end -%>\n<%# trailing";
         let out = rb(src);
         let lines: Vec<&str> = out.lines().collect();
-        assert!(lines[0].contains(" if x ;"), "{out}");
+        assert!(lines[0].ends_with(" if x ;"), "{out}");
         assert!(!lines[1].contains("not"), "{out}");
-        assert!(lines[2].contains("raw(y) ;"), "{out}");
-        assert!(lines[3].contains("z.html_safe ;"), "{out}");
+        assert!(lines[2].ends_with("raw(y) ;"), "{out}");
+        assert!(lines[3].ends_with("z.html_safe ;"), "{out}");
         assert_eq!(
             unencoded_lines(Path::new("x.erb"), src.as_bytes()),
             vec![3, 4]
@@ -273,6 +373,23 @@ mod tests {
         assert!(lines[1].contains("url: x do |f| ;"), "{out}");
         assert!(!lines[2].contains("note"), "{out}");
         assert!(lines[2].contains("f.submit ;"), "{out}");
+    }
+
+    /// `if x` before an `else` on the same line needs its `;` in Ruby.
+    #[test]
+    fn same_line_conditionals_parse() {
+        let src = "<% if a %>A<% elsif b %>B<% else %>C<% end %>\n";
+        let out = to_ruby(Path::new("x.erb"), src.as_bytes());
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_ruby::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(&out, None).unwrap();
+        assert!(
+            !tree.root_node().has_error(),
+            "{}",
+            String::from_utf8_lossy(&out)
+        );
     }
 
     #[test]
@@ -318,18 +435,28 @@ mod tests {
                     bad += 1;
                     let text = String::from_utf8_lossy(&out).to_string();
                     let mut nodes = vec![tree.root_node()];
-                    let mut first = None;
+                    // The smallest error node, with its text.
+                    let mut first: Option<(usize, usize, usize, usize)> = None;
                     while let Some(n) = nodes.pop() {
                         if n.is_error() || n.is_missing() {
-                            let r = n.start_position().row;
-                            if first.is_none_or(|f| r < f) {
-                                first = Some(r);
+                            let size = n.end_byte() - n.start_byte();
+                            if first.is_none_or(|(s, ..)| size < s) {
+                                first = Some((
+                                    size,
+                                    n.start_position().row,
+                                    n.start_byte(),
+                                    n.end_byte(),
+                                ));
                             }
                         }
                         let mut c = n.walk();
                         nodes.extend(n.children(&mut c));
                     }
-                    let r = first.unwrap_or(0);
+                    let (_, r, sb, eb) = first.unwrap_or((0, 0, 0, 0));
+                    println!(
+                        "  node {:?}",
+                        String::from_utf8_lossy(&out[sb..eb.min(sb + 200)])
+                    );
                     println!(
                         "BAD {}:{} | {}",
                         p.display(),

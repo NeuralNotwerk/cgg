@@ -6,6 +6,34 @@
 use cgg_core::graph::{Confidence, Graph};
 use cgg_core::ids::ResolverId;
 
+/// Cap an EEx/HEEx template's edges to other modules at `medium`: the
+/// template reaches them through the scope `cgg_lang::eex::settle_views`
+/// infers from Phoenix's file conventions (and one hop of `use`), never
+/// through an import the template writes. Returns how many were `high`.
+pub fn cap_template_edges(graph: &mut Graph) -> u64 {
+    let module = |qn: &str| qn.rsplit_once("::").map_or("", |(m, _)| m).to_string();
+    let mut capped = 0;
+    let ids: Vec<usize> = graph
+        .edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.confidence == Confidence::High)
+        .filter_map(|(i, e)| {
+            let s = graph.callables.get(&e.src)?;
+            let d = graph.callables.get(&e.dst)?;
+            (s.language == "elixir"
+                && s.qualified_name.starts_with(cgg_core::EEX_CLASS_PREFIX)
+                && module(&s.qualified_name) != module(&d.qualified_name))
+            .then_some(i)
+        })
+        .collect();
+    for i in ids {
+        graph.edges[i].confidence = Confidence::Medium;
+        capped += 1;
+    }
+    capped
+}
+
 /// Cap view → helper edges at `low`. Returns how many were `high` and
 /// how many `medium` before.
 pub fn cap_helper_edges(graph: &mut Graph) -> (u64, u64) {
@@ -47,6 +75,10 @@ pub fn cap_helper_edges(graph: &mut Graph) -> (u64, u64) {
     (high, medium)
 }
 
+/// A Phoenix template's `render "x.html"` (`cgg_lang::eex::render_refs`) links
+/// the same way to `x.html.*` in its own directory
+/// (`Via::Dispatch("phoenix-render")` at `low`).
+///
 /// A view's `render 'x'` / `render partial: 'x'` (`cgg_lang::erb::render_refs`)
 /// to the partial it names, by Rails' lookup: a name holding `/` is under
 /// the views root (the path up to its last `views/`), a bare one in the
@@ -62,9 +94,11 @@ pub fn partial_edges(
     use std::collections::{BTreeMap, BTreeSet};
     let refs: Vec<(&cgg_core::FileFacts, &cgg_core::ViewRef)> = facts
         .iter()
-        .filter(|f| f.language == "ruby")
+        .filter(|f| matches!(f.language.as_str(), "ruby" | "elixir"))
         .flat_map(|f| f.view_refs.iter().map(move |v| (f, v)))
-        .filter(|(_, v)| v.kind == cgg_lang::erb::RENDER_KIND)
+        .filter(|(_, v)| {
+            v.kind == cgg_lang::erb::RENDER_KIND || v.kind == cgg_lang::eex::RENDER_KIND
+        })
         .collect();
     if refs.is_empty() {
         return Vec::new();
@@ -83,13 +117,18 @@ pub fn partial_edges(
         cgg_core::ids::FileId,
         Vec<(u32, u32, cgg_core::ids::CallableId)>,
     > = BTreeMap::new();
-    for c in graph.callables.values().filter(|c| c.language == "ruby") {
+    for c in graph
+        .callables
+        .values()
+        .filter(|c| matches!(c.language.as_str(), "ruby" | "elixir"))
+    {
         spans
             .entry(c.file)
             .or_default()
             .push((c.start_byte, c.end_byte, c.id));
         if c.simple_name == cgg_core::HAML_VIEW_METHOD
-            && cgg_core::is_ruby_view_class(&c.qualified_name)
+            && (cgg_core::is_ruby_view_class(&c.qualified_name)
+                || c.qualified_name.starts_with(cgg_core::EEX_CLASS_PREFIX))
         {
             let p = path_of(c.file);
             let (dir, name) = p.rsplit_once('/').unwrap_or(("", p.as_str()));
@@ -99,7 +138,8 @@ pub fn partial_edges(
                 .push(c.id);
         }
     }
-    let resolver = ResolverId::new("rails-partial");
+    let rails = ResolverId::new("rails-partial");
+    let phoenix = ResolverId::new("phoenix-render");
     let mut seen: BTreeSet<(cgg_core::ids::CallableId, cgg_core::ids::CallableId, u32)> =
         BTreeSet::new();
     let mut out = Vec::new();
@@ -120,7 +160,12 @@ pub fn partial_edges(
                 format!("{root}/{sub}")
             }
         };
-        let prefix = format!("_{last}.");
+        // Rails: `_x.*`; Phoenix: the template named in full, `x.html.*`.
+        let prefix = if v.kind == cgg_lang::eex::RENDER_KIND {
+            format!("{last}.")
+        } else {
+            format!("_{last}.")
+        };
         let targets: Vec<cgg_core::ids::CallableId> = bodies
             .range((target_dir.clone(), String::new())..)
             .take_while(|((d, _), _)| *d == target_dir)
@@ -138,6 +183,11 @@ pub fn partial_edges(
         }) else {
             continue;
         };
+        let family = if v.kind == cgg_lang::eex::RENDER_KIND {
+            "phoenix-render"
+        } else {
+            "rails-partial"
+        };
         for dst in targets {
             if dst != src && seen.insert((src, dst, v.site_byte)) {
                 out.push(CallEdge {
@@ -146,8 +196,12 @@ pub fn partial_edges(
                     site_line: v.site_line,
                     site_byte: v.site_byte,
                     confidence: Confidence::Low,
-                    via: Via::Dispatch("rails-partial".into()),
-                    resolver: resolver.clone(),
+                    via: Via::Dispatch(family.into()),
+                    resolver: if family == "phoenix-render" {
+                        phoenix.clone()
+                    } else {
+                        rails.clone()
+                    },
                     weight: 1,
                 });
             }

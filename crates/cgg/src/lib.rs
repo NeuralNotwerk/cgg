@@ -443,6 +443,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 cgg_lang::haml::unencoded_lines(&cand.path, &raw_bytes)
             } else if lang == "ruby" && cgg_lang::erb::is_erb(&cand.path) {
                 cgg_lang::erb::unencoded_lines(&cand.path, &raw_bytes)
+            } else if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
+                cgg_lang::eex::unencoded_lines(&cand.path, &raw_bytes)
             } else {
                 Vec::new()
             };
@@ -472,6 +474,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else if lang == "ruby" && cgg_lang::erb::is_erb(&cand.path) {
                 // An ERB template: its Ruby, line for line.
                 cgg_lang::erb::to_ruby(&cand.path, &raw_bytes)
+            } else if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
+                // An EEx/HEEx template: its Elixir, line for line.
+                cgg_lang::eex::to_elixir(&cand.path, &raw_bytes)
             } else if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
                 // An SSM document: the scripts its steps run, line for line.
                 cgg_lang::ssm::to_script(&cand.path, &raw_bytes).unwrap_or_default()
@@ -542,7 +547,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 cgg_lang::jsp::is_jsp(&cand.path)
                                     || cgg_lang::razor::is_razor(&cand.path)
                                     || cgg_lang::haml::is_haml(&cand.path)
-                                    || cgg_lang::erb::is_erb(&cand.path),
+                                    || cgg_lang::erb::is_erb(&cand.path)
+                                    || cgg_lang::eex::is_eex(&cand.path),
                             );
                         let mut f = p.extract(
                             &ctx,
@@ -576,13 +582,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             f.view_refs.extend(cgg_lang::erb::render_refs(&bytes));
                         }
+                        if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
+                            f.view_refs.extend(cgg_lang::eex::render_refs(&bytes));
+                        }
                         if !haml_unencoded.is_empty() {
                             let lines: Vec<String> =
                                 haml_unencoded.iter().map(u32::to_string).collect();
                             let attr = format!("unencoded-output:{}", lines.join(","));
                             for d in f.definitions.iter_mut().filter(|d| {
                                 d.simple_name == cgg_lang::haml::VIEW_METHOD
-                                    && cgg_core::is_ruby_view_class(&d.qualified_name)
+                                    && (cgg_core::is_ruby_view_class(&d.qualified_name)
+                                        || d.qualified_name
+                                            .starts_with(cgg_core::EEX_CLASS_PREFIX))
                             }) {
                                 d.attributes.push(attr.clone());
                             }
@@ -741,6 +752,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::haml::settle_helpers(&mut ruby_facts);
+    }
+
+    // EEx/HEEx templates are compiled into the module that renders them:
+    // give each that module's scope.
+    {
+        let mut ex_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "elixir"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                ex_facts.push(facts);
+            }
+        }
+        cgg_lang::eex::settle_views(&mut ex_facts);
     }
 
     // R: `tar_source()` sources every script under a directory, which
@@ -1618,6 +1644,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         metrics.confidence_histogram.high -= high;
         metrics.confidence_histogram.medium -= medium;
         metrics.confidence_histogram.low += high + medium;
+        // An EEx template's calls bind through a scope Phoenix's
+        // conventions imply: never `high`.
+        let capped = cgg_resolve::frameworks::haml::cap_template_edges(&mut graph);
+        metrics.confidence_histogram.high -= capped;
+        metrics.confidence_histogram.medium += capped;
     }
 
     // A call after `return`/`throw` never runs: its edge is not

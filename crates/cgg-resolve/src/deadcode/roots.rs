@@ -1155,11 +1155,17 @@ pub(crate) fn discover(
             && node.simple_name == cgg_core::HAML_VIEW_METHOD
             && crate::names::owner_from_qn(&node.qualified_name)
                 .is_some_and(cgg_core::is_ruby_view_class);
+        // An EEx/HEEx template's body (`cgg_lang::eex`): Phoenix renders it.
+        let eex_view = lang == "elixir"
+            && node.simple_name == cgg_core::HAML_VIEW_METHOD
+            && crate::names::owner_from_qn(&node.qualified_name)
+                .is_some_and(|o| o.starts_with(cgg_core::EEX_CLASS_PREFIX));
         if lifecycle.contains(&node.simple_name.as_str())
             || static_ctor
             || jsp_page
             || razor_view
             || haml_view
+            || eex_view
             || CONVENTIONAL_METHODS.contains(&node.simple_name.as_str())
             || (DUNDER_LANGS.contains(&lang) && is_dunder(&node.simple_name))
         {
