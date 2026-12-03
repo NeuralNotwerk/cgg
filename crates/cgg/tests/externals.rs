@@ -809,3 +809,103 @@ fn default_run_is_unchanged_and_in_tree_edges_survive_the_flag() {
         );
     }
 }
+
+/// The symbols attributed to library `name`.
+fn symbols_of(doc: &serde_json::Value, name: &str) -> Vec<String> {
+    doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["name"] == name)
+        .flat_map(|l| l["symbols"].as_array().cloned().unwrap_or_default())
+        .filter_map(|s| s["symbol"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// C#: a project's `global using`s apply in every file below it; a
+/// `Microsoft.*` package is third-party; a typed receiver is attributed
+/// when the file's namespaces come from one third-party library, whatever
+/// `System` namespaces sit beside them; a keyword type is `System`.
+#[test]
+fn csharp_global_usings_and_typed_receivers() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "src/App/GlobalUsings.cs",
+        "global using Microsoft.EntityFrameworkCore;\nglobal using System;\n",
+    );
+    write(
+        d,
+        "src/App/Data/Cfg.cs",
+        "using Microsoft.EntityFrameworkCore.Metadata.Builders;\n\
+         class Cfg {\n  public void Configure(EntityTypeBuilder<Item> builder) {\n\
+         \x20   builder.ToTable(\"Catalog\");\n    var e = string.IsNullOrEmpty(\"a\");\n  }\n}\n\
+         class Item {}\n",
+    );
+    // Outside the project: the globals do not apply.
+    write(
+        d,
+        "other/Lone.cs",
+        "class Lone {\n  public void Run(EntityTypeBuilder<Item> b) { b.ToTable(\"x\"); }\n}\n",
+    );
+    let doc = report(d);
+    let ef = symbols_of(&doc, "Microsoft.EntityFrameworkCore");
+    assert!(
+        libs(&doc)
+            .contains(&("third-party".into(), "Microsoft.EntityFrameworkCore".into())),
+        "{:?}",
+        libs(&doc)
+    );
+    assert!(ef.iter().any(|s| s.ends_with("ToTable")), "{ef:?}");
+    // One site: `Lone.cs` sits outside the project the globals belong to.
+    let sites: u64 = doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["name"] == "Microsoft.EntityFrameworkCore")
+        .flat_map(|l| l["symbols"].as_array().cloned().unwrap_or_default())
+        .filter(|s| s["symbol"].as_str().is_some_and(|x| x.ends_with("ToTable")))
+        .map(|s| s["sites"].as_u64().unwrap_or(0))
+        .sum();
+    assert_eq!(sites, 1, "{doc}");
+    assert!(
+        symbols_of(&doc, "System")
+            .iter()
+            .any(|s| s == "string.IsNullOrEmpty"),
+        "{doc}"
+    );
+}
+
+/// TypeScript: a class field's or constructor parameter property's
+/// declared type, and Angular `inject(T)`, type `this.<field>` calls.
+#[test]
+fn typescript_class_fields_type_this_receivers() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "src/svc.ts",
+        "import { HttpClient } from '@angular/common/http';\n\
+         import { ConfigService } from '@nestjs/config';\n\
+         import { Logger } from 'winston';\n\
+         export class Svc {\n\
+         \x20 private log: Logger;\n\
+         \x20 private http = inject(HttpClient);\n\
+         \x20 constructor(private readonly config: ConfigService) {}\n\
+         \x20 run() { this.config.get('a'); this.http.post('/x', 1); this.log.info('y'); }\n\
+         }\n",
+    );
+    let doc = report(d);
+    for (lib, sym) in [
+        ("@nestjs/config", "get"),
+        ("@angular/common", "post"),
+        ("winston", "info"),
+    ] {
+        assert!(
+            symbols_of(&doc, lib).iter().any(|s| s.ends_with(sym)),
+            "{lib} {sym}: {:?}",
+            libs(&doc)
+        );
+    }
+}

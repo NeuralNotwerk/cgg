@@ -49,9 +49,105 @@ pub struct ReturnTypeIndex<'a> {
     /// functions (members, extensions, local functions); see
     /// [`kotlin_scoped_counts`].
     kotlin_scoped: HashMap<String, usize>,
+    /// JS/TS classes by simple name ([`ts_class_index`]).
+    ts_classes: TsClassIndex,
+}
+
+/// JS/TS classes and interfaces by simple name: the members each declares
+/// and the bases it names (simple names; `None` for a base that is not a
+/// plain name, such as a mixin call `M(Base)`).
+#[derive(Debug, Default)]
+pub struct TsClassIndex {
+    members: HashMap<String, std::collections::HashSet<String>>,
+    bases: HashMap<String, Vec<Option<String>>>,
+}
+
+impl TsClassIndex {
+    /// Whether a `this.<field>` call of `method` may be typed `ty`: `ty`
+    /// is no class of the tree (an outside type, whose calls are refused
+    /// or attributed to its library), or `ty` or an in-tree base declares
+    /// `method`, or the whole base chain is in the tree. A chain that
+    /// leaves the tree (an imported or mixin base) without declaring
+    /// `method` keeps the untyped reading the call had before.
+    pub fn field_call_typable(&self, ty: &str, method: &str) -> bool {
+        if !self.members.contains_key(ty) && !self.bases.contains_key(ty) {
+            return true;
+        }
+        let mut open = false;
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![(ty.to_string(), 0u8)];
+        while let Some((t, depth)) = stack.pop() {
+            if !seen.insert(t.clone()) || depth > 8 {
+                continue;
+            }
+            let known = self.members.contains_key(&t) || self.bases.contains_key(&t);
+            if !known {
+                open = true;
+                continue;
+            }
+            if self.members.get(&t).is_some_and(|m| m.contains(method)) {
+                return true;
+            }
+            for b in self.bases.get(&t).into_iter().flatten() {
+                match b {
+                    Some(b) => stack.push((b.clone(), depth + 1)),
+                    None => open = true,
+                }
+            }
+        }
+        !open
+    }
+}
+
+/// The [`TsClassIndex`] of a run's JavaScript and TypeScript files.
+pub fn ts_class_index(all_facts: &[FileFacts]) -> TsClassIndex {
+    let mut idx = TsClassIndex::default();
+    for f in all_facts
+        .iter()
+        .filter(|f| matches!(f.language.as_str(), "javascript" | "typescript"))
+    {
+        for v in &f.view_refs {
+            if v.kind == cgg_lang::plugins::javascript::OPEN_BASE_KIND {
+                let bases = idx.bases.entry(v.name.clone()).or_default();
+                if !bases.contains(&None) {
+                    bases.push(None);
+                }
+            }
+        }
+        for d in &f.definitions {
+            let Some((owner, _)) = d.qualified_name.rsplit_once('.') else {
+                continue;
+            };
+            let owner = owner.rsplit('.').next().unwrap_or(owner).to_string();
+            idx.members
+                .entry(owner.clone())
+                .or_default()
+                .insert(d.simple_name.clone());
+            let bases = idx.bases.entry(owner).or_default();
+            for b in &d.base_types {
+                let b = b.trim();
+                let read = if b.contains('(') {
+                    None
+                } else {
+                    let b = b.split('<').next().unwrap_or(b).trim();
+                    Some(b.rsplit('.').next().unwrap_or(b).to_string())
+                };
+                if !bases.contains(&read) {
+                    bases.push(read);
+                }
+            }
+        }
+    }
+    idx
 }
 
 impl<'a> ReturnTypeIndex<'a> {
+    /// With the run's JS/TS classes ([`ts_class_index`]).
+    pub fn with_ts_classes(mut self, idx: TsClassIndex) -> Self {
+        self.ts_classes = idx;
+        self
+    }
+
     /// `return_types` maps `(language, function simple name)` to the
     /// return type every definition of that name in the language declares
     /// ([`build_return_type_map`]).
@@ -78,6 +174,7 @@ impl<'a> ReturnTypeIndex<'a> {
             by_name: return_types.clone(),
             go_result_fns: Default::default(),
             kotlin_scoped: Default::default(),
+            ts_classes: Default::default(),
         }
     }
 
@@ -702,6 +799,13 @@ pub fn propagate_types_with_fields(
     // another module can be ruled out by where its file sits.
     let mut local_module_map: HashMap<&str, &str> = HashMap::new();
     for lt in &facts.local_types {
+        // A TypeScript class field (`this.repo`), recorded per method of
+        // its class by the plugin: read like a Python `self.` field.
+        if js && lt.var_name.starts_with("this.") {
+            self_field_map
+                .insert((lt.scope_byte, lt.var_name.as_str()), lt.type_name.as_str());
+            continue;
+        }
         // A bare call's result (`make()`) is read where it is in scope,
         // by `lookup_call_local`.
         if call_result_callee(&facts.language, &lt.type_name).is_some()
@@ -1121,9 +1225,10 @@ pub fn propagate_types_with_fields(
         // Special-case `self.<field>` BEFORE the dot/colon filter
         // below — the field's type comes from the per-method scoped
         // self_field_map populated by the Rust and Python extractors.
-        if rh.starts_with("self.") {
+        if rh.starts_with("self.") || (js && rh.starts_with("this.")) {
             if let Some(enc) = enclosing_def(facts, rref.site_byte)
                 && let Some(&ty) = self_field_map.get(&(enc.start_byte, rh))
+                && (!js || return_types.ts_classes.field_call_typable(ty, &rref.name))
             {
                 rewrites.push((i, ty.to_string()));
                 continue;

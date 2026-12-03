@@ -1102,6 +1102,24 @@ pub fn fn_defining_macro(name: &str, cpp: bool) -> Option<FnMacroNaming> {
 /// C and C++ type keywords and the standard library's type names: never a
 /// value, though a macro argument (`va_arg(ap, int)`, `luaM_newvector(L,
 /// n, int)`) puts one where a value stands (WS27).
+/// TypeScript utility types whose value has the members of their first
+/// type argument (`Partial<Repo>` is read as `Repo`).
+pub const TS_MEMBER_PRESERVING_TYPES: &[&str] = &[
+    "Partial",
+    "Readonly",
+    "Required",
+    "NonNullable",
+    "Pick",
+    "Omit",
+];
+
+/// C# keywords naming a `System` type: a call through one
+/// (`string.IsNullOrEmpty`, `int.Parse`) is the standard library's.
+pub const CSHARP_TYPE_KEYWORDS: &[&str] = &[
+    "string", "object", "bool", "byte", "sbyte", "char", "decimal", "double", "float",
+    "int", "uint", "long", "ulong", "short", "ushort", "nint", "nuint",
+];
+
 pub const C_TYPE_NAMES: &[&str] = &[
     "auto",
     "bool",

@@ -561,7 +561,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(6259 callables, 20419 edges, 5763 cross-file, 676ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(6276 callables, 20474 edges, 5771 cross-file, 718ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -722,26 +722,28 @@ flowchart LR
   N147["cgg_resolve::intra_file::link_file_with_cap"]
   N148["cgg_resolve::names::owner_from_qn"]
   N149["cgg_resolve::property_edges::emit"]
-  N150["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N151["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N152["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N153["cgg_resolve::type_hints::field_index"]
-  N154["cgg_resolve::type_hints::settle_python_member_refs"]
-  N155["cgg_resolve::type_hints::type_alias_index"]
-  N156["cgg_resolve::type_hints::macro_index"]
-  N157["cgg_resolve::type_hints::resolve_macro_types"]
-  N158["cgg_resolve::type_hints::build_return_type_map"]
-  N159["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N160["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N161["cgg_resolve::type_hints::settle_closure_args"]
-  N162["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N163["cgg_resolve::type_hints::go_result_functions"]
-  N164["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N165["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N166["cgg_resolve::value_refs::prune"]
-  N167["cgg_resolve::value_refs::prune_paren_less"]
-  N168["cgg_resolve::value_refs::tag_reference_edges"]
-  N169["cgg_walk::walk"]
+  N150["cgg_resolve::type_hints::ts_class_index"]
+  N151["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
+  N152["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N153["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N154["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N155["cgg_resolve::type_hints::field_index"]
+  N156["cgg_resolve::type_hints::settle_python_member_refs"]
+  N157["cgg_resolve::type_hints::type_alias_index"]
+  N158["cgg_resolve::type_hints::macro_index"]
+  N159["cgg_resolve::type_hints::resolve_macro_types"]
+  N160["cgg_resolve::type_hints::build_return_type_map"]
+  N161["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N162["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N163["cgg_resolve::type_hints::settle_closure_args"]
+  N164["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N165["cgg_resolve::type_hints::go_result_functions"]
+  N166["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N167["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N168["cgg_resolve::value_refs::prune"]
+  N169["cgg_resolve::value_refs::prune_paren_less"]
+  N170["cgg_resolve::value_refs::tag_reference_edges"]
+  N171["cgg_walk::walk"]
   N2 --> N3
   N3 --> N20
   N3 -->|2x| N4
@@ -789,7 +791,7 @@ flowchart LR
   N3 --> N90
   N3 --> N89
   N3 --> N53
-  N3 --> N169
+  N3 --> N171
   N3 --> N99
   N3 --> N60
   N3 --> N104
@@ -868,23 +870,25 @@ flowchart LR
   N3 --> N148
   N3 --> N41
   N3 --> N47
-  N3 --> N166
-  N3 --> N167
-  N3 --> N158
-  N3 -->|?| N151
-  N3 --> N152
-  N3 --> N150
-  N3 --> N163
-  N3 --> N164
-  N3 --> N153
-  N3 --> N156
-  N3 --> N157
-  N3 --> N155
-  N3 --> N161
+  N3 --> N168
+  N3 --> N169
   N3 --> N160
-  N3 --> N159
-  N3 --> N162
+  N3 -->|?| N151
+  N3 -->|?| N153
   N3 --> N154
+  N3 --> N152
+  N3 --> N165
+  N3 --> N166
+  N3 --> N150
+  N3 --> N155
+  N3 --> N158
+  N3 --> N159
+  N3 --> N157
+  N3 --> N163
+  N3 --> N162
+  N3 --> N161
+  N3 --> N164
+  N3 --> N156
   N3 --> N147
   N3 --> N42
   N3 --> N43
@@ -903,11 +907,11 @@ flowchart LR
   N3 --> N136
   N3 --> N131
   N3 --> N124
-  N3 --> N168
+  N3 --> N170
   N3 --> N142
   N3 --> N134
   N3 --> N133
-  N3 --> N165
+  N3 --> N167
   N3 --> N127
   N3 --> N140
   N3 --> N125
@@ -970,9 +974,9 @@ flowchart LR
   N140 -->|17x| N54
   N143 -->|2x| N148
   N147 -->|7x| N148
-  N159 -->|3x| N54
-  N160 --> N148
+  N161 -->|3x| N54
   N162 --> N148
+  N164 --> N148
 ```
 <!-- cgg:end:self -->
 
@@ -1501,8 +1505,16 @@ rests on and a confidence: the import it is written through
 (`qualified-import`, `selective-import`, high), a resolver refusal of an
 out-of-tree import (high), an FFI declaration or a literal program /
 library name (high), a receiver type bound by an import (medium), the
-head of a call chain (medium), a sole wildcard import (low). A call
-through a value whose type cgg cannot see is `unattributed`. Dependency
+head of a call chain (medium), a sole wildcard import (low). In C# a
+project's `global using`s count in every file below the file declaring
+them, a `Microsoft.*` namespace other than `Microsoft.CSharp`/
+`Microsoft.Win32` is a package (EF Core, ASP.NET Core), not the standard
+library, and a typed receiver is attributed (low) when the file's
+namespace imports come from one third-party library, whatever `System`
+namespaces sit beside them. A call
+through a value whose type cgg cannot see is `unattributed`; in C# that
+still includes fluent chains (`b.Property(…).HasMaxLength(…)`) and
+untyped lambda parameters (`Entity("x", b => b.HasKey(…))`). Dependency
 manifests are **not** read: a library appears because the code imports
 or calls it.
 

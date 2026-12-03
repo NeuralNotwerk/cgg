@@ -3580,7 +3580,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 | P2-1 | React function components | patch | JSX calls done (8f0668f8); `on*` props (reference edges) and hook bodies verified; HTML sinks done (`cgg_lang::html_sinks`) |
 | P2-2 | Shared-state edges (opt-in) | minor (new flag) | done (`--shared-state-edges`: react-query keys, Redux types/slices, saga takes) |
 | P2-3 | Starlette, Tornado, Jupyter, Next.js, inversify, Java initializers, GWT | patch | Starlette, Tornado, Jupyter, Next.js, initializers done; inversify done (`frameworks::inversify`); GWT done (`gwt`, `gwt-uibinder`, `gwt-rpc` rows) |
-| P3 | Externals attribution for JS/TS/C# | patch | open |
+| P3 | Externals attribution for JS/TS/C# | patch | done (TS `this.<field>` typing from fields, parameter properties, `new T()`, `inject(T)`; C# global usings, `Microsoft.*` packages, sole third-party library, keyword types; EF fluent chains and untyped lambda parameters left unattributed) |
 
 ### Follow-ups found during the 2026-12-01 coverage work
 
@@ -3597,6 +3597,18 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
   subclass) is not typed in the subclass, so the call falls to by-name
   fan-out; after `@Delegate` expansion added same-named members it is
   `fanout-cap-exceeded` (app-marquez-dropwizard, 34 sites).
+- **P3 follow-ups (2026-12-03).** (1) C# EF fluent chains
+  (`b.Property(…).HasMaxLength(…)`) and untyped lambda parameters
+  (`Entity("x", b => …)`) stay unattributed. (2) TS module augmentation
+  (`declare module 'x' { interface T { m() } }`): a `this.<field>` typed
+  with external `T` no longer reaches the in-tree augmentation's
+  declaration of `m` (adonis `ModelQueryBuilderContract.dto`; declarations
+  only, the implementation is a macro closure). (3) More `high` edges from
+  TS field typing feed the facade/delegatee narrowing: typeorm
+  `dataSource.manager.save(x)` keeps `Repository.save` (facade) and drops
+  `EntityManager.save`. (4) The C# resolver applies `global using`s
+  run-wide (`cs_global_usings`); the externals pass applies them per
+  project directory.
 
 ## Process
 

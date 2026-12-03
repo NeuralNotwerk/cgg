@@ -9090,3 +9090,121 @@ fn constructor_qualifier_picks_its_own_class() {
     assert_eq!(to("Sampler.sample@samplers.py"), 1, "edges: {edges:?}");
     assert_eq!(to("Sampler.sample@nodes.py"), 0, "edges: {edges:?}");
 }
+
+/// TypeScript: a class field's declared type, a constructor parameter
+/// property's and a `new T()` initializer's type `this.<field>.m()`, so
+/// the call reaches that class's `m` and not a same-named method of
+/// another class.
+#[test]
+fn typescript_this_fields_type_their_calls() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "repo.ts",
+        b"export class UserRepo { save() { return 1; } }\n\
+          export class OrderRepo { save() { return 2; } }\n\
+          export class Cache { save() { return 3; } }\n",
+    );
+    write(
+        tmp.path(),
+        "svc.ts",
+        b"import { UserRepo, OrderRepo, Cache } from './repo';\n\
+          export class Svc {\n\
+          \x20 private orders: OrderRepo;\n\
+          \x20 private cache = new Cache();\n\
+          \x20 constructor(private readonly users: UserRepo) {}\n\
+          \x20 a() { return this.users.save(); }\n\
+          \x20 b() { return this.orders.save(); }\n\
+          \x20 c() { return this.cache.save(); }\n\
+          }\n",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(out.status.success());
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut e: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .filter(|(s, _)| s.starts_with("Svc."))
+        .collect();
+    e.sort();
+    assert_eq!(
+        e,
+        vec![
+            ("Svc.a".to_string(), "UserRepo.save".to_string()),
+            ("Svc.b".to_string(), "OrderRepo.save".to_string()),
+            ("Svc.c".to_string(), "Cache.save".to_string()),
+        ]
+    );
+}
+
+/// A `this.<field>` call typed with an in-tree class whose base chain
+/// leaves the tree (an imported base, a mixin `extends M(Base)`) and that
+/// declares no such member keeps its untyped reading; a class whose chain
+/// is all in the tree refuses it; `Partial<T>` is read as `T`.
+#[test]
+fn typescript_this_fields_with_open_base_chains() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib.ts",
+        b"import { RepoLib } from '@pkg/libs';
+          export class ScheduleRepo { findDetailed() { return 1; } }
+          export class PrismaRepo extends RepoLib { own() { return 2; } }
+          export const Mixin = (B: any) => class MixinClass extends B { addFields() { return 3; } };
+          export class Editor extends Mixin(Object) { mine() { return 4; } }
+          export class Closed { a() { return 5; } }
+",
+    );
+    write(
+        tmp.path(),
+        "svc.ts",
+        b"import { PrismaRepo, Editor, Closed } from './lib';
+          export class Svc {
+            constructor(private readonly repo: PrismaRepo, private ed: Partial<Editor>, private c: Closed) {}
+            x() { this.repo.findDetailed(); this.repo.own(); }
+            y() { this.ed.addFields(); this.ed.mine(); }
+            z() { this.c.findDetailed(); }
+          }
+",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(out.status.success());
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut e: Vec<(String, String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    e.sort();
+    let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    assert_eq!(
+        e,
+        vec![
+            s("Svc.x", "PrismaRepo.own", "high"),
+            s("Svc.x", "ScheduleRepo.findDetailed", "medium"),
+            s("Svc.y", "Editor.mine", "high"),
+            s("Svc.y", "MixinClass.addFields", "medium"),
+        ]
+    );
+}

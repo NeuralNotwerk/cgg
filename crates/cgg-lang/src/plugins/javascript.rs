@@ -12,6 +12,9 @@
 //!   `import * as ns from '...'`, `import x from '...'`
 //! * CJS: `require('./...')` in destructuring patterns
 
+/// View-ref kind of a class extending a computed value (`extends M(B)`).
+pub const OPEN_BASE_KIND: &str = "ts-open-base";
+
 use std::path::Path;
 
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
@@ -189,6 +192,174 @@ impl<'a> JsWalker<'a> {
         n.utf8_text(self.source).unwrap_or("")
     }
 
+    /// A class extending a computed value (`extends Mixin(Base)`) inherits
+    /// members no name records: noted as a [`OPEN_BASE_KIND`] view ref
+    /// so a `this.<field>` call typed with it keeps its untyped reading
+    /// (`cgg_resolve::type_hints::TsClassIndex`).
+    fn record_open_base(&mut self, class: Node, name: &str) {
+        let mut c = class.walk();
+        let Some(heritage) = class
+            .named_children(&mut c)
+            .find(|n| n.kind() == "class_heritage")
+        else {
+            return;
+        };
+        let mut stack = vec![heritage];
+        let mut open = false;
+        while let Some(n) = stack.pop() {
+            if n.kind() == "call_expression" {
+                open = true;
+                break;
+            }
+            if n.kind() == "implements_clause" {
+                continue;
+            }
+            let mut k = n.walk();
+            stack.extend(n.named_children(&mut k));
+        }
+        if open {
+            self.facts.view_refs.push(cgg_core::ViewRef {
+                kind: OPEN_BASE_KIND.into(),
+                name: name.to_string(),
+                site_line: class.start_position().row as u32 + 1,
+                site_byte: class.start_byte() as u32,
+                detail: String::new(),
+            });
+        }
+    }
+
+    /// TypeScript: the class's typed fields (`private repo: Repo;`,
+    /// `cache = new Cache()`) and constructor parameter properties
+    /// (`constructor(private readonly repo: Repo)`), and Angular
+    /// `http = inject(HttpClient)`, as `this.<field>`
+    /// local types of each of the class's own methods, so
+    /// `this.repo.find()` is a call typed `Repo`. A field whose type is a
+    /// union of several types, an array, a function or a literal type is
+    /// not recorded.
+    fn record_this_fields(&mut self, class: Node, first_def: usize) {
+        let Some(body) = class.child_by_field_name("body") else {
+            return;
+        };
+        let owner = self.scope.join(".");
+        let lang = if self.facts.language == "typescript" {
+            "typescript"
+        } else {
+            "javascript"
+        };
+        let type_of = |ann: Node, src: &[u8]| -> Option<String> {
+            let raw = std::str::from_utf8(&src[ann.byte_range()]).ok()?;
+            let raw = raw.trim_start_matches(':').trim();
+            let mut t = cgg_core::declared_type(lang, raw)?.trim();
+            // `Partial<T>`, `Readonly<T>`, `Pick<T, 'a'>`: T's members.
+            for _ in 0..4 {
+                let Some((outer, rest)) = t.split_once('<') else {
+                    break;
+                };
+                if !cgg_core::stdlib::TS_MEMBER_PRESERVING_TYPES.contains(&outer.trim()) {
+                    break;
+                }
+                let inner = rest.strip_suffix('>').unwrap_or(rest);
+                t = inner.split(',').next().unwrap_or(inner).trim();
+            }
+            let t = t.split('<').next().unwrap_or(t).trim();
+            let ok = !t.is_empty()
+                && t.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && t.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            ok.then(|| t.to_string())
+        };
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut c = body.walk();
+        for m in body.named_children(&mut c) {
+            match m.kind() {
+                "public_field_definition" | "field_definition" => {
+                    let Some(name) = m.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let declared = m
+                        .child_by_field_name("type")
+                        .and_then(|a| type_of(a, self.source));
+                    // `cache = new Cache()`.
+                    let built = m
+                        .child_by_field_name("value")
+                        .filter(|v| v.kind() == "new_expression")
+                        .and_then(|v| v.child_by_field_name("constructor"))
+                        .filter(|k| {
+                            matches!(k.kind(), "identifier" | "member_expression")
+                        })
+                        .map(|k| self.text(k).to_string());
+                    // Angular `http = inject(HttpClient)`.
+                    let injected = m
+                        .child_by_field_name("value")
+                        .filter(|v| v.kind() == "call_expression")
+                        .filter(|v| {
+                            v.child_by_field_name("function")
+                                .is_some_and(|f| self.text(f) == "inject")
+                        })
+                        .and_then(|v| v.child_by_field_name("arguments"))
+                        .and_then(|a| a.named_child(0))
+                        .filter(|k| k.kind() == "identifier")
+                        .map(|k| self.text(k).to_string());
+                    if let Some(t) = declared.or(built).or(injected) {
+                        fields.push((self.text(name).to_string(), t));
+                    }
+                }
+                "method_definition"
+                    if m.child_by_field_name("name")
+                        .is_some_and(|n| self.text(n) == "constructor") =>
+                {
+                    let Some(params) = m.child_by_field_name("parameters") else {
+                        continue;
+                    };
+                    let mut pc = params.walk();
+                    for p in params.named_children(&mut pc) {
+                        let mut kc = p.walk();
+                        let property = p.children(&mut kc).any(|k| {
+                            matches!(k.kind(), "accessibility_modifier" | "readonly")
+                        });
+                        if !property {
+                            continue;
+                        }
+                        let (Some(name), Some(ann)) = (
+                            p.child_by_field_name("pattern"),
+                            p.child_by_field_name("type"),
+                        ) else {
+                            continue;
+                        };
+                        if name.kind() == "identifier"
+                            && let Some(t) = type_of(ann, self.source)
+                        {
+                            fields.push((self.text(name).to_string(), t));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if fields.is_empty() {
+            return;
+        }
+        let methods: Vec<u32> = self.facts.definitions[first_def..]
+            .iter()
+            .filter(|d| {
+                d.qualified_name
+                    .rsplit_once('.')
+                    .is_some_and(|(o, _)| o == owner)
+            })
+            .map(|d| d.start_byte)
+            .collect();
+        for scope_byte in methods {
+            for (f, t) in &fields {
+                self.facts.local_types.push(cgg_core::LocalType {
+                    var_name: format!("this.{f}"),
+                    type_name: t.clone(),
+                    scope_byte,
+                    type_module: String::new(),
+                });
+            }
+        }
+    }
+
     fn qn(&self, simple: &str) -> String {
         if self.scope.is_empty() {
             simple.to_string()
@@ -221,8 +392,11 @@ impl<'a> JsWalker<'a> {
                     .unwrap_or_default();
                 self.bases.push(super::attrs::base_types(node, self.source));
                 if !name.is_empty() {
+                    self.record_open_base(node, &name);
                     self.scope.push(name);
+                    let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    self.record_this_fields(node, first_def);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);

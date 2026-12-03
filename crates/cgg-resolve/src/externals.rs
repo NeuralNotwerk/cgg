@@ -421,6 +421,10 @@ struct Pass {
     tails: std::cell::RefCell<HashMap<String, HashSet<String>>>,
     tree: TreeNames,
     vocab: WorkspaceVocab,
+    /// C# `global using` namespaces with the directory of the file
+    /// declaring them: in force in every C# file below that directory
+    /// (the project the file belongs to).
+    cs_globals: Vec<(String, String)>,
 }
 
 impl Pass {
@@ -497,7 +501,16 @@ impl Pass {
         {
             return Class::Internal;
         }
-        if self.is_stdlib(lang, m) {
+        // C#: `Microsoft` is a standard-library receiver (`csharp.txt`),
+        // but a `Microsoft.*` namespace is a package (EF Core, ASP.NET
+        // Core, `Microsoft.Extensions.*`) unless the standard-library
+        // module list names it (`Microsoft.CSharp`, `Microsoft.Win32`).
+        let ms_package = lang == "csharp"
+            && m.starts_with("Microsoft.")
+            && !stdlib::stdlib_modules(lang)
+                .iter()
+                .any(|s| m == *s || m.starts_with(&format!("{s}.")));
+        if !ms_package && self.is_stdlib(lang, m) {
             if externals_table(OS_BINDING_MODULES, lang)
                 .iter()
                 .any(|o| *o == m || m.starts_with(&format!("{o}.")))
@@ -660,6 +673,17 @@ impl Pass {
             if is_identity_kind(lang, kind) {
                 continue;
             }
+            // A C# `global using N` (path `global using N`) is `using N`.
+            let path = if lang == "csharp" && kind == "using" {
+                let p = path.trim();
+                p.strip_prefix("global")
+                    .map(str::trim_start)
+                    .and_then(|r| r.strip_prefix("using"))
+                    .map(str::trim_start)
+                    .unwrap_or(p)
+            } else {
+                path
+            };
             match kind {
                 "from-import" | "import-member" | "refer" if !path.trim().is_empty() => {
                     let module = path.trim();
@@ -807,7 +831,35 @@ impl Pass {
                 }
             }
         }
+        // C#: the project's `global using`s are in force here too.
+        if lang == "csharp" && !self.cs_globals.is_empty() {
+            let p = facts.path.to_string_lossy().replace('\\', "/");
+            for (dir, module) in &self.cs_globals {
+                if p.starts_with(dir.as_str()) {
+                    let class = self.classify(lang, "using", module);
+                    if class != Class::Internal {
+                        ctx.wildcards.insert(module.clone());
+                    }
+                }
+            }
+        }
         ctx
+    }
+
+    /// C#: the one third-party library the file's namespace imports
+    /// (`using`, global ones included) come from, however many of its
+    /// namespaces are imported and whatever standard-library namespaces
+    /// sit beside them. `None` when there are several, or none.
+    fn sole_third_party(&self, ctx: &FileCtx) -> Option<String> {
+        let mut libs: BTreeMap<String, String> = BTreeMap::new();
+        for m in &ctx.wildcards {
+            let class = self.classify(ctx.lang, "using", m);
+            if class == Class::External {
+                libs.entry(library_of(ctx.lang, m, class))
+                    .or_insert_with(|| m.clone());
+            }
+        }
+        (libs.len() == 1).then(|| libs.into_values().next().unwrap_or_default())
     }
 }
 
@@ -1074,6 +1126,33 @@ impl Pass {
                         library_of(lang, &head, Class::Stdlib),
                         head.clone(),
                         ExternalEvidence::StdlibScreen,
+                    ));
+                } else if lang == "csharp"
+                    && stdlib::CSHARP_TYPE_KEYWORDS.contains(&head.as_str())
+                {
+                    // `string.IsNullOrEmpty`, `int.Parse`: `System` types.
+                    found = Some((
+                        ExternalKind::Stdlib,
+                        library_of(lang, "System", Class::Stdlib),
+                        "System".into(),
+                        ExternalEvidence::StdlibScreen,
+                    ));
+                } else if !own
+                    && head.starts_with(char::is_uppercase)
+                    && !bucket_stdlib
+                    && ctx.wildcards.len() > 1
+                    && lang == "csharp"
+                    && let Some(m) = self.sole_third_party(ctx)
+                {
+                    // `builder.ToTable()` typed `EntityTypeBuilder`, in a
+                    // file whose only third-party namespaces are
+                    // `Microsoft.EntityFrameworkCore.*`.
+                    let class = self.classify(lang, "using", &m);
+                    found = Some((
+                        kind_of(class),
+                        library_of(lang, &m, class),
+                        m,
+                        ExternalEvidence::SoleWildcard,
                     ));
                 } else if !own
                     && head.starts_with(char::is_uppercase)
@@ -1411,6 +1490,37 @@ struct LibAcc {
 }
 
 /// Build the inventory.
+/// `Some(namespace)` for a C# `global using N;`, which the plugin records
+/// as a `using` whose path keeps the `global using` words (as
+/// `heads::cs_global_using` reads it).
+fn csharp_global(imp: &cgg_core::ImportRecord) -> Option<&str> {
+    if imp.kind != "using" || !imp.alias.trim().is_empty() {
+        return None;
+    }
+    let rest = imp.path.trim().strip_prefix("global")?.trim_start();
+    let rest = rest.strip_prefix("using")?.trim_start();
+    (!rest.starts_with("static ") && !rest.is_empty()).then_some(rest)
+}
+
+fn csharp_global_usings(facts: &[FileFacts]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for f in facts.iter().filter(|f| f.language == "csharp") {
+        let p = f.path.to_string_lossy().replace('\\', "/");
+        let dir = p
+            .rsplit_once('/')
+            .map(|(d, _)| format!("{d}/"))
+            .unwrap_or_default();
+        for i in f.imports.iter() {
+            if let Some(ns) = csharp_global(i) {
+                out.push((dir.clone(), ns.to_string()));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub fn inventory(
     graph: &Graph,
     facts: &[FileFacts],
@@ -1424,6 +1534,7 @@ pub fn inventory(
             tails: Default::default(),
             tree: TreeNames::build(facts),
             vocab: WorkspaceVocab::build(graph, facts),
+            cs_globals: csharp_global_usings(facts),
         }
     };
     let by_file: HashMap<FileId, &FileFacts> =
