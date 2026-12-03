@@ -31,7 +31,9 @@ impl LanguagePlugin for CppPlugin {
         "cpp"
     }
     fn extensions(&self) -> &'static [&'static str] {
-        &[".cc", ".cpp", ".cxx", ".C", ".hpp", ".hh", ".hxx"]
+        &[
+            ".cc", ".cpp", ".cxx", ".C", ".hpp", ".hh", ".hxx", ".sqC", ".sqx",
+        ]
     }
     fn signals(&self) -> crate::PluginSignals {
         crate::PluginSignals {
@@ -44,7 +46,15 @@ impl LanguagePlugin for CppPlugin {
 
     /// Blanks the export and calling-convention macros the grammar cannot
     /// read (see [`super::c_family::parse_rewrite`]).
-    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+    fn parse_source(&self, path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        // Embedded SQL (`.sqc`, `.pgc`, …): `EXEC SQL` statements blanked.
+        if crate::embedded_sql::is_embedded_sql_path(path)
+            && let Some(blanked) = crate::embedded_sql::blank(source)
+        {
+            return Some(
+                super::c_family::parse_rewrite(&blanked, true).unwrap_or(blanked),
+            );
+        }
         super::c_family::parse_rewrite(source, true)
     }
 
@@ -85,6 +95,9 @@ impl LanguagePlugin for CppPlugin {
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
         }
         super::preproc::mark(tree.root_node(), &mut out.definitions);
+        if crate::embedded_sql::is_embedded_sql_path(path) {
+            crate::embedded_sql::annotate(source, &mut out);
+        }
         out
     }
 }

@@ -190,6 +190,14 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
     );
 
     link_lwc_apex(graph, facts, &mut seen_ffi_edges, &resolver, &mut out);
+    link_embedded_sql(
+        graph,
+        facts,
+        &mut seen_ffi_edges,
+        &resolver,
+        fanout_cap,
+        &mut out,
+    );
 
     // --- Pass B: existing attribute-driven FFI ---------------------
 
@@ -354,6 +362,121 @@ fn link_lwc_apex(
                     weight: 1,
                 });
             }
+        }
+    }
+}
+
+/// Embedded SQL (`cgg_lang::embedded_sql`): an `EXEC SQL CALL p(…)` in a
+/// C or C++ host function reaches the in-tree SQL procedure `p` (names
+/// compared ignoring case, a written schema narrowing to procedures
+/// qualified by it, copies in several directories to the nearest). A
+/// system schema (`SYSPROC`, `SYSIBM`, `sys`) is the
+/// database's own and binds nothing; more candidates than the fan-out cap
+/// bind nothing either.
+fn link_embedded_sql(
+    graph: &Graph,
+    facts: &[FileFacts],
+    seen: &mut std::collections::HashSet<(CallableId, CallableId, u32)>,
+    resolver: &ResolverId,
+    fanout_cap: usize,
+    out: &mut FfiOutput,
+) {
+    use cgg_lang::embedded_sql::CALL_KIND;
+    let calls = || {
+        facts
+            .iter()
+            .filter(|f| matches!(f.language.as_str(), "c" | "cpp"))
+            .flat_map(|f| {
+                f.view_refs
+                    .iter()
+                    .filter(|v| v.kind == CALL_KIND)
+                    .map(move |v| (f, v))
+            })
+    };
+    if calls().next().is_none() {
+        return;
+    }
+    let mut procs: HashMap<String, Vec<(CallableId, String)>> = HashMap::new();
+    for c in graph.callables.values().filter(|c| c.language == "sql") {
+        procs
+            .entry(c.simple_name.to_ascii_uppercase())
+            .or_default()
+            .push((c.id, c.qualified_name.to_ascii_uppercase()));
+    }
+    for (f, v) in calls() {
+        let schema =
+            cgg_lang::angularjs::field(&v.detail, "schema").map(str::to_ascii_uppercase);
+        if schema.as_deref().is_some_and(|s| {
+            matches!(s, "SYSPROC" | "SYSIBM" | "SYSFUN" | "SYSTOOLS" | "SYS")
+        }) {
+            continue;
+        }
+        let name = v.name.to_ascii_uppercase();
+        let Some(all) = procs.get(&name) else {
+            continue;
+        };
+        let mut targets: Vec<CallableId> = match &schema {
+            Some(s) => {
+                let want = format!("{s}.{name}");
+                let q: Vec<CallableId> = all
+                    .iter()
+                    .filter(|(_, qn)| qn.ends_with(&want))
+                    .map(|(id, _)| *id)
+                    .collect();
+                if q.is_empty() {
+                    all.iter().map(|(id, _)| *id).collect()
+                } else {
+                    q
+                }
+            }
+            None => all.iter().map(|(id, _)| *id).collect(),
+        };
+        // Copies of one procedure (a sample per directory): the nearest,
+        // never `high`.
+        let copies = targets.len() > 1;
+        if copies {
+            let here = f.path.to_string_lossy().replace('\\', "/");
+            let shared = |id: &CallableId| {
+                let there = graph
+                    .callables
+                    .get(id)
+                    .and_then(|c| graph.files.get(&c.file))
+                    .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                here.split('/')
+                    .zip(there.split('/'))
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            };
+            let best = targets.iter().map(shared).max().unwrap_or(0);
+            targets.retain(|id| shared(id) == best);
+        }
+        targets.sort();
+        if fanout_cap > 0 && targets.len() > fanout_cap {
+            continue;
+        }
+        let Some(src) = enclosing_callable(graph, f, v.site_byte) else {
+            continue;
+        };
+        let confidence = if targets.len() == 1 && !copies {
+            Confidence::High
+        } else {
+            Confidence::Medium
+        };
+        for dst in targets {
+            if !seen.insert((src, dst, v.site_byte)) {
+                continue;
+            }
+            out.edges.push(CallEdge {
+                src,
+                dst,
+                site_line: v.site_line,
+                site_byte: v.site_byte,
+                confidence,
+                via: Via::Ffi("embedded-sql".into()),
+                resolver: resolver.clone(),
+                weight: 1,
+            });
         }
     }
 }

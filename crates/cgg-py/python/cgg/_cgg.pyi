@@ -183,6 +183,7 @@ def analyze(
     allow_dirs: Sequence[str] | None = ...,
     module_scope_calls: bool = ...,
     property_edges: bool = ...,
+    shared_state_edges: bool = ...,
 ) -> Graph:
     """Raises CggError if the analysis fails, ValueError on a bad argument."""
 

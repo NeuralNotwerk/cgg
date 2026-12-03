@@ -157,3 +157,32 @@ fn injection_routes_and_templates() {
             .any(|(s, _, _, _)| s.contains("$.when") || s.contains("lib/other"))
     );
 }
+
+#[test]
+fn pug_templates_bind_like_html() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app/list.controller.js",
+        "function ListCtrl($scope) {\n\
+         \x20 $scope.refresh = function refresh() { return 1; };\n\
+         }\n\
+         angular.module('app').controller('ListCtrl', ListCtrl);\n\
+         angular.module('app').config(['$routeProvider', function config($routeProvider) {\n\
+         \x20 $routeProvider.when('/list', {templateUrl: 'views/list.html', controller: 'ListCtrl'});\n\
+         }]);\n",
+    );
+    write(
+        tmp.path(),
+        "views/list.pug",
+        "div\n  button.btn(type=\"button\", ng-click=\"refresh()\") Go\n",
+    );
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let mmd = String::from_utf8_lossy(&out.stdout);
+    assert!(mmd.contains("views/list.pug:2 ng-click"), "{mmd}");
+}

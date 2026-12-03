@@ -113,6 +113,65 @@ pub fn entries(graph: &Graph, docs: &[MarkupDoc]) -> Vec<FrameworkEntry> {
                     }
                 }
             }
+        } else if m.kind == "lwc" {
+            // The component class's methods, in the bundle's main module.
+            let methods: Vec<&cgg_core::graph::CallableNode> = graph
+                .callables
+                .values()
+                .filter(|c| matches!(c.language.as_str(), "javascript" | "typescript"))
+                .filter(|c| {
+                    graph.files.get(&c.file).is_some_and(|f| {
+                        f.path.to_string_lossy().replace('\\', "/") == doc.path
+                    })
+                })
+                .collect();
+            let component = stem(&doc.path).to_string();
+            for name in &m.expressions {
+                for c in methods.iter().filter(|c| c.simple_name == *name) {
+                    push(
+                        c.id,
+                        "lwc",
+                        TrustKind::Ui,
+                        format!("{component}:{name}"),
+                        doc,
+                        "template handler",
+                    );
+                }
+            }
+            // `@wire(apexMethod) member`: the wire service calls the Apex
+            // method and hands the result to the member (a method is
+            // called with it).
+            for (line, qn, member) in &m.wires {
+                let Some((class, method)) = qn.split_once('.') else {
+                    continue;
+                };
+                let route = format!("{component}.{member}");
+                let what = format!("line {line} @wire");
+                if let Some(ids) =
+                    apex.get(&(class.to_lowercase(), method.to_lowercase()))
+                {
+                    for id in ids {
+                        push(
+                            *id,
+                            "lwc-wire",
+                            TrustKind::Lifecycle,
+                            route.clone(),
+                            doc,
+                            &what,
+                        );
+                    }
+                }
+                for c in methods.iter().filter(|c| c.simple_name == *member) {
+                    push(
+                        c.id,
+                        "lwc-wire",
+                        TrustKind::Lifecycle,
+                        route.clone(),
+                        doc,
+                        &what,
+                    );
+                }
+            }
         } else if m.kind == "aura" {
             // `{!c.handler}`: a function of the bundle's `*Controller.js`.
             let dir = doc.path.rsplit_once('/').map_or("", |(d, _)| d);
@@ -141,6 +200,11 @@ pub fn entries(graph: &Graph, docs: &[MarkupDoc]) -> Vec<FrameworkEntry> {
                 }
             }
         }
+    }
+    // A `@wire` is a decorator: an attribute match, so it stands beside the
+    // Apex method's own `@AuraEnabled` entry rather than losing to it.
+    for e in out.iter_mut().filter(|e| e.framework == "lwc-wire") {
+        e.shape = EntryShape::Attribute;
     }
     out
 }

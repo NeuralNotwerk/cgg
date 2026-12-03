@@ -92,9 +92,9 @@ fn unsupported(opts: &RunOptions) -> Vec<(&'static str, &'static str)> {
             "adds edges during resolution; re-run the analysis with them on",
         ));
     }
-    if opts.property_edges || opts.module_scope_calls {
+    if opts.property_edges || opts.module_scope_calls || opts.shared_state_edges {
         out.push((
-            "--property-edges / --module-scope-calls",
+            "--property-edges / --module-scope-calls / --shared-state-edges",
             "adds edges during extraction and resolution; re-run the \
              analysis with them on",
         ));

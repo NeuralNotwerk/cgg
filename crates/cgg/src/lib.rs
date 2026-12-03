@@ -397,12 +397,34 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `ThreadPool::install`, so every `par_iter` below — here, in type
     // propagation, in the intra-file link, and inside cross_file and
     // frameworks — inherits it. Nothing sets a *global* pool any more.
+    // `lombok.config` files by directory, for the Java plugin's Lombok
+    // naming defaults.
+    let lombok_files = lombok_configs(&outcome.candidates);
+    // Jinja/Django templates are read as Python only in a run holding
+    // Python (`cgg_lang::jinja`).
+    let jinja_on = langs_enabled("python")
+        && outcome
+            .candidates
+            .iter()
+            .any(|c| c.path.extension().and_then(|e| e.to_str()) == Some("py"));
     let mut results: Vec<FileOutcome> = outcome
         .candidates
         .par_iter()
         .map(|cand| {
             let det = detector.detect(&cand.path);
+            let jinja = jinja_on
+                && matches!(det.verdict, DetectVerdict::Unknown)
+                && cgg_lang::jinja::is_candidate_path(&cand.path)
+                && {
+                    use std::io::Read;
+                    let mut head = Vec::new();
+                    std::fs::File::open(&cand.path)
+                        .and_then(|f| f.take(8 << 10).read_to_end(&mut head))
+                        .is_ok()
+                        && cgg_lang::jinja::has_tags(&head)
+                };
             let lang = match det.verdict {
+                _ if jinja => "python",
                 DetectVerdict::Language(id) if langs_enabled(id) => id,
                 DetectVerdict::Language(id) => {
                     return FileOutcome::Skipped {
@@ -436,6 +458,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else {
                 Vec::new()
             };
+            // Custom tags of `uri` tag libraries a JSP page writes.
+            let jsp_tags = if lang == "java" && cgg_lang::jsp::is_jsp(&cand.path) {
+                cgg_lang::jsp::tag_refs(&raw_bytes)
+            } else {
+                Vec::new()
+            };
+            // A Jinja template's own text, for its include tags.
+            let raw_jinja = if jinja { raw_bytes.clone() } else { Vec::new() };
             // A HAML or ERB view's unescaped-output lines (`!=`, `<%==`,
             // `raw`).
             let haml_unencoded = if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path)
@@ -445,6 +475,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 cgg_lang::erb::unencoded_lines(&cand.path, &raw_bytes)
             } else if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
                 cgg_lang::eex::unencoded_lines(&cand.path, &raw_bytes)
+            } else if jinja {
+                cgg_lang::jinja::unencoded_lines(&cand.path, &raw_bytes)
             } else {
                 Vec::new()
             };
@@ -477,6 +509,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             } else if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
                 // An EEx/HEEx template: its Elixir, line for line.
                 cgg_lang::eex::to_elixir(&cand.path, &raw_bytes)
+            } else if jinja {
+                // A Jinja/Django template: its Python, line for line.
+                cgg_lang::jinja::to_python(&cand.path, &raw_bytes)
             } else if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
                 // An SSM document: the scripts its steps run, line for line.
                 cgg_lang::ssm::to_script(&cand.path, &raw_bytes).unwrap_or_default()
@@ -537,8 +572,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // makes each language pay for the others'.
                         // A test file admits its harness's block verbs
                         // (`describe`, `it`) to the same gate.
+                        let lombok = (lang == "java" && !lombok_files.is_empty())
+                            .then(|| lombok_for(&lombok_files, &cand.path))
+                            .filter(|c| !c.is_default());
                         // A view template registers nothing.
                         let ctx = extract_ctx
+                            .for_lombok(lombok.as_ref())
                             .for_language(lang)
                             .for_test_file(
                                 cgg_core::classify_test_file(&cand.path, lang).is_some(),
@@ -548,7 +587,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                     || cgg_lang::razor::is_razor(&cand.path)
                                     || cgg_lang::haml::is_haml(&cand.path)
                                     || cgg_lang::erb::is_erb(&cand.path)
-                                    || cgg_lang::eex::is_eex(&cand.path),
+                                    || cgg_lang::eex::is_eex(&cand.path)
+                                    || jinja,
                             );
                         let mut f = p.extract(
                             &ctx,
@@ -575,6 +615,26 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::inversify::collect(&out.tree, &bytes, &mut f);
                         }
+                        // Store writers and readers (`--shared-state-edges`).
+                        if opts.shared_state_edges
+                            && matches!(lang, "javascript" | "typescript")
+                            && cgg_lang::shared_state::applies(&bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::shared_state::collect(&out.tree, &bytes, &mut f);
+                        }
+                        // Unencoded HTML writes (`cgg_lang::html_sinks`).
+                        if matches!(lang, "javascript" | "typescript")
+                            && cgg_lang::html_sinks::applies(&bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::html_sinks::mark(&out.tree, &bytes, &mut f);
+                        }
+                        // .NET DI registrations (`cgg_lang::csharp_di`).
+                        if lang == "csharp" && cgg_lang::csharp_di::applies(&bytes) {
+                            cgg_lang::csharp_di::collect(&out.tree, &bytes, &mut f);
+                        }
+                        f.view_refs.extend(jsp_tags);
                         // Partials a HAML or ERB view renders by name.
                         if lang == "ruby"
                             && (cgg_lang::haml::is_haml(&cand.path)
@@ -585,6 +645,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         if lang == "elixir" && cgg_lang::eex::is_eex(&cand.path) {
                             f.view_refs.extend(cgg_lang::eex::render_refs(&bytes));
                         }
+                        // Templates a Jinja template includes, and those a
+                        // Python call renders by name.
+                        if jinja {
+                            f.view_refs
+                                .extend(cgg_lang::jinja::include_refs(&raw_jinja));
+                        } else if lang == "python" {
+                            f.view_refs.extend(cgg_lang::jinja::render_refs(&bytes));
+                        }
                         if !haml_unencoded.is_empty() {
                             let lines: Vec<String> =
                                 haml_unencoded.iter().map(u32::to_string).collect();
@@ -594,6 +662,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                     && (cgg_core::is_ruby_view_class(&d.qualified_name)
                                         || d.qualified_name
                                             .starts_with(cgg_core::EEX_CLASS_PREFIX))
+                                    || jinja
+                                        && d.start_line == 1
+                                        && d.simple_name
+                                            .starts_with(cgg_core::JINJA_FUNCTION_PREFIX)
                             }) {
                                 d.attributes.push(attr.clone());
                             }
@@ -752,6 +824,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::haml::settle_helpers(&mut ruby_facts);
+    }
+
+    // Lombok `@Delegate` fields: the delegate type's methods, which may be
+    // declared in any file, become members of the delegating class.
+    {
+        let mut java_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "java"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                java_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::settle_lombok_delegates(&mut java_facts);
     }
 
     // EEx/HEEx templates are compiled into the module that renders them:
@@ -1340,7 +1427,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // --- Phase 3d: FFI linker (cross-language edges) ----------------------
     // Salesforce markup (Visualforce pages, Aura bundles): entries and
     // the Aura → Apex calls. Read only when the run holds Apex.
-    let sf_markup = if graph.callables.values().any(|c| c.language == "apex") {
+    let sf_markup = if graph.callables.values().any(|c| c.language == "apex")
+        || outcome
+            .candidates
+            .iter()
+            .any(|c| cgg_lang::salesforce::is_lwc_module(&c.path))
+    {
         salesforce_markup(&outcome.candidates)
     } else {
         Vec::new()
@@ -1384,6 +1476,29 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &graph, &all_facts, cfg,
             ));
     }
+    // .NET DI: a service's members to the registered implementation's.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::csharp_di::di_edges(
+            &graph, &all_facts,
+        ));
+    // A Lombok `@Delegate` member forwards to the method it copies.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::lombok::delegate_edges(&graph));
+    // JSP custom tags to the handler classes their descriptors name.
+    if all_facts.iter().any(|f| {
+        f.view_refs
+            .iter()
+            .any(|v| v.kind == cgg_lang::jsp::TAG_KIND)
+    }) {
+        let libs = tag_libraries(&outcome.candidates);
+        ffi_out
+            .edges
+            .extend(cgg_resolve::frameworks::jsp_tags::tag_edges(
+                &graph, &all_facts, &libs,
+            ));
+    }
     // AngularJS dependency injection, by service name.
     ffi_out
         .edges
@@ -1396,6 +1511,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .extend(cgg_resolve::frameworks::haml::partial_edges(
             &graph, &all_facts,
         ));
+    // Jinja/Django templates rendered or included by name.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::jinja::edges(&graph, &all_facts));
     // InversifyJS: calls through injected members to the bound classes.
     ffi_out
         .edges
@@ -1457,6 +1576,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // being the only gate.
     if !opts.property_edges {
         graph.edges.retain(|e| !matches!(e.via, Via::Property));
+    }
+    // Writer → reader through a store: reference edges the flag asked for,
+    // so added after the reference gate.
+    if opts.shared_state_edges {
+        let mut added = cgg_resolve::frameworks::shared_state::edges(&graph, &all_facts);
+        graph.edges.append(&mut added);
     }
 
     // --- Phase 3e: audit reconciliation -----------------------------------
@@ -2828,7 +2953,7 @@ fn angular_templates(
         .filter(|c| {
             matches!(
                 c.path.extension().and_then(|e| e.to_str()),
-                Some("html" | "htm")
+                Some("html" | "htm" | "pug" | "jade")
             )
         })
         .filter_map(|cand| {
@@ -2855,6 +2980,25 @@ fn salesforce_markup(
         .filter(|c| cgg_lang::salesforce::is_markup(&c.path))
         .filter_map(|cand| {
             let bytes = read_file(&cand.path).ok()?;
+            if cgg_lang::salesforce::is_lwc_module(&cand.path) {
+                // The bundle's templates sit beside its main module.
+                let mut html: Vec<std::path::PathBuf> = cand
+                    .path
+                    .parent()
+                    .and_then(|d| std::fs::read_dir(d).ok())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().is_some_and(|e| e == "html"))
+                    .collect();
+                html.sort();
+                let templates: Vec<Vec<u8>> =
+                    html.iter().filter_map(|p| std::fs::read(p).ok()).collect();
+                return Some(cgg_resolve::frameworks::salesforce::MarkupDoc {
+                    path: cand.path.to_string_lossy().replace('\\', "/"),
+                    markup: cgg_lang::salesforce::read_lwc(&bytes, &templates),
+                });
+            }
             let mut markup = cgg_lang::salesforce::read(&cand.path, &bytes)?;
             if markup.kind == "aura"
                 && let Some(dir) = cand.path.parent()
@@ -2879,6 +3023,72 @@ fn salesforce_markup(
             })
         })
         .collect()
+}
+
+/// Every walked tag library descriptor (`.tld`) and `web.xml` `<taglib>`
+/// mapping.
+fn tag_libraries(candidates: &[cgg_walk::FileCandidate]) -> cgg_lang::jsp::TagLibraries {
+    let mut out = cgg_lang::jsp::TagLibraries::default();
+    for c in candidates {
+        let is_tld = c.path.extension().is_some_and(|e| e == "tld");
+        let is_web_xml = c.path.file_name().is_some_and(|n| n == "web.xml");
+        if !is_tld && !is_web_xml {
+            continue;
+        }
+        let Ok(bytes) = read_file(&c.path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if is_tld {
+            out.libs.push((
+                cgg_walk::portable_path(&c.path)
+                    .to_string_lossy()
+                    .into_owned(),
+                cgg_lang::jsp::read_tld(&text),
+            ));
+        } else {
+            out.locations.extend(cgg_lang::jsp::web_xml_taglibs(&text));
+        }
+    }
+    out
+}
+
+/// Every walked `lombok.config`, parsed, by its directory.
+fn lombok_configs(
+    candidates: &[cgg_walk::FileCandidate],
+) -> HashMap<PathBuf, cgg_lang::lombok::ConfigFile> {
+    candidates
+        .iter()
+        .filter(|c| c.path.file_name().is_some_and(|n| n == "lombok.config"))
+        .filter_map(|c| {
+            let bytes = read_file(&c.path).ok()?;
+            Some((
+                c.path.parent()?.to_path_buf(),
+                cgg_lang::lombok::parse(&String::from_utf8_lossy(&bytes)),
+            ))
+        })
+        .collect()
+}
+
+/// The `lombok.config` settings in force for `path`: every config from its
+/// directory up, stopping after one that sets `config.stopBubbling`.
+fn lombok_for(
+    files: &HashMap<PathBuf, cgg_lang::lombok::ConfigFile>,
+    path: &std::path::Path,
+) -> cgg_lang::lombok::LombokConfig {
+    let mut chain: Vec<&cgg_lang::lombok::ConfigFile> = Vec::new();
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if let Some(f) = files.get(d) {
+            chain.push(f);
+            if f.stop_bubbling {
+                break;
+            }
+        }
+        dir = d.parent();
+    }
+    chain.reverse();
+    cgg_lang::lombok::resolve(&chain)
 }
 
 /// The Spring dispatch configuration of the walked XML and properties

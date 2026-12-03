@@ -162,6 +162,10 @@ pub struct RunOptions {
     /// Off by default: a run without it is byte-identical to one from
     /// before the flag existed.
     pub property_edges: bool,
+    /// Writer → reader edges through a shared store (react-query keys,
+    /// Redux action types; [`cgg_resolve::frameworks::shared_state`]);
+    /// `--shared-state-edges` on the CLI. Off by default.
+    pub shared_state_edges: bool,
     /// Suppress synthesized `<framework-entry>` nodes. Negative sense
     /// to match the flag; entry nodes are ON by default.
     pub no_entry_nodes: bool,
@@ -235,6 +239,7 @@ impl Default for RunOptions {
             guess_unique_names: false,
             module_scope_calls: false,
             property_edges: false,
+            shared_state_edges: false,
             no_entry_nodes: false,
             no_test_entries: false,
             framework_coverage: false,
@@ -321,6 +326,7 @@ impl From<&crate::cli::Cli> for RunOptions {
             guess_unique_names,
             module_scope_calls,
             property_edges,
+            shared_state_edges,
             dead_code,
             dead_code_confidence,
             ignore_names,
@@ -385,6 +391,7 @@ impl From<&crate::cli::Cli> for RunOptions {
             guess_unique_names: *guess_unique_names,
             module_scope_calls: *module_scope_calls,
             property_edges: *property_edges,
+            shared_state_edges: *shared_state_edges,
             no_entry_nodes: *no_entry_nodes,
             no_test_entries: *no_test_entries,
             framework_coverage: *framework_coverage,

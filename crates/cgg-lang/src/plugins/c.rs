@@ -23,7 +23,7 @@ impl LanguagePlugin for CPlugin {
         "c"
     }
     fn extensions(&self) -> &'static [&'static str] {
-        &[".c", ".h"]
+        &[".c", ".h", ".sqc", ".pgc"]
     }
     fn signals(&self) -> crate::PluginSignals {
         crate::PluginSignals {
@@ -34,7 +34,15 @@ impl LanguagePlugin for CPlugin {
 
     /// Blanks the export and calling-convention macros the grammar cannot
     /// read (see [`super::c_family::parse_rewrite`]).
-    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+    fn parse_source(&self, path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        // Embedded SQL (`.sqc`, `.pgc`, …): `EXEC SQL` statements blanked.
+        if crate::embedded_sql::is_embedded_sql_path(path)
+            && let Some(blanked) = crate::embedded_sql::blank(source)
+        {
+            return Some(
+                super::c_family::parse_rewrite(&blanked, false).unwrap_or(blanked),
+            );
+        }
         super::c_family::parse_rewrite(source, false)
     }
 
@@ -72,6 +80,9 @@ impl LanguagePlugin for CPlugin {
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::C_LIKE);
         }
         super::preproc::mark(tree.root_node(), &mut out.definitions);
+        if crate::embedded_sql::is_embedded_sql_path(path) {
+            crate::embedded_sql::annotate(source, &mut out);
+        }
         out
     }
 }

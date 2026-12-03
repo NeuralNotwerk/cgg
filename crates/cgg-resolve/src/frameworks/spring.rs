@@ -301,6 +301,129 @@ fn role_methods(role: &str) -> &'static [&'static str] {
 /// and property-setter methods (`lifecycle`; a bean's are root marks, no
 /// node). A method the class does not declare is looked up its in-tree
 /// base chain (depth 8). Classes outside the tree give nothing.
+/// Members by declaring class, with each class's in-tree bases, to find
+/// the method a class declares or inherits: Java by default, or any
+/// language whose qualified names are `Ns.Class.member` (C#).
+pub(crate) struct JavaMembers {
+    /// (class FQN, method) -> callables; constructors under `<init>`.
+    members: BTreeMap<(String, String), Vec<CallableId>>,
+    /// Class FQN -> declared bases.
+    bases: BTreeMap<String, Vec<String>>,
+    /// Simple name -> FQNs.
+    by_simple: BTreeMap<String, Vec<String>>,
+}
+
+impl JavaMembers {
+    pub(crate) fn new(graph: &Graph, facts: &[FileFacts]) -> Self {
+        Self::for_language(graph, facts, "java")
+    }
+
+    pub(crate) fn for_language(graph: &Graph, facts: &[FileFacts], lang: &str) -> Self {
+        let mut members: BTreeMap<(String, String), Vec<CallableId>> = BTreeMap::new();
+        for c in graph.callables.values().filter(|c| c.language == lang) {
+            let Some((owner, _)) = c.qualified_name.rsplit_once('.') else {
+                continue;
+            };
+            let name = if c.kind == cgg_core::CallableKind::Constructor {
+                "<init>".to_string()
+            } else {
+                c.simple_name.clone()
+            };
+            members
+                .entry((owner.to_string(), name))
+                .or_default()
+                .push(c.id);
+        }
+        let mut bases: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut by_simple: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for f in facts.iter().filter(|f| f.language == lang) {
+            for d in &f.classes {
+                bases.insert(d.class_qn.clone(), d.base_types.clone());
+                let simple = d.class_qn.rsplit('.').next().unwrap_or(&d.class_qn);
+                by_simple
+                    .entry(simple.to_string())
+                    .or_default()
+                    .push(d.class_qn.clone());
+            }
+        }
+        JavaMembers {
+            members,
+            bases,
+            by_simple,
+        }
+    }
+
+    /// The in-tree classes of a simple name.
+    pub(crate) fn classes_named(&self, simple: &str) -> &[String] {
+        self.by_simple.get(simple).map_or(&[], Vec::as_slice)
+    }
+
+    /// The declared bases of a class, resolved to in-tree classes.
+    pub(crate) fn bases_of(&self, class: &str) -> Vec<String> {
+        self.bases
+            .get(class)
+            .into_iter()
+            .flatten()
+            .filter_map(|w| self.resolve_base(class, w))
+            .collect()
+    }
+
+    /// The callables a class declares itself, by name.
+    pub(crate) fn declared(&self, class: &str) -> Vec<(&str, &[CallableId])> {
+        self.members
+            .range((class.to_string(), String::new())..)
+            .take_while(|((c, _), _)| c == class)
+            .map(|((_, m), ids)| (m.as_str(), ids.as_slice()))
+            .collect()
+    }
+
+    /// The in-tree base a written base type names: exact, else same
+    /// package, else the only class of that simple name.
+    fn resolve_base(&self, from: &str, written: &str) -> Option<String> {
+        let package = |qn: &str| {
+            qn.rsplit_once('.')
+                .map_or(String::new(), |(p, _)| p.to_string())
+        };
+        let written = written.split('<').next().unwrap_or(written).trim();
+        if self.bases.contains_key(written) {
+            return Some(written.to_string());
+        }
+        let simple = written.rsplit('.').next().unwrap_or(written);
+        let cands = self.by_simple.get(simple)?;
+        let pkg = package(from);
+        cands
+            .iter()
+            .find(|c| package(c) == pkg)
+            .or_else(|| (cands.len() == 1).then(|| &cands[0]))
+            .cloned()
+    }
+
+    /// The callables `method` names in `class` or, failing that, the
+    /// nearest in-tree base declaring it (depth 8); a constructor
+    /// (`<init>`) only in the class itself.
+    pub(crate) fn find(&self, class: &str, method: &str) -> Vec<CallableId> {
+        let mut cur = class.to_string();
+        let mut seen = BTreeSet::new();
+        for _ in 0..8 {
+            if let Some(ids) = self.members.get(&(cur.clone(), method.to_string())) {
+                return ids.clone();
+            }
+            if method == "<init>" || !seen.insert(cur.clone()) {
+                break;
+            }
+            let Some(next) = self
+                .bases
+                .get(&cur)
+                .and_then(|b| b.iter().find_map(|w| self.resolve_base(&cur, w)))
+            else {
+                break;
+            };
+            cur = next;
+        }
+        Vec::new()
+    }
+}
+
 pub fn xml_entries(
     graph: &Graph,
     facts: &[FileFacts],
@@ -310,75 +433,8 @@ pub fn xml_entries(
     if cfg.components.is_empty() {
         return Vec::new();
     }
-    // (class FQN, method) -> callables; constructors under `<init>`.
-    let mut members: BTreeMap<(String, String), Vec<CallableId>> = BTreeMap::new();
-    for c in graph.callables.values().filter(|c| c.language == "java") {
-        let Some((owner, _)) = c.qualified_name.rsplit_once('.') else {
-            continue;
-        };
-        let name = if c.kind == cgg_core::CallableKind::Constructor {
-            "<init>".to_string()
-        } else {
-            c.simple_name.clone()
-        };
-        members
-            .entry((owner.to_string(), name))
-            .or_default()
-            .push(c.id);
-    }
-    // Class FQN -> declared bases, and simple name -> FQNs.
-    let mut bases: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut by_simple: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for f in facts.iter().filter(|f| f.language == "java") {
-        for d in &f.classes {
-            bases.insert(d.class_qn.clone(), d.base_types.clone());
-            let simple = d.class_qn.rsplit('.').next().unwrap_or(&d.class_qn);
-            by_simple
-                .entry(simple.to_string())
-                .or_default()
-                .push(d.class_qn.clone());
-        }
-    }
-    let package = |qn: &str| {
-        qn.rsplit_once('.')
-            .map_or(String::new(), |(p, _)| p.to_string())
-    };
-    // The in-tree base a written base type names: exact, else same package,
-    // else the only class of that simple name.
-    let resolve_base = |from: &str, written: &str| -> Option<String> {
-        let written = written.split('<').next().unwrap_or(written).trim();
-        if bases.contains_key(written) {
-            return Some(written.to_string());
-        }
-        let simple = written.rsplit('.').next().unwrap_or(written);
-        let cands = by_simple.get(simple)?;
-        let pkg = package(from);
-        cands
-            .iter()
-            .find(|c| package(c) == pkg)
-            .or_else(|| (cands.len() == 1).then(|| &cands[0]))
-            .cloned()
-    };
-    let find = |class: &str, method: &str| -> Vec<CallableId> {
-        let mut cur = class.to_string();
-        let mut seen = BTreeSet::new();
-        for _ in 0..8 {
-            if let Some(ids) = members.get(&(cur.clone(), method.to_string())) {
-                return ids.clone();
-            }
-            if method == "<init>" || !seen.insert(cur.clone()) {
-                break;
-            }
-            let Some(next) = bases
-                .get(&cur)
-                .and_then(|b| b.iter().find_map(|w| resolve_base(&cur, w)))
-            else {
-                break;
-            };
-            cur = next;
-        }
-        Vec::new()
-    };
+    let members = JavaMembers::new(graph, facts);
+    let find = |class: &str, method: &str| members.find(class, method);
     let mut out = Vec::new();
     let mut seen: BTreeSet<(CallableId, String)> = BTreeSet::new();
     for comp in &cfg.components {

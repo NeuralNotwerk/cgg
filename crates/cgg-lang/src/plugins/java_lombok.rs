@@ -13,8 +13,11 @@
 //! wither `withX`, `@Accessors(fluent/prefix)`, builder class
 //! `<Type>Builder`, `@Singular` depluralization), and a member the class
 //! already declares (same name ignoring case, same parameter count) is
-//! never generated, as Lombok skips it. `lombok.config` is not read, and
-//! `@Delegate` (whose members come from another type) is not expanded.
+//! never generated, as Lombok skips it. The file's `lombok.config`
+//! defaults (`crate::lombok`) apply where no annotation says otherwise:
+//! accessor fluency and prefixes, `getter.noIsPrefix`, the builder class
+//! name. A `@Delegate` field is recorded (`DELEGATE_KIND` view refs) and
+//! expanded once every file is read ([`settle_delegates`]).
 //!
 //! An annotation counts only when the file imports it from `lombok`
 //! (`lombok.X`, `lombok.experimental.X` or `lombok.*`) or writes it
@@ -32,10 +35,16 @@ use tree_sitter::Node;
 
 /// Run after the Java walker: append the generated members of every
 /// class and record in the file.
-pub(super) fn synthesize(root: Node, src: &[u8], facts: &mut FileFacts) {
+pub(super) fn synthesize(
+    root: Node,
+    src: &[u8],
+    facts: &mut FileFacts,
+    cfg: &crate::lombok::LombokConfig,
+) {
     let imports = LombokImports::read(root, src);
     let mut cx = Cx {
         src,
+        cfg,
         imports,
         taken: facts.definitions.iter().map(|d| d.start_byte).collect(),
         spans: facts
@@ -51,10 +60,211 @@ pub(super) fn synthesize(root: Node, src: &[u8], facts: &mut FileFacts) {
             .map(|(i, _)| i as u32)
             .collect(),
         out: Vec::new(),
+        delegates: Vec::new(),
     };
     let mut scope = Vec::new();
     cx.walk(root, &mut scope);
     facts.definitions.extend(cx.out);
+    facts.view_refs.extend(cx.delegates);
+}
+
+/// The `view_refs` kind of a `@Delegate` field: `name` is the field's type,
+/// `detail` holds `class=` (the delegating class), `end=` (the field's end
+/// byte), `body=` (the class body's byte range), `head=` (the class's
+/// first byte), `len=` (the file's length), `types=` and `excludes=` (the
+/// annotation's lists).
+pub const DELEGATE_KIND: &str = "lombok-delegate";
+
+/// The attribute prefix naming the method a `@Delegate` member forwards to.
+pub const DELEGATE_TARGET_ATTR: &str = "lombok-delegate-to:";
+
+/// Expand every `@Delegate` field: the delegating class gets, as
+/// `derive:lombok.Delegate` members, each public instance method of the
+/// field's type (or of the annotation's `types`), its in-tree supertypes'
+/// included, minus those of `excludes` and those the class declares
+/// (same name and parameter count). Types outside the tree give nothing.
+/// Each member also carries `DELEGATE_TARGET_ATTR` + the qualified name of
+/// the method it forwards to, which `cgg_resolve` turns into the call
+/// Lombok's generated body makes (`return delegate.m(…)`).
+///
+/// Members sit at free bytes of the field, then of the class body outside
+/// every member, then of the class header, then anywhere in the file
+/// outside every definition: only a delegate type with more methods than
+/// the file has free bytes loses some.
+pub fn settle_delegates(facts: &mut [&mut FileFacts]) {
+    let has = |f: &FileFacts| f.view_refs.iter().any(|v| v.kind == DELEGATE_KIND);
+    if !facts.iter().any(|f| has(f)) {
+        return;
+    }
+    let field = |detail: &str, key: &str| -> String {
+        detail
+            .lines()
+            .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+            .unwrap_or("")
+            .to_string()
+    };
+    let arity = |sig: &str| -> usize {
+        let inner = sig
+            .find('(')
+            .and_then(|s| sig[s + 1..].rfind(')').map(|e| &sig[s + 1..s + 1 + e]))
+            .unwrap_or("")
+            .trim();
+        if inner.is_empty() {
+            0
+        } else {
+            let mut depth = 0i32;
+            1 + inner
+                .chars()
+                .filter(|c| {
+                    match c {
+                        '<' | '(' => depth += 1,
+                        '>' | ')' => depth -= 1,
+                        _ => {}
+                    }
+                    *c == ',' && depth == 0
+                })
+                .count()
+        }
+    };
+    // Type simple name -> (method name, signature, arity), and its bases.
+    let mut methods: std::collections::BTreeMap<
+        String,
+        Vec<(String, String, usize, String)>,
+    > = Default::default();
+    let mut bases: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for f in facts.iter().filter(|f| f.language == "java") {
+        for d in &f.definitions {
+            let Some((owner, _)) = d.qualified_name.rsplit_once('.') else {
+                continue;
+            };
+            let owner = owner.rsplit('.').next().unwrap_or(owner);
+            let instance = !d.signature_hint.contains("static ");
+            let public = matches!(d.vis, cgg_core::Vis::Public);
+            if d.variant == DefVariant::InherentMethod && instance && public {
+                methods.entry(owner.to_string()).or_default().push((
+                    d.simple_name.clone(),
+                    d.signature_hint.clone(),
+                    arity(&d.signature_hint),
+                    d.qualified_name.clone(),
+                ));
+            }
+        }
+        for c in &f.classes {
+            let simple = c.class_qn.rsplit('.').next().unwrap_or(&c.class_qn);
+            bases
+                .entry(simple.to_string())
+                .or_default()
+                .extend(c.base_types.iter().map(|b| {
+                    b.split('<')
+                        .next()
+                        .unwrap_or(b)
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(b)
+                        .trim()
+                        .to_string()
+                }));
+        }
+    }
+    let of_type = |ty: &str| -> Vec<(String, String, usize, String)> {
+        let mut out: Vec<(String, String, usize, String)> = Vec::new();
+        let mut todo = vec![ty.rsplit('.').next().unwrap_or(ty).to_string()];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(t) = todo.pop() {
+            if !seen.insert(t.clone()) || seen.len() > 16 {
+                continue;
+            }
+            for m in methods.get(&t).into_iter().flatten() {
+                if !out.iter().any(|(n, _, a, _)| *n == m.0 && *a == m.2) {
+                    out.push(m.clone());
+                }
+            }
+            todo.extend(bases.get(&t).into_iter().flatten().cloned());
+        }
+        out
+    };
+    for f in facts.iter_mut().filter(|f| f.language == "java" && has(f)) {
+        let refs: Vec<cgg_core::ViewRef> = f
+            .view_refs
+            .iter()
+            .filter(|v| v.kind == DELEGATE_KIND)
+            .cloned()
+            .collect();
+        let mut taken: HashSet<u32> =
+            f.definitions.iter().map(|d| d.start_byte).collect();
+        let spans: Vec<(u32, u32)> = f
+            .definitions
+            .iter()
+            .filter(|d| d.end_byte > d.start_byte)
+            .map(|d| (d.start_byte, d.end_byte))
+            .collect();
+        for v in refs {
+            let class = field(&v.detail, "class");
+            let end: u32 = field(&v.detail, "end").parse().unwrap_or(v.site_byte);
+            let types = field(&v.detail, "types");
+            let types: Vec<String> = if types.is_empty() {
+                vec![v.name.clone()]
+            } else {
+                types.split(',').map(str::to_string).collect()
+            };
+            let excluded: Vec<(String, usize)> = field(&v.detail, "excludes")
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .flat_map(|t| of_type(t).into_iter().map(|(n, _, a, _)| (n, a)))
+                .collect();
+            let declared: Vec<(String, usize)> = f
+                .definitions
+                .iter()
+                .filter(|d| {
+                    d.qualified_name
+                        .rsplit_once('.')
+                        .is_some_and(|(o, _)| o == class)
+                })
+                .map(|d| (d.simple_name.to_lowercase(), arity(&d.signature_hint)))
+                .collect();
+            let body: Option<(u32, u32)> = field(&v.detail, "body")
+                .split_once('-')
+                .and_then(|(s, e)| Some((s.parse().ok()?, e.parse().ok()?)));
+            let head: u32 = field(&v.detail, "head").parse().unwrap_or(0);
+            let len: u32 = field(&v.detail, "len").parse().unwrap_or(0);
+            // Free bytes: the field's own, the class body's, the class
+            // header's, then the file's.
+            let mut free = (v.site_byte..end)
+                .chain(body.map_or(0..0, |(s, e)| s + 1..e))
+                .chain(head..body.map_or(head, |(s, _)| s))
+                .chain(0..len);
+            for (name, sig, a, target) in types.iter().flat_map(|t| of_type(t)) {
+                if excluded.contains(&(name.clone(), a))
+                    || declared.contains(&(name.to_lowercase(), a))
+                {
+                    continue;
+                }
+                let Some(byte) = free.by_ref().find(|b| {
+                    !taken.contains(b) && !spans.iter().any(|&(s, e)| s <= *b && *b < e)
+                }) else {
+                    break;
+                };
+                taken.insert(byte);
+                f.definitions.push(DefRecord {
+                    simple_name: name.clone(),
+                    qualified_name: format!("{class}.{name}"),
+                    variant: DefVariant::InherentMethod,
+                    start_line: v.site_line,
+                    end_line: v.site_line,
+                    start_byte: byte,
+                    end_byte: byte,
+                    signature_hint: sig,
+                    visibility: String::new(),
+                    vis: cgg_core::Vis::Public,
+                    attributes: vec![
+                        "derive:lombok.Delegate".into(),
+                        format!("{DELEGATE_TARGET_ATTR}{target}"),
+                    ],
+                    ..Default::default()
+                });
+            }
+        }
+    }
 }
 
 /// Which Lombok annotation names the file may use unqualified.
@@ -212,7 +422,9 @@ struct Accessors {
 }
 
 impl Accessors {
-    fn from(ann: Option<&Ann>) -> Option<Self> {
+    /// An `@Accessors`'s settings, each key it leaves out taken from the
+    /// file's `lombok.config`.
+    fn from(ann: Option<&Ann>, cfg: &crate::lombok::LombokConfig) -> Option<Self> {
         let a = ann?;
         let prefixes = a
             .arg("prefix")
@@ -223,11 +435,21 @@ impl Accessors {
                     .filter(|s| !s.is_empty())
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| cfg.prefixes.clone());
         Some(Accessors {
-            fluent: a.flag("fluent"),
+            fluent: a
+                .arg("fluent")
+                .map_or(cfg.fluent.unwrap_or(false), |v| v == "true"),
             prefixes,
         })
+    }
+
+    /// The settings with no `@Accessors` in force: the config's.
+    fn configured(cfg: &crate::lombok::LombokConfig) -> Self {
+        Accessors {
+            fluent: cfg.fluent.unwrap_or(false),
+            prefixes: cfg.prefixes.clone(),
+        }
     }
 
     /// The field name with a configured prefix removed; `None` when
@@ -274,6 +496,8 @@ impl Field {
 
 struct Cx<'a> {
     src: &'a [u8],
+    /// The file's `lombok.config` defaults.
+    cfg: &'a crate::lombok::LombokConfig,
     imports: LombokImports,
     /// Start bytes already used by a definition of this file.
     taken: HashSet<u32>,
@@ -283,6 +507,8 @@ struct Cx<'a> {
     /// Byte offsets of every newline, for line numbers.
     lines: Vec<u32>,
     out: Vec<DefRecord>,
+    /// `@Delegate` fields, for [`settle_delegates`].
+    delegates: Vec<cgg_core::ViewRef>,
 }
 
 /// What one generated member needs.
@@ -689,7 +915,7 @@ impl<'a> Cx<'a> {
         };
         let value = cls("Value");
         let data = cls("Data");
-        let class_acc = Accessors::from(cls("Accessors"));
+        let class_acc = Accessors::from(cls("Accessors"), self.cfg);
         let mut want: Vec<Member> = Vec::new();
         let add = |declared: &mut HashSet<(String, usize)>,
                    want: &mut Vec<Member>,
@@ -734,14 +960,49 @@ impl<'a> Cx<'a> {
                 .unwrap_or_default()
         };
 
+        // `@Delegate` fields: expanded once every file is read.
+        for f in fields.iter().filter(|f| f.ann("Delegate").is_some()) {
+            let ann = f.ann("Delegate");
+            let list = |key: &str| -> String {
+                ann.and_then(|a| a.arg(key))
+                    .map(|v| {
+                        v.trim_matches(|c| c == '{' || c == '}')
+                            .split(',')
+                            .map(|s| s.trim().trim_end_matches(".class").trim())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.split('<').next().unwrap_or(s).to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default()
+            };
+            let ty = f.ty.split('<').next().unwrap_or(&f.ty).trim().to_string();
+            self.delegates.push(cgg_core::ViewRef {
+                kind: DELEGATE_KIND.into(),
+                name: ty,
+                site_line: self.line_of(f.range.0),
+                site_byte: f.range.0,
+                detail: format!(
+                    "class={qn}\nend={}\nbody={}-{}\nhead={}\nlen={}\ntypes={}\nexcludes={}",
+                    f.range.1,
+                    body.start_byte(),
+                    body.end_byte(),
+                    node.start_byte(),
+                    self.src.len(),
+                    list("types"),
+                    list("excludes")
+                ),
+            });
+        }
+
         // Accessors and withers, field by field.
         for f in fields
             .iter()
             .filter(|f| !f.is_static && (!f.name.starts_with('$') || !f.anns.is_empty()))
         {
-            let acc = Accessors::from(f.ann("Accessors"))
+            let acc = Accessors::from(f.ann("Accessors"), self.cfg)
                 .or_else(|| class_acc.clone())
-                .unwrap_or_default();
+                .unwrap_or_else(|| Accessors::configured(self.cfg));
             let Some(base) = acc.base(&f.name) else {
                 continue;
             };
@@ -779,7 +1040,7 @@ impl<'a> Cx<'a> {
             if getter {
                 let gname = if acc.fluent {
                     base.clone()
-                } else if f.is_boolean() {
+                } else if f.is_boolean() && !self.cfg.no_is_prefix {
                     if bool_is {
                         base.clone()
                     } else {
@@ -1103,9 +1364,9 @@ impl<'a> Cx<'a> {
                 let props = all_args
                     .iter()
                     .map(|f| {
-                        let acc = Accessors::from(f.ann("Accessors"))
+                        let acc = Accessors::from(f.ann("Accessors"), self.cfg)
                             .or_else(|| class_acc.clone())
-                            .unwrap_or_default();
+                            .unwrap_or_else(|| Accessors::configured(self.cfg));
                         let base = acc.base(&f.name).unwrap_or_else(|| f.name.clone());
                         (base, f.ty.clone(), f.ann("Singular").cloned())
                     })
@@ -1152,7 +1413,7 @@ impl<'a> Cx<'a> {
         for (ann, props, built, is_super) in builders {
             let bclass = ann
                 .string("builderClassName")
-                .unwrap_or_else(|| format!("{built}Builder"));
+                .unwrap_or_else(|| self.cfg.builder_class_for(&built));
             let bqn = format!("{qn}.{bclass}");
             let attr = if is_super { "SuperBuilder" } else { "Builder" };
             let bvis = vis_of(Some(&ann));
@@ -1448,7 +1709,12 @@ mod tests {
             std::path::PathBuf::from("X.java"),
             "java",
         );
-        synthesize(tree.root_node(), src.as_bytes(), &mut facts);
+        synthesize(
+            tree.root_node(),
+            src.as_bytes(),
+            &mut facts,
+            &crate::lombok::LombokConfig::default(),
+        );
         facts.definitions
     }
 

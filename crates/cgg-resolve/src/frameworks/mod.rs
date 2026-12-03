@@ -28,10 +28,15 @@ pub use cgg_core::frameworks::rules;
 
 pub mod angularjs;
 pub mod aspnet;
+pub mod csharp_di;
 pub mod deploy;
 pub mod haml;
 pub mod inversify;
+pub mod jinja;
+pub mod jsp_tags;
+pub mod lombok;
 pub mod salesforce;
+pub mod shared_state;
 pub mod spring;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -239,6 +244,7 @@ pub fn detect_with_templates(
     entries.extend(angularjs::entries(graph, facts, ng_templates));
     // Servlets, filters, listeners, beans and interceptors named in XML.
     entries.extend(spring::xml_entries(graph, facts, spring_cfg));
+    entries.extend(csharp_di::entries(graph, facts));
 
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);

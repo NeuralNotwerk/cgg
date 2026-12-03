@@ -111,6 +111,24 @@ pub const CLOJURE_DEFN_MACRO_NAMES: &[&str] = &["defn", "defn-", "defmethod"];
 /// implementation of an rpc (`descriptor::link_descriptors`). A marker
 /// ending in `.` matches anywhere in the file name (`.pb.` covers
 /// `x.pb.go`, `x_grpc.pb.go`, `x.pb.cc`, `x.pb.h`), any other at its end.
+/// Libraries that turn a web application into a Lambda handler
+/// (`module.exports.handler = serverless(app)`, `handler = Mangum(app)`):
+/// a deployed handler written in a file importing one is served by the
+/// application's routes, which the web framework's rule enumerates.
+pub const LAMBDA_HTTP_ADAPTERS: &[&str] = &[
+    "serverless-http",
+    "@vendia/serverless-express",
+    "@codegenie/serverless-express",
+    "aws-serverless-express",
+    "@fastify/aws-lambda",
+    "aws-lambda-fastify",
+    "@h4ad/serverless-adapter",
+    "mangum",
+    "apig_wsgi",
+    "serverless_wsgi",
+    "awsgi",
+];
+
 pub const GRPC_GENERATED_FILE_MARKERS: &[&str] = &[
     ".pb.",
     "_pb2.py",
@@ -1041,6 +1059,60 @@ pub const SPECS: &[RuleSpec] = &[
             "onChooseSuggestion",
             "selectSuggestion",
             "onTrigger",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Lightning Web Components: the lifecycle callbacks the LWC engine
+    // calls on a component, and `@api` members a parent component calls
+    // (root marks only; template handlers and `@wire` members are read
+    // from the bundle by `frameworks::salesforce`).
+    RuleSpec {
+        id: "lwc",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["lwc"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["api"],
+        registrars: NONE,
+        base_types: &["LightningElement"],
+        methods: &[
+            "render",
+            "connectedCallback",
+            "disconnectedCallback",
+            "renderedCallback",
+            "errorCallback",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Lightning Web Components: the lifecycle callbacks the LWC engine
+    // calls on a component, and `@api` members a parent component calls
+    // (root marks only; template handlers and `@wire` members are read
+    // from the bundle by `frameworks::salesforce`).
+    RuleSpec {
+        id: "lwc",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["lwc"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["api"],
+        registrars: NONE,
+        base_types: &["LightningElement"],
+        methods: &[
+            "render",
+            "connectedCallback",
+            "disconnectedCallback",
+            "renderedCallback",
+            "errorCallback",
         ],
         string_targets: false,
         node: false,

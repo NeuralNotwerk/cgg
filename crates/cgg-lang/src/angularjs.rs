@@ -382,6 +382,12 @@ const EVENT_DIRECTIVES: &[&str] = &[
     "ng-bind-html",
 ];
 
+/// Whether a template path is Pug (or its old name, Jade): attributes are
+/// written in a list, `button(ng-click="save()", type="submit")`.
+pub fn is_pug(path: &str) -> bool {
+    path.ends_with(".pug") || path.ends_with(".jade")
+}
+
 /// Whether a file could be an AngularJS template.
 pub fn is_template_candidate(head: &[u8]) -> bool {
     head.windows(3).any(|w| w == b"ng-")
@@ -390,6 +396,7 @@ pub fn is_template_candidate(head: &[u8]) -> bool {
 /// Read a template's bindings (attribute values of [`EVENT_DIRECTIVES`],
 /// also written `data-ng-…`).
 pub fn read_template(path: &str, src: &[u8]) -> Option<Template> {
+    let pug = is_pug(path);
     let text = String::from_utf8_lossy(src);
     let mut t = Template {
         path: path.to_string(),
@@ -399,7 +406,8 @@ pub fn read_template(path: &str, src: &[u8]) -> Option<Template> {
     let mut i = 0;
     while let Some(p) = text[i..].find("ng-").map(|p| p + i) {
         i = p + 3;
-        // An attribute name: preceded by space or `data-`/`x-`.
+        // An attribute name: preceded by space or `data-`/`x-`, or in a
+        // Pug attribute list, by `(` or `,`.
         let start = if text[..p].ends_with("data-") {
             p - 5
         } else if text[..p].ends_with("x-") {
@@ -407,7 +415,10 @@ pub fn read_template(path: &str, src: &[u8]) -> Option<Template> {
         } else {
             p
         };
-        if start == 0 || !bytes[start - 1].is_ascii_whitespace() {
+        if start == 0
+            || !(bytes[start - 1].is_ascii_whitespace()
+                || pug && matches!(bytes[start - 1], b'(' | b','))
+        {
             continue;
         }
         let name: String = text[p..]
@@ -583,5 +594,14 @@ mod tests {
         );
         assert_eq!(called_methods("open('a(b)', $event)"), ["open"]);
         assert_eq!(camel("phone-detail"), "phoneDetail");
+        let p = read_template(
+            "v/list.pug",
+            b"div(ng-controller=\"ListCtrl\")\n  button(type=\"button\", ng-click=\"refresh()\") Go\n",
+        )
+        .unwrap();
+        assert_eq!(p.controllers, [("ListCtrl".to_string(), 1)]);
+        assert_eq!(p.bindings[0].line, 2);
+        // `(` before an attribute counts only in Pug.
+        assert!(read_template("t.html", b"<p>(ng-click=\"x()\")</p>").is_none());
     }
 }

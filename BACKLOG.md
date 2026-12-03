@@ -3567,18 +3567,18 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 
 | Item | Scope | Release class | Status |
 | --- | --- | --- | --- |
-| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | JSP done (60e26683); ERB done (`cgg_lang::erb`, `rails-partial` edges; HAML/ERB view method renamed `_render_template`); EEx/HEEx done (`cgg_lang::eex`, Phoenix view scope, `phoenix-render`); TLD tag classes, Jinja open |
-| P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | done; LWC `@wire` on class fields open |
-| P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | done (rule 7893004d; Razor `.cshtml` rewrite and `View()` dispatch edges); Autofac/Unity/Ninject DI (P2) open |
+| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | Jinja/Django templates done (`cgg_lang::jinja`, `jinja-render`/`-include`/`-macro`); JSP done (60e26683); ERB done (`cgg_lang::erb`, `rails-partial` edges; HAML/ERB view method renamed `_render_template`); EEx/HEEx done (`cgg_lang::eex`, Phoenix view scope, `phoenix-render`); TLD tag classes, Jinja open |
+| P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | done; LWC templates, `@wire` (fields and methods) and lifecycle done |
+| P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | done (rule 7893004d; Razor `.cshtml` rewrite and `View()` dispatch edges); Autofac/Unity/Ninject DI done, with MS.DI (`frameworks::csharp_di`) |
 | P3-0 | Private RPC user-rule docs | docs | done (7893004d) |
-| P1-1 | Lombok synthetic members | patch | done (24468a55), plus records, Kotlin/Scala/C#/Groovy generated members; `lombok.config`, `@Delegate` open |
-| P1-2 | Lambda handlers in SAM/CFN/serverless.yml | minor (new config read) | done; Express-wrapping adapters open |
+| P1-1 | Lombok synthetic members | patch | done (24468a55), plus records, Kotlin/Scala/C#/Groovy generated members; `lombok.config` defaults and `@Delegate` expansion done |
+| P1-2 | Lambda handlers in SAM/CFN/serverless.yml | minor (new config read) | done; Express-wrapping adapters done (`rules::LAMBDA_HTTP_ADAPTERS`: routes are the entries, adapter a coverage row) |
 | P1-3 | Spring MVC view and exception dispatch | minor (XML read) | views and errors done; XML beans, interceptors, `web.xml` servlets/filters/listeners done (`frameworks::spring::xml_entries`) |
 | P1-4 | AWS SSM documents | minor (embedded parse) | done (`cgg_lang::ssm`, `aws-ssm` entries) |
-| P1-5 | SQL procedural code | minor (language) | done (48th language `sql`; shell callers `db2 -tvf`/`psql -f`/`sqlcmd -i` → P3 externals; `.sqc` embedded SQL open) |
-| P1-6 | AngularJS 1.x, HAML/Pug | rule: patch; HAML: minor | registrations done (8200a4ec); DI, routes, templates done (`frameworks::angularjs`); HAML done (`cgg_lang::haml`); Pug open |
-| P2-1 | React function components | patch | JSX calls done (8f0668f8); `on*` props, hooks, HTML sinks open |
-| P2-2 | Shared-state edges (opt-in) | minor (new flag) | open |
+| P1-5 | SQL procedural code | minor (language) | done (48th language `sql`; shell callers `db2 -tvf`/`psql -f`/`sqlcmd -i` → P3 externals; `.sqc`/`.pgc` embedded SQL done (`cgg_lang::embedded_sql`, `embedded-sql` FFI edges)) |
+| P1-6 | AngularJS 1.x, HAML/Pug | rule: patch; HAML: minor | registrations done (8200a4ec); DI, routes, templates done (`frameworks::angularjs`); HAML done (`cgg_lang::haml`); Pug templates read for AngularJS bindings (`angularjs::is_pug`) |
+| P2-1 | React function components | patch | JSX calls done (8f0668f8); `on*` props (reference edges) and hook bodies verified; HTML sinks done (`cgg_lang::html_sinks`) |
+| P2-2 | Shared-state edges (opt-in) | minor (new flag) | done (`--shared-state-edges`: react-query keys, Redux types/slices, saga takes) |
 | P2-3 | Starlette, Tornado, Jupyter, Next.js, inversify, Java initializers, GWT | patch | Starlette, Tornado, Jupyter, Next.js, initializers done; inversify done (`frameworks::inversify`); GWT done (`gwt`, `gwt-uibinder`, `gwt-rpc` rows) |
 | P3 | Externals attribution for JS/TS/C# | patch | open |
 
@@ -3590,8 +3590,13 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
   app-eddi-quarkus once initializer blocks removed a spurious doubt).
 - **AngularJS DI and templates.** `['Phone', fn]` → the `factory('Phone')`,
   `$routeProvider.when` → component, `ng-click` in templates, HAML/Pug.
-- **JSP TLD tag classes.** A taglib `uri` tag's `<tag-class>` handler
-  (`doTag`/`doStartTag`/`doEndTag`) is not linked; only `tagdir` tag files.
+- **JSP TLD tag classes.** Done: `frameworks::jsp_tags` links a `uri`
+  taglib tag to its `<tag-class>` handler's setters and lifecycle.
+- **Inherited field types (Java).** A `protected` field a class inherits
+  (`BaseResource.datasetService`, used as `datasetService.delete()` in a
+  subclass) is not typed in the subclass, so the call falls to by-name
+  fan-out; after `@Delegate` expansion added same-named members it is
+  `fanout-cap-exceeded` (app-marquez-dropwizard, 34 sites).
 
 ## Process
 

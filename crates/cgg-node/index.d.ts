@@ -212,6 +212,11 @@ export interface AnalyzeOptions {
    * default.
    */
   propertyEdges?: boolean
+  /**
+   * Link store writers to readers of the same key (react-query keys,
+   * Redux action types). Off by default.
+   */
+  sharedStateEdges?: boolean
 }
 
 /**

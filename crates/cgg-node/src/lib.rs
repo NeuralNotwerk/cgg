@@ -117,6 +117,9 @@ pub struct AnalyzeOptions {
     /// Emit edges for attribute reads that run a property getter. Off by
     /// default.
     pub property_edges: Option<bool>,
+    /// Link store writers to readers of the same key (react-query keys,
+    /// Redux action types). Off by default.
+    pub shared_state_edges: Option<bool>,
 }
 
 /// One callable in the graph.
@@ -336,6 +339,7 @@ fn build_options(
         allow_dirs: o.allow_dirs.unwrap_or_default(),
         module_scope_calls: o.module_scope_calls.unwrap_or(false),
         property_edges: o.property_edges.unwrap_or(false),
+        shared_state_edges: o.shared_state_edges.unwrap_or(false),
         externals: match o.externals {
             None | Some(Either3::A(false)) => None,
             Some(Either3::A(true)) => Some(cgg_core::ExternalsSpec::default()),

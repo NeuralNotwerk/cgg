@@ -442,6 +442,17 @@ pub struct Cli {
     #[arg(long = "property-edges", action = ArgAction::SetTrue)]
     pub property_edges: bool,
 
+    /// Link code that writes a shared store to the code reading the same
+    /// key, where no call exists between them (JavaScript/TypeScript):
+    /// TanStack/react-query `setQueryData`/`invalidateQueries` to the
+    /// `useQuery` of that key, Redux `dispatch({type})` and action
+    /// creators to the reducer `case` and `createSlice` reducer handling
+    /// the type, and redux-saga `takeEvery(type, saga)` sagas. Edges are
+    /// `ref`, `low`, resolver `shared-state`; keys are compared as
+    /// written. Off by default.
+    #[arg(long = "shared-state-edges", action = ArgAction::SetTrue)]
+    pub shared_state_edges: bool,
+
     /// Report callables that nothing in the analyzed source appears to
     /// call, marking them `unreferenced` in the normal graph output.
     ///

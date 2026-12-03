@@ -312,10 +312,25 @@ pub fn entries(
     }
     for t in templates {
         let mut ctrls: Vec<CallableId> = Vec::new();
+        // A Pug template is served compiled: `x.pug` answers `x.html`
+        // (and the extension-less `x` a server renders).
+        let pug_stem = t
+            .path
+            .strip_suffix(".pug")
+            .or_else(|| t.path.strip_suffix(".jade"));
+        let names_template = |url: &str| {
+            let hit = |p: &str| p == url || p.ends_with(&format!("/{url}"));
+            hit(&t.path)
+                || pug_stem.is_some_and(|s| {
+                    hit(s)
+                        || url
+                            .strip_suffix(".html")
+                            .is_some_and(|u| s == u || s.ends_with(&format!("/{u}")))
+                })
+        };
         for (url, hs) in &rendered_by {
             let url = url.trim_start_matches("./").trim_start_matches('/');
-            if !url.is_empty() && (t.path == url || t.path.ends_with(&format!("/{url}")))
-            {
+            if !url.is_empty() && names_template(url) {
                 ctrls.extend(hs);
             }
         }

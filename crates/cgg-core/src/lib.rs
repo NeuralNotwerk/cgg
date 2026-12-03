@@ -110,6 +110,10 @@ pub const ERB_CLASS_PREFIX: &str = "Erb_";
 /// function is [`HAML_VIEW_METHOD`] too.
 pub const EEX_CLASS_PREFIX: &str = "Eex_";
 
+/// Name prefix of the Python function a Jinja or Django template is read
+/// as (`cgg_lang::jinja`): `Jinja_<file name>`.
+pub const JINJA_FUNCTION_PREFIX: &str = "Jinja_";
+
 /// The Ruby view classes the template rewrites make (HAML, ERB).
 pub const RUBY_VIEW_CLASS_PREFIXES: &[&str] = &[HAML_CLASS_PREFIX, ERB_CLASS_PREFIX];
 

@@ -867,6 +867,7 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
     guess_unique_names = false,
     module_scope_calls = false,
     property_edges = false,
+    shared_state_edges = false,
     entry_nodes = true,
     test_entries = true,
     include_tests = false,
@@ -908,6 +909,7 @@ fn analyze(
     guess_unique_names: bool,
     module_scope_calls: bool,
     property_edges: bool,
+    shared_state_edges: bool,
     entry_nodes: bool,
     test_entries: bool,
     include_tests: bool,
@@ -967,6 +969,7 @@ fn analyze(
         guess_unique_names,
         module_scope_calls,
         property_edges,
+        shared_state_edges,
         // The one inversion, done here so it is done exactly once.
         no_entry_nodes: !entry_nodes,
         no_test_entries: !test_entries,

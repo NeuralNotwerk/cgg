@@ -40,6 +40,22 @@ pub struct Unmatched {
     pub source: &'static str,
     pub template: String,
     pub handler: String,
+    /// The handler's file wraps a web application with this adapter
+    /// (`rules::LAMBDA_HTTP_ADAPTERS`): its routes are the entries.
+    pub adapter: Option<String>,
+}
+
+/// The adapter a handler file imports, if any: the module path as
+/// written, or its first segment (`mangum.adapter`).
+fn adapter_of(f: &cgg_core::FileFacts) -> Option<String> {
+    f.imports.iter().find_map(|i| {
+        let p = i.path.trim_matches(|c| c == '\'' || c == '"');
+        let head = p.split(['.', '/']).next().unwrap_or(p);
+        cgg_core::frameworks::rules::LAMBDA_HTTP_ADAPTERS
+            .iter()
+            .find(|a| **a == p || (!a.starts_with('@') && **a == head))
+            .map(|a| a.to_string())
+    })
 }
 
 /// The entries `templates` name, and the handlers that name nothing.
@@ -88,6 +104,12 @@ pub fn entries(
             .or_default()
             .push(*id);
     }
+    let adapters: BTreeMap<String, String> = facts
+        .iter()
+        .filter_map(|f| {
+            Some((f.path.to_string_lossy().replace('\\', "/"), adapter_of(f)?))
+        })
+        .collect();
     let mut out = Vec::new();
     let mut unmatched = Vec::new();
     for t in templates {
@@ -100,10 +122,18 @@ pub fn entries(
             };
             if targets.is_empty() {
                 if !skipped_runtime(&h.runtime) {
+                    let adapter = (h.source != "aws-ssm")
+                        .then(|| {
+                            module_files(h, dir)
+                                .iter()
+                                .find_map(|p| adapters.get(p).cloned())
+                        })
+                        .flatten();
                     unmatched.push(Unmatched {
                         source: h.source,
                         template: t.path.clone(),
                         handler: h.handler.clone(),
+                        adapter,
                     });
                 }
                 continue;
@@ -239,7 +269,46 @@ fn resolve(
         return by_qn.get(qn.as_str()).cloned().unwrap_or_default();
     }
     // `path/file.export`: the export after the last dot.
-    let Some((module, export)) = h.handler.rsplit_once('.') else {
+    let Some((_, export)) = h.handler.rsplit_once('.') else {
+        return Vec::new();
+    };
+    for path in module_files(h, dir) {
+        let stem = path.rsplit_once('.').map_or(path.as_str(), |(s, _)| s);
+        let local = renamed
+            .get(&(path.clone(), export.to_string()))
+            .map_or(export, String::as_str);
+        if let Some(ids) = by_file.get(&(path.as_str(), local)) {
+            // A top-level export: no owner, or the file's own module
+            // name as owner. A same-named method of a class is not.
+            let top: Vec<CallableId> = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    graph.callables.get(id).is_some_and(|c| {
+                        let owner =
+                            crate::names::owner_from_qn(&c.qualified_name).unwrap_or("");
+                        let file_stem = stem.rsplit('/').next().unwrap_or(stem);
+                        owner.is_empty()
+                            || owner == file_stem
+                            || owner.ends_with(&format!(".{file_stem}"))
+                    })
+                })
+                .collect();
+            let chosen = if top.is_empty() { ids.clone() } else { top };
+            if !chosen.is_empty() {
+                return chosen;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// The files a `path/file.export` handler may name, in the order tried:
+/// each module spelling under the code directory, with each extension
+/// the runtime reads.
+fn module_files(h: &DeployHandler, dir: &str) -> Vec<String> {
+    let rt = h.runtime.as_str();
+    let Some((module, _)) = h.handler.rsplit_once('.') else {
         return Vec::new();
     };
     let base = [dir, h.code_dir.as_str()]
@@ -269,37 +338,10 @@ fn resolve(
     } else {
         &["js", "mjs", "cjs", "ts", "mts", "cts", "py", "rb"]
     };
-    for stem in &stems {
-        for ext in exts {
-            let path = format!("{stem}.{ext}");
-            let local = renamed
-                .get(&(path.clone(), export.to_string()))
-                .map_or(export, String::as_str);
-            if let Some(ids) = by_file.get(&(path.as_str(), local)) {
-                // A top-level export: no owner, or the file's own module
-                // name as owner. A same-named method of a class is not.
-                let top: Vec<CallableId> = ids
-                    .iter()
-                    .copied()
-                    .filter(|id| {
-                        graph.callables.get(id).is_some_and(|c| {
-                            let owner = crate::names::owner_from_qn(&c.qualified_name)
-                                .unwrap_or("");
-                            let file_stem = stem.rsplit('/').next().unwrap_or(stem);
-                            owner.is_empty()
-                                || owner == file_stem
-                                || owner.ends_with(&format!(".{file_stem}"))
-                        })
-                    })
-                    .collect();
-                let chosen = if top.is_empty() { ids.clone() } else { top };
-                if !chosen.is_empty() {
-                    return chosen;
-                }
-            }
-        }
-    }
-    Vec::new()
+    stems
+        .iter()
+        .flat_map(|stem| exts.iter().map(move |ext| format!("{stem}.{ext}")))
+        .collect()
 }
 
 /// The coverage rows for template entries: one per (template kind,
@@ -344,11 +386,54 @@ pub fn add_coverage(
                 entries: n,
             });
     }
+    // A handler wrapping a web application is served by its routes: a
+    // gap only when the run enumerated no route at all.
+    let routes = entries.iter().any(|e| {
+        e.kind == TrustKind::Network
+            && !matches!(
+                e.framework.as_str(),
+                "serverless" | "aws-sam" | "aws-cloudformation"
+            )
+    });
+    let mut wrapped: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
     let mut gaps: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for u in unmatched {
+        if let Some(a) = &u.adapter {
+            let w = wrapped.entry(a.clone()).or_default();
+            w.0 += 1;
+            if !routes {
+                w.1.push(format!("{} in {}", u.handler, u.template));
+            }
+            continue;
+        }
         gaps.entry(u.source)
             .or_default()
             .push(format!("{} in {}", u.handler, u.template));
+    }
+    for (adapter, (n, list)) in wrapped {
+        if list.is_empty() {
+            // Served by the routes the web framework's rule enumerated.
+            cov.recognised
+                .push(cgg_core::frameworks::RecognisedFramework {
+                    id: adapter,
+                    language: "config".to_string(),
+                    kind: TrustKind::Network,
+                    entries: n,
+                });
+            continue;
+        }
+        let shown: Vec<&str> = list.iter().take(8).map(String::as_str).collect();
+        cov.seen_no_rules.push(cgg_core::frameworks::SeenFramework {
+            id: adapter.clone(),
+            language: "config".to_string(),
+            files: list.len() as u32,
+            reason: format!(
+                "{} Lambda handler(s) wrap a web application with {adapter}, whose routes are the entry points, but no route of any web framework was found: {}{}. Treat each route as an entry point by hand.",
+                list.len(),
+                shown.join(", "),
+                if list.len() > shown.len() { ", …" } else { "" }
+            ),
+        });
     }
     for (source, list) in gaps {
         let shown: Vec<&str> = list.iter().take(8).map(String::as_str).collect();

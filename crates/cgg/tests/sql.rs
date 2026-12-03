@@ -101,3 +101,47 @@ fn procedures_link_across_files_and_scripts() {
         "{e:?}"
     );
 }
+
+#[test]
+fn embedded_sql_hosts_call_procedures() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "db/procs.db2",
+        "CREATE PROCEDURE MEDIAN_SAL (OUT m DOUBLE)\nLANGUAGE SQL\nBEGIN\n  SET m = 0;\nEND@\n",
+    );
+    write(
+        d,
+        "app/client.sqc",
+        "#include <stdio.h>\nEXEC SQL INCLUDE SQLCA;\n\
+         static void helper(void) { puts(\"x\"); }\n\
+         int run_median(void)\n{\n  EXEC SQL BEGIN DECLARE SECTION;\n    double m;\n  EXEC SQL END DECLARE SECTION;\n\
+         \x20 helper();\n  EXEC SQL CALL median_sal(:m);\n  EXEC SQL CALL SYSPROC.ADMIN_CMD('x');\n  return 0;\n}\n\
+         int run_dyn(char *stmt)\n{\n  EXEC SQL PREPARE s1 FROM :stmt;\n  EXEC SQL EXECUTE s1;\n  return 0;\n}\n",
+    );
+    let g = graph(d, &[]);
+    let e = edges(&g);
+    assert!(
+        e.contains(&("run_median".into(), "MEDIAN_SAL".into())),
+        "{e:?}"
+    );
+    assert!(e.contains(&("run_median".into(), "helper".into())), "{e:?}");
+    assert_eq!(
+        e.iter().filter(|(s, _)| s == "run_median").count(),
+        2,
+        "a system procedure binds nothing: {e:?}"
+    );
+    let dynamic: Vec<&str> = g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|c| {
+            c["attributes"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == "dynamic-sql"))
+        })
+        .filter_map(|c| c["qualified_name"].as_str())
+        .collect();
+    assert_eq!(dynamic, vec!["run_dyn"]);
+}

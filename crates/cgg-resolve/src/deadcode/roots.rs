@@ -1160,7 +1160,16 @@ pub(crate) fn discover(
             && node.simple_name == cgg_core::HAML_VIEW_METHOD
             && crate::names::owner_from_qn(&node.qualified_name)
                 .is_some_and(|o| o.starts_with(cgg_core::EEX_CLASS_PREFIX));
+        // A Jinja/Django template's function (`cgg_lang::jinja`): the
+        // template engine renders it.
+        let jinja_template = lang == "python"
+            && node.start_line == 1
+            && node
+                .simple_name
+                .starts_with(cgg_core::JINJA_FUNCTION_PREFIX)
+            && node.qualified_name.rsplit('.').next() == Some(node.simple_name.as_str());
         if lifecycle.contains(&node.simple_name.as_str())
+            || jinja_template
             || static_ctor
             || jsp_page
             || razor_view

@@ -134,7 +134,7 @@ REPOS=(
 #                          with a variable path). These are the ones to
 #                          fix; the marker is a to-do, not an excuse.
 APPS=(
-    "app-npsp-apex|https://github.com/SalesforceFoundation/NPSP.git|apex-async,apex-aura,apex-invocable,apex-schedulable,apex-test,apex-trigger,apex-webservice,jest,py-unittest"
+    "app-npsp-apex|https://github.com/SalesforceFoundation/NPSP.git|apex-async,apex-aura,apex-invocable,apex-schedulable,apex-test,apex-trigger,apex-webservice,jest,lwc,py-unittest"
     "app-fastapi-dispatch|https://github.com/Netflix/dispatch.git|click,fastapi,py-signal,pydantic,slack-bolt,~py-context-manager,~py-threading,~py-unittest,~react,starlette"
     "app-django-netbox|https://github.com/netbox-community/netbox.git|django,django-admin,django-hooks,django-lifecycle,drf-serializers,py-unittest,rq,strawberry,~py-argparse,~py-context-manager,~py-threading"
     "app-flaskbb-flask|https://github.com/flaskbb/flaskbb.git|celery,click,flask,~py-context-manager,sqlalchemy-events"

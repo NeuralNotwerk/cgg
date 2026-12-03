@@ -203,3 +203,93 @@ fn visualforce_and_aura() {
         "{edges:?}"
     );
 }
+
+/// An LWC bundle: a template `on…={handler}` is a ui entry on the
+/// component's method, an `@wire(apexMethod)` member an `lwc-wire` entry on
+/// the Apex method (and on the member when it is a method), and the LWC
+/// lifecycle callbacks and `@api` methods are live.
+#[test]
+fn lwc_templates_wires_and_lifecycle() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "force-app/main/default/classes/Ctl.cls",
+        "public with sharing class Ctl {\n\
+         \x20 @AuraEnabled(cacheable=true) public static List<String> rows() { return null; }\n\
+         \x20 @AuraEnabled(cacheable=true) public static String one(String id) { return null; }\n}\n",
+    );
+    let dir = "force-app/main/default/lwc/rowList";
+    write(
+        tmp.path(),
+        &format!("{dir}/rowList.js"),
+        "import { LightningElement, wire, api } from 'lwc';\n\
+         import rows from '@salesforce/apex/Ctl.rows';\n\
+         import one from '@salesforce/apex/Ctl.one';\n\
+         export default class RowList extends LightningElement {\n\
+         \x20 @wire(rows) data;\n\
+         \x20 @wire(one, { id: '$id' })\n  wiredOne({ data }) {}\n\
+         \x20 connectedCallback() { this.load(); }\n  load() {}\n\
+         \x20 @api refresh() {}\n  handleClick() {}\n  unused() {}\n}\n",
+    );
+    write(
+        tmp.path(),
+        &format!("{dir}/rowList.html"),
+        "<template><button onclick={handleClick}>go</button></template>\n",
+    );
+    let (g, _) = run(tmp.path());
+    for entry in [
+        "lwc-wire::rowList.data",
+        "lwc-wire::rowList.wiredOne",
+        "ui::lwc::rowList:handleClick",
+    ] {
+        assert!(g.contains(entry), "{entry}:\n{g}");
+    }
+    let edges: Vec<(&str, &str)> = g
+        .lines()
+        .filter_map(|l| l.trim().split_once(" -->"))
+        .filter_map(|(a, b)| Some((a.trim(), b.rsplit(' ').next()?.trim())))
+        .collect();
+    let id = |needle: &str| -> String {
+        g.lines()
+            .find(|l| l.contains(needle) && l.contains("[\""))
+            .and_then(|l| l.trim().split('[').next())
+            .unwrap_or_else(|| panic!("{needle}:\n{g}"))
+            .to_string()
+    };
+    for (from, to) in [
+        ("lwc-wire::rowList.data", "\"Ctl.rows\""),
+        ("lwc-wire::rowList.wiredOne", "\"Ctl.one\""),
+        ("lwc-wire::rowList.wiredOne", "\"RowList.wiredOne\""),
+    ] {
+        let (f, t) = (id(from), id(to));
+        assert!(
+            edges.iter().any(|(a, b)| *a == f && *b == t),
+            "{from} -> {to}:\n{g}"
+        );
+    }
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args([
+            "--dead-code",
+            "--dead-code-format",
+            "json",
+            "--no-graph",
+            "-o",
+        ])
+        .arg(tmp.path().join("g.json"))
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let dead: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(tmp.path().join("g.json.deadcode.json")).unwrap(),
+    )
+    .unwrap();
+    let found: Vec<&str> = dead["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["qualified_name"].as_str())
+        .collect();
+    assert_eq!(found, vec!["RowList.unused"], "{dead}");
+}

@@ -91,7 +91,7 @@ be a double negative.
   excludePartial, excludeGlob, excludeRegex,
   lang, jobs, ignoreFile, allowDirs, since, roots,
   skipMinified, includeExternal, includeStdlib, dynamicDispatch, referenceEdges,
-  guessUniqueNames, moduleScopeCalls, propertyEdges,
+  guessUniqueNames, moduleScopeCalls, propertyEdges, sharedStateEdges,
   entryNodes, testEntries, includeTests,
   deadCode, deadCodeConfidence, ignoreNames, ignoreAttributes,
   rollup, rollupBy, rollupFormat, nodeIds, locations,

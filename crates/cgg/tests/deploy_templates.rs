@@ -130,3 +130,42 @@ fn no_entry_nodes_reads_no_template() {
     let (g, _) = run(tmp.path(), &["--no-entry-nodes"]);
     assert!(!g.contains("serverless::"), "{g}");
 }
+
+#[test]
+fn handlers_wrapping_a_web_app_are_served_by_its_routes() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "serverless.yml",
+        "service: api\nprovider:\n  name: aws\n  runtime: nodejs20.x\nfunctions:\n  api:\n    handler: src/handler.handler\n  py:\n    handler: py/app.handler\n    runtime: python3.12\n",
+    );
+    write(
+        d,
+        "src/app.js",
+        "const express = require('express');\nconst app = express();\nfunction list(req, res) { res.json([]); }\napp.get('/users', list);\nmodule.exports = app;\n",
+    );
+    write(
+        d,
+        "src/handler.js",
+        "const serverless = require('serverless-http');\nconst app = require('./app');\nmodule.exports.handler = serverless(app);\n",
+    );
+    write(
+        d,
+        "py/app.py",
+        "from mangum import Mangum\nfrom fastapi import FastAPI\napp = FastAPI()\nhandler = Mangum(app)\n",
+    );
+    let (out, err) = run(d, &[]);
+    assert!(out.contains("express::get('/users')"), "{out}");
+    let cov = &err[err.find("framework coverage").unwrap()..];
+    assert!(cov.contains("serverless-http (network, 1 entry)"), "{cov}");
+    assert!(cov.contains("mangum (network, 1 entry)"), "{cov}");
+    assert!(!cov.contains("resolve to no callable"), "{cov}");
+
+    // With no route found anywhere, the wrapped handler is a named gap.
+    fs::remove_file(d.join("src/app.js")).unwrap();
+    fs::remove_file(d.join("py/app.py")).unwrap();
+    let (_, err) = run(d, &[]);
+    assert!(err.contains("seen, no rules serverless-http"), "{err}");
+    assert!(err.contains("whose routes are the entry points"), "{err}");
+}
