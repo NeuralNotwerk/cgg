@@ -225,6 +225,7 @@ dependencies = [
  "cc",
  "cgg-core",
  "insta",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

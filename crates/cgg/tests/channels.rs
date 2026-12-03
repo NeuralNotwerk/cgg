@@ -16,6 +16,15 @@ fn channel_edges(
     files: &[(&str, &str)],
     extra: &[&str],
 ) -> BTreeSet<(String, String, String)> {
+    edges_of(files, extra, "channel")
+}
+
+/// [`channel_edges`] for the edges of any resolver.
+fn edges_of(
+    files: &[(&str, &str)],
+    extra: &[&str],
+    resolver: &str,
+) -> BTreeSet<(String, String, String)> {
     let tmp = TempDir::new().unwrap();
     for (rel, body) in files {
         let p = tmp.path().join(rel);
@@ -43,7 +52,7 @@ fn channel_edges(
         .as_array()
         .unwrap()
         .iter()
-        .filter(|e| e["resolver"] == "channel")
+        .filter(|e| e["resolver"] == resolver)
         .map(|e| {
             (
                 qn(&e["src"]),
@@ -670,4 +679,257 @@ end
         "{e:#?}"
     );
     assert_eq!(e.len(), 2, "{e:#?}");
+}
+
+/// Every fixture file of the gRPC tests: a `.proto`, a Python server and
+/// a client in each of nine languages.
+const GRPC_TREE: &[(&str, &str)] = &[
+    (
+        "cpp/client.cc",
+        r#"#include <grpcpp/grpcpp.h>
+#include "hello.grpc.pb.h"
+
+class GreeterClient {
+ public:
+  GreeterClient(std::shared_ptr<grpc::Channel> channel) : stub_(helloworld::Greeter::NewStub(channel)) {}
+  void SayHello() { grpc::ClientContext ctx; stub_->SayHello(&ctx, req, &reply); }
+ private:
+  std::unique_ptr<helloworld::Greeter::Stub> stub_;
+};
+"#,
+    ),
+    (
+        "cs/Client.cs",
+        r#"using Grpc.Net.Client;
+using Helloworld;
+
+class Client {
+  private readonly Greeter.GreeterClient _client;
+  public Client(Greeter.GreeterClient client) { _client = client; }
+  public async Task Go() { await _client.SayHelloAsync(new HelloRequest()); }
+  public void Run(GrpcChannel ch) { var c = new Greeter.GreeterClient(ch); c.SayGoodbye(new HelloRequest()); }
+}
+"#,
+    ),
+    (
+        "go/main.go",
+        r#"package main
+
+import (
+	"context"
+	pb "example.com/helloworld"
+	"google.golang.org/grpc"
+)
+
+type app struct {
+	client pb.GreeterClient
+}
+
+func main() {
+	conn, _ := grpc.Dial("x")
+	c := pb.NewGreeterClient(conn)
+	c.SayHello(context.Background(), &pb.HelloRequest{})
+}
+
+func (a *app) bye() {
+	a.client.SayGoodbye(context.Background(), nil)
+}
+"#,
+    ),
+    (
+        "java/Client.java",
+        r#"import io.grpc.ManagedChannel;
+import helloworld.GreeterGrpc;
+
+class Client {
+  private final GreeterGrpc.GreeterBlockingStub blockingStub;
+  Client(ManagedChannel ch) { blockingStub = GreeterGrpc.newBlockingStub(ch); }
+  void greet() { blockingStub.sayHello(null); }
+  void bye(ManagedChannel ch) { GreeterGrpc.newBlockingStub(ch).sayGoodbye(null); }
+}
+"#,
+    ),
+    (
+        "kt/Client.kt",
+        r#"import io.grpc.ManagedChannel
+import helloworld.GreeterGrpcKt
+
+class Client(ch: ManagedChannel) {
+  private val stub: GreeterGrpcKt.GreeterCoroutineStub = GreeterGrpcKt.GreeterCoroutineStub(ch)
+  suspend fun greet() { stub.sayHello(req) }
+}
+"#,
+    ),
+    (
+        "proto/hello.proto",
+        r#"syntax = "proto3";
+package helloworld;
+service Greeter {
+  rpc SayHello (HelloRequest) returns (HelloReply);
+  rpc SayGoodbye (HelloRequest) returns (HelloReply);
+}
+message HelloRequest { string name = 1; }
+message HelloReply { string message = 1; }
+"#,
+    ),
+    (
+        "py/client.py",
+        r#"import grpc
+import hello_pb2_grpc
+
+def run():
+    channel = grpc.insecure_channel("localhost:50051")
+    stub = hello_pb2_grpc.GreeterStub(channel)
+    stub.SayHello(None)
+    stub.SayGoodbye.future(None)
+
+class Wrap:
+    def __init__(self, ch):
+        self.stub = hello_pb2_grpc.GreeterStub(ch)
+    def go(self):
+        return self.stub.SayHello(None)
+"#,
+    ),
+    (
+        "rb/client.rb",
+        r#"require 'grpc'
+require 'hello_services_pb'
+
+def main
+  stub = Helloworld::Greeter::Stub.new('localhost:50051', :this_channel_is_insecure)
+  stub.say_hello(Helloworld::HelloRequest.new(name: 'x'))
+end
+"#,
+    ),
+    (
+        "rs/main.rs",
+        r#"use hello::greeter_client::GreeterClient;
+use tonic::Request;
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut client = GreeterClient::connect("http://[::1]:50051").await?;
+    let r = client.say_hello(Request::new(())).await?;
+    Ok(())
+}
+"#,
+    ),
+    (
+        "server/server.py",
+        r#"import grpc
+import hello_pb2_grpc
+
+class Greeter(hello_pb2_grpc.GreeterServicer):
+    def SayHello(self, request, context):
+        return None
+    def SayGoodbye(self, request, context):
+        return None
+"#,
+    ),
+    (
+        "ts/client.ts",
+        r#"import { createPromiseClient } from "@connectrpc/connect";
+import { Greeter } from "./gen/hello_connect";
+
+const client = createPromiseClient(Greeter, transport);
+
+export async function hello() {
+  await client.sayHello({ name: "x" });
+}
+"#,
+    ),
+];
+
+#[test]
+fn grpc_stub_calls_in_nine_languages_reach_the_proto_rpc() {
+    let edges = channel_edges(GRPC_TREE, &[]);
+    let grpc = |from: &str, to: &str| {
+        edges
+            .iter()
+            .any(|(s, d, v)| s.ends_with(from) && d == to && v == "grpc")
+    };
+    let hello = "helloworld.Greeter.SayHello";
+    let bye = "helloworld.Greeter.SayGoodbye";
+    for (from, to) in [
+        ("client.run", hello),
+        ("client.run", bye),
+        ("client.Wrap.go", hello),
+        ("main.main", hello),
+        ("main.app.bye", bye),
+        ("Client.greet", hello),
+        ("Client.bye", bye),
+        ("Client.Go", hello),
+        ("Client.Run", bye),
+        ("GreeterClient::SayHello", hello),
+        ("crate::run", hello),
+        ("hello", hello),
+        ("main", hello),
+    ] {
+        assert!(grpc(from, to), "{from} -> {to} missing: {edges:#?}");
+    }
+    // Only rpcs: no edge to the server or to a message.
+    assert!(
+        edges.iter().all(|(_, d, _)| d == hello || d == bye),
+        "{edges:#?}"
+    );
+}
+
+#[test]
+fn grpc_clients_reach_server_implementations_when_no_proto_is_in_the_tree() {
+    let tree: Vec<(&str, &str)> = GRPC_TREE
+        .iter()
+        .filter(|(p, _)| !p.ends_with(".proto"))
+        .copied()
+        .collect();
+    let edges = channel_edges(&tree, &[]);
+    for (from, to) in [
+        ("client.run", "server.Greeter.SayHello"),
+        ("main.app.bye", "server.Greeter.SayGoodbye"),
+        ("Client.Go", "server.Greeter.SayHello"),
+    ] {
+        assert!(
+            edges
+                .iter()
+                .any(|(s, d, v)| s.ends_with(from) && d == to && v == "grpc"),
+            "{from} -> {to} missing: {edges:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_server_class_named_like_its_service_implements_the_rpc() {
+    // `class Greeter(GreeterServicer)` shares the proto service's name;
+    // the service is not a message, so the class is its server.
+    let tree: Vec<(&str, &str)> = GRPC_TREE
+        .iter()
+        .filter(|(p, _)| p.ends_with(".proto") || p.starts_with("server/"))
+        .copied()
+        .collect();
+    let edges = edges_of(&tree, &[], "descriptor-linker");
+    assert!(
+        edges.contains(&(
+            "helloworld.Greeter.SayHello".into(),
+            "server.Greeter.SayHello".into(),
+            "grpc".into()
+        )),
+        "{edges:#?}"
+    );
+}
+
+#[test]
+fn a_plain_class_named_like_a_service_is_not_its_server() {
+    let edges = edges_of(
+        &[
+            (
+                "proto/kv.proto",
+                "syntax = \"proto3\";\npackage kv;\nservice KVStore {\n  rpc Get (Req) returns (Req);\n}\nmessage Req { string k = 1; }\n",
+            ),
+            (
+                "core/store.py",
+                "class KVStore:\n    def Get(self, k):\n        return k\n",
+            ),
+        ],
+        &[],
+        "descriptor-linker",
+    );
+    assert!(edges.is_empty(), "{edges:#?}");
 }

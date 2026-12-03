@@ -120,6 +120,17 @@ fn shared_dirs(a: &str, b: &str) -> usize {
         .count()
 }
 
+/// How many trailing segments an import path shares with the directory
+/// of `file`: `x.io/r/proto/fn/v1` and `/src/proto/fn/v1/a.proto` share 3.
+fn trailing_dirs(import: &str, file: &str) -> usize {
+    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+    import
+        .rsplit('/')
+        .zip(dir.rsplit('/'))
+        .take_while(|(a, b)| a == b && !a.is_empty())
+        .count()
+}
+
 /// `greeting://{name}` matches `greeting://bob`: literal parts in order,
 /// each `{…}` taking one or more characters other than `/`.
 fn template_matches(template: &str, s: &str) -> bool {
@@ -227,7 +238,8 @@ pub fn edges(
             server.key_match,
         ));
     }
-    if served.is_empty() {
+    let rpcs = grpc_served(graph, facts, entries);
+    if served.is_empty() && rpcs.is_empty() {
         return Vec::new();
     }
 
@@ -257,13 +269,19 @@ pub fn edges(
             else {
                 continue;
             };
-            let mut handlers: Vec<CallableId> = served
-                .get(&(protocol, space))
-                .into_iter()
-                .flatten()
-                .filter(|(k, _, m)| key_matches(space, *m, k, &v.name))
-                .map(|(_, id, _)| *id)
-                .collect();
+            let mut handlers: Vec<CallableId> = if protocol == cgg_lang::grpc::PROTOCOL {
+                grpc_handlers(&rpcs, &v.name)
+            } else {
+                Vec::new()
+            };
+            handlers.extend(
+                served
+                    .get(&(protocol, space))
+                    .into_iter()
+                    .flatten()
+                    .filter(|(k, _, m)| key_matches(space, *m, k, &v.name))
+                    .map(|(_, id, _)| *id),
+            );
             if handlers.is_empty() {
                 let star = format!("*{space}");
                 handlers = served
@@ -293,14 +311,35 @@ pub fn edges(
                     handlers.retain(|id| scope_of(id) == Some(best));
                 }
             }
+            // A Go stub names its generated package's import path: of
+            // versioned copies (`fn/v1`, `fn/v1beta1`), the `.proto` whose
+            // directory ends like that path.
+            if handlers.len() > 1
+                && let Some(import) = field(&v.detail, "import")
+            {
+                let score = |id: &CallableId| {
+                    graph.callables.get(id).map_or(0, |c| {
+                        let path = by_file
+                            .get(&c.file)
+                            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
+                        trailing_dirs(import, &path)
+                    })
+                };
+                let best = handlers.iter().map(score).max().unwrap_or(0);
+                if best > 0 {
+                    handlers.retain(|id| score(id) == best);
+                }
+            }
             // A call through the handler's own name (`f.delay()`,
             // `Job.perform_async`) follows the language's scoping, which
             // cgg approximates as the copies nearest the caller.
             if handlers.len() > 1
-                && CHANNEL_SERVERS.iter().any(|sv| {
-                    sv.protocol == protocol
-                        && sv.name_key.is_some_and(|(n, _)| n == space)
-                })
+                && (protocol == cgg_lang::grpc::PROTOCOL
+                    || CHANNEL_SERVERS.iter().any(|sv| {
+                        sv.protocol == protocol
+                            && sv.name_key.is_some_and(|(n, _)| n == space)
+                    }))
             {
                 let path_of = |file: FileId| {
                     by_file
@@ -341,6 +380,126 @@ pub fn edges(
         }
     }
     out
+}
+
+/// The gRPC rule ids whose entries are service implementations, read
+/// when no `.proto` in the tree declares the service.
+const GRPC_SERVER_RULES: &[&str] = &[
+    "grpc-java",
+    "grpc-kotlin",
+    "grpc-python",
+    "grpc-dotnet",
+    "grpc-cpp",
+];
+
+/// An rpc key compared ignoring case and `_`: `Greeter.SayHello`,
+/// `Greeter.sayHello` and `greeter.say_hello` are one key.
+fn rpc_norm(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The service a gRPC server base type names: `GreeterServicer`,
+/// `GreeterImplBase`, `Greeter.GreeterBase`, `Greeter::Service`.
+fn grpc_service_of_base(base: &str) -> Option<&str> {
+    let b = base.trim();
+    let b = b.split('<').next().unwrap_or(b);
+    for suffix in [
+        "::CallbackService",
+        "::AsyncService",
+        "::Service",
+        "::WithAsyncMethod",
+    ] {
+        if let Some(s) = b.strip_suffix(suffix) {
+            return s.rsplit("::").next();
+        }
+    }
+    let last = b.rsplit(['.', ':']).next().unwrap_or(b);
+    let s = last
+        .strip_suffix("Servicer")
+        .or_else(|| last.strip_suffix("ImplBase"))
+        .or_else(|| last.strip_suffix("Base"))?;
+    (!s.is_empty()).then_some(s)
+}
+
+/// gRPC handlers by normalized `Service.rpc` key: the tree's `.proto`
+/// rpcs, and, for a service no `.proto` declares, the methods of the
+/// gRPC rules' service implementations.
+fn grpc_served(
+    graph: &Graph,
+    facts: &[FileFacts],
+    entries: &[FrameworkEntry],
+) -> BTreeMap<String, Vec<CallableId>> {
+    let mut rpc_defs: BTreeSet<(FileId, &str)> = BTreeSet::new();
+    for f in facts.iter().filter(|f| f.language == "proto") {
+        for d in &f.definitions {
+            if d.signature_hint.starts_with("rpc ") {
+                rpc_defs.insert((f.file, d.qualified_name.as_str()));
+            }
+        }
+    }
+    let mut out: BTreeMap<String, Vec<CallableId>> = BTreeMap::new();
+    let mut services: BTreeSet<String> = BTreeSet::new();
+    if !rpc_defs.is_empty() {
+        for c in graph.callables.values() {
+            if !rpc_defs.contains(&(c.file, c.qualified_name.as_str())) {
+                continue;
+            }
+            let mut segs = c.qualified_name.rsplit('.');
+            let (Some(rpc), Some(svc)) = (segs.next(), segs.next()) else {
+                continue;
+            };
+            services.insert(rpc_norm(svc));
+            out.entry(format!("{}.{}", rpc_norm(svc), rpc_norm(rpc)))
+                .or_default()
+                .push(c.id);
+        }
+    }
+    for e in entries {
+        if !GRPC_SERVER_RULES.contains(&e.framework.as_str()) {
+            continue;
+        }
+        let Some(base) = marker_head(&e.evidence) else {
+            continue;
+        };
+        let Some(svc) = grpc_service_of_base(base) else {
+            continue;
+        };
+        let svc = rpc_norm(svc);
+        if services.contains(&svc) {
+            continue;
+        }
+        let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
+        out.entry(format!("{svc}.{}", rpc_norm(own)))
+            .or_default()
+            .push(e.target);
+    }
+    out
+}
+
+/// The handlers of a client's `Service.method` key: as written, then
+/// without a C# `Async` suffix or a C++ `Async`/`PrepareAsync` prefix.
+fn grpc_handlers(rpcs: &BTreeMap<String, Vec<CallableId>>, key: &str) -> Vec<CallableId> {
+    let Some((svc, method)) = key.rsplit_once('.') else {
+        return Vec::new();
+    };
+    let (svc, method) = (rpc_norm(svc), rpc_norm(method));
+    let mut variants = vec![method.clone()];
+    if let Some(m) = method.strip_suffix("async") {
+        variants.push(m.to_string());
+    }
+    for p in ["prepareasync", "async"] {
+        if let Some(m) = method.strip_prefix(p) {
+            variants.push(m.to_string());
+        }
+    }
+    variants
+        .iter()
+        .find_map(|m| rpcs.get(&format!("{svc}.{m}")))
+        .cloned()
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -421,6 +580,40 @@ mod tests {
         ));
         assert_eq!(shared_dirs("a/b/c/x.py", "a/b/d/y.py"), 2);
         assert_eq!(shared_dirs("/r/a/b/x.py", "/r/a/c/y.py"), 2);
+        assert_eq!(
+            trailing_dirs("x.io/r/proto/fn/v1", "/s/proto/fn/v1/a.proto"),
+            3
+        );
+        assert_eq!(
+            trailing_dirs("x.io/r/proto/fn/v1", "/s/proto/fn/v1beta1/a.proto"),
+            0
+        );
+    }
+
+    #[test]
+    fn grpc_keys() {
+        assert_eq!(grpc_service_of_base("GreeterServicer"), Some("Greeter"));
+        assert_eq!(
+            grpc_service_of_base("pb2_grpc.GreeterServicer"),
+            Some("Greeter")
+        );
+        assert_eq!(
+            grpc_service_of_base("GreeterGrpc.GreeterImplBase"),
+            Some("Greeter")
+        );
+        assert_eq!(grpc_service_of_base("Greeter.GreeterBase"), Some("Greeter"));
+        assert_eq!(
+            grpc_service_of_base("helloworld::Greeter::Service"),
+            Some("Greeter")
+        );
+        assert_eq!(rpc_norm("say_Hello"), "sayhello");
+        let mut m = BTreeMap::new();
+        let id = CallableId::new(1);
+        m.insert("greeter.sayhello".to_string(), vec![id]);
+        assert_eq!(grpc_handlers(&m, "Greeter.SayHelloAsync"), vec![id]);
+        assert_eq!(grpc_handlers(&m, "Greeter.PrepareAsyncSayHello"), vec![id]);
+        assert_eq!(grpc_handlers(&m, "Greeter.say_hello"), vec![id]);
+        assert!(grpc_handlers(&m, "Other.sayHello").is_empty());
     }
 
     #[test]

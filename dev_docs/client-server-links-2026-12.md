@@ -54,7 +54,7 @@ Status: `todo` / `wip` / `done` (commit) / `n/a` (reason).
 | --- | --- | --- | --- | --- | --- |
 | C0 | mechanism + **MCP** | mcp-python, mcp-sdk, mcp-go, mcp-go-sdk, rmcp, mcp-csharp-sdk, mcp-php, mcp-ruby, laravel-mcp, mcp-handler, … (tool kind) | `call_tool`/`callTool`/`CallTool`, `read_resource`, `get_prompt` in every SDK language | tool / resource uri / prompt name | done — 88 edges in 11 apps, 0 dropped; Java/Kotlin SDK servers, FastMCP-TS, xmcp, mcp-framework servers not yet rules |
 | C1 | **HTTP** | every `network` route rule with a path | fetch, axios, requests, httpx, aiohttp, `HttpClient`, RestTemplate/WebClient, OkHttp, Go `http.Get`/`NewRequest`, Faraday/Net::HTTP, Guzzle, Dart `http`, URLSession; declarative clients (Feign, Retrofit, Refit, Micronaut `@Client`, `HttpExchange`) | method + normalized path | todo |
-| C2 | **gRPC** | proto rpc (descriptor already links rpc → servicer) | generated stub calls (`*Stub`, `*Client`, `*BlockingStub`) through a typed receiver | `Service/Method` | todo |
+| C2 | **gRPC** | proto rpc (descriptor links rpc → servicer); without a `.proto`, the gRPC rules' service implementations | stub bindings (construction or declared type) in Python, Java, Kotlin, Scala, Go (grpc + connect-go), C#, C++, Rust (tonic), Ruby, JS/TS (grpc-web, connect-es), PHP, Dart, Swift; calls through them | `Service.method`, case and `_` ignored, C# `Async` / C++ `Async`/`PrepareAsync` dropped | done; also fixed: a server class named like its service (`class Greeter(GreeterServicer)`) was never linked from the rpc |
 | C3 | **Electron IPC** | `ipcMain.handle/on`, `ipcRenderer.on` | `ipcRenderer.invoke/send/sendSync`, `webContents.send` | channel | done |
 | C4 | **Tauri / Wails** | `#[tauri::command]`; Wails bound methods | `invoke("cmd")`; Wails generated bindings | command | Tauri done (87 links in app-clashverge-tauri); Wails todo |
 | C5 | **Socket.IO** (JS, Python, Java) | `on('ev')` handlers | `emit('ev')` (both directions) | event | JS/TS both sides and Flask-SocketIO done (sides by import); Java/Swift/Dart clients todo |
@@ -68,6 +68,19 @@ Status: `todo` / `wip` / `done` (commit) / `n/a` (reason).
 | C13 | **Other RPC** | GWT RPC servlets, Durable Functions activities, Cloudflare Workers RPC, Godot `@rpc`, Lambda handlers by function name | async service interfaces, `CallActivityAsync("x")`, service bindings, `rpc("m")`, `lambda.invoke(FunctionName=…)` | per protocol | todo |
 | C14 | **In-process events** | node-event-emitter `on('ev')` | `emit('ev')` | event | todo |
 | D1 | docs | framework support versions: generated "verified against" column (corpus app lockfiles + commit) and documented version ranges for version-split frameworks; dev_docs rows for the 0.15.0 rules | — | — | todo |
+| F1 | issue #16 | **Macaron** (Go) `m.Get/Post/…/Use(path, handlers…)` network entries, file-gated on `gitea.com/macaron/macaron`; no corpus app uses it: add Gitea v1.13.0 (`d5511525`) | HTTP server side for C1 | — | todo |
+| F2 | issue #17 | **Flask-AppBuilder** `@expose(path)` network entries, gated on `flask_appbuilder`; no corpus app uses it: add Superset 0.37.0 (`0dbc1dbb`) | HTTP server side for C1 | — | todo |
+| F3 | issue #18 | **Spring DI** constructors (`@Autowired`, `@ConstructorBinding`, stereotype-class constructors) as lifecycle roots; corpus: hertzbeat, ruoyiai, thingsboard, spring-batch, austin | — | — | todo |
+| R1 | issue #18 (side note) | typed receiver call `RealmImportService.doImport` refused as `fanout-cap-exceeded` despite a declared type (keycloak-config-cli v5.3.1 `17a15c24`): reproduce, fix | — | — | todo |
+| F4 | issue #20 | **Socket.IO** `on`/`once` only on Socket.IO receivers: `server.on("upgrade")` (Node `http.Server`) in a socket.io file is entered today (Outline `server/services/websockets.ts:66`, from 5d4973c2) | C5 | — | todo (regression, first) |
+| F5 | issue #24 | **Express** route-less `app.use/router.use(fn…)` middleware entries (the express rule has no `use`); corpus: ghost, standardnotes, calcom, many | C1 | — | todo |
+| F6 | issue #23 | **Koa / koa-router** receiver-qualified routes and `use` (rule is a gap today); corpus: outline (110 files), yapi-koa | C1 | — | todo |
+| F7 | issue #25 | **Hocuspocus** `Extension` callbacks, network (`onAuthenticate`, `onConnect`, …) vs lifecycle (`onLoadDocument`, `onStoreDocument`, …); corpus: outline, refly | — | — | todo |
+| F8 | issue #21 | **Log4j2** `@PluginFactory`/`@PluginBuilderFactory`, `StrLookup.lookup`, converter `format` lifecycle roots; corpus: ksql, tjbot, spark | — | — | todo |
+| F9 | issue #22 | **SwiftNIO** `ChannelHandler` callbacks as lifecycle root marks (no per-method nodes); corpus: container-argparser | — | — | todo |
+| E1 | issue #16 | engine: registrar argument shape (a handler value vs a call returning one), qualified callback resolution before simple-name ambiguity, Macaron `Combo`/`Group`/`NotFound`; corpus: none, add Gitea v1.13.0 | C1 | — | todo |
+| E2 | issue #26 | engine: Kotlin trailing/receiver lambdas as callables with registration context; Ktor routes, `createRouteScopedPlugin`, `onCallReceive`, `on(CallSetup)`; corpus: kotlinconf-ktor, trailblaze-koog | C1 | — | todo |
+| E3 | issue #19 | engine: Serverless CLI plugin manifests, dynamic `require`/`new Plugin`, `hooks` maps and dispatch; corpus: none, add Serverless v1.40.0 | — | — | todo |
 
 Each item: implement for every language that has the client or server
 form, tests (same-language, cross-language, cross-library), A/B over the

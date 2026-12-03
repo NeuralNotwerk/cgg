@@ -630,6 +630,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 );
                             }
                         }
+                        // gRPC stub calls (`cgg_lang::grpc`), joined to the
+                        // tree's `.proto` rpcs by the same linker.
+                        if cgg_lang::grpc::applies(lang, &f.imports, &bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
+                        }
                         // Store writers and readers (`--shared-state-edges`).
                         if opts.shared_state_edges
                             && matches!(lang, "javascript" | "typescript")

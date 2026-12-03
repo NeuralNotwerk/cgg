@@ -157,7 +157,7 @@ pub fn collect(
     facts.view_refs.extend(out);
 }
 
-fn is_call(node: Node) -> bool {
+pub(crate) fn is_call(node: Node) -> bool {
     let k = node.kind();
     (k.contains("call") && k != "call_suffix")
         || k == "method_invocation"
@@ -166,7 +166,7 @@ fn is_call(node: Node) -> bool {
 
 /// The called method or function's own name: the trailing identifier of
 /// the callee as written (`client.call_tool` → `call_tool`).
-fn verb_of<'s>(call: Node, src: &'s [u8]) -> Option<&'s str> {
+pub(crate) fn verb_of<'s>(call: Node, src: &'s [u8]) -> Option<&'s str> {
     let callee = registrar::callee_of(call)?;
     let text = std::str::from_utf8(&src[callee.byte_range()])
         .ok()?
@@ -186,7 +186,7 @@ fn verb_of<'s>(call: Node, src: &'s [u8]) -> Option<&'s str> {
 /// read as `.` (`window.electron?.ipcRenderer.invoke`,
 /// `this->client->CallTool`). Java and PHP keep the receiver in an
 /// `object` field beside the name.
-fn callee_path(call: Node, src: &[u8]) -> Option<String> {
+pub(crate) fn callee_path(call: Node, src: &[u8]) -> Option<String> {
     callee_path_with(call, src, &["?.", "->", "::"])
 }
 

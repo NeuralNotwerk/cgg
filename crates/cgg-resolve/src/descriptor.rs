@@ -153,25 +153,46 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
 
     // A proto `message` is a data type: a class of that name carries
     // its field getters (`GetRulesReply.GetRules`), never an rpc.
+    // A `service` is recorded beside its messages, but a class named
+    // after it (`class Greeter(GreeterServicer)`) is its server.
+    let services: HashSet<String> = graph
+        .callables
+        .values()
+        .filter(|n| n.language == "proto" && n.kind == CallableKind::Method)
+        .filter_map(|n| crate::names::owner_from_qn(&n.qualified_name))
+        .map(|o| fold(o.rsplit(['.', ':']).next().unwrap_or(o)))
+        .collect();
     let messages: HashSet<String> = graph
         .callables
         .values()
         .filter(|n| n.language == "proto" && n.kind != CallableKind::Method)
         .map(|n| fold(&n.simple_name))
+        .filter(|m| !services.contains(m))
         .collect();
 
     // Declared bases per (language, owner type), from class records and
     // from the bases a method's own record carries.
     let mut bases: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+    // The same bases by full owner path, and how many owner paths share
+    // each last name: `biz.Member` is not `service.Member`.
+    let mut bases_full: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
+    let mut owners_by_stem: HashMap<(&str, &str), HashSet<&str>> = HashMap::new();
     for f in facts {
         if DESCRIPTOR_LANGUAGES.contains(&f.language.as_str()) {
             continue;
         }
         for c in &f.classes {
-            let slot = bases
-                .entry((f.language.as_str(), crate::dispatch::type_stem(&c.class_qn)))
-                .or_default();
+            let stem = crate::dispatch::type_stem(&c.class_qn);
+            let slot = bases.entry((f.language.as_str(), stem)).or_default();
             slot.extend(c.base_types.iter().map(String::as_str));
+            bases_full
+                .entry((f.language.as_str(), c.class_qn.as_str()))
+                .or_default()
+                .extend(c.base_types.iter().map(String::as_str));
+            owners_by_stem
+                .entry((f.language.as_str(), stem))
+                .or_default()
+                .insert(c.class_qn.as_str());
         }
         for d in &f.definitions {
             if d.base_types.is_empty() {
@@ -184,6 +205,14 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 .entry((f.language.as_str(), crate::dispatch::type_stem(owner)))
                 .or_default();
             slot.extend(d.base_types.iter().map(String::as_str));
+            bases_full
+                .entry((f.language.as_str(), owner))
+                .or_default()
+                .extend(d.base_types.iter().map(String::as_str));
+            owners_by_stem
+                .entry((f.language.as_str(), crate::dispatch::type_stem(owner)))
+                .or_default()
+                .insert(owner);
         }
     }
     let file_path = |n: &CallableNode| -> String {
@@ -246,6 +275,42 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             // Greeter>`), or in a base it declares (`SuggestionServicer`,
             // an embedded `UnimplementedSuggestionServer`).
             let raw = crate::names::raw_owner(&node.qualified_name).unwrap_or(owner);
+            // A generated server base, whatever service it names
+            // (`AsyncService`, `BindableService`, `GreeterImplBase`).
+            // This owner's own bases: by its full path, else by its last
+            // name when no other owner of the tree shares it.
+            let own_bases =
+                bases_full
+                    .get(&(node.language.as_str(), owner))
+                    .or_else(|| {
+                        owners_by_stem
+                            .get(&(node.language.as_str(), stem))
+                            .is_some_and(|o| o.len() <= 1)
+                            .then(|| bases.get(&(node.language.as_str(), stem)))
+                            .flatten()
+                    });
+            let own_base_names_service = || {
+                own_bases.is_some_and(|bs| {
+                    bs.iter().any(|b| {
+                        let b = crate::dispatch::type_stem(b);
+                        let bl = b.to_ascii_lowercase();
+                        !RPC_STUB_OWNER_SUFFIXES.iter().any(|x| bl.ends_with(x))
+                            && fold(b).contains(&service_lc)
+                    })
+                })
+            };
+            let grpc_server_base = || {
+                own_bases.is_some_and(|bs| {
+                    bs.iter().any(|b| {
+                        let b = crate::dispatch::type_stem(b);
+                        b.ends_with("ImplBase")
+                            || b.ends_with("Servicer")
+                            || b.ends_with("AsyncService")
+                            || b == "BindableService"
+                            || (b.starts_with("Unimplemented") && b.ends_with("Server"))
+                    })
+                })
+            };
             let named_by_base = || {
                 bases
                     .get(&(node.language.as_str(), stem))
@@ -259,6 +324,15 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     })
             };
             if !fold(raw).contains(&service_lc) && !named_by_base() {
+                continue;
+            }
+            // A class with exactly the service's name may be any class of
+            // that name (`KVStoreService`, an in-memory `GraphStore`): it
+            // is the server only through a base that says so.
+            if fold(stem) == service_lc
+                && !own_base_names_service()
+                && !grpc_server_base()
+            {
                 continue;
             }
             out.push(CallEdge {
