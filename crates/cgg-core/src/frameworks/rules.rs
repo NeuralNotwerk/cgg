@@ -25185,6 +25185,55 @@ pub const NAMED_REGISTRATION_VERBS: &[(&[&str], &[&str], &[&str])] = &[(
     &["config", "run"],
 )];
 
+/// Node's core modules whose servers and sockets are event emitters:
+/// `server.on("upgrade", …)` on an `http.Server` is Node's, not a
+/// framework's, whatever else the file imports.
+pub const NODE_CORE_SERVER_MODULES: &[&str] = &[
+    "http",
+    "https",
+    "http2",
+    "net",
+    "tls",
+    "node:http",
+    "node:https",
+    "node:http2",
+    "node:net",
+    "node:tls",
+];
+
+/// Modules whose objects share a rule's registrar verbs (`on`, `once`):
+/// a registrar called on a receiver typed from one of them is not the
+/// rule's. Socket.IO's and SignalR's `on` are every emitter's.
+pub fn foreign_receiver_modules(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("socket-io" | "signalr-client", "javascript" | "typescript") => {
+            NODE_CORE_SERVER_MODULES
+        }
+        _ => &[],
+    }
+}
+
+/// Events only Node's core servers emit: a rule sharing `on` with them
+/// does not take a handler registered for one, even through an untyped
+/// receiver (`server.on("upgrade", …)`). `connection`, `close` and
+/// `error` are Socket.IO's too, so they stay.
+pub fn foreign_routes(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("socket-io", "javascript" | "typescript") => &[
+            "upgrade",
+            "request",
+            "listening",
+            "clientError",
+            "checkContinue",
+            "checkExpectation",
+            "dropRequest",
+            "secureConnection",
+            "tlsClientError",
+        ],
+        _ => &[],
+    }
+}
+
 pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),

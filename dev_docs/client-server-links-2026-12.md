@@ -72,7 +72,7 @@ Status: `todo` / `wip` / `done` (commit) / `n/a` (reason).
 | F2 | issue #17 | **Flask-AppBuilder** `@expose(path)` network entries, gated on `flask_appbuilder`; no corpus app uses it: add Superset 0.37.0 (`0dbc1dbb`) | HTTP server side for C1 | — | todo |
 | F3 | issue #18 | **Spring DI** constructors (`@Autowired`, `@ConstructorBinding`, stereotype-class constructors) as lifecycle roots; corpus: hertzbeat, ruoyiai, thingsboard, spring-batch, austin | — | — | todo |
 | R1 | issue #18 (side note) | typed receiver call `RealmImportService.doImport` refused as `fanout-cap-exceeded` despite a declared type (keycloak-config-cli v5.3.1 `17a15c24`): reproduce, fix | — | — | todo |
-| F4 | issue #20 | **Socket.IO** `on`/`once` only on Socket.IO receivers: `server.on("upgrade")` (Node `http.Server`) in a socket.io file is entered today (Outline `server/services/websockets.ts:66`, from 5d4973c2) | C5 | — | todo (regression, first) |
+| F4 | issue #20 | **Socket.IO** `on`/`once` only on Socket.IO receivers: `server.on("upgrade")` (Node `http.Server`) in a socket.io file is entered today (Outline `server/services/websockets.ts:66`, from 5d4973c2) | C5 | — | fixed: receivers typed from Node core modules and core-only events are skipped |
 | F5 | issue #24 | **Express** route-less `app.use/router.use(fn…)` middleware entries (the express rule has no `use`); corpus: ghost, standardnotes, calcom, many | C1 | — | todo |
 | F6 | issue #23 | **Koa / koa-router** receiver-qualified routes and `use` (rule is a gap today); corpus: outline (110 files), yapi-koa | C1 | — | todo |
 | F7 | issue #25 | **Hocuspocus** `Extension` callbacks, network (`onAuthenticate`, `onConnect`, …) vs lifecycle (`onLoadDocument`, `onStoreDocument`, …); corpus: outline, refly | — | — | todo |

@@ -3340,6 +3340,41 @@ fn enclosing_owner_name(graph: &Graph, file: FileId, byte: u32) -> Option<&str> 
     crate::names::owner_from_qn(&best?.0.qualified_name)
 }
 
+/// Whether the registrar call holding `r` is made on a receiver whose
+/// type comes from one of `modules`: the nearest call of `verb` at or
+/// before `r` in its file, its receiver as type propagation left it
+/// (`http.Server`, or `Server` named by an import), whose head an import
+/// of one of `modules` binds.
+fn foreign_receiver(
+    f: &FileFacts,
+    r: &cgg_core::RefRecord,
+    verb: &str,
+    modules: &[&str],
+) -> bool {
+    if modules.is_empty() {
+        return false;
+    }
+    let Some(call) = f
+        .references
+        .iter()
+        .filter(|c| c.name == verb && c.context.is_empty() && c.site_byte <= r.site_byte)
+        .max_by_key(|c| c.site_byte)
+    else {
+        return false;
+    };
+    let head = call.receiver_hint.split('.').next().unwrap_or("").trim();
+    if head.is_empty() {
+        return false;
+    }
+    f.imports.iter().any(|i| {
+        modules.contains(&i.path.as_str())
+            && i.alias.split(',').any(|n| {
+                let n = n.trim();
+                n.rsplit(" as ").next().unwrap_or(n).trim() == head
+            })
+    })
+}
+
 /// **Shapes B, C and E** — the handler sits in argument position.
 ///
 /// All three arrive as `RefRecord`s carrying a `context` (the registrar
@@ -3407,6 +3442,22 @@ fn match_registrars(
                 && !is_harness
                 && file_scoped(rule)
                 && !evidence.carries_for(rule, f.file, verb, imports)
+            {
+                continue;
+            }
+            // A verb every emitter has (`on`) is not the rule's when the
+            // call's receiver is typed from Node's core servers
+            // (`server: http.Server`), or registers an event only they
+            // emit (`"upgrade"`).
+            if !receiverless
+                && (rules::foreign_routes(&rule.id, &rule.language)
+                    .contains(&r.route.as_str())
+                    || foreign_receiver(
+                        f,
+                        r,
+                        verb,
+                        rules::foreign_receiver_modules(&rule.id, &rule.language),
+                    ))
             {
                 continue;
             }

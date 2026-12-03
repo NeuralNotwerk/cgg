@@ -933,3 +933,68 @@ fn a_plain_class_named_like_a_service_is_not_its_server() {
     );
     assert!(edges.is_empty(), "{edges:#?}");
 }
+
+/// The routes of every `<framework-entry>::network::<rule>::…` node.
+fn entry_routes(files: &[(&str, &str)], rule: &str) -> BTreeSet<String> {
+    let tmp = TempDir::new().unwrap();
+    for (rel, body) in files {
+        let p = tmp.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap_or(Path::new("."))).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = tmp.path().join("g.json");
+    Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["--jobs", "1", "-q", "-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let prefix = format!("<framework-entry>::network::{rule}::");
+    g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|c| c["qualified_name"].as_str())
+        .filter_map(|q| q.strip_prefix(prefix.as_str()))
+        .map(|q| q.split(' ').next().unwrap_or(q).to_string())
+        .collect()
+}
+
+#[test]
+fn node_http_server_events_are_not_socket_io_handlers() {
+    let routes = entry_routes(
+        &[(
+            "ws.ts",
+            r#"import http, { IncomingMessage } from "http";
+import { Server } from "socket.io";
+
+export function init(server: http.Server) {
+  const io = new Server(server, { path: "/realtime" });
+  server.on("upgrade", function (req: IncomingMessage) {
+    return req;
+  });
+  server.on("timeout", () => {});
+  io.on("connection", (socket) => {
+    socket.on("join", () => {});
+    socket.on("close", () => {});
+  });
+}
+
+export function untyped(srv: any) {
+  srv.once("listening", () => {});
+}
+"#,
+        )],
+        "socket-io",
+    );
+    // `timeout` is not in the event list: only the receiver's type
+    // (`http.Server`, imported from `http`) keeps it out.
+    let want: BTreeSet<String> = ["on(\"connection\")", "on(\"join\")", "on(\"close\")"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(routes, want);
+}
