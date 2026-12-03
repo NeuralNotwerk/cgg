@@ -28,6 +28,7 @@ app-zenplayer-kivy        # 1 MB: kivy python
 cpp-spdlog                # 1 MB: c cmake cpp
 app-libxev-zig            # 1 MB: c nix typescript zig
 app-pfr-lean              # 1 MB: lean
+apex-recipes              # 2 MB: apex javascript (added for Apex, new in 0.15.0)
 perl-dancer2              # 1 MB: perl
 asyncapi-spec             # 1 MB: asyncapi javascript
 app-fpm-fortran           # 1 MB: bash c fortran

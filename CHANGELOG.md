@@ -9,6 +9,288 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-03
+
+A coverage release that covers every item of the 2026-12-01 coverage work list
+(`dev_docs/coverage-work-items-2026-12-01.md`). It adds two languages,
+**Salesforce Apex** and **procedural SQL**. It also reads view templates as code
+in their host language: JSP, Razor, HAML, ERB, EEx/HEEx/LEEx and Jinja/Django.
+It reads deployment and container configuration as entry points: SAM,
+CloudFormation, `serverless.yml`, AWS SSM documents, `web.xml` and Spring XML.
+Framework hand-offs that have no call expression become a new edge kind,
+**`dispatch`**. TypeScript `this.<field>` calls are now typed by the field's
+declared type. **The default graph changes** (see *Compatibility*). It is a
+minor release because it adds languages and new ways of parsing files.
+
+### Fixed
+
+> **These defects shipped in 0.14.1 and earlier releases.** Re-run the analysis
+> if they apply to you.
+>
+> - **A class with more than eight constructors (or same-named definitions)
+>   bound no import-anchored construction at all.** Step 1c of the cross-file
+>   resolver capped its scoped lookup at eight *definitions*, so an overloaded
+>   class went past the cap and the call bound nothing. The cap now counts
+>   *callees*, one per (file, qualified name). This applies only to languages
+>   that overload; clause languages (Erlang, Elixir, Haskell) count every
+>   definition as before. Every language that goes through step 1c was affected.
+> - **Java and Groovy initializer blocks were not extracted.** Everything a
+>   `static { … }` or instance `{ … }` block called had no caller, so
+>   `--dead-code` reported it. They are now callables (`<clinit>`,
+>   `<instance-init>`) and lifecycle roots. A double-brace initializer (`new T()
+>   {{ … }}`) stays in the method that creates it. C# static constructors are
+>   roots too. Kotlin `init { }` was never affected. The `java-runtime` rule's
+>   gap text used to document this gap. It now says these blocks are read.
+> - **The names that make a call "known" (in-tree, not external) were collected
+>   across the whole tree, whatever the language.** A TypeScript `@Input()`
+>   imported from `@angular/core` was treated as unresolved because some Java
+>   class in the same tree was called `Input`. These names are now collected per
+>   language family: JS/TS; the C family with assembly; the JVM; .NET; and
+>   Python with Kivy.
+
+### Added
+
+- **Salesforce Apex** (`.cls` when the file is not LaTeX, `.trigger`), through
+  the `tree-sitter-sfapex` 3.0.2 grammar. Apex has no imports, so its rules
+  detect by their own markers:
+  - `apex-aura`, `apex-rest` and `apex-webservice` (network);
+  - `apex-invocable`, `apex-trigger`, `apex-async` and `apex-schedulable`;
+  - `apex-test`.
+
+  Salesforce markup is read in the same run:
+
+  - **Visualforce:** a page's controller and extension constructors and the
+    methods its `{!name}` expressions call are entries routed `/apex/<page>`.
+  - **Aura:** a bundle's `{!c.handler}` is a `ui` entry. `component.get("c.m")`
+    is an `aura-apex` FFI edge to the Apex method.
+  - **Lightning Web Components:** template `on…={handler}` handlers are entries
+    (`lwc`). A `@wire(m)` member fed by an `@salesforce/apex/…` import is an
+    entry (`lwc-wire`). A call of such an import is an FFI edge (`lwc-apex`).
+    Lifecycle callbacks and `@api` members are root marks.
+- **Procedural SQL** (`.sql`, `.db2`, `.sqlsp`), read by a token grammar written
+  for cgg (`vendor/sqlproc`) that works across dialects: Db2 SQL PL, PL/pgSQL,
+  T-SQL and MySQL.
+  - `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` bodies are callables. `CALL`,
+    `EXEC`, `PERFORM` and function calls are calls.
+  - Builtins and system procedures resolve as stdlib (`stdlib/sql.txt`). A call
+    that differs from a definition only in case binds it.
+  - A body is marked `dynamic-sql` when it runs dynamic SQL, and
+    `dynamic-sql:parameter` when that SQL is built from a parameter.
+    `admin-command`, `shell-command` and `trigger` are marked as well.
+  - Embedded SQL in C/C++ hosts (`.sqc`, `.pgc`, `.sqC`, `.sqx`): `EXEC SQL CALL
+    p` is an `embedded-sql` FFI edge to the SQL procedure.
+- **View templates read as their host language.** Each template becomes a class
+  or function whose body holds the template's code, and every one of those
+  bodies is a dead-code root:
+
+  | Template | Read as | Body | Links |
+  | --- | --- | --- | --- |
+  | JSP `.jsp` `.jspf` `.jspx`, tag files `.tag` `.tagx` | Java | `Jsp_<stem>._jspService` / `Tag_<stem>.doTag` | includes and `tagdir` tags by name; `uri` taglib tags to the `.tld` `<tag-class>` handler (`jsp-tag`, medium) |
+  | Razor `.cshtml` | C# | `Razor_<stem>.Execute` | partials; `View()`/`PartialView()` in a `…Controller` to `Views/…` (`aspnet-view`, low) |
+  | HAML `.haml`, ERB `.erb` `.rhtml` | Ruby | `Haml_<stem>` / `Erb_<stem>._render_template` | `app/helpers` modules (`rails-view-helper`, low); `render 'x'` partials (`rails-partial`, low) |
+  | EEx/HEEx/LEEx `.eex` `.heex` `.leex` | Elixir | `Eex_<stem>._render_template(assigns)` | scoped by its Phoenix view module; `<.component>` tags as calls; `render "x.html"` (`phoenix-render`, low) |
+  | Jinja/Django (`.j2` `.jinja` `.jinja2`, or tagged files under `templates/`, only in runs with Python) | Python | `Jinja_<file>` | `render_template`/`render`/… (`jinja-render`, low); `extends`/`include` (`jinja-include`, low); imported macros (`jinja-macro`, medium) |
+
+  Template lines that write output without encoding it are marked on the body
+  (`@UnencodedOutput` / `unencoded-output:<lines>`). Template members are
+  reached through their class or by dispatch, never by name alone.
+- **New edge kind `Via::Dispatch`.** It covers a hand-off a framework makes with
+  no call in the source. Mermaid and GraphML label it `dispatch`; dot draws it
+  dashed and purple. Producers:
+  - `spring-view`: a controller's view name to the JSP page;
+  - `spring-error`: a `throw` to the most specific `@ExceptionHandler` tier,
+    then the error view or page;
+  - `angularjs-di`;
+  - `inversify-di`;
+  - `csharp-di`, for MS.DI, Autofac, Unity and Ninject registrations;
+  - the template links in the table above.
+- **Deployment and container configuration as entry points:**
+  - **Lambda:** handlers named in SAM or CloudFormation templates and in
+    `serverless.yml` become `aws-sam`, `aws-cloudformation` and `serverless`
+    entries. The entry kind follows the function's event source.
+  - **Web apps wrapped for Lambda:** a handler in a file that imports an adapter
+    (`serverless-http`, `Mangum`, …) is served by the web framework's own
+    routes, and the adapter appears as a coverage row.
+  - **AWS SSM documents:** these are detected by content and read as Python,
+    PowerShell or Bash. Each step handler is an `aws-ssm` entry.
+  - **Servlet containers and Spring XML:** `web.xml` servlets, filters and
+    listeners, and Spring XML beans and interceptors, are entries or lifecycle
+    roots (`web-xml`, `spring-xml`).
+- **Generated members as synthetic call targets.** They carry a `derive:` tag,
+  so they are never dead findings. Covered sources:
+  - Lombok, with defaults from the `lombok.config` chain;
+  - `@Delegate`, expanded into the delegate type's public methods;
+  - Java records;
+  - Kotlin data classes;
+  - Scala case classes;
+  - C# positional records;
+  - Groovy properties and `groovy.transform` members.
+- **New framework rules:**
+  - JavaScript/TypeScript: `angularjs` (registrations, DI,
+    `$routeProvider`/`$stateProvider` routes, and `ng-click`-style template
+    bindings in HTML and Pug templates); `nextjs` file-system routes; `lwc`.
+  - Java: `gwt`, `gwt-uibinder` and `gwt-rpc`.
+  - C#: classic ASP.NET MVC 5 and Web API 2, through `System.Web.Mvc` and
+    `System.Web.Http`.
+  - Python: `starlette`, `tornado` and `jupyter-server` now enumerate entries
+    (they were detect-only); `jupyter-server-extension` is new.
+- **React:** a JSX element naming a component (`<Panel/>`, `<UI.Button>`) is a
+  call of that component. JS/TS functions get `unencoded-output:<sink>` when
+  they use `dangerouslySetInnerHTML`, `innerHTML`/`outerHTML` assignment,
+  `insertAdjacentHTML` or `document.write`.
+- **`--shared-state-edges`** (opt-in; Python keyword `shared_state_edges`, Node
+  `sharedStateEdges`) adds writer → reader edges through a store, for JS/TS
+  only:
+  - react-query query keys;
+  - Redux action types and `createSlice` reducers;
+  - redux-saga `take*`.
+
+  These edges are `ref`, `low`, with resolver `shared-state`. A key read in more
+  than five functions links nothing.
+- **Externals attribution for TypeScript and C#:**
+  - TypeScript: `this.<field>` calls are typed. See *Changed*.
+  - C#: project `global using`s apply to every file below the declaring file.
+    `Microsoft.*` namespaces outside the standard-library list are packages (EF
+    Core, ASP.NET Core). A typed receiver is attributed (low) when the file's
+    namespace imports come from a single third-party library. `string.X` and
+    other keyword types are `System`.
+
+### Changed
+
+- **TypeScript `this.<field>.m()` is typed by the field.** The type comes from
+  typed fields, constructor parameter properties, `new T()` initializers and
+  Angular `inject(T)`. `Partial<T>`, `Readonly<T>`, `Pick<T,…>` and similar are
+  read as `T`. Calls that used to fan out by name now bind the declared type's
+  method, or are refused when that type is external. There is one exception: a
+  class whose base chain leaves the tree and that declares no `m` keeps the
+  untyped reading.
+- **`aspnet-mvc` (C#): every public instance method of a matched controller is
+  an entry,** except `[NonAction]` methods and `Dispose`. This follows
+  convention routing and also applies to ASP.NET Core controllers.
+- The `aws-lambda` rule gap texts (Python, JS, TS, C#, F#) no longer say
+  deployment templates are unread. The `react-function-components` gap text no
+  longer says JSX is unread.
+- New `FileFacts::view_refs`, a side channel that no call resolver reads. It
+  holds framework hand-offs such as view names, throws, DI registrations and
+  routes, and appears in serialized facts.
+
+### Known gaps
+
+- **Regression, TypeScript module augmentation:** consider a `this.<field>`
+  typed with an external `T` that the tree augments (`declare module 'x' {
+  interface T { m() } }`). The call no longer reaches the in-tree augmentation's
+  declaration of `m`. Only declarations are lost there; the implementation is a
+  macro closure.
+- With more `high` TS edges, the facade/delegatee narrowing removes some edges.
+  For example, in typeorm `dataSource.manager.save(x)` keeps `Repository.save`
+  and drops `EntityManager.save`.
+- C#: EF fluent chains (`b.Property(…).HasMaxLength(…)`) and untyped lambda
+  parameters stay `unattributed`. The resolver applies `global using`s run-wide,
+  while the externals pass applies them per project directory.
+- Java: CDI `@Observes`/`@ObservesAsync` observer methods are not entered,
+  because parameter annotations are not captured. A `protected` field a subclass
+  inherits is not typed there. After `@Delegate` expansion added same-named
+  members, such calls are refused as `fanout-cap-exceeded` (seen on
+  app-marquez-dropwizard).
+- HEEx `~H` sigils in `.ex` files are not read; only `.heex` files are.
+- Not read:
+  - Lambda handlers named only in the console or in
+    `aws-lambda-tools-defaults.json`.
+  - Jinja: render-context names, context processors, Python-registered globals
+    and filters, and Django `{% load %}`/`{% url %}`.
+  - InversifyJS: `toSelf`, `toDynamicValue`, named and tagged bindings,
+    `@multiInject`.
+  - .NET DI: factory and instance registrations, open generics, assembly
+    scanning.
+  - Spring XML: `<context:component-scan>`, `parent=` beans, `autowire`.
+  - JSP: tag-library descriptors inside jars.
+  - LWC: wires fed by Lightning UI API adapters.
+  - AngularJS: controller methods defined outside the controller body.
+
+### Compatibility
+
+A minor release under the project's versioning policy: two new languages and
+several new parsing mechanisms (template rewrites, deployment and XML
+configuration reads). **The default graph changes:**
+
+- **New file types are read** and add callables and edges wherever they appear:
+  `.jsp`/`.jspf`/`.jspx`/`.tag`/`.tagx`, `.cshtml`, `.haml`, `.erb`/`.rhtml`,
+  `.eex`/`.heex`/`.leex`, `.sql`/`.db2`/`.sqlsp`, `.cls`/`.trigger`,
+  `.sqc`/`.pgc`/`.sqC`/`.sqx`, and `.html`/`.htm`/`.xml`/`.txt` under a
+  `templates/` directory when the run holds Python and the file has a Jinja tag.
+  SSM documents and Aura/LWC bundles are read too. In the release comparison,
+  `sql-tsqlt` went from 139 → 1,629 nodes and 78 → 3,209 edges.
+- **New `dispatch` edge label** in mermaid, dot, GraphML and JSON
+  (`Via::Dispatch`). Consumers that switch on the edge kind must handle it.
+- **TypeScript edges change** with `this.<field>` typing. In the release
+  comparison, `ts-typeorm` went from 56,674 → 51,427 edges with nodes unchanged
+  (11,179). `ts-zod` went from 3,844 → 3,850 nodes, 14,555 → 14,582 edges and
+  1,900 → 1,910 entries.
+- New entries come from the rules and readers above. ASP.NET controllers gain an
+  entry for every public action.
+- Synthetic `derive:` nodes appear for generated members. A modifier-less Groovy
+  field read now binds its generated getter.
+- `--write-roots` baselines and dead-code reports will differ wherever
+  initializer blocks, templates, generated members or new rules apply.
+
+Whole-corpus totals against 0.14.1 (491 repositories,
+`scripts/compare-release.py`): callables 5,088,481 → 5,410,205 (+6.3%), edges
+12,405,020 → 12,813,835 (+3.3%), cross-file edges +4.3%, unresolved sites
+11,879,812 → 11,404,876 (−4.0%), entries 893,699 → 900,965 (+0.8%), dead
+findings 1,875,880 → 1,850,707. The graph changed in 384 repositories; edges
+fell in 22, led by TypeScript repositories where `this.<field>` typing replaced
+by-name fan-out (`ts-typeorm` −5,247, `app-refly-langchain` −2,588,
+`app-homeassistant-lit` −975). Every dropped edge was checked during
+development, per work item, against corpus repositories of the touched language
+families.
+
+### Performance
+
+Paired corpus comparison against v0.14.1 (`scripts/compare-release.py`, `--jobs
+1`, 491 repositories, none timed out). Machine load was not recorded for the
+window; the host was running other niced jobs on separate cores, and both
+binaries ran paired per repository under the same conditions.
+
+| | 0.14.1 | 0.15.0 | Δ |
+| --- | --- | --- | --- |
+| Total wall, 491 repos | 475.7 s | 510.0 s | **+7.2%** |
+| Median per-repo delta | | | +5.0% (p25 +0.6%, p75 +9.5%) |
+| Repos faster | | | 112 of 491 |
+| Repos whose graph did not change (107) | | | median +1.6% |
+
+**This is mostly the cost of new default work, not overhead:** the graph changed
+in 384 of 491 repositories and the corpus has 6.3% more callables. Five
+repositories are outside the max(10%, 1 s) runway, and each is explained by
+content 0.15.0 reads that 0.14.1 did not:
+
+| Repository | ms (0.14.1 → 0.15.0) | Cause |
+| --- | --- | --- |
+| app-ruoyivuepro-flowable | 3,183 → 7,710 | 77,923 Lombok-generated members (+77% Java callables; extract time +76%) and 61 `.sql` files |
+| app-dascommitments-nservicebus | 655 → 2,248 | one 10.7 MB data-backfill `.sql` script, parsed in ~1 s (procedural SQL is new) |
+| app-npsp-apex | 1,526 → 2,771 | 1,070 Apex files (new language) |
+| scala-spark | 10,651 → 11,971 | 20,002 case-class members, 549 `.sql` files |
+| groovy-gradle | 9,248 → 10,410 | 17,786 Groovy property accessors, 3,769 Kotlin data-class members |
+
+Time grows with the added nodes in each; no repository showed a slowdown without
+new graph content. Repositories whose graph is unchanged move +1.6% at the
+median, within noise on a shared box.
+
+`--skip-minified` (opt-in, unchanged), new build against its own default: 88 of
+491 repositories affected; callables 5,410,205 → 5,153,911 (−4.7%), edges
+12,813,835 → 12,276,865 (−4.2%).
+
+Test suite: the `cargo test --workspace` test binaries run in 22.8 s summed
+(compile excluded).
+
+### Not verified
+
+- **No fuzzing or sanitizer run** of the new vendored `sqlproc` parser or of the
+  `tree-sitter-sfapex` grammar.
+- The `.cls` extension is shared with LaTeX; telling them apart relies on
+  content detection, which has not been measured over a LaTeX corpus.
+- A single very large `.sql` data script is parsed in full (about 1 s per 10
+  MB); there is no size cap specific to SQL.
+
 ## [0.14.1] - 2026-12-01
 
 A Groovy parsing release. The vendored Groovy grammar moves to upstream

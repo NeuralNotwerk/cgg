@@ -388,9 +388,10 @@ by leaving the `v2` feature off), and the `override` feature is **off**,
 so mimalloc serves only Rust's `Global` and the 45 tree-sitter C parsers
 that handle untrusted input keep glibc's hardened allocator.
 
-The full dependency tree is **210 packages** (`cargo metadata` over the
+The full dependency tree is **211 packages** (`cargo metadata` over the
 whole workspace — CLI plus the Python, C and Node bindings); the `cgg`
-binary itself links 137 of them. Every one is permissively licensed —
+binary itself links 136 of them (`cargo tree -p cgg -e normal --target all`,
+distinct packages). Every one is permissively licensed —
 see [License](#license).
 
 Every analysis phase is offline and deterministic — no network calls, no
@@ -561,7 +562,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(6276 callables, 20474 edges, 5771 cross-file, 718ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(6276 callables, 20474 edges, 5771 cross-file, 744ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -2045,53 +2046,55 @@ with whatever else that machine is doing.
 
 | Project | Language | Callables | Edges | Cross-file | Time |
 | ------- | -------- | --------- | ----- | ---------- | ---- |
-| ripgrep | rust | 2,840 | 8,402 | 55% | 206ms |
-| flask | python | 391 | 278 | 37% | 28ms |
-| express | javascript | 96 | 110 | 15% | 13ms |
-| zod | typescript | 3,841 | 15,569 | 92% | 231ms |
-| fzf | go | 1,057 | 5,380 | 49% | 183ms |
-| gson | java | 942 | 2,039 | 59% | 40ms |
-| okio | kotlin | 3,717 | 18,680 | 89% | 166ms |
-| jq | c | 872 | 5,535 | 67% | 78ms |
-| nlohmann/json | cpp | 1,259 | 4,939 | 55% | 138ms |
-| serilog | csharp | 782 | 1,671 | 31% | 78ms |
-| acme.sh | bash | 1,437 | 3,907 | 0% | 136ms |
-| jekyll | ruby | 902 | 1,669 | 52% | 43ms |
-| laravel | php | 13,828 | 16,787 | 47% | 452ms |
-| AFNetworking | objc | 286 | 160 | 3% | 74ms |
-| ggplot2 | r | 946 | 415 | 3% | 70ms |
-| Alamofire | swift | 905 | 983 | 31% | 60ms |
-| kong | lua | 3,125 | 7,046 | 58% | 154ms |
-| flame | dart | 2,480 | 1,787 | 57% | 102ms |
-| play | scala | 2,463 | 3,055 | 31% | 240ms |
-| terraform-vpc | hcl | 1,779 | 0 | — | 72ms |
-| http.zig | zig | 486 | 831 | 49% | 55ms |
-| gradle | groovy | 5,555 | 14,320 | 62% | 315ms |
-| Flux.jl | julia | 503 | 759 | 0% | 31ms |
-| mojolicious | perl | 1,127 | 1,895 | 38% | 86ms |
-| phoenix | elixir | 1,593 | 1,534 | 24% | 72ms |
-| otp/stdlib | erlang | 17,271 | 23,264 | 22% | 297ms |
-| stdlib | fortran | 335 | 181 | 4% | 54ms |
-| ring | clojure | 242 | 245 | 17% | 15ms |
-| pandoc | haskell | 15,665 | 17,122 | 45% | 414ms |
-| dune | ocaml | 21,224 | 9,044 | 17% | 369ms |
-| PowerShellGet | powershell | 62 | 23 | 0% | 59ms |
-| openzeppelin-contracts | solidity | 3,183 | 5,577 | 43% | 83ms |
-| Paket | fsharp | 1,900 | 5,389 | 45% | 170ms |
-| Batteries | lean | 2,335 | 7,469 | 59% | 141ms |
-| bazel-skylib | starlark | 93 | 44 | 0% | 16ms |
-| CMake/Modules | cmake | 946 | 865 | 9% | 377ms |
-| home-manager | nix | 1,072 | 1,140 | 29% | 149ms |
+| ripgrep | rust | 2,840 | 8,095 | 53% | 188ms |
+| flask | python | 391 | 278 | 37% | 32ms |
+| express | javascript | 93 | 110 | 15% | 15ms |
+| zod | typescript | 3,654 | 14,481 | 91% | 245ms |
+| fzf | go | 1,057 | 5,374 | 49% | 212ms |
+| gson | java | 949 | 2,042 | 59% | 51ms |
+| apex-recipes | apex | 757 | 1,350 | 89% | 57ms |
+| tSQLt | sql | 182 | 161 | 83% | 15ms |
+| okio | kotlin | 3,732 | 18,692 | 89% | 182ms |
+| jq | c | 869 | 5,520 | 67% | 83ms |
+| nlohmann/json | cpp | 1,267 | 5,043 | 56% | 115ms |
+| serilog | csharp | 782 | 1,747 | 33% | 92ms |
+| acme.sh | bash | 1,437 | 3,907 | 0% | 206ms |
+| jekyll | ruby | 909 | 1,669 | 52% | 39ms |
+| laravel | php | 13,839 | 16,779 | 47% | 534ms |
+| AFNetworking | objc | 286 | 160 | 3% | 60ms |
+| ggplot2 | r | 946 | 415 | 3% | 62ms |
+| Alamofire | swift | 905 | 973 | 30% | 48ms |
+| kong | lua | 3,191 | 6,790 | 56% | 161ms |
+| flame | dart | 2,480 | 1,793 | 56% | 100ms |
+| play | scala | 3,117 | 3,088 | 31% | 226ms |
+| terraform-vpc | hcl | 1,779 | 0 | — | 61ms |
+| http.zig | zig | 490 | 836 | 49% | 56ms |
+| gradle | groovy | 8,124 | 16,583 | 62% | 364ms |
+| Flux.jl | julia | 540 | 782 | 0% | 28ms |
+| mojolicious | perl | 1,127 | 1,895 | 38% | 88ms |
+| phoenix | elixir | 1,593 | 1,534 | 24% | 81ms |
+| otp/stdlib | erlang | 17,271 | 23,264 | 22% | 988ms |
+| stdlib | fortran | 335 | 181 | 4% | 109ms |
+| ring | clojure | 243 | 245 | 17% | 20ms |
+| pandoc | haskell | 15,665 | 17,122 | 45% | 462ms |
+| dune | ocaml | 21,224 | 9,044 | 17% | 594ms |
+| PowerShellGet | powershell | 62 | 23 | 0% | 53ms |
+| openzeppelin-contracts | solidity | 3,183 | 5,541 | 43% | 162ms |
+| Paket | fsharp | 1,900 | 5,389 | 45% | 199ms |
+| Batteries | lean | 2,335 | 7,469 | 59% | 187ms |
+| bazel-skylib | starlark | 93 | 44 | 0% | 29ms |
+| CMake/Modules | cmake | 946 | 865 | 9% | 567ms |
+| home-manager | nix | 1,072 | 1,140 | 29% | 361ms |
 | picorv32 | verilog | 79 | 84 | 0% | 100ms |
-| UVVM | vhdl | 1,036 | 0 | — | 162ms |
-| xv6 | asm | 22 | 4 | 0% | 11ms |
-| xv6 (c+asm) | c,asm | 395 | 2,333 | 83% | 36ms |
-| Carvera_Controller | kivy | 642 | 0 | — | 146ms |
-| smithy/protocol-tests | smithy | 827 | 1,374 | 49% | 64ms |
-| grpc-proto | proto | 269 | 314 | 28% | 13ms |
-| graphql-schema | graphql | 1,623 | 5,722 | 0% | 198ms |
-| OpenAPI-Specification | openapi | 132 | 334 | 0% | 22ms |
-| asyncapi/spec | asyncapi | 279 | 374 | 7% | 14ms |
+| UVVM | vhdl | 1,036 | 0 | — | 167ms |
+| xv6 | asm | 17 | 5 | 0% | 35ms |
+| xv6 (c+asm) | c,asm | 390 | 2,334 | 82% | 38ms |
+| Carvera_Controller | kivy | 642 | 0 | — | 269ms |
+| smithy/protocol-tests | smithy | 827 | 1,374 | 49% | 100ms |
+| grpc-proto | proto | 269 | 314 | 28% | 21ms |
+| graphql-schema | graphql | 1,623 | 5,722 | 0% | 150ms |
+| OpenAPI-Specification | openapi | 132 | 334 | 0% | 67ms |
+| asyncapi/spec | asyncapi | 279 | 374 | 7% | 23ms |
 
 ## Dead code
 
@@ -2186,8 +2189,10 @@ know](#adding-a-framework-cgg-does-not-know).
   tree. Calls through values whose type cgg cannot see are counted as
   `unattributed`, which is the larger share in method-heavy languages
   without receiver typing. On the corpus the share of leaving calls named
-  is lowest in Ruby (~8%), F# (~9%), Swift (~12%), Groovy (~14%) and C#
-  (~16%). A program or library name built at run time is `<dynamic>`, and
+  is lowest in F# (~5%), Ruby (~10%), C# (~10%; Razor views add call
+  sites, mostly unattributed), Swift (~13%) and Groovy (~15%); Apex is
+  not attributed at all (it has no import mechanism). A program or library
+  name built at run time is `<dynamic>`, and
   dependency manifests are never read, so a declared-but-unused
   dependency does not appear.
 - Syntax trees deeper than 4,000 levels are not walked. The per-language
@@ -2245,7 +2250,7 @@ know](#adding-a-framework-cgg-does-not-know).
   sanitizer awareness, and no branch-condition analysis. Use it to bound
   where to look, never to conclude something is exploitable.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
-  extracted for 7 of 46 plugins, real attributes for 9, and value-reference
+  extracted for 8 of 48 plugins, real attributes for 10, and value-reference
   capture for 29. Every report prints a per-language capability table so a "no"
   column is visible before the findings are.
 
@@ -2268,21 +2273,21 @@ flight.
   multimethods; other interface-bearing plugins (Objective-C protocols)
   still need the per-plugin capture. (Function-as-value capture covers 29
   plugins.)
-- **File-system-routed frameworks.** Next.js and Blazor put the route in
-  the file layout or in markup cgg does not parse, so both are detected
-  and reported as gaps rather than enumerated. Closing this means
-  modelling a routing convention, not reading a call.
+- **File-system-routed frameworks.** Blazor puts the route in `.razor`
+  markup cgg does not parse, so it is detected and reported as a gap
+  rather than enumerated. (Next.js routes are read from the file layout
+  since 0.15.0.)
 - **Generic trait-bound receiver typing (Rust).** A call `t.embed()`
   where `t: T, T: EmbeddingClient` resolves only once `t`'s type is
   known.
 - **Visibility and attribute extraction beyond the current set.**
   `visibility` is extracted for rust, solidity, go, python, java,
-  csharp and kotlin (typescript and javascript record class-member
+  csharp, kotlin and apex (typescript and javascript record class-member
   visibility — `private`/`protected`/`#name` — but not module-level
   `export`, so they do not claim the signal); real attributes for rust,
-  python, java, csharp,
-  javascript, typescript, php, kotlin and cpp (CUDA qualifiers). Each further language
-  raises the confidence ceiling for its findings.
+  python, java, csharp, javascript, typescript, php, kotlin, cpp (CUDA
+  qualifiers) and apex. Each further language raises the confidence
+  ceiling for its findings.
 - **Unreachable-code detection for constant conditions.** `if (false)`
   and friends need a small constant evaluator whose semantics differ per
   language; only the terminator-based half ships today.
@@ -2298,7 +2303,7 @@ One crate, `r-efi` (a UEFI-target transitive dependency), offers
 `MIT OR Apache-2.0 OR LGPL-2.1-or-later` — a disjunction, so the
 operative license is MIT or Apache-2.0 and never the LGPL option. That
 string is the only copyleft identifier anywhere in the dependency tree
-(`cargo metadata` over all 210 packages); `Cargo.lock` itself records no
+(`cargo metadata` over all 211 packages); `Cargo.lock` itself records no
 license fields at all, so the lockfile is not where this is checked.
 Separately, `tree-sitter-graphql` declares no `license` field and ships a
 plain MIT `LICENSE` file instead, so it reads as unlicensed to a tool that
