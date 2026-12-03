@@ -8378,6 +8378,93 @@ pub const SPECS: &[RuleSpec] = &[
     // makes a route handler an entry point.
     // ---------------------------------------------------------------
     RuleSpec {
+        // SwiftNIO (issue #22): a `ChannelPipeline` calls a handler's
+        // inbound and outbound events through protocol existentials, so the
+        // calls are cap-exceeded rather than edges. Root marks only; the
+        // dispatch itself stays unresolved. Inside NIO's own sources the
+        // modules do not import each other's names, hence the paths.
+        id: "swift-nio",
+        language: "swift",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "NIO",
+            "NIOCore",
+            "NIOPosix",
+            "NIOHTTP1",
+            "NIOHTTP2",
+            "NIOSSL",
+            "NIOWebSocket",
+            "NIOExtras",
+        ],
+        detect_paths: &["Sources/NIO*/", "Sources/_NIO*/"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "ChannelHandler",
+            "ChannelInboundHandler",
+            "ChannelOutboundHandler",
+            "ChannelDuplexHandler",
+            "RemovableChannelHandler",
+            "ByteToMessageDecoder",
+            "MessageToByteEncoder",
+            "NIOSingleStepByteToMessageDecoder",
+        ],
+        methods: &[
+            "handlerAdded",
+            "handlerRemoved",
+            "channelRegistered",
+            "channelUnregistered",
+            "channelActive",
+            "channelInactive",
+            "channelRead",
+            "channelReadComplete",
+            "channelWritabilityChanged",
+            "userInboundEventTriggered",
+            "errorCaught",
+            "register",
+            "bind",
+            "connect",
+            "write",
+            "flush",
+            "read",
+            "close",
+            "triggerUserOutboundEvent",
+            "removeHandler",
+            "decode",
+            "decodeLast",
+            "encode",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // NIO's own default implementations (`extension ChannelHandler {
+        // func handlerAdded … }`): the owner is the protocol itself, which
+        // a base-type rule never matches.
+        id: "swift-nio-defaults",
+        language: "swift",
+        kind: TrustKind::Lifecycle,
+        detect: &["NIO", "NIOCore"],
+        detect_paths: &["Sources/NIO*/", "Sources/_NIO*/"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: &[
+            "ChannelHandler.handlerAdded",
+            "ChannelHandler.handlerRemoved",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "uikit-lifecycle",
         language: "swift",
         kind: TrustKind::Lifecycle,
@@ -20080,6 +20167,62 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        id: "log4j-plugins",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &["org.apache.logging.log4j"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        // Log4j2 builds its plugins reflectively (`PluginBuilder` finds the
+        // factory method by annotation; issue #21): the factory, and the
+        // contract methods of lookups and pattern converters, including a
+        // converter's static `newInstance`, are called by Log4j alone.
+        attributes: &["PluginFactory", "PluginBuilderFactory"],
+        registrars: NONE,
+        base_types: &[
+            "StrLookup",
+            "AbstractLookup",
+            "AbstractConfigurationAwareLookup",
+            "PatternConverter",
+            "LogEventPatternConverter",
+            "AbstractPatternConverter",
+        ],
+        methods: &["lookup", "format", "newInstance"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "log4j-plugins",
+        language: "kotlin",
+        kind: TrustKind::Lifecycle,
+        detect: &["org.apache.logging.log4j"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        // Log4j2 builds its plugins reflectively (`PluginBuilder` finds the
+        // factory method by annotation; issue #21): the factory, and the
+        // contract methods of lookups and pattern converters, including a
+        // converter's static `newInstance`, are called by Log4j alone.
+        attributes: &["PluginFactory", "PluginBuilderFactory"],
+        registrars: NONE,
+        base_types: &[
+            "StrLookup",
+            "AbstractLookup",
+            "AbstractConfigurationAwareLookup",
+            "PatternConverter",
+            "LogEventPatternConverter",
+            "AbstractPatternConverter",
+        ],
+        methods: &["lookup", "format", "newInstance"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         // Spring WebSocket: the container calls a handler's message and
         // connection callbacks and a handshake interceptor around the upgrade.
         id: "spring-websocket",
@@ -25499,6 +25642,10 @@ pub fn method_paths_for(id: &str, language: &str) -> &'static [&'static str] {
         ("makepkg", "bash") => &["PKGBUILD", "*.install"],
         ("chocolatey-au", "powershell") => &["update.ps1", "*_update.ps1"],
         ("franklin", "julia") => &["utils.jl"],
+        // The defaults live in NIO's own `ChannelHandler.swift`.
+        ("swift-nio-defaults", "swift") => {
+            &["Sources/NIOCore/*.swift", "Sources/NIO/*.swift"]
+        }
         _ => NONE,
     }
 }

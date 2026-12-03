@@ -273,7 +273,7 @@ APPS=(
     "app-wificonnect-iron|https://github.com/balena-os/wifi-connect.git|rust-std-traits,~react,~iron"
     "app-saplib-jenkins|https://github.com/SAP/jenkins-library.git|go-encoding,gorilla-mux,junit,net-http,servlet,spring,~java-closeable,~java-concurrent,~jenkins-pipeline"
     "app-dataverse-jsf|https://github.com/IQSS/dataverse.git|jakarta-rs,java-closeable,java-concurrent,jpa-lifecycle,junit,servlet,~r-package-hooks,~jsf"
-    "app-ksql-kafkastreams|https://github.com/confluentinc/ksql.git|java-closeable,java-concurrent,junit,~jakarta-rs,~py-argparse,~kafka-streams"
+    "app-ksql-kafkastreams|https://github.com/confluentinc/ksql.git|java-closeable,java-concurrent,junit,log4j-plugins,~jakarta-rs,~py-argparse,~kafka-streams"
     "app-yapi-koa|https://github.com/YMFE/yapi.git|koa,react"
     "app-circuitbreaker-kong|https://github.com/dream11/kong-circuit-breaker.git|busted,kong"
     "app-moon-kratos|https://github.com/aide-family/moon.git|go-encoding,~gorilla-mux,~net-http,~robfig-cron,~kratos"
@@ -529,7 +529,7 @@ APPS=(
     "app-workadventure-phaser|https://github.com/workadventure/workadventure.git|electron,express,node-event-emitter,node-test,phaser,playwright,vitest,~svelte"
     "app-dataview-obsidian|https://github.com/blacksmithgu/obsidian-dataview.git|js-test-globals,node-event-emitter,obsidian,~jest"
     "app-homeassistant-lit|https://github.com/home-assistant/frontend.git|lit,node-event-emitter,playwright,vitest,~worker-threads"
-    "app-container-argparser|https://github.com/apple/container.git|swift-argument-parser,~cocoa-delegate,~swift-testing"
+    "app-container-argparser|https://github.com/apple/container.git|swift-argument-parser,swift-nio,~cocoa-delegate,~swift-testing"
     "app-spi-vapor|https://github.com/SwiftPackageIndex/SwiftPackageIndex-Server.git|fluent,vapor,vapor-commands,~cocoa-delegate,~swift-testing"
     "app-icecubes-widgetkit|https://github.com/Dimillian/IceCubesApp.git|appintents,apple-app-extension,cocoa-delegate,uikit-appdelegate,uikit-lifecycle,widgetkit,xctest,~combine,~swift-testing,~swiftui"
     "app-rocketchat-reactnative|https://github.com/RocketChat/Rocket.Chat.ReactNative.git|apple-app-extension,cocoa-delegate,react-native,uikit-appdelegate,uikit-lifecycle,~combine,~core-data,~jest,~objc-main,~objc-selector,~react,~react-hooks,~swiftui"
@@ -696,6 +696,7 @@ APPS=(
 #
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
+    "swift-nio-defaults|roots the default ChannelHandler.handlerAdded/handlerRemoved, which exist only in SwiftNIO's own Sources/NIOCore (applications conform; they never declare the defaults); verified by crates/cgg/tests/frameworks.rs::swift_nio_handler_callbacks_are_lifecycle_roots"
     "python-socketio|no corpus application serves Socket.IO from Python (the one flask_socketio/socketio import is a bugbug test fixture); verified by crates/cgg/tests/channels.rs::socketio_emits_reach_the_other_side_in_both_directions_and_languages"
     "gwt-uibinder|the corpus GWT app (Kapua console) builds its UI with GXT widgets and declares no @UiHandler method; the row is verified by crates/cgg/tests/frameworks.rs::gwt_rows"
     "apex-rest|NPSP (the Apex app in APPS) declares no @RestResource class; the row is verified on apex-recipes (CustomRestEndpointRecipes, 5 entries) and by crates/cgg/tests/apex.rs"

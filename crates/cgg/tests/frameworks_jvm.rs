@@ -642,6 +642,25 @@ const CASES: &[Case] = &[
         coverage: "koog (tool, 2 entries)",
         node: "tool::koog::currentTemperature",
     },
+    // ---- Log4j2 plugins (issue #21): built reflectively, no node ----
+    Case {
+        name: "log4j-plugins/java",
+        files: &[(
+            "EnvLookup.java",
+            "package demo;\nimport org.apache.logging.log4j.core.LogEvent;\nimport org.apache.logging.log4j.core.config.plugins.Plugin;\nimport org.apache.logging.log4j.core.config.plugins.PluginFactory;\nimport org.apache.logging.log4j.core.lookup.StrLookup;\nimport org.apache.logging.log4j.core.pattern.LogEventPatternConverter;\n@Plugin(name = \"env\", category = StrLookup.CATEGORY)\nclass EnvLookup implements StrLookup {\n  public String lookup(String key) { return key; }\n  public String lookup(LogEvent e, String key) { return key; }\n}\n@Plugin(name = \"Mask\", category = \"Converter\")\nclass MaskConverter extends LogEventPatternConverter {\n  public static MaskConverter newInstance(String[] o) { return null; }\n  public void format(LogEvent e, StringBuilder b) {}\n}\nclass FailoverAppender {\n  @PluginFactory\n  public static FailoverAppender createAppender(String n) { return null; }\n}\n",
+        )],
+        coverage: "log4j-plugins (lifecycle, 5 entries)",
+        node: "",
+    },
+    Case {
+        name: "log4j-plugins/kotlin",
+        files: &[(
+            "EnvLookup.kt",
+            "package demo\nimport org.apache.logging.log4j.core.config.plugins.PluginFactory\nimport org.apache.logging.log4j.core.lookup.StrLookup\nclass EnvLookup : StrLookup {\n  override fun lookup(key: String): String = key\n}\nclass Appender {\n  companion object {\n    @PluginFactory @JvmStatic fun createAppender(n: String): Appender = Appender()\n  }\n}\n",
+        )],
+        coverage: "log4j-plugins (lifecycle, 2 entries)",
+        node: "",
+    },
 ];
 
 #[test]
@@ -691,6 +710,12 @@ fn the_rows_need_their_framework() {
         "Mine.kt",
         "package demo\nannotation class Tool\nabstract class SimpleTool { abstract fun doExecute() }\nclass Mine : SimpleTool() {\n  @Tool fun run() {}\n  override fun doExecute() {}\n}\n",
     );
+    // An in-house `StrLookup` with no Log4j import.
+    write(
+        tmp.path(),
+        "Lookup.java",
+        "package demo;\ninterface StrLookup { String lookup(String k); }\nclass Mine implements StrLookup { public String lookup(String k) { return k; } }\n",
+    );
     write(
         tmp.path(),
         "plain.clj",
@@ -708,6 +733,7 @@ fn the_rows_need_their_framework() {
         "spring-ai",
         "langchain4j",
         "koog",
+        "log4j-plugins",
     ] {
         assert!(
             !err.contains(&format!("{id} (")),

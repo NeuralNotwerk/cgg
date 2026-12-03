@@ -533,6 +533,74 @@ fn hocuspocus_extension_hooks_split_network_from_lifecycle() {
 }
 
 #[test]
+fn swift_nio_handler_callbacks_are_lifecycle_roots() {
+    // Issue #22: a pipeline calls handlers through protocol existentials.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Sources/App/Glue.swift",
+        "import NIOCore\n\nfinal class GlueHandler {\n    func helper() {}\n}\n\n\
+         extension GlueHandler: ChannelDuplexHandler {\n    typealias InboundIn = NIOAny\n\
+         \x20   func channelRead(context: ChannelHandlerContext, data: NIOAny) { helper() }\n}\n\n\
+         final class Echo: ChannelInboundHandler {\n\
+         \x20   func channelActive(context: ChannelHandlerContext) { greet() }\n\
+         \x20   private func greet() {}\n    func unused() {}\n}\n",
+    );
+    // NIO's own default implementations, found by source path.
+    write(
+        tmp.path(),
+        "Sources/NIOCore/ChannelHandler.swift",
+        "public protocol ChannelHandler: AnyObject {\n    func handlerAdded(context: ChannelHandlerContext)\n}\n\n\
+         extension ChannelHandler {\n    public func handlerAdded(context: ChannelHandlerContext) {}\n}\n",
+    );
+    // A look-alike outside NIO: no import, no NIO path.
+    write(
+        tmp.path(),
+        "Sources/Other/Mine.swift",
+        "protocol ChannelHandler { func channelRead() }\nfinal class Mine: ChannelHandler { func channelRead() {} }\n\
+         extension ChannelHandler { func handlerAdded() {} }\n",
+    );
+    let (_, err) = run(
+        tmp.path(),
+        &["--dead-code", "--dead-code-confidence", "low"],
+    );
+    assert!(!err.contains("swift-nio (network"), "{err}");
+    let (why, _) = run(tmp.path(), &["--why-live", "Echo\\.greet$"]);
+    assert!(
+        why.contains("Echo.channelActive [FrameworkCallback]"),
+        "{why}"
+    );
+    let (why, _) = run(tmp.path(), &["--why-live", "GlueHandler\\.helper$"]);
+    assert!(why.contains("[FrameworkCallback]"), "{why}");
+    let out = tmp.path().join("d.txt");
+    let mut cmd = cgg();
+    cmd.args([
+        "--dead-code",
+        "--dead-code-confidence",
+        "low",
+        "--no-graph",
+        "-q",
+    ])
+    .args(["--dead-code-report"])
+    .arg(&out)
+    .arg(tmp.path());
+    cmd.assert().success();
+    let report = std::fs::read_to_string(&out).unwrap();
+    let dead: Vec<&str> = report
+        .lines()
+        .filter(|l| l.starts_with(".") || l.contains(": unreferenced"))
+        .collect();
+    let dead = dead.join("\n");
+    assert!(dead.contains("Echo.unused"), "{report}");
+    assert!(dead.contains("Mine.channelRead"), "{report}");
+    assert!(dead.contains("Other/Mine.swift:3"), "{report}");
+    assert!(!dead.contains("NIOCore/ChannelHandler.swift"), "{report}");
+    assert!(!dead.contains("Echo.channelActive"), "{report}");
+    assert!(!dead.contains("Echo.greet"), "{report}");
+    assert!(!dead.contains("GlueHandler"), "{report}");
+}
+
+#[test]
 fn koa_routes_are_koa_entries_and_express_yields_in_koa_files() {
     // Issue #23: receiver-named registrars only, so supertest's
     // `request.get` is not a route; a Koa file's routes are not Express's.
