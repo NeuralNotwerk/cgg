@@ -459,6 +459,80 @@ fn shape_b_express_named_handler_binds_to_its_route() {
 }
 
 #[test]
+fn express_route_less_middleware_is_an_entry_only_where_express_is_imported() {
+    // Issue #24: `app.use(fn)` carries no route, so only the receiver
+    // (`app`, `router`, `api`) and the file's Express import vouch for it.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app.js",
+        "const express = require('express');\nconst app = express();\n\
+         const router = express.Router();\n\
+         function allowMethodOverride(req, res, next) { next(); }\n\
+         function auth() { return function authMiddleware(req, res, next) { next(); }; }\n\
+         app.use(allowMethodOverride);\n\
+         app.use(auth());\n\
+         router.use(function guard(req, res, next) { next(); });\n\
+         const m = new Map();\nm.get('k');\n",
+    );
+    write(
+        tmp.path(),
+        "other.js",
+        "const i18n = require('i18next');\nfunction plugin() {}\n\
+         const app = makeApp();\napp.use(plugin);\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    assert!(g.contains("network::express::allowMethodOverride"), "{g}");
+    assert!(g.contains("network::express::guard"), "{g}");
+    // A factory call is not the middleware it returns.
+    assert!(!g.contains("network::express::auth"), "{g}");
+    // A file without Express: `app.use(plugin)` is i18next's.
+    assert!(!g.contains("network::express::plugin"), "{g}");
+}
+
+#[test]
+fn hocuspocus_extension_hooks_split_network_from_lifecycle() {
+    // Issue #25: connection hooks are reached from a client; document
+    // storage hooks are run by the server.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "auth.ts",
+        "import { Extension } from \"@hocuspocus/server\";\n\
+         function checkToken(t: string) { return t.length > 0; }\n\
+         export class AuthenticationExtension implements Extension {\n\
+           async onAuthenticate(data: any) { return checkToken(data.token); }\n\
+           async onStoreDocument(data: any) {}\n\
+           helper() {}\n\
+         }\n",
+    );
+    write(
+        tmp.path(),
+        "bold.ts",
+        "import { Extension } from \"@tiptap/core\";\n\
+         export class Bold implements Extension { onConnect() {} }\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    assert!(
+        g.contains("network::hocuspocus::AuthenticationExtension.onAuthenticate"),
+        "{g}"
+    );
+    // Lifecycle hooks are root marks, not nodes: live with no entry node.
+    assert!(!g.contains("hocuspocus-lifecycle::"), "{g}");
+    let (why, _) = run(
+        tmp.path(),
+        &["--why-live", "AuthenticationExtension\\.onStoreDocument$"],
+    );
+    assert!(why.contains("FrameworkCallback"), "{why}");
+    assert!(
+        !g.contains("hocuspocus::AuthenticationExtension.helper"),
+        "{g}"
+    );
+    // Another library's `Extension` is not Hocuspocus's.
+    assert!(!g.contains("hocuspocus::Bold.onConnect"), "{g}");
+}
+
+#[test]
 fn shape_b_go_router_verb_matches_case_insensitively() {
     let tmp = TempDir::new().unwrap();
     write(

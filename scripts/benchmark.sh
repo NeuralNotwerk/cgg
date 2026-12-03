@@ -523,7 +523,7 @@ APPS=(
     "app-waifuvault-tsed|https://github.com/waifuvault/WaifuVault.git|express,fiber,go-testing,node-event-emitter,tsed,vitest,~go-encoding,~go-runtime,~go-signal,~net-http,nextjs,~react,~react-hooks,~socket-io,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
     "app-certd-midway|https://github.com/certd/certd.git|jest,midway,mocha,node-event-emitter,node-test,vitest,~bash-dispatch,~go-encoding,~go-runtime,~java-closeable,~java-runtime,~java-serialization,~koa,~net-http,~typeorm-listeners,~typeorm-subscribers,~vue"
     "app-cromwell-typegraphql|https://github.com/CromwellCMS/Cromwell.git|jest,nestjs,react,type-graphql,~apollo-server,~fastify,nextjs,~react-hooks,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
-    "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,express,node-event-emitter,react,sequelize-typescript,socket-io,vitest,~koa,~react-hooks"
+    "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,express,hocuspocus,hocuspocus-lifecycle,node-event-emitter,react,sequelize-typescript,socket-io,vitest,~koa,~react-hooks"
     "app-kresus-typeorm|https://github.com/kresusapp/kresus.git|js-test-globals,node-event-emitter,react,typeorm-subscribers,~express,~py-argparse,~react-hooks,~typeorm-listeners"
     "app-shoot-typeorm|https://github.com/MaddyUnderStars/shoot.git|bullmq,express,node-event-emitter,typeorm-listeners,vitest,~typeorm-subscribers"
     "app-workadventure-phaser|https://github.com/workadventure/workadventure.git|electron,express,node-event-emitter,node-test,phaser,playwright,vitest,~svelte"

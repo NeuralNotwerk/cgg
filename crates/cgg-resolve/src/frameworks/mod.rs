@@ -3480,6 +3480,16 @@ fn match_registrars(
             {
                 continue;
             }
+            // …and for some rules only in a file importing the framework
+            // (`rules::named_receivers_need_file_evidence`).
+            if AMBIGUOUS_VERBS.iter().any(|v| v.eq_ignore_ascii_case(verb))
+                && r.route.is_empty()
+                && !receiverless
+                && rules::named_receivers_need_file_evidence(&rule.id, &rule.language)
+                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            {
+                continue;
+            }
 
             // **Shape F** — the string names a whole module rather than
             // a callable. `new Worker('./jobs/resize.js')` is the only
