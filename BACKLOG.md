@@ -3567,7 +3567,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 
 | Item | Scope | Release class | Status |
 | --- | --- | --- | --- |
-| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | Jinja/Django templates done (`cgg_lang::jinja`, `jinja-render`/`-include`/`-macro`); JSP done (60e26683); ERB done (`cgg_lang::erb`, `rails-partial` edges; HAML/ERB view method renamed `_render_template`); EEx/HEEx done (`cgg_lang::eex`, Phoenix view scope, `phoenix-render`); TLD tag classes, Jinja open |
+| P0-1 | JSP / tag files (+ ERB, EEx, Jinja) | minor (new parse) | Jinja/Django templates done (`cgg_lang::jinja`, `jinja-render`/`-include`/`-macro`); JSP done (60e26683); ERB done (`cgg_lang::erb`, `rails-partial` edges; HAML/ERB view method renamed `_render_template`); EEx/HEEx done (`cgg_lang::eex`, Phoenix view scope, `phoenix-render`); TLD tag classes done (`frameworks::jsp_tags`) |
 | P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | done; LWC templates, `@wire` (fields and methods) and lifecycle done |
 | P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | done (rule 7893004d; Razor `.cshtml` rewrite and `View()` dispatch edges); Autofac/Unity/Ninject DI done, with MS.DI (`frameworks::csharp_di`) |
 | P3-0 | Private RPC user-rule docs | docs | done (7893004d) |
