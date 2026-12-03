@@ -106,11 +106,532 @@ pub const CLOJURE_REEXPORT_FORMS: &[&str] = &["import-vars"];
 /// a tree namespace defining one) provides.
 pub const CLOJURE_DEFN_MACRO_NAMES: &[&str] = &["defn", "defn-", "defmethod"];
 
-/// File names the gRPC / Connect code generators write: their classes
-/// are client stubs, server base classes and message types, never the
-/// implementation of an rpc (`descriptor::link_descriptors`). A marker
-/// ending in `.` matches anywhere in the file name (`.pb.` covers
-/// `x.pb.go`, `x_grpc.pb.go`, `x.pb.cc`, `x.pb.h`), any other at its end.
+/// Client ↔ server protocols (`frameworks::channels`). A client call of a
+/// protocol reaches the server handler of the same protocol and key,
+/// whatever library or language either side is written with: the key
+/// space is the protocol's, never a library's.
+///
+/// A protocol whose servers the framework rules enter: which rules serve
+/// it, and how a matched marker's verb (an attribute's name, a
+/// registrar's verb, a base type) names the key space its entries live
+/// in. `None` from [`channel_space`] keeps an entry out of the protocol
+/// (an MCP `list_tools` handler serves no key).
+#[derive(Debug)]
+pub struct ChannelServer {
+    pub protocol: &'static str,
+    /// Rule ids whose entries serve the protocol.
+    pub rules: &'static [&'static str],
+    /// When non-empty, a marker verb must start with one of these
+    /// (case-insensitively) for the entry to count: Spring AI's `@Tool`
+    /// is LLM tool calling, its `@McpTool` is MCP.
+    pub verb_prefixes: &'static [&'static str],
+    /// An entry with no route is keyed by its handler's own name (a
+    /// `#[tauri::command] fn save` is invoked as `"save"`).
+    pub key_from_name: bool,
+    /// For a protocol both sides of which serve events (Socket.IO): the
+    /// space an entry serves, by the first import prefix its file carries
+    /// (`socket.io-client` → `client`). Empty: `channel_space` decides.
+    pub space_by_import: &'static [(&'static str, &'static str)],
+    /// A second key every entry serves besides its route: the space and
+    /// the name that keys it there (a Celery task is reached by its
+    /// function's name through `f.delay()`, a Sidekiq job by its class
+    /// through `Job.perform_async`). The route space may then be `None`.
+    pub name_key: Option<(&'static str, NameKey)>,
+    /// How a client key matches a route key.
+    pub key_match: KeyMatch,
+}
+
+/// Which name of an entry's handler keys it in a `name_key` space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameKey {
+    /// The handler's own name (`send_email`).
+    Function,
+    /// The class declaring it, as qualified (`Mailers::WelcomeJob`),
+    /// matched by `::` suffix.
+    Owner,
+}
+
+/// How a client key matches a server's route key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyMatch {
+    /// As written (resources also by `{…}` URI template).
+    Exact,
+    /// As written, or the client key ends in `.<route>`: a Celery task's
+    /// default name is `<module path>.<function>`, of which the route
+    /// holds the tail cgg knows.
+    DottedSuffix,
+    /// As written, or the server key ends in `::<client key>`: Ruby's
+    /// `DeliveryWorker` written inside `module Webhooks` names
+    /// `Webhooks::DeliveryWorker`.
+    ScopeSuffix,
+}
+
+pub const CHANNEL_SERVERS: &[ChannelServer] = &[
+    ChannelServer {
+        protocol: "mcp",
+        rules: &[
+            "mcp-python",
+            "mcp-sdk",
+            "mcp-go",
+            "mcp-go-sdk",
+            "rmcp",
+            "mcp-csharp-sdk",
+            "mcp-php",
+            "mcp-ruby",
+            "laravel-mcp",
+            "claude-agent-sdk-python",
+        ],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+    ChannelServer {
+        protocol: "mcp",
+        rules: &["spring-ai"],
+        verb_prefixes: &["Mcp"],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+    ChannelServer {
+        protocol: "electron-ipc",
+        rules: &["electron"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+    ChannelServer {
+        protocol: "tauri",
+        rules: &["tauri"],
+        verb_prefixes: &[],
+        key_from_name: true,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+    ChannelServer {
+        protocol: "socket.io",
+        rules: &["socket-io", "python-socketio"],
+        verb_prefixes: &[],
+        key_from_name: true,
+        space_by_import: &[
+            ("socket.io-client", "client"),
+            ("socket.io", "server"),
+            ("flask_socketio", "server"),
+            ("socketio", "server"),
+        ],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+    ChannelServer {
+        protocol: "signalr",
+        rules: &["signalr", "signalr-client"],
+        verb_prefixes: &[],
+        // A hub method is invoked by its own name.
+        key_from_name: true,
+        space_by_import: &[
+            ("@microsoft/signalr", "client"),
+            ("@aspnet/signalr", "client"),
+            ("Microsoft.AspNetCore.SignalR.Client", "client"),
+            ("Microsoft.AspNetCore.SignalR", "hub"),
+        ],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+    ChannelServer {
+        protocol: "celery",
+        rules: &["celery"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("function", NameKey::Function)),
+        key_match: KeyMatch::DottedSuffix,
+    },
+    ChannelServer {
+        protocol: "background-job",
+        rules: &["sidekiq"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("job", NameKey::Owner)),
+        key_match: KeyMatch::Exact,
+    },
+];
+
+/// Where a client call carries its key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelKeyArg {
+    /// A `name`/`id`/`uri` keyword, option key or labelled argument, else
+    /// the first string argument, else the first string inside a
+    /// constructor, struct literal or builder argument, else a
+    /// `<arg>.….Name = "…"` assignment to a variable argument in the same
+    /// function.
+    NameOrFirstString,
+    /// The first string argument only: the key is positional and the
+    /// arguments after it are the payload (`invoke("greet", { name })`).
+    FirstString,
+    /// The receiver the verb is called on, last `.` segment (`send_email`
+    /// of `tasks.send_email.delay(…)`, `Mailers::WelcomeJob` of
+    /// `Mailers::WelcomeJob.set(wait: 1).perform_later`); calls along the
+    /// path are skipped.
+    Receiver,
+}
+
+/// A protocol's client calls in one language.
+#[derive(Debug)]
+pub struct ChannelClient {
+    pub protocol: &'static str,
+    pub language: &'static str,
+    /// Import prefixes one of which the file must carry (segment-wise).
+    /// Empty when every call names its receiver (`ipcRenderer.invoke`):
+    /// the file then needs only to mention one of those receivers, since
+    /// a renderer reaches `window.electron.ipcRenderer` with no import.
+    pub detect: &'static [&'static str],
+    /// `(verb, key space)`: the method or function name as written, and
+    /// which server key space it calls into.
+    pub calls: &'static [(&'static str, &'static str)],
+    pub key: ChannelKeyArg,
+}
+
+const MCP_SNAKE_CALLS: &[(&str, &str)] = &[
+    ("call_tool", "tool"),
+    ("read_resource", "resource"),
+    ("get_prompt", "prompt"),
+];
+const MCP_CAMEL_CALLS: &[(&str, &str)] = &[
+    ("callTool", "tool"),
+    ("readResource", "resource"),
+    ("getPrompt", "prompt"),
+];
+
+/// Electron IPC: the renderer (or preload) invokes or sends to the main
+/// process's `ipcMain.handle`/`on`; the main process sends to a window's
+/// `ipcRenderer.on`.
+const ELECTRON_IPC_CALLS: &[(&str, &str)] = &[
+    ("ipcRenderer.invoke", "main"),
+    ("ipcRenderer.send", "main"),
+    ("ipcRenderer.sendSync", "main"),
+    ("ipcRenderer.postMessage", "main"),
+    ("webContents.send", "renderer"),
+];
+
+pub const CHANNEL_CLIENTS: &[ChannelClient] = &[
+    ChannelClient {
+        protocol: "mcp",
+        language: "python",
+        detect: &["mcp", "fastmcp", "mcp_use", "langchain_mcp_adapters"],
+        calls: MCP_SNAKE_CALLS,
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "javascript",
+        detect: &[
+            "@modelcontextprotocol/sdk",
+            "@modelcontextprotocol/client",
+            "mcp-use",
+        ],
+        calls: MCP_CAMEL_CALLS,
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "typescript",
+        detect: &[
+            "@modelcontextprotocol/sdk",
+            "@modelcontextprotocol/client",
+            "mcp-use",
+        ],
+        calls: MCP_CAMEL_CALLS,
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "go",
+        detect: &[
+            "github.com/mark3labs/mcp-go",
+            "github.com/modelcontextprotocol/go-sdk",
+        ],
+        calls: &[
+            ("CallTool", "tool"),
+            ("ReadResource", "resource"),
+            ("GetPrompt", "prompt"),
+        ],
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "rust",
+        detect: &["rmcp"],
+        calls: MCP_SNAKE_CALLS,
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "csharp",
+        detect: &["ModelContextProtocol"],
+        calls: &[
+            ("CallToolAsync", "tool"),
+            ("ReadResourceAsync", "resource"),
+            ("GetPromptAsync", "prompt"),
+        ],
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "java",
+        detect: &["io.modelcontextprotocol", "org.springaicommunity.mcp"],
+        calls: MCP_CAMEL_CALLS,
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "kotlin",
+        detect: &["io.modelcontextprotocol"],
+        calls: MCP_CAMEL_CALLS,
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "php",
+        detect: &["PhpMcp\\Client", "Mcp\\Client"],
+        calls: MCP_CAMEL_CALLS,
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+    ChannelClient {
+        protocol: "electron-ipc",
+        language: "javascript",
+        detect: &[],
+        calls: ELECTRON_IPC_CALLS,
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "electron-ipc",
+        language: "typescript",
+        detect: &[],
+        calls: ELECTRON_IPC_CALLS,
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "tauri",
+        language: "javascript",
+        detect: &["@tauri-apps/api"],
+        calls: &[("invoke", "command")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "tauri",
+        language: "typescript",
+        detect: &["@tauri-apps/api"],
+        calls: &[("invoke", "command")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "socket.io",
+        language: "javascript",
+        detect: &["socket.io-client"],
+        calls: &[("emit", "server"), ("emitWithAck", "server")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "socket.io",
+        language: "javascript",
+        detect: &["socket.io"],
+        calls: &[("emit", "client"), ("emitWithAck", "client")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "socket.io",
+        language: "typescript",
+        detect: &["socket.io-client"],
+        calls: &[("emit", "server"), ("emitWithAck", "server")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "socket.io",
+        language: "typescript",
+        detect: &["socket.io"],
+        calls: &[("emit", "client"), ("emitWithAck", "client")],
+        key: ChannelKeyArg::FirstString,
+    },
+    // A `flask_socketio` server emits to clients; plain `socketio` files
+    // may be either side, so their emits are not read.
+    ChannelClient {
+        protocol: "socket.io",
+        language: "python",
+        detect: &["flask_socketio"],
+        calls: &[("emit", "client"), ("send", "client")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "signalr",
+        language: "javascript",
+        detect: &["@microsoft/signalr", "@aspnet/signalr"],
+        calls: &[("invoke", "hub"), ("send", "hub"), ("stream", "hub")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "signalr",
+        language: "typescript",
+        detect: &["@microsoft/signalr", "@aspnet/signalr"],
+        calls: &[("invoke", "hub"), ("send", "hub"), ("stream", "hub")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "signalr",
+        language: "csharp",
+        detect: &["Microsoft.AspNetCore.SignalR.Client"],
+        calls: &[
+            ("InvokeAsync", "hub"),
+            ("InvokeCoreAsync", "hub"),
+            ("SendAsync", "hub"),
+            ("SendCoreAsync", "hub"),
+            ("StreamAsync", "hub"),
+            ("StreamAsyncCore", "hub"),
+            ("StreamAsChannelAsync", "hub"),
+        ],
+        key: ChannelKeyArg::FirstString,
+    },
+    // A hub, or a service holding an `IHubContext`, sends to clients.
+    ChannelClient {
+        protocol: "signalr",
+        language: "csharp",
+        detect: &["Microsoft.AspNetCore.SignalR"],
+        calls: &[("SendAsync", "client"), ("SendCoreAsync", "client")],
+        key: ChannelKeyArg::FirstString,
+    },
+    // Celery producers: no import is needed (the task is imported from
+    // the project), and the key must name a task the tree declares.
+    ChannelClient {
+        protocol: "celery",
+        language: "python",
+        detect: &[],
+        calls: &[
+            ("delay", "function"),
+            ("apply_async", "function"),
+            ("s", "function"),
+            ("si", "function"),
+        ],
+        key: ChannelKeyArg::Receiver,
+    },
+    ChannelClient {
+        protocol: "celery",
+        language: "python",
+        detect: &[],
+        calls: &[("send_task", "task")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "background-job",
+        language: "ruby",
+        detect: &[],
+        calls: &[
+            ("perform_async", "job"),
+            ("perform_in", "job"),
+            ("perform_at", "job"),
+            ("perform_bulk", "job"),
+            ("perform_later", "job"),
+            ("perform_now", "job"),
+        ],
+        key: ChannelKeyArg::Receiver,
+    },
+    ChannelClient {
+        protocol: "mcp",
+        language: "ruby",
+        detect: &["mcp"],
+        calls: MCP_SNAKE_CALLS,
+        key: ChannelKeyArg::NameOrFirstString,
+    },
+];
+
+/// The key space a protocol's server marker serves, from the marker's
+/// head (the callee path or attribute name as written, `@`/`#[`/`[` and
+/// arguments stripped: `mcp.tool`, `ipcMain.handle`). `Some("*tool")`
+/// and the like are dispatchers: one handler serving every key of that
+/// space (MCP's low-level `call_tool`), reached by a client key no named
+/// entry serves.
+pub fn channel_space(protocol: &str, head: &str) -> Option<&'static str> {
+    let verb = head.rsplit(['.', ':']).next().unwrap_or(head);
+    let v: String = verb
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match protocol {
+        "mcp" => {
+            if v.starts_with("list")
+                || v.starts_with("withlist")
+                || v.starts_with("onlist")
+            {
+                return None;
+            }
+            for (disp, space) in [
+                ("calltool", "*tool"),
+                ("readresource", "*resource"),
+                ("getprompt", "*prompt"),
+            ] {
+                let bare = v
+                    .trim_start_matches("with")
+                    .trim_start_matches("on")
+                    .trim_end_matches("handler")
+                    .trim_end_matches("requesthandler");
+                if bare == disp {
+                    return Some(space);
+                }
+            }
+            if v.contains("resource") {
+                Some("resource")
+            } else if v.contains("prompt") {
+                Some("prompt")
+            } else if v.contains("tool") {
+                Some("tool")
+            } else {
+                None
+            }
+        }
+        "electron-ipc" => {
+            let h = head.to_ascii_lowercase();
+            let is = |m: &str| h == m || h.ends_with(&format!(".{m}"));
+            if [
+                "ipcmain.handle",
+                "ipcmain.handleonce",
+                "ipcmain.on",
+                "ipcmain.once",
+            ]
+            .iter()
+            .any(|m| is(m))
+            {
+                Some("main")
+            } else if ["ipcrenderer.on", "ipcrenderer.once"].iter().any(|m| is(m)) {
+                Some("renderer")
+            } else {
+                None
+            }
+        }
+        // `#[tauri::command]` / `#[command]`.
+        "tauri" => (verb.eq_ignore_ascii_case("command")).then_some("command"),
+        // The side comes from the entry's file (`space_by_import`).
+        "socket.io" => matches!(verb, "on" | "once" | "event").then_some("server"),
+        // A `Hub` subclass's methods, or a client's `connection.on`; the
+        // side comes from the entry's file (`space_by_import`).
+        "signalr" => {
+            let base = verb.split('<').next().unwrap_or(verb);
+            matches!(base, "Hub" | "DynamicHub" | "HubWithPresence" | "on")
+                .then_some("hub")
+        }
+        // `@app.task(name="x")` / `@shared_task`: the route is the name.
+        "celery" => {
+            matches!(verb, "task" | "shared_task" | "periodic_task").then_some("task")
+        }
+        _ => None,
+    }
+}
+
 /// Libraries that turn a web application into a Lambda handler
 /// (`module.exports.handler = serverless(app)`, `handler = Mangum(app)`):
 /// a deployed handler written in a file importing one is served by the
@@ -129,6 +650,11 @@ pub const LAMBDA_HTTP_ADAPTERS: &[&str] = &[
     "awsgi",
 ];
 
+/// File names the gRPC / Connect code generators write: their classes
+/// are client stubs, server base classes and message types, never the
+/// implementation of an rpc (`descriptor::link_descriptors`). A marker
+/// ending in `.` matches anywhere in the file name (`.pb.` covers
+/// `x.pb.go`, `x_grpc.pb.go`, `x.pb.cc`, `x.pb.h`), any other at its end.
 pub const GRPC_GENERATED_FILE_MARKERS: &[&str] = &[
     ".pb.",
     "_pb2.py",
@@ -3987,12 +4513,16 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        // `socket.on("event", handler)` on either side, `io.on(...)` and
+        // namespaces' `on`; the event is the route. Bare verbs count only
+        // in files importing Socket.IO (`FILE_SCOPED_EVIDENCE`), so other
+        // emitters' `on` stay out. NestJS gateways are the nestjs rule's.
+        registrars: &["on", "once"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for bare Socket.IO; entries are the callback passed to io.on('connection', ...), every socket.on('<event>', ...) handler registered inside it, the same handlers on namespaces from io.of('/ns'), the middleware passed to io.use(...), and the mirror socket.on handlers on the socket.io-client side. The event name lives in a string literal — grep for `.on(` on io/socket objects and read the handlers by hand. (When Socket.IO is wrapped by NestJS, @WebSocketGateway/@SubscribeMessage methods are already covered by the nestjs rule.)",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -4004,12 +4534,16 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        // `socket.on("event", handler)` on either side, `io.on(...)` and
+        // namespaces' `on`; the event is the route. Bare verbs count only
+        // in files importing Socket.IO (`FILE_SCOPED_EVIDENCE`), so other
+        // emitters' `on` stay out. NestJS gateways are the nestjs rule's.
+        registrars: &["on", "once"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for bare Socket.IO; entries are the callback passed to io.on('connection', ...), every socket.on('<event>', ...) handler registered inside it, the same handlers on namespaces from io.of('/ns'), the middleware passed to io.use(...), and the mirror socket.on handlers on the socket.io-client side. The event name lives in a string literal — grep for `.on(` on io/socket objects and read the handlers by hand. (When Socket.IO is wrapped by NestJS, @WebSocketGateway/@SubscribeMessage methods are already covered by the nestjs rule.)",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -13960,6 +14494,25 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        id: "python-socketio",
+        language: "python",
+        kind: TrustKind::Network,
+        detect: &["socketio", "flask_socketio"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        // `@sio.on("event")`, `@socketio.on("event")`, `@sio.event` (the
+        // function's name is the event).
+        attributes: &["on", "event"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "dramatiq",
         language: "python",
         kind: TrustKind::Queue,
@@ -20682,6 +21235,46 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        id: "signalr-client",
+        language: "javascript",
+        kind: TrustKind::Network,
+        detect: &["@microsoft/signalr", "@aspnet/signalr"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        // `connection.on("Event", handler)`: what a hub sends to clients.
+        // A bare verb counts only in files importing the client
+        // (`FILE_SCOPED_EVIDENCE`).
+        registrars: &["on"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "signalr-client",
+        language: "typescript",
+        kind: TrustKind::Network,
+        detect: &["@microsoft/signalr", "@aspnet/signalr"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        // `connection.on("Event", handler)`: what a hub sends to clients.
+        // A bare verb counts only in files importing the client
+        // (`FILE_SCOPED_EVIDENCE`).
+        registrars: &["on"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "signalr",
         language: "csharp",
         kind: TrustKind::Network,
@@ -24600,6 +25193,9 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             "go"
         ) | ("starlette", "python")
             | ("angularjs", "javascript" | "typescript")
+            // `x.on("event", …)` is every emitter's verb: a Socket.IO or
+            // SignalR handler only in a file importing the library.
+            | ("socket-io" | "signalr-client", "javascript" | "typescript")
     )
 }
 

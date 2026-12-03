@@ -14,6 +14,7 @@
 #![allow(clippy::needless_update)]
 
 pub mod angularjs;
+pub mod channels;
 pub mod closure_types;
 pub mod csharp_di;
 pub mod deploy;

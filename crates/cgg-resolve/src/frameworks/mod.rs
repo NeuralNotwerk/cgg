@@ -28,6 +28,7 @@ pub use cgg_core::frameworks::rules;
 
 pub mod angularjs;
 pub mod aspnet;
+pub mod channels;
 pub mod csharp_di;
 pub mod deploy;
 pub mod haml;

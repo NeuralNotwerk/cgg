@@ -128,7 +128,7 @@ fn qualifier_of(path: &str) -> Option<&str> {
 const MAX_WRAPPER_DEPTH: u8 = 3;
 
 /// The callee of a call node, across the grammars cgg links.
-fn callee_of<'t>(call: Node<'t>) -> Option<Node<'t>> {
+pub(crate) fn callee_of<'t>(call: Node<'t>) -> Option<Node<'t>> {
     for f in ["function", "method", "name"] {
         if let Some(n) = call.child_by_field_name(f) {
             return Some(n);
@@ -438,7 +438,7 @@ fn handler_value<'t>(v: Node<'t>, depth: u8, out: &mut Vec<Node<'t>>) {
 }
 
 /// First string-literal argument of `call`, if any.
-fn string_arg_of(call: Node, source: &[u8]) -> Option<String> {
+pub(crate) fn string_arg_of(call: Node, source: &[u8]) -> Option<String> {
     let args = arguments_of(call)?;
     let mut cursor = args.walk();
     for arg in args.named_children(&mut cursor) {
@@ -455,7 +455,7 @@ fn string_arg_of(call: Node, source: &[u8]) -> Option<String> {
 /// The wrapper hop matters: PHP wraps every argument in an `argument`
 /// node, Ruby wraps content in `string_content`. Without it the route
 /// string is invisible and every entry node loses its identity.
-fn string_within(node: Node, source: &[u8]) -> Option<String> {
+pub(crate) fn string_within(node: Node, source: &[u8]) -> Option<String> {
     if is_kind(node, STRING_KINDS) {
         let raw = node.utf8_text(source).ok()?;
         let v = unquote(raw);
@@ -798,7 +798,7 @@ pub(crate) fn name_arg_of(call: Node, source: &[u8]) -> String {
     keyed_name_in(args, source, 0).unwrap_or_default()
 }
 
-fn keyed_name_in(node: Node, source: &[u8], depth: u8) -> Option<String> {
+pub(crate) fn keyed_name_in(node: Node, source: &[u8], depth: u8) -> Option<String> {
     if depth > NAME_ARG_DEPTH {
         return None;
     }

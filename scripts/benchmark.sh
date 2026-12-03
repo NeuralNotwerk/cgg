@@ -157,7 +157,7 @@ APPS=(
     "app-temporal-samples|https://github.com/temporalio/samples-go.git|net-http,temporal,~go-encoding"
     "app-eshop-aspnet|https://github.com/dotnet/eShop.git|aspnet-minimal,aspnet-mvc,csharp-disposable,dotnet-hosting,ef-core,mstest,mvvm-toolkit,~blazor-lifecycle,fluentvalidation,grpc-dotnet,microsoft-extensions-ai"
     "app-masstransit-sample|https://github.com/MassTransit/Sample-Twitch.git|aspnet-mvc,dotnet-hosting,masstransit,~aspnet-minimal,~csharp-disposable"
-    "app-ombi-quartz|https://github.com/Ombi-app/Ombi.git|angular,angular-router,aspnet-mvc,csharp-disposable,ef-core,quartz,signalr,~angular-host,~aspnet-minimal,~dotnet-hosting,nunit-runner"
+    "app-ombi-quartz|https://github.com/Ombi-app/Ombi.git|angular,angular-router,aspnet-mvc,csharp-disposable,ef-core,quartz,signalr,signalr-client,~angular-host,~aspnet-minimal,~dotnet-hosting,nunit-runner"
     "app-axum-cratesio|https://github.com/rust-lang/crates.io.git|axum,rust-std-traits,~py-argparse"
     "app-lemmy-actix|https://github.com/LemmyNet/lemmy.git|actix-web,rust-std-traits"
     "app-actix-examples|https://github.com/actix/examples.git|actix-actor,actix-web,rust-std-traits,~py-argparse,~py-context-manager,~py-signal,async-graphql,juniper,cargo-test"
@@ -254,7 +254,7 @@ APPS=(
     "app-marktext-electron|https://github.com/marktext/marktext.git|electron,node-event-emitter,~react"
     "app-fsautocomplete-expecto|https://github.com/ionide/FsAutoComplete.git|~expecto"
     "app-betting-expressgateway|https://github.com/johndavedecano/betting-api-starter.git|express,~express-gateway"
-    "app-insights-feathers|https://github.com/mariusandra/insights.git|electron,express,react,~feathers"
+    "app-insights-feathers|https://github.com/mariusandra/insights.git|electron,express,react,socket-io,~feathers"
     "app-darkness-flame|https://github.com/RafaelBarbosatec/darkness_dungeon.git|uikit-appdelegate,uikit-lifecycle,~android-activity,~cocoa-delegate,~flame"
     "app-flinkplatform-flink|https://github.com/zhp8341/flink-streaming-platform-web.git|java-concurrent,junit,spring,spring-jobs,~java-closeable,~servlet,~flink,quartz"
     "app-cardmgmt-giraffe|https://github.com/atsapura/CardManagement.git|~giraffe"
@@ -523,7 +523,7 @@ APPS=(
     "app-waifuvault-tsed|https://github.com/waifuvault/WaifuVault.git|express,fiber,go-testing,node-event-emitter,tsed,vitest,~go-encoding,~go-runtime,~go-signal,~net-http,nextjs,~react,~react-hooks,~socket-io,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
     "app-certd-midway|https://github.com/certd/certd.git|jest,midway,mocha,node-event-emitter,node-test,vitest,~bash-dispatch,~go-encoding,~go-runtime,~java-closeable,~java-runtime,~java-serialization,~koa,~net-http,~typeorm-listeners,~typeorm-subscribers,~vue"
     "app-cromwell-typegraphql|https://github.com/CromwellCMS/Cromwell.git|jest,nestjs,react,type-graphql,~apollo-server,~fastify,nextjs,~react-hooks,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
-    "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,express,node-event-emitter,react,sequelize-typescript,vitest,~koa,~react-hooks,~socket-io"
+    "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,express,node-event-emitter,react,sequelize-typescript,socket-io,vitest,~koa,~react-hooks"
     "app-kresus-typeorm|https://github.com/kresusapp/kresus.git|js-test-globals,node-event-emitter,react,typeorm-subscribers,~express,~py-argparse,~react-hooks,~typeorm-listeners"
     "app-shoot-typeorm|https://github.com/MaddyUnderStars/shoot.git|bullmq,express,node-event-emitter,typeorm-listeners,vitest,~typeorm-subscribers"
     "app-workadventure-phaser|https://github.com/workadventure/workadventure.git|electron,express,node-event-emitter,node-test,phaser,playwright,vitest,~svelte"
@@ -570,7 +570,7 @@ APPS=(
     "app-nexusforever-rebus|https://github.com/NexusForever/NexusForever.git|csharp-disposable,dotnet-hosting,ef-core,quartz,rebus,~aspnet-minimal,~aspnet-mvc,~csharp-runtime,~dotnet-serialization,~roslyn"
     "app-dascommitments-nservicebus|https://github.com/SkillsFundingAgency/das-commitments.git|aspnet-mvc,csharp-disposable,ef-core,fluentvalidation,mediatr,nservicebus,nunit-runner,~aspnet-minimal,~azure-functions,~csharp-runtime,~dotnet-hosting,~dotnet-serialization,~nunit"
     "app-iotsharp-cap|https://github.com/IoTSharp/IoTSharp.git|aspnet-mvc,benchmarkdotnet,csharp-disposable,dotnet-hosting,dotnetcore-cap,ef-core,playwright,quartz,xunit,xunit-data,~aspnet-minimal,~csharp-runtime,~dotnet-serialization,~py-argparse,~react,~react-hooks,~roslyn,~vue"
-    "app-reaparr-fastendpoints|https://github.com/Reaparr/Reaparr.git|csharp-disposable,dotnet-hosting,ef-core,fastendpoints,fluentvalidation,quartz,signalr,spectre-cli,vitest,~aspnet-minimal,~aspnet-mvc,~csharp-runtime,~dotnet-serialization,~nuxt,~vue"
+    "app-reaparr-fastendpoints|https://github.com/Reaparr/Reaparr.git|csharp-disposable,dotnet-hosting,ef-core,fastendpoints,fluentvalidation,quartz,signalr,signalr-client,spectre-cli,vitest,~aspnet-minimal,~aspnet-mvc,~csharp-runtime,~dotnet-serialization,~nuxt,~vue"
     "app-abpnextadmin-abp|https://github.com/colinin/abp-next-admin.git|abp,abp-appservice,aspnet-mvc,csharp-disposable,dotnet-hosting,ef-core,fluentvalidation,mediatr,playwright,quartz,razor,vitest,xaml,xunit,~android-activity,~aspnet-minimal,~blazor,~blazor-lifecycle,~cmake,~cpp-runtime,~csharp-runtime,~dart-main,~dotnet-serialization,~dotnetcore-cap,~flutter,~flutter-test,~grpc-dotnet,~hangfire,~jest,~js-test-globals,~koa,~maui,~powershell-module,~react,~react-hooks,~signalr,~vue,~xunit-data"
     "app-neo-akkanet|https://github.com/neo-project/neo.git|akka-net,benchmarkdotnet,csharp-disposable,mstest,~csharp-runtime,~dotnet-serialization"
     "app-grace-orleans|https://github.com/ScottArbeit/Grace.git|cargo-test,csharp-disposable,fsharp-nunit,node-test,nunit-runner,orleans,~aspnet-minimal,~aspnet-mvc,~csharp-runtime,~fsharp-entrypoint,~giraffe,~nunit"
@@ -696,6 +696,7 @@ APPS=(
 #
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
+    "python-socketio|no corpus application serves Socket.IO from Python (the one flask_socketio/socketio import is a bugbug test fixture); verified by crates/cgg/tests/channels.rs::socketio_emits_reach_the_other_side_in_both_directions_and_languages"
     "gwt-uibinder|the corpus GWT app (Kapua console) builds its UI with GXT widgets and declares no @UiHandler method; the row is verified by crates/cgg/tests/frameworks.rs::gwt_rows"
     "apex-rest|NPSP (the Apex app in APPS) declares no @RestResource class; the row is verified on apex-recipes (CustomRestEndpointRecipes, 5 entries) and by crates/cgg/tests/apex.rs"
     "ansys-user-material|ANSYS USERMAT sources found on GitHub are single-file course exercises, not applications"

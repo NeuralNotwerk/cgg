@@ -615,6 +615,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::inversify::collect(&out.tree, &bytes, &mut f);
                         }
+                        // Client calls of client ↔ server protocols
+                        // (`cgg_lang::channels`), a side channel the
+                        // channel linker joins to server entries.
+                        {
+                            let clients =
+                                cgg_lang::channels::clients_for(lang, &f.imports, &bytes);
+                            if !clients.is_empty()
+                                && cgg_lang::longest_line_bytes(&bytes)
+                                    <= MINIFIED_LINE_BYTES
+                            {
+                                cgg_lang::channels::collect(
+                                    &out.tree, &bytes, &clients, &mut f,
+                                );
+                            }
+                        }
                         // Store writers and readers (`--shared-state-edges`).
                         if opts.shared_state_edges
                             && matches!(lang, "javascript" | "typescript")
@@ -1876,6 +1891,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     if !framework_out.entries.is_empty() {
         let _s = cgg_core::profile::span("post::entry-nodes");
         synthesize_entry_nodes(&mut graph, &framework_out.entries, &mut stable_ids);
+    }
+    // Client ↔ server links (`frameworks::channels`): a client call of a
+    // protocol reaches the server handler serving the same key, across
+    // libraries and languages. Needs the entries, so it lives here.
+    if !framework_out.entries.is_empty() {
+        let _s = cgg_core::profile::span("post::channels");
+        for e in cgg_resolve::frameworks::channels::edges(
+            &graph,
+            &all_facts,
+            &framework_out.entries,
+        ) {
+            graph.add_edge(e);
+        }
     }
     let framework_coverage = framework_out.coverage;
 
