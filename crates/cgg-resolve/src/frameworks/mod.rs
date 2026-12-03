@@ -3412,6 +3412,19 @@ fn match_registrars(
         if is_harness && !harness.allows(rule, f) {
             continue;
         }
+        // A file another framework owns (Koa's `router.post`) is not this
+        // rule's unless it imports this rule's framework too.
+        let yields = rules::yields_in_files_importing(&rule.id, &rule.language);
+        if !yields.is_empty()
+            && f.imports.iter().any(|i| {
+                yields
+                    .iter()
+                    .any(|p| cgg_lang::channels::import_has_prefix(&i.path, p))
+            })
+            && !evidence.file_carries(&rule.id, &rule.language, f.file)
+        {
+            continue;
+        }
         {
             let is_value = r.receiver_hint == VALUE_REF_HINT || r.value_ref;
             let is_string = r.receiver_hint == STRING_REF_HINT;

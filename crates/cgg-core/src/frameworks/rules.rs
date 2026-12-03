@@ -4225,12 +4225,39 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        // A `@koa/router`/`koa-router` route or middleware, or Koa's own
+        // `app.use(fn)`, named through its receiver only: bare verbs take
+        // supertest's `request.get(…)` (issue #23). A route-less `use`
+        // counts in a file importing Koa.
+        registrars: &[
+            "router.get",
+            "router.post",
+            "router.put",
+            "router.patch",
+            "router.delete",
+            "router.del",
+            "router.all",
+            "router.use",
+            "router.head",
+            "router.options",
+            "api.get",
+            "api.post",
+            "api.put",
+            "api.patch",
+            "api.delete",
+            "api.del",
+            "api.all",
+            "api.use",
+            "api.head",
+            "api.options",
+            "app.use",
+            "koa.use",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Koa; every entry is either a middleware function passed to app.use(fn) or a handler passed to router.get/post/put/patch/del/delete/all/use on a @koa/router or koa-router instance, and those handlers are usually inline `async (ctx, next) =>` arrows with no name to anchor. Read the bootstrap file that calls `new Koa()` and every module that calls `new Router()` to enumerate the routes.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -4242,12 +4269,39 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        // A `@koa/router`/`koa-router` route or middleware, or Koa's own
+        // `app.use(fn)`, named through its receiver only: bare verbs take
+        // supertest's `request.get(…)` (issue #23). A route-less `use`
+        // counts in a file importing Koa.
+        registrars: &[
+            "router.get",
+            "router.post",
+            "router.put",
+            "router.patch",
+            "router.delete",
+            "router.del",
+            "router.all",
+            "router.use",
+            "router.head",
+            "router.options",
+            "api.get",
+            "api.post",
+            "api.put",
+            "api.patch",
+            "api.delete",
+            "api.del",
+            "api.all",
+            "api.use",
+            "api.head",
+            "api.options",
+            "app.use",
+            "koa.use",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Koa; every entry is either a middleware function passed to app.use(fn) or a handler passed to router.get/post/put/patch/del/delete/all/use on a @koa/router or koa-router instance, and those handlers are usually inline `async (ctx, next) =>` arrows with no name to anchor. Read the bootstrap file that calls `new Koa()` and every module that calls `new Router()` to enumerate the routes.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -25384,7 +25438,20 @@ pub fn foreign_routes(id: &str, language: &str) -> &'static [&'static str] {
 /// route-less call only in a file carrying the rule's own evidence: Koa,
 /// connect and i18next apps call `app.use(fn)` too.
 pub fn named_receivers_need_file_evidence(id: &str, language: &str) -> bool {
-    matches!((id, language), ("express", "javascript" | "typescript"))
+    matches!(
+        (id, language),
+        ("express" | "koa", "javascript" | "typescript")
+    )
+}
+
+/// Imports that hand a file to another framework: a rule sharing verbs
+/// with it (`router.post("x", fn)`) does not match there unless the file
+/// carries the rule's own evidence too. Express yields to Koa.
+pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("express", "javascript" | "typescript") => &["koa", "koa-router", "@koa/router"],
+        _ => &[],
+    }
 }
 
 pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {

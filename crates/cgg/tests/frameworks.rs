@@ -533,6 +533,46 @@ fn hocuspocus_extension_hooks_split_network_from_lifecycle() {
 }
 
 #[test]
+fn koa_routes_are_koa_entries_and_express_yields_in_koa_files() {
+    // Issue #23: receiver-named registrars only, so supertest's
+    // `request.get` is not a route; a Koa file's routes are not Express's.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        "{\"dependencies\": {\"express\": \"4\", \"koa\": \"2\"}}\n",
+    );
+    write(
+        tmp.path(),
+        "api.ts",
+        "import Router from \"@koa/router\";\nconst router = new Router();\n\
+         function healthCheck(ctx: any) {}\n\
+         router.get(\"health\", healthCheck);\n\
+         router.post(\"documents.list\", async (ctx: any) => {});\n\
+         export default router;\n",
+    );
+    write(
+        tmp.path(),
+        "app.ts",
+        "import Koa from \"koa\";\nconst app = new Koa();\n\
+         function errorHandler(ctx: any, next: any) {}\n\
+         app.use(errorHandler);\n",
+    );
+    write(
+        tmp.path(),
+        "other.ts",
+        "function plugin() {}\nconst app = makeApp();\napp.use(plugin);\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    assert!(g.contains("network::koa::get('health')"), "{g}");
+    assert!(g.contains("network::koa::post('documents.list')"), "{g}");
+    assert!(g.contains("network::koa::errorHandler"), "{g}");
+    assert!(!g.contains("network::express::get('health')"), "{g}");
+    // No Koa import: `app.use(plugin)` is nobody's route.
+    assert!(!g.contains("::plugin"), "{g}");
+}
+
+#[test]
 fn shape_b_go_router_verb_matches_case_insensitively() {
     let tmp = TempDir::new().unwrap();
     write(
