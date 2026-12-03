@@ -31,6 +31,8 @@ pub mod aspnet;
 pub mod deploy;
 pub mod haml;
 pub mod inversify;
+pub mod jsp_tags;
+pub mod lombok;
 pub mod salesforce;
 pub mod spring;
 

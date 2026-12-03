@@ -3571,7 +3571,7 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 | P0-2 | Salesforce Apex, Visualforce, Aura, LWC | minor (language) | done; LWC `@wire` on class fields open |
 | P0-3 | Classic ASP.NET MVC 5 / Web API 2, Razor | rule: patch; Razor: minor | done (rule 7893004d; Razor `.cshtml` rewrite and `View()` dispatch edges); Autofac/Unity/Ninject DI (P2) open |
 | P3-0 | Private RPC user-rule docs | docs | done (7893004d) |
-| P1-1 | Lombok synthetic members | patch | done (24468a55), plus records, Kotlin/Scala/C#/Groovy generated members; `lombok.config`, `@Delegate` open |
+| P1-1 | Lombok synthetic members | patch | done (24468a55), plus records, Kotlin/Scala/C#/Groovy generated members; `lombok.config` defaults and `@Delegate` expansion done |
 | P1-2 | Lambda handlers in SAM/CFN/serverless.yml | minor (new config read) | done; Express-wrapping adapters open |
 | P1-3 | Spring MVC view and exception dispatch | minor (XML read) | views and errors done; XML beans, interceptors, `web.xml` servlets/filters/listeners done (`frameworks::spring::xml_entries`) |
 | P1-4 | AWS SSM documents | minor (embedded parse) | done (`cgg_lang::ssm`, `aws-ssm` entries) |
@@ -3590,8 +3590,8 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
   app-eddi-quarkus once initializer blocks removed a spurious doubt).
 - **AngularJS DI and templates.** `['Phone', fn]` → the `factory('Phone')`,
   `$routeProvider.when` → component, `ng-click` in templates, HAML/Pug.
-- **JSP TLD tag classes.** A taglib `uri` tag's `<tag-class>` handler
-  (`doTag`/`doStartTag`/`doEndTag`) is not linked; only `tagdir` tag files.
+- **JSP TLD tag classes.** Done: `frameworks::jsp_tags` links a `uri`
+  taglib tag to its `<tag-class>` handler's setters and lifecycle.
 
 ## Process
 

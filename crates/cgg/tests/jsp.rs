@@ -185,3 +185,105 @@ fn spring_views_and_errors_dispatch_to_pages_and_handlers() {
         "{dispatch:?}"
     );
 }
+
+/// A custom tag of a `uri` taglib reaches the handler class its descriptor
+/// names: the setters of the attributes written and the tag lifecycle,
+/// inherited ones included; a library located through `web.xml` too.
+#[test]
+fn uri_taglib_tags_reach_their_handler_classes() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/com/ex/BaseTag.java",
+        "package com.ex;\npublic class BaseTag { public int doEndTag() { return 6; } }\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/GridTag.java",
+        "package com.ex;\npublic class GridTag extends BaseTag {\n\
+         \x20 public void setRows(Object r) { }\n  public int doStartTag() { return 1; }\n  public void unused() { }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/PagerTag.java",
+        "package com.ex;\npublic class PagerTag { public void doTag() { } }\n",
+    );
+    write(
+        tmp.path(),
+        "web/WEB-INF/ui.tld",
+        "<taglib><short-name>ui</short-name><uri>http://ex.com/ui</uri>\n\
+         <tag><name>grid</name><tag-class>com.ex.GridTag</tag-class></tag></taglib>\n",
+    );
+    write(
+        tmp.path(),
+        "web/WEB-INF/tld/pg.tld",
+        "<taglib><short-name>pg</short-name>\n\
+         <tag><name>pager</name><tag-class>com.ex.PagerTag</tag-class></tag></taglib>\n",
+    );
+    write(
+        tmp.path(),
+        "web/WEB-INF/web.xml",
+        "<web-app><jsp-config><taglib><taglib-uri>/pg</taglib-uri>\
+         <taglib-location>/WEB-INF/tld/pg.tld</taglib-location></taglib></jsp-config></web-app>\n",
+    );
+    write(
+        tmp.path(),
+        "web/list.jsp",
+        "<%@ taglib prefix=\"ui\" uri=\"http://ex.com/ui\" %>\n<%@ taglib prefix=\"pg\" uri=\"/pg\" %>\n\
+         <ui:grid rows=\"${rows}\"/>\n<pg:pager/>\n",
+    );
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["-t", "json"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let c = &g["callables"];
+    let qn = |id: &serde_json::Value| {
+        c[id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let edges: Vec<(String, String, u64)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["resolver"] == "jsp-tag")
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["site_line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let mut want = vec![
+        (
+            "Jsp_list._jspService".to_string(),
+            "com.ex.GridTag.setRows".to_string(),
+            3,
+        ),
+        (
+            "Jsp_list._jspService".to_string(),
+            "com.ex.GridTag.doStartTag".to_string(),
+            3,
+        ),
+        (
+            "Jsp_list._jspService".to_string(),
+            "com.ex.BaseTag.doEndTag".to_string(),
+            3,
+        ),
+        (
+            "Jsp_list._jspService".to_string(),
+            "com.ex.PagerTag.doTag".to_string(),
+            4,
+        ),
+    ];
+    let mut got = edges.clone();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+}

@@ -259,3 +259,150 @@ fn a_csharp_static_constructor_is_a_root() {
         .collect();
     assert_eq!(dead, ["N.Cfg.Unused"], "{dead:?}");
 }
+
+/// `lombok.config` defaults name the generated members: fluent accessors
+/// and a stripped field prefix from the root config, `noIsPrefix` from a
+/// nearer one; a config below a `config.stopBubbling` file does not see
+/// the files above it.
+#[test]
+fn lombok_config_names_generated_members() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lombok.config",
+        "lombok.accessors.prefix += m_\nlombok.getter.noIsPrefix = true\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/Acct.java",
+        "package com.ex;\nimport lombok.Getter;\n@Getter public class Acct { private String m_owner; private boolean m_active; private int skipped; }\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/Use.java",
+        "package com.ex;\npublic class Use {\n  public Object go(Acct a) { a.getActive(); return a.getOwner(); }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "iso/lombok.config",
+        "config.stopBubbling = true\nlombok.accessors.fluent = true\n",
+    );
+    write(
+        tmp.path(),
+        "iso/com/ex/Pt.java",
+        "package com.ex;\nimport lombok.Getter;\n@Getter public class Pt { private int m_x; public int use() { return m_x(); } }\n",
+    );
+    let g = graph(tmp.path());
+    let names: Vec<String> = callables(&g)
+        .iter()
+        .map(|c| c["qualified_name"].as_str().unwrap_or("").to_string())
+        .collect();
+    for want in [
+        "com.ex.Acct.getOwner",
+        "com.ex.Acct.getActive",
+        "com.ex.Pt.m_x",
+    ] {
+        assert!(
+            names.contains(&want.to_string()),
+            "{want} missing: {names:?}"
+        );
+    }
+    // noIsPrefix: `getActive`, not `isActive`; a field without the
+    // configured prefix gets no accessor, as in Lombok.
+    for gone in ["com.ex.Acct.isActive", "com.ex.Acct.getSkipped"] {
+        assert!(!names.contains(&gone.to_string()), "{gone}: {names:?}");
+    }
+    let e = edges(&g);
+    assert!(
+        e.iter()
+            .any(|(s, d, ..)| s == "com.ex.Use.go" && d == "com.ex.Acct.getOwner"),
+        "{e:?}"
+    );
+}
+
+/// A `@Delegate` field gives its class the delegate type's public methods,
+/// supertypes included, except those it declares or `excludes` names.
+#[test]
+fn delegate_fields_expand_into_members() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/com/ex/Store.java",
+        "package com.ex;\npublic interface Store extends Base {\n  void put(String k);\n  String get(String k);\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/Base.java",
+        "package com.ex;\npublic interface Base { void close(); }\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/Hidden.java",
+        "package com.ex;\npublic interface Hidden { String get(String k); }\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/Cache.java",
+        "package com.ex;\nimport lombok.experimental.Delegate;\n\
+         public class Cache {\n  @Delegate(excludes = Hidden.class) private final Store store = null;\n  public void put(String k) { }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/App.java",
+        "package com.ex;\npublic class App {\n  public void run(Cache c) { c.close(); }\n}\n",
+    );
+    let g = graph(tmp.path());
+    let synth: Vec<String> = callables(&g)
+        .iter()
+        .filter(|c| {
+            c["attributes"]
+                .to_string()
+                .contains("derive:lombok.Delegate")
+        })
+        .map(|c| c["qualified_name"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(synth, vec!["com.ex.Cache.close".to_string()], "{synth:?}");
+    let e = edges(&g);
+    assert!(
+        e.iter().any(|(s, d, _, syn)| s == "com.ex.App.run"
+            && d == "com.ex.Cache.close"
+            && *syn),
+        "{e:?}"
+    );
+    // The generated body forwards to the delegate's method.
+    assert!(
+        e.iter().any(|(s, d, c, _)| s == "com.ex.Cache.close"
+            && d == "com.ex.Base.close"
+            && c == "high"),
+        "{e:?}"
+    );
+}
+
+/// A delegate type with more methods than the field has bytes still
+/// gives the class every one of them.
+#[test]
+fn delegate_members_are_never_cut_off() {
+    let tmp = TempDir::new().unwrap();
+    let methods: String = (0..80).map(|i| format!("  void m{i}();\n")).collect();
+    write(
+        tmp.path(),
+        "src/com/ex/Big.java",
+        &format!("package com.ex;\npublic interface Big {{\n{methods}}}\n"),
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/W.java",
+        "package com.ex;\nimport lombok.experimental.Delegate;\n\
+         public class W {\n  @Delegate Big b;\n  public void own() { }\n}\n",
+    );
+    let g = graph(tmp.path());
+    let n = callables(&g)
+        .iter()
+        .filter(|c| {
+            c["attributes"]
+                .to_string()
+                .contains("derive:lombok.Delegate")
+        })
+        .count();
+    assert_eq!(n, 80);
+}

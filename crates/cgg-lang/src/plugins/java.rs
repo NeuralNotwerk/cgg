@@ -68,7 +68,12 @@ pub(super) fn extract_java_like(
         w.walk(tree.root_node());
         // Members Lombok and the compiler generate (accessors, builders,
         // a record's accessors): call targets the source never writes.
-        super::java_lombok::synthesize(tree.root_node(), source, &mut facts);
+        super::java_lombok::synthesize(
+            tree.root_node(),
+            source,
+            &mut facts,
+            ctx.lombok(),
+        );
         let mut out = facts;
         if ctx.deadcode_signals {
             out.unreachable =

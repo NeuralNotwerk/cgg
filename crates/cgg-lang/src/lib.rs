@@ -24,6 +24,7 @@ pub mod haml;
 pub mod inversify;
 pub mod jsp;
 pub mod locals;
+pub mod lombok;
 pub mod member_aliases;
 pub mod notebook;
 pub mod parser;
@@ -114,6 +115,10 @@ pub struct ExtractCtx<'a> {
     /// `scope(:field, key: :width)` or `match` is a view helper, never a
     /// route, so registrar capture is off for the whole file.
     template: bool,
+
+    /// The `lombok.config` defaults in force for the file (`crate::lombok`):
+    /// Lombok's own defaults when no config applies.
+    lombok: Option<&'a crate::lombok::LombokConfig>,
 }
 
 /// The verb a registrar gates on, lowercased. A rule may name the
@@ -279,6 +284,7 @@ impl<'a> ExtractCtx<'a> {
             language: "",
             test_file: false,
             template: false,
+            lombok: None,
         }
     }
 
@@ -328,6 +334,20 @@ impl<'a> ExtractCtx<'a> {
     #[must_use]
     pub fn for_test_file(self, test_file: bool) -> Self {
         Self { test_file, ..self }
+    }
+
+    /// The same context with a file's `lombok.config` defaults.
+    #[must_use]
+    pub fn for_lombok(self, lombok: Option<&'a crate::lombok::LombokConfig>) -> Self {
+        Self { lombok, ..self }
+    }
+
+    /// The file's `lombok.config` defaults (Lombok's own when none).
+    pub fn lombok(&self) -> &crate::lombok::LombokConfig {
+        static DEFAULT: std::sync::OnceLock<crate::lombok::LombokConfig> =
+            std::sync::OnceLock::new();
+        self.lombok
+            .unwrap_or_else(|| DEFAULT.get_or_init(Default::default))
     }
 
     /// The same context for a view template (see the `template` field):
@@ -391,6 +411,7 @@ impl<'a> ExtractCtx<'a> {
             language: "",
             test_file: false,
             template: false,
+            lombok: None,
         }
     }
 

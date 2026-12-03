@@ -28,6 +28,11 @@ pub mod haskell;
 pub mod hcl;
 pub mod java;
 mod java_lombok;
+pub use java_lombok::{
+    DELEGATE_KIND as LOMBOK_DELEGATE_KIND,
+    DELEGATE_TARGET_ATTR as LOMBOK_DELEGATE_TARGET_ATTR,
+    settle_delegates as settle_lombok_delegates,
+};
 pub mod javascript;
 pub mod julia;
 pub mod kivy;

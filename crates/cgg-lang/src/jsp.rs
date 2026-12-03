@@ -247,6 +247,196 @@ pub fn to_java(path: &std::path::Path, src: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// The `view_refs` kind of a custom tag of a `uri` taglib: `name` is the
+/// tag's local name, `detail` holds `uri=` (the taglib's URI) and `attrs=`
+/// (the attribute names written, comma-separated).
+pub const TAG_KIND: &str = "jsp-tag";
+
+/// Every custom tag a page writes under a `<%@ taglib prefix uri %>` (or a
+/// `.jspx` `xmlns:p="uri"`) prefix, outside JSP comments. The site line is
+/// the page's own, which the converted Java keeps.
+pub fn tag_refs(src: &[u8]) -> Vec<cgg_core::ViewRef> {
+    let text = String::from_utf8_lossy(src);
+    // Blank `<%-- … --%>` comments, keeping offsets.
+    let mut clean = text.to_string();
+    let mut from = 0;
+    while let Some(s) = clean[from..].find("<%--").map(|s| from + s) {
+        let e = clean[s..].find("--%>").map_or(clean.len(), |e| s + e + 4);
+        let blank: String = clean[s..e]
+            .chars()
+            .map(|c| if c == '\n' { '\n' } else { ' ' })
+            .collect();
+        clean.replace_range(s..e, &blank);
+        from = s + blank.len();
+    }
+    let mut uris: Vec<(String, String)> = Vec::new();
+    let mut rest = clean.as_str();
+    while let Some(at) = rest.find("<%@") {
+        let end = rest[at..].find("%>").map_or(rest.len(), |e| at + e);
+        let body = &rest[at + 3..end];
+        if body.trim_start().starts_with("taglib")
+            && attr(body, "tagdir").is_none()
+            && let (Some(p), Some(u)) = (attr(body, "prefix"), attr(body, "uri"))
+        {
+            uris.push((p, u));
+        }
+        rest = &rest[end.min(rest.len())..];
+    }
+    for seg in clean.split("xmlns:").skip(1) {
+        if let Some((p, v)) = seg.split_once('=') {
+            let v = v.trim_start();
+            if let Some(q) = v.chars().next().filter(|c| *c == '"' || *c == '\'')
+                && let Some(end) = v[1..].find(q)
+            {
+                let uri = &v[1..1 + end];
+                if !uri.starts_with("urn:jsptagdir:")
+                    && !uri.starts_with("http://www.w3.org/")
+                {
+                    uris.push((p.trim().to_string(), uri.to_string()));
+                }
+            }
+        }
+    }
+    if uris.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let bytes = clean.as_bytes();
+    let mut i = 0;
+    while let Some(at) = clean[i..].find('<').map(|a| i + a) {
+        let rest = &clean[at..];
+        let end = tag_end(rest);
+        let tag = &rest[..end];
+        let name = tag[1..]
+            .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .next()
+            .unwrap_or("");
+        if let Some((prefix, local)) = name.split_once(':')
+            && let Some((_, uri)) = uris.iter().find(|(p, _)| p == prefix)
+            && !local.is_empty()
+        {
+            let attrs: Vec<&str> = tag[1 + name.len()..]
+                .split('=')
+                .filter_map(|s| {
+                    let w = s.trim_end().rsplit(|c: char| c.is_whitespace()).next()?;
+                    (!w.is_empty()
+                        && w.chars()
+                            .all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
+                    .then_some(w)
+                })
+                .collect();
+            out.push(cgg_core::ViewRef {
+                kind: TAG_KIND.into(),
+                name: local.to_string(),
+                site_line: 1 + bytes[..at].iter().filter(|b| **b == b'\n').count() as u32,
+                site_byte: at as u32,
+                detail: format!("uri={uri}\nattrs={}", attrs.join(",")),
+            });
+        }
+        i = at + 1;
+        if i >= bytes.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// The tags one tag library descriptor declares: its `<uri>` and, per
+/// `<tag>`, the `<name>` and `<tag-class>` (JSP 1.1 `<tagclass>`).
+#[derive(Clone, Debug, Default)]
+pub struct TagLibrary {
+    pub uri: Option<String>,
+    pub tags: Vec<(String, String)>,
+}
+
+/// Every tag library of a run: each `.tld` by path, and the `web.xml`
+/// `<taglib>` entries mapping a URI to a descriptor's location.
+#[derive(Clone, Debug, Default)]
+pub struct TagLibraries {
+    pub libs: Vec<(String, TagLibrary)>,
+    pub locations: Vec<(String, String)>,
+}
+
+impl TagLibraries {
+    pub fn is_empty(&self) -> bool {
+        self.libs.is_empty()
+    }
+
+    /// The tag class `uri`'s library maps `tag` to: by the library's own
+    /// `<uri>`, a `web.xml` location, or a URI that is the descriptor's
+    /// path (`/WEB-INF/x.tld`). Several when copies declare it.
+    pub fn classes(&self, uri: &str, tag: &str) -> Vec<&str> {
+        let located: Vec<&str> = self
+            .locations
+            .iter()
+            .filter(|(u, _)| u == uri)
+            .map(|(_, l)| l.as_str())
+            .collect();
+        let path_match = |path: &str, loc: &str| {
+            let loc = loc.trim_start_matches('/');
+            !loc.is_empty() && (path == loc || path.ends_with(&format!("/{loc}")))
+        };
+        let mut out: Vec<&str> = self
+            .libs
+            .iter()
+            .filter(|(path, lib)| {
+                lib.uri.as_deref() == Some(uri)
+                    || (uri.ends_with(".tld") && path_match(path, uri))
+                    || located.iter().any(|l| path_match(path, l))
+            })
+            .flat_map(|(_, lib)| lib.tags.iter())
+            .filter(|(n, _)| n == tag)
+            .map(|(_, c)| c.as_str())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// The `<taglib>` entries of a `web.xml`: (`taglib-uri`, `taglib-location`).
+pub fn web_xml_taglibs(text: &str) -> Vec<(String, String)> {
+    let inner = |s: &str, el: &str| -> Option<String> {
+        let open = format!("<{el}>");
+        let at = s.find(&open)? + open.len();
+        let end = s[at..].find(&format!("</{el}>"))? + at;
+        Some(s[at..end].trim().to_string())
+    };
+    text.split("<taglib>")
+        .skip(1)
+        .filter_map(|b| {
+            let b = b.split("</taglib>").next().unwrap_or(b);
+            Some((inner(b, "taglib-uri")?, inner(b, "taglib-location")?))
+        })
+        .collect()
+}
+
+/// Read a `.tld`.
+pub fn read_tld(text: &str) -> TagLibrary {
+    let inner = |s: &str, el: &str| -> Option<String> {
+        let open = format!("<{el}>");
+        let at = s.find(&open)? + open.len();
+        let end = s[at..].find(&format!("</{el}>"))? + at;
+        Some(s[at..end].trim().to_string())
+    };
+    let mut lib = TagLibrary::default();
+    // The library's own `<uri>` comes before its first tag.
+    let head = text.split("<tag>").next().unwrap_or(text);
+    lib.uri = inner(head, "uri");
+    for block in text.split("<tag>").skip(1) {
+        let block = block.split("</tag>").next().unwrap_or(block);
+        let Some(name) = inner(block, "name") else {
+            continue;
+        };
+        if let Some(class) =
+            inner(block, "tag-class").or_else(|| inner(block, "tagclass"))
+        {
+            lib.tags.push((name, class.replace('$', ".")));
+        }
+    }
+    lib
+}
+
 /// Prefixes a `<%@ taglib prefix="p" tagdir="…" %>` maps to tag files.
 fn tagdir_prefixes(text: &str) -> HashSet<String> {
     let mut out = HashSet::new();
@@ -466,6 +656,27 @@ fn el_to_java(el: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uri_taglib_tags_and_descriptors() {
+        let page = b"<%@ taglib prefix=\"ui\" uri=\"http://ex.com/ui\" %>\n<%-- <ui:gone/> --%>\n<p><ui:grid rows=\"${r}\" pageSize='5'/></p>\n<c:out value=\"x\"/>\n";
+        let refs = tag_refs(page);
+        assert_eq!(refs.len(), 1, "{refs:?}");
+        assert_eq!(refs[0].name, "grid");
+        assert_eq!(refs[0].site_line, 3);
+        assert_eq!(refs[0].detail, "uri=http://ex.com/ui\nattrs=rows,pageSize");
+        let lib = read_tld(
+            "<taglib><short-name>ui</short-name><uri>http://ex.com/ui</uri>\n<tag><name>grid</name><tag-class>com.ex.GridTag</tag-class><attribute><name>rows</name></attribute></tag>\n<tag><name>old</name><tagclass>com.ex.Old$Tag</tagclass></tag></taglib>",
+        );
+        assert_eq!(lib.uri.as_deref(), Some("http://ex.com/ui"));
+        assert_eq!(
+            lib.tags,
+            vec![
+                ("grid".to_string(), "com.ex.GridTag".to_string()),
+                ("old".to_string(), "com.ex.Old.Tag".to_string())
+            ]
+        );
+    }
+
     use super::*;
     use std::path::Path;
 

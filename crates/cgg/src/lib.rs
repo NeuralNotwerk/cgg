@@ -397,6 +397,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `ThreadPool::install`, so every `par_iter` below — here, in type
     // propagation, in the intra-file link, and inside cross_file and
     // frameworks — inherits it. Nothing sets a *global* pool any more.
+    // `lombok.config` files by directory, for the Java plugin's Lombok
+    // naming defaults.
+    let lombok_files = lombok_configs(&outcome.candidates);
     let mut results: Vec<FileOutcome> = outcome
         .candidates
         .par_iter()
@@ -433,6 +436,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             // An SSM document's own text, for the step attributes.
             let raw_ssm = if det.detected_via == cgg_lang::ssm::DETECTED_VIA {
                 raw_bytes.clone()
+            } else {
+                Vec::new()
+            };
+            // Custom tags of `uri` tag libraries a JSP page writes.
+            let jsp_tags = if lang == "java" && cgg_lang::jsp::is_jsp(&cand.path) {
+                cgg_lang::jsp::tag_refs(&raw_bytes)
             } else {
                 Vec::new()
             };
@@ -537,8 +546,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // makes each language pay for the others'.
                         // A test file admits its harness's block verbs
                         // (`describe`, `it`) to the same gate.
+                        let lombok = (lang == "java" && !lombok_files.is_empty())
+                            .then(|| lombok_for(&lombok_files, &cand.path))
+                            .filter(|c| !c.is_default());
                         // A view template registers nothing.
                         let ctx = extract_ctx
+                            .for_lombok(lombok.as_ref())
                             .for_language(lang)
                             .for_test_file(
                                 cgg_core::classify_test_file(&cand.path, lang).is_some(),
@@ -575,6 +588,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::inversify::collect(&out.tree, &bytes, &mut f);
                         }
+                        f.view_refs.extend(jsp_tags);
                         // Partials a HAML or ERB view renders by name.
                         if lang == "ruby"
                             && (cgg_lang::haml::is_haml(&cand.path)
@@ -752,6 +766,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::haml::settle_helpers(&mut ruby_facts);
+    }
+
+    // Lombok `@Delegate` fields: the delegate type's methods, which may be
+    // declared in any file, become members of the delegating class.
+    {
+        let mut java_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && fr.lang == "java"
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                java_facts.push(facts);
+            }
+        }
+        cgg_lang::plugins::settle_lombok_delegates(&mut java_facts);
     }
 
     // EEx/HEEx templates are compiled into the module that renders them:
@@ -1382,6 +1411,23 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             .edges
             .extend(cgg_resolve::frameworks::spring::dispatch_edges(
                 &graph, &all_facts, cfg,
+            ));
+    }
+    // A Lombok `@Delegate` member forwards to the method it copies.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::lombok::delegate_edges(&graph));
+    // JSP custom tags to the handler classes their descriptors name.
+    if all_facts.iter().any(|f| {
+        f.view_refs
+            .iter()
+            .any(|v| v.kind == cgg_lang::jsp::TAG_KIND)
+    }) {
+        let libs = tag_libraries(&outcome.candidates);
+        ffi_out
+            .edges
+            .extend(cgg_resolve::frameworks::jsp_tags::tag_edges(
+                &graph, &all_facts, &libs,
             ));
     }
     // AngularJS dependency injection, by service name.
@@ -2884,6 +2930,72 @@ fn salesforce_markup(
 /// The Spring dispatch configuration of the walked XML and properties
 /// files, merged in walk order. A file is read whole only when its first
 /// 8 KiB mention Spring or a `web-app`.
+/// Every walked tag library descriptor (`.tld`) and `web.xml` `<taglib>`
+/// mapping.
+fn tag_libraries(candidates: &[cgg_walk::FileCandidate]) -> cgg_lang::jsp::TagLibraries {
+    let mut out = cgg_lang::jsp::TagLibraries::default();
+    for c in candidates {
+        let is_tld = c.path.extension().is_some_and(|e| e == "tld");
+        let is_web_xml = c.path.file_name().is_some_and(|n| n == "web.xml");
+        if !is_tld && !is_web_xml {
+            continue;
+        }
+        let Ok(bytes) = read_file(&c.path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if is_tld {
+            out.libs.push((
+                cgg_walk::portable_path(&c.path)
+                    .to_string_lossy()
+                    .into_owned(),
+                cgg_lang::jsp::read_tld(&text),
+            ));
+        } else {
+            out.locations.extend(cgg_lang::jsp::web_xml_taglibs(&text));
+        }
+    }
+    out
+}
+
+/// Every walked `lombok.config`, parsed, by its directory.
+fn lombok_configs(
+    candidates: &[cgg_walk::FileCandidate],
+) -> HashMap<PathBuf, cgg_lang::lombok::ConfigFile> {
+    candidates
+        .iter()
+        .filter(|c| c.path.file_name().is_some_and(|n| n == "lombok.config"))
+        .filter_map(|c| {
+            let bytes = read_file(&c.path).ok()?;
+            Some((
+                c.path.parent()?.to_path_buf(),
+                cgg_lang::lombok::parse(&String::from_utf8_lossy(&bytes)),
+            ))
+        })
+        .collect()
+}
+
+/// The `lombok.config` settings in force for `path`: every config from its
+/// directory up, stopping after one that sets `config.stopBubbling`.
+fn lombok_for(
+    files: &HashMap<PathBuf, cgg_lang::lombok::ConfigFile>,
+    path: &std::path::Path,
+) -> cgg_lang::lombok::LombokConfig {
+    let mut chain: Vec<&cgg_lang::lombok::ConfigFile> = Vec::new();
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if let Some(f) = files.get(d) {
+            chain.push(f);
+            if f.stop_bubbling {
+                break;
+            }
+        }
+        dir = d.parent();
+    }
+    chain.reverse();
+    cgg_lang::lombok::resolve(&chain)
+}
+
 fn spring_config(
     candidates: &[cgg_walk::FileCandidate],
 ) -> cgg_lang::spring::SpringConfig {

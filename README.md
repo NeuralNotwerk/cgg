@@ -513,7 +513,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | JavaScript | ESM import, CJS require() | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
 | TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low) | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()` | Interface methods, func literals | `.go` |
-| Java | import, import static | params, `Type var`, `new Foo()` | Local variable types | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
+| Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
 | SQL (procedural) | none (schemas are global) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER`; `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls` | `.sql` `.db2` `.sqlsp` |
 | Kotlin | import, as alias | params, `val x: T`, `Foo()` | Class-as-constructor | `.kt` `.kts` |
@@ -1716,6 +1716,17 @@ listener's callbacks are `lifecycle` entries. A bean's constructor and its
 in-tree base counts too. Not read: `<context:component-scan>` (its
 annotations are read where they are written), `parent=` bean definitions,
 `autowire`, and classes outside the tree.
+
+**JSP custom tags.** A tag of a `<%@ taglib prefix uri %>` library
+(`<ui:grid rows="…"/>`) runs the handler class the library's descriptor
+names in its `<tag-class>`. The library is the `.tld` whose `<uri>` is
+that URI, the one a `web.xml` `<taglib>` locates for it, or the `.tld` the
+URI is the path of. The page method holding the tag gets an edge
+(`jsp-tag`, `medium`) to the handler's constructor, the setter of each
+attribute written, and `doStartTag`/`doInitBody`/`doAfterBody`/`doEndTag`
+or `doTag`, inherited from an in-tree base too. Not read: descriptors
+inside jars, and `<tag-file>` entries (a `tagdir` prefix's tag files are
+linked by name).
 
 Each convention rule's coverage line states its own limit. Without a
 template, the trust boundary is unknown and `cgg` reports `network`
