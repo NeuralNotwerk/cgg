@@ -23,6 +23,7 @@ pub mod eex;
 pub mod embedded_sql;
 pub mod erb;
 pub mod externals;
+pub mod graphql_ops;
 pub mod grpc;
 pub mod haml;
 pub mod html_sinks;
@@ -44,6 +45,7 @@ pub mod serverless_plugins;
 pub mod shared_state;
 pub mod spring;
 pub mod ssm;
+pub mod trpc;
 
 use std::fmt;
 use std::path::Path;

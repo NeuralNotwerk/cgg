@@ -660,6 +660,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
                         }
+                        // tRPC routers and proxy calls (`cgg_lang::trpc`).
+                        if cgg_lang::trpc::applies(lang, &bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::trpc::collect(&out.tree, &bytes, &mut f);
+                        }
+                        // GraphQL operation documents and resolver maps
+                        // (`cgg_lang::graphql_ops`).
+                        if cgg_lang::graphql_ops::applies(lang, &bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::graphql_ops::collect(
+                                lang, &out.tree, &bytes, &mut f,
+                            );
+                        }
                         // Store writers and readers (`--shared-state-edges`).
                         if opts.shared_state_edges
                             && matches!(lang, "javascript" | "typescript")
@@ -914,6 +929,20 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
+    }
+
+    // GraphQL: a document used by name (`useQuery(GET_USERS)`,
+    // `GetUsersQuery()`) may be declared in any file.
+    {
+        let mut all: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                all.push(facts);
+            }
+        }
+        cgg_lang::graphql_ops::settle_uses(&mut all);
     }
 
     // --- Sequential merge: assign IDs and build graph ---------------------
