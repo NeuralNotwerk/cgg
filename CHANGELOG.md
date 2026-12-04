@@ -9,10 +9,26 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
-Both changes below come from a downstream consumer's report against
-0.15.1.
-
 ### Added
+
+- **`cgg-taint-trace`, Python taint tracing over a saved graph.** A new
+  workspace crate: a library (`cgg_taint_trace::trace`) and a binary of
+  the same name that read a graph cgg wrote, as `-t json` or as a mermaid
+  diagram, and follow Python values from the calls named as sources to
+  the arguments named as sinks (`--source`, `--sink`, `--sanitizer`,
+  `--rules FILE`; text or `cgg.taint.v1` JSON; exit 3 on findings). A
+  mermaid diagram carries no call sites, so `--root` is reanalyzed and
+  only the call sites of the diagram's arrows are kept. The Python module
+  has `cgg.taint_trace(...)` and `Graph.taint_trace(...)`, the Node module
+  `taintTraceJson(...)` and `Graph.taintTraceJson(...)`. The binary ships
+  in every release archive and the crate on crates.io; the C ABI does not
+  expose it. The engine is Vince Ovando's (@cybersharkvin) PR #29, kept
+  out of `cgg` itself so the call-graph CLI stays one tool and the
+  analysis can be Python-only without a parity exception; its
+  limitations are listed in every report.
+
+The two changes below come from a downstream consumer's report against
+0.15.1.
 
 - **`synthetic_kind` on every synthetic node** (`-t json`, and
   `synthetic_kind` / `syntheticKind` in the Python and Node modules).

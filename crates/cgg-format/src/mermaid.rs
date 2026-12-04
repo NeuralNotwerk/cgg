@@ -361,7 +361,7 @@ impl GraphFormatter for MermaidFormatter {
 ///
 /// `|`, `\`, `::` and the rest need nothing inside quotes, and escaping
 /// them anyway shows the escape to the reader.
-fn mermaid_escape(s: &str) -> String {
+pub fn mermaid_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (i, c) in s.char_indices() {
         match c {

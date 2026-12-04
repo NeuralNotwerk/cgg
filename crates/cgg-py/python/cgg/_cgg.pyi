@@ -140,6 +140,18 @@ class Graph:
     @property
     def externals(self) -> dict[str, Any] | None: ...
     def externals_text(self) -> str | None: ...
+    def taint_trace(
+        self,
+        *,
+        root: str | os.PathLike[str] | None = None,
+        sources: list[str] | None = None,
+        sinks: list[str] | None = None,
+        sanitizers: list[str] | None = None,
+        rules: str | os.PathLike[str] | None = None,
+        rules_json: str | None = None,
+    ) -> dict[str, Any]:
+        """Trace Python taint over this graph. Returns ``{"report": <cgg.taint.v1>,
+        "format": "in-memory", "notes": [...]}``."""
     def __len__(self) -> int: ...
     def to_mermaid(self, node_ids: NodeIds | None = ..., locations: bool = ...) -> str: ...
     def to_json(self) -> str: ...
@@ -194,3 +206,18 @@ def analyze(
     """Raises CggError if the analysis fails, ValueError on a bad argument."""
 
 def languages() -> list[str]: ...
+def taint_trace(
+    graph: str | os.PathLike[str] | None = None,
+    *,
+    graph_text: str | None = None,
+    root: str | os.PathLike[str] | None = None,
+    sources: list[str] | None = None,
+    sinks: list[str] | None = None,
+    sanitizers: list[str] | None = None,
+    rules: str | os.PathLike[str] | None = None,
+    rules_json: str | None = None,
+    jobs: int = 0,
+) -> dict[str, Any]:
+    """Trace Python taint over a graph cgg saved (``-t json`` or mermaid).
+    Returns ``{"report": <cgg.taint.v1>, "format": "json" | "mermaid",
+    "notes": [...]}``. The engine of the ``cgg-taint-trace`` binary."""

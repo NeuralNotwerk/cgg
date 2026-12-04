@@ -377,8 +377,11 @@ input through prompt injection).
 
 1. **Reachability is not data flow.** "Reachable from a `network` entry"
    means control can get there. It does *not* mean attacker-controlled
-   data does — there is no taint tracking. Use it to bound where to
-   look, never to conclude something is exploitable.
+   data does — cgg does no taint tracking. Use it to bound where to
+   look, never to conclude something is exploitable. For Python, the
+   separate `cgg-taint-trace` binary traces sources to sinks over a saved
+   graph (`cgg . -t json -o g.json && cgg-taint-trace g.json --source …
+   --sink …`); its report lists its own limits.
 2. **Coverage is partial.** Every run prints a coverage table on stderr
    naming which frameworks were recognised and which were *seen and not
    enumerated*. Read it before reporting a count. "3 network entries" on

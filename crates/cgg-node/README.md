@@ -109,6 +109,25 @@ and reports nothing. Check spelling against the list above, or use the
 TypeScript definitions, which do catch it. (The C ABI rejects unknown keys
 outright; this binding cannot yet.)
 
+## Taint tracing
+
+The engine of the `cgg-taint-trace` binary is in the module too, returning
+the JSON string `{"report": <cgg.taint.v1>, "format", "notes"}`:
+
+```js
+const g = cgg.analyzeSync("app");
+const out = JSON.parse(g.taintTraceJson({
+  sources: ["request\\.args\\.get$"], sinks: ["execute$@#0"],
+}));
+// Or over a graph cgg saved (-t json or mermaid):
+cgg.taintTraceJson("graph.json", { sources: [...], sinks: [...] });
+cgg.taintTraceJson(null, { graphText: mermaid, root: "app", sources: [...], sinks: [...] });
+```
+
+Synchronous. See
+[`crates/cgg-taint-trace/README.md`](../cgg-taint-trace/README.md) for
+selectors, rules files and limits.
+
 ## Concurrency
 
 `analyze` shares no run state between calls, so concurrent calls do not

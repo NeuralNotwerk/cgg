@@ -244,9 +244,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
-      # The CLI and the C ABI together: someone linking libcgg needs the
-      # header, and someone using the CLI needs neither. Shipping them in
-      # one archive per platform keeps the release page short.
+      # The CLI, the taint tracer and the C ABI together: someone linking
+      # libcgg needs the header, and someone using the CLIs needs neither.
+      # Shipping them in one archive per platform keeps the release page
+      # short.
       # Two invocations, not `-p cgg -p cgg-ffi`. Building the binary and
       # the staticlib in one command fails to link on Windows with a wall
       # of LNK2019 unresolved-symbol errors out of clap and alloc; built
@@ -260,6 +261,7 @@ jobs:
         run: |
           cargo build --release --target ${{ matrix.target }} -p cgg
           cargo build --release --target ${{ matrix.target }} -p cgg-ffi
+          cargo build --release --target ${{ matrix.target }} -p cgg-taint-trace
 
       # An x86 runner cannot execute an ARM binary, so the most this can
       # check is that the artifact is for the architecture it claims. A
@@ -268,10 +270,12 @@ jobs:
       - name: Confirm the artifact is actually ARM
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
-          f="target/${{ matrix.target }}/release/cgg"
-          readelf -h "$f" | grep -E "Class|Machine"
-          readelf -h "$f" | grep -q "Machine:.*AArch64" || {
-            echo "::error::$f is not an AArch64 binary"; exit 1; }
+          for f in target/${{ matrix.target }}/release/cgg \
+                   target/${{ matrix.target }}/release/cgg-taint-trace; do
+            readelf -h "$f" | grep -E "Class|Machine"
+            readelf -h "$f" | grep -q "Machine:.*AArch64" || {
+              echo "::error::$f is not an AArch64 binary"; exit 1; }
+          done
 
       - name: Package
         shell: bash
@@ -280,10 +284,12 @@ jobs:
           T="target/${{ matrix.target }}/release"
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp "$T/cgg.exe" out/
+            cp "$T/cgg-taint-trace.exe" out/
             cp "$T/cgg.dll" out/ 2>/dev/null || true
             cp "$T/cgg.lib" out/ 2>/dev/null || true
           else
             cp "$T/cgg" out/
+            cp "$T/cgg-taint-trace" out/
             # Explicit extensions, not `libcgg.*`: that glob also matched
             # `libcgg.d` (a make-style dep-info file) and `libcgg.rlib`
             # (the Rust lib target's archive, unusable from C), both of
@@ -564,7 +570,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           fail=0
-          for c in cgg-core cgg-walk cgg-format cgg-lang cgg-resolve cgg; do
+          for c in cgg-core cgg-walk cgg-format cgg-lang cgg-resolve cgg cgg-taint-trace; do
             got="$(curl -sA "cgg-release-verify" \
                    "https://crates.io/api/v1/crates/$c" \
                    | python3 -c 'import json,sys; print(json.load(sys.stdin)["crate"]["max_version"])' \

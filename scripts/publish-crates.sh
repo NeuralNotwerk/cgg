@@ -33,11 +33,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# Dependency order. cgg-core first because everything needs it; cgg last
-# because it needs everything. cgg-py and cgg-ffi are absent on purpose —
-# both are `publish = false`, since the artifact anyone wants from them is
-# a wheel and a shared library, not a crate.
-CRATES=(cgg-core cgg-walk cgg-format cgg-lang cgg-resolve cgg)
+# Dependency order. cgg-core first because everything needs it; cgg after
+# the pipeline crates; cgg-taint-trace last because it reads cgg's graph.
+# cgg-py, cgg-ffi and cgg-node are absent on purpose — `publish = false`,
+# since the artifact anyone wants from them is a wheel, a shared library
+# and an npm package, not a crate.
+CRATES=(cgg-core cgg-walk cgg-format cgg-lang cgg-resolve cgg cgg-taint-trace)
 
 DRY=0
 ASSUME_YES=0

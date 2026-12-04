@@ -29,8 +29,9 @@ install -m755 /opt/cgg/cgg /usr/local/bin/cgg
 
 `tar` is already in the base image. The binary links **only** `libc`,
 `libgcc_s` and the loader — verified with `ldd` — so there is nothing else
-to install. The tarball also carries `cgg.h`, `libcgg.so` and `libcgg.a`
-for the C ABI.
+to install. The tarball also carries `cgg-taint-trace` (Python taint
+tracing over a saved graph; install it the same way), and `cgg.h`,
+`libcgg.so` and `libcgg.a` for the C ABI.
 
 Each release publishes `linux-x86_64`, `linux-aarch64`, `macos-arm64` and
 `windows-x64` tarballs (`cgg-v<version>-<platform>.tar.gz`). There is no
@@ -76,6 +77,7 @@ apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 . "$HOME/.cargo/env"
 cargo install cgg
+cargo install cgg-taint-trace   # optional: Python taint tracing over the graph
 ```
 
 Two requirements that are easy to get wrong:

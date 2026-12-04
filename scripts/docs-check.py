@@ -754,6 +754,7 @@ LEAK_SCANNED_CRATES = (
     "cgg-format",
     "cgg-walk",
     "cgg",
+    "cgg-taint-trace",
 )
 
 LEAK_PATTERN = re.compile(r"\bBox::leak\b|\.leak\(\)|\bmem::forget\b")

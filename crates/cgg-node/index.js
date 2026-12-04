@@ -704,4 +704,5 @@ module.exports.Graph = nativeBinding.Graph
 module.exports.analyze = nativeBinding.analyze
 module.exports.analyzeSync = nativeBinding.analyzeSync
 module.exports.languages = nativeBinding.languages
+module.exports.taintTraceJson = nativeBinding.taintTraceJson
 module.exports.version = nativeBinding.version

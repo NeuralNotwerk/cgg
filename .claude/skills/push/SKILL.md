@@ -184,13 +184,14 @@ touches:
 When you bump, change **all** of these in one commit, then validate:
 
 1. `Cargo.toml` → `[workspace.package] version` (one line).
-2. `Cargo.toml` → the **six** internal pins under
+2. `Cargo.toml` → the **seven** internal pins under
    `[workspace.dependencies]`: `cgg`, `cgg-core`, `cgg-lang`,
-   `cgg-resolve`, `cgg-format`, `cgg-walk`. All must match the
-   workspace version. (`cgg` itself is pinned there too, because
-   `cgg-py`, `cgg-ffi` and `cgg-node` depend on the library.)
-3. `Cargo.lock` → refresh by running `cargo build` (rewrites the **nine**
-   `cgg*` entries — the six above plus `cgg-ffi`, `cgg-node`, `cgg-py`).
+   `cgg-resolve`, `cgg-format`, `cgg-walk`, `cgg-taint-trace`. All must
+   match the workspace version. (`cgg` itself is pinned there too,
+   because `cgg-py`, `cgg-ffi`, `cgg-node` and `cgg-taint-trace` depend on
+   the library.)
+3. `Cargo.lock` → refresh by running `cargo build` (rewrites the **ten**
+   `cgg*` entries — the seven above plus `cgg-ffi`, `cgg-node`, `cgg-py`).
    Stage the result; the pre-commit hook does not.
 3a. **The npm metadata, which Cargo does not touch and which nothing
    else in this list catches.** Six `package.json` files carry their own

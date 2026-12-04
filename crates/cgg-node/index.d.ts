@@ -31,6 +31,11 @@ export declare class Graph {
    */
   externalsJson(): string | null
   /**
+   * Trace Python taint over this graph; see `taintTraceJson`. Returns
+   * the same JSON string, with `format` `"in-memory"`.
+   */
+  taintTraceJson(options?: TaintTraceOptions | undefined | null): string
+  /**
    * The `externals` inventory as the ranked text report the CLI
    * prints, or `null` when the run did not ask for one.
    */
@@ -332,6 +337,37 @@ export interface RollupInfo {
    */
   internalCalls: number
   unreferencedMembers: number
+}
+
+/**
+ * Trace Python taint over a graph cgg saved (`-t json` or mermaid) at
+ * `graph`, or over `options.graphText`. Returns the JSON string
+ * `{"report": <cgg.taint.v1>, "format", "notes"}` (`JSON.parse` it).
+ * The engine of the `cgg-taint-trace` binary. Synchronous.
+ */
+export declare function taintTraceJson(graph?: string | undefined | null, options?: TaintTraceOptions | undefined | null): string
+
+/**
+ * Options for [`taint_trace_json`] and `Graph.taintTraceJson`. Selectors
+ * as the `cgg-taint-trace` binary takes them.
+ */
+export interface TaintTraceOptions {
+  /**
+   * The directory the graph's paths are relative to (where cgg ran);
+   * for a mermaid graph, the tree to reanalyze. Default `.`.
+   */
+  root?: string
+  sources?: Array<string>
+  sinks?: Array<string>
+  sanitizers?: Array<string>
+  /** Path of a JSON rules file. */
+  rules?: string
+  /** A rules document as text, instead of `rules`. */
+  rulesJson?: string
+  /** The graph as text (`-t json` or mermaid), instead of a path. */
+  graphText?: string
+  /** Worker threads for a mermaid graph's reanalysis (0 = default). */
+  jobs?: number
 }
 
 /** The cgg version this module was built from. */

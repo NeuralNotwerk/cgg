@@ -38,6 +38,7 @@ with zero setup.
 cargo install cgg                 # from crates.io
 cargo install --path crates/cgg   # or from a clone
 cgg ./src -o graph.mmd
+cargo install cgg-taint-trace     # optional: Python taint tracing over the graph
 ```
 
 That's it. `graph.mmd` is a mermaid flowchart you can paste into any
@@ -562,7 +563,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(6899 callables, 22316 edges, 6266 cross-file, 783ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(7302 callables, 23952 edges, 6456 cross-file, 746ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -2054,7 +2055,9 @@ awareness, no branch-condition analysis, and no notion of which parameter
 carries the payload.
 
 It is a reasonable way to *bound where to look*. It is not a way to
-conclude something is exploitable.
+conclude something is exploitable. For Python, the companion tool
+[`cgg-taint-trace`](#taint-tracing-cgg-taint-trace) follows values from
+sources to sinks over the graph cgg writes.
 
 ### Client ↔ server links
 
@@ -2132,6 +2135,32 @@ attributes = ["endpoint"]     # shape A
 The config is discovered by searching upward from each **analyzed path**
 before the working directory, so `cgg /path/to/project` picks up that
 project's rules wherever you launched it from.
+
+## Taint tracing (`cgg-taint-trace`)
+
+`cgg-taint-trace` is a second binary, and a library crate of the same
+name, that reads a graph cgg wrote and follows Python values from the
+calls you name as sources to the arguments you name as sinks. It ships in
+the same release archives, installs with `cargo install cgg-taint-trace`,
+and is in the Python (`cgg.taint_trace`, `Graph.taint_trace`) and Node
+(`taintTraceJson`, `Graph.taintTraceJson`) modules.
+
+```bash
+cgg app/ -t json -o graph.json
+cgg-taint-trace graph.json --source 'request\.args\.get$' --sink 'cursor\.execute$@#0'
+```
+
+It reads either graph form cgg writes. A `-t json` graph is used as it
+is; `--root` is the directory cgg ran in. A mermaid diagram has no spans or
+call sites, so `--root` is reanalyzed and only the call sites of the
+diagram's arrows are kept. The report is text or a `cgg.taint.v1` JSON
+document, and the exit code is 3 when there are findings. Selectors, rules
+files, the report and the analysis's limits are in
+[`crates/cgg-taint-trace/README.md`](crates/cgg-taint-trace/README.md).
+It is path-insensitive and bounded, and every report lists its limits: a
+clean report is not proof that no flow exists.
+
+The analysis engine was contributed by Vince Ovando (@cybersharkvin).
 
 ## Audit / metrics
 
@@ -2380,9 +2409,11 @@ know](#adding-a-framework-cgg-does-not-know).
   absence of an entry node is not evidence that no entry exists.
 - **Reachability is not data flow.** "Reachable from a `network` entry
   node" means control can get there; it does not mean
-  attacker-controlled data does. There is no taint tracking, no
-  sanitizer awareness, and no branch-condition analysis. Use it to bound
-  where to look, never to conclude something is exploitable.
+  attacker-controlled data does. `cgg` itself does no taint tracking, no
+  sanitizer awareness and no branch-condition analysis. Use it to bound
+  where to look, never to conclude something is exploitable. The separate
+  [`cgg-taint-trace`](#taint-tracing-cgg-taint-trace) tracks taint for
+  Python only, path-insensitively.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
   extracted for 8 of 48 plugins, real attributes for 10, and value-reference
   capture for 29. Every report prints a per-language capability table so a "no"

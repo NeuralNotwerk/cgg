@@ -546,6 +546,15 @@ impl Graph {
         }
     }
 
+    /// Trace Python taint over this graph; see `taintTraceJson`. Returns
+    /// the same JSON string, with `format` `"in-memory"`.
+    #[napi]
+    pub fn taint_trace_json(&self, options: Option<TaintTraceOptions>) -> Result<String> {
+        let graph =
+            cgg_taint_trace::GraphSource::Graph(Box::new(self.outcome.graph.clone()));
+        run_taint_trace(graph, options.unwrap_or_default())
+    }
+
     /// The `externals` inventory as the ranked text report the CLI
     /// prints, or `null` when the run did not ask for one.
     #[napi]
@@ -685,6 +694,86 @@ pub fn analyze_sync(
     Ok(Graph {
         outcome: Arc::new(outcome),
     })
+}
+
+/// Options for [`taint_trace_json`] and `Graph.taintTraceJson`. Selectors
+/// as the `cgg-taint-trace` binary takes them.
+#[napi(object)]
+#[derive(Default)]
+pub struct TaintTraceOptions {
+    /// The directory the graph's paths are relative to (where cgg ran);
+    /// for a mermaid graph, the tree to reanalyze. Default `.`.
+    pub root: Option<String>,
+    pub sources: Option<Vec<String>>,
+    pub sinks: Option<Vec<String>>,
+    pub sanitizers: Option<Vec<String>>,
+    /// Path of a JSON rules file.
+    pub rules: Option<String>,
+    /// A rules document as text, instead of `rules`.
+    pub rules_json: Option<String>,
+    /// The graph as text (`-t json` or mermaid), instead of a path.
+    pub graph_text: Option<String>,
+    /// Worker threads for a mermaid graph's reanalysis (0 = default).
+    pub jobs: Option<u32>,
+}
+
+/// Run `cgg_taint_trace::trace` and render `{report, format, notes}`.
+fn run_taint_trace(
+    graph: cgg_taint_trace::GraphSource,
+    o: TaintTraceOptions,
+) -> Result<String> {
+    let rules = match (o.rules, o.rules_json) {
+        (Some(_), Some(_)) => {
+            return Err(Error::new(
+                Status::InvalidArg,
+                "pass rules or rulesJson, not both",
+            ));
+        }
+        (Some(p), None) => Some(cgg_taint_trace::RulesSource::Path(p.into())),
+        (None, Some(j)) => Some(cgg_taint_trace::RulesSource::Json(j)),
+        (None, None) => None,
+    };
+    let opts = cgg_taint_trace::TraceOptions {
+        root: o.root.unwrap_or_else(|| ".".into()).into(),
+        sources: o.sources.unwrap_or_default(),
+        sinks: o.sinks.unwrap_or_default(),
+        sanitizers: o.sanitizers.unwrap_or_default(),
+        rules,
+        jobs: o.jobs.unwrap_or(0) as usize,
+        ..cgg_taint_trace::TraceOptions::new(graph)
+    };
+    let outcome = cgg_taint_trace::trace(&opts)
+        .map_err(|e| Error::new(Status::GenericFailure, format!("{e:#}")))?;
+    let doc = serde_json::json!({
+        "report": outcome.report,
+        "format": outcome.format.as_str(),
+        "notes": outcome.notes,
+    });
+    serde_json::to_string(&doc)
+        .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))
+}
+
+/// Trace Python taint over a graph cgg saved (`-t json` or mermaid) at
+/// `graph`, or over `options.graphText`. Returns the JSON string
+/// `{"report": <cgg.taint.v1>, "format", "notes"}` (`JSON.parse` it).
+/// The engine of the `cgg-taint-trace` binary. Synchronous.
+#[napi]
+pub fn taint_trace_json(
+    graph: Option<String>,
+    options: Option<TaintTraceOptions>,
+) -> Result<String> {
+    let mut o = options.unwrap_or_default();
+    let source = match (graph, o.graph_text.take()) {
+        (Some(p), None) => cgg_taint_trace::GraphSource::Path(p.into()),
+        (None, Some(t)) => cgg_taint_trace::GraphSource::Text(t),
+        _ => {
+            return Err(Error::new(
+                Status::InvalidArg,
+                "pass exactly one of a graph path or options.graphText",
+            ));
+        }
+    };
+    run_taint_trace(source, o)
 }
 
 /// The cgg version this module was built from.

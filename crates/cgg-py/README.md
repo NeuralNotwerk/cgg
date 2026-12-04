@@ -113,6 +113,27 @@ you can narrow to what you are willing to rely on:
 solid = [e for e in g.edges if e.confidence == "high" and e.via == "direct"]
 ```
 
+## Taint tracing
+
+The engine of the `cgg-taint-trace` binary is in the module too. It traces
+Python values from source calls to sink arguments over a graph, either one
+just analyzed or one cgg saved (`-t json` or mermaid):
+
+```python
+g = cgg.analyze("app")
+out = g.taint_trace(sources=[r"request\.args\.get$"], sinks=[r"execute$@#0"])
+for f in out["report"]["findings"]:
+    print(f["path"], f["line"], f["source"], "->", f["sink"])
+
+cgg.taint_trace("graph.json", sources=[...], sinks=[...])            # saved JSON
+cgg.taint_trace(graph_text=mermaid, root="app", sources=[...], sinks=[...])
+```
+
+Both return `{"report": <cgg.taint.v1>, "format", "notes"}` and raise
+`CggError` on a half-specified rule. See
+[`crates/cgg-taint-trace/README.md`](../cgg-taint-trace/README.md) for
+selectors, rules files and limits.
+
 ## Two things worth knowing
 
 **Renderers never build Python objects.** `to_mermaid()` and friends

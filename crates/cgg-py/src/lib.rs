@@ -636,6 +636,35 @@ impl Graph {
         String::from_utf8(buf).ok()
     }
 
+    /// Trace Python taint over this graph (see `cgg.taint_trace`). The
+    /// graph's paths are relative to `root`, by default the current
+    /// directory, as they were for `analyze`.
+    #[pyo3(signature = (
+        *,
+        root = None,
+        sources = None,
+        sinks = None,
+        sanitizers = None,
+        rules = None,
+        rules_json = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn taint_trace<'py>(
+        &self,
+        py: Python<'py>,
+        root: Option<std::path::PathBuf>,
+        sources: Option<Vec<String>>,
+        sinks: Option<Vec<String>>,
+        sanitizers: Option<Vec<String>>,
+        rules: Option<std::path::PathBuf>,
+        rules_json: Option<String>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let graph = cgg_taint_trace::GraphSource::Graph(Box::new((*self.inner).clone()));
+        run_taint_trace(
+            py, graph, root, sources, sinks, sanitizers, rules, rules_json, 0,
+        )
+    }
+
     /// Callable count. `len(graph)` is the same number.
     fn __len__(&self) -> usize {
         self.inner.callables.len()
@@ -1026,6 +1055,98 @@ fn analyze(
     Ok(Graph::from_outcome(outcome))
 }
 
+/// Shared by [`taint_trace`] and [`Graph::taint_trace`]: run
+/// `cgg_taint_trace::trace` without the GIL and hand back the outcome as a
+/// dict `{"report": <cgg.taint.v1>, "format": str, "notes": [str]}`.
+#[allow(clippy::too_many_arguments)]
+fn run_taint_trace<'py>(
+    py: Python<'py>,
+    graph: cgg_taint_trace::GraphSource,
+    root: Option<std::path::PathBuf>,
+    sources: Option<Vec<String>>,
+    sinks: Option<Vec<String>>,
+    sanitizers: Option<Vec<String>>,
+    rules: Option<std::path::PathBuf>,
+    rules_json: Option<String>,
+    jobs: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let rules = match (rules, rules_json) {
+        (Some(_), Some(_)) => {
+            return Err(PyValueError::new_err("pass rules or rules_json, not both"));
+        }
+        (Some(p), None) => Some(cgg_taint_trace::RulesSource::Path(p)),
+        (None, Some(j)) => Some(cgg_taint_trace::RulesSource::Json(j)),
+        (None, None) => None,
+    };
+    let opts = cgg_taint_trace::TraceOptions {
+        root: root.unwrap_or_else(|| ".".into()),
+        sources: sources.unwrap_or_default(),
+        sinks: sinks.unwrap_or_default(),
+        sanitizers: sanitizers.unwrap_or_default(),
+        rules,
+        jobs,
+        ..cgg_taint_trace::TraceOptions::new(graph)
+    };
+    let outcome = py
+        .detach(|| cgg_taint_trace::trace(&opts))
+        .map_err(to_py_err)?;
+    let doc = serde_json::json!({
+        "report": outcome.report,
+        "format": outcome.format.as_str(),
+        "notes": outcome.notes,
+    });
+    let s =
+        serde_json::to_string(&doc).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    py.import("json")?.call_method1("loads", (s,))
+}
+
+/// Trace Python taint over a graph cgg saved (`-t json` or mermaid).
+///
+/// `graph` is the file's path; pass `graph_text` instead for its text.
+/// `root` is the directory the graph's paths are relative to (the
+/// directory cgg ran in), or for mermaid the tree to reanalyze. Returns
+/// `{"report": <cgg.taint.v1 dict>, "format": "json"|"mermaid",
+/// "notes": [...]}`. The same engine as the `cgg-taint-trace` binary.
+#[pyfunction]
+#[pyo3(signature = (
+    graph = None,
+    *,
+    graph_text = None,
+    root = None,
+    sources = None,
+    sinks = None,
+    sanitizers = None,
+    rules = None,
+    rules_json = None,
+    jobs = 0,
+))]
+#[allow(clippy::too_many_arguments)]
+fn taint_trace<'py>(
+    py: Python<'py>,
+    graph: Option<std::path::PathBuf>,
+    graph_text: Option<String>,
+    root: Option<std::path::PathBuf>,
+    sources: Option<Vec<String>>,
+    sinks: Option<Vec<String>>,
+    sanitizers: Option<Vec<String>>,
+    rules: Option<std::path::PathBuf>,
+    rules_json: Option<String>,
+    jobs: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let source = match (graph, graph_text) {
+        (Some(p), None) => cgg_taint_trace::GraphSource::Path(p),
+        (None, Some(t)) => cgg_taint_trace::GraphSource::Text(t),
+        _ => {
+            return Err(PyValueError::new_err(
+                "pass exactly one of graph (a path) or graph_text",
+            ));
+        }
+    };
+    run_taint_trace(
+        py, source, root, sources, sinks, sanitizers, rules, rules_json, jobs,
+    )
+}
+
 /// The language ids cgg can analyze, sorted. Read off the registry.
 #[pyfunction]
 fn languages() -> Vec<&'static str> {
@@ -1046,5 +1167,6 @@ fn _cgg(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Metrics>()?;
     m.add_function(wrap_pyfunction!(analyze, m)?)?;
     m.add_function(wrap_pyfunction!(languages, m)?)?;
+    m.add_function(wrap_pyfunction!(taint_trace, m)?)?;
     Ok(())
 }

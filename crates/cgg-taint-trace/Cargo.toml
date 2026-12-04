@@ -1,0 +1,42 @@
+[package]
+name        = "cgg-taint-trace"
+version     = { workspace = true }
+edition     = { workspace = true }
+license     = { workspace = true }
+description = "Python source-to-sink taint tracing over a saved cgg call graph (JSON or mermaid)."
+repository  = { workspace = true }
+homepage    = { workspace = true }
+keywords    = ["taint", "static-analysis", "call-graph", "security", "python"]
+rust-version = { workspace = true }
+readme      = "README.md"
+categories  = ["development-tools", "command-line-utilities"]
+default-run = "cgg-taint-trace"
+
+# A library first, like cgg: `cgg_taint_trace::trace` is the whole tool,
+# and the binary, the Python module and the Node module are front ends
+# over it that own every write.
+[lib]
+name = "cgg_taint_trace"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cgg-taint-trace"
+path = "src/main.rs"
+
+[dependencies]
+cgg         = { workspace = true }
+cgg-core    = { workspace = true }
+cgg-format  = { workspace = true }
+cgg-lang    = { workspace = true }
+
+anyhow      = { workspace = true }
+clap        = { workspace = true }
+mimalloc    = { workspace = true }
+regex       = { workspace = true }
+serde       = { workspace = true }
+serde_json  = { workspace = true }
+tree-sitter = { workspace = true }
+
+[dev-dependencies]
+assert_cmd = { workspace = true }
+tempfile   = { workspace = true }

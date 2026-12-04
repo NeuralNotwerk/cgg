@@ -23,6 +23,9 @@ doctest    = false
 cgg        = { workspace = true }
 cgg-core   = { workspace = true }
 cgg-format = { workspace = true }
+# `taintTraceJson`: a translation layer over `cgg_taint_trace::trace`.
+cgg-taint-trace = { workspace = true }
+serde_json = { workspace = true }
 
 napi        = { workspace = true }
 napi-derive = { workspace = true }

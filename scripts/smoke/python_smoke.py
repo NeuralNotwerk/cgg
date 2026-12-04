@@ -8,7 +8,9 @@ mermaid assertion nothing local had ever executed).
 Usage: python scripts/smoke/python_smoke.py [TREE]   (default crates/cgg-walk)
 """
 
+import pathlib
 import sys
+import tempfile
 
 import cgg
 
@@ -18,4 +20,13 @@ assert len(g.callables) > 0, "no callables"
 # Entry nodes put a `%%` banner above the flowchart line.
 lines = g.to_mermaid().splitlines()
 assert any(line.startswith("flowchart") for line in lines), "bad mermaid"
-print("ok", cgg.__version__, len(g.callables), "callables")
+
+# The taint tracer ships in the same module: one flow, traced in memory.
+with tempfile.TemporaryDirectory() as d:
+    pathlib.Path(d, "app.py").write_text(
+        "def source():\n    return 1\n\ndef sink(v):\n    pass\n\n"
+        "def f():\n    sink(source())\n"
+    )
+    t = cgg.analyze(d).taint_trace(sources=["source$"], sinks=["sink$@#0"])
+    assert len(t["report"]["findings"]) == 1, t
+print("ok", cgg.__version__, len(g.callables), "callables, taint ok")

@@ -73,6 +73,27 @@ for t in "${targets[@]}"; do
     if [ "$v" = "$VERSION" ]; then echo "  ok   $t -> $v"; else echo "  FAIL $t -> $v"; fail=1; fi
 done
 
+# The taint tracer ships beside cgg: install it next to every cgg the
+# loop above upgraded in a bin directory, and over any copy on PATH.
+cargo build --release -p cgg-taint-trace --quiet || { echo "taint-trace build failed" >&2; exit 1; }
+TT="$ROOT/target/release/cgg-taint-trace"
+tt_targets=("${CGG_INSTALL_DIR:-$HOME/.local/bin}/cgg-taint-trace")
+while IFS= read -r p; do tt_targets+=("$p"); done < <(which -a cgg-taint-trace 2>/dev/null)
+declare -A tt_seen
+for t in "${tt_targets[@]}"; do
+    real="$(realpath -m "$t")"
+    [ -n "${tt_seen[$real]:-}" ] && continue
+    tt_seen[$real]=1
+    [ "$real" = "$(realpath "$TT")" ] && continue
+    if [ -e "$real" ] && [ ! -O "$real" ]; then
+        echo "  SKIP $t (not owned by you)"; continue
+    fi
+    [ -d "$(dirname "$real")" ] || { echo "  MISSING $t"; fail=1; continue; }
+    install -m 755 "$TT" "$real.new.$$" && mv -f "$real.new.$$" "$real"
+    v="$("$real" --version 2>&1 | awk '{print $2}')"
+    if [ "$v" = "$VERSION" ]; then echo "  ok   $t -> $v"; else echo "  FAIL $t -> $v"; fail=1; fi
+done
+
 if [ "$BIN_ONLY" = 0 ]; then
     ./scripts/build-python.sh >/dev/null 2>&1 || { echo "  FAIL python build/tests"; fail=1; }
     v="$(target/python-venv/bin/python -c 'import cgg; print(cgg.__version__)' 2>&1)"

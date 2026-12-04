@@ -9,6 +9,8 @@
 //   MODULE_DIR  the directory holding index.js and package.json
 //   TREE        what to analyse (default: crates/cgg-walk next to MODULE_DIR)
 'use strict';
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const dir = path.resolve(process.argv[2] || 'crates/cgg-node');
@@ -32,4 +34,14 @@ const g = cgg.analyzeSync(tree);
 if (g.callableCount < 1) { throw new Error('no callables'); }
 // Entry nodes put a `%%` banner above the flowchart line.
 if (!/^flowchart/m.test(g.toMermaid())) { throw new Error('bad mermaid'); }
-console.log('ok', v, g.callableCount, 'callables');
+
+// The taint tracer ships in the same module: one flow, traced in memory.
+const td = fs.mkdtempSync(path.join(os.tmpdir(), 'cgg-smoke-'));
+fs.writeFileSync(path.join(td, 'app.py'),
+  'def source():\n    return 1\n\ndef sink(v):\n    pass\n\n' +
+  'def f():\n    sink(source())\n');
+const t = JSON.parse(cgg.analyzeSync(td).taintTraceJson(
+  { sources: ['source$'], sinks: ['sink$@#0'] }));
+fs.rmSync(td, { recursive: true, force: true });
+if (t.report.findings.length !== 1) { throw new Error('taint: ' + JSON.stringify(t)); }
+console.log('ok', v, g.callableCount, 'callables, taint ok');

@@ -20,6 +20,9 @@ members = [
     # over the C ABI: npm needs a per-platform artifact either way, so the
     # C ABI buys nothing here and N-API gives a far better consumer.
     "crates/cgg-node",
+    # Python taint tracing over a saved graph: a library and a binary of
+    # its own, kept out of `cgg` so the call-graph CLI stays one tool.
+    "crates/cgg-taint-trace",
 ]
 
 [workspace.package]
@@ -43,6 +46,7 @@ cgg-lang    = { path = "crates/cgg-lang",    version = "0.15.1" }
 cgg-resolve = { path = "crates/cgg-resolve", version = "0.15.1" }
 cgg-format  = { path = "crates/cgg-format",  version = "0.15.1" }
 cgg-walk    = { path = "crates/cgg-walk",    version = "0.15.1" }
+cgg-taint-trace = { path = "crates/cgg-taint-trace", version = "0.15.1" }
 
 # --- Core libs (all MIT / Apache-2.0 / permissive) ---
 anyhow             = "1.0"

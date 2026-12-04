@@ -1,0 +1,104 @@
+# cgg-taint-trace
+
+Python source-to-sink taint tracing over a call graph that
+[cgg](https://github.com/NeuralNotwerk/cgg) wrote.
+
+cgg builds the call graph; `cgg-taint-trace` reads it back and follows values
+from the calls you name as sources to the arguments you name as sinks. The
+graph can be a `-t json` document or a mermaid diagram cgg wrote. Either
+way the Python files it names are reparsed from `--root`.
+
+```bash
+cgg app/ -t json -o graph.json
+cgg-taint-trace graph.json \
+  --source 'request\.args\.get$' \
+  --sink 'cursor\.execute$@#0'
+```
+
+```text
+cgg taint report: 1 finding(s), 3 of 3 Python callable(s) sliced, 5 iteration(s)
+
+app/views.py:18: [default] request\.args\.get$ -> execute$@#0 [views.handler]
+  app/views.py:17  source call request\.args\.get$  (views.handler)
+  app/views.py:18  passed to views.Repo.find parameter #1  (views.handler)
+  app/views.py:13  passed to views.run_query parameter #1  (views.Repo.find)
+  app/views.py:8  reached sink execute$@#0  (views.run_query)
+```
+
+It exits 0 with no finding, 3 with findings (`--no-fail` turns that off),
+1 on an error and 2 on bad arguments.
+
+## Inputs
+
+| Graph | What is read |
+| --- | --- |
+| `-t json` | The graph itself: callables, spans and every call site. `--root` is the directory cgg ran in, because the graph's paths are relative to it. |
+| mermaid (`cgg app/`, `--locations` or not) | The diagram's callables and arrows. A diagram has no spans or call sites, so `--root` is reanalyzed with cgg (Python only) and only the call sites of the diagram's arrows are kept as edges. A `--locations` diagram narrows each arrow to the lines it lists. Arrows that match nothing are counted on stderr. |
+
+`-` reads the graph from stdin. A rolled-up graph (`--rollup`), DOT and
+GraphML are refused with a reason.
+
+The engine also binds module-level names and `from` imports by itself, so
+a call of that kind is followed whether or not the graph has an edge for it.
+
+## Rules
+
+`--source`, `--sink` and `--sanitizer` take a selector: a regex over
+qualified call names, then an optional port.
+
+| Port | Meaning |
+| --- | --- |
+| `@return` | the call's result (a source's default) |
+| `@*` | any argument (a sink's default; not allowed on a source) |
+| `@#N` | positional argument N, from 0, or on a source parameter N |
+| `@name` | the keyword argument or parameter `name` |
+| `@self` | a method's receiver |
+
+`global:REGEX` selects reads (sources) or writes (sinks) of matching
+Python access paths, and `literal:REGEX` selects string literals (sources)
+or string-building expressions whose literal text matches (sinks).
+`--rules FILE` adds a JSON rules file (`{"rules": [...], "transforms":
+[...], "tito": [...]}`) of named rules, each with its own sources, sinks
+and sanitizers. A malformed port is an error, never regex text.
+
+The report (`-t json`) is a `cgg.taint.v1` document: findings with their
+step-by-step trace, and `stats` saying whether the fixed point converged
+(`converged`), whether any bounded abstraction dropped facts (`complete`,
+`truncations`), and `limitations` that lead with `INCOMPLETE:` or
+`IMPRECISE:` when they apply.
+
+## Library
+
+The binary is a thin shim. `cgg_taint_trace::trace` is the whole tool: it
+reads the graph, rules and sources and returns the report. It writes
+nothing and never exits the process.
+
+```rust
+use cgg_taint_trace::{GraphSource, TraceOptions, trace};
+
+let outcome = trace(&TraceOptions {
+    sources: vec![r"request\.args\.get$".into()],
+    sinks: vec![r"cursor\.execute$@#0".into()],
+    ..TraceOptions::new(GraphSource::Path("graph.json".into()))
+})?;
+println!("{} finding(s)", outcome.report.findings.len());
+```
+
+`GraphSource::Graph` takes a graph straight from `cgg::analyze` without a
+file in between. The same engine is in cgg's Python module
+(`cgg.taint_trace(...)`, `Graph.taint_trace(...)`) and Node module
+(`taintTraceJson(...)`, `Graph.taintTraceJson(...)`).
+
+## Limits
+
+Python only. Control flow is not path-sensitive, access paths are bounded
+to three segments, unknown external calls pass argument taint to their
+result, dynamic method fan-out is capped at 64 candidates, and closures,
+decorators and higher-order calls are inlined at most three levels deep.
+Every run's report repeats these in `limitations`. A clean report is not
+proof that no flow exists.
+
+The analysis engine was contributed by Vince Ovando (@cybersharkvin) as
+cgg PR #29.
+
+Licensed under Apache-2.0 or MIT, at your option.

@@ -24,6 +24,8 @@ cgg        = { workspace = true }
 cgg-core   = { workspace = true }
 serde_json = { workspace = true }
 cgg-format = { workspace = true }
+# `cgg.taint_trace`: a translation layer over `cgg_taint_trace::trace`.
+cgg-taint-trace = { workspace = true }
 
 pyo3       = { workspace = true }
 anyhow     = { workspace = true }

@@ -135,11 +135,13 @@ in the CHANGELOG that this script did not produce.
 
 ## 1. crates.io — published
 
-All six publishable crates are live at 0.13.3.
+The six pipeline crates have been live since 0.13.3; `cgg-taint-trace`
+joins them at 0.16.0, its first release, so the new-crate rate limit
+below applies to it once.
 
 ```bash
 # crates.io rejects curl's default User-Agent; -A is not optional here.
-for c in cgg cgg-core cgg-walk cgg-format cgg-lang cgg-resolve; do
+for c in cgg cgg-core cgg-walk cgg-format cgg-lang cgg-resolve cgg-taint-trace; do
   curl -s -A cgg-release-check "https://crates.io/api/v1/crates/$c" \
     | jq -r --arg c "$c" '"\($c) \(.crate.max_version)"'
 done
@@ -178,7 +180,7 @@ before continuing.
 The fixed order, from `CRATES=(…)` in the script:
 
 ```text
-cgg-core → cgg-walk → cgg-format → cgg-lang → cgg-resolve → cgg
+cgg-core → cgg-walk → cgg-format → cgg-lang → cgg-resolve → cgg → cgg-taint-trace
 ```
 
 `cgg-py`, `cgg-ffi` and `cgg-node` are `publish = false`: the artifact
@@ -313,7 +315,7 @@ the grammars (46 languages now) are what fill it. Add more carefully.
 | `wheels` | linux x86_64/aarch64, macOS x86_64/arm64, windows x64 | 5 abi3 wheels, smoke-tested by importing and analysing |
 | `sdist` | — | source distribution |
 | `node` | linux x64/arm64-gnu, darwin x64/arm64, win32 x64-msvc | 5 `.node` binaries, smoke-tested by `require()` + analyse |
-| `binaries` | linux x86_64/aarch64, macOS arm64, windows x64 | `cgg` + `libcgg`/`cgg.dll` + `cgg.h` + licences, one tar.gz per platform |
+| `binaries` | linux x86_64/aarch64, macOS arm64, windows x64 | `cgg` + `cgg-taint-trace` + `libcgg`/`cgg.dll` + `cgg.h` + licences, one tar.gz per platform |
 | `preflight` | — | fails unless all three publish secrets exist |
 | `package-verify` | — | `cargo package --workspace` (verified) of every publishable crate |
 | `publish` | needs the six above | GitHub release assets, PyPI upload, npm publish |
