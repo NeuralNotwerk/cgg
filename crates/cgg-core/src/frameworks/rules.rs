@@ -149,6 +149,23 @@ pub enum NameKey {
     /// The class declaring it, as qualified (`Mailers::WelcomeJob`),
     /// matched by `::` suffix.
     Owner,
+    /// `<owner>#<own name>`: an ActionCable channel action
+    /// (`ChatChannel#speak`), matched by `::` suffix.
+    OwnerFunction,
+    /// `<owner>#<event>`, the event the handler's first parameter matches
+    /// as a string literal: Phoenix `def handle_in("new_msg", …)` in
+    /// `AppWeb.RoomChannel` is `AppWeb.RoomChannel#new_msg`. A handler
+    /// whose first parameter is no string literal serves nothing.
+    OwnerFirstString,
+    /// The names the entry's marker passes: the first argument of an
+    /// attribute (`@receiver(order_placed)`, each of a list), or the
+    /// receiver of a registrar (`order_placed.connect(f)`), last segment.
+    MarkerArg,
+    /// The event type the handler takes: a class literal in its marker
+    /// (`@EventListener(Shipped.class)`), else the generic argument of
+    /// its base (`INotificationHandler<Shipped>`), else its first
+    /// parameter's type (`void on(Shipped e)`); last segment.
+    EventType,
 }
 
 /// How a client key matches a server's route key.
@@ -164,7 +181,106 @@ pub enum KeyMatch {
     /// `DeliveryWorker` written inside `module Webhooks` names
     /// `Webhooks::DeliveryWorker`.
     ScopeSuffix,
+    /// A STOMP destination: as written, or the client's with an
+    /// application destination prefix in front (`/app/chat` reaches
+    /// `@MessageMapping("/chat")`): one the tree configures
+    /// (`setApplicationDestinationPrefixes("/app")`), else, when it
+    /// configures none, any one leading segment.
+    DestinationPrefix,
 }
+
+/// Protocols whose clients and servers meet on an emitter object rather
+/// than a network: an `emit("ev")` reaches an `on("ev")` handler only
+/// through the same receiver name (`bus.emit` → `bus.on`; never `this`
+/// across files), in the same file, or across files one of which
+/// imports the other.
+pub const CHANNEL_RECEIVER_SCOPED: &[&str] = &["event-emitter"];
+
+/// In-process event protocols: a listener a test file registers (a
+/// collector connected for one test) is reached only from that file,
+/// never from the production code the test drives.
+pub const CHANNEL_IN_PROCESS: &[&str] = &[
+    "event-emitter",
+    "django-signal",
+    "spring-event",
+    "eventbus",
+    "mediatr",
+];
+
+/// Events the host's own objects emit (Node streams, sockets, servers,
+/// child processes and `process`; `ws`; Electron's app, windows and web
+/// contents; `ready` of sockets and clients): an in-tree `emit` of one is
+/// a wrapper re-emitting it or a test double standing in for the host
+/// object, so it reaches only an `on` of its own file through the same
+/// receiver name, never another file's.
+pub const EMITTER_HOST_EVENTS: &[&str] = &[
+    "abort",
+    "aborted",
+    "activate",
+    "before-quit",
+    "beforeExit",
+    "blur",
+    "checkContinue",
+    "clientError",
+    "close",
+    "closed",
+    "connect",
+    "connection",
+    "continue",
+    "data",
+    "destroyed",
+    "did-fail-load",
+    "did-finish-load",
+    "did-navigate",
+    "did-navigate-in-page",
+    "did-start-loading",
+    "did-start-navigation",
+    "did-stop-loading",
+    "disconnect",
+    "dom-ready",
+    "drain",
+    "end",
+    "error",
+    "exit",
+    "finish",
+    "focus",
+    "information",
+    "line",
+    "listening",
+    "lookup",
+    "message",
+    "open",
+    "pause",
+    "ping",
+    "pipe",
+    "pong",
+    "readable",
+    "ready",
+    "ready-to-show",
+    "render-process-gone",
+    "request",
+    "resize",
+    "response",
+    "resume",
+    "second-instance",
+    "secureConnect",
+    "SIGHUP",
+    "SIGINT",
+    "SIGTERM",
+    "SIGUSR1",
+    "SIGUSR2",
+    "socket",
+    "spawn",
+    "timeout",
+    "uncaughtException",
+    "unhandledRejection",
+    "unpipe",
+    "upgrade",
+    "warning",
+    "will-navigate",
+    "will-quit",
+    "window-all-closed",
+];
 
 pub const CHANNEL_SERVERS: &[ChannelServer] = &[
     ChannelServer {
@@ -261,6 +377,113 @@ pub const CHANNEL_SERVERS: &[ChannelServer] = &[
         name_key: Some(("job", NameKey::Owner)),
         key_match: KeyMatch::Exact,
     },
+    // Spring's `@MessageMapping("/chat")` / `@SubscribeMapping` behind a
+    // STOMP endpoint: the client sends to `/app/chat`.
+    ChannelServer {
+        protocol: "stomp",
+        rules: &["spring-message-mapping"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::DestinationPrefix,
+    },
+    // An ActionCable channel's methods are the actions a client
+    // subscription `perform`s.
+    ChannelServer {
+        protocol: "actioncable",
+        rules: &["actioncable"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("action", NameKey::OwnerFunction)),
+        key_match: KeyMatch::ScopeSuffix,
+    },
+    // Phoenix `handle_in("new_msg", …)` clauses, pushed by a JS client's
+    // `channel.push("new_msg")` on a topic the socket routes.
+    ChannelServer {
+        protocol: "phoenix-channel",
+        rules: &["phoenix-channel"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("event", NameKey::OwnerFirstString)),
+        key_match: KeyMatch::Exact,
+    },
+    // LiveView `handle_event("inc", …)` clauses, sent by a template's
+    // `phx-click="inc"` or a hook's `this.pushEvent("inc")`.
+    ChannelServer {
+        protocol: "liveview",
+        rules: &["phoenix-liveview"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("event", NameKey::OwnerFirstString)),
+        key_match: KeyMatch::Exact,
+    },
+    // Node `EventEmitter`: `emitter.emit("ev")` → `emitter.on("ev", h)`,
+    // receiver-scoped (`CHANNEL_RECEIVER_SCOPED`).
+    ChannelServer {
+        protocol: "event-emitter",
+        rules: &["node-event-emitter"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+    // Django signals: `order_placed.send(…)` → `@receiver(order_placed)`
+    // or `order_placed.connect(f)`, keyed by the signal's name.
+    ChannelServer {
+        protocol: "django-signal",
+        rules: &["django-hooks"],
+        verb_prefixes: &["receiver", "connect"],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("signal", NameKey::MarkerArg)),
+        key_match: KeyMatch::Exact,
+    },
+    // Spring application events: `publishEvent(new Shipped())` →
+    // `@EventListener void on(Shipped e)`, keyed by the event type.
+    ChannelServer {
+        protocol: "spring-event",
+        rules: &["spring-context"],
+        verb_prefixes: &["EventListener", "TransactionalEventListener"],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("event", NameKey::EventType)),
+        key_match: KeyMatch::Exact,
+    },
+    // Guava / greenrobot EventBus: `bus.post(new Shipped())` →
+    // `@Subscribe void on(Shipped e)`.
+    ChannelServer {
+        protocol: "eventbus",
+        rules: &["eventbus"],
+        verb_prefixes: &["Subscribe"],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("event", NameKey::EventType)),
+        key_match: KeyMatch::Exact,
+    },
+    // MediatR: `mediator.Send(new Ping())` / `Publish(new Shipped())` →
+    // the `Handle` of an `IRequestHandler<Ping, R>` /
+    // `INotificationHandler<Shipped>`.
+    ChannelServer {
+        protocol: "mediatr",
+        rules: &["mediatr"],
+        verb_prefixes: &[
+            "IRequestHandler",
+            "INotificationHandler",
+            "IStreamRequestHandler",
+            "RequestHandler",
+            "AsyncRequestHandler",
+            "NotificationHandler",
+        ],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("request", NameKey::EventType)),
+        key_match: KeyMatch::Exact,
+    },
 ];
 
 /// Where a client call carries its key.
@@ -280,6 +503,14 @@ pub enum ChannelKeyArg {
     /// `Mailers::WelcomeJob.set(wait: 1).perform_later`); calls along the
     /// path are skipped.
     Receiver,
+    /// The string under this keyword or option key (`destination` of
+    /// `client.publish({ body, destination: "/app/x" })`), else the first
+    /// string argument.
+    Keyed(&'static str),
+    /// The type of the first argument, last segment: a construction
+    /// (`new Shipped(…)`, Kotlin `Shipped(…)`), or a variable declared
+    /// with or assigned a construction earlier in the function.
+    ArgType,
 }
 
 /// A protocol's client calls in one language.
@@ -547,6 +778,185 @@ pub const CHANNEL_CLIENTS: &[ChannelClient] = &[
         calls: MCP_SNAKE_CALLS,
         key: ChannelKeyArg::NameOrFirstString,
     },
+    // STOMP clients send to a destination (`/app/chat`) a
+    // `@MessageMapping` serves; a `subscribe` reaches only a
+    // `@SubscribeMapping`, never a broker topic's mapping.
+    ChannelClient {
+        protocol: "stomp",
+        language: "javascript",
+        detect: STOMP_JS_IMPORTS,
+        calls: STOMP_JS_CALLS,
+        key: ChannelKeyArg::Keyed("destination"),
+    },
+    ChannelClient {
+        protocol: "stomp",
+        language: "typescript",
+        detect: STOMP_JS_IMPORTS,
+        calls: STOMP_JS_CALLS,
+        key: ChannelKeyArg::Keyed("destination"),
+    },
+    // A page loading stomp.js from a `<script>` tag imports nothing: the
+    // receiver must be written `stompClient`.
+    ChannelClient {
+        protocol: "stomp",
+        language: "javascript",
+        detect: &[],
+        calls: &[
+            ("stompClient.send", "destination"),
+            ("stompClient.publish", "destination"),
+            ("stompClient.subscribe", "subscription"),
+        ],
+        key: ChannelKeyArg::Keyed("destination"),
+    },
+    ChannelClient {
+        protocol: "stomp",
+        language: "typescript",
+        detect: &[],
+        calls: &[
+            ("stompClient.send", "destination"),
+            ("stompClient.publish", "destination"),
+            ("stompClient.subscribe", "subscription"),
+        ],
+        key: ChannelKeyArg::Keyed("destination"),
+    },
+    ChannelClient {
+        protocol: "stomp",
+        language: "java",
+        detect: &["org.springframework.messaging.simp.stomp"],
+        calls: &[("send", "destination"), ("subscribe", "subscription")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "stomp",
+        language: "kotlin",
+        detect: &[
+            "org.springframework.messaging.simp.stomp",
+            "org.hildan.krossbow.stomp",
+        ],
+        calls: &[
+            ("send", "destination"),
+            ("sendText", "destination"),
+            ("sendEmptyMsg", "destination"),
+            ("convertAndSend", "destination"),
+            ("subscribe", "subscription"),
+            ("subscribeText", "subscription"),
+        ],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "stomp",
+        language: "dart",
+        detect: &["package:stomp_dart_client"],
+        calls: &[("send", "destination"), ("subscribe", "subscription")],
+        key: ChannelKeyArg::Keyed("destination"),
+    },
+    // The application destination prefixes a Spring STOMP configuration
+    // sets: read by the linker, never linked.
+    ChannelClient {
+        protocol: "stomp",
+        language: "java",
+        detect: &["org.springframework.messaging.simp.config"],
+        calls: &[("setApplicationDestinationPrefixes", STOMP_PREFIX_SPACE)],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "stomp",
+        language: "kotlin",
+        detect: &["org.springframework.messaging.simp.config"],
+        calls: &[("setApplicationDestinationPrefixes", STOMP_PREFIX_SPACE)],
+        key: ChannelKeyArg::FirstString,
+    },
+    // Django signals: no import is needed (the signal is the project's),
+    // and the key must name a signal some receiver takes.
+    ChannelClient {
+        protocol: "django-signal",
+        language: "python",
+        detect: &[],
+        calls: &[
+            ("send", "signal"),
+            ("send_robust", "signal"),
+            ("asend", "signal"),
+            ("asend_robust", "signal"),
+        ],
+        key: ChannelKeyArg::Receiver,
+    },
+    ChannelClient {
+        protocol: "spring-event",
+        language: "java",
+        detect: &["org.springframework.context"],
+        calls: &[("publishEvent", "event")],
+        key: ChannelKeyArg::ArgType,
+    },
+    ChannelClient {
+        protocol: "spring-event",
+        language: "kotlin",
+        detect: &["org.springframework.context"],
+        calls: &[("publishEvent", "event")],
+        key: ChannelKeyArg::ArgType,
+    },
+    ChannelClient {
+        protocol: "eventbus",
+        language: "java",
+        detect: &["com.google.common.eventbus", "org.greenrobot.eventbus"],
+        calls: &[("post", "event"), ("postSticky", "event")],
+        key: ChannelKeyArg::ArgType,
+    },
+    ChannelClient {
+        protocol: "eventbus",
+        language: "kotlin",
+        detect: &["com.google.common.eventbus", "org.greenrobot.eventbus"],
+        calls: &[("post", "event"), ("postSticky", "event")],
+        key: ChannelKeyArg::ArgType,
+    },
+    ChannelClient {
+        protocol: "mediatr",
+        language: "csharp",
+        detect: &["MediatR"],
+        calls: &[
+            ("Send", "request"),
+            ("Publish", "request"),
+            ("CreateStream", "request"),
+        ],
+        key: ChannelKeyArg::ArgType,
+    },
+    // Node `EventEmitter` emits, last: a file another protocol's emit
+    // table applies to (Socket.IO) records its emits there. The key must
+    // name an event some in-tree `on` takes, through the same receiver
+    // (`CHANNEL_RECEIVER_SCOPED`).
+    ChannelClient {
+        protocol: "event-emitter",
+        language: "javascript",
+        detect: &[],
+        calls: &[("emit", "event")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "event-emitter",
+        language: "typescript",
+        detect: &[],
+        calls: &[("emit", "event")],
+        key: ChannelKeyArg::FirstString,
+    },
+];
+
+/// The key space of a STOMP configuration's application destination
+/// prefixes (`setApplicationDestinationPrefixes("/app")`).
+pub const STOMP_PREFIX_SPACE: &str = "@prefix";
+
+const STOMP_JS_IMPORTS: &[&str] = &[
+    "@stomp/stompjs",
+    "@stomp/rx-stomp",
+    "@stomp/ng2-stompjs",
+    "stompjs",
+    "webstomp-client",
+    "react-stomp",
+];
+
+const STOMP_JS_CALLS: &[(&str, &str)] = &[
+    ("send", "destination"),
+    ("publish", "destination"),
+    ("sendMessage", "destination"),
+    ("subscribe", "subscription"),
 ];
 
 /// The key space a protocol's server marker serves, from the marker's
@@ -628,6 +1038,18 @@ pub fn channel_space(protocol: &str, head: &str) -> Option<&'static str> {
         "celery" => {
             matches!(verb, "task" | "shared_task" | "periodic_task").then_some("task")
         }
+        // `@MessageMapping("/chat")` takes sends, `@SubscribeMapping`
+        // subscriptions.
+        "stomp" => match verb {
+            "MessageMapping" => Some("destination"),
+            "SubscribeMapping" => Some("subscription"),
+            _ => None,
+        },
+        "event-emitter" => matches!(
+            verb,
+            "on" | "once" | "addListener" | "prependListener" | "prependOnceListener"
+        )
+        .then_some("event"),
         _ => None,
     }
 }
@@ -2707,7 +3129,6 @@ pub const SPECS: &[RuleSpec] = &[
             "PutMapping",
             "DeleteMapping",
             "PatchMapping",
-            "MessageMapping",
             "ExceptionHandler",
             "InitBinder",
             "ModelAttribute",
@@ -3029,7 +3450,6 @@ pub const SPECS: &[RuleSpec] = &[
             "PutMapping",
             "DeleteMapping",
             "PatchMapping",
-            "MessageMapping",
             "ExceptionHandler",
             "InitBinder",
             "ModelAttribute",
@@ -20385,6 +20805,45 @@ pub const SPECS: &[RuleSpec] = &[
             "afterHandshake",
             "supportsPartialMessages",
         ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Spring messaging: `@MessageMapping` / `@SubscribeMapping` methods
+        // of a `@Controller` receive STOMP (or RSocket) messages sent to
+        // their destination. A file of these imports
+        // `org.springframework.messaging`, often nothing of Spring web.
+        id: "spring-message-mapping",
+        language: "java",
+        kind: TrustKind::Network,
+        detect: &["org.springframework.messaging"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["MessageMapping", "SubscribeMapping"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Kotlin: the same JVM annotations as the Java row.
+        id: "spring-message-mapping",
+        language: "kotlin",
+        kind: TrustKind::Network,
+        detect: &["org.springframework.messaging"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["MessageMapping", "SubscribeMapping"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
         string_targets: false,
         node: true,
         gap: "",

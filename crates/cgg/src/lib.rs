@@ -466,6 +466,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             };
             // A Jinja template's own text, for its include tags.
             let raw_jinja = if jinja { raw_bytes.clone() } else { Vec::new() };
+            // An EEx/HEEx template's own text, for its LiveView bindings
+            // (`phx-click="inc"`), which the Elixir rewrite blanks.
+            let raw_eex = if lang == "elixir"
+                && cgg_lang::eex::is_eex(&cand.path)
+                && cgg_lang::channels::phx_bindings_apply(&raw_bytes)
+            {
+                raw_bytes.clone()
+            } else {
+                Vec::new()
+            };
             // A HAML or ERB view's unescaped-output lines (`!=`, `<%==`,
             // `raw`).
             let haml_unencoded = if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path)
@@ -629,6 +639,32 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                     &out.tree, &bytes, &clients, &mut f,
                                 );
                             }
+                        }
+                        // Subscription-scoped clients (ActionCable
+                        // `perform`, Phoenix `channel.push`, LiveView
+                        // `pushEvent`), template bindings (`phx-click`)
+                        // and Phoenix socket topic routes.
+                        if matches!(lang, "javascript" | "typescript")
+                            && cgg_lang::channels::realtime_applies(&bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::channels::collect_realtime(
+                                &out.tree, &bytes, &mut f,
+                            );
+                        }
+                        if lang == "elixir" {
+                            if !raw_eex.is_empty() {
+                                cgg_lang::channels::collect_phx_bindings(
+                                    &raw_eex, &bytes, &mut f,
+                                );
+                            } else if !cgg_lang::eex::is_eex(&cand.path)
+                                && cgg_lang::channels::phx_bindings_apply(&bytes)
+                            {
+                                cgg_lang::channels::collect_phx_bindings(
+                                    &bytes, &bytes, &mut f,
+                                );
+                            }
+                            cgg_lang::channels::collect_phoenix_topics(&bytes, &mut f);
                         }
                         // gRPC stub calls (`cgg_lang::grpc`), joined to the
                         // tree's `.proto` rpcs by the same linker.

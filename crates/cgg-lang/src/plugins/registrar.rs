@@ -808,12 +808,22 @@ pub(crate) fn name_arg_of(call: Node, source: &[u8]) -> String {
 }
 
 pub(crate) fn keyed_name_in(node: Node, source: &[u8], depth: u8) -> Option<String> {
+    keyed_in(node, source, depth, NAME_KEYS)
+}
+
+/// [`keyed_name_in`] for the keys `keys` (compared ignoring case).
+pub(crate) fn keyed_in(
+    node: Node,
+    source: &[u8],
+    depth: u8,
+    keys: &[&str],
+) -> Option<String> {
     if depth > NAME_ARG_DEPTH {
         return None;
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        if let Some(v) = keyed_name(child, source) {
+        if let Some(v) = keyed_value(child, source, keys) {
             return Some(v);
         }
     }
@@ -836,7 +846,7 @@ pub(crate) fn keyed_name_in(node: Node, source: &[u8], depth: u8) -> Option<Stri
                 | "anonymous_object_creation_expression"
                 | "initializer_expression"
                 | "array_creation_expression"
-        ) && let Some(v) = keyed_name_in(child, source, depth + 1)
+        ) && let Some(v) = keyed_in(child, source, depth + 1, keys)
         {
             return Some(v);
         }
@@ -847,7 +857,7 @@ pub(crate) fn keyed_name_in(node: Node, source: &[u8], depth: u8) -> Option<Stri
 /// `key: "value"` / `key="value"` in any grammar's keyed-slot node,
 /// when the key is one of [`NAME_KEYS`] (case-insensitively: Go writes
 /// `Name`).
-fn keyed_name(node: Node, source: &[u8]) -> Option<String> {
+fn keyed_value(node: Node, source: &[u8], keys: &[&str]) -> Option<String> {
     if !matches!(
         node.kind(),
         "keyword_argument"
@@ -879,7 +889,7 @@ fn keyed_name(node: Node, source: &[u8]) -> Option<String> {
             .trim()
             .trim_start_matches(':'),
     );
-    if !NAME_KEYS.iter().any(|k| k.eq_ignore_ascii_case(&key)) {
+    if !keys.iter().any(|k| k.eq_ignore_ascii_case(&key)) {
         return None;
     }
     let value = node
