@@ -562,7 +562,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(6444 callables, 20977 edges, 5915 cross-file, 706ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(6447 callables, 20982 edges, 5917 cross-file, 747ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -734,26 +734,28 @@ flowchart LR
   N158["cgg_resolve::property_edges::emit"]
   N159["cgg_resolve::type_hints::ts_class_index"]
   N160["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
-  N161["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N162["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N163["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N164["cgg_resolve::type_hints::field_index"]
-  N165["cgg_resolve::type_hints::settle_python_member_refs"]
-  N166["cgg_resolve::type_hints::type_alias_index"]
-  N167["cgg_resolve::type_hints::macro_index"]
-  N168["cgg_resolve::type_hints::resolve_macro_types"]
-  N169["cgg_resolve::type_hints::build_return_type_map"]
-  N170["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N171["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N172["cgg_resolve::type_hints::settle_closure_args"]
-  N173["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N174["cgg_resolve::type_hints::go_result_functions"]
-  N175["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N176["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N177["cgg_resolve::value_refs::prune"]
-  N178["cgg_resolve::value_refs::prune_paren_less"]
-  N179["cgg_resolve::value_refs::tag_reference_edges"]
-  N180["cgg_walk::walk"]
+  N161["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
+  N162["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N163["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N164["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N165["cgg_resolve::type_hints::field_index"]
+  N166["cgg_resolve::type_hints::settle_python_member_refs"]
+  N167["cgg_resolve::type_hints::type_alias_index"]
+  N168["cgg_resolve::type_hints::macro_index"]
+  N169["cgg_resolve::type_hints::resolve_macro_types"]
+  N170["cgg_resolve::type_hints::build_return_type_map"]
+  N171["cgg_resolve::type_hints::member_owner_index"]
+  N172["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N173["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N174["cgg_resolve::type_hints::settle_closure_args"]
+  N175["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N176["cgg_resolve::type_hints::go_result_functions"]
+  N177["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N178["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N179["cgg_resolve::value_refs::prune"]
+  N180["cgg_resolve::value_refs::prune_paren_less"]
+  N181["cgg_resolve::value_refs::tag_reference_edges"]
+  N182["cgg_walk::walk"]
   N2 --> N3
   N3 --> N21
   N3 -->|2x| N4
@@ -803,7 +805,7 @@ flowchart LR
   N3 --> N95
   N3 --> N94
   N3 --> N54
-  N3 --> N180
+  N3 --> N182
   N3 --> N104
   N3 --> N63
   N3 --> N109
@@ -888,25 +890,27 @@ flowchart LR
   N3 --> N157
   N3 --> N42
   N3 --> N48
-  N3 --> N177
-  N3 --> N178
-  N3 --> N169
-  N3 -->|?| N160
-  N3 -->|?| N162
-  N3 --> N163
-  N3 --> N161
-  N3 --> N174
-  N3 --> N175
-  N3 --> N159
-  N3 --> N164
-  N3 --> N167
-  N3 --> N168
-  N3 --> N166
-  N3 --> N172
-  N3 --> N171
+  N3 --> N179
+  N3 --> N180
   N3 --> N170
-  N3 --> N173
+  N3 -->|?| N161
+  N3 -->|?| N160
+  N3 -->|?| N163
+  N3 --> N164
+  N3 --> N162
+  N3 --> N176
+  N3 --> N177
+  N3 --> N159
+  N3 --> N171
   N3 --> N165
+  N3 --> N168
+  N3 --> N169
+  N3 --> N167
+  N3 --> N174
+  N3 --> N173
+  N3 --> N172
+  N3 --> N175
+  N3 --> N166
   N3 --> N156
   N3 --> N43
   N3 --> N44
@@ -926,11 +930,11 @@ flowchart LR
   N3 --> N144
   N3 --> N138
   N3 --> N131
-  N3 --> N179
+  N3 --> N181
   N3 --> N151
   N3 --> N142
   N3 --> N141
-  N3 --> N176
+  N3 --> N178
   N3 --> N134
   N3 --> N148
   N3 --> N139
@@ -995,10 +999,10 @@ flowchart LR
   N148 -->|17x| N55
   N152 -->|2x| N157
   N156 -->|7x| N157
-  N170 -->|3x| N55
-  N170 --> N157
-  N171 --> N157
+  N172 -->|3x| N55
+  N172 --> N157
   N173 --> N157
+  N175 --> N157
 ```
 <!-- cgg:end:self -->
 

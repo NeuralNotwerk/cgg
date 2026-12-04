@@ -3617,3 +3617,19 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
 - Tidy the stale rule `gap` prose for go-testing, eunit, common-test,
   xctest, fsharp-nunit and cpp-test-macros (suppressed by
   `has_matchers`, so never printed).
+
+## From the 0.15.1 typed-field A/B (2026-12-04)
+
+- JAXB: `@XmlType(factoryClass = R.class, factoryMethod = "newX")` names a
+  factory method by string, and `@XmlRegistry` classes' factory methods are
+  called reflectively. Neither is a root, so kapua's
+  `DeviceKeystoreXmlRegistry.new*` are high dead now that name-matched edges no
+  longer keep them live. Fix before the 0.15.1 tag.
+- Java: a recursive call through a typed receiver to an inherited method (`Group
+  parent; … parent.isVisible()` inside `Gizmo.isVisible`, `Group extends Gizmo`)
+  gets no edge, for locals as well as fields (pre-existing; seen in
+  shatteredpd).
+- Typed fields: Swift extension members and Scala methods whose class header
+  failed to parse carry no owner, so a field-typed call of one keeps the untyped
+  reading (`field_type_known`); owner-less extension members could be indexed
+  under the extended type.

@@ -51,6 +51,9 @@ pub struct ReturnTypeIndex<'a> {
     kotlin_scoped: HashMap<String, usize>,
     /// JS/TS classes by simple name ([`ts_class_index`]).
     ts_classes: TsClassIndex,
+    /// `(language, owner, member)` for the languages whose plugins record
+    /// typed class fields ([`member_owner_index`]). Empty: no filtering.
+    member_owners: std::collections::HashSet<(String, String, String)>,
 }
 
 /// JS/TS classes and interfaces by simple name: the members each declares
@@ -148,6 +151,34 @@ impl<'a> ReturnTypeIndex<'a> {
         self
     }
 
+    /// With the run's member owners ([`member_owner_index`]).
+    pub fn with_member_owners(
+        mut self,
+        idx: std::collections::HashSet<(String, String, String)>,
+    ) -> Self {
+        self.member_owners = idx;
+        self
+    }
+
+    /// Whether a class field's declared type `ty` can type a call of
+    /// `member` in `language`: an in-tree type of that language declares
+    /// `member` itself. Otherwise the call keeps its untyped reading: an
+    /// outside type (`DefaultCookieJar`, whose in-tree extension methods a
+    /// typed lookup cannot see), a type alias (`typealias S = Svc<T>`),
+    /// another language's class, or a member the type gets from an
+    /// extension or a base, which the owner lookup may not reach.
+    fn field_type_known(&self, language: &str, ty: &str, member: &str) -> bool {
+        if self.member_owners.is_empty() {
+            return true;
+        }
+        let last = ty.rsplit(['.', ':', '\\']).next().unwrap_or(ty);
+        self.member_owners.contains(&(
+            language.to_string(),
+            last.to_string(),
+            member.to_string(),
+        ))
+    }
+
     /// `return_types` maps `(language, function simple name)` to the
     /// return type every definition of that name in the language declares
     /// ([`build_return_type_map`]).
@@ -175,6 +206,7 @@ impl<'a> ReturnTypeIndex<'a> {
             go_result_fns: Default::default(),
             kotlin_scoped: Default::default(),
             ts_classes: Default::default(),
+            member_owners: Default::default(),
         }
     }
 
@@ -700,6 +732,36 @@ pub fn propagate_types_with_returns(
         &empty_macros,
         &empty_macros,
     );
+}
+
+/// `(language, owner)` for every definition with an owner, in the
+/// languages [`member_field_prefix`] covers: the owner's last segment,
+/// the name a field's declared type is written with.
+pub fn member_owner_index(
+    all_facts: &[FileFacts],
+) -> std::collections::HashSet<(String, String, String)> {
+    let mut out = std::collections::HashSet::new();
+    for facts in all_facts {
+        if member_field_prefix(&facts.language).is_none() {
+            continue;
+        }
+        for d in &facts.definitions {
+            let Some(head) = d.qualified_name.strip_suffix(d.simple_name.as_str()) else {
+                continue;
+            };
+            let head = head.trim_end_matches(['.', ':', '\\', '>', '-', '#']);
+            let Some(owner) = head.rsplit(['.', ':', '\\']).find(|p| !p.is_empty())
+            else {
+                continue;
+            };
+            out.insert((
+                facts.language.clone(),
+                owner.to_string(),
+                d.simple_name.clone(),
+            ));
+        }
+    }
+    out
 }
 
 /// The prefix a plugin records a class's typed fields under, per method
@@ -1263,6 +1325,8 @@ pub fn propagate_types_with_fields(
             if let Some(enc) = enclosing_def(facts, rref.site_byte)
                 && let Some(&ty) = self_field_map.get(&(enc.start_byte, rh))
                 && (!js || return_types.ts_classes.field_call_typable(ty, &rref.name))
+                && (member_prefix.is_none()
+                    || return_types.field_type_known(&facts.language, ty, &rref.name))
             {
                 rewrites.push((i, ty.to_string()));
                 continue;
@@ -1402,11 +1466,15 @@ pub fn propagate_types_with_fields(
                     .filter(|t| t.starts_with(char::is_uppercase))
                     .map(String::as_str)
             } else {
-                member_prefix.and_then(|p| {
-                    self_field_map
-                        .get(&(enc.start_byte, format!("{p}{rh}").as_str()))
-                        .copied()
-                })
+                member_prefix
+                    .and_then(|p| {
+                        self_field_map
+                            .get(&(enc.start_byte, format!("{p}{rh}").as_str()))
+                            .copied()
+                    })
+                    .filter(|ty| {
+                        return_types.field_type_known(&facts.language, ty, &rref.name)
+                    })
             };
             let hidden = || {
                 file_locals
