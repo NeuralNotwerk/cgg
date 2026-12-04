@@ -2089,6 +2089,10 @@ tracked in `dev_docs/client-server-links-2026-12.md`.
 
 ### Adding a framework `cgg` does not know
 
+To contribute a built-in rule, a client library of a protocol cgg links,
+or a new protocol, see
+[`dev_docs/frameworks/adding-detections.md`](dev_docs/frameworks/adding-detections.md).
+
 The gap list is actionable: add a `[[framework]]` block to
 `cgg-deadcode.toml` and get coverage immediately, without waiting for a
 release.

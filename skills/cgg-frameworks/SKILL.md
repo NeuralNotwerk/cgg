@@ -444,6 +444,12 @@ it is not a generic framework rule — keep it local.
 
 ### Preparing the PR
 
+The contributor guide,
+`dev_docs/frameworks/adding-detections.md`, covers the other
+mechanisms (client ↔ server tables, queues, HTTP clients, bridges) and
+the collision guards a rule must respect. Read its section 7 before
+writing a matcher with a common verb, name or key.
+
 Only on approval. Do not push to any remote the user has not named.
 
 1. Write a minimal fixture from the framework's **published
