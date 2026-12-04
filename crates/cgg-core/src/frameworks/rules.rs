@@ -149,6 +149,10 @@ pub enum NameKey {
     /// The class declaring it, as qualified (`Mailers::WelcomeJob`),
     /// matched by `::` suffix.
     Owner,
+    /// The handler's own name, and, for a member, its class's last
+    /// segment and name (`GreetingWorkflow.run`): a Temporal workflow is
+    /// started through `GreetingWorkflow.run`, an activity by its name.
+    FunctionAndOwner,
 }
 
 /// How a client key matches a server's route key.
@@ -164,6 +168,9 @@ pub enum KeyMatch {
     /// `DeliveryWorker` written inside `module Webhooks` names
     /// `Webhooks::DeliveryWorker`.
     ScopeSuffix,
+    /// NATS subjects: `.`-separated tokens, where a server's `*` takes
+    /// one token and a final `>` one or more.
+    SubjectWildcard,
 }
 
 pub const CHANNEL_SERVERS: &[ChannelServer] = &[
@@ -259,6 +266,26 @@ pub const CHANNEL_SERVERS: &[ChannelServer] = &[
         key_from_name: false,
         space_by_import: &[],
         name_key: Some(("job", NameKey::Owner)),
+        key_match: KeyMatch::Exact,
+    },
+    // RQ and Temporal producers name the function they run
+    // (`QUEUE_APIS`), which the rules enter.
+    ChannelServer {
+        protocol: "rq",
+        rules: &["rq"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("function", NameKey::Function)),
+        key_match: KeyMatch::Exact,
+    },
+    ChannelServer {
+        protocol: "temporal",
+        rules: &["temporal", "temporal-python"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("function", NameKey::FunctionAndOwner)),
         key_match: KeyMatch::Exact,
     },
 ];
@@ -546,6 +573,733 @@ pub const CHANNEL_CLIENTS: &[ChannelClient] = &[
         detect: &["mcp"],
         calls: MCP_SNAKE_CALLS,
         key: ChannelKeyArg::NameOrFirstString,
+    },
+];
+
+/// Message-queue producers and consumers (`cgg_lang::queues`), the
+/// queue half of [`CHANNEL_CLIENTS`]: a producer's topic, queue, subject
+/// or destination is read from its call, and so is the consumer's, which
+/// names its own handler (a function argument, the annotated method, the
+/// marked members of an annotated class, or the callable holding a poll
+/// loop's `subscribe`). Producer and consumer meet in the protocol's one
+/// key space, whatever library either side uses (a Java `KafkaTemplate`
+/// reaches a Python `confluent_kafka` consumer of the same topic).
+///
+/// Where to find a key in a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueKey {
+    /// A keyword argument, option key or labelled argument named one of
+    /// these (also inside an options object or struct-literal argument),
+    /// else the positional argument at the index ([`NO_ARG`]: none). A
+    /// string, a list of strings, a constructor or call around one
+    /// (`new ProducerRecord<>("t", v)`, `"t".into()`), or a string
+    /// constant.
+    Arg(&'static [&'static str], u8),
+    /// AMQP's `(exchange, routingKey, message…)`: the second argument
+    /// when there are three or more, else the first of two.
+    RoutingKey,
+    /// The queue the call's receiver was built or injected with
+    /// (`q = new Queue("q")`, `@InjectQueue("q") q`, `q = ch.queue("q")`),
+    /// through the API's `queue_ctors`.
+    Receiver,
+    /// A function named by an argument (keywords first, then the
+    /// positional index): `f`, `acts.f`, `Workflow.run` (a capitalized
+    /// owner is kept: `Workflow.run`), or a string `"mod.f"` (last
+    /// segment).
+    Function(&'static [&'static str], u8),
+    /// A struct literal of the verb's type: the field so named (Go
+    /// `sarama.ProducerMessage{Topic: "t"}`).
+    Field(&'static str),
+}
+
+/// No positional argument: [`QueueKey::Arg`] reads keywords only.
+pub const NO_ARG: u8 = u8::MAX;
+/// The last argument (a trailing handler).
+pub const LAST_ARG: u8 = u8::MAX - 1;
+
+/// Which callable a consumer call or annotation hands messages to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueHandler {
+    /// The function or closure passed under one of these keywords, else
+    /// at the index ([`LAST_ARG`]: the last argument; [`NO_ARG`]: none);
+    /// the callable holding the call when none is written.
+    Arg(&'static [&'static str], u8),
+    /// The callable holding the call (a poll loop's
+    /// `consumer.subscribe(["t"])`).
+    Enclosing,
+    /// The declaration the annotation sits on.
+    Declaration,
+    /// The members of the annotated class, or of the class whose body
+    /// holds the call (Sneakers' `from_queue`), that carry one of the
+    /// `markers` or are named one of the `methods`.
+    Members {
+        markers: &'static [&'static str],
+        methods: &'static [&'static str],
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueRole {
+    Produce,
+    Consume(QueueHandler),
+}
+
+/// One producer or consumer call. `verb` is the called method,
+/// function or constructor's own name, `@Name` for an annotation or
+/// decorator, `{Type}` for a struct literal.
+#[derive(Debug)]
+pub struct QueueCall {
+    pub verb: &'static str,
+    pub key: QueueKey,
+    pub role: QueueRole,
+}
+
+/// A message-queue library in one language.
+#[derive(Debug)]
+pub struct QueueApi {
+    pub protocol: &'static str,
+    pub language: &'static str,
+    /// Import prefixes one of which the file must carry (segment-wise).
+    pub detect: &'static [&'static str],
+    /// Calls, constructors and decorators that build or inject a queue
+    /// object, read by [`QueueKey::Receiver`].
+    pub queue_ctors: &'static [&'static str],
+    pub calls: &'static [QueueCall],
+}
+
+/// The key space of a queue protocol's producers and consumers.
+pub fn queue_space(protocol: &str) -> &'static str {
+    match protocol {
+        "kafka" => "topic",
+        "nats" => "subject",
+        "jms" => "destination",
+        "rq" | "temporal" => "function",
+        _ => "queue",
+    }
+}
+
+/// How a queue protocol's consumer key matches a producer's.
+pub fn queue_key_match(protocol: &str) -> KeyMatch {
+    match protocol {
+        "nats" => KeyMatch::SubjectWildcard,
+        _ => KeyMatch::Exact,
+    }
+}
+
+const fn produce(verb: &'static str, key: QueueKey) -> QueueCall {
+    QueueCall {
+        verb,
+        key,
+        role: QueueRole::Produce,
+    }
+}
+
+const fn consume(verb: &'static str, key: QueueKey, handler: QueueHandler) -> QueueCall {
+    QueueCall {
+        verb,
+        key,
+        role: QueueRole::Consume(handler),
+    }
+}
+
+const FIRST: QueueKey = QueueKey::Arg(&[], 0);
+const SECOND: QueueKey = QueueKey::Arg(&[], 1);
+const ENCLOSING: QueueHandler = QueueHandler::Enclosing;
+const DECLARATION: QueueHandler = QueueHandler::Declaration;
+
+/// Spring Kafka, Spring AMQP, Spring JMS and Spring Cloud AWS SQS: the
+/// templates' `send`/`convertAndSend` and the `@…Listener` annotations,
+/// on a method or on a class whose `@KafkaHandler`/`@RabbitHandler`
+/// methods receive.
+const SPRING_KAFKA: &[QueueCall] = &[
+    produce("send", FIRST),
+    consume(
+        "@KafkaListener",
+        QueueKey::Arg(&["topics"], NO_ARG),
+        DECLARATION,
+    ),
+    consume(
+        "@KafkaListener",
+        QueueKey::Arg(&["topics"], NO_ARG),
+        QueueHandler::Members {
+            markers: &["KafkaHandler"],
+            methods: &[],
+        },
+    ),
+];
+const KAFKA_JAVA_CLIENT: &[QueueCall] = &[
+    produce("send", FIRST),
+    consume("subscribe", FIRST, ENCLOSING),
+];
+const SPRING_AMQP: &[QueueCall] = &[
+    produce("convertAndSend", QueueKey::RoutingKey),
+    produce("send", QueueKey::RoutingKey),
+    produce("convertSendAndReceive", QueueKey::RoutingKey),
+    produce("sendAndReceive", QueueKey::RoutingKey),
+    consume(
+        "@RabbitListener",
+        QueueKey::Arg(&["queues", "queuesToDeclare", "bindings"], NO_ARG),
+        DECLARATION,
+    ),
+    consume(
+        "@RabbitListener",
+        QueueKey::Arg(&["queues", "queuesToDeclare", "bindings"], NO_ARG),
+        QueueHandler::Members {
+            markers: &["RabbitHandler"],
+            methods: &[],
+        },
+    ),
+];
+const SPRING_JMS: &[QueueCall] = &[
+    produce("convertAndSend", FIRST),
+    produce("send", FIRST),
+    produce("convertSendAndReceive", FIRST),
+    produce("sendAndReceive", FIRST),
+    consume(
+        "@JmsListener",
+        QueueKey::Arg(&["destination"], NO_ARG),
+        DECLARATION,
+    ),
+];
+const SPRING_SQS: &[QueueCall] = &[
+    produce("send", FIRST),
+    produce("sendAsync", FIRST),
+    produce("convertAndSend", FIRST),
+    consume(
+        "@SqsListener",
+        QueueKey::Arg(&["value", "queueNames"], 0),
+        DECLARATION,
+    ),
+];
+const SPRING_KAFKA_DETECT: &[&str] = &["org.springframework.kafka"];
+const KAFKA_JAVA_DETECT: &[&str] = &["org.apache.kafka.clients"];
+const SPRING_AMQP_DETECT: &[&str] = &["org.springframework.amqp"];
+const SPRING_JMS_DETECT: &[&str] = &["org.springframework.jms"];
+const SPRING_SQS_DETECT: &[&str] = &[
+    "io.awspring.cloud.sqs",
+    "io.awspring.cloud.messaging",
+    "org.springframework.cloud.aws.messaging",
+];
+
+/// BullMQ / Bull: `queue.add` through a queue built with `new Queue("q")`
+/// or injected with `@InjectQueue("q")`; `new Worker("q", handler)`,
+/// Bull's `queue.process(handler)`, and NestJS `@Processor("q")` classes
+/// (`@Process()` methods, or `WorkerHost.process`).
+const BULLMQ_CALLS: &[QueueCall] = &[
+    produce("add", QueueKey::Receiver),
+    produce("addBulk", QueueKey::Receiver),
+    produce("add", QueueKey::Arg(&["queueName"], NO_ARG)),
+    consume("Worker", FIRST, QueueHandler::Arg(&[], 1)),
+    consume(
+        "process",
+        QueueKey::Receiver,
+        QueueHandler::Arg(&[], LAST_ARG),
+    ),
+    consume(
+        "@Processor",
+        QueueKey::Arg(&["name"], 0),
+        QueueHandler::Members {
+            markers: &["Process"],
+            methods: &["process"],
+        },
+    ),
+];
+const BULLMQ_DETECT: &[&str] = &["bullmq", "bull", "@nestjs/bull", "@nestjs/bullmq"];
+const BULLMQ_CTORS: &[&str] = &["Queue", "Bull", "InjectQueue"];
+
+/// kafkajs: `producer.send({ topic })`; a consumer's `subscribe({ topic
+/// | topics })` names the callable that runs it.
+const KAFKAJS_CALLS: &[QueueCall] = &[
+    produce("send", QueueKey::Arg(&["topic"], NO_ARG)),
+    consume(
+        "subscribe",
+        QueueKey::Arg(&["topic", "topics"], NO_ARG),
+        ENCLOSING,
+    ),
+];
+
+/// amqplib: `sendToQueue("q")`, `publish(exchange, "rk")`;
+/// `consume("q", handler)`.
+const AMQPLIB_CALLS: &[QueueCall] = &[
+    produce("sendToQueue", FIRST),
+    produce("publish", QueueKey::RoutingKey),
+    consume("consume", FIRST, QueueHandler::Arg(&[], 1)),
+];
+const AMQPLIB_DETECT: &[&str] = &["amqplib", "amqp-connection-manager"];
+
+/// NATS clients: `publish`/`request` a subject; `subscribe` one (a
+/// callback argument, or the callable iterating the subscription).
+const NATS_JS_CALLS: &[QueueCall] = &[
+    produce("publish", FIRST),
+    produce("request", FIRST),
+    consume("subscribe", FIRST, QueueHandler::Arg(&["callback"], NO_ARG)),
+];
+const NATS_PY_CALLS: &[QueueCall] = &[
+    produce("publish", QueueKey::Arg(&["subject"], 0)),
+    produce("request", QueueKey::Arg(&["subject"], 0)),
+    consume(
+        "subscribe",
+        QueueKey::Arg(&["subject"], 0),
+        QueueHandler::Arg(&["cb"], NO_ARG),
+    ),
+];
+const NATS_GO_CALLS: &[QueueCall] = &[
+    produce("Publish", FIRST),
+    produce("PublishAsync", FIRST),
+    produce("Request", FIRST),
+    produce("RequestWithContext", SECOND),
+    consume("Subscribe", FIRST, QueueHandler::Arg(&[], LAST_ARG)),
+    consume("QueueSubscribe", FIRST, QueueHandler::Arg(&[], LAST_ARG)),
+    consume("ChanSubscribe", FIRST, ENCLOSING),
+    consume("ChanQueueSubscribe", FIRST, ENCLOSING),
+    consume("SubscribeSync", FIRST, ENCLOSING),
+    consume("QueueSubscribeSync", FIRST, ENCLOSING),
+    consume("AddEndpoint", FIRST, QueueHandler::Arg(&[], LAST_ARG)),
+];
+const NATS_JAVA_CALLS: &[QueueCall] = &[
+    produce("publish", FIRST),
+    produce("request", FIRST),
+    consume("subscribe", FIRST, QueueHandler::Arg(&[], 1)),
+];
+const NATS_CS_CALLS: &[QueueCall] = &[
+    produce("Publish", FIRST),
+    produce("PublishAsync", FIRST),
+    produce("Request", FIRST),
+    produce("RequestAsync", FIRST),
+    consume("Subscribe", FIRST, QueueHandler::Arg(&[], 1)),
+    consume("SubscribeAsync", FIRST, QueueHandler::Arg(&[], 1)),
+];
+const NATS_RUST_CALLS: &[QueueCall] = &[
+    produce("publish", FIRST),
+    produce("request", FIRST),
+    consume("subscribe", FIRST, ENCLOSING),
+    consume("queue_subscribe", FIRST, ENCLOSING),
+];
+
+/// Temporal: an activity or workflow is started by naming its function
+/// (`workflow.ExecuteActivity(ctx, Greet, …)`,
+/// `workflow.execute_activity(greet, …)`, `client.execute_workflow(
+/// Greeting.run, …)`), and served by the function the `temporal` rules
+/// enter. Java and Kotlin call through typed activity and workflow stubs,
+/// which the ordinary typed resolution already reaches.
+const TEMPORAL_GO_CALLS: &[QueueCall] = &[
+    produce("ExecuteActivity", QueueKey::Function(&[], 1)),
+    produce("ExecuteLocalActivity", QueueKey::Function(&[], 1)),
+    produce("ExecuteChildWorkflow", QueueKey::Function(&[], 1)),
+    produce("ExecuteWorkflow", QueueKey::Function(&[], 2)),
+    produce("SignalWithStartWorkflow", QueueKey::Function(&[], 5)),
+];
+const TEMPORAL_PY_CALLS: &[QueueCall] = &[
+    produce("execute_activity", QueueKey::Function(&["activity"], 0)),
+    produce("start_activity", QueueKey::Function(&["activity"], 0)),
+    produce(
+        "execute_local_activity",
+        QueueKey::Function(&["activity"], 0),
+    ),
+    produce("start_local_activity", QueueKey::Function(&["activity"], 0)),
+    produce(
+        "execute_activity_method",
+        QueueKey::Function(&["activity"], 0),
+    ),
+    produce(
+        "start_activity_method",
+        QueueKey::Function(&["activity"], 0),
+    ),
+    produce(
+        "execute_child_workflow",
+        QueueKey::Function(&["workflow"], 0),
+    ),
+    produce("start_child_workflow", QueueKey::Function(&["workflow"], 0)),
+    produce("execute_workflow", QueueKey::Function(&["workflow"], 0)),
+    produce("start_workflow", QueueKey::Function(&["workflow"], 0)),
+];
+
+/// RQ: `queue.enqueue(f, …)`, `enqueue_call(func=f)`, `enqueue_at(when,
+/// f)`, `enqueue_in(delta, f)`; the `rq` rule enters `f`.
+const RQ_CALLS: &[QueueCall] = &[
+    produce("enqueue", QueueKey::Function(&["f"], 0)),
+    produce("enqueue_call", QueueKey::Function(&["func"], 0)),
+    produce("enqueue_at", QueueKey::Function(&["func"], 1)),
+    produce("enqueue_in", QueueKey::Function(&["func"], 1)),
+];
+
+pub const QUEUE_APIS: &[QueueApi] = &[
+    // ---- Kafka ----
+    QueueApi {
+        protocol: "kafka",
+        language: "java",
+        detect: SPRING_KAFKA_DETECT,
+        queue_ctors: NONE,
+        calls: SPRING_KAFKA,
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "kotlin",
+        detect: SPRING_KAFKA_DETECT,
+        queue_ctors: NONE,
+        calls: SPRING_KAFKA,
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "java",
+        detect: KAFKA_JAVA_DETECT,
+        queue_ctors: NONE,
+        calls: KAFKA_JAVA_CLIENT,
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "kotlin",
+        detect: KAFKA_JAVA_DETECT,
+        queue_ctors: NONE,
+        calls: KAFKA_JAVA_CLIENT,
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "python",
+        detect: &["confluent_kafka"],
+        queue_ctors: NONE,
+        calls: &[
+            produce("produce", QueueKey::Arg(&["topic"], 0)),
+            consume("subscribe", QueueKey::Arg(&["topics"], 0), ENCLOSING),
+        ],
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "python",
+        detect: &["kafka", "aiokafka"],
+        queue_ctors: NONE,
+        calls: &[
+            produce("send", QueueKey::Arg(&["topic"], 0)),
+            produce("send_and_wait", QueueKey::Arg(&["topic"], 0)),
+            consume("subscribe", QueueKey::Arg(&["topics"], 0), ENCLOSING),
+            consume("KafkaConsumer", FIRST, ENCLOSING),
+            consume("AIOKafkaConsumer", FIRST, ENCLOSING),
+        ],
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "go",
+        detect: &[
+            "github.com/IBM/sarama",
+            "github.com/Shopify/sarama",
+            "github.com/segmentio/kafka-go",
+        ],
+        queue_ctors: NONE,
+        calls: &[
+            produce("{ProducerMessage}", QueueKey::Field("Topic")),
+            produce("{Message}", QueueKey::Field("Topic")),
+            produce("{Writer}", QueueKey::Field("Topic")),
+            produce("{WriterConfig}", QueueKey::Field("Topic")),
+            consume("ConsumePartition", FIRST, ENCLOSING),
+            consume("Consume", SECOND, ENCLOSING),
+            consume("{ReaderConfig}", QueueKey::Field("Topic"), ENCLOSING),
+        ],
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "go",
+        detect: &["github.com/confluentinc/confluent-kafka-go"],
+        queue_ctors: NONE,
+        calls: &[
+            produce("{TopicPartition}", QueueKey::Field("Topic")),
+            consume("SubscribeTopics", FIRST, ENCLOSING),
+            consume("Subscribe", FIRST, ENCLOSING),
+        ],
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "javascript",
+        detect: &["kafkajs"],
+        queue_ctors: NONE,
+        calls: KAFKAJS_CALLS,
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "typescript",
+        detect: &["kafkajs"],
+        queue_ctors: NONE,
+        calls: KAFKAJS_CALLS,
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "csharp",
+        detect: &["Confluent.Kafka"],
+        queue_ctors: NONE,
+        calls: &[
+            produce("Produce", FIRST),
+            produce("ProduceAsync", FIRST),
+            consume("Subscribe", FIRST, ENCLOSING),
+        ],
+    },
+    QueueApi {
+        protocol: "kafka",
+        language: "rust",
+        detect: &["rdkafka"],
+        queue_ctors: NONE,
+        calls: &[produce("to", FIRST), consume("subscribe", FIRST, ENCLOSING)],
+    },
+    // ---- RabbitMQ / AMQP ----
+    QueueApi {
+        protocol: "amqp",
+        language: "java",
+        detect: SPRING_AMQP_DETECT,
+        queue_ctors: NONE,
+        calls: SPRING_AMQP,
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "kotlin",
+        detect: SPRING_AMQP_DETECT,
+        queue_ctors: NONE,
+        calls: SPRING_AMQP,
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "javascript",
+        detect: AMQPLIB_DETECT,
+        queue_ctors: NONE,
+        calls: AMQPLIB_CALLS,
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "typescript",
+        detect: AMQPLIB_DETECT,
+        queue_ctors: NONE,
+        calls: AMQPLIB_CALLS,
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "python",
+        detect: &["pika"],
+        queue_ctors: NONE,
+        calls: &[
+            produce("basic_publish", QueueKey::Arg(&["routing_key"], 1)),
+            consume(
+                "basic_consume",
+                QueueKey::Arg(&["queue"], 0),
+                QueueHandler::Arg(&["on_message_callback", "consumer_callback"], 1),
+            ),
+        ],
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "python",
+        detect: &["aio_pika"],
+        queue_ctors: &["declare_queue"],
+        calls: &[
+            produce("publish", QueueKey::Arg(&["routing_key"], 1)),
+            consume(
+                "consume",
+                QueueKey::Receiver,
+                QueueHandler::Arg(&["callback"], 0),
+            ),
+        ],
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "ruby",
+        detect: &["bunny"],
+        queue_ctors: &["queue"],
+        calls: &[
+            produce("publish", QueueKey::Arg(&["routing_key"], NO_ARG)),
+            consume(
+                "subscribe",
+                QueueKey::Receiver,
+                QueueHandler::Arg(&[], LAST_ARG),
+            ),
+        ],
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "ruby",
+        detect: &["sneakers"],
+        queue_ctors: NONE,
+        calls: &[consume(
+            "from_queue",
+            FIRST,
+            QueueHandler::Members {
+                markers: &[],
+                methods: &["work", "work_with_params"],
+            },
+        )],
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "go",
+        detect: &[
+            "github.com/streadway/amqp",
+            "github.com/rabbitmq/amqp091-go",
+        ],
+        queue_ctors: NONE,
+        calls: &[
+            produce("Publish", SECOND),
+            produce("PublishWithContext", QueueKey::Arg(&[], 2)),
+            produce(
+                "PublishWithDeferredConfirmWithContext",
+                QueueKey::Arg(&[], 2),
+            ),
+            consume("Consume", FIRST, ENCLOSING),
+            consume("ConsumeWithContext", SECOND, ENCLOSING),
+        ],
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "csharp",
+        detect: &["RabbitMQ.Client"],
+        queue_ctors: NONE,
+        calls: &[
+            produce("BasicPublish", QueueKey::Arg(&["routingKey"], 1)),
+            produce("BasicPublishAsync", QueueKey::Arg(&["routingKey"], 1)),
+            consume("BasicConsume", QueueKey::Arg(&["queue"], 0), ENCLOSING),
+            consume("BasicConsumeAsync", QueueKey::Arg(&["queue"], 0), ENCLOSING),
+        ],
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "php",
+        detect: &["PhpAmqpLib"],
+        queue_ctors: NONE,
+        calls: &[
+            produce("basic_publish", QueueKey::Arg(&["routing_key"], 2)),
+            consume(
+                "basic_consume",
+                QueueKey::Arg(&["queue"], 0),
+                QueueHandler::Arg(&["callback"], 6),
+            ),
+        ],
+    },
+    QueueApi {
+        protocol: "amqp",
+        language: "rust",
+        detect: &["lapin"],
+        queue_ctors: NONE,
+        calls: &[
+            produce("basic_publish", SECOND),
+            consume("basic_consume", FIRST, ENCLOSING),
+        ],
+    },
+    // ---- JMS / SQS (Spring) ----
+    QueueApi {
+        protocol: "jms",
+        language: "java",
+        detect: SPRING_JMS_DETECT,
+        queue_ctors: NONE,
+        calls: SPRING_JMS,
+    },
+    QueueApi {
+        protocol: "jms",
+        language: "kotlin",
+        detect: SPRING_JMS_DETECT,
+        queue_ctors: NONE,
+        calls: SPRING_JMS,
+    },
+    QueueApi {
+        protocol: "sqs",
+        language: "java",
+        detect: SPRING_SQS_DETECT,
+        queue_ctors: NONE,
+        calls: SPRING_SQS,
+    },
+    QueueApi {
+        protocol: "sqs",
+        language: "kotlin",
+        detect: SPRING_SQS_DETECT,
+        queue_ctors: NONE,
+        calls: SPRING_SQS,
+    },
+    // ---- BullMQ / Bull ----
+    QueueApi {
+        protocol: "bullmq",
+        language: "javascript",
+        detect: BULLMQ_DETECT,
+        queue_ctors: BULLMQ_CTORS,
+        calls: BULLMQ_CALLS,
+    },
+    QueueApi {
+        protocol: "bullmq",
+        language: "typescript",
+        detect: BULLMQ_DETECT,
+        queue_ctors: BULLMQ_CTORS,
+        calls: BULLMQ_CALLS,
+    },
+    // ---- NATS ----
+    QueueApi {
+        protocol: "nats",
+        language: "go",
+        detect: &["github.com/nats-io/nats.go"],
+        queue_ctors: NONE,
+        calls: NATS_GO_CALLS,
+    },
+    QueueApi {
+        protocol: "nats",
+        language: "javascript",
+        detect: &["nats", "@nats-io"],
+        queue_ctors: NONE,
+        calls: NATS_JS_CALLS,
+    },
+    QueueApi {
+        protocol: "nats",
+        language: "typescript",
+        detect: &["nats", "@nats-io"],
+        queue_ctors: NONE,
+        calls: NATS_JS_CALLS,
+    },
+    QueueApi {
+        protocol: "nats",
+        language: "python",
+        detect: &["nats"],
+        queue_ctors: NONE,
+        calls: NATS_PY_CALLS,
+    },
+    QueueApi {
+        protocol: "nats",
+        language: "java",
+        detect: &["io.nats.client"],
+        queue_ctors: NONE,
+        calls: NATS_JAVA_CALLS,
+    },
+    QueueApi {
+        protocol: "nats",
+        language: "kotlin",
+        detect: &["io.nats.client"],
+        queue_ctors: NONE,
+        calls: NATS_JAVA_CALLS,
+    },
+    QueueApi {
+        protocol: "nats",
+        language: "csharp",
+        detect: &["NATS.Client", "NATS.Net"],
+        queue_ctors: NONE,
+        calls: NATS_CS_CALLS,
+    },
+    QueueApi {
+        protocol: "nats",
+        language: "rust",
+        detect: &["async_nats"],
+        queue_ctors: NONE,
+        calls: NATS_RUST_CALLS,
+    },
+    // ---- Temporal, RQ: producers only; the rules enter the function ----
+    QueueApi {
+        protocol: "temporal",
+        language: "go",
+        detect: &["go.temporal.io/sdk"],
+        queue_ctors: NONE,
+        calls: TEMPORAL_GO_CALLS,
+    },
+    QueueApi {
+        protocol: "temporal",
+        language: "python",
+        detect: &["temporalio"],
+        queue_ctors: NONE,
+        calls: TEMPORAL_PY_CALLS,
+    },
+    QueueApi {
+        protocol: "rq",
+        language: "python",
+        detect: &["rq", "django_rq"],
+        queue_ctors: NONE,
+        calls: RQ_CALLS,
     },
 ];
 
