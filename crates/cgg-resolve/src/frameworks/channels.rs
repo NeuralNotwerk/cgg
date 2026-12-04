@@ -88,6 +88,23 @@ fn key_matches(space: &str, how: KeyMatch, server: &str, client: &str) -> bool {
         KeyMatch::ScopeSuffix => server
             .strip_suffix(client)
             .is_some_and(|head| head.ends_with("::")),
+        // `api.post.byId` names `post.byId` through one root object.
+        KeyMatch::PathSuffix => client
+            .strip_suffix(server)
+            .and_then(|head| head.strip_suffix('.'))
+            .is_some_and(|head| head.split('.').filter(|s| *s != "this").count() == 1),
+        KeyMatch::FieldName => {
+            let norm = |s: &str| -> String {
+                s.chars()
+                    .filter(|c| *c != '_')
+                    .flat_map(char::to_lowercase)
+                    .collect()
+            };
+            match (server.split_once('.'), client.split_once('.')) {
+                (Some((st, sf)), Some((ct, cf))) => st == ct && norm(sf) == norm(cf),
+                _ => false,
+            }
+        }
         KeyMatch::Exact => {
             space == "resource"
                 && server.contains('{')

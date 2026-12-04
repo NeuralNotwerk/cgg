@@ -164,6 +164,14 @@ pub enum KeyMatch {
     /// `DeliveryWorker` written inside `module Webhooks` names
     /// `Webhooks::DeliveryWorker`.
     ScopeSuffix,
+    /// The client key is a receiver path ending in `.<route>` after one
+    /// root segment (a `this.` aside): tRPC's `api.post.byId.useQuery()`
+    /// names the procedure `post.byId` through the client object `api`.
+    PathSuffix,
+    /// A GraphQL field coordinate `Type.field`: the type as written, the
+    /// field compared ignoring case and `_` (a resolver is written
+    /// `resolve_user_list`, `UserList` or `user_list` for `userList`).
+    FieldName,
 }
 
 pub const CHANNEL_SERVERS: &[ChannelServer] = &[
@@ -261,6 +269,60 @@ pub const CHANNEL_SERVERS: &[ChannelServer] = &[
         name_key: Some(("job", NameKey::Owner)),
         key_match: KeyMatch::Exact,
     },
+    // tRPC: a procedure's route is its path through the routers
+    // (`post.byId`, `frameworks::trpc`); a client names it through its
+    // proxy object (`api.post.byId.useQuery()`, `cgg_lang::trpc`).
+    ChannelServer {
+        protocol: "trpc",
+        rules: &["trpc"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::PathSuffix,
+    },
+    // GraphQL: a resolver's route is its field coordinate (`Query.users`,
+    // `frameworks::graphql`); a client operation document names the root
+    // fields it selects (`cgg_lang::graphql_ops`).
+    ChannelServer {
+        protocol: "graphql",
+        rules: GRAPHQL_SERVER_RULES,
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::FieldName,
+    },
+];
+
+/// The rules whose entries are GraphQL resolvers: their routes are
+/// rewritten to field coordinates (`Query.users`) by
+/// `cgg_resolve::frameworks::graphql`.
+pub const GRAPHQL_SERVER_RULES: &[&str] = &[
+    "graphql-resolvers",
+    "type-graphql",
+    "nestjs-graphql",
+    "dgs",
+    "spring-graphql",
+    "strawberry",
+    "graphene",
+    "graphql-ruby",
+    "async-graphql",
+    "juniper",
+    "gqlgen",
+    "hotchocolate",
+];
+
+/// Rules whose entries a dedicated reader makes rather than the generic
+/// matchers: tRPC procedures (`cgg_resolve::frameworks::trpc`, from the
+/// router objects `cgg_lang::trpc` records) and GraphQL resolver maps,
+/// gqlgen resolvers and Hot Chocolate operation types
+/// (`cgg_resolve::frameworks::graphql`). `(id, languages)`.
+pub const STRUCTURAL_ENTRY_RULES: &[(&str, &[&str])] = &[
+    ("trpc", &["typescript", "javascript"]),
+    ("graphql-resolvers", &["typescript", "javascript"]),
+    ("gqlgen", &["go"]),
+    ("hotchocolate", &["csharp"]),
 ];
 
 /// Where a client call carries its key.
@@ -624,6 +686,8 @@ pub fn channel_space(protocol: &str, head: &str) -> Option<&'static str> {
             matches!(base, "Hub" | "DynamicHub" | "HubWithPresence" | "on")
                 .then_some("hub")
         }
+        "trpc" => Some("procedure"),
+        "graphql" => Some("field"),
         // `@app.task(name="x")` / `@shared_task`: the route is the name.
         "celery" => {
             matches!(verb, "task" | "shared_task" | "periodic_task").then_some("task")
@@ -1285,6 +1349,25 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     // ORM hooks: the model's decorated static methods run around queries.
+    // NestJS GraphQL resolvers: `@Query()`/`@Mutation()`/`@Subscription()`
+    // methods of a `@Resolver()` class, routed `Query.<name>`.
+    RuleSpec {
+        id: "nestjs-graphql",
+        language: "typescript",
+        kind: TrustKind::Network,
+        detect: &["@nestjs/graphql"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Query", "Mutation", "Subscription", "ResolveField"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "sequelize-typescript",
         language: "typescript",
@@ -4900,6 +4983,10 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // tRPC: every procedure of a router (`t.router({ a: p.query(fn) })`,
+    // nested and merged routers, procedure consts) is an entry routed by
+    // its path (`post.byId`); `frameworks::trpc` makes them
+    // (`STRUCTURAL_ENTRY_RULES`).
     RuleSpec {
         id: "trpc",
         language: "typescript",
@@ -4913,7 +5000,24 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for tRPC; every procedure is an inline function passed to .query(...) / .mutation(...) / .subscription(...) on a procedure builder, named only by its key in the object literal handed to router({ ... }), so neither the procedure path nor the handler has a name cgg can anchor to. Read the appRouter definition and each *_router.ts / *.procedure.ts file, then the adapter that mounts it (createNextApiHandler, fetchRequestHandler, createHTTPHandler, createExpressMiddleware).",
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "trpc",
+        language: "javascript",
+        kind: TrustKind::Network,
+        detect: &["@trpc/server"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -15026,6 +15130,77 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // GraphQL resolver maps: each function under `Query`/`Mutation`/
+    // `Subscription` of an object literal (`{ Query: { users: () => … } }`)
+    // is an entry routed `Query.users` (`frameworks::graphql`).
+    RuleSpec {
+        id: "graphql-resolvers",
+        language: "typescript",
+        kind: TrustKind::Network,
+        detect: &[
+            "graphql",
+            "@apollo/server",
+            "apollo-server",
+            "apollo-server-express",
+            "apollo-server-koa",
+            "apollo-server-fastify",
+            "apollo-server-lambda",
+            "apollo-server-core",
+            "graphql-yoga",
+            "@graphql-yoga/node",
+            "@graphql-tools/schema",
+            "@graphql-tools/merge",
+            "mercurius",
+            "express-graphql",
+            "graphql-http",
+            "@envelop/core",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "graphql-resolvers",
+        language: "javascript",
+        kind: TrustKind::Network,
+        detect: &[
+            "graphql",
+            "@apollo/server",
+            "apollo-server",
+            "apollo-server-express",
+            "apollo-server-koa",
+            "apollo-server-fastify",
+            "apollo-server-lambda",
+            "apollo-server-core",
+            "graphql-yoga",
+            "@graphql-yoga/node",
+            "@graphql-tools/schema",
+            "@graphql-tools/merge",
+            "mercurius",
+            "express-graphql",
+            "graphql-http",
+            "@envelop/core",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "graphql-yoga",
         language: "typescript",
@@ -15043,7 +15218,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for GraphQL Yoga resolvers. A resolver is a PROPERTY of a nested object literal -- `{ Query: { user: (parent, args, ctx) => ... }, Mutation: { ... }, Subscription: { comment: { subscribe, resolve } }, User: { posts: ... } }` -- passed to `createSchema({ typeDefs, resolvers })` or `makeExecutableSchema`. There is no registrar call and no decorator: the property KEY is the GraphQL field name and its value is the entry point, so every resolver reads as dead code. Also uncallable from source: `plugins: [useX(), { onRequest() {...} }]` hook objects, `context: ({ request }) => ...`, and directive implementations mapped by name. Read the resolvers map alongside the SDL in typeDefs / *.graphql.",
+        gap: "GraphQL Yoga resolver maps (`{ Query: { user: … }, Mutation: { … }, Subscription: { … } }`) are entered by the `graphql-resolvers` rule, routed `Query.user`; not entered: `plugins: [useX(), { onRequest() {...} }]` hook objects, `context: ({ request }) => ...`, resolvers of other object types, resolver maps assembled by spreading (`Query: { ...a }`), and directive implementations mapped by name. Read the resolvers map alongside the SDL in typeDefs / *.graphql.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -15064,7 +15239,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for GraphQL Yoga resolvers. A resolver is a PROPERTY of a nested object literal -- `{ Query: { user: (parent, args, ctx) => ... }, Mutation: { ... }, Subscription: { comment: { subscribe, resolve } } }` -- passed to `createSchema({ typeDefs, resolvers })` or `makeExecutableSchema`. There is no registrar call and no decorator: the property KEY is the GraphQL field name and its value is the entry point, so every resolver reads as dead code. Also uncallable from source: `plugins: [{ onRequest() {...} }]` hook objects, `context: ({ request }) => ...`, and directive implementations mapped by name. Read the resolvers map alongside the SDL in typeDefs / *.graphql.",
+        gap: "GraphQL Yoga resolver maps (`{ Query: { user: … }, Mutation: { … }, Subscription: { … } }`) are entered by the `graphql-resolvers` rule, routed `Query.user`; not entered: `plugins: [useX(), { onRequest() {...} }]` hook objects, `context: ({ request }) => ...`, resolvers of other object types, resolver maps assembled by spreading (`Query: { ...a }`), and directive implementations mapped by name. Read the resolvers map alongside the SDL in typeDefs / *.graphql.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -15089,7 +15264,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Apollo Server resolvers. Every resolver is a PROPERTY of a nested object literal handed to `new ApolloServer({ typeDefs, resolvers })` -- `{ Query: { books: () => ... }, Mutation: { addBook: (_, args, ctx) => ... }, Book: { author: (parent) => ... } }` -- so the property key is the GraphQL field name and nothing ever calls the function. The same shape hides `plugins: [{ async requestDidStart() { return { async willSendResponse() {...} } } }]` lifecycle hooks, `context: async ({ req }) => ...` passed to `startStandaloneServer` / `expressMiddleware`, `formatError`, and `dataSources`. `@resolver`-style class decorators only appear if TypeGraphQL or Nexus is layered on top. Read the resolvers map together with the SDL in typeDefs / *.graphql.",
+        gap: "Apollo Server resolver maps (`{ Query: { books: () => ... }, Mutation: { ... } }` handed to `new ApolloServer({ typeDefs, resolvers })`) are entered by the `graphql-resolvers` rule, routed `Query.books`; not entered: `plugins: [{ async requestDidStart() {...} }]` lifecycle hooks, `context: async ({ req }) => ...` passed to `startStandaloneServer` / `expressMiddleware`, `formatError`, `dataSources`, resolvers of other object types and maps assembled by spreading. Read the resolvers map together with the SDL in typeDefs / *.graphql.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -15114,7 +15289,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Apollo Server resolvers. Every resolver is a PROPERTY of a nested object literal handed to `new ApolloServer({ typeDefs, resolvers })` -- `{ Query: { books: () => ... }, Mutation: { addBook: (_, args, ctx) => ... }, Book: { author: (parent) => ... } }` -- so the property key is the GraphQL field name and nothing ever calls the function. The same shape hides `plugins: [{ async requestDidStart() {...} }]` lifecycle hooks, `context: async ({ req }) => ...` passed to `startStandaloneServer` / `expressMiddleware`, `formatError`, and `dataSources`. Read the resolvers map together with the SDL in typeDefs / *.graphql.",
+        gap: "Apollo Server resolver maps (`{ Query: { books: () => ... }, Mutation: { ... } }` handed to `new ApolloServer({ typeDefs, resolvers })`) are entered by the `graphql-resolvers` rule, routed `Query.books`; not entered: `plugins: [{ async requestDidStart() {...} }]` lifecycle hooks, `context: async ({ req }) => ...` passed to `startStandaloneServer` / `expressMiddleware`, `formatError`, `dataSources`, resolvers of other object types and maps assembled by spreading. Read the resolvers map together with the SDL in typeDefs / *.graphql.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -16864,6 +17039,26 @@ pub const SPECS: &[RuleSpec] = &[
     },
     // WS18. marimo notebooks: `@app.cell` functions are run by the marimo
     // runtime in dependency order; nothing in the file calls them.
+    // gqlgen: the methods of `queryResolver`/`mutationResolver`/
+    // `subscriptionResolver` (and `<type>Resolver`) implement the schema's
+    // fields (`frameworks::graphql`).
+    RuleSpec {
+        id: "gqlgen",
+        language: "go",
+        kind: TrustKind::Network,
+        detect: &["github.com/99designs/gqlgen"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "marimo",
         language: "python",
@@ -20444,6 +20639,74 @@ pub const SPECS: &[RuleSpec] = &[
             "DgsTypeDefinitionRegistry",
             "DgsDataLoader",
         ],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Spring for GraphQL controllers: `@QueryMapping`, `@MutationMapping`,
+    // `@SubscriptionMapping`, `@SchemaMapping(typeName, field)`.
+    RuleSpec {
+        id: "spring-graphql",
+        language: "java",
+        kind: TrustKind::Network,
+        detect: &["org.springframework.graphql"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "QueryMapping",
+            "MutationMapping",
+            "SubscriptionMapping",
+            "SchemaMapping",
+            "BatchMapping",
+        ],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "spring-graphql",
+        language: "kotlin",
+        kind: TrustKind::Network,
+        detect: &["org.springframework.graphql"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &[
+            "QueryMapping",
+            "MutationMapping",
+            "SubscriptionMapping",
+            "SchemaMapping",
+            "BatchMapping",
+        ],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Hot Chocolate: the public methods of the classes registered as, or
+    // marked as, an operation type (`AddQueryType<Query>()`, `[QueryType]`,
+    // `[ExtendObjectType("Mutation")]`) are fields (`frameworks::graphql`).
+    RuleSpec {
+        id: "hotchocolate",
+        language: "csharp",
+        kind: TrustKind::Network,
+        detect: &["HotChocolate"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -25980,7 +26243,10 @@ mod tests {
                 || !markup_kinds_for(s.id, s.language).is_empty()
                 || FILE_ROUTERS
                     .iter()
-                    .any(|r| r.id == s.id && r.languages.contains(&s.language));
+                    .any(|r| r.id == s.id && r.languages.contains(&s.language))
+                || STRUCTURAL_ENTRY_RULES
+                    .iter()
+                    .any(|(id, langs)| *id == s.id && langs.contains(&s.language));
             assert!(
                 has_matchers || !s.gap.is_empty(),
                 "{}/{} has no matchers and no stated gap",

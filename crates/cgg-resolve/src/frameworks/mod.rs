@@ -31,6 +31,7 @@ pub mod aspnet;
 pub mod channels;
 pub mod csharp_di;
 pub mod deploy;
+pub mod graphql;
 pub mod haml;
 pub mod inversify;
 pub mod jinja;
@@ -39,6 +40,7 @@ pub mod lombok;
 pub mod salesforce;
 pub mod shared_state;
 pub mod spring;
+pub mod trpc;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -246,6 +248,14 @@ pub fn detect_with_templates(
     // Servlets, filters, listeners, beans and interceptors named in XML.
     entries.extend(spring::xml_entries(graph, facts, spring_cfg));
     entries.extend(csharp_di::entries(graph, facts));
+    // tRPC procedures and GraphQL resolvers, routed by procedure path and
+    // field coordinate for the channel linker.
+    {
+        let active = |id: &str, lang: &str| evidence.is_active(id, lang);
+        entries.extend(trpc::entries(graph, facts, &active));
+        entries.extend(graphql::entries(graph, facts, &active));
+    }
+    graphql::key_routes(&mut entries, graph, facts);
 
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);
