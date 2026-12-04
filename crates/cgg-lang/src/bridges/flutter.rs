@@ -383,7 +383,7 @@ mod tests {
         assert_eq!(keys, vec!["a/b#one", "c#two", "c#three"]);
         assert!(
             r.iter()
-                .all(|(k, s, _)| k == "channel-serve" && s == "native")
+                .all(|(k, s, _)| k == "channel-bridge-serve" && s == "native")
         );
     }
 
@@ -399,7 +399,7 @@ mod tests {
             "bat#getLevel".into()
         )));
         assert!(r.contains(&(
-            "channel-serve".into(),
+            "channel-bridge-serve".into(),
             "dart".into(),
             "bat#changed".into()
         )));
@@ -412,7 +412,7 @@ mod tests {
             "FlutterMethodChannel* ch = [FlutterMethodChannel methodChannelWithName:@\"flavor\" binaryMessenger:c];\n[ch setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {\n  if ([@\"getFlavor\" isEqualToString:call.method]) {}\n}];\n[ch invokeMethod:@\"ready\" arguments:nil];\n",
         );
         assert!(r.contains(&(
-            "channel-serve".into(),
+            "channel-bridge-serve".into(),
             "native".into(),
             "flavor#getFlavor".into()
         )));
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(
             r,
             vec![(
-                "channel-serve".into(),
+                "channel-bridge-serve".into(),
                 "native".into(),
                 "flavor#getFlavor".into()
             )]

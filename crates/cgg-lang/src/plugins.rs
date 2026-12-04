@@ -85,6 +85,114 @@ pub(crate) fn arg_count(args: tree_sitter::Node) -> u32 {
         .count() as u32
 }
 
+/// A class field's declared type as type propagation reads it: one plain
+/// class name, nullability and maybe-wrappers stripped
+/// (`cgg_core::declared_type`), type arguments dropped (`List<Svc>` is a
+/// `List`), a PHP leading `\` dropped. `None` for anything else (a
+/// primitive, a function or tuple type, a union of several real types)
+/// and for a type parameter of the class (`type_params`).
+pub(crate) fn field_type(
+    lang: &str,
+    raw: &str,
+    type_params: &[String],
+) -> Option<String> {
+    let t = cgg_core::declared_type(lang, raw.trim())?.trim();
+    let t = t.split(['<', '[']).next().unwrap_or(t).trim();
+    let t = t.strip_prefix('\\').unwrap_or(t);
+    let ok = t.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '\\'))
+        && !type_params.iter().any(|p| p == t);
+    ok.then(|| t.to_string())
+}
+
+/// The type parameters a class header declares (`class Box<T, U extends
+/// X>`, `class Box[T]`): the first word of each top-level piece of the
+/// first `<…>` or `[…]` group before the body starts. Over-approximate —
+/// a name listed here is only ever refused as a field type.
+pub(crate) fn header_type_params(header: &str) -> Vec<String> {
+    let Some(open) = header.find(['<', '[']) else {
+        return Vec::new();
+    };
+    let (o, c) = if header.as_bytes()[open] == b'<' {
+        ('<', '>')
+    } else {
+        ('[', ']')
+    };
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    let mut piece = String::new();
+    for ch in header[open..].chars() {
+        if ch == o {
+            depth += 1;
+            if depth == 1 {
+                continue;
+            }
+        } else if ch == c {
+            depth -= 1;
+            if depth == 0 {
+                out.push(std::mem::take(&mut piece));
+                break;
+            }
+        } else if ch == ',' && depth == 1 {
+            out.push(std::mem::take(&mut piece));
+            continue;
+        }
+        piece.push(ch);
+    }
+    out.iter()
+        .filter_map(|p| {
+            p.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .find(|w| {
+                    !w.is_empty() && !matches!(*w, "in" | "out" | "const" | "covariant")
+                })
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// The typed fields of the class `owner` (`(name, type)`, types already
+/// read by [`field_type`]), recorded as local types `<prefix><name>` of
+/// each method of the class from `first_def` on: one per method, keyed by
+/// its start byte, as the Python and TypeScript plugins record their
+/// `self.`/`this.` fields. Type propagation reads them for a receiver
+/// written through the instance (`this.realm`, `self.realm`,
+/// `$this->realm`) and, in languages where a bare name reaches a field,
+/// for a bare `realm` no local or parameter of the method binds. `sep` is
+/// the separator between the class and the member in a qualified name.
+pub(crate) fn record_member_fields(
+    facts: &mut cgg_core::FileFacts,
+    first_def: usize,
+    owner: &str,
+    sep: &str,
+    prefix: &str,
+    fields: &[(String, String)],
+) {
+    if fields.is_empty() || owner.is_empty() {
+        return;
+    }
+    let methods: Vec<u32> = facts.definitions[first_def.min(facts.definitions.len())..]
+        .iter()
+        .filter(|d| {
+            d.qualified_name
+                .strip_suffix(d.simple_name.as_str())
+                .and_then(|q| q.strip_suffix(sep))
+                == Some(owner)
+        })
+        .map(|d| d.start_byte)
+        .collect();
+    for scope_byte in methods {
+        for (f, t) in fields {
+            facts.local_types.push(cgg_core::LocalType {
+                var_name: format!("{prefix}{f}"),
+                type_name: t.clone(),
+                scope_byte,
+                type_module: String::new(),
+            });
+        }
+    }
+}
+
 pub fn extract_signature(full_text: &str) -> String {
     // Find the body start: first `{` at depth 0, or `:` at depth 0
     // that is followed by a newline (Python/Ruby body delimiter).

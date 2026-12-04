@@ -6,14 +6,14 @@
 //!
 //! Each collector reads one file's source (comments blanked) and records
 //! `channel-call` view refs (`crate::channels::CALL_KIND`) for client
-//! calls and `channel-serve` view refs (`crate::channels::SERVE_KIND`)
+//! calls and bridge serve view refs (`crate::channels::BRIDGE_SERVE_KIND`)
 //! for server keys; `cgg_resolve::frameworks::channels` joins the two.
 //! Like every view ref, no call resolver reads them.
 
 use cgg_core::FileFacts;
 use cgg_core::facts::ViewRef;
 
-use crate::channels::{CALL_KIND, SERVE_KIND};
+use crate::channels::{BRIDGE_SERVE_KIND, CALL_KIND};
 
 pub mod flutter;
 pub mod gwt;
@@ -106,7 +106,7 @@ impl<'a> Source<'a> {
         })
     }
 
-    /// A `channel-serve` ref; `extra` holds further `key=value` lines.
+    /// A bridge serve ref; `extra` holds further `key=value` lines.
     pub(crate) fn serve(
         &self,
         protocol: &str,
@@ -116,7 +116,7 @@ impl<'a> Source<'a> {
         extra: &str,
     ) -> Option<ViewRef> {
         valid(key).then(|| ViewRef {
-            kind: SERVE_KIND.into(),
+            kind: BRIDGE_SERVE_KIND.into(),
             name: key.to_string(),
             site_line: self.line(at),
             site_byte: at as u32,

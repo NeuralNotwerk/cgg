@@ -144,7 +144,7 @@ APPS=(
     "app-ghost-express|https://github.com/TryGhost/Ghost.git|express,mocha,node-event-emitter,node-test,playwright,react,vitest,worker-threads"
     "app-ghostfolio-nestjs|https://github.com/ghostfolio/ghostfolio.git|angular,angular-host,angular-router,bullmq,express,jest,nestjs,nestjs-schedule"
     "app-immich-nestjs|https://github.com/immich-app/immich.git|android-activity,android-application,android-broadcastreceiver,android-worker,bullmq,cocoa-delegate,compose,express,fastapi,nestjs,node-event-emitter,playwright,py-context-manager,torch,uikit-appdelegate,vitest,~java-closeable,~nestjs-schedule,~py-argparse,~py-signal,~py-threading,~py-unittest,~pydantic,~react,~uikit-lifecycle"
-    "app-calcom-nextjs|https://github.com/calcom/cal.com.git|bullmq,express,nestjs,node-event-emitter,playwright,react,vitest,wordpress,worker-threads"
+    "app-calcom-nextjs|https://github.com/calcom/cal.com.git|bullmq,express,nestjs,node-event-emitter,playwright,react,trpc,vitest,wordpress,worker-threads"
     "app-spring-mall|https://github.com/macrozheng/mall.git|junit,servlet,spring,spring-jobs,spring-messaging,~java-closeable,~java-concurrent"
     "app-thingsboard-concurrent|https://github.com/thingsboard/thingsboard.git|angular,angular-host,angular-router,express,grpc-java,hibernate-listeners,jackson,java-closeable,java-concurrent,jsr250-lifecycle,junit,netty,servlet,spring,spring-context,spring-di,spring-jobs,spring-websocket,testng,~aws-lambda,~jpa-lifecycle"
     "app-akka-samples|https://github.com/akka/akka-samples.git|akka,junit,~java-closeable,~java-concurrent"
@@ -263,7 +263,7 @@ APPS=(
     "app-concordium-gotham|https://github.com/Concordium/concordium-node.git|ffi-export,rust-std-traits,~hspec,~gotham"
     "app-sdwebui-gradio|https://github.com/AUTOMATIC1111/stable-diffusion-webui.git|fastapi,py-context-manager,py-signal,py-threading,torch,~py-argparse,~pydantic,~gradio"
     "app-streama-grails|https://github.com/streamaserver/streama.git|~grails,angularjs"
-    "app-toiletmap-yoga|https://github.com/public-convenience-ltd/toiletmap.git|~react,~graphql-yoga"
+    "app-toiletmap-yoga|https://github.com/public-convenience-ltd/toiletmap.git|~react,~graphql-yoga,graphql-resolvers"
     "app-terminus-hanami|https://github.com/usetrmnl/terminus.git|rails,sidekiq,~hanami"
     "app-aiproxy-hangfire|https://github.com/unfish/AI_Proxy_United.git|aspnet-mvc,ef-core,~aspnet-minimal,~csharp-disposable,~rust-std-traits,~hangfire"
     "app-pa11y-hapi|https://github.com/pa11y/pa11y-webservice.git|~hapi"
@@ -523,7 +523,7 @@ APPS=(
     "app-waifuvault-tsed|https://github.com/waifuvault/WaifuVault.git|express,fiber,go-testing,node-event-emitter,tsed,vitest,~go-encoding,~go-runtime,~go-signal,~net-http,nextjs,~react,~react-hooks,~socket-io,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
     "app-certd-midway|https://github.com/certd/certd.git|jest,koa,midway,mocha,node-event-emitter,node-test,vitest,~bash-dispatch,~go-encoding,~go-runtime,~java-closeable,~java-runtime,~java-serialization,~net-http,~typeorm-listeners,~typeorm-subscribers,~vue"
     "app-cromwell-typegraphql|https://github.com/CromwellCMS/Cromwell.git|jest,nestjs,react,type-graphql,~apollo-server,~fastify,nextjs,~react-hooks,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
-    "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,express,hocuspocus,hocuspocus-lifecycle,koa,node-event-emitter,react,sequelize-typescript,socket-io,vitest,~react-hooks"
+    "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,hocuspocus,hocuspocus-lifecycle,koa,node-event-emitter,react,sequelize-typescript,socket-io,vitest,~react-hooks"
     "app-kresus-typeorm|https://github.com/kresusapp/kresus.git|js-test-globals,node-event-emitter,react,typeorm-subscribers,~express,~py-argparse,~react-hooks,~typeorm-listeners"
     "app-shoot-typeorm|https://github.com/MaddyUnderStars/shoot.git|bullmq,express,node-event-emitter,typeorm-listeners,vitest,~typeorm-subscribers"
     "app-workadventure-phaser|https://github.com/workadventure/workadventure.git|electron,express,node-event-emitter,node-test,phaser,playwright,vitest,~svelte"
@@ -630,7 +630,7 @@ APPS=(
     # 0.14.0 agent audit: JS/TS and Swift AI agent and tool-calling rows
     # (measured claims).
     "app-context7-mcp|https://github.com/upstash/context7.git|express,hono,mcp-handler,mcp-sdk,node-event-emitter,vercel-ai,vitest,~js-test-globals,~react,~react-hooks,~vercel-ai-hooks"
-    "app-zero-cfagents|https://github.com/Mail-0/Zero.git|cloudflare-agents-lifecycle,cloudflare-workers,cloudflare-workers-rpc,hono,mcp-sdk,playwright,vercel-ai,vitest,~cloudflare-agents,~react,~react-hooks,~trpc,~vercel-ai-hooks"
+    "app-zero-cfagents|https://github.com/Mail-0/Zero.git|cloudflare-agents-lifecycle,cloudflare-workers,cloudflare-workers-rpc,hono,mcp-sdk,playwright,vercel-ai,vitest,~cloudflare-agents,~react,~react-hooks,trpc,~vercel-ai-hooks"
     "app-coworkers-cfagents|https://github.com/fayazara/coworkers.git|cloudflare-agents,cloudflare-agents-lifecycle,cloudflare-workers,cloudflare-workers-rpc,mcp-sdk,vercel-ai,vitest,~react,~react-hooks,~vercel-ai-hooks"
     "app-morphic-vercelai|https://github.com/miurla/morphic.git|node-event-emitter,vercel-ai,vitest,nextjs,~react,~react-hooks,~vercel-ai-hooks"
     "app-inboxzero-vercelai|https://github.com/elie222/inbox-zero.git|bullmq,electron,mcp-sdk,node-event-emitter,node-test,playwright,react,vercel-ai,vercel-ai-hooks,vitest,nextjs,~react-hooks"
@@ -652,6 +652,7 @@ APPS=(
     "app-terraformmcp-mcpgo|https://github.com/hashicorp/terraform-mcp-server.git|go-testing,mcp-go-hooks,mcp-go-sdk,net-http,~cobra,~go-encoding,~go-runtime,~go-signal,~mcp-go,~mcp-go-sdk-middleware"
     "app-mayfly-eino|https://github.com/dromara/mayfly-go.git|eino,go-encoding,go-testing,gorm,net-http,vitest,~cobra,~eino-graph,~eino-hooks,~gin,~go-runtime,~go-signal,~gorilla-mux,~grpc-go,~mcp-go,~mcp-go-hooks,~robfig-cron,~vue"
     "app-cozestudio-eino|https://github.com/coze-dev/coze-studio.git|eino,eino-graph,eino-hooks,go-encoding,go-testing,gorm,hertz,nats,node-event-emitter,react,sarama,testify-suite,vitest,~go-runtime,~go-signal,~net-http,~react-hooks"
+    "app-gitea-macaron|https://github.com/go-gitea/gitea.git|go-encoding,go-testing,macaron,prometheus-collector"
     "app-superset-fab|https://github.com/apache/superset.git|celery,click,flask,flask-appbuilder,mcp-python,pytest,sqlalchemy-events"
     "app-quokka-flaskadmin|https://github.com/quokkaproject/quokka.git|click,flask,flask-admin"
 )
@@ -698,7 +699,12 @@ APPS=(
 #
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
+    "nestjs-graphql|no corpus application imports @nestjs/graphql (the NestJS apps in APPS serve REST); verified by crates/cgg/tests/channels_graphql.rs and the type-graphql row, which shares its decorators"
+    "gqlgen|no corpus application uses gqlgen (no Go file imports github.com/99designs/gqlgen); verified by crates/cgg/tests/channels_graphql.rs::resolvers_are_entries_routed_by_field_coordinate_in_every_server_language"
+    "spring-graphql|no corpus application uses Spring for GraphQL (@QueryMapping/@SchemaMapping appear nowhere); verified by crates/cgg/tests/channels_graphql.rs"
+    "hotchocolate|no corpus application serves GraphQL with Hot Chocolate (the one HotChocolate match is a Kotlin test name, buyHotChocolate); verified by crates/cgg/tests/channels_graphql.rs"
     "swift-nio-defaults|roots the default ChannelHandler.handlerAdded/handlerRemoved, which exist only in SwiftNIO's own Sources/NIOCore (applications conform; they never declare the defaults); verified by crates/cgg/tests/frameworks.rs::swift_nio_handler_callbacks_are_lifecycle_roots"
+    "spring-message-mapping|no corpus application uses Spring messaging (@MessageMapping/@SubscribeMapping: none in the corpus), and a GitHub code search for setApplicationDestinationPrefixes (2026-12-04) returned tutorials, course notes and demos only; verified by crates/cgg/tests/channels_stomp.rs"
     "python-socketio|no corpus application serves Socket.IO from Python (the one flask_socketio/socketio import is a bugbug test fixture); verified by crates/cgg/tests/channels.rs::socketio_emits_reach_the_other_side_in_both_directions_and_languages"
     "gwt-uibinder|the corpus GWT app (Kapua console) builds its UI with GXT widgets and declares no @UiHandler method; the row is verified by crates/cgg/tests/frameworks.rs::gwt_rows"
     "apex-rest|NPSP (the Apex app in APPS) declares no @RestResource class; the row is verified on apex-recipes (CustomRestEndpointRecipes, 5 entries) and by crates/cgg/tests/apex.rs"

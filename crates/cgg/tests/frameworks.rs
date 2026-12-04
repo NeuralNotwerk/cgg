@@ -731,6 +731,48 @@ fn swift_nio_handler_callbacks_are_lifecycle_roots() {
 }
 
 #[test]
+fn http_client_calls_are_not_express_routes() {
+    // R2: a client's `post("/x", body)`, a test client's `server.get`,
+    // and a value under an option key are requests, not routes.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "package.json",
+        "{\"dependencies\": {\"express\": \"4\"}}\n",
+    );
+    write(
+        tmp.path(),
+        "src/server.js",
+        "const express = require(\"express\");\nconst app = express();\nrequire(\"./routes\")(app);\n",
+    );
+    write(
+        tmp.path(),
+        "src/routes.js",
+        "module.exports = function (app) {\n  function list(req, res) {}\n  app.get(\"/items\", list);\n};\n",
+    );
+    write(
+        tmp.path(),
+        "web/dialog.ts",
+        "import { client } from \"./ApiClient\";\nfunction trim(s: string) { return s; }\n\
+         export async function save(url: string, count: number) {\n\
+         \x20 await client.post(\"/teams.create\", { url: trim(url) });\n\
+         \x20 await client.post(\"/users.create\", { count });\n}\n",
+    );
+    write(
+        tmp.path(),
+        "test/teams.test.ts",
+        "import { getTestServer } from \"./support\";\nconst server = getTestServer();\n\
+         function user() {}\n\
+         it(\"creates\", async () => { await server.post(\"/api/teams.create\", user); });\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    assert!(g.contains("network::express::get('/items')"), "{g}");
+    assert!(!g.contains("express::post('/teams.create')"), "{g}");
+    assert!(!g.contains("express::post('/users.create')"), "{g}");
+    assert!(!g.contains("express::post('/api/teams.create')"), "{g}");
+}
+
+#[test]
 fn koa_routes_are_koa_entries_and_express_yields_in_koa_files() {
     // Issue #23: receiver-named registrars only, so supertest's
     // `request.get` is not a route; a Koa file's routes are not Express's.
@@ -2958,4 +3000,144 @@ fn xml_declared_servlets_filters_and_beans() {
         );
     }
     assert!(dead.iter().any(|d| d == "com.x.Svc.unused"), "{dead:?}");
+}
+
+/// Every `entry` edge of a mermaid graph as (entry label, target name).
+fn mermaid_entries(g: &str) -> Vec<(String, String)> {
+    let mut names = std::collections::HashMap::new();
+    for line in g.lines() {
+        let l = line.trim();
+        if let Some((id, rest)) = l.split_once("[\"") {
+            let name = rest
+                .trim_end_matches("\"]")
+                .split(" ⟨")
+                .next()
+                .unwrap_or("");
+            names.insert(
+                id.to_string(),
+                name.replace("&lt;", "<").replace("&gt;", ">"),
+            );
+        }
+    }
+    g.lines()
+        .filter_map(|l| l.trim().split_once(" -->|entry| "))
+        .map(|(a, b)| (names[a].clone(), names[b.trim()].clone()))
+        .collect()
+}
+
+#[test]
+fn serverless_cli_plugins_enter_their_constructor_and_hooks() {
+    // Issue #19: the plugin manager constructs each plugin a manifest
+    // lists, then calls the methods its hook map names.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "serverless.yml",
+        "service: demo\nprovider:\n  name: aws\nplugins:\n  - ./plugins/check\n  - local-one\n",
+    );
+    write(
+        tmp.path(),
+        "plugins/check/index.js",
+        "class Check {\n  constructor(serverless) {\n    this.hooks = {\n\
+         \x20     'before:deploy:deploy': this.check.bind(this),\n\
+         \x20     'deploy:finalize': this.done,\n    };\n  }\n\
+         \x20 check() { return this.helper(); }\n  helper() { return 1; }\n\
+         \x20 done() { return 2; }\n  unused() { return 3; }\n}\nmodule.exports = Check;\n",
+    );
+    write(
+        tmp.path(),
+        ".serverless_plugins/local-one.js",
+        "class LocalOne {\n  constructor() {\n    this.hooks = { 'package:initialize': this.start };\n  }\n\
+         \x20 start() {}\n}\nmodule.exports = LocalOne;\n",
+    );
+    // Not listed by any manifest: its constructor is not an entry.
+    write(
+        tmp.path(),
+        "plugins/other/index.js",
+        "class Other {\n  constructor() {\n    this.hooks = { 'deploy:deploy': this.go };\n  }\n  go() {}\n}\nmodule.exports = Other;\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(
+        err.contains("serverless-plugin (lifecycle, 2 entries)"),
+        "{err}"
+    );
+    assert!(g.contains("Check.constructor"), "{g}");
+    let (why, _) = run(tmp.path(), &["--why-live", "Check\\.helper$"]);
+    assert!(
+        why.contains("serverless-plugin") && why.contains("Check.check"),
+        "{why}"
+    );
+    let (why, _) = run(tmp.path(), &["--why-live", "Check\\.done$"]);
+    assert!(why.contains("serverless-plugin"), "{why}");
+    let (why, _) = run(tmp.path(), &["--why-live", "LocalOne\\.start$"]);
+    assert!(why.contains("serverless-plugin"), "{why}");
+    let (why, _) = run(tmp.path(), &["--why-live", "Check\\.unused$"]);
+    assert!(why.contains("NOT REACHED"), "{why}");
+    let (why, _) = run(tmp.path(), &["--why-live", "Other\\.go$"]);
+    assert!(!why.contains("serverless-plugin"), "{why}");
+}
+
+#[test]
+fn macaron_handlers_are_entries_and_factories_are_not() {
+    // Issue #16: handler values are entries; a call written as an
+    // argument is a factory run at setup; a qualified handler binds its
+    // own package's definition; Combo chains inherit the route; a
+    // Group's closure is a builder, its tail arguments middleware.
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), "go.mod", "module example.com/app\n\ngo 1.20\n");
+    write(
+        tmp.path(),
+        "user/user.go",
+        "package user\n\nfunc SignIn(ctx interface{}) {}\nfunc Settings(ctx interface{}) {}\n\
+         func Profile(ctx interface{}) {}\nfunc Missing(ctx interface{}) {}\n",
+    );
+    write(
+        tmp.path(),
+        "admin/admin.go",
+        "package admin\n\nfunc SignIn(ctx interface{}) {}\nfunc Dashboard(ctx interface{}) {}\n",
+    );
+    write(
+        tmp.path(),
+        "routes/routes.go",
+        "package routes\n\nimport (\n\t\"gitea.com/macaron/macaron\"\n\n\t\"example.com/app/admin\"\n\
+         \tuserSetting \"example.com/app/user\"\n)\n\ntype Form struct{}\n\n\
+         func bindForm(f Form) macaron.Handler { return func() {} }\n\
+         func reqSignIn(ctx interface{}) {}\n\n\
+         func Register(m *macaron.Macaron) {\n\
+         \tm.Use(macaron.Logger())\n\
+         \tm.Use(reqSignIn)\n\
+         \tm.Get(\"/\", func(ctx interface{}) {})\n\
+         \tm.Post(\"/login\", bindForm(Form{}), userSetting.SignIn)\n\
+         \tm.Post(\"/admin/login\", admin.SignIn)\n\
+         \tm.Combo(\"/settings\", reqSignIn).Get(userSetting.Settings).\n\
+         \t\tPost(bindForm(Form{}), userSetting.Profile)\n\
+         \tm.Group(\"/admin\", func() {\n\
+         \t\tm.Get(\"\", admin.Dashboard)\n\
+         \t}, reqSignIn)\n\
+         \tm.NotFound(userSetting.Missing)\n\
+         }\n",
+    );
+    write(
+        tmp.path(),
+        "other/other.go",
+        "package other\n\nfunc Run(c interface{ Get(string, func()) }) { c.Get(\"/x\", Run2) }\nfunc Run2() {}\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    let e = mermaid_entries(&g);
+    let has = |route: &str, target: &str| {
+        e.iter()
+            .any(|(a, b)| a.ends_with(&format!("macaron::{route}")) && b == target)
+    };
+    assert!(has("post('/login')", "user.SignIn"), "{e:?}");
+    assert!(has("post('/admin/login')", "admin.SignIn"), "{e:?}");
+    assert!(has("get('/settings')", "user.Settings"), "{e:?}");
+    assert!(has("post('/settings')", "user.Profile"), "{e:?}");
+    assert!(has("get('/')", "routes.handler_at_18"), "{e:?}");
+    assert!(e.iter().any(|(_, b)| b == "admin.Dashboard"), "{e:?}");
+    assert!(e.iter().any(|(_, b)| b == "user.Missing"), "{e:?}");
+    assert!(e.iter().any(|(_, b)| b == "routes.reqSignIn"), "{e:?}");
+    // Factories, the group's builder closure and a file without Macaron.
+    assert!(!e.iter().any(|(_, b)| b == "routes.bindForm"), "{e:?}");
+    assert!(!e.iter().any(|(_, b)| b == "routes.handler_at_23"), "{e:?}");
+    assert!(!e.iter().any(|(_, b)| b == "other.Run2"), "{e:?}");
 }

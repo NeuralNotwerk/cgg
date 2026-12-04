@@ -392,8 +392,8 @@ mod tests {
         assert_eq!(
             k,
             vec![
-                ("channel-serve".into(), "Share.share".into()),
-                ("channel-serve".into(), "Share.find".into())
+                ("channel-bridge-serve".into(), "Share.share".into()),
+                ("channel-bridge-serve".into(), "Share.find".into())
             ]
         );
         let k = keys(
@@ -402,7 +402,7 @@ mod tests {
         );
         assert_eq!(
             k,
-            vec![("channel-serve".into(), "Counter.increment".into())]
+            vec![("channel-bridge-serve".into(), "Counter.increment".into())]
         );
     }
 
@@ -415,8 +415,8 @@ mod tests {
         assert_eq!(
             k,
             vec![
-                ("channel-serve".into(), "Cal.create".into()),
-                ("channel-serve".into(), "Cal.now".into())
+                ("channel-bridge-serve".into(), "Cal.create".into()),
+                ("channel-bridge-serve".into(), "Cal.now".into())
             ]
         );
     }

@@ -103,8 +103,8 @@ mod tests {
             k,
             vec![
                 ("channel-call", "chat"),
-                ("channel-serve", "welcome"),
-                ("channel-serve", "bye")
+                ("channel-bridge-serve", "welcome"),
+                ("channel-bridge-serve", "bye")
             ]
         );
         assert!(out[2].detail.contains("target=_onBye"));

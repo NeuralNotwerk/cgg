@@ -17,21 +17,36 @@
 //! `Via::Dispatch(<protocol>)` at `low`, resolver `channel`: no call
 //! exists in source, and the two sides meet only by a string.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cgg_core::FileFacts;
 use cgg_core::frameworks::rules::{
-    CHANNEL_KEY_BY_NAME_VERBS, CHANNEL_SERVERS, KeyMatch, NameKey, channel_space,
+    CHANNEL_IN_PROCESS, CHANNEL_KEY_BY_NAME_VERBS, CHANNEL_RECEIVER_SCOPED,
+    CHANNEL_SERVERS, EMITTER_HOST_EVENTS, KeyMatch, NameKey, STOMP_PREFIX_SPACE,
+    channel_space, queue_key_match, queue_space,
 };
 use cgg_core::frameworks::{EntryShape, FrameworkEntry, TrustKind};
 use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 use cgg_lang::angularjs::field;
-use cgg_lang::channels::{CALL_KIND, SERVE_KIND};
+use cgg_lang::channels::{BRIDGE_SERVE_KIND, CALL_KIND};
+use cgg_lang::queues::SERVE_KIND;
 
-/// `(protocol, space)` → the `(key, handler, how keys match)` served
-/// there; dispatchers under `*space`.
-type Served<'a> = BTreeMap<(&'a str, &'a str), Vec<(&'a str, CallableId, KeyMatch)>>;
+/// One key a handler serves.
+struct Serve<'a> {
+    key: Cow<'a, str>,
+    id: CallableId,
+    how: KeyMatch,
+    /// The file registering it (an emitter's `on` call).
+    file: FileId,
+    /// The registration's receiver, last segment (`bus` of `bus.on`).
+    recv: &'a str,
+}
+
+/// `(protocol, space)` → the keys served there; dispatchers under
+/// `*space`.
+type Served<'a> = BTreeMap<(&'a str, &'a str), Vec<Serve<'a>>>;
 
 /// Most handlers one client key may reach.
 pub const CAP: usize = 5;
@@ -83,22 +98,69 @@ fn route_key(route: &str) -> &str {
 }
 
 /// Whether a server key serves a client key of `space`.
-fn key_matches(space: &str, how: KeyMatch, server: &str, client: &str) -> bool {
+fn key_matches(
+    space: &str,
+    how: KeyMatch,
+    server: &str,
+    client: &str,
+    prefixes: &[String],
+) -> bool {
     if server == client {
         return true;
     }
+    // `#speak`: an action or event of a channel or view the client
+    // does not name.
+    if client.starts_with('#') {
+        return server.ends_with(client);
+    }
     match how {
+        KeyMatch::DestinationPrefix => {
+            let norm = |s: &str| format!("/{}", s.trim_start_matches('/'));
+            let (s, c) = (norm(server), norm(client));
+            if s == c {
+                return true;
+            }
+            let Some(head) = c.strip_suffix(s.as_str()) else {
+                return false;
+            };
+            if prefixes.is_empty() {
+                // Any one leading segment.
+                head.len() > 1 && !head[1..].contains('/')
+            } else {
+                prefixes
+                    .iter()
+                    .any(|p| norm(p).trim_end_matches('/') == head)
+            }
+        }
         KeyMatch::DottedSuffix => client
             .strip_suffix(server)
             .is_some_and(|head| head.ends_with('.')),
         KeyMatch::ScopeSuffix => server
             .strip_suffix(client)
             .is_some_and(|head| head.ends_with("::")),
+        // `api.post.byId` names `post.byId` through one root object.
+        KeyMatch::PathSuffix => client
+            .strip_suffix(server)
+            .and_then(|head| head.strip_suffix('.'))
+            .is_some_and(|head| head.split('.').filter(|s| *s != "this").count() == 1),
+        KeyMatch::FieldName => {
+            let norm = |s: &str| -> String {
+                s.chars()
+                    .filter(|c| *c != '_')
+                    .flat_map(char::to_lowercase)
+                    .collect()
+            };
+            match (server.split_once('.'), client.split_once('.')) {
+                (Some((st, sf)), Some((ct, cf))) => st == ct && norm(sf) == norm(cf),
+                _ => false,
+            }
+        }
         KeyMatch::Exact => {
             space == "resource"
                 && server.contains('{')
                 && template_matches(server, client)
         }
+        KeyMatch::SubjectWildcard => subject_matches(server, client),
         KeyMatch::Wildcard => {
             let (Some((sq, sn)), Some((cq, cn))) =
                 (split_qualified(server), split_qualified(client))
@@ -122,13 +184,244 @@ fn last_segment(qn: &str) -> &str {
     qn.rsplit(['.', ':', '\\', '/']).next().unwrap_or(qn)
 }
 
+/// A NATS subscription subject against a published one: `*` takes one
+/// token, a final `>` one or more.
+fn subject_matches(server: &str, client: &str) -> bool {
+    if !server.contains(['*', '>']) || client.contains(['*', '>']) {
+        return false;
+    }
+    let mut c = client.split('.');
+    for tok in server.split('.') {
+        match tok {
+            ">" => return c.next().is_some_and(|t| !t.is_empty()),
+            "*" => {
+                if c.next().is_none_or(str::is_empty) {
+                    return false;
+                }
+            }
+            t => {
+                if c.next() != Some(t) {
+                    return false;
+                }
+            }
+        }
+    }
+    c.next().is_none()
+}
+
 /// The class declaring a handler, last segment: `Mailers::WelcomeJob`
 /// of `Mailers::WelcomeJob#perform` or `Mailers::WelcomeJob.perform`.
 fn owner_of(qn: &str) -> &str {
-    let Some(cut) = qn.rfind(['.', '#']).or_else(|| qn.rfind("::")) else {
+    // The last separator wins: `AppWeb.RoomChannel::handle_in` is
+    // `AppWeb.RoomChannel`'s, `Mailers::WelcomeJob.perform`
+    // `Mailers::WelcomeJob`'s.
+    let Some(cut) = [qn.rfind(['.', '#']), qn.rfind("::")]
+        .into_iter()
+        .flatten()
+        .max()
+    else {
         return "";
     };
     qn[..cut].trim_end_matches(':')
+}
+
+/// The keys a [`NameKey`] gives an entry, each with how it matches.
+fn name_keys(
+    name_key: NameKey,
+    e: &FrameworkEntry,
+    graph: &Graph,
+    head: &str,
+    by_file: &BTreeMap<FileId, &FileFacts>,
+    key_match: KeyMatch,
+) -> Vec<(String, KeyMatch)> {
+    let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
+    let owner = owner_of(&e.target_name);
+    let sig = graph
+        .callables
+        .get(&e.target)
+        .map_or("", |c| c.signature_hint.as_str());
+    // From the handler's own name on: an annotation before it may have
+    // parentheses of its own.
+    let sig = sig
+        .find(&format!("{own}("))
+        .or_else(|| sig.find(&format!("{own} (")))
+        .map_or(sig, |i| &sig[i..]);
+    match name_key {
+        NameKey::Function => vec![(own.to_string(), KeyMatch::Exact)],
+        // `GreetingWorkflow.run`: a member is also started through its
+        // class.
+        NameKey::FunctionAndOwner => {
+            let mut keys = vec![(own.to_string(), KeyMatch::Exact)];
+            if !own.is_empty()
+                && let Some(o) = owner
+                    .rsplit(['.', ':', '#'])
+                    .next()
+                    .filter(|o| o.starts_with(|c: char| c.is_ascii_uppercase()))
+            {
+                keys.push((format!("{o}.{own}"), KeyMatch::Exact));
+            }
+            keys
+        }
+        NameKey::Owner => vec![(owner.to_string(), KeyMatch::ScopeSuffix)],
+        NameKey::OwnerFunction if !owner.is_empty() && !own.is_empty() => {
+            vec![(format!("{owner}#{own}"), KeyMatch::ScopeSuffix)]
+        }
+        NameKey::OwnerFirstString if !owner.is_empty() => first_string_param(sig)
+            .map(|ev| vec![(format!("{owner}#{ev}"), KeyMatch::Exact)])
+            .unwrap_or_default(),
+        NameKey::MarkerArg => marker_args(&e.evidence, head)
+            .into_iter()
+            .map(|a| (a, KeyMatch::Exact))
+            .collect(),
+        NameKey::EventType => event_type(&e.evidence, head, sig)
+            .map(|t| vec![(t, KeyMatch::Exact)])
+            .unwrap_or_default(),
+        // `Paddle.Hit`: the declaring class's own name and the handler's.
+        NameKey::OwnerMember if !owner.is_empty() && !own.is_empty() => {
+            vec![(format!("{}.{own}", last_segment(owner)), key_match)]
+        }
+        // `GreetingService.greet` for each base the class declares.
+        NameKey::BaseMember if !own.is_empty() => by_file
+            .get(&e.file)
+            .into_iter()
+            .flat_map(|f| f.classes.iter())
+            .filter(|c| {
+                c.class_qn == owner || last_segment(&c.class_qn) == last_segment(owner)
+            })
+            .flat_map(|c| c.base_types.iter())
+            .map(|b| (format!("{}.{own}", last_segment(b)), key_match))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The text after a signature's opening `(` up to its first top-level
+/// `,` or the closing `)`: the first parameter as written.
+fn first_param(sig: &str) -> Option<&str> {
+    let open = sig.find('(')?;
+    let rest = &sig[open + 1..];
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    for (i, c) in rest.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[' | '{' | '<') => depth += 1,
+            (None, ']' | '}' | '>') => depth -= 1,
+            (None, ')') if depth == 0 => return Some(rest[..i].trim()),
+            (None, ')') => depth -= 1,
+            (None, ',') if depth == 0 => return Some(rest[..i].trim()),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `def handle_in("new_msg", …)` → `new_msg`: a first parameter that is
+/// one string literal, nothing else (`"room:" <> id` is a pattern).
+fn first_string_param(sig: &str) -> Option<String> {
+    let p = first_param(sig)?;
+    let q = p.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let inner = p.strip_prefix(q)?.strip_suffix(q)?;
+    (!inner.is_empty() && !inner.contains([q, '\\', '#', '\n']))
+        .then(|| inner.to_string())
+}
+
+/// The names a marker passes: `@receiver(order_placed, sender=X)` →
+/// `order_placed`, `@receiver([a, b])` → `a`, `b`; a registrar
+/// `order_placed.connect` → `order_placed`. Last segments.
+fn marker_args(evidence: &str, head: &str) -> Vec<String> {
+    let ident = |s: &str| {
+        let s = s.trim();
+        let last = s.rsplit('.').next().unwrap_or(s).trim();
+        (!last.is_empty()
+            && last.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !last.starts_with(|c: char| c.is_ascii_digit()))
+        .then(|| last.to_string())
+    };
+    let e = evidence.trim();
+    if e.starts_with('@') {
+        let Some(args) = first_param(e) else {
+            return Vec::new();
+        };
+        let args = args.trim();
+        if let Some(list) = args
+            .strip_prefix('[')
+            .and_then(|a| a.strip_suffix(']'))
+            .or_else(|| args.strip_prefix('(').and_then(|a| a.strip_suffix(')')))
+        {
+            return list.split(',').filter_map(ident).collect();
+        }
+        if args.contains('=') {
+            return Vec::new();
+        }
+        return ident(args).into_iter().collect();
+    }
+    head.rsplit_once('.')
+        .and_then(|(recv, _)| ident(recv))
+        .into_iter()
+        .collect()
+}
+
+/// The event type a handler takes: a class literal in its marker
+/// (`@EventListener(Shipped.class)`, `classes = [Shipped::class]`,
+/// `typeof(Shipped)`), the first generic argument of its base
+/// (`INotificationHandler<Shipped>`), else its first parameter's type
+/// (`Shipped e`, `e: Shipped`). Last segment, generics dropped.
+fn event_type(evidence: &str, head: &str, sig: &str) -> Option<String> {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let last = |t: &str| {
+        let t = t.trim();
+        let t = t.split('<').next().unwrap_or(t).trim_end_matches('?');
+        let l = t.rsplit('.').next().unwrap_or(t).trim();
+        (l.starts_with(|c: char| c.is_ascii_uppercase())
+            && l.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then(|| l.to_string())
+    };
+    let e = evidence.trim();
+    if e.starts_with(['@', '[']) {
+        for lit in [".class", "::class"] {
+            if let Some(i) = e.find(lit) {
+                let t: String = e[..i]
+                    .chars()
+                    .rev()
+                    .take_while(|c| word(*c))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                if let Some(t) = last(&t) {
+                    return Some(t);
+                }
+            }
+        }
+        if let Some(i) = e.find("typeof(") {
+            let t: String = e[i + 7..].chars().take_while(|c| word(*c)).collect();
+            if let Some(t) = last(&t) {
+                return Some(t);
+            }
+        }
+    }
+    if let Some(open) = head.find('<') {
+        let args = &head[open + 1..];
+        let first = args.split([',', '>']).next().unwrap_or("");
+        return last(first);
+    }
+    let p = first_param(sig)?;
+    // Kotlin `e: Shipped`.
+    if let Some((_, t)) = p.split_once(':') {
+        return last(t);
+    }
+    // Java / C# `@Valid final Shipped e`.
+    let words: Vec<&str> = p
+        .split_whitespace()
+        .filter(|w| !w.starts_with('@') && !matches!(*w, "final" | "in" | "ref"))
+        .collect();
+    if words.len() < 2 {
+        return None;
+    }
+    last(words[words.len() - 2])
 }
 
 /// How many leading directories two `/`-separated paths share.
@@ -198,16 +491,12 @@ pub fn edges(
     let by_file: BTreeMap<FileId, &FileFacts> =
         facts.iter().map(|f| (f.file, f)).collect();
     let mut served: Served<'_> = BTreeMap::new();
-    // Keys built from a handler's names (`Paddle.Hit`), owned here and
-    // borrowed into `served` below.
-    let mut owned_keys: Vec<(&str, &str, String, CallableId, KeyMatch)> = Vec::new();
-    for e in entries {
-        let Some(server) = CHANNEL_SERVERS
+    for (e, server) in entries.iter().flat_map(|e| {
+        CHANNEL_SERVERS
             .iter()
-            .find(|s| s.rules.contains(&e.framework.as_str()))
-        else {
-            continue;
-        };
+            .filter(|s| s.rules.contains(&e.framework.as_str()))
+            .map(move |s| (e, s))
+    }) {
         let head = marker_head(&e.evidence).unwrap_or("");
         let verb = head.rsplit(['.', ':']).next().unwrap_or(head);
         if !server.verb_prefixes.is_empty()
@@ -219,34 +508,24 @@ pub fn edges(
             continue;
         }
         let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
+        let recv = head
+            .rsplit_once('.')
+            .map_or("", |(r, _)| r.rsplit('.').next().unwrap_or(r));
         if let Some((name_space, name_key)) = server.name_key {
-            let names: Vec<(String, KeyMatch)> = match name_key {
-                NameKey::Function => vec![(own.to_string(), KeyMatch::Exact)],
-                NameKey::Owner => {
-                    vec![(owner_of(&e.target_name).to_string(), KeyMatch::ScopeSuffix)]
-                }
-                NameKey::OwnerMember => {
-                    let owner = last_segment(owner_of(&e.target_name));
-                    vec![(format!("{owner}.{own}"), server.key_match)]
-                }
-                NameKey::BaseMember => {
-                    let owner = owner_of(&e.target_name);
-                    by_file
-                        .get(&e.file)
-                        .into_iter()
-                        .flat_map(|f| f.classes.iter())
-                        .filter(|c| {
-                            c.class_qn == owner
-                                || last_segment(&c.class_qn) == last_segment(owner)
-                        })
-                        .flat_map(|c| c.base_types.iter())
-                        .map(|b| (format!("{}.{own}", last_segment(b)), server.key_match))
-                        .collect()
-                }
-            };
-            for (name, how) in names {
-                if !name.is_empty() && !name.starts_with('.') && !own.is_empty() {
-                    owned_keys.push((server.protocol, name_space, name, e.target, how));
+            for (name, how) in
+                name_keys(name_key, e, graph, head, &by_file, server.key_match)
+            {
+                if !name.is_empty() {
+                    served
+                        .entry((server.protocol, name_space))
+                        .or_default()
+                        .push(Serve {
+                            key: Cow::Owned(name),
+                            id: e.target,
+                            how,
+                            file: e.file,
+                            recv,
+                        });
                 }
             }
         }
@@ -286,39 +565,35 @@ pub fn edges(
         if !space.starts_with('*') && key.is_empty() {
             continue;
         }
-        served.entry((server.protocol, space)).or_default().push((
-            key,
-            e.target,
-            server.key_match,
-        ));
-    }
-    let serve_refs = served_by_refs(graph, facts);
-    for (protocol, space, key, id, how) in &serve_refs {
         served
-            .entry((protocol, space))
+            .entry((server.protocol, space))
             .or_default()
-            .push((key.as_str(), *id, *how));
+            .push(Serve {
+                key: Cow::Borrowed(key),
+                id: e.target,
+                how: server.key_match,
+                file: e.file,
+                recv,
+            });
     }
-    for (protocol, space, key, id, how) in &owned_keys {
-        served
-            .entry((protocol, space))
-            .or_default()
-            .push((key.as_str(), *id, *how));
+    for (f, protocol, space, key, id, how) in served_by_refs(graph, facts) {
+        served.entry((protocol, space)).or_default().push(Serve {
+            key: Cow::Owned(key),
+            id,
+            how,
+            file: f.file,
+            recv: "",
+        });
     }
     let rpcs = grpc_served(graph, facts, entries);
-    if served.is_empty() && rpcs.is_empty() {
-        return Vec::new();
-    }
 
     let mut spans: BTreeMap<FileId, Vec<(u32, u32, CallableId)>> = BTreeMap::new();
     // Real callables only: entry and exit nodes carry the handler's name.
-    let real = || {
-        graph
-            .callables
-            .values()
-            .filter(|c| !c.qualified_name.starts_with('<'))
-    };
-    for c in real() {
+    for c in graph
+        .callables
+        .values()
+        .filter(|c| !c.qualified_name.starts_with('<'))
+    {
         spans
             .entry(c.file)
             .or_default()
@@ -332,6 +607,32 @@ pub fn edges(
             .min_by_key(|(s, e, _)| e - s)
             .map(|(_, _, id)| *id)
     };
+    queue_served(graph, facts, &by_file, &spans, &mut served);
+    if served.is_empty() && rpcs.is_empty() {
+        return Vec::new();
+    }
+    // STOMP application destination prefixes the tree configures, and
+    // Phoenix socket topic routes (`channel "room:*", RoomChannel`).
+    let mut prefixes: Vec<String> = Vec::new();
+    let mut topic_routes: Vec<(&str, &str)> = Vec::new();
+    for f in facts {
+        for v in &f.view_refs {
+            if v.kind == CALL_KIND
+                && field(&v.detail, "space") == Some(STOMP_PREFIX_SPACE)
+            {
+                prefixes.push(v.name.clone());
+            } else if v.kind == cgg_lang::channels::TOPIC_KIND
+                && let Some(m) = field(&v.detail, "module")
+            {
+                topic_routes.push((v.name.as_str(), m));
+            }
+        }
+    }
+    prefixes.sort();
+    prefixes.dedup();
+    // For receiver-scoped protocols: the in-tree files each file
+    // imports by relative path.
+    let mut file_imports: Option<BTreeMap<FileId, BTreeSet<FileId>>> = None;
 
     let resolver = ResolverId::new("channel");
     let mut seen: BTreeSet<(CallableId, CallableId, u32)> = BTreeSet::new();
@@ -348,33 +649,274 @@ pub fn edges(
             } else {
                 Vec::new()
             };
-            let matched: Vec<(CallableId, bool)> = served
-                .get(&(protocol, space))
-                .into_iter()
-                .flatten()
-                .filter(|(k, _, m)| key_matches(space, *m, k, &v.name))
-                .map(|(k, id, m)| (*id, *m != KeyMatch::Wildcard || *k == v.name))
-                .collect();
-            // A wildcard key (`*#m`) stands in only where no server
-            // serves the key exactly.
-            let any_exact = matched.iter().any(|(_, exact)| *exact);
-            handlers.extend(
-                matched
+            let scoped = CHANNEL_RECEIVER_SCOPED.contains(&protocol);
+            if scoped && file_imports.is_none() {
+                file_imports = Some(relative_imports(facts));
+            }
+            let recv = field(&v.detail, "recv").unwrap_or("");
+            let recv_last = recv.rsplit('.').next().unwrap_or(recv);
+            // An emit reaches an `on` through the same emitter: the same
+            // receiver name (never `this`/`self`, which differ by
+            // class), the same file, or files one imports the other of.
+            let is_test = |file: FileId| {
+                graph
+                    .files
+                    .get(&file)
+                    .is_some_and(|x| x.test_role.is_some())
+            };
+            let host_event = EMITTER_HOST_EVENTS.contains(&v.name.as_str());
+            // A test's double lives in its own test case: the emitting
+            // callable's span.
+            let emitter_span = if host_event && is_test(f.file) {
+                innermost(f.file, v.site_byte)
+                    .and_then(|id| graph.callables.get(&id))
+                    .map(|c| (c.start_byte, c.end_byte))
+            } else {
+                None
+            };
+            let same_emitter = |s: &Serve<'_>| {
+                // A host object's event (`close`, `exit`) emitted here is
+                // a wrapper's or a test double's: the same object only.
+                if host_event {
+                    let inside = emitter_span.is_none_or(|(a, b)| {
+                        graph
+                            .callables
+                            .get(&s.id)
+                            .is_some_and(|c| a <= c.start_byte && c.start_byte < b)
+                    });
+                    return s.file == f.file && recv_last == s.recv && inside;
+                }
+                // In one file: the same receiver, or a class emitting on
+                // `this` and an `on` through its instance.
+                if s.file == f.file {
+                    return recv_last == s.recv
+                        || matches!(recv_last, "this" | "self")
+                        || matches!(s.recv, "this" | "self" | "");
+                }
+                let imports = || {
+                    file_imports.as_ref().is_some_and(|m| {
+                        m.get(&f.file).is_some_and(|s2| s2.contains(&s.file))
+                            || m.get(&s.file).is_some_and(|s2| s2.contains(&f.file))
+                    })
+                };
+                // Two tests build their own emitters: a shared name is
+                // no shared object.
+                if is_test(f.file) && is_test(s.file) {
+                    return imports();
+                }
+                if !recv_last.is_empty()
+                    && recv_last == s.recv
+                    && !matches!(recv_last, "this" | "self")
+                {
+                    return true;
+                }
+                imports()
+            };
+            // The key, then (a queue producer's) the constant it was
+            // read through (`alt=$TOPIC`).
+            let alts = v.detail.lines().filter_map(|l| l.strip_prefix("alt="));
+            for key in std::iter::once(v.name.as_str()).chain(alts) {
+                let matched: Vec<&Serve<'_>> = served
+                    .get(&(protocol, space))
                     .into_iter()
-                    .filter(|(_, exact)| *exact || !any_exact)
-                    .map(|(id, _)| id),
-            );
+                    .flatten()
+                    .filter(|s| key_matches(space, s.how, &s.key, key, &prefixes))
+                    .collect();
+                // A wildcard key (`*#m`) stands in only where no server
+                // serves the key exactly.
+                let exact = |s: &Serve<'_>| s.how != KeyMatch::Wildcard || s.key == key;
+                let any_exact = matched.iter().any(|s| exact(s));
+                handlers.extend(
+                    matched
+                        .into_iter()
+                        .filter(|s| !any_exact || exact(s))
+                        .filter(|s| !scoped || same_emitter(s))
+                        // A listener a test registers listens during that
+                        // test: only its own file reaches it.
+                        .filter(|s| {
+                            !CHANNEL_IN_PROCESS.contains(&protocol)
+                                || s.file == f.file
+                                || !is_test(s.file)
+                        })
+                        .map(|s| s.id),
+                );
+                if !handlers.is_empty() {
+                    break;
+                }
+            }
             if handlers.is_empty() {
                 let star = format!("*{space}");
                 handlers = served
                     .get(&(protocol, star.as_str()))
                     .into_iter()
                     .flatten()
-                    .map(|(_, id, _)| *id)
+                    .map(|s| s.id)
+                    .collect();
+            }
+            // Go names a function of its own package bare and another
+            // package's through the package: an activity or workflow is
+            // the function of that name in the caller's directory, or in
+            // the directory the qualifier names (`acts.Greet` through a
+            // variable is a method of the caller's package).
+            // (Not a Lambda or Durable Functions name: that is a deployed
+            // function, not a Go function of the caller's package.)
+            if space == "function"
+                && f.language == "go"
+                && !matches!(protocol, "aws-lambda" | "durable-functions")
+            {
+                let dir_of = |file: FileId| {
+                    let p = by_file
+                        .get(&file)
+                        .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    p.rsplit_once('/')
+                        .map_or(String::new(), |(d, _)| d.to_string())
+                };
+                let mine = dir_of(f.file);
+                let qual = field(&v.detail, "qual");
+                handlers = graph
+                    .callables
+                    .values()
+                    .filter(|c| {
+                        c.language == "go" && !c.synthetic && c.simple_name == v.name
+                    })
+                    .filter(|c| {
+                        let d = dir_of(c.file);
+                        d == mine || qual.is_some_and(|q| d.rsplit('/').next() == Some(q))
+                    })
+                    .map(|c| c.id)
                     .collect();
             }
             handlers.sort();
             handlers.dedup();
+            if CHANNEL_IN_PROCESS.contains(&protocol) && handlers.len() > 1 {
+                let file_of = |id: &CallableId| graph.callables.get(id).map(|c| c.file);
+                // A test declaring its own handler for the event uses
+                // its own event type.
+                if is_test(f.file)
+                    && handlers.iter().any(|id| file_of(id) == Some(f.file))
+                {
+                    handlers.retain(|id| file_of(id) == Some(f.file));
+                }
+                // Copies of one handler class (samples, vendored trees)
+                // narrow to the nearest; distinct listeners all stay.
+                let path_of = |id: &CallableId| {
+                    file_of(id)
+                        .and_then(|file| by_file.get(&file))
+                        .map(|x| x.path.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default()
+                };
+                let here = by_file
+                    .get(&f.file)
+                    .map(|x| x.path.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let owner_name = |id: &CallableId| {
+                    graph.callables.get(id).map_or(String::new(), |c| {
+                        let o = owner_of(&c.qualified_name);
+                        let last = o.rsplit(['.', ':']).next().unwrap_or(o);
+                        if last.is_empty() || c.simple_name.starts_with("handler_at_") {
+                            // No class to be a copy of: its own group.
+                            format!("{:?}", c.id)
+                        } else {
+                            format!("{last}::{}", c.simple_name)
+                        }
+                    })
+                };
+                let mut best: BTreeMap<String, usize> = BTreeMap::new();
+                for id in &handlers {
+                    let n = shared_dirs(&here, &path_of(id));
+                    let e = best.entry(owner_name(id)).or_insert(0);
+                    *e = (*e).max(n);
+                }
+                handlers.retain(|id| {
+                    best.get(&owner_name(id)) == Some(&shared_dirs(&here, &path_of(id)))
+                });
+            }
+            // A Phoenix push on a topic the socket routes reaches only
+            // the channel module routed for it.
+            if protocol == "phoenix-channel"
+                && let Some(topic) = field(&v.detail, "topic")
+            {
+                let modules: Vec<&str> = topic_routes
+                    .iter()
+                    .filter(|(pat, _)| match pat.strip_suffix('*') {
+                        Some(p) => topic.starts_with(p),
+                        None => *pat == topic,
+                    })
+                    .map(|(_, m)| *m)
+                    .collect();
+                if !modules.is_empty() {
+                    handlers.retain(|id| {
+                        graph.callables.get(id).is_some_and(|c| {
+                            let owner = owner_of(&c.qualified_name);
+                            modules.iter().any(|m| {
+                                owner == *m
+                                    || owner.ends_with(&format!(".{m}"))
+                                    || m.ends_with(&format!(".{owner}"))
+                            })
+                        })
+                    });
+                }
+            }
+            // A LiveView binding reaches the view or component it is
+            // rendered by: one in its own file, else the module a
+            // template is rendered by (its `import`), else, when the
+            // tree has several, the nearest.
+            if protocol == "liveview" && handlers.len() > 1 {
+                let file_of = |id: &CallableId| graph.callables.get(id).map(|c| c.file);
+                let here: Vec<CallableId> = handlers
+                    .iter()
+                    .filter(|id| file_of(id) == Some(f.file))
+                    .copied()
+                    .collect();
+                let imported: Vec<CallableId> = handlers
+                    .iter()
+                    .filter(|id| {
+                        graph.callables.get(*id).is_some_and(|c| {
+                            let owner = owner_of(&c.qualified_name);
+                            f.imports.iter().any(|i| i.path == owner)
+                        })
+                    })
+                    .copied()
+                    .collect();
+                if !here.is_empty() {
+                    handlers = here;
+                } else if !imported.is_empty() {
+                    handlers = imported;
+                } else if field(&v.detail, "scope") == Some("template") {
+                    let path_of = |file: FileId| {
+                        by_file
+                            .get(&file)
+                            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default()
+                    };
+                    let here = path_of(f.file);
+                    // A component under `live/goal_settings/` belongs to
+                    // the view `live/goal_settings.ex`.
+                    let parent: Vec<CallableId> = handlers
+                        .iter()
+                        .filter(|id| {
+                            file_of(id).is_some_and(|file| {
+                                let p = path_of(file);
+                                let stem =
+                                    p.rsplit_once('.').map_or(p.as_str(), |(s, _)| s);
+                                here.starts_with(&format!("{stem}/"))
+                            })
+                        })
+                        .copied()
+                        .collect();
+                    if !parent.is_empty() {
+                        handlers = parent;
+                    } else {
+                        let near = |id: &CallableId| {
+                            file_of(id)
+                                .map_or(0, |file| shared_dirs(&here, &path_of(file)))
+                        };
+                        let best = handlers.iter().map(near).max().unwrap_or(0);
+                        handlers.retain(|id| near(id) == best);
+                    }
+                }
+            }
             // A constant written in a namespace names the copy in the
             // innermost enclosing namespace, then the top level (Ruby's
             // lexical lookup): `AccountDeletionWorker` inside `Admin::`
@@ -420,7 +962,15 @@ pub fn edges(
                 && (protocol == cgg_lang::grpc::PROTOCOL
                     || CHANNEL_SERVERS.iter().any(|sv| {
                         sv.protocol == protocol
-                            && sv.name_key.is_some_and(|(n, _)| n == space)
+                            && sv.name_key.is_some_and(|(n, k)| {
+                                n == space
+                                    && matches!(
+                                        k,
+                                        NameKey::Function
+                                            | NameKey::Owner
+                                            | NameKey::FunctionAndOwner
+                                    )
+                            })
                     }))
             {
                 let path_of = |file: FileId| {
@@ -430,11 +980,15 @@ pub fn edges(
                         .unwrap_or_default()
                 };
                 let here = path_of(f.file);
+                // The caller's own file first (`self.job` in a test class).
                 let near = |id: &CallableId| {
-                    graph
-                        .callables
-                        .get(id)
-                        .map_or(0, |c| shared_dirs(&here, &path_of(c.file)))
+                    graph.callables.get(id).map_or(0, |c| {
+                        if c.file == f.file {
+                            usize::MAX
+                        } else {
+                            shared_dirs(&here, &path_of(c.file))
+                        }
+                    })
                 };
                 let best = handlers.iter().map(near).max().unwrap_or(0);
                 handlers.retain(|id| near(id) == best);
@@ -464,7 +1018,170 @@ pub fn edges(
     out
 }
 
-/// The handlers `channel-serve` view refs name (`cgg_lang::channels::SERVE_KIND`),
+/// For each file, the in-tree files it imports by a relative path
+/// (`./bus`, `../events/index.js`): the path joined to the importer's
+/// directory, compared without extension, a directory standing for its
+/// `index` file.
+fn relative_imports(facts: &[FileFacts]) -> BTreeMap<FileId, BTreeSet<FileId>> {
+    let norm = |p: &str| -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        for seg in p.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                s => parts.push(s),
+            }
+        }
+        parts.join("/")
+    };
+    let strip_ext = |p: &str| -> String {
+        for ext in [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] {
+            if let Some(s) = p.strip_suffix(ext) {
+                return s.to_string();
+            }
+        }
+        p.to_string()
+    };
+    let mut by_key: BTreeMap<String, FileId> = BTreeMap::new();
+    for f in facts {
+        let p = norm(&f.path.to_string_lossy().replace('\\', "/"));
+        let k = strip_ext(&p);
+        if let Some(dir) = k.strip_suffix("/index") {
+            by_key.entry(dir.to_string()).or_insert(f.file);
+        }
+        by_key.insert(k, f.file);
+    }
+    let mut out: BTreeMap<FileId, BTreeSet<FileId>> = BTreeMap::new();
+    for f in facts {
+        let path = f.path.to_string_lossy().replace('\\', "/");
+        let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+        for i in &f.imports {
+            let ip = i.path.trim_matches(['"', '\'']);
+            if !ip.starts_with("./") && !ip.starts_with("../") {
+                continue;
+            }
+            let k = strip_ext(&norm(&format!("{dir}/{ip}")));
+            if let Some(id) = by_key.get(&k) {
+                out.entry(f.file).or_default().insert(*id);
+            }
+        }
+    }
+    out
+}
+
+/// Message-queue consumers (`channel-serve` view refs,
+/// `cgg_lang::queues`): each key they serve, in their protocol's space,
+/// bound to the handler they name: a function of that name (the file's
+/// own, else the copies nearest the consumer), the outermost callable
+/// inside a handler span (a closure, the annotated method), else the
+/// callable holding the consumer call.
+fn queue_served<'a>(
+    graph: &Graph,
+    facts: &'a [FileFacts],
+    by_file: &BTreeMap<FileId, &FileFacts>,
+    spans: &BTreeMap<FileId, Vec<(u32, u32, CallableId)>>,
+    served: &mut Served<'a>,
+) {
+    let innermost = |file: FileId, at: u32| -> Option<CallableId> {
+        spans
+            .get(&file)?
+            .iter()
+            .filter(|(s, e, _)| *s <= at && at < *e)
+            .min_by_key(|(s, e, _)| e - s)
+            .map(|(_, _, id)| *id)
+    };
+    let path_of = |file: FileId| {
+        by_file
+            .get(&file)
+            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default()
+    };
+    let mut by_name: BTreeMap<(&str, &str), Vec<CallableId>> = BTreeMap::new();
+    for f in facts {
+        for v in f.view_refs.iter().filter(|v| v.kind == SERVE_KIND) {
+            let Some(protocol) = field(&v.detail, "protocol") else {
+                continue;
+            };
+            let mut handlers: Vec<CallableId> = Vec::new();
+            if let Some(name) = field(&v.detail, "handler") {
+                if by_name.is_empty() {
+                    for c in graph.callables.values().filter(|c| !c.synthetic) {
+                        by_name
+                            .entry((c.language.as_str(), c.simple_name.as_str()))
+                            .or_default()
+                            .push(c.id);
+                    }
+                }
+                let all = by_name
+                    .get(&(f.language.as_str(), name))
+                    .cloned()
+                    .unwrap_or_default();
+                let in_file = |id: &CallableId| {
+                    graph.callables.get(id).is_some_and(|c| c.file == f.file)
+                };
+                if all.iter().any(in_file) {
+                    handlers = all.into_iter().filter(in_file).collect();
+                } else {
+                    let me = path_of(f.file);
+                    let near = |id: &CallableId| {
+                        graph
+                            .callables
+                            .get(id)
+                            .map_or(0, |c| shared_dirs(&me, &path_of(c.file)))
+                    };
+                    let best = all.iter().map(near).max().unwrap_or(0);
+                    handlers = all.into_iter().filter(|id| near(id) == best).collect();
+                }
+            } else if let Some((s, e)) = field(&v.detail, "handler_span")
+                .and_then(|r| r.split_once(':'))
+                .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)))
+            {
+                handlers.extend(
+                    spans
+                        .get(&f.file)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(cs, ce, _)| *cs >= s && *ce <= e)
+                        .max_by_key(|(cs, ce, _)| (ce - cs, std::cmp::Reverse(*cs)))
+                        .map(|(_, _, id)| *id),
+                );
+                // A closure no rule minted: the callable holding it.
+                if handlers.is_empty() {
+                    handlers.extend(innermost(f.file, s));
+                }
+            } else {
+                handlers.extend(innermost(f.file, v.site_byte));
+            }
+            if handlers.is_empty() || handlers.len() > CAP {
+                continue;
+            }
+            // The table's own `&'static` protocol name.
+            let Some(protocol) = cgg_core::frameworks::rules::QUEUE_APIS
+                .iter()
+                .map(|a| a.protocol)
+                .find(|p| *p == protocol)
+            else {
+                continue;
+            };
+            let list = served.entry((protocol, queue_space(protocol))).or_default();
+            for key in v.detail.lines().filter_map(|l| l.strip_prefix("key=")) {
+                for h in &handlers {
+                    list.push(Serve {
+                        key: Cow::Borrowed(key),
+                        id: *h,
+                        how: queue_key_match(protocol),
+                        file: graph.callables.get(h).map_or(f.file, |c| c.file),
+                        recv: "",
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The handlers bridge view refs name (`cgg_lang::channels::BRIDGE_SERVE_KIND`),
 /// with the ref they come from and the key: the innermost callable
 /// holding the site, or the callable a `target=` path names. A target
 /// `Owner.*` names every exported (capitalized) method of `Owner`, the
@@ -483,7 +1200,7 @@ fn serve_targets<'a>(
         .flat_map(|f| {
             f.view_refs
                 .iter()
-                .filter(|v| v.kind == SERVE_KIND)
+                .filter(|v| v.kind == BRIDGE_SERVE_KIND)
                 .map(move |v| (f, v))
         })
         .collect();
@@ -576,15 +1293,22 @@ fn serve_targets<'a>(
     out
 }
 
-/// `(protocol, space, key, handler, how keys match)` of every
-/// `channel-serve` ref.
-fn served_by_refs(
+/// `(file, protocol, space, key, handler, how keys match)` of every
+/// bridge serve ref.
+fn served_by_refs<'a>(
     graph: &Graph,
-    facts: &[FileFacts],
-) -> Vec<(String, String, String, CallableId, KeyMatch)> {
+    facts: &'a [FileFacts],
+) -> Vec<(
+    &'a FileFacts,
+    &'a str,
+    &'a str,
+    String,
+    CallableId,
+    KeyMatch,
+)> {
     serve_targets(graph, facts)
         .into_iter()
-        .filter_map(|(_, v, id, key)| {
+        .filter_map(|(f, v, id, key)| {
             let protocol = field(&v.detail, "protocol")?;
             let space = field(&v.detail, "space")?;
             let how = if field(&v.detail, "match") == Some("wildcard") {
@@ -592,12 +1316,12 @@ fn served_by_refs(
             } else {
                 KeyMatch::Exact
             };
-            Some((protocol.to_string(), space.to_string(), key, id, how))
+            Some((f, protocol, space, key, id, how))
         })
         .collect()
 }
 
-/// Framework entries of the `channel-serve` refs carrying `framework=`:
+/// Framework entries of the bridge serve refs carrying `framework=`:
 /// handlers no rule enters (a Flutter method-call handler, a Wails bound
 /// method), routed by their key.
 pub fn serve_entries(graph: &Graph, facts: &[FileFacts]) -> Vec<FrameworkEntry> {
@@ -767,6 +1491,109 @@ fn grpc_handlers(rpcs: &BTreeMap<String, Vec<CallableId>>, key: &str) -> Vec<Cal
 mod tests {
     use super::*;
 
+    fn km(space: &str, how: KeyMatch, server: &str, client: &str) -> bool {
+        key_matches(space, how, server, client, &[])
+    }
+
+    #[test]
+    fn nats_subjects() {
+        assert!(subject_matches("orders.*", "orders.created"));
+        assert!(!subject_matches("orders.*", "orders.created.late"));
+        assert!(!subject_matches("orders.*", "orders"));
+        assert!(subject_matches("billing.>", "billing.invoice.paid"));
+        assert!(!subject_matches("billing.>", "billing"));
+        assert!(!subject_matches("orders.created", "orders.created"));
+        assert!(km(
+            "subject",
+            KeyMatch::SubjectWildcard,
+            "orders.created",
+            "orders.created"
+        ));
+    }
+
+    #[test]
+    fn stomp_destinations_and_event_keys() {
+        let app = vec!["/app".to_string()];
+        let dp = KeyMatch::DestinationPrefix;
+        assert!(key_matches("destination", dp, "/chat", "/app/chat", &app));
+        assert!(key_matches("destination", dp, "chat", "/app/chat", &app));
+        assert!(!key_matches(
+            "destination",
+            dp,
+            "/chat",
+            "/topic/chat",
+            &app
+        ));
+        assert!(key_matches("destination", dp, "/chat", "/ws/chat", &[]));
+        assert!(!key_matches("destination", dp, "/chat", "/a/b/chat", &[]));
+        assert!(km("event", KeyMatch::Exact, "A.Room#new_msg", "#new_msg"));
+        assert!(!km("event", KeyMatch::Exact, "A.Room#new_msg", "#msg"));
+        assert!(km(
+            "action",
+            KeyMatch::ScopeSuffix,
+            "Admin::ChatChannel#speak",
+            "ChatChannel#speak"
+        ));
+        assert_eq!(
+            owner_of("AppWeb.RoomChannel::handle_in"),
+            "AppWeb.RoomChannel"
+        );
+    }
+
+    #[test]
+    fn server_keys_from_signatures_and_markers() {
+        assert_eq!(
+            first_string_param("handle_in(\"new_msg\", %{\"b\" => b}, socket) do")
+                .as_deref(),
+            Some("new_msg")
+        );
+        assert_eq!(first_string_param("join(\"room:\" <> id, _p, s) do"), None);
+        assert_eq!(
+            marker_args("@receiver([a, signals.b], sender=X)", "receiver"),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        assert_eq!(
+            marker_args("@receiver(order_placed)", "receiver"),
+            vec!["order_placed".to_string()]
+        );
+        assert_eq!(
+            marker_args("registered by `sigs.paid.connect`", "sigs.paid.connect"),
+            vec!["paid".to_string()]
+        );
+        assert_eq!(
+            event_type(
+                "@EventListener(classes = Shipped.class)",
+                "EventListener",
+                "on()"
+            )
+            .as_deref(),
+            Some("Shipped")
+        );
+        assert_eq!(
+            event_type(
+                "@EventListener",
+                "EventListener",
+                "onPlaced(final a.OrderPlaced e)"
+            )
+            .as_deref(),
+            Some("OrderPlaced")
+        );
+        assert_eq!(
+            event_type("@EventListener", "EventListener", "mail(e: OrderPlaced)")
+                .as_deref(),
+            Some("OrderPlaced")
+        );
+        assert_eq!(
+            event_type(
+                "declares `INotificationHandler<Shipped>`",
+                "INotificationHandler<Shipped>",
+                "Handle(Shipped n, CancellationToken ct)"
+            )
+            .as_deref(),
+            Some("Shipped")
+        );
+    }
+
     #[test]
     fn marker_heads_and_route_keys() {
         assert_eq!(marker_head("@mcp.tool()"), Some("mcp.tool"));
@@ -799,20 +1626,20 @@ mod tests {
             "users://7/x/profile"
         ));
         assert!(!template_matches("greeting://{name}", "greeting://"));
-        assert!(key_matches(
+        assert!(km(
             "resource",
             KeyMatch::Exact,
             "data://config",
             "data://config"
         ));
-        assert!(!key_matches("tool", KeyMatch::Exact, "a{b}", "axb"));
-        assert!(key_matches(
+        assert!(!km("tool", KeyMatch::Exact, "a{b}", "axb"));
+        assert!(km(
             "task",
             KeyMatch::DottedSuffix,
             "tasks.add",
             "proj.tasks.add"
         ));
-        assert!(!key_matches(
+        assert!(!km(
             "task",
             KeyMatch::DottedSuffix,
             "tasks.add",
@@ -827,18 +1654,13 @@ mod tests {
             owner_of("Mailers::WelcomeJob::perform"),
             "Mailers::WelcomeJob"
         );
-        assert!(key_matches(
+        assert!(km(
             "job",
             KeyMatch::ScopeSuffix,
             "Mailers::WelcomeJob",
             "WelcomeJob"
         ));
-        assert!(!key_matches(
-            "job",
-            KeyMatch::ScopeSuffix,
-            "A::Job",
-            "B::Job"
-        ));
+        assert!(!km("job", KeyMatch::ScopeSuffix, "A::Job", "B::Job"));
         assert_eq!(shared_dirs("a/b/c/x.py", "a/b/d/y.py"), 2);
         assert_eq!(shared_dirs("/r/a/b/x.py", "/r/a/c/y.py"), 2);
         assert_eq!(

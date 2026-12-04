@@ -145,6 +145,48 @@ impl<'a> GroovyWalker<'a> {
         }
     }
 
+    /// `private final Svc realm` in the body of the type `node`: each
+    /// typed field, as a `this.<field>` local type of each of the type's
+    /// own methods (see `super::record_member_fields`). A bare `realm` in
+    /// a method reaches the field where no local or parameter of the name
+    /// is in scope. An untyped (`def`) field is not typed here.
+    fn record_member_fields(&mut self, node: Node, first_def: usize) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let header =
+            std::str::from_utf8(&self.source[node.start_byte()..body.start_byte()])
+                .unwrap_or("");
+        let params = super::header_type_params(header);
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut c = body.walk();
+        for decl in body
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "field_declaration")
+        {
+            if crate::locals::groovy_declaration_has_error(decl) {
+                continue;
+            }
+            let Some(ty) = decl
+                .child_by_field_name("type")
+                .and_then(|t| super::field_type("groovy", self.text(t), &params))
+            else {
+                continue;
+            };
+            let mut dc = decl.walk();
+            for v in decl
+                .named_children(&mut dc)
+                .filter(|n| n.kind() == "variable_declarator")
+            {
+                if let Some(n) = v.child_by_field_name("name") {
+                    fields.push((self.text(n).to_string(), ty.clone()));
+                }
+            }
+        }
+        let owner = self.scope.join(".");
+        super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "package_declaration" => {
@@ -168,7 +210,11 @@ impl<'a> GroovyWalker<'a> {
                     self.scope.push(name);
                 }
                 self.bases.push(class_bases);
+                let first_def = self.facts.definitions.len();
                 self.walk_children(node);
+                if named {
+                    self.record_member_fields(node, first_def);
+                }
                 self.bases.pop();
                 if named {
                     self.scope.pop();
@@ -952,16 +998,26 @@ mod tests {
     }
 
     /// `def t = make()` and an untyped field record the bare call's
-    /// result; a typed field and a call through a receiver do not.
+    /// result; a typed field and a call through a receiver do not. The
+    /// typed field is recorded as the declared type of `this.c` in each
+    /// method of the class instead (issue #18).
     #[test]
     fn call_results_type_their_locals() {
         let f = extract(
             "class C {\n  def a = make()\n  private b = build()\n  Foo c = other()\n  \
              void f() { def t = tool(); String s = name(); def u = x.y() }\n}\n",
         );
+        let fields: Vec<(&str, &str)> = f
+            .local_types
+            .iter()
+            .filter(|l| l.var_name.starts_with("this."))
+            .map(|l| (l.var_name.as_str(), l.type_name.as_str()))
+            .collect();
+        assert_eq!(fields, vec![("this.c", "Foo")]);
         let got: Vec<(&str, &str)> = f
             .local_types
             .iter()
+            .filter(|l| !l.var_name.starts_with("this."))
             .map(|l| (l.var_name.as_str(), l.type_name.as_str()))
             .collect();
         assert_eq!(

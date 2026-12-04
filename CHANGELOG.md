@@ -9,6 +9,9 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+The framework requests in issues #16 to #26 were reported, with pinned and
+measured evidence and verified rules, by Vince Ovando (@cybersharkvin).
+
 ## [0.15.0] - 2026-12-03
 
 A coverage release that covers every item of the 2026-12-01 coverage work list
