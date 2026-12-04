@@ -32,6 +32,7 @@ pub mod channels;
 pub mod csharp_di;
 pub mod deploy;
 pub mod haml;
+pub mod http;
 pub mod inversify;
 pub mod jinja;
 pub mod jsp_tags;

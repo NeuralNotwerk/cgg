@@ -1,0 +1,337 @@
+//! HTTP client ↔ server links (`frameworks::http`): a client request
+//! reaches the route handler serving its method and path, whatever
+//! library or language either side uses.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use assert_cmd::prelude::*;
+use std::process::Command;
+use tempfile::TempDir;
+
+/// `(caller qualified name, callee qualified name)` for every `http`
+/// channel edge.
+fn http_edges(files: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    let tmp = TempDir::new().unwrap();
+    for (rel, body) in files {
+        let p = tmp.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap_or(Path::new("."))).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = tmp.path().join("g.json");
+    Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["--jobs", "1", "-q", "-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| -> String {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["resolver"] == "channel" && e["via"]["family"] == "http")
+        .inspect(|e| {
+            assert_eq!(e["via"]["kind"], "dispatch");
+            assert_eq!(e["confidence"], "low");
+        })
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect()
+}
+
+fn has(edges: &BTreeSet<(String, String)>, from: &str, to: &str) -> bool {
+    edges
+        .iter()
+        .any(|(s, d)| s.ends_with(from) && d.ends_with(to))
+}
+
+const EXPRESS: &str = r#"const express = require('express');
+const app = express();
+const router = express.Router();
+
+function listUsers(req, res) { res.json([]); }
+function getUser(req, res) { res.json({}); }
+function createUser(req, res) { res.json({}); }
+
+router.get('/users', listUsers);
+router.get('/users/:id', getUser);
+router.post('/users', createUser);
+app.use('/api', router);
+"#;
+
+const TS_CLIENT: &str = r#"import axios from 'axios';
+
+const api = axios.create({ baseURL: '/api' });
+
+export async function loadUsers() {
+  return api.get('/users');
+}
+
+export async function loadUser(id: string) {
+  const res = await fetch(`/api/users/${id}`);
+  return res.json();
+}
+
+export async function saveUser(u: any) {
+  return fetch('/api/users', { method: 'POST', body: JSON.stringify(u) });
+}
+
+export async function dropUser(id: string) {
+  return axios.delete(`/api/users/${id}`);
+}
+"#;
+
+#[test]
+fn typescript_fetch_and_axios_reach_express_routes() {
+    let e = http_edges(&[("server/app.js", EXPRESS), ("web/api.ts", TS_CLIENT)]);
+    assert!(has(&e, "loadUsers", "listUsers"), "{e:?}");
+    // `${id}` meets `:id`; `/api` is a mount point the router does not see.
+    assert!(has(&e, "loadUser", "getUser"), "{e:?}");
+    // The method comes from the options object.
+    assert!(has(&e, "saveUser", "createUser"), "{e:?}");
+    assert!(!has(&e, "saveUser", "listUsers"), "{e:?}");
+    // No DELETE route serves `/users/:id`.
+    assert!(!e.iter().any(|(s, _)| s.ends_with("dropUser")), "{e:?}");
+}
+
+const FLASK: &str = r#"from flask import Flask
+app = Flask(__name__)
+
+@app.route("/items/<int:item_id>", methods=["GET"])
+def get_item(item_id):
+    return {}
+
+@app.post("/items")
+def make_item():
+    return {}
+"#;
+
+const PY_CLIENT: &str = r#"import requests
+
+BASE = "http://localhost:5000"
+
+def fetch_item(i):
+    return requests.get(f"{BASE}/items/{i}").json()
+
+def add_item(x):
+    url = BASE + "/items"
+    return requests.post(url, json=x)
+
+def wrong_method(i):
+    return requests.post(f"{BASE}/items/{i}")
+"#;
+
+#[test]
+fn python_requests_reach_flask_routes() {
+    let e = http_edges(&[("app.py", FLASK), ("client.py", PY_CLIENT)]);
+    // `{i}` in an f-string meets `<int:item_id>`.
+    assert!(has(&e, "client.fetch_item", "app.get_item"), "{e:?}");
+    // The URL through a variable built by concatenation.
+    assert!(has(&e, "client.add_item", "app.make_item"), "{e:?}");
+    // A POST never reaches a GET-only route.
+    assert!(!e.iter().any(|(s, _)| s.ends_with("wrong_method")), "{e:?}");
+}
+
+const FASTAPI: &str = r#"from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/health")
+def health():
+    return {}
+
+@app.put("/orders/{order_id}/status")
+def set_status(order_id: int):
+    return {}
+"#;
+
+const HTTPX_CLIENT: &str = r#"import httpx
+
+async def check(base):
+    async with httpx.AsyncClient() as client:
+        await client.get(f"{base}/health")
+        await client.put(f"{base}/orders/{42}/status", json={})
+"#;
+
+#[test]
+fn python_httpx_reaches_fastapi_routes() {
+    let e = http_edges(&[("api.py", FASTAPI), ("probe.py", HTTPX_CLIENT)]);
+    assert!(has(&e, "probe.check", "api.health"), "{e:?}");
+    assert!(has(&e, "probe.check", "api.set_status"), "{e:?}");
+}
+
+const SPRING: &str = r#"package demo;
+
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/accounts")
+public class AccountController {
+    @GetMapping("/{id}")
+    public String show(@PathVariable String id) { return id; }
+
+    @PostMapping
+    public String create() { return ""; }
+}
+"#;
+
+const JAVA_CLIENTS: &str = r#"package demo;
+
+import org.springframework.cloud.openfeign.FeignClient;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.client.RestTemplate;
+
+@FeignClient(name = "accounts", path = "/accounts")
+public interface AccountsClient {
+    @GetMapping("/{id}")
+    String fetch(@PathVariable("id") String id);
+}
+
+class Caller {
+    RestTemplate rest = new RestTemplate();
+    String go(String id) {
+        return rest.getForObject("http://svc/accounts/" + id, String.class);
+    }
+    String make() {
+        return rest.postForObject("http://svc/accounts", null, String.class);
+    }
+}
+"#;
+
+#[test]
+fn java_rest_template_and_feign_reach_spring_routes() {
+    let e = http_edges(&[
+        ("srv/AccountController.java", SPRING),
+        ("cli/AccountsClient.java", JAVA_CLIENTS),
+    ]);
+    // The class-level `@RequestMapping` prefixes the method's route.
+    assert!(has(&e, "Caller.go", "AccountController.show"), "{e:?}");
+    // `@PostMapping` with no path is the class prefix itself.
+    assert!(has(&e, "Caller.make", "AccountController.create"), "{e:?}");
+    // A Feign interface method is the request; it is no server.
+    assert!(
+        has(&e, "AccountsClient.fetch", "AccountController.show"),
+        "{e:?}"
+    );
+    assert!(
+        !e.iter().any(|(_, d)| d.ends_with("AccountsClient.fetch")),
+        "{e:?}"
+    );
+}
+
+const GIN: &str = r#"package main
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
+
+func listOrders(c *gin.Context) {}
+func getOrder(c *gin.Context)   {}
+
+func main() {
+	r := gin.Default()
+	v1 := r.Group("/api/v1")
+	v1.GET("/orders", listOrders)
+	v1.GET("/orders/:id", getOrder)
+	r.Run()
+}
+
+func fetchOne(id string) {
+	http.Get("http://localhost:8080/api/v1/orders/" + id)
+}
+
+func fetchAll() {
+	req, _ := http.NewRequest(http.MethodGet, "http://localhost:8080/api/v1/orders", nil)
+	_ = req
+}
+"#;
+
+#[test]
+fn go_net_http_reaches_gin_routes() {
+    let e = http_edges(&[("main.go", GIN)]);
+    assert!(has(&e, "main.fetchOne", "main.getOrder"), "{e:?}");
+    assert!(has(&e, "main.fetchAll", "main.listOrders"), "{e:?}");
+    // The route registrations themselves are not requests.
+    assert!(!e.iter().any(|(s, _)| s.ends_with("main.main")), "{e:?}");
+}
+
+const ASPNET: &str = r#"using Microsoft.AspNetCore.Mvc;
+
+namespace Shop.Controllers;
+
+[ApiController]
+[Route("api/[controller]")]
+public class CatalogController : ControllerBase
+{
+    [HttpGet("items/{id:int}")]
+    public IActionResult GetItem(int id) => Ok();
+}
+"#;
+
+const CS_CLIENT: &str = r#"using System.Net.Http;
+
+namespace Shop.Web;
+
+public class CatalogService
+{
+    private readonly HttpClient _http;
+    public CatalogService(HttpClient http) { _http = http; }
+
+    public async Task<string> Item(int id)
+    {
+        return await _http.GetStringAsync($"api/catalog/items/{id}");
+    }
+}
+"#;
+
+#[test]
+fn csharp_http_client_reaches_aspnet_controller() {
+    let e = http_edges(&[
+        ("Api/CatalogController.cs", ASPNET),
+        ("Web/CatalogService.cs", CS_CLIENT),
+    ]);
+    // `[controller]` is the controller's name; `{id:int}` a parameter.
+    assert!(
+        has(&e, "CatalogService.Item", "CatalogController.GetItem"),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn ambiguous_keys_link_nothing() {
+    // Two routers serve `/items/:id` under unknown mounts; a client of
+    // `/api/items/{}` cannot tell which.
+    let server = r#"const express = require('express');
+const a = express.Router();
+const b = express.Router();
+function one(req, res) {}
+function two(req, res) {}
+a.get('/items/:id', one);
+b.get('/items/:id', two);
+module.exports = { a, b };
+"#;
+    let client = r#"export function load(id: string) {
+  return fetch(`/api/items/${id}`);
+}
+"#;
+    let e = http_edges(&[("server.js", server), ("client.ts", client)]);
+    assert!(e.is_empty(), "{e:?}");
+}
+
+#[test]
+fn a_client_without_a_matching_server_links_nothing() {
+    let e = http_edges(&[("web/api.ts", TS_CLIENT), ("app.py", FLASK)]);
+    assert!(e.is_empty(), "{e:?}");
+    let e = http_edges(&[("web/api.ts", TS_CLIENT)]);
+    assert!(e.is_empty(), "{e:?}");
+}

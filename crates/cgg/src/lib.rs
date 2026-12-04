@@ -637,6 +637,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
                         }
+                        // HTTP requests and route prefixes (`cgg_lang::http`),
+                        // joined to route entries by `frameworks::http`.
+                        if cgg_lang::http::applies(lang, &f.imports, &bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
+                        }
                         // Store writers and readers (`--shared-state-edges`).
                         if opts.shared_state_edges
                             && matches!(lang, "javascript" | "typescript")
@@ -1905,6 +1912,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     if !framework_out.entries.is_empty() {
         let _s = cgg_core::profile::span("post::channels");
         for e in cgg_resolve::frameworks::channels::edges(
+            &graph,
+            &all_facts,
+            &framework_out.entries,
+        ) {
+            graph.add_edge(e);
+        }
+    }
+    // HTTP requests reach the route handlers serving their method and
+    // path (`frameworks::http`).
+    if !framework_out.entries.is_empty() {
+        let _s = cgg_core::profile::span("post::http-links");
+        for e in cgg_resolve::frameworks::http::edges(
             &graph,
             &all_facts,
             &framework_out.entries,

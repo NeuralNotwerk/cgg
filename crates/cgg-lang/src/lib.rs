@@ -26,6 +26,7 @@ pub mod externals;
 pub mod grpc;
 pub mod haml;
 pub mod html_sinks;
+pub mod http;
 pub mod inversify;
 pub mod jinja;
 pub mod jsp;

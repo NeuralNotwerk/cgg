@@ -1,0 +1,1590 @@
+//! HTTP client requests, recorded as `channel-call` view refs (protocol
+//! `http`, space `route`) for `cgg_resolve::frameworks::http`, which joins
+//! them to the server routes framework detection entered.
+//!
+//! Which calls count is the table
+//! `cgg_core::frameworks::rules::HTTP_CLIENTS`: per language, the import a
+//! file must carry, the receivers the verb is written through and the
+//! verbs with their method (`axios.post`, `requests.request("POST", u)`,
+//! `webClient.post().uri(u)`, `GetAsync`, Go `http.NewRequest`, …). The
+//! URL is the first argument (or `url:`/`uri:` option or keyword) that
+//! reads as one: a string literal, a template or format string, a
+//! concatenation, a `Uri.parse(…)`/`URI.create(…)`/`URL(string:)`
+//! wrapper, or a variable assigned one of those earlier in the function
+//! or the file. Interpolated parts become `{}`.
+//!
+//! The key is `METHOD path` (`*` for a method the call does not state):
+//! scheme, host, query and fragment dropped, a leading interpolated base
+//! (`${API}/users`) dropped and the path then marked relative (no leading
+//! `/`), every segment holding a parameter (`{}`, `:id`, `<id>`, `%s`,
+//! `*`) read as the wildcard `{}`, literal segments lowercased.
+//!
+//! Declarative clients are read off their interfaces: a method of a
+//! `@FeignClient`, Micronaut `@Client` or `@HttpExchange` interface, or
+//! of any interface in a file importing Retrofit or Refit, carrying a
+//! mapping annotation (`@GetMapping`, `@GET`, `@Get`, `@GetExchange`,
+//! `[Get]`) is a request of that method and path, the class-level path
+//! prefixed. Class-level route prefixes of servers (`@RequestMapping`,
+//! `@Controller('users')`, `[Route("api/[controller]")]`, JAX-RS `@Path`)
+//! are recorded as `http-prefix` view refs for the linker.
+//!
+//! A call with a closure among its arguments, inside a decorator, or (the
+//! linker checks) on the line of a framework entry is a route
+//! registration, never a request. A side channel like every view ref: no
+//! call resolver reads it.
+
+use std::sync::LazyLock;
+
+use cgg_core::FileFacts;
+use cgg_core::facts::{ImportRecord, ViewRef};
+use cgg_core::frameworks::rules::{
+    HTTP_CLIENTS, HTTP_DECLARATIVE_ANNOTATIONS, HTTP_DECLARATIVE_CLASS_MARKERS,
+    HTTP_DECLARATIVE_IMPORTS, HTTP_PREFIX_ANNOTATIONS, HTTP_SERVER_RECEIVERS, HttpCall,
+    HttpClient, HttpMethodFrom,
+};
+use regex::Regex;
+use tree_sitter::Node;
+
+use crate::channels::{CALL_KIND, callee_path, import_has_prefix, is_call, verb_of};
+use crate::plugins::registrar;
+
+/// The protocol HTTP requests are recorded under.
+pub const PROTOCOL: &str = "http";
+/// The key space of a route.
+pub const SPACE: &str = "route";
+/// `ViewRef::kind` of a class-level route prefix (`name` the prefix as
+/// written, `detail` `class=<simple name>`).
+pub const PREFIX_KIND: &str = "http-prefix";
+
+const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// Languages whose classes may carry route prefixes or declarative
+/// client annotations.
+const ANNOTATED_LANGS: &[&str] = &["java", "kotlin", "csharp", "typescript", "scala"];
+
+fn detect_matches(detect: &[&str], imports: &[ImportRecord]) -> bool {
+    detect.is_empty()
+        || detect.iter().any(|p| {
+            imports.iter().any(|i| match p.strip_prefix('*') {
+                Some(suffix) => i.path.trim().ends_with(suffix),
+                None => import_has_prefix(&i.path, p),
+            })
+        })
+}
+
+/// The client tables of `language` whose import evidence the file carries.
+fn clients_for(language: &str, imports: &[ImportRecord]) -> Vec<&'static HttpClient> {
+    HTTP_CLIENTS
+        .iter()
+        .filter(|c| c.language == language && detect_matches(c.detect, imports))
+        .collect()
+}
+
+/// Whether a file of `language` may hold HTTP client calls or route
+/// prefixes.
+pub fn applies(language: &str, imports: &[ImportRecord], src: &[u8]) -> bool {
+    if ANNOTATED_LANGS.contains(&language) {
+        return true;
+    }
+    if language == "swift" && contains(src, b"URLSession") {
+        return true;
+    }
+    !clients_for(language, imports).is_empty()
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn text<'s>(n: Node, src: &'s [u8]) -> &'s str {
+    std::str::from_utf8(&src[n.byte_range()]).unwrap_or("")
+}
+
+/// One call site.
+struct Site {
+    verb: String,
+    /// Receiver as written, `None` for a bare call.
+    receiver: Option<String>,
+    args: Vec<String>,
+    /// Text after the callee: arguments and a trailing block, where a
+    /// method option may sit.
+    tail: String,
+    /// The call chain holding the call (outermost), for `Chain` methods.
+    chain: String,
+    has_closure: bool,
+    site_byte: u32,
+    site_line: u32,
+    /// The enclosing function up to the call, for variable lookups.
+    scope: (usize, usize),
+    /// The whole enclosing function.
+    func: (usize, usize),
+}
+
+/// Record every HTTP client request, declarative client method and
+/// class-level route prefix of the file.
+pub fn collect(
+    language: &str,
+    tree: &tree_sitter::Tree,
+    src: &[u8],
+    facts: &mut FileFacts,
+) {
+    let clients = clients_for(language, &facts.imports);
+    let declarative_import = HTTP_DECLARATIVE_IMPORTS
+        .iter()
+        .any(|p| facts.imports.iter().any(|i| import_has_prefix(&i.path, p)));
+    let swift_session = language == "swift" && contains(src, b"URLSession");
+    let mut out = Vec::new();
+    let mut sites = Vec::new();
+    let mut cursor = tree.root_node().walk();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        let k = node.kind();
+        if ANNOTATED_LANGS.contains(&language) && is_class_like(k) {
+            class_prefix_and_clients(language, node, src, declarative_import, &mut out);
+        }
+        if (!clients.is_empty() || swift_session)
+            && (is_call(node) || is_creation(k))
+            && let Some(site) = tree_site(node, src, &|v| {
+                (swift_session && v == "URL")
+                    || clients.iter().any(|c| c.calls.iter().any(|h| h.verb == v))
+            })
+        {
+            sites.push(site);
+        }
+        cursor.reset(node);
+        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    let whole = std::str::from_utf8(src).unwrap_or("");
+    for site in &sites {
+        if swift_session && site.verb == "URL" && site.receiver.is_none() {
+            if let Some(path) = url_of_args(site, whole) {
+                let scope = &whole[site.func.0..site.func.1.min(whole.len())];
+                let method = SWIFT_HTTP_METHOD
+                    .captures(scope)
+                    .and_then(|c| method_word(&c[1]))
+                    .unwrap_or("GET");
+                out.push(call_ref(site, method, &path));
+            }
+            continue;
+        }
+        for c in &clients {
+            let Some(call) = c.calls.iter().find(|h| h.verb == site.verb) else {
+                continue;
+            };
+            if !receiver_ok(c, site) {
+                continue;
+            }
+            if let Some(r) = request_of(call, site, whole) {
+                out.push(r);
+                break;
+            }
+        }
+    }
+    facts.view_refs.extend(out);
+}
+
+fn call_ref(site: &Site, method: &str, path: &str) -> ViewRef {
+    ViewRef {
+        kind: CALL_KIND.into(),
+        name: format!("{method} {path}"),
+        site_line: site.site_line,
+        site_byte: site.site_byte,
+        detail: format!(
+            "protocol={PROTOCOL}\nspace={SPACE}\ncall={}\nshape=call",
+            site.verb
+        ),
+    }
+}
+
+fn receiver_ok(c: &HttpClient, site: &Site) -> bool {
+    let last = site.receiver.as_deref().map(receiver_last);
+    if let Some(l) = last
+        && HTTP_SERVER_RECEIVERS.contains(&l)
+    {
+        return false;
+    }
+    if c.receivers.is_empty() {
+        return true;
+    }
+    match last {
+        None => c.receivers.contains(&""),
+        Some(l) => c.receivers.contains(&"*") || c.receivers.contains(&l),
+    }
+}
+
+/// The last plain segment of a receiver: `this.http` → `http`,
+/// `request(app)` → `request`, `Net::HTTP` → `HTTP`.
+fn receiver_last(recv: &str) -> &str {
+    let mut r = recv.trim();
+    // Drop trailing call groups: `request(app)`, `R()`.
+    while r.ends_with(')') {
+        match matching_open(r) {
+            Some(i) => r = r[..i].trim_end(),
+            None => break,
+        }
+    }
+    let r = r.trim_end_matches(['!', '?']);
+    let cut = r.rfind(['.', ':', '>', '\\']).map(|i| i + 1).unwrap_or(0);
+    &r[cut..]
+}
+
+/// Index of the `(` matching the `)` that ends `s`.
+fn matching_open(s: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, ch) in s.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn request_of(call: &HttpCall, site: &Site, whole: &str) -> Option<ViewRef> {
+    let n = site.args.len();
+    if n < call.min_args as usize || n > call.max_args as usize || site.has_closure {
+        return None;
+    }
+    let path = url_of_args(site, whole)?;
+    let method = match call.method {
+        HttpMethodFrom::Is(m) => m,
+        HttpMethodFrom::Args(default) => {
+            method_in(site).unwrap_or(if default.is_empty() { "*" } else { default })
+        }
+        HttpMethodFrom::Chain => method_in_chain(&site.chain).unwrap_or("GET"),
+    };
+    Some(call_ref(site, method, &path))
+}
+
+fn is_class_like(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class_declaration"
+            | "interface_declaration"
+            | "abstract_class_declaration"
+            | "object_declaration"
+            | "class_definition"
+            | "trait_definition"
+    )
+}
+
+fn is_creation(kind: &str) -> bool {
+    kind == "object_creation_expression"
+        || kind == "new_expression"
+        || kind == "instance_creation_expression"
+        || kind == "implicit_object_creation_expression"
+}
+
+const CHAIN_KINDS: &[&str] = &[
+    "call_expression",
+    "method_invocation",
+    "invocation_expression",
+    "member_expression",
+    "field_access",
+    "member_access_expression",
+    "navigation_expression",
+    "call_suffix",
+    "selector_expression",
+    "field_expression",
+    "postfix_expression",
+    "call",
+];
+
+fn tree_site(node: Node, src: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Site> {
+    let (verb, receiver) = if is_creation(node.kind()) {
+        let ty = node
+            .child_by_field_name("type")
+            .or_else(|| node.child_by_field_name("constructor"))
+            .or_else(|| {
+                let mut c = node.walk();
+                node.named_children(&mut c)
+                    .find(|n| !n.kind().contains("argument"))
+            })?;
+        let t = text(ty, src);
+        let t = t.split('<').next().unwrap_or(t).trim();
+        let verb = receiver_last(t);
+        if !wanted(verb) {
+            return None;
+        }
+        (verb.to_string(), None)
+    } else {
+        let verb = verb_of(node, src)?;
+        if !wanted(verb) {
+            return None;
+        }
+        let verb = verb.to_string();
+        let recv = node
+            .child_by_field_name("object")
+            .or_else(|| node.child_by_field_name("receiver"))
+            .or_else(|| node.child_by_field_name("scope"))
+            .map(|n| text(n, src).to_string())
+            .or_else(|| {
+                let p = callee_path(node, src)?;
+                let p = p.replace('\\', ".");
+                let r = p.strip_suffix(verb.as_str())?.strip_suffix('.')?;
+                (!r.is_empty()).then(|| r.to_string())
+            });
+        (verb, recv)
+    };
+    if verb.is_empty() {
+        return None;
+    }
+    // A decorator or annotation's call is a route registration.
+    let mut p = node.parent();
+    for _ in 0..3 {
+        let Some(n) = p else { break };
+        if matches!(
+            n.kind(),
+            "decorator" | "annotation" | "marker_annotation" | "attribute_list"
+        ) {
+            return None;
+        }
+        p = n.parent();
+    }
+    let args_node = registrar::arguments_of(node);
+    let mut args = Vec::new();
+    let mut has_closure = false;
+    if let Some(a) = args_node {
+        let mut c = a.walk();
+        for arg in a.named_children(&mut c) {
+            if arg.kind().contains("comment") {
+                continue;
+            }
+            if registrar::is_closure(arg) || closure_within(arg) {
+                has_closure = true;
+            }
+            args.push(text(arg, src).to_string());
+        }
+    }
+    // The callee's own end: what follows is arguments and a trailing block.
+    let callee_end = registrar::callee_of(node)
+        .filter(|c| c.end_byte() <= node.end_byte() && !is_creation(node.kind()))
+        .map(|c| c.end_byte())
+        .unwrap_or(node.start_byte());
+    let tail = std::str::from_utf8(&src[callee_end..node.end_byte()])
+        .unwrap_or("")
+        .to_string();
+    let mut top = node;
+    while let Some(parent) = top.parent() {
+        if CHAIN_KINDS.contains(&parent.kind()) {
+            top = parent;
+        } else {
+            break;
+        }
+    }
+    let chain = text(top, src).to_string();
+    let mut scope_node = node;
+    let mut scope = (0, src.len());
+    let mut func = (0, src.len());
+    while let Some(parent) = scope_node.parent() {
+        let k = parent.kind();
+        if (k.contains("function") || k.contains("method") || k == "func_literal")
+            && !k.contains("call")
+            && !k.contains("invocation")
+        {
+            scope = (parent.start_byte(), node.start_byte());
+            func = (parent.start_byte(), parent.end_byte());
+            break;
+        }
+        scope_node = parent;
+    }
+    if scope.1 == src.len() {
+        scope = (0, node.start_byte());
+    }
+    Some(Site {
+        verb,
+        receiver,
+        args,
+        tail,
+        chain,
+        has_closure,
+        site_byte: node.start_byte() as u32,
+        site_line: node.start_position().row as u32 + 1,
+        scope,
+        func,
+    })
+}
+
+/// A closure one level down (C#'s `argument`, Kotlin's `value_argument`
+/// wrap the expression).
+fn closure_within(node: Node) -> bool {
+    node.named_child_count() == 1
+        && node.named_child(0).is_some_and(registrar::is_closure)
+}
+
+/// Index of the `)` matching the `(` at `open`, quotes skipped.
+fn matching_close(s: &str, open: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut depth = 0i32;
+    let mut i = open;
+    let mut quote: Option<u8> = None;
+    while i < b.len() {
+        let ch = b[i];
+        if let Some(q) = quote {
+            if ch == b'\\' {
+                i += 2;
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            }
+        } else {
+            match ch {
+                b'"' | b'\'' | b'`' => quote = Some(ch),
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Split `s` on `sep` at nesting depth 0, quotes skipped.
+fn split_top(s: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut esc = false;
+    let mut start = 0;
+    for (i, ch) in s.char_indices() {
+        if let Some(q) = quote {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            c if c == sep && depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+static URL_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:^|[\s{,(])["']?(?:url|uri|URL|Uri|Url|urlString|path)["']?\s*(?:=>|[:=])\s*"#).unwrap()
+});
+
+/// The request path of a call's arguments: the first argument that reads
+/// as a URL, else a `url:`/`uri:` option, else a variable holding one.
+fn url_of_args(site: &Site, whole: &str) -> Option<String> {
+    for a in &site.args {
+        let v = strip_label(a);
+        if v.starts_with('{') || v.starts_with('[') {
+            continue;
+        }
+        if let Some(p) = template_of(v, 0).and_then(|t| client_path(&t, true)) {
+            return Some(p);
+        }
+    }
+    for a in &site.args {
+        if let Some(m) = URL_KEY.find(a) {
+            let rest = &a[m.end()..];
+            let value = split_top(rest, ',')[0];
+            let value = value.trim().trim_end_matches(['}', ')']).trim();
+            if let Some(p) = template_of(value, 0)
+                .or_else(|| var_template(value, site, whole))
+                .and_then(|t| client_path(&t, true))
+            {
+                return Some(p);
+            }
+        }
+    }
+    for a in &site.args {
+        let v = strip_label(a);
+        if let Some(p) = var_template(v, site, whole).and_then(|t| client_path(&t, true))
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// An argument's value without a label (`string: x`, `url = x`,
+/// `urlString = x`).
+fn strip_label(a: &str) -> &str {
+    let a = a.trim();
+    let ident_end = a
+        .char_indices()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+        .map(|(i, _)| i)
+        .unwrap_or(a.len());
+    if ident_end > 0 {
+        let rest = a[ident_end..].trim_start();
+        if let Some(r) = rest.strip_prefix(':')
+            && !r.starts_with(':')
+        {
+            return r.trim();
+        }
+        if let Some(r) = rest.strip_prefix('=')
+            && !r.starts_with(['=', '>'])
+        {
+            return r.trim();
+        }
+    }
+    a
+}
+
+/// A variable's value: the last `name = …` / `name := …` written in the
+/// enclosing function before the call, else the first in the file.
+fn var_template(expr: &str, site: &Site, whole: &str) -> Option<String> {
+    let name = expr.trim();
+    let name = name
+        .strip_prefix("this.")
+        .or_else(|| name.strip_prefix("self."))
+        .or_else(|| name.strip_prefix("$this->"))
+        .unwrap_or(name);
+    let name = name.trim_start_matches('$');
+    if name.is_empty()
+        || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        || name.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let scope = whole.get(site.scope.0..site.scope.1.min(whole.len()))?;
+    // Outside the function only a constant counts: a `url` written
+    // elsewhere in the file is likely another function's (or this
+    // one's parameter shadows it).
+    let constant = name
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    assigned_value(scope, name, true)
+        .or_else(|| {
+            constant
+                .then(|| assigned_value(whole, name, false))
+                .flatten()
+        })
+        .and_then(|v| template_of(&v, 1))
+}
+
+/// The value assigned to `name` in `text` (last assignment when `last`).
+fn assigned_value(text: &str, name: &str, last: bool) -> Option<String> {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut found = None;
+    let mut from = 0;
+    while let Some(i) = text[from..].find(name).map(|i| i + from) {
+        from = i + name.len();
+        if text[..i].chars().next_back().is_some_and(word)
+            || text[from..].chars().next().is_some_and(word)
+        {
+            continue;
+        }
+        let line_end = text[from..].find('\n').map_or(text.len(), |j| from + j);
+        let rest = &text[from..line_end];
+        let mut r = rest.trim_start();
+        if let Some(t) = r.strip_prefix(':')
+            && !t.starts_with('=')
+        {
+            // A type annotation, up to the `=`.
+            let Some(eq) = t.find('=') else { continue };
+            r = &t[eq..];
+        }
+        let r = if let Some(t) = r.strip_prefix(":=") {
+            t
+        } else if let Some(t) = r.strip_prefix('=') {
+            if t.starts_with(['=', '>']) {
+                continue;
+            }
+            t
+        } else {
+            continue;
+        };
+        let v = r.trim().trim_end_matches([';', ',']).trim().to_string();
+        if v.is_empty() {
+            continue;
+        }
+        found = Some(v);
+        if !last {
+            break;
+        }
+    }
+    found
+}
+
+/// Wrapper calls whose (first) argument is the URL.
+const URL_WRAPPERS: &[&str] = &[
+    "parse",
+    "create",
+    "URI",
+    "URL",
+    "Uri",
+    "Url",
+    "url",
+    "uri",
+    "Sprintf",
+    "sprintf",
+    "format",
+    "Format",
+    "String",
+    "toString",
+    "toUri",
+    "to_uri",
+    "toHttpUrl",
+    "encodeURI",
+    "fromUriString",
+    "fromHttpUrl",
+    "join",
+];
+
+/// The text of a URL expression with every computed part `{}`: string
+/// literals (template, f-, interpolated and sigil strings), their
+/// concatenation, and the wrappers above. `None` when no literal text is
+/// in it.
+pub fn template_of(expr: &str, depth: u8) -> Option<String> {
+    let e = expr.trim();
+    if e.is_empty() || depth > 3 {
+        return None;
+    }
+    let e = e
+        .strip_prefix("await ")
+        .unwrap_or(e)
+        .trim_end_matches(['!', ';'])
+        .trim();
+    if e.ends_with(')')
+        && let Some(open) = matching_open(e)
+    {
+        let callee = e[..open].trim();
+        let inner = &e[open + 1..e.len() - 1];
+        let callee_plain = callee.trim_start_matches("new ").trim();
+        let is_path = !callee_plain.is_empty()
+            && callee_plain.chars().all(|c| {
+                c.is_alphanumeric()
+                    || matches!(c, '_' | '.' | ':' | '$' | '>' | '-' | '!')
+            });
+        if is_path {
+            let last = receiver_last(callee_plain);
+            let args = split_top(inner, ',');
+            if (last == "http" || last == "https") && callee_plain.contains("Uri") {
+                return args.get(1).and_then(|a| template_of(a, depth + 1));
+            }
+            if last == "join" {
+                // `path.join(a, "x")` / `urljoin(base, "x")`: the parts in order.
+                let parts: Vec<String> = args
+                    .iter()
+                    .map(|a| template_of(a, depth + 1).unwrap_or_else(|| "{}".into()))
+                    .collect();
+                return Some(parts.join("/"));
+            }
+            if URL_WRAPPERS.contains(&last) {
+                return args
+                    .first()
+                    .and_then(|a| template_of(strip_label(a), depth + 1));
+            }
+            return None;
+        }
+        // `"/x/{}".format(id)` / `"/x/%s" % id`: the literal before.
+        if let Some(fmt) = callee.strip_suffix(".format") {
+            return template_of(fmt, depth + 1);
+        }
+    }
+    scan_literals(e)
+}
+
+/// Literal prefixes that are not identifiers: `f"…"`, `$"…"`, `@"…"`,
+/// `r"…"`, `s"…"`, `uri"…"`, `~p"…"`.
+fn is_literal_prefix(run: &str) -> bool {
+    !run.is_empty()
+        && run.len() <= 3
+        && run
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, '$' | '@' | '~'))
+}
+
+fn scan_literals(e: &str) -> Option<String> {
+    let chars: Vec<char> = e.chars().collect();
+    let mut out = String::new();
+    let mut any_literal = false;
+    let mut run = String::new();
+    let mut i = 0;
+    let flush = |run: &mut String, out: &mut String| {
+        if run
+            .chars()
+            .any(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            && !out.ends_with("{}")
+        {
+            out.push_str("{}");
+        }
+        run.clear();
+    };
+    while i < chars.len() {
+        let ch = chars[i];
+        match ch {
+            '"' | '\'' | '`' => {
+                if is_literal_prefix(&run) && !run.contains(' ') {
+                    run.clear();
+                } else {
+                    flush(&mut run, &mut out);
+                }
+                let (content, next) = read_literal(&chars, i);
+                out.push_str(&content);
+                any_literal = true;
+                i = next;
+                continue;
+            }
+            '(' | '[' => {
+                // A call or index in a computed part: skip it whole.
+                let close = if ch == '(' { ')' } else { ']' };
+                let mut depth = 0;
+                let mut j = i;
+                let mut q: Option<char> = None;
+                while j < chars.len() {
+                    let c = chars[j];
+                    if let Some(qc) = q {
+                        if c == '\\' {
+                            j += 1;
+                        } else if c == qc {
+                            q = None;
+                        }
+                    } else if matches!(c, '"' | '\'' | '`') {
+                        q = Some(c);
+                    } else if c == ch {
+                        depth += 1;
+                    } else if c == close {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                run.push('x');
+                i = j + 1;
+                continue;
+            }
+            '+' | '<' | '>' | '%' | ',' | '|' | '&' | '?' | ':' => {
+                flush(&mut run, &mut out);
+            }
+            c if c.is_whitespace() => {
+                if !run.is_empty() && !is_literal_prefix(&run) {
+                    flush(&mut run, &mut out);
+                } else {
+                    run.push(' ');
+                }
+            }
+            c => run.push(c),
+        }
+        i += 1;
+    }
+    flush(&mut run, &mut out);
+    any_literal.then_some(out)
+}
+
+/// A literal starting at `chars[start]` (its quote): its text with every
+/// interpolation `{}`, and the index after it.
+fn read_literal(chars: &[char], start: usize) -> (String, usize) {
+    let q = chars[start];
+    let mut out = String::new();
+    let mut i = start + 1;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == q {
+            return (out, i + 1);
+        }
+        match ch {
+            '\\' if chars.get(i + 1) == Some(&'(') => {
+                // Swift `\(x)`.
+                i = skip_balanced(chars, i + 1, '(', ')');
+                out.push_str("{}");
+                continue;
+            }
+            '\\' => {
+                if let Some(n) = chars.get(i + 1) {
+                    out.push(*n);
+                }
+                i += 2;
+                continue;
+            }
+            '$' | '#' if chars.get(i + 1) == Some(&'{') => {
+                i = skip_balanced(chars, i + 1, '{', '}');
+                out.push_str("{}");
+                continue;
+            }
+            '{' => {
+                i = skip_balanced(chars, i, '{', '}');
+                out.push_str("{}");
+                continue;
+            }
+            '$' if chars
+                .get(i + 1)
+                .is_some_and(|c| c.is_alphabetic() || *c == '_') =>
+            {
+                i += 1;
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                out.push_str("{}");
+                continue;
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    (out, i)
+}
+
+/// The index after the `close` matching the `open` at `chars[at]`.
+fn skip_balanced(chars: &[char], at: usize, open: char, close: char) -> usize {
+    let mut depth = 0;
+    let mut i = at;
+    while i < chars.len() {
+        if chars[i] == open {
+            depth += 1;
+        } else if chars[i] == close {
+            depth -= 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+fn is_param_segment(seg: &str) -> bool {
+    seg.contains("{}")
+        || seg.contains('{')
+        || seg.starts_with(':')
+        || seg.starts_with('*')
+        || seg.contains('<')
+        || seg.contains('%')
+        || seg.starts_with('$')
+        || seg.starts_with('[')
+        || seg.contains('(')
+        || seg.ends_with('?')
+}
+
+fn segments_of(path: &str) -> Option<Vec<String>> {
+    let mut segs = Vec::new();
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        if seg == "." || seg == ".." {
+            return None;
+        }
+        if seg.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '\\' | '^' | '|')
+        }) {
+            return None;
+        }
+        segs.push(if is_param_segment(seg) {
+            "{}".to_string()
+        } else {
+            seg.to_lowercase()
+        });
+    }
+    (segs.iter().any(|s| s != "{}")).then_some(segs)
+}
+
+/// A client URL template as a key path: `/a/{}` (absolute) or `a/{}`
+/// (behind an unknown base). `need_slash`: a string with no `/` and no
+/// scheme is not taken for a URL.
+pub fn client_path(raw: &str, need_slash: bool) -> Option<String> {
+    let mut s = raw.trim();
+    if s.len() > 512 {
+        return None;
+    }
+    if let Some(i) = s.find(['?', '#']) {
+        s = &s[..i];
+    }
+    let mut absolute = false;
+    if let Some(i) = s.find("://") {
+        let scheme = &s[..i];
+        if !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '{' || c == '}')
+        {
+            return None;
+        }
+        let rest = &s[i + 3..];
+        let slash = rest.find('/')?;
+        if is_public_host(&rest[..slash]) {
+            return None;
+        }
+        s = &rest[slash..];
+        absolute = true;
+    } else if let Some(rest) = s.strip_prefix("//") {
+        let slash = rest.find('/')?;
+        if is_public_host(&rest[..slash]) {
+            return None;
+        }
+        s = &rest[slash..];
+        absolute = true;
+    } else if s.starts_with('/') {
+        absolute = true;
+    } else if need_slash && !s.contains('/') {
+        return None;
+    }
+    if !absolute {
+        // A leading base (`${API}/users`, `%s/users`) is not a segment.
+        let first = s.split('/').next().unwrap_or("");
+        if !first.is_empty() && is_param_segment(first) {
+            s = &s[first.len()..];
+        }
+        if s.starts_with('/') {
+            s = &s[1..];
+        }
+    }
+    let segs = segments_of(s)?;
+    Some(format!(
+        "{}{}",
+        if absolute { "/" } else { "" },
+        segs.join("/")
+    ))
+}
+
+/// A host written out that names a public domain (`api.github.com`): a
+/// third-party service, never this tree's server. A computed host, a
+/// bare name (`localhost`, a container's `svc`), an IP address and the
+/// private suffixes (`.local`, `.internal`, `.svc`, …) are not.
+fn is_public_host(host: &str) -> bool {
+    let h = host.rsplit('@').next().unwrap_or(host);
+    let h = h.split(':').next().unwrap_or(h).to_ascii_lowercase();
+    if h.contains('{') || !h.contains('.') {
+        return false;
+    }
+    if h.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return false;
+    }
+    ![
+        ".local",
+        ".localhost",
+        ".internal",
+        ".svc",
+        ".test",
+        ".lan",
+        ".home",
+        ".cluster.local",
+    ]
+    .iter()
+    .any(|s| h.ends_with(s))
+}
+
+/// A server route path as key segments: `:id`, `{id}`, `{id:int}`,
+/// `<int:id>`, `*`, `{*rest}`, `[id]` and regex groups read as `{}`, a
+/// Django `^`/`$` and an ASP.NET `~/` dropped.
+pub fn server_segments(path: &str) -> Option<Vec<String>> {
+    let mut s = path.trim();
+    if let Some(i) = s.find('?') {
+        s = &s[..i];
+    }
+    let s = s
+        .trim_start_matches('^')
+        .trim_end_matches('$')
+        .trim_start_matches('~');
+    // A computed path (`${base}/x`) is a client or a mock, not a route.
+    if s.contains("://") || s.contains("${") || s.contains("#{") {
+        return None;
+    }
+    segments_of(s)
+}
+
+/// A key path's segments and whether it is absolute.
+pub fn key_segments(path: &str) -> (bool, Vec<&str>) {
+    (
+        path.starts_with('/'),
+        path.split('/').filter(|s| !s.is_empty()).collect(),
+    )
+}
+
+static ROUTE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^([\w.$-]+)\(\s*["'`]?(.*?)["'`]?\s*\)$"#).unwrap());
+static EVIDENCE_METHODS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\bmethods?\s*[:=]\s*\[?\s*(?:\w+\.)*["']?(\w+)["']?\s*(,)?"#)
+        .unwrap()
+});
+
+/// A server entry's route `verb("path")` as `(verb, path)`.
+pub fn route_parts(route: &str) -> Option<(&str, &str)> {
+    let c = ROUTE.captures(route.trim())?;
+    Some((c.get(1)?.as_str(), c.get(2)?.as_str()))
+}
+
+/// The one method a route marker's `methods=["POST"]` / `method =
+/// RequestMethod.POST` names; `None` for several or none.
+pub fn evidence_method(evidence: &str) -> Option<&'static str> {
+    let c = EVIDENCE_METHODS.captures(evidence)?;
+    if c.get(2).is_some() {
+        return None;
+    }
+    method_word(&c[1])
+}
+
+/// An HTTP method named by `w` (`post`, `.Post`, `MethodPost`,
+/// `HttpMethod.POST`), uppercase.
+pub fn method_word(w: &str) -> Option<&'static str> {
+    let w = w.trim().trim_matches(['"', '\'', '.', ':', '`']);
+    let w = w.rsplit(['.', ':']).next().unwrap_or(w);
+    let w = w.strip_prefix("Method").unwrap_or(w);
+    METHODS.iter().copied().find(|m| m.eq_ignore_ascii_case(w))
+}
+
+static METHOD_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:method|httpMethod)["']?\s*(?:=>|[:=])\s*["'.]?\s*(?:[\w]+(?:\.|::))*(\w+)"#)
+        .unwrap()
+});
+static JQUERY_TYPE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"\btype["']?\s*:\s*["'](\w+)["']"#).unwrap());
+static METHOD_CONST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:HttpMethod|RequestMethod|Method|http)(?:\.|::)(?:Method)?(\w+)")
+        .unwrap()
+});
+static CHAIN_METHOD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\.\s*(get|post|put|patch|delete|head|options)\s*\(").unwrap()
+});
+static CHAIN_METHOD_ARG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\.\s*method\s*\(\s*(?:\w+\.)*["']?(\w+)|method\s*=\s*(?:\w+\.)*(\w+)"#)
+        .unwrap()
+});
+static SWIFT_HTTP_METHOD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"httpMethod\s*=\s*"(\w+)""#).unwrap());
+
+/// The method a call's arguments state: a `method` option or keyword, a
+/// positional method string, or a method constant.
+fn method_in(site: &Site) -> Option<&'static str> {
+    for a in &site.args {
+        if let Some(m) = method_word(a.trim()) {
+            return Some(m);
+        }
+    }
+    if let Some(c) = METHOD_KEY.captures(&site.tail)
+        && let Some(m) = method_word(&c[1])
+    {
+        return Some(m);
+    }
+    if let Some(c) = JQUERY_TYPE.captures(&site.tail)
+        && let Some(m) = method_word(&c[1])
+    {
+        return Some(m);
+    }
+    METHOD_CONST
+        .captures_iter(&site.tail)
+        .find_map(|c| method_word(&c[1]))
+}
+
+fn method_in_chain(chain: &str) -> Option<&'static str> {
+    if let Some(c) = CHAIN_METHOD_ARG.captures(chain) {
+        let w = c
+            .get(1)
+            .or_else(|| c.get(2))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        if let Some(m) = method_word(w) {
+            return Some(m);
+        }
+    }
+    CHAIN_METHOD
+        .captures(chain)
+        .and_then(|c| method_word(&c[1]))
+}
+
+static ANNOTATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[@\[]\s*(?:[\w]+\.)*(\w+)\s*(\()?").unwrap());
+
+/// The annotations written in `header` (`@X(…)`, `[X(…)]`): name and
+/// argument text.
+fn annotations(header: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for c in ANNOTATION.captures_iter(header) {
+        let name = c[1].to_string();
+        let args = match c.get(2) {
+            Some(open) => matching_close(header, open.start())
+                .map(|close| header[open.start() + 1..close].to_string())
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        out.push((name, args));
+    }
+    out
+}
+
+static PATH_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b(?:path|value|url|Path|Template)\s*[:=]\s*\{?\s*"#).unwrap()
+});
+
+/// The path an annotation's arguments carry: a `path`/`value`/`url`
+/// argument, else the first string.
+fn annotation_path(args: &str) -> Option<String> {
+    if let Some(m) = PATH_KEY.find(args) {
+        let v = split_top(&args[m.end()..], ',')[0];
+        if let Some(t) = scan_literals(v.trim()) {
+            return Some(t);
+        }
+    }
+    for a in split_top(args, ',') {
+        let a = a.trim();
+        if a.starts_with(['"', '\'', '`', '@', '$']) || a.starts_with("{\"") {
+            if let Some(t) = scan_literals(a.trim_start_matches('{')) {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+fn join_paths(prefix: &str, path: &str) -> String {
+    let p = prefix.trim_end_matches('/');
+    let s = path.trim_start_matches('/');
+    match (p.is_empty(), s.is_empty()) {
+        (true, _) => path.to_string(),
+        (_, true) => p.to_string(),
+        _ => format!("{p}/{s}"),
+    }
+}
+
+/// A class's route prefix (recorded for the linker) and, for a
+/// declarative client interface, each mapped method as a request.
+fn class_prefix_and_clients(
+    language: &str,
+    class: Node,
+    src: &[u8],
+    declarative_import: bool,
+    out: &mut Vec<ViewRef>,
+) {
+    let Some(name) = class.child_by_field_name("name").or_else(|| {
+        let mut c = class.walk();
+        class
+            .named_children(&mut c)
+            .find(|n| n.kind().contains("identifier"))
+    }) else {
+        return;
+    };
+    let class_name = text(name, src).trim().to_string();
+    let body = class.child_by_field_name("body").or_else(|| {
+        let mut c = class.walk();
+        class
+            .named_children(&mut c)
+            .find(|n| n.kind().contains("body"))
+    });
+    // Decorators written before `export class` belong to the class.
+    let start = match class.parent() {
+        Some(p) if p.kind() == "export_statement" => p.start_byte(),
+        _ => class.start_byte(),
+    };
+    let head_end = body.map_or(name.end_byte(), |b| b.start_byte());
+    let header = std::str::from_utf8(&src[start..head_end]).unwrap_or("");
+    let anns = annotations(header);
+    let jvm = matches!(language, "java" | "kotlin" | "scala");
+    let mut prefix = String::new();
+    for (ann, args) in &anns {
+        if !HTTP_PREFIX_ANNOTATIONS.contains(&ann.as_str()) {
+            continue;
+        }
+        let Some(p) = annotation_path(args) else {
+            continue;
+        };
+        // Spring's `@Controller("name")` names a bean; Micronaut's
+        // `@Client("svc")` a service id.
+        if (ann == "Controller" && jvm || ann == "Client" || ann == "FeignClient")
+            && !p.starts_with('/')
+            && !p.contains("://")
+        {
+            continue;
+        }
+        prefix = p;
+        break;
+    }
+    if !prefix.is_empty() {
+        out.push(ViewRef {
+            kind: PREFIX_KIND.into(),
+            name: prefix.clone(),
+            site_line: name.start_position().row as u32 + 1,
+            site_byte: name.start_byte() as u32,
+            detail: format!("class={class_name}"),
+        });
+    }
+    if jvm && let Some(body) = body {
+        jaxrs_methods(body, src, out);
+    }
+    let is_interface = class.kind().contains("interface")
+        || header.contains("interface ")
+        || header.contains("abstract ");
+    let marked = anns
+        .iter()
+        .any(|(a, _)| HTTP_DECLARATIVE_CLASS_MARKERS.contains(&a.as_str()));
+    if !is_interface || !(marked || declarative_import) {
+        return;
+    }
+    let Some(body) = body else { return };
+    let mut c = body.walk();
+    for m in body.named_children(&mut c) {
+        let k = m.kind();
+        if !(k.contains("method") || k.contains("function")) {
+            continue;
+        }
+        let mname = m.child_by_field_name("name").or_else(|| {
+            let mut c = m.walk();
+            m.named_children(&mut c)
+                .find(|n| matches!(n.kind(), "simple_identifier" | "identifier"))
+        });
+        let Some(mname) = mname else { continue };
+        let mheader =
+            std::str::from_utf8(&src[m.start_byte()..mname.start_byte()]).unwrap_or("");
+        for (ann, args) in annotations(mheader) {
+            let Some((_, fixed)) =
+                HTTP_DECLARATIVE_ANNOTATIONS.iter().find(|(a, _)| *a == ann)
+            else {
+                continue;
+            };
+            let method = if fixed.is_empty() {
+                METHOD_KEY
+                    .captures(&args)
+                    .and_then(|c| method_word(&c[1]))
+                    .or_else(|| {
+                        METHOD_CONST
+                            .captures(&args)
+                            .and_then(|c| method_word(&c[1]))
+                    })
+                    .unwrap_or("*")
+            } else {
+                fixed
+            };
+            let path = annotation_path(&args).unwrap_or_default();
+            let full = join_paths(&prefix, &path);
+            if let Some(p) = client_path(&full, false) {
+                out.push(ViewRef {
+                    kind: CALL_KIND.into(),
+                    name: format!("{method} {p}"),
+                    site_line: m.start_position().row as u32 + 1,
+                    site_byte: m.start_byte() as u32,
+                    detail: format!(
+                        "protocol={PROTOCOL}\nspace={SPACE}\ncall={ann}\nshape=decl"
+                    ),
+                });
+            }
+            break;
+        }
+    }
+}
+
+/// `ViewRef::kind` of a method's JAX-RS HTTP method annotation (`@GET`
+/// beside its `@Path`): `name` the method, at the method's first byte.
+pub const METHOD_KIND: &str = "http-method";
+
+/// JAX-RS puts the method in an annotation of its own (`@GET @Path("/x")`),
+/// which the route's marker does not carry: record it at the method.
+fn jaxrs_methods(body: Node, src: &[u8], out: &mut Vec<ViewRef>) {
+    let mut c = body.walk();
+    for m in body.named_children(&mut c) {
+        if !(m.kind().contains("method") || m.kind().contains("function")) {
+            continue;
+        }
+        let mname = m.child_by_field_name("name").or_else(|| {
+            let mut c = m.walk();
+            m.named_children(&mut c)
+                .find(|n| matches!(n.kind(), "simple_identifier" | "identifier"))
+        });
+        let Some(mname) = mname else { continue };
+        let header =
+            std::str::from_utf8(&src[m.start_byte()..mname.start_byte()]).unwrap_or("");
+        for (ann, args) in annotations(header) {
+            if args.is_empty() && METHODS.contains(&ann.as_str()) {
+                out.push(ViewRef {
+                    kind: METHOD_KIND.into(),
+                    name: ann,
+                    site_line: m.start_position().row as u32 + 1,
+                    site_byte: m.start_byte() as u32,
+                    detail: String::new(),
+                });
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(e: &str) -> Option<String> {
+        template_of(e, 0)
+    }
+
+    /// The HTTP keys `collect` records for `src` in `lang` with `imports`.
+    fn keys(lang: &'static str, src: &str, imports: &[&str]) -> Vec<String> {
+        let reg = crate::PluginRegistry::with_v1_plugins();
+        let pool = crate::parser::ParserPool::new(&reg);
+        let out = pool.parse(lang, src.as_bytes()).expect("parse");
+        let mut facts = FileFacts {
+            imports: imports
+                .iter()
+                .map(|p| ImportRecord {
+                    kind: "import".into(),
+                    path: p.to_string(),
+                    alias: String::new(),
+                    site_line: 1,
+                    site_byte: 0,
+                })
+                .collect(),
+            ..FileFacts::default()
+        };
+        collect(lang, &out.tree, src.as_bytes(), &mut facts);
+        facts
+            .view_refs
+            .iter()
+            .map(|v| {
+                if v.kind == PREFIX_KIND {
+                    format!("prefix {} {}", v.detail, v.name)
+                } else {
+                    v.name.clone()
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn python_dbg() {
+        assert_eq!(
+            keys(
+                "python",
+                "import requests\ndef f(i):\n    return requests.get(f\"/items/{i}\")\n",
+                &["requests"]
+            ),
+            vec!["GET /items/{}"]
+        );
+        assert_eq!(
+            keys(
+                "python",
+                "import requests\ndef f(i):\n    return requests.get(\"/items/x\").json()\n",
+                &["requests"]
+            ),
+            vec!["GET /items/x"]
+        );
+        assert_eq!(
+            keys(
+                "python",
+                "import requests\ndef f(i):\n    return requests.get(f\"{B}/items/{i}\")\n",
+                &["requests"]
+            ),
+            vec!["GET items/{}"]
+        );
+    }
+
+    #[test]
+    fn languages() {
+        let k = keys(
+            "kotlin",
+            "import io.ktor.client.*\nsuspend fun f(c: HttpClient, id: Int) {\n    c.get(\"https://h/api/users/$id\") { header(\"a\", \"b\") }\n    c.post(\"/api/users\")\n}\n",
+            &["io.ktor.client"],
+        );
+        assert_eq!(k, vec!["GET /api/users/{}", "POST /api/users"]);
+        let k = keys(
+            "kotlin",
+            "import retrofit2.http.*\ninterface Api {\n    @GET(\"users/{id}\")\n    suspend fun user(@Path(\"id\") id: Int): User\n}\n",
+            &["retrofit2.http"],
+        );
+        assert_eq!(k, vec!["GET users/{}"]);
+        let k = keys(
+            "java",
+            "import retrofit2.http.*;\ninterface Api {\n    @POST(\"users\")\n    Call<User> make(@Body User u);\n}\n",
+            &["retrofit2.http"],
+        );
+        assert_eq!(k, vec!["POST users"]);
+        let k = keys(
+            "php",
+            "<?php\nuse GuzzleHttp\\Client;\nfunction f($c, $id) {\n    $c->get('/api/posts/' . $id);\n    $c->request('DELETE', \"/api/posts/{$id}\");\n    Route::get('/x/y', [A::class, 'b']);\n}\n",
+            &["GuzzleHttp\\Client"],
+        );
+        assert_eq!(k, vec!["GET /api/posts/{}", "DELETE /api/posts/{}"]);
+        let k = keys(
+            "ruby",
+            "require 'faraday'\ndef f(conn, id)\n  conn.get(\"/api/v1/items/#{id}\")\n  conn.post '/api/v1/items', body\nend\n",
+            &["faraday"],
+        );
+        assert_eq!(k, vec!["GET /api/v1/items/{}", "POST /api/v1/items"]);
+        let k = keys(
+            "dart",
+            "import 'package:http/http.dart' as http;\nFuture<void> f(int id) async {\n  await http.get(Uri.parse('$base/api/todos/$id'));\n  await http.post(Uri.parse('$base/api/todos'), body: x);\n}\n",
+            &["package:http/http.dart"],
+        );
+        assert_eq!(k, vec!["GET api/todos/{}", "POST api/todos"]);
+        let k = keys(
+            "swift",
+            "import Foundation\nfunc f(id: Int) {\n    var req = URLRequest(url: URL(string: \"https://h/api/notes/\\(id)\")!)\n    req.httpMethod = \"DELETE\"\n    URLSession.shared.dataTask(with: req)\n}\n",
+            &["Foundation"],
+        );
+        assert_eq!(k, vec!["DELETE /api/notes/{}"]);
+        let k = keys(
+            "rust",
+            "use reqwest::Client;\nasync fn f(c: &Client, id: u32) {\n    c.get(format!(\"{}/api/jobs/{}\", BASE, id)).send().await;\n    c.post(\"http://h/api/jobs\").send().await;\n}\n",
+            &["reqwest::Client"],
+        );
+        assert_eq!(k, vec!["GET api/jobs/{}", "POST /api/jobs"]);
+        let k = keys(
+            "elixir",
+            "defmodule W.PageControllerTest do\n  use W.ConnCase\n  test \"x\", %{conn: conn} do\n    conn = get(conn, ~p\"/sites/#{site.id}/settings\")\n  end\nend\n",
+            &["W.ConnCase"],
+        );
+        assert_eq!(k, vec!["GET /sites/{}/settings"]);
+        let k = keys(
+            "go",
+            "package main\nimport \"net/http\"\nfunc f(c *http.Client, id string) {\n    u := fmt.Sprintf(\"%s/api/things/%s\", base, id)\n    req, _ := http.NewRequest(\"PUT\", u, nil)\n    c.Do(req)\n    r.Get(\"/x/y\", h)\n}\n",
+            &["net/http"],
+        );
+        assert_eq!(k, vec!["PUT api/things/{}"]);
+        let k = keys(
+            "typescript",
+            "import { HttpClient } from '@angular/common/http';\n@Injectable()\nexport class S {\n  constructor(private http: HttpClient) {}\n  load(id: string) { return this.http.get<User>(`${this.base}/users/${id}`); }\n}\n",
+            &["@angular/common/http"],
+        );
+        assert_eq!(k, vec!["GET users/{}"]);
+        let k = keys(
+            "typescript",
+            "import express from 'express';\nconst app = express();\napp.get('/a/b', (req, res) => {});\nrouter.post('/a/b', auth, h);\n",
+            &["express"],
+        );
+        assert!(k.is_empty(), "{k:?}");
+        let k = keys(
+            "csharp",
+            "[Route(\"api/[controller]\")]\npublic class OrdersController : ControllerBase {\n  [HttpGet(\"{id}\")] public IActionResult Get(int id) => Ok();\n}\n",
+            &[],
+        );
+        assert_eq!(k, vec!["prefix class=OrdersController api/[controller]"]);
+        let k = keys(
+            "typescript",
+            "import { Controller, Get } from '@nestjs/common';\n@Controller('cats')\nexport class CatsController {\n  @Get(':id') findOne() {}\n}\n",
+            &["@nestjs/common"],
+        );
+        assert_eq!(k, vec!["prefix class=CatsController cats"]);
+    }
+
+    #[test]
+    fn python_requests() {
+        let src = "import requests\nBASE = 'http://h'\ndef f(i):\n    return requests.get(f\"{BASE}/items/{i}\").json()\n\ndef g(x):\n    url = BASE + \"/items\"\n    return requests.post(url, json=x)\n";
+        assert_eq!(
+            keys("python", src, &["requests"]),
+            vec!["GET items/{}", "POST items"]
+        );
+    }
+
+    #[test]
+    fn templates() {
+        assert_eq!(t("'/api/users'").as_deref(), Some("/api/users"));
+        assert_eq!(t("`/api/users/${id}`").as_deref(), Some("/api/users/{}"));
+        assert_eq!(
+            t("`${API}/users/${u.id}/x`").as_deref(),
+            Some("{}/users/{}/x")
+        );
+        assert_eq!(t("f\"/users/{uid}\"").as_deref(), Some("/users/{}"));
+        assert_eq!(t("\"/users/\" + id").as_deref(), Some("/users/{}"));
+        assert_eq!(
+            t("BASE + \"/users/\" + id + \"/x\"").as_deref(),
+            Some("{}/users/{}/x")
+        );
+        assert_eq!(
+            t("URI.create(\"http://h/x/y\")").as_deref(),
+            Some("http://h/x/y")
+        );
+        assert_eq!(t("Uri.parse('$base/items')").as_deref(), Some("{}/items"));
+        assert_eq!(
+            t("fmt.Sprintf(\"%s/users/%d\", b, id)").as_deref(),
+            Some("%s/users/%d")
+        );
+        assert_eq!(t("\"/users/{}\".format(id)").as_deref(), Some("/users/{}"));
+        assert_eq!(t("~p\"/users/#{u.id}\"").as_deref(), Some("/users/{}"));
+        assert_eq!(t("$\"api/items/{id}\"").as_deref(), Some("api/items/{}"));
+        assert_eq!(t("\"/v/\\(id)\"").as_deref(), Some("/v/{}"));
+        assert_eq!(t("url"), None);
+        assert_eq!(t("getUrl()"), None);
+        assert_eq!(t("Uri.https('h.io', '/a/b')").as_deref(), Some("/a/b"));
+    }
+
+    #[test]
+    fn client_paths() {
+        let p = |s: &str| client_path(s, true);
+        assert_eq!(p("/api/users/{}").as_deref(), Some("/api/users/{}"));
+        assert_eq!(
+            p("https://localhost:8080/api/a?q=1").as_deref(),
+            Some("/api/a")
+        );
+        assert_eq!(p("https://x.io:8080/api/a"), None);
+        assert_eq!(p("{}/users/{}").as_deref(), Some("users/{}"));
+        assert_eq!(p("%s/users/%d").as_deref(), Some("users/{}"));
+        assert_eq!(p("/users/").as_deref(), Some("/users"));
+        assert_eq!(p("users"), None);
+        assert_eq!(client_path("users", false).as_deref(), Some("users"));
+        assert_eq!(p("/{}"), None);
+        assert_eq!(p("./a/b"), None);
+        assert_eq!(p("/Users/Me").as_deref(), Some("/users/me"));
+        assert_eq!(p("https://dummyjson.com/products/1"), None);
+        assert_eq!(p("http://svc.default.svc/a/b").as_deref(), Some("/a/b"));
+        assert_eq!(p("http://127.0.0.1:80/a/b").as_deref(), Some("/a/b"));
+    }
+
+    #[test]
+    fn server_paths() {
+        let s = |p: &str| server_segments(p).map(|v| v.join("/"));
+        assert_eq!(s("/users/:id").as_deref(), Some("users/{}"));
+        assert_eq!(s("users/{id:int}/x").as_deref(), Some("users/{}/x"));
+        assert_eq!(s("/<int:pk>/schemas/").as_deref(), Some("{}/schemas"));
+        assert_eq!(s("^users/(?P<pk>\\d+)/$").as_deref(), Some("users/{}"));
+        assert_eq!(s("/*"), None);
+    }
+
+    #[test]
+    fn methods() {
+        assert_eq!(method_word("'post'"), Some("POST"));
+        assert_eq!(method_word("http.MethodPut"), Some("PUT"));
+        assert_eq!(method_word("HttpMethod.Delete"), Some("DELETE"));
+        assert_eq!(method_word(".patch"), Some("PATCH"));
+        assert_eq!(method_word("url"), None);
+        assert_eq!(
+            method_in_chain("webClient.post().uri(\"/x\").retrieve()"),
+            Some("POST")
+        );
+        assert_eq!(
+            method_in_chain("new Request.Builder().url(u).header(\"a\",\"b\").build()"),
+            None
+        );
+    }
+
+    #[test]
+    fn labels_and_vars() {
+        assert_eq!(strip_label("string: \"/x\""), "\"/x\"");
+        assert_eq!(strip_label("url=f\"/x\""), "f\"/x\"");
+        assert_eq!(strip_label("a == b"), "a == b");
+        assert_eq!(
+            assigned_value("const url = `/a/${b}`;\nfoo(url)", "url", true).as_deref(),
+            Some("`/a/${b}`")
+        );
+        assert_eq!(
+            assigned_value("u := fmt.Sprintf(\"/x/%d\", i)", "u", true).as_deref(),
+            Some("fmt.Sprintf(\"/x/%d\", i)")
+        );
+        assert_eq!(assigned_value("if url == x", "url", true), None);
+    }
+
+    #[test]
+    fn annotation_paths() {
+        assert_eq!(annotation_path("\"/users\"").as_deref(), Some("/users"));
+        assert_eq!(
+            annotation_path("name = \"svc\", path = \"/api\"").as_deref(),
+            Some("/api")
+        );
+        assert_eq!(annotation_path("value = {\"/a\"}").as_deref(), Some("/a"));
+        assert_eq!(annotation_path("'users'").as_deref(), Some("users"));
+        assert_eq!(annotation_path("").as_deref(), None);
+    }
+}

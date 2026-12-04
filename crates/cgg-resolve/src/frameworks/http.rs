@@ -1,0 +1,496 @@
+//! HTTP client ↔ server links: a client request (`cgg_lang::http`)
+//! reaches the route handler serving its method and path, whatever
+//! library or language either side is written in (a TypeScript
+//! `axios.get(`/api/users/${id}`)` reaches a Go `r.GET("/users/:id", h)`).
+//!
+//! The server side is every `network` framework entry whose route is
+//! `verb("path")` with a verb of `rules::HTTP_ROUTE_VERBS`: the method is
+//! the verb's (`get`, `GetMapping`, `HttpPost`, `mapget`), else a
+//! `methods=`/`method =` argument of the marker, else a `GET /x` pattern,
+//! else any. A class-level prefix the collector recorded
+//! (`@RequestMapping("/users")`, `@Controller('users')`,
+//! `[Route("api/[controller]")]`) is joined in front of the route, and a
+//! class-level-only route (`@GetMapping` with no path) is the prefix.
+//!
+//! Matching aligns the two paths at their ends: literal segments must be
+//! equal (ignoring case), a server parameter takes any segment, a client
+//! wildcard only a server parameter, and at least one literal must agree.
+//! An exact match (same length, the client path absolute) beats a suffix
+//! match, which needs two aligned segments since mount points and base
+//! URLs are invisible on either side; a longer suffix beats a shorter.
+//! Methods must agree when both sides state one. The best exact match may
+//! reach up to [`CAP`] handlers; the best suffix match must be unique.
+//! A client call on the line of a framework entry is that entry's
+//! registration, never a request.
+//!
+//! Edges run from the callable holding the request to the handler,
+//! `Via::Dispatch("http")` at `low`, resolver `channel`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use cgg_core::FileFacts;
+use cgg_core::frameworks::rules::{CHANNEL_SERVERS, HTTP_ROUTE_VERBS};
+use cgg_core::frameworks::{FrameworkEntry, TrustKind};
+use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
+use cgg_core::ids::{CallableId, FileId, ResolverId};
+use cgg_lang::angularjs::field;
+use cgg_lang::channels::CALL_KIND;
+use cgg_lang::http::{
+    METHOD_KIND, PREFIX_KIND, PROTOCOL, client_path, evidence_method, key_segments,
+    method_word, route_parts, server_segments,
+};
+
+/// Most handlers one exact client key may reach.
+pub const CAP: usize = 5;
+
+struct Route {
+    /// `None`: any method.
+    method: Option<&'static str>,
+    segs: Vec<String>,
+    target: CallableId,
+    /// For a handler in a test or mock file (a test's own app, a mock
+    /// server): the only directory whose clients it serves.
+    local_dir: Option<String>,
+}
+
+/// The directory of `path` when the file is test or mock code.
+fn test_dir(path: &str, language: &str) -> Option<String> {
+    let mock = path
+        .split('/')
+        .any(|seg| cgg_core::frameworks::rules::HTTP_MOCK_DIRS.contains(&seg));
+    if !mock
+        && cgg_core::testfile::classify_test_file(Path::new(path), language).is_none()
+    {
+        return None;
+    }
+    Some(path.rsplit_once('/').map_or("", |(d, _)| d).to_string())
+}
+
+/// The method a server route verb names: `get`, `GetMapping`, `HttpPost`,
+/// `mapget`, `del`.
+fn verb_method(verb: &str) -> Option<&'static str> {
+    let v = verb.to_ascii_lowercase();
+    let v = v.strip_suffix("mapping").unwrap_or(&v);
+    let v = v
+        .strip_prefix("http")
+        .or_else(|| v.strip_prefix("map"))
+        .unwrap_or(v);
+    if v == "del" {
+        return Some("DELETE");
+    }
+    method_word(v)
+}
+
+/// The class owning a handler, last segment: `UserController` of
+/// `app.UserController.show` or `App::UserController::show`.
+fn owner_last(qn: &str) -> &str {
+    let mut segs = qn.rsplit(['.', ':', '#']).filter(|s| !s.is_empty());
+    segs.next();
+    segs.next().unwrap_or("")
+}
+
+fn join(prefix: &str, path: &str) -> String {
+    let p = prefix.trim_end_matches('/');
+    let s = path.trim_start_matches('/');
+    match (p.is_empty(), s.is_empty()) {
+        (true, _) => path.to_string(),
+        (_, true) => p.to_string(),
+        _ => format!("{p}/{s}"),
+    }
+}
+
+fn served_routes(
+    facts: &[FileFacts],
+    entries: &[FrameworkEntry],
+    declared: &BTreeMap<CallableId, &'static str>,
+) -> Vec<Route> {
+    let files: BTreeMap<FileId, (String, &str)> = facts
+        .iter()
+        .map(|f| {
+            (
+                f.file,
+                (
+                    f.path.to_string_lossy().replace('\\', "/"),
+                    f.language.as_str(),
+                ),
+            )
+        })
+        .collect();
+    let mut prefixes: BTreeMap<(FileId, &str), &str> = BTreeMap::new();
+    for f in facts {
+        for v in f.view_refs.iter().filter(|v| v.kind == PREFIX_KIND) {
+            if let Some(class) = field(&v.detail, "class") {
+                prefixes.entry((f.file, class)).or_insert(v.name.as_str());
+            }
+        }
+    }
+    let channel_rules: BTreeSet<&str> = CHANNEL_SERVERS
+        .iter()
+        .flat_map(|s| s.rules.iter().copied())
+        .collect();
+    // A handler one marker routes (JAX-RS `@Path`) is not also served at
+    // its class's bare prefix by another (`@GET`).
+    let routed: BTreeSet<CallableId> = entries
+        .iter()
+        .filter(|e| route_parts(&e.route).is_some())
+        .map(|e| e.target)
+        .collect();
+    let mut out = Vec::new();
+    for e in entries {
+        if e.kind != TrustKind::Network || channel_rules.contains(e.framework.as_str()) {
+            continue;
+        }
+        let owner = owner_last(&e.target_name);
+        let prefix = prefixes.get(&(e.file, owner)).copied().unwrap_or("");
+        let (verb, path) = match route_parts(&e.route) {
+            Some((v, p)) => (v.to_string(), p.to_string()),
+            None if !prefix.is_empty() && !routed.contains(&e.target) => {
+                // `@GetMapping` with no path: the class's prefix.
+                let head = e
+                    .evidence
+                    .trim()
+                    .trim_start_matches(['@', '['])
+                    .split(['(', ']'])
+                    .next()
+                    .unwrap_or("")
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                (head, String::new())
+            }
+            None => continue,
+        };
+        let verb_lc = verb
+            .rsplit('.')
+            .next()
+            .unwrap_or(&verb)
+            .to_ascii_lowercase();
+        if !HTTP_ROUTE_VERBS.contains(&verb_lc.as_str()) {
+            continue;
+        }
+        let mut path = path.trim().to_string();
+        let mut method = verb_method(&verb_lc);
+        // Go 1.22 `"GET /items/{id}"`.
+        if let Some((m, rest)) = path.split_once(' ')
+            && let Some(mm) = method_word(m)
+        {
+            method = Some(mm);
+            path = rest.trim().to_string();
+        }
+        if method.is_none() {
+            method =
+                evidence_method(&e.evidence).or_else(|| declared.get(&e.target).copied());
+        }
+        let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
+        let controller = owner.strip_suffix("Controller").unwrap_or(owner);
+        let full = join(prefix, &path)
+            .replace("[controller]", controller)
+            .replace("[action]", own);
+        // A glob (`**/api/**`) is a request interceptor's, not a route.
+        if full.contains("**") {
+            continue;
+        }
+        let Some(segs) = server_segments(&full) else {
+            continue;
+        };
+        let local_dir = files
+            .get(&e.file)
+            .and_then(|(path, lang)| test_dir(path, lang));
+        out.push(Route {
+            method,
+            segs,
+            target: e.target,
+            local_dir,
+        });
+    }
+    out
+}
+
+/// How many leading directories two `/`-separated paths share.
+fn shared_dirs(a: &str, b: &str) -> usize {
+    let dir = |p: &str| p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+    let (a, b) = (dir(a), dir(b));
+    a.split('/')
+        .zip(b.split('/'))
+        .take_while(|(x, y)| x == y)
+        .filter(|(x, _)| !x.is_empty())
+        .count()
+}
+
+/// A path segment APIs are commonly mounted under: `api`, `rest`, `v1`.
+fn is_mount_segment(s: &str) -> bool {
+    s == "api"
+        || s == "rest"
+        || s.strip_prefix('v')
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// How well a client path matches a server route: `(exact, aligned
+/// segments, agreeing literals)`, or `None`.
+fn score(abs: bool, client: &[&str], server: &[String]) -> Option<(bool, usize, usize)> {
+    let m = client.len().min(server.len());
+    let mut lits = 0;
+    for i in 0..m {
+        let c = client[client.len() - 1 - i];
+        let s = server[server.len() - 1 - i].as_str();
+        if s == "{}" {
+            // A written value fills a parameter (`/users/42`); a word
+            // there is more likely a sibling route the tree does not
+            // show (`/api/projects` against `/api/{value:int}`).
+            if c != "{}" && !c.chars().any(|ch| ch.is_ascii_digit()) {
+                return None;
+            }
+            continue;
+        }
+        if c == "{}" || c != s {
+            return None;
+        }
+        lits += 1;
+    }
+    if lits == 0 {
+        return None;
+    }
+    let exact = abs && client.len() == server.len();
+    if !exact && m < 2 {
+        // One segment: the client's base is unknown and the paths are
+        // otherwise equal (`${BASE}/health` and `/health`), or what the
+        // client writes before it is a mount point (`/api/v1/users` and a
+        // router's `/users`).
+        let base_only = !abs && client.len() == server.len();
+        let mounted = abs
+            && server.len() == 1
+            && client[..client.len() - 1]
+                .iter()
+                .all(|s| is_mount_segment(s));
+        if !(base_only || mounted) {
+            return None;
+        }
+    }
+    Some((exact, m, lits))
+}
+
+pub fn edges(
+    graph: &Graph,
+    facts: &[FileFacts],
+    entries: &[FrameworkEntry],
+) -> Vec<CallEdge> {
+    let has_client = facts.iter().any(|f| {
+        f.view_refs.iter().any(|v| {
+            v.kind == CALL_KIND && field(&v.detail, "protocol") == Some(PROTOCOL)
+        })
+    });
+    if !has_client {
+        return Vec::new();
+    }
+
+    let mut spans: BTreeMap<FileId, Vec<(u32, u32, CallableId)>> = BTreeMap::new();
+    for c in graph.callables.values() {
+        spans
+            .entry(c.file)
+            .or_default()
+            .push((c.start_byte, c.end_byte, c.id));
+    }
+    let innermost = |file: FileId, at: u32| -> Option<CallableId> {
+        spans
+            .get(&file)?
+            .iter()
+            .filter(|(s, e, _)| *s <= at && at < *e)
+            .min_by_key(|(s, e, _)| e - s)
+            .map(|(_, _, id)| *id)
+    };
+    let mut declared: BTreeMap<CallableId, &'static str> = BTreeMap::new();
+    for f in facts {
+        for v in f.view_refs.iter().filter(|v| v.kind == METHOD_KIND) {
+            if let (Some(id), Some(m)) =
+                (innermost(f.file, v.site_byte), method_word(&v.name))
+            {
+                declared.insert(id, m);
+            }
+        }
+    }
+    let mut routes = served_routes(facts, entries, &declared);
+    if routes.is_empty() {
+        return Vec::new();
+    }
+    // A declarative client's own method (a Feign interface carrying
+    // `@GetMapping`) is no server.
+    let mut client_methods = BTreeSet::new();
+    for f in facts {
+        for v in f.view_refs.iter().filter(|v| v.kind == CALL_KIND) {
+            if field(&v.detail, "protocol") == Some(PROTOCOL)
+                && field(&v.detail, "shape") == Some("decl")
+                && let Some(id) = innermost(f.file, v.site_byte)
+            {
+                client_methods.insert(id);
+            }
+        }
+    }
+    routes.retain(|r| !client_methods.contains(&r.target));
+    // Index by last segment: a client's literal last segment meets routes
+    // ending in it or in a parameter.
+    let mut by_last: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, r) in routes.iter().enumerate() {
+        if let Some(l) = r.segs.last() {
+            by_last.entry(l.as_str()).or_default().push(i);
+        }
+    }
+    let paths: BTreeMap<FileId, String> = facts
+        .iter()
+        .map(|f| (f.file, f.path.to_string_lossy().replace('\\', "/")))
+        .collect();
+    let path_of = |file: FileId| paths.get(&file).cloned().unwrap_or_default();
+    let entry_lines: BTreeSet<(FileId, u32)> =
+        entries.iter().map(|e| (e.file, e.site_line)).collect();
+
+    let resolver = ResolverId::new("channel");
+    let mut seen: BTreeSet<(CallableId, CallableId, u32)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for f in facts {
+        for v in f.view_refs.iter().filter(|v| v.kind == CALL_KIND) {
+            if field(&v.detail, "protocol") != Some(PROTOCOL) {
+                continue;
+            }
+            if field(&v.detail, "shape") != Some("decl")
+                && entry_lines.contains(&(f.file, v.site_line))
+            {
+                continue;
+            }
+            let Some((method, path)) = v.name.split_once(' ') else {
+                continue;
+            };
+            let method = (method != "*").then_some(method);
+            // Keys are stored normalized; re-normalizing is the identity
+            // and guards hand-made refs.
+            let Some(path) = client_path(path, false) else {
+                continue;
+            };
+            let (abs, segs) = key_segments(&path);
+            let Some(last) = segs.last() else { continue };
+            let candidates = by_last.get(last).into_iter().flatten().chain(
+                by_last
+                    .get("{}")
+                    .filter(|_| *last != "{}")
+                    .into_iter()
+                    .flatten(),
+            );
+            let here = path_of(f.file);
+            let here_dir = here.rsplit_once('/').map_or("", |(d, _)| d);
+            let mut best: Option<(bool, usize, usize)> = None;
+            let mut handlers: BTreeSet<CallableId> = BTreeSet::new();
+            let mut methodless = false;
+            for &i in candidates {
+                let r = &routes[i];
+                if let Some(d) = &r.local_dir
+                    && *d != here_dir
+                {
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (method, r.method)
+                    && a != b
+                {
+                    continue;
+                }
+                let Some(sc) = score(abs, &segs, &r.segs) else {
+                    continue;
+                };
+                match best {
+                    Some(b) if sc < b => {}
+                    Some(b) if sc == b => {
+                        handlers.insert(r.target);
+                        methodless |= r.method.is_none();
+                    }
+                    _ => {
+                        best = Some(sc);
+                        handlers.clear();
+                        handlers.insert(r.target);
+                        methodless = r.method.is_none();
+                    }
+                }
+            }
+            let Some((exact, _, _)) = best else { continue };
+            // Copies of one route (versioned controllers, a test's own
+            // app): the ones nearest the caller, when nearness tells.
+            if handlers.len() > 1 {
+                let near = |id: &CallableId| {
+                    graph
+                        .callables
+                        .get(id)
+                        .map_or(0, |c| shared_dirs(&here, &path_of(c.file)))
+                };
+                let best_near = handlers.iter().map(near).max().unwrap_or(0);
+                handlers.retain(|id| near(id) == best_near);
+            }
+            // Several handlers of one path are one per method; when a
+            // route states none, which one serves is unknown.
+            if handlers.len() > if exact && !methodless { CAP } else { 1 } {
+                continue;
+            }
+            let Some(src) = innermost(f.file, v.site_byte) else {
+                continue;
+            };
+            for dst in handlers {
+                if dst != src && seen.insert((src, dst, v.site_byte)) {
+                    out.push(CallEdge {
+                        src,
+                        dst,
+                        site_line: v.site_line,
+                        site_byte: v.site_byte,
+                        confidence: Confidence::Low,
+                        via: Via::Dispatch(PROTOCOL.to_string()),
+                        resolver: resolver.clone(),
+                        weight: 1,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segs(p: &str) -> Vec<String> {
+        server_segments(p).unwrap()
+    }
+
+    #[test]
+    fn verbs() {
+        assert_eq!(verb_method("GetMapping"), Some("GET"));
+        assert_eq!(verb_method("HttpPost"), Some("POST"));
+        assert_eq!(verb_method("mapdelete"), Some("DELETE"));
+        assert_eq!(verb_method("put"), Some("PUT"));
+        assert_eq!(verb_method("route"), None);
+        assert_eq!(verb_method("RequestMapping"), None);
+        assert_eq!(owner_last("app.UserController.show"), "UserController");
+        assert_eq!(owner_last("A::B::show"), "B");
+    }
+
+    #[test]
+    fn scores() {
+        let c = |p: &str| {
+            let (a, s) = key_segments(p);
+            (a, s.into_iter().map(str::to_string).collect::<Vec<_>>())
+        };
+        let sc = |cp: &str, sp: &str| {
+            let (a, s) = c(cp);
+            let s: Vec<&str> = s.iter().map(String::as_str).collect();
+            score(a, &s, &segs(sp))
+        };
+        assert_eq!(sc("/users/{}", "/users/:id"), Some((true, 2, 1)));
+        assert_eq!(sc("/api/v1/users/{}", "/users/:id"), Some((false, 2, 1)));
+        assert_eq!(sc("users/{}", "/api/users/{id}"), Some((false, 2, 1)));
+        assert_eq!(sc("/users/{}", "/users/me"), None);
+        assert_eq!(sc("/api/users", "/users"), Some((false, 1, 1)));
+        assert_eq!(sc("/admin/users", "/users"), None);
+        assert_eq!(sc("users", "/users"), Some((false, 1, 1)));
+        assert_eq!(sc("/login", "/login"), Some((true, 1, 1)));
+        assert_eq!(server_segments("/{x}/{y}"), None);
+        assert_eq!(sc("/a/{}", "/b/{y}"), None);
+        assert_eq!(sc("/api/projects", "/api/{v}"), None);
+        assert_eq!(sc("/users/42", "/users/:id"), Some((true, 2, 1)));
+    }
+}

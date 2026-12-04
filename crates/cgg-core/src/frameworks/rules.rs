@@ -632,6 +632,642 @@ pub fn channel_space(protocol: &str, head: &str) -> Option<&'static str> {
     }
 }
 
+/// HTTP (`frameworks::http`): a client request reaches the server route
+/// handler of the same method and path. The server side is every
+/// `network` entry whose route is `verb("path")` with a verb of
+/// [`HTTP_ROUTE_VERBS`]; the client side is the calls [`HTTP_CLIENTS`]
+/// lists, recorded by `cgg_lang::http`.
+///
+/// Where a client call reads its HTTP method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpMethodFrom {
+    /// The verb is the method (`axios.post`, `GetAsync`).
+    Is(&'static str),
+    /// A method argument (`requests.request("POST", u)`, a `method:` option
+    /// or keyword, `HttpMethod.Post`), else the default (`""`: unknown).
+    Args(&'static str),
+    /// The call chain holding the call (`webClient.post().uri("/x")`,
+    /// `Request.Builder().url(u).post(b)`), else `GET`.
+    Chain,
+}
+
+/// One client call: the verb as written, its method, and the argument
+/// counts it takes (a server registration of the same verb passes a
+/// handler, which these bounds and the closure check keep out).
+#[derive(Clone, Copy, Debug)]
+pub struct HttpCall {
+    pub verb: &'static str,
+    pub method: HttpMethodFrom,
+    pub min_args: u8,
+    pub max_args: u8,
+}
+
+const fn hc(
+    verb: &'static str,
+    method: HttpMethodFrom,
+    min_args: u8,
+    max_args: u8,
+) -> HttpCall {
+    HttpCall {
+        verb,
+        method,
+        min_args,
+        max_args,
+    }
+}
+
+/// A language's HTTP client calls of one library family.
+#[derive(Debug)]
+pub struct HttpClient {
+    pub language: &'static str,
+    /// Import prefixes one of which the file must carry (segment-wise; a
+    /// leading `*` matches an import ending in the rest: `*ConnCase`).
+    /// Empty: no import needed.
+    pub detect: &'static [&'static str],
+    /// The receiver the verb is called on, last segment: empty = any
+    /// receiver or none, `"*"` = any receiver but none, `""` = no
+    /// receiver. Receivers in [`HTTP_SERVER_RECEIVERS`] never count.
+    pub receivers: &'static [&'static str],
+    pub calls: &'static [HttpCall],
+}
+
+use HttpMethodFrom::{Args as HArgs, Chain as HChain, Is as HIs};
+
+const HTTP_LOWER_VERBS: &[HttpCall] = &[
+    hc("get", HIs("GET"), 1, 2),
+    hc("post", HIs("POST"), 1, 3),
+    hc("put", HIs("PUT"), 1, 3),
+    hc("patch", HIs("PATCH"), 1, 3),
+    hc("delete", HIs("DELETE"), 1, 2),
+    hc("del", HIs("DELETE"), 1, 2),
+    hc("head", HIs("HEAD"), 1, 2),
+    hc("options", HIs("OPTIONS"), 1, 2),
+    hc("request", HArgs(""), 1, 3),
+];
+
+const HTTP_JS_LIBS: &[&str] = &[
+    "axios",
+    "ky",
+    "got",
+    "superagent",
+    "supertest",
+    "@angular/common/http",
+    "ofetch",
+    "redaxios",
+    "wretch",
+    "node-fetch",
+    "cross-fetch",
+    "@nestjs/axios",
+    "undici",
+    "needle",
+    "vue-resource",
+];
+
+/// Receiver names a project's own wrapper around an HTTP client goes by
+/// (`api.get('/users')` with `api` an `axios.create` instance exported
+/// from another module).
+const HTTP_JS_WRAPPERS: &[&str] = &[
+    "axios",
+    "api",
+    "Api",
+    "API",
+    "apiClient",
+    "client",
+    "http",
+    "httpClient",
+    "$http",
+    "$axios",
+    "$api",
+    "request",
+    "requests",
+    "instance",
+    "axiosInstance",
+    "ky",
+    "got",
+    "fetcher",
+    "ajax",
+    "agent",
+    "superagent",
+];
+
+const HTTP_JS_FETCH: &[HttpCall] = &[
+    hc("fetch", HArgs("GET"), 1, 2),
+    hc("$fetch", HArgs("GET"), 1, 2),
+    hc("ofetch", HArgs("GET"), 1, 2),
+    hc("useFetch", HArgs("GET"), 1, 2),
+];
+
+const HTTP_JS_AXIOS: &[HttpCall] = &[hc("axios", HArgs("GET"), 1, 2)];
+
+const HTTP_JQUERY: &[HttpCall] = &[
+    hc("get", HIs("GET"), 1, 3),
+    hc("getJSON", HIs("GET"), 1, 3),
+    hc("post", HIs("POST"), 1, 4),
+    hc("ajax", HArgs("GET"), 1, 2),
+];
+
+const HTTP_PY_LIBS: &[&str] = &[
+    "requests",
+    "httpx",
+    "aiohttp",
+    "urllib3",
+    "niquests",
+    "treq",
+    "fastapi.testclient",
+    "starlette.testclient",
+    "werkzeug.test",
+    "rest_framework.test",
+    "django.test",
+    "flask.testing",
+];
+
+const HTTP_PY_WRAPPERS: &[&str] = &[
+    "client",
+    "test_client",
+    "api_client",
+    "session",
+    "http",
+    "http_client",
+    "async_client",
+    "requests",
+    "httpx",
+];
+
+const HTTP_JAVA_REST_TEMPLATE: &[HttpCall] = &[
+    hc("getForObject", HIs("GET"), 1, 4),
+    hc("getForEntity", HIs("GET"), 1, 4),
+    hc("postForObject", HIs("POST"), 1, 4),
+    hc("postForEntity", HIs("POST"), 1, 4),
+    hc("postForLocation", HIs("POST"), 1, 4),
+    hc("patchForObject", HIs("PATCH"), 1, 4),
+    hc("put", HIs("PUT"), 1, 3),
+    hc("delete", HIs("DELETE"), 1, 2),
+    hc("exchange", HArgs(""), 2, 5),
+];
+
+const HTTP_CHAIN: &[HttpCall] = &[
+    hc("uri", HChain, 1, 3),
+    hc("url", HChain, 1, 1),
+    hc("newBuilder", HChain, 1, 1),
+];
+
+const HTTP_UPPER_CTORS: &[HttpCall] = &[
+    hc("HttpGet", HIs("GET"), 1, 1),
+    hc("HttpPost", HIs("POST"), 1, 1),
+    hc("HttpPut", HIs("PUT"), 1, 1),
+    hc("HttpPatch", HIs("PATCH"), 1, 1),
+    hc("HttpDelete", HIs("DELETE"), 1, 1),
+    hc("HttpHead", HIs("HEAD"), 1, 1),
+];
+
+const HTTP_TEST_BUILDERS: &[HttpCall] = &[
+    hc("get", HIs("GET"), 1, 2),
+    hc("post", HIs("POST"), 1, 2),
+    hc("put", HIs("PUT"), 1, 2),
+    hc("patch", HIs("PATCH"), 1, 2),
+    hc("delete", HIs("DELETE"), 1, 2),
+    hc("head", HIs("HEAD"), 1, 2),
+    hc("options", HIs("OPTIONS"), 1, 2),
+    hc("multipart", HIs("POST"), 1, 2),
+];
+
+const HTTP_JVM_CHAIN_LIBS: &[&str] = &[
+    "org.springframework.web.reactive.function.client",
+    "org.springframework.web.client",
+    "org.springframework.test.web.reactive.server",
+    "okhttp3",
+    "java.net.http",
+    "play.api.libs.ws",
+    "play.libs.ws",
+];
+
+const HTTP_JVM_TEST_LIBS: &[&str] =
+    &["org.springframework.test.web.servlet", "io.restassured"];
+
+const HTTP_JVM_TEST_RECEIVERS: &[&str] = &[
+    "",
+    "MockMvcRequestBuilders",
+    "RestAssured",
+    "when",
+    "given",
+    "with",
+];
+
+const HTTP_GO_PKG: &[HttpCall] = &[
+    hc("Get", HIs("GET"), 1, 1),
+    hc("Head", HIs("HEAD"), 1, 1),
+    hc("Post", HIs("POST"), 3, 3),
+    hc("PostForm", HIs("POST"), 2, 2),
+    hc("NewRequest", HArgs(""), 3, 3),
+    hc("NewRequestWithContext", HArgs(""), 4, 4),
+];
+
+const HTTP_GO_RESTY: &[HttpCall] = &[
+    hc("Get", HIs("GET"), 1, 1),
+    hc("Post", HIs("POST"), 1, 1),
+    hc("Put", HIs("PUT"), 1, 1),
+    hc("Patch", HIs("PATCH"), 1, 1),
+    hc("Delete", HIs("DELETE"), 1, 1),
+    hc("Head", HIs("HEAD"), 1, 1),
+    hc("Options", HIs("OPTIONS"), 1, 1),
+    hc("Execute", HArgs(""), 2, 2),
+];
+
+const HTTP_PHP_VERBS: &[HttpCall] = &[
+    hc("get", HIs("GET"), 1, 3),
+    hc("post", HIs("POST"), 1, 3),
+    hc("put", HIs("PUT"), 1, 3),
+    hc("patch", HIs("PATCH"), 1, 3),
+    hc("delete", HIs("DELETE"), 1, 3),
+    hc("head", HIs("HEAD"), 1, 3),
+    hc("options", HIs("OPTIONS"), 1, 3),
+    hc("getJson", HIs("GET"), 1, 2),
+    hc("postJson", HIs("POST"), 1, 3),
+    hc("putJson", HIs("PUT"), 1, 3),
+    hc("patchJson", HIs("PATCH"), 1, 3),
+    hc("deleteJson", HIs("DELETE"), 1, 3),
+    hc("json", HArgs(""), 2, 4),
+    hc("request", HArgs(""), 2, 5),
+    hc("call", HArgs(""), 2, 7),
+];
+
+const HTTP_CSHARP: &[HttpCall] = &[
+    hc("GetAsync", HIs("GET"), 1, 3),
+    hc("GetStringAsync", HIs("GET"), 1, 2),
+    hc("GetStreamAsync", HIs("GET"), 1, 2),
+    hc("GetByteArrayAsync", HIs("GET"), 1, 2),
+    hc("GetFromJsonAsync", HIs("GET"), 1, 3),
+    hc("PostAsync", HIs("POST"), 1, 3),
+    hc("PostAsJsonAsync", HIs("POST"), 1, 4),
+    hc("PutAsync", HIs("PUT"), 1, 3),
+    hc("PutAsJsonAsync", HIs("PUT"), 1, 4),
+    hc("PatchAsync", HIs("PATCH"), 1, 3),
+    hc("PatchAsJsonAsync", HIs("PATCH"), 1, 4),
+    hc("DeleteAsync", HIs("DELETE"), 1, 2),
+    hc("DeleteFromJsonAsync", HIs("DELETE"), 1, 3),
+    hc("HttpRequestMessage", HArgs(""), 2, 2),
+];
+
+const HTTP_PHOENIX_CONN_TEST: &[HttpCall] = &[
+    hc("get", HIs("GET"), 2, 3),
+    hc("post", HIs("POST"), 2, 3),
+    hc("put", HIs("PUT"), 2, 3),
+    hc("patch", HIs("PATCH"), 2, 3),
+    hc("delete", HIs("DELETE"), 2, 3),
+    hc("head", HIs("HEAD"), 2, 3),
+    hc("options", HIs("OPTIONS"), 2, 3),
+];
+
+const fn http(
+    language: &'static str,
+    detect: &'static [&'static str],
+    receivers: &'static [&'static str],
+    calls: &'static [HttpCall],
+) -> HttpClient {
+    HttpClient {
+        language,
+        detect,
+        receivers,
+        calls,
+    }
+}
+
+const JS_GLOBALS: &[&str] = &["", "window", "globalThis", "self"];
+
+/// Every language's HTTP client calls.
+pub const HTTP_CLIENTS: &[HttpClient] = &[
+    // JavaScript / TypeScript: `fetch`, the client libraries, a project's
+    // wrapper instance, jQuery.
+    http("javascript", &[], JS_GLOBALS, HTTP_JS_FETCH),
+    http("typescript", &[], JS_GLOBALS, HTTP_JS_FETCH),
+    http("javascript", HTTP_JS_LIBS, &[], HTTP_LOWER_VERBS),
+    http("typescript", HTTP_JS_LIBS, &[], HTTP_LOWER_VERBS),
+    http("javascript", &["axios", "redaxios"], &[""], HTTP_JS_AXIOS),
+    http("typescript", &["axios", "redaxios"], &[""], HTTP_JS_AXIOS),
+    http("javascript", &[], HTTP_JS_WRAPPERS, HTTP_LOWER_VERBS),
+    http("typescript", &[], HTTP_JS_WRAPPERS, HTTP_LOWER_VERBS),
+    http("javascript", &[], &["$", "jQuery"], HTTP_JQUERY),
+    http("typescript", &[], &["$", "jQuery"], HTTP_JQUERY),
+    // Python: requests, httpx, aiohttp, urllib3 and the frameworks' test
+    // clients; a `client`/`session` receiver needs no import (a pytest
+    // fixture hands it over).
+    http("python", HTTP_PY_LIBS, &[], HTTP_LOWER_VERBS),
+    http("python", &[], HTTP_PY_WRAPPERS, HTTP_LOWER_VERBS),
+    // Java / Kotlin / Scala: RestTemplate, WebClient / RestClient /
+    // WebTestClient, OkHttp, java.net.http, Play WS (call chains),
+    // MockMvc and RestAssured, Apache HttpClient; Kotlin adds the Ktor
+    // client, Scala sttp and http4s.
+    http(
+        "java",
+        &["org.springframework.web.client"],
+        &["*"],
+        HTTP_JAVA_REST_TEMPLATE,
+    ),
+    http(
+        "kotlin",
+        &["org.springframework.web.client"],
+        &["*"],
+        HTTP_JAVA_REST_TEMPLATE,
+    ),
+    http("java", HTTP_JVM_CHAIN_LIBS, &[], HTTP_CHAIN),
+    http("kotlin", HTTP_JVM_CHAIN_LIBS, &[], HTTP_CHAIN),
+    http("scala", HTTP_JVM_CHAIN_LIBS, &[], HTTP_CHAIN),
+    http(
+        "java",
+        HTTP_JVM_TEST_LIBS,
+        HTTP_JVM_TEST_RECEIVERS,
+        HTTP_TEST_BUILDERS,
+    ),
+    http(
+        "kotlin",
+        HTTP_JVM_TEST_LIBS,
+        HTTP_JVM_TEST_RECEIVERS,
+        HTTP_TEST_BUILDERS,
+    ),
+    http(
+        "java",
+        &["org.apache.http", "org.apache.hc"],
+        &[],
+        HTTP_UPPER_CTORS,
+    ),
+    http(
+        "kotlin",
+        &["org.apache.http", "org.apache.hc"],
+        &[],
+        HTTP_UPPER_CTORS,
+    ),
+    http("kotlin", &["io.ktor.client"], &["*"], HTTP_LOWER_VERBS),
+    http(
+        "scala",
+        &["sttp", "org.http4s.client"],
+        &["*"],
+        HTTP_LOWER_VERBS,
+    ),
+    // Go: `net/http` package functions, `httptest.NewRequest`, an
+    // `http.Client`'s methods, resty.
+    http("go", &["net/http"], &["http", "httptest"], HTTP_GO_PKG),
+    http(
+        "go",
+        &["net/http"],
+        &["*"],
+        &[
+            hc("Get", HIs("GET"), 1, 1),
+            hc("Head", HIs("HEAD"), 1, 1),
+            hc("PostForm", HIs("POST"), 2, 2),
+        ],
+    ),
+    http(
+        "go",
+        &["github.com/go-resty/resty", "resty.dev"],
+        &["*"],
+        HTTP_GO_RESTY,
+    ),
+    // Ruby: Faraday, Net::HTTP, HTTParty, RestClient, Typhoeus, Excon,
+    // http.rb.
+    http(
+        "ruby",
+        &[
+            "faraday",
+            "net/http",
+            "httparty",
+            "rest-client",
+            "rest_client",
+            "typhoeus",
+            "excon",
+            "http",
+            "httpx",
+        ],
+        &["*"],
+        HTTP_LOWER_VERBS,
+    ),
+    // PHP: Guzzle, Symfony HttpClient, Laravel's `Http` facade, and the
+    // Laravel / Symfony test clients (`$this->getJson('/api/x')`).
+    http(
+        "php",
+        &[
+            "GuzzleHttp",
+            "Symfony\\Contracts\\HttpClient",
+            "Symfony\\Component\\HttpClient",
+            "Illuminate\\Support\\Facades\\Http",
+            "Illuminate\\Http\\Client",
+            "Symfony\\Bundle\\FrameworkBundle\\Test",
+            "Illuminate\\Foundation\\Testing",
+            "Tests\\TestCase",
+        ],
+        &["*"],
+        HTTP_PHP_VERBS,
+    ),
+    // C#: `HttpClient` (implicit usings carry no import), RestSharp.
+    http("csharp", &[], &[], HTTP_CSHARP),
+    http(
+        "csharp",
+        &["RestSharp"],
+        &[],
+        &[hc("RestRequest", HArgs("GET"), 1, 2)],
+    ),
+    // Dart: package:http, dio.
+    http(
+        "dart",
+        &["package:http", "package:dio"],
+        &["*"],
+        HTTP_LOWER_VERBS,
+    ),
+    // Swift: Alamofire (`AF.request(u, method: .post)`); URLSession's
+    // `URL(string:)` is read by `cgg_lang::http` itself.
+    http(
+        "swift",
+        &["Alamofire"],
+        &["*"],
+        &[hc("request", HArgs("GET"), 1, 6)],
+    ),
+    // Rust: reqwest, ureq, surf, awc, gloo-net / reqwasm.
+    http(
+        "rust",
+        &[
+            "reqwest", "ureq", "surf", "awc", "gloo_net", "gloo", "reqwasm",
+        ],
+        &["*"],
+        HTTP_LOWER_VERBS,
+    ),
+    // Elixir: HTTPoison, Req, Tesla, Finch; Phoenix's ConnTest
+    // (`get(conn, ~p"/users")` in a `ConnCase` test).
+    http(
+        "elixir",
+        &[],
+        &["HTTPoison", "Req", "Tesla", "Finch"],
+        HTTP_LOWER_VERBS,
+    ),
+    http(
+        "elixir",
+        &["*ConnCase", "Phoenix.ConnTest"],
+        &[""],
+        HTTP_PHOENIX_CONN_TEST,
+    ),
+];
+
+/// Receivers a server registers routes on (`app.get('/x', h)`,
+/// `Route::get`): a call through one is never a client request.
+pub const HTTP_SERVER_RECEIVERS: &[&str] = &[
+    "app",
+    "App",
+    "router",
+    "Router",
+    "routes",
+    "route",
+    "Route",
+    "server",
+    "fastify",
+    "mux",
+    "srv",
+    "application",
+    "express",
+    "koa",
+    "hono",
+    "engine",
+    "group",
+    "rg",
+    "r",
+    "e",
+    "g",
+    "v1",
+    "v2",
+    "api_router",
+    "apiRouter",
+    "blueprint",
+    "bp",
+    "routing",
+    "$router",
+    "$routes",
+    "$app",
+    "$route",
+    "$group",
+    "web",
+];
+
+/// Server route verbs whose entries are HTTP routes (compared
+/// lowercased): the method verbs and the method-less mappings (`route`,
+/// `RequestMapping`, Django `path`, JAX-RS `Path`, actix `to`, …).
+/// `use`, `on`, `callback` and the like are not routes.
+/// Directory names holding mock servers (Mirage, MSW, Cypress stubs): a
+/// route registered there serves only clients in its own directory.
+pub const HTTP_MOCK_DIRS: &[&str] = &[
+    "mirage",
+    "mock",
+    "mocks",
+    "__mocks__",
+    "msw",
+    "cypress",
+    "fixtures",
+    "stubs",
+    "testdata",
+];
+
+pub const HTTP_ROUTE_VERBS: &[&str] = &[
+    "get",
+    "post",
+    "put",
+    "patch",
+    "delete",
+    "del",
+    "head",
+    "options",
+    "all",
+    "any",
+    "route",
+    "api_route",
+    "add_api_route",
+    "add_route",
+    "add_url_rule",
+    "path",
+    "re_path",
+    "expose",
+    "to",
+    "handle",
+    "handlefunc",
+    "handler",
+    "endpoint",
+    "live",
+    "requestmapping",
+    "getmapping",
+    "postmapping",
+    "putmapping",
+    "patchmapping",
+    "deletemapping",
+    "httpget",
+    "httppost",
+    "httpput",
+    "httppatch",
+    "httpdelete",
+    "httphead",
+    "httpoptions",
+    "mapget",
+    "mappost",
+    "mapput",
+    "mappatch",
+    "mapdelete",
+    "mapmethods",
+];
+
+/// Class-level annotations whose path prefixes every route the class
+/// declares (`@RequestMapping("/users")`, `@Controller('users')`,
+/// `[Route("api/[controller]")]`, JAX-RS `@Path`), and the declarative
+/// clients' own (`@FeignClient(path = …)`, Micronaut `@Client("/x")`,
+/// `@HttpExchange("/x")`).
+pub const HTTP_PREFIX_ANNOTATIONS: &[&str] = &[
+    "RequestMapping",
+    "Path",
+    "Controller",
+    "RestController",
+    "JsonController",
+    "Route",
+    "RoutePrefix",
+    "FeignClient",
+    "Client",
+    "HttpExchange",
+];
+
+/// Method annotations of declarative HTTP clients and the method each
+/// names (`""`: read from a `method` argument): Feign / Spring
+/// `@GetMapping`, Retrofit `@GET`, Micronaut `@Get`, Spring
+/// `@GetExchange`, Refit `[Get]`.
+pub const HTTP_DECLARATIVE_ANNOTATIONS: &[(&str, &str)] = &[
+    ("GetMapping", "GET"),
+    ("PostMapping", "POST"),
+    ("PutMapping", "PUT"),
+    ("PatchMapping", "PATCH"),
+    ("DeleteMapping", "DELETE"),
+    ("RequestMapping", ""),
+    ("GET", "GET"),
+    ("POST", "POST"),
+    ("PUT", "PUT"),
+    ("PATCH", "PATCH"),
+    ("DELETE", "DELETE"),
+    ("HEAD", "HEAD"),
+    ("OPTIONS", "OPTIONS"),
+    ("HTTP", ""),
+    ("Get", "GET"),
+    ("Post", "POST"),
+    ("Put", "PUT"),
+    ("Patch", "PATCH"),
+    ("Delete", "DELETE"),
+    ("Head", "HEAD"),
+    ("Options", "OPTIONS"),
+    ("GetExchange", "GET"),
+    ("PostExchange", "POST"),
+    ("PutExchange", "PUT"),
+    ("PatchExchange", "PATCH"),
+    ("DeleteExchange", "DELETE"),
+    ("HttpExchange", ""),
+];
+
+/// What makes an interface a declarative HTTP client: a class-level
+/// annotation (`@FeignClient`, Micronaut `@Client`, `@HttpExchange`), or
+/// an import of a library whose interfaces are all clients (Retrofit,
+/// Refit).
+pub const HTTP_DECLARATIVE_CLASS_MARKERS: &[&str] =
+    &["FeignClient", "Client", "HttpExchange"];
+pub const HTTP_DECLARATIVE_IMPORTS: &[&str] = &["retrofit2", "Refit"];
+
 /// Libraries that turn a web application into a Lambda handler
 /// (`module.exports.handler = serverless(app)`, `handler = Mangum(app)`):
 /// a deployed handler written in a file importing one is served by the
