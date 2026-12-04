@@ -17,7 +17,7 @@ It was compiled on 2026-10-17 from the `remediate/cross-language` tree (0.11.0 p
 | Layer | Files | What it holds |
 | --- | --- | --- |
 | Language catalogues | [`languages/*.md`](languages/) (46 files, one per registered plugin) | For each language, sections 01–16: what the plugin extracts and how the resolver treats it, with code citations and fixture results, then a summary scorecard. |
-| Framework catalogue | [`frameworks/rules-part-1.md`](frameworks/rules-part-1.md) · [`part-2`](frameworks/rules-part-2.md) · [`part-3`](frameworks/rules-part-3.md) · [`part-4`](frameworks/rules-part-4.md) | Every `RuleSpec` in `crates/cgg-core/src/frameworks/rules.rs` (475 specs at 0.11.0; 507 `RuleSpec`s and 390 distinct ids at 0.13.3), with its triggers, its matching semantics and whether it enumerates entries or only detects the framework. |
+| Framework catalogue | [`frameworks/rules-part-1.md`](frameworks/rules-part-1.md) · [`part-2`](frameworks/rules-part-2.md) · [`part-3`](frameworks/rules-part-3.md) · [`part-4`](frameworks/rules-part-4.md) · [`part-5`](frameworks/rules-part-5.md) · [`part-6`](frameworks/rules-part-6.md) · [`verified-versions`](frameworks/verified-versions.md) | Every `RuleSpec` in `crates/cgg-core/src/frameworks/rules.rs` (475 specs at 0.11.0; 507 `RuleSpec`s and 390 distinct ids at 0.13.3), with its triggers, its matching semantics and whether it enumerates entries or only detects the framework. |
 | Category matrices | [`matrix/01…16-*.md`](matrix/) | One file per feature category. Each has a per-language × per-capability matrix, a ranked **Parity gaps** list, doc corrections and the fixtures run. |
 
 The sixteen categories, and the column labels used in the overview below:

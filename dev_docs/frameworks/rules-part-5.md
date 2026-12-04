@@ -8,6 +8,8 @@ over 38 languages (0.13.4: 507, 390, 36).
 This part lists the 345 pairs added since 0.13.4 and the 18
 pairs whose fields changed; 0 pairs were removed. Parts 1–4
 are otherwise unchanged and still describe every other row.
+Rows added or changed in 0.15.0 and after it are in
+[`rules-part-6.md`](rules-part-6.md).
 
 Columns are those of parts 1–4. Triggers are copied from the source; a
 `<NAME>` value is a named constant. The benchmark-app column is read from
