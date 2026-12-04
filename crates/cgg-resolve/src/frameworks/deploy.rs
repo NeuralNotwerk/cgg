@@ -367,6 +367,7 @@ pub fn add_coverage(
                 | "aura"
                 | "web-xml"
                 | "spring-xml"
+                | "serverless-plugin"
         ) {
             continue;
         }

@@ -2504,7 +2504,42 @@ pub fn resolve(
                     // refusing to say which is not the same as there being
                     // no reference. Record the site so the name
                     // correlation can still see it.
-                    let [cid] = cands.as_slice() else {
+                    // A registrar value written through a module
+                    // (`user.SignIn`) names that module's definition:
+                    // narrow by the owner segment before calling the
+                    // name ambiguous (issue #16).
+                    let narrowed: Vec<CallableId> = match r.receiver_module.as_deref() {
+                        Some(q) if cands.len() > 1 => {
+                            let seg = |s: &str| {
+                                s.rsplit(['.', ':', '/', '\\'])
+                                    .find(|p| !p.is_empty())
+                                    .unwrap_or(s)
+                                    .to_string()
+                            };
+                            let owner = facts
+                                .imports
+                                .iter()
+                                .find(|i| i.alias == q && !i.path.is_empty())
+                                .map(|i| seg(i.path.trim_matches('"')))
+                                .unwrap_or_else(|| seg(q));
+                            cands
+                                .iter()
+                                .copied()
+                                .filter(|id| {
+                                    graph.callables.get(id).is_some_and(|c| {
+                                        c.qualified_name
+                                            .strip_suffix(r.name.as_str())
+                                            .map(|h| h.trim_end_matches(['.', ':', '/', '\\']))
+                                            .is_some_and(|h| !h.is_empty() && seg(h) == owner)
+                                    })
+                                })
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    let cands: &[CallableId] =
+                        if narrowed.len() == 1 { &narrowed } else { cands.as_slice() };
+                    let [cid] = cands else {
                         out.unresolved.push(AuditUnresolvedCall::new(
                             Some(src),
                             facts.file,

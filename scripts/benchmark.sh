@@ -523,7 +523,7 @@ APPS=(
     "app-waifuvault-tsed|https://github.com/waifuvault/WaifuVault.git|express,fiber,go-testing,node-event-emitter,tsed,vitest,~go-encoding,~go-runtime,~go-signal,~net-http,nextjs,~react,~react-hooks,~socket-io,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
     "app-certd-midway|https://github.com/certd/certd.git|jest,koa,midway,mocha,node-event-emitter,node-test,vitest,~bash-dispatch,~go-encoding,~go-runtime,~java-closeable,~java-runtime,~java-serialization,~net-http,~typeorm-listeners,~typeorm-subscribers,~vue"
     "app-cromwell-typegraphql|https://github.com/CromwellCMS/Cromwell.git|jest,nestjs,react,type-graphql,~apollo-server,~fastify,nextjs,~react-hooks,~typeorm-listeners,~typeorm-subscribers,~worker-threads"
-    "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,express,hocuspocus,hocuspocus-lifecycle,koa,node-event-emitter,react,sequelize-typescript,socket-io,vitest,~react-hooks"
+    "app-outline-sequelize|https://github.com/outline/outline.git|bullmq,hocuspocus,hocuspocus-lifecycle,koa,node-event-emitter,react,sequelize-typescript,socket-io,vitest,~react-hooks"
     "app-kresus-typeorm|https://github.com/kresusapp/kresus.git|js-test-globals,node-event-emitter,react,typeorm-subscribers,~express,~py-argparse,~react-hooks,~typeorm-listeners"
     "app-shoot-typeorm|https://github.com/MaddyUnderStars/shoot.git|bullmq,express,node-event-emitter,typeorm-listeners,vitest,~typeorm-subscribers"
     "app-workadventure-phaser|https://github.com/workadventure/workadventure.git|electron,express,node-event-emitter,node-test,phaser,playwright,vitest,~svelte"
@@ -652,6 +652,7 @@ APPS=(
     "app-terraformmcp-mcpgo|https://github.com/hashicorp/terraform-mcp-server.git|go-testing,mcp-go-hooks,mcp-go-sdk,net-http,~cobra,~go-encoding,~go-runtime,~go-signal,~mcp-go,~mcp-go-sdk-middleware"
     "app-mayfly-eino|https://github.com/dromara/mayfly-go.git|eino,go-encoding,go-testing,gorm,net-http,vitest,~cobra,~eino-graph,~eino-hooks,~gin,~go-runtime,~go-signal,~gorilla-mux,~grpc-go,~mcp-go,~mcp-go-hooks,~robfig-cron,~vue"
     "app-cozestudio-eino|https://github.com/coze-dev/coze-studio.git|eino,eino-graph,eino-hooks,go-encoding,go-testing,gorm,hertz,nats,node-event-emitter,react,sarama,testify-suite,vitest,~go-runtime,~go-signal,~net-http,~react-hooks"
+    "app-gitea-macaron|https://github.com/go-gitea/gitea.git|go-encoding,go-testing,macaron,prometheus-collector"
     "app-superset-fab|https://github.com/apache/superset.git|celery,click,flask,flask-appbuilder,mcp-python,pytest,sqlalchemy-events"
     "app-quokka-flaskadmin|https://github.com/quokkaproject/quokka.git|click,flask,flask-admin"
 )

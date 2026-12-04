@@ -575,6 +575,38 @@ fn route_for(call: Node, source: &[u8]) -> String {
     String::new()
 }
 
+/// The route a chained registration inherits from a registrar call in
+/// its receiver: Macaron's `m.Combo("/keys").Get(h).Post(h2)`, a
+/// `router.route("/x").get(h)`. Only through registrar verbs, and at
+/// most four calls deep.
+fn receiver_route(ctx: &crate::ExtractCtx<'_>, call: Node, source: &[u8]) -> String {
+    let mut cur = call;
+    for _ in 0..4 {
+        let Some(callee) = callee_of(cur) else { break };
+        let Some(recv) = ["operand", "object", "receiver", "value"]
+            .iter()
+            .find_map(|f| callee.child_by_field_name(f))
+        else {
+            break;
+        };
+        if !recv.kind().contains("call") {
+            break;
+        }
+        let verb = callee_of(recv)
+            .and_then(|c| c.utf8_text(source).ok())
+            .map(|t| last_segment(t.trim()).to_string())
+            .unwrap_or_default();
+        if verb.is_empty() || !ctx.is_registrar_verb(&verb) {
+            break;
+        }
+        if let Some(s) = string_arg_of(recv, source) {
+            return s;
+        }
+        cur = recv;
+    }
+    String::new()
+}
+
 /// The route identity a call carries, for plugins that do their own
 /// argument walking and only need this part.
 pub(crate) fn route_of(call: Node, source: &[u8]) -> String {
@@ -629,7 +661,10 @@ pub(crate) fn capture(
     let Some(args) = arguments_of(call) else {
         return out;
     };
-    let route = route_for(call, source);
+    let mut route = route_for(call, source);
+    if route.is_empty() {
+        route = receiver_route(ctx, call, source);
+    }
     let mut seen_first_string = false;
     let arg_count = {
         let mut c = args.walk();
@@ -1384,6 +1419,19 @@ fn collect_value_refs(
     if simple.is_empty() || !simple.starts_with(|c: char| c.is_alphabetic() || c == '_') {
         return;
     }
+    // The qualifier the handler was written through (`user` of
+    // `user.SignIn`, Go's package): same-named handlers of several
+    // packages are told apart by it (issue #16). A self reference names
+    // no module.
+    let qualifier = text
+        .trim_start_matches(&[':', '&', '$'][..])
+        .strip_suffix(simple)
+        .map(|q| q.trim_end_matches(['.', ':', '\\', '>', '-']))
+        .filter(|q| {
+            !q.is_empty()
+                && !matches!(*q, "this" | "self" | "Self" | "static" | "cls" | "super")
+        })
+        .map(str::to_string);
     out.push(RefRecord {
         property_read: false,
         arg_labels: Vec::new(),
@@ -1409,7 +1457,7 @@ fn collect_value_refs(
         route: route.to_string(),
         kwargs: Vec::new(),
         retyped_receiver: false,
-        receiver_module: None,
+        receiver_module: qualifier,
         name_arg: String::new(),
         slot: String::new(),
     });

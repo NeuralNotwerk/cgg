@@ -37,6 +37,7 @@ pub mod jinja;
 pub mod jsp_tags;
 pub mod lombok;
 pub mod salesforce;
+pub mod serverless_plugins;
 pub mod shared_state;
 pub mod spring;
 
@@ -82,11 +83,13 @@ pub fn detect(
         &[],
         &[],
         &cgg_lang::spring::SpringConfig::default(),
+        &[],
     )
 }
 
 /// [`detect`], plus the Lambda handlers the deployment `templates` name
 /// (`cgg_lang::deploy`).
+#[allow(clippy::too_many_arguments)]
 pub fn detect_with_templates(
     graph: &Graph,
     facts: &[FileFacts],
@@ -95,6 +98,7 @@ pub fn detect_with_templates(
     markup: &[salesforce::MarkupDoc],
     ng_templates: &[cgg_lang::angularjs::Template],
     spring_cfg: &cgg_lang::spring::SpringConfig,
+    sls_manifests: &[serverless_plugins::Manifest],
 ) -> FrameworkOutcome {
     let mut all: Vec<FrameworkRule> = user_rules.to_vec();
     all.extend(rules::builtin());
@@ -246,6 +250,7 @@ pub fn detect_with_templates(
     // Servlets, filters, listeners, beans and interceptors named in XML.
     entries.extend(spring::xml_entries(graph, facts, spring_cfg));
     entries.extend(csharp_di::entries(graph, facts));
+    entries.extend(serverless_plugins::entries(graph, facts, sls_manifests));
 
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);
@@ -3474,6 +3479,36 @@ fn match_registrars(
             {
                 continue;
             }
+            // A route group's own closure (`m.Group("/x", func() { … },
+            // mw)`) runs once at setup to register the routes inside it;
+            // only the group's other arguments serve requests.
+            if is_value
+                && (r.name.starts_with("handler_at_")
+                    || r.name.starts_with("closure_at_"))
+                && rules::builder_verbs(&rule.id, &rule.language)
+                    .iter()
+                    .any(|b| b.eq_ignore_ascii_case(verb))
+            {
+                continue;
+            }
+            // A handler factory (Macaron's `bindIgnErr(Form{})`,
+            // `context.RepoRef()`): the wrapper descent records the call's
+            // own callee as the target when it wraps no handler value, at
+            // the byte where the walker recorded the call itself. Under a
+            // rule whose handlers are values, that callee runs once at
+            // setup and is not an entry.
+            if is_value
+                && rules::registrar_calls_are_factories(&rule.id, &rule.language)
+                && f.references.iter().any(|c| {
+                    c.site_byte == r.site_byte
+                        && c.name == r.name
+                        && !c.value_ref
+                        && c.receiver_hint != VALUE_REF_HINT
+                        && c.receiver_hint != STRING_REF_HINT
+                })
+            {
+                continue;
+            }
             // A DSL whose verbs are only ever called on an implicit
             // receiver (Ktor's `get("/x") { … }` inside `routing`): a call
             // through a receiver (`client.get`, `bus.on`) is something else.
@@ -3489,6 +3524,49 @@ fn match_registrars(
             {
                 continue;
             }
+            // A router that takes handlers positionally (Express, Koa) never
+            // takes one under an option key: `client.post("/x", { url:
+            // url.trim() })` is an HTTP client's request body.
+            if !r.slot.is_empty()
+                && rules::handlers_are_positional(&rule.id, &rule.language)
+            {
+                continue;
+            }
+            // Outside the framework's own files, a verb every HTTP client
+            // shares counts only through a router-like receiver.
+            let tokens = rules::router_receiver_tokens(&rule.id, &rule.language);
+            if !receiverless
+                && !tokens.is_empty()
+                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            {
+                let recv = r
+                    .context
+                    .rsplit_once('.')
+                    .map(|(h, _)| h)
+                    .unwrap_or("")
+                    .rsplit(['.', ':'])
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !recv.is_empty() && !tokens.iter().any(|t| recv.contains(t)) {
+                    continue;
+                }
+            }
+            // In a test file a receiver-qualified route verb is usually a
+            // test client's request (`server.get("/api/x", user)` through
+            // supertest or a test-server helper), not a route: there it
+            // counts only where the file carries the rule's own evidence
+            // (a test building `express()` imports Express).
+            if !receiverless
+                && rules::test_files_need_evidence(&rule.id, &rule.language)
+                && graph
+                    .files
+                    .get(&f.file)
+                    .is_some_and(|fr| fr.test_role.is_some())
+                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            {
+                continue;
+            }
             // A rule naming the receiver (`server.resource`,
             // `ipcMain.handle`) has had it confirmed: that is the
             // corroboration, not the route.
@@ -3496,6 +3574,8 @@ fn match_registrars(
                 && r.route.is_empty()
                 && !receiverless
                 && !names_receiver(rule, &r.context)
+                && !(rules::routeless_in_framework_files(&rule.id, &rule.language)
+                    && evidence.file_carries(&rule.id, &rule.language, f.file))
             {
                 continue;
             }
@@ -3598,7 +3678,16 @@ fn match_registrars(
                 // otherwise (in Clojure the "enclosing owner" is the
                 // namespace, so `(get m id)` inside a defn would bind
                 // to the namespace's `id`).
-                let id = if rule.handler_on_enclosing_owner {
+                // A handler written through a module (`user.SignIn`) is
+                // that module's, before any same-named local or by-name
+                // reading (issue #16).
+                let qualified = r
+                    .receiver_module
+                    .as_deref()
+                    .and_then(|q| index.by_qualifier(graph, f, q, &r.name));
+                let id = if qualified.is_some() {
+                    qualified
+                } else if rule.handler_on_enclosing_owner {
                     handler_on_enclosing_owner(graph, index, f.file, r.site_byte, &r.name)
                 } else {
                     None
@@ -4236,6 +4325,43 @@ impl NameIndex {
             owners_by_method,
             by_stem_method,
         }
+    }
+
+    /// The one definition of `name` whose owner (the segment before its
+    /// name in the qualified name: a Go package, a module, a class) is
+    /// what `qualifier` names. An import aliasing the qualifier names its
+    /// path's last segment instead (`userSetting` of
+    /// `userSetting ".../routers/user/setting"` is `setting`). `None`
+    /// when no definition, or several, match.
+    fn by_qualifier(
+        &self,
+        graph: &Graph,
+        f: &FileFacts,
+        qualifier: &str,
+        name: &str,
+    ) -> Option<CallableId> {
+        let seg = |s: &str| -> String {
+            s.rsplit(['.', ':', '/', '\\'])
+                .find(|p| !p.is_empty())
+                .unwrap_or(s)
+                .to_string()
+        };
+        let owner = f
+            .imports
+            .iter()
+            .find(|i| i.alias == qualifier && !i.path.is_empty())
+            .map(|i| seg(i.path.trim_matches('"')))
+            .unwrap_or_else(|| seg(qualifier));
+        let mut found = self.by_simple.get(name)?.iter().filter(|(_, id)| {
+            graph.callables.get(id).is_some_and(|c| {
+                c.qualified_name
+                    .strip_suffix(name)
+                    .map(|h| h.trim_end_matches(['.', ':', '/', '\\']))
+                    .is_some_and(|h| !h.is_empty() && seg(h) == owner)
+            })
+        });
+        let (_, one) = found.next()?;
+        found.next().is_none().then_some(*one)
     }
 
     /// Resolve a bare name, preferring a definition in the registering

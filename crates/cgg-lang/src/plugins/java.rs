@@ -328,7 +328,9 @@ impl<'a> JavaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
-            "local_variable_declaration" => {
+            // A class field types its name like a local: `private final
+            // Svc svc;` makes `svc.run()` a call of `Svc.run` (issue #18).
+            "local_variable_declaration" | "field_declaration" => {
                 self.record_local_type(node);
                 self.walk_children(node);
                 return;

@@ -3107,6 +3107,35 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // Macaron (gopkg.in/macaron.v1 and Gitea's fork, issue #16):
+        // `m.Get("/x", mw…, h)`, `m.Combo("/x", mw…).Get(h).Post(h)`,
+        // `m.Group("/x", func() { … }, mw…)`, `m.NotFound(h)`. A handler
+        // factory (`bindIgnErr(Form{})`, a call returning the handler)
+        // runs at setup: only its returned closure serves requests.
+        id: "macaron",
+        language: "go",
+        kind: TrustKind::Network,
+        detect: &[
+            "gopkg.in/macaron.v1",
+            "gitea.com/macaron/macaron",
+            "github.com/go-macaron/macaron",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "Get", "Post", "Put", "Delete", "Patch", "Head", "Options", "Any", "Route",
+            "Combo", "Group", "NotFound", "Use",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "chi",
         language: "go",
         kind: TrustKind::Network,
@@ -25695,10 +25724,70 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
     }
 }
 
+/// Rules whose handlers are passed as values, so a call written as a
+/// registrar argument is a factory run at setup (`m.Post("/x",
+/// bindIgnErr(Form{}), h)`), never the request handler itself.
+pub fn registrar_calls_are_factories(id: &str, language: &str) -> bool {
+    matches!((id, language), ("macaron", "go"))
+}
+
+/// Rules whose registrations often carry no route of their own (an empty
+/// `""` inside a group, `m.Use(mw)`, `m.NotFound(h)`) through a receiver
+/// no rule names: a route-less ambiguous verb counts in a file carrying
+/// the rule's own evidence.
+pub fn routeless_in_framework_files(id: &str, language: &str) -> bool {
+    matches!((id, language), ("macaron", "go"))
+}
+
+/// Registrar verbs whose closure argument builds routes at setup rather
+/// than serving a request (Macaron's `m.Group("/x", func() { … }, mw)`):
+/// their other arguments are handlers, the closure is not.
+pub fn builder_verbs(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("macaron", "go") => &["Group"],
+        _ => &[],
+    }
+}
+
 /// Rules whose registrar verbs are DSL calls on an implicit receiver:
 /// a call written through a receiver is never one of them.
 pub fn registrars_bare_only(id: &str, language: &str) -> bool {
     matches!((id, language), ("ktor", "kotlin"))
+}
+
+/// Rules whose handlers are only ever positional arguments: a value
+/// passed under an option key or label is not one of their handlers.
+pub fn handlers_are_positional(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("express" | "restify" | "polka", "javascript" | "typescript")
+    )
+}
+
+/// For a rule whose verbs are every HTTP client's verbs too (`post`,
+/// `get`): in a file carrying none of the rule's evidence, a call through
+/// a receiver counts only when the receiver's name holds one of these
+/// (`app`, `adminRouter`, `membersApp`), never an API client's (`client`,
+/// `http`, `axios`).
+pub fn router_receiver_tokens(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("express" | "restify" | "polka", "javascript" | "typescript") => {
+            &["app", "router", "route", "server", "api"]
+        }
+        _ => &[],
+    }
+}
+
+/// Rules whose receiver-qualified route verbs in a test file are a test
+/// client's requests unless the file carries the rule's own evidence.
+pub fn test_files_need_evidence(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        (
+            "express" | "koa" | "fastify" | "hapi" | "restify" | "polka",
+            "javascript" | "typescript"
+        )
+    )
 }
 
 pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
@@ -25708,6 +25797,9 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             "mcp-go" | "mcp-go-hooks" | "mcp-go-sdk" | "mcp-go-sdk-middleware",
             "go"
         ) | ("starlette", "python")
+            // `x.Get("/x", h)` is every Go router's (and cache's) verb: a
+            // Macaron route only in a file importing Macaron.
+            | ("macaron", "go")
             | ("angularjs", "javascript" | "typescript")
             // `x.on("event", …)` is every emitter's verb: a Socket.IO or
             // SignalR handler only in a file importing the library.

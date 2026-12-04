@@ -997,7 +997,9 @@ fn declaration_narrowing_never_leaves_only_the_caller() {
         ),
         (
             "s/impl/Impl.java",
-            "package s.impl;\nimport m.Mapper;\nimport s.Service;\npublic class Impl implements Service {\n  private Mapper mapper;\n  public void del(Long id) { mapper.del(id); }\n}\n",
+            // `mapper` is declared nowhere in the tree (a base's field), so
+            // the call is a by-name guess.
+            "package s.impl;\nimport m.Mapper;\nimport s.Service;\npublic class Impl implements Service {\n  public void del(Long id) { mapper.del(id); }\n}\n",
         ),
     ]);
     let mut out: Vec<&str> = edges
@@ -1099,13 +1101,22 @@ fn a_variable_named_like_an_imported_package_is_no_module_alias() {
             "package g.ui;\nimport g.preferences.GuiPreferences;\npublic class View { private GuiPreferences preferences; void init() { preferences.getAi(); } }\n",
         ),
     ]);
+    // The field's declared type (issue #18) types the receiver: the call
+    // reaches the declaration `GuiPreferences` inherits, never `high`.
     assert_eq!(
         conf(
             &edges,
             "g.ui.View.init",
-            "l.preferences.JabRefCliPreferences.getAi"
+            "l.preferences.CliPreferences.getAi"
         ),
         medium(),
+        "{edges:#?}"
+    );
+    assert!(
+        edges
+            .iter()
+            .filter(|e| e.src == "g.ui.View.init")
+            .all(|e| e.confidence != "high"),
         "{edges:#?}"
     );
     // Nor when the imported package is the implementation's own.

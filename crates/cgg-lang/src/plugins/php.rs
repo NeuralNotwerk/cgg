@@ -85,6 +85,66 @@ impl<'a> PhpWalker<'a> {
         }
     }
 
+    /// `private Svc $realm;` and a promoted constructor parameter
+    /// (`__construct(private Svc $realm)`) in the body of the class
+    /// `node`: each typed property, as a `$this-><name>` local type of
+    /// each of the class's own methods (see `super::record_member_fields`),
+    /// so `$this->realm->m()` is typed by the property's declaration.
+    fn record_member_fields(&mut self, node: Node, first_def: usize) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let typed = |n: Node| {
+            n.child_by_field_name("type")
+                .and_then(|t| super::field_type("php", self.text(t), &[]))
+        };
+        let prop_name = |n: Node| {
+            let t = self.text(n);
+            t.strip_prefix('$').unwrap_or(t).to_string()
+        };
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut c = body.walk();
+        for member in body.named_children(&mut c) {
+            match member.kind() {
+                "property_declaration" => {
+                    let Some(ty) = typed(member) else {
+                        continue;
+                    };
+                    let mut mc = member.walk();
+                    for el in member
+                        .named_children(&mut mc)
+                        .filter(|n| n.kind() == "property_element")
+                    {
+                        if let Some(n) = el.child_by_field_name("name") {
+                            fields.push((prop_name(n), ty.clone()));
+                        }
+                    }
+                }
+                "method_declaration" => {
+                    let Some(params) = member.child_by_field_name("parameters") else {
+                        continue;
+                    };
+                    let mut pc = params.walk();
+                    for p in params
+                        .named_children(&mut pc)
+                        .filter(|n| n.kind() == "property_promotion_parameter")
+                    {
+                        if let (Some(ty), Some(n)) =
+                            (typed(p), p.child_by_field_name("name"))
+                        {
+                            fields.push((prop_name(n), ty));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let owner = self.scope.join("::");
+        super::record_member_fields(
+            self.facts, first_def, &owner, "::", "$this->", &fields,
+        );
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "namespace_use_declaration" | "namespace_definition" => {
@@ -161,7 +221,9 @@ impl<'a> PhpWalker<'a> {
                 self.bases.push(bases);
                 if !name.is_empty() {
                     self.scope.push(name);
+                    let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    self.record_member_fields(node, first_def);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);

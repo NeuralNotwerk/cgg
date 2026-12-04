@@ -702,6 +702,26 @@ pub fn propagate_types_with_returns(
     );
 }
 
+/// The prefix a plugin records a class's typed fields under, per method
+/// (`plugins::record_member_fields`), for languages other than Python
+/// and JS/TS (which have their own `self.`/`this.` handling).
+fn member_field_prefix(language: &str) -> Option<&'static str> {
+    match language {
+        "dart" | "groovy" | "scala" => Some("this."),
+        "swift" => Some("self."),
+        "php" => Some("$this->"),
+        _ => None,
+    }
+}
+
+/// Whether a bare name in a method reaches a field of its class where no
+/// local or parameter of the name is in scope (`realm.doImport()` for
+/// `this.realm.doImport()`). Not PHP, whose fields are only ever reached
+/// through `$this->`.
+fn bare_name_reaches_field(language: &str) -> bool {
+    matches!(language, "dart" | "groovy" | "scala" | "swift" | "cpp")
+}
+
 /// [`propagate_types_with_returns`] plus class fields, so
 /// `kernel->streams->printf()` rewrites to receiver `StreamOutput`.
 ///
@@ -754,6 +774,15 @@ pub fn propagate_types_with_fields(
     let zig = facts.language == "zig";
     let kotlin = facts.language == "kotlin";
     let js = matches!(facts.language.as_str(), "javascript" | "typescript");
+    // How a receiver names a field of the calling method's own class, in
+    // the languages whose plugins record each class's typed fields per
+    // method (`plugins::record_member_fields`).
+    let member_prefix = member_field_prefix(&facts.language);
+    let bare_fields = bare_name_reaches_field(&facts.language);
+    // The file's value bindings, for "does a local or parameter of the
+    // calling method hide the field of that name?" (built on first use).
+    let file_locals: std::cell::OnceCell<crate::scope::FileLocals> =
+        std::cell::OnceCell::new();
     let param_store: Vec<(u32, String, String)> = facts
         .definitions
         .iter()
@@ -801,7 +830,9 @@ pub fn propagate_types_with_fields(
     for lt in &facts.local_types {
         // A TypeScript class field (`this.repo`), recorded per method of
         // its class by the plugin: read like a Python `self.` field.
-        if js && lt.var_name.starts_with("this.") {
+        if js && lt.var_name.starts_with("this.")
+            || member_prefix.is_some_and(|p| lt.var_name.starts_with(p))
+        {
             self_field_map
                 .insert((lt.scope_byte, lt.var_name.as_str()), lt.type_name.as_str());
             continue;
@@ -1225,7 +1256,10 @@ pub fn propagate_types_with_fields(
         // Special-case `self.<field>` BEFORE the dot/colon filter
         // below — the field's type comes from the per-method scoped
         // self_field_map populated by the Rust and Python extractors.
-        if rh.starts_with("self.") || (js && rh.starts_with("this.")) {
+        if rh.starts_with("self.")
+            || (js && rh.starts_with("this."))
+            || member_prefix.is_some_and(|p| rh.starts_with(p))
+        {
             if let Some(enc) = enclosing_def(facts, rref.site_byte)
                 && let Some(&ty) = self_field_map.get(&(enc.start_byte, rh))
                 && (!js || return_types.ts_classes.field_call_typable(ty, &rref.name))
@@ -1349,6 +1383,50 @@ pub fn propagate_types_with_fields(
             // `CacheRequest?` is a `CacheRequest` once the call is made.
             rewrites.push((i, ty.trim_end_matches('?').to_string()));
             continue;
+        }
+
+        // A bare name of a field of the calling method's class
+        // (`realm.doImport()` meaning `this.realm.doImport()`), in the
+        // languages where a bare name reaches a field: the field's
+        // declared type, unless a local or parameter the calling method
+        // declares binds the name at the site. Untyped parameters and
+        // locals are in the plugin's locals table; typed parameters were
+        // read by Strategy 1 above.
+        if bare_fields && let Some(enc) = enclosing {
+            let ty = if cpp {
+                crate::names::owner_from_qn(&enc.qualified_name)
+                    .and_then(|owner| {
+                        fields.get(owner.rsplit("::").next().unwrap_or(owner))
+                    })
+                    .and_then(|of| of.get(rh))
+                    .filter(|t| t.starts_with(char::is_uppercase))
+                    .map(String::as_str)
+            } else {
+                member_prefix.and_then(|p| {
+                    self_field_map
+                        .get(&(enc.start_byte, format!("{p}{rh}").as_str()))
+                        .copied()
+                })
+            };
+            let hidden = || {
+                file_locals
+                    .get_or_init(|| crate::scope::FileLocals::build(facts))
+                    .binding_decl_at(rh, rref.site_byte)
+                    .is_some_and(|b| {
+                        b.start >= enc.start_byte || b.decl >= enc.start_byte
+                    })
+                    || facts.local_types.iter().any(|lt| {
+                        lt.var_name == rh
+                            && enc.start_byte <= lt.scope_byte
+                            && lt.scope_byte < enc.end_byte
+                    })
+            };
+            if let Some(ty) = ty
+                && !hidden()
+            {
+                rewrites.push((i, ty.to_string()));
+                continue;
+            }
         }
 
         // Strategy 3: explicit local variable type declarations. C++ looks

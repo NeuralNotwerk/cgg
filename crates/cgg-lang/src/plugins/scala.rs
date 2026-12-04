@@ -80,6 +80,32 @@ impl<'a> ScalaWalker<'a> {
     fn text(&self, n: Node) -> &str {
         n.utf8_text(self.source).unwrap_or("")
     }
+    /// The typed members (`val realm: Svc`, `class A(realm: Svc)`) of the
+    /// class `node` (`ClassFieldDecl`s recorded since `first_field`), as
+    /// `this.<field>` local types of each of its own methods (see
+    /// `super::record_member_fields`). A bare `realm` in a method reaches
+    /// the member where no local or parameter of the name is in scope.
+    fn record_member_fields(&mut self, node: Node, first_def: usize, first_field: usize) {
+        let owner = self.scope.join("::");
+        let header_end = node
+            .child_by_field_name("body")
+            .map_or(node.end_byte(), |b| b.start_byte());
+        let header = std::str::from_utf8(&self.source[node.start_byte()..header_end])
+            .unwrap_or("");
+        let params = super::header_type_params(header);
+        let fields: Vec<(String, String)> = self.facts.class_fields[first_field..]
+            .iter()
+            .filter(|f| f.class_qn == owner)
+            .filter_map(|f| {
+                super::field_type("scala", &f.type_name, &params)
+                    .map(|t| (f.field_name.clone(), t))
+            })
+            .collect();
+        super::record_member_fields(
+            self.facts, first_def, &owner, "::", "this.", &fields,
+        );
+    }
+
     fn qn(&self, simple: &str) -> String {
         if self.scope.is_empty() {
             simple.to_string()
@@ -179,10 +205,13 @@ impl<'a> ScalaWalker<'a> {
                 if !name.is_empty() {
                     self.scope.push(name);
                     self.bases.push(class_bases.clone());
+                    let first_def = self.facts.definitions.len();
+                    let first_field = self.facts.class_fields.len();
                     if node.kind() == "class_definition" {
                         self.record_primary_constructor(node);
                     }
                     self.walk_children(node);
+                    self.record_member_fields(node, first_def, first_field);
                     self.bases.pop();
                     self.scope.pop();
                 } else {
