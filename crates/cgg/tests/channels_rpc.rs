@@ -519,3 +519,32 @@ export class Room extends DurableObject {
     ]);
     assert_eq!(channel_count(&e, "workers-rpc"), 0, "{e:#?}");
 }
+
+/// Durable Functions' verbs are common words: written receiver-qualified
+/// (`app.entity`), they never claim another library's `schema.Entity(…)`,
+/// whose method options keep their own names.
+#[test]
+fn a_receiver_qualified_verb_does_not_claim_another_receiver() {
+    let (edges, entries) = run(&[(
+        "src/schema.ts",
+        r#"import { schema } from "normalizr";
+export const T = new schema.Entity("tables", {}, {
+  processStrategy({ ...table }: any) { return helper(table); },
+});
+function helper(t: any) { return t; }
+"#,
+    )]);
+    assert!(
+        edges
+            .iter()
+            .any(|(s, d, _, _)| s == "processStrategy" && d == "helper"),
+        "{edges:?}"
+    );
+    assert!(
+        !edges
+            .iter()
+            .any(|(s, _, _, _)| s.starts_with("handler_at_")),
+        "{edges:?}"
+    );
+    assert!(entries.is_empty(), "{entries:?}");
+}

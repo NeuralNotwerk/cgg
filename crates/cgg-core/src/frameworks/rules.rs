@@ -10179,9 +10179,11 @@ pub const SPECS: &[RuleSpec] = &[
         // capture had to learn to descend into one. Durable Functions'
         // `df.app.activity("name", { handler })` likewise.
         registrars: &[
-            "activity",
-            "orchestration",
-            "entity",
+            // Durable Functions' verbs are common words (`schema.Entity`):
+            // only through `app.` (`df.app.activity("name", { handler })`).
+            "app.activity",
+            "app.orchestration",
+            "app.entity",
             "http",
             "timer",
             "storageBlob",
@@ -10209,9 +10211,11 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
-            "activity",
-            "orchestration",
-            "entity",
+            // Durable Functions' verbs are common words (`schema.Entity`):
+            // only through `app.` (`df.app.activity("name", { handler })`).
+            "app.activity",
+            "app.orchestration",
+            "app.entity",
             "http",
             "timer",
             "storageBlob",

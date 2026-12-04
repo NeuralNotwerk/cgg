@@ -1012,7 +1012,11 @@ pub fn key_segments(path: &str) -> (bool, Vec<&str>) {
 static ROUTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^([\w.$-]+)\(\s*["'`]?(.*?)["'`]?\s*\)$"#).unwrap());
 static EVIDENCE_METHODS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\bmethods?\s*[:=]\s*\[?\s*(?:\w+\.)*["']?(\w+)["']?\s*(,)?"#)
+    // A list or tuple (`["POST"]`, `("GET",)`); group 2 is a second
+    // method, a trailing comma (a one-element tuple) is not.
+    Regex::new(
+        r#"(?i)\bmethods?\s*[:=]\s*[\[(]?\s*(?:\w+\.)*["']?(\w+)["']?\s*(,\s*(?:\w+\.)*["']?\w)?"#,
+    )
         .unwrap()
 });
 
@@ -1316,6 +1320,30 @@ fn jaxrs_methods(body: Node, src: &[u8], out: &mut Vec<ViewRef>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn evidence_method_reads_lists_and_one_element_tuples() {
+        assert_eq!(
+            evidence_method(r#"expose("/x", methods=("GET",))"#),
+            Some("GET")
+        );
+        assert_eq!(
+            evidence_method(r#"route("/x", methods=["POST"])"#),
+            Some("POST")
+        );
+        assert_eq!(
+            evidence_method(r#"route("/x", methods=("GET", "POST"))"#),
+            None
+        );
+        assert_eq!(
+            evidence_method(r#"route("/x", methods=['GET','PUT'])"#),
+            None
+        );
+        assert_eq!(
+            evidence_method("RequestMapping(method = RequestMethod.POST)"),
+            Some("POST")
+        );
+    }
+
     use super::*;
 
     fn t(e: &str) -> Option<String> {

@@ -439,6 +439,39 @@ impl<'a> ExtractCtx<'a> {
         !any_rule
     }
 
+    /// Whether `context` names a verb that the language's rules write only
+    /// receiver-qualified (`app.entity`, never a bare `entity`) through a
+    /// receiver none of them writes: `schema.Entity(…)` is not Durable
+    /// Functions' `df.app.entity(…)`. A user verb or a bare form of the
+    /// verb in any rule admits it as before.
+    pub fn verb_needs_its_receiver(&self, context: &str) -> bool {
+        let Some((paths, bare)) = builtin_registrar_paths_for(self.language) else {
+            return false;
+        };
+        let verb = context
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(context)
+            .to_ascii_lowercase();
+        if bare.contains(&verb) || self.extra_verbs.contains(&verb) {
+            return false;
+        }
+        let tail = |p: &String| {
+            p.strip_suffix(verb.as_str())
+                .is_some_and(|head| head.ends_with(['.', ':']))
+        };
+        if !paths.iter().any(tail) {
+            return false;
+        }
+        let lower = context.to_ascii_lowercase();
+        !paths.iter().any(|p| {
+            lower == *p
+                || lower
+                    .strip_suffix(p.as_str())
+                    .is_some_and(|head| head.ends_with(['.', ':']))
+        })
+    }
+
     /// Whether `context`, a call written through a receiver, matches a
     /// receiver-qualified registrar some rule of the language writes
     /// (`app.get`, `Lambda.run`), never a bare verb alone.
