@@ -998,3 +998,34 @@ export function untyped(srv: any) {
         .collect();
     assert_eq!(routes, want);
 }
+
+#[test]
+fn stream_and_child_process_events_are_not_socket_io_handlers() {
+    // A test helper importing socket.io-client also spawns a process and
+    // opens a database client: their `on("data")`, `on("exit")` and
+    // `on("end")` are Node's, not Socket.IO's.
+    let routes = entry_routes(
+        &[(
+            "utils.ts",
+            r#"import { spawn } from "node:child_process";
+import { io } from "socket.io-client";
+
+export function run(cmd: string) {
+  const child = spawn(cmd);
+  child.stdout.on("data", (d) => d.toString());
+  child.on("exit", (code) => code);
+  const client = makeClient();
+  client.on("end", () => {});
+  const ws = io("http://x");
+  ws.on("on_asset_update", (a) => a);
+}
+"#,
+        )],
+        "socket-io",
+    );
+    let want: BTreeSet<String> = ["on(\"on_asset_update\")"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(routes, want);
+}

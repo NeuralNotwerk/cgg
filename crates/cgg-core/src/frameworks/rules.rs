@@ -28218,10 +28218,11 @@ pub fn foreign_receiver_modules(id: &str, language: &str) -> &'static [&'static 
     }
 }
 
-/// Events only Node's core servers emit: a rule sharing `on` with them
-/// does not take a handler registered for one, even through an untyped
-/// receiver (`server.on("upgrade", …)`). `connection`, `close` and
-/// `error` are Socket.IO's too, so they stay.
+/// Events only Node's core servers, streams and child processes emit: a
+/// rule sharing `on` with them does not take a handler registered for one,
+/// even through an untyped receiver (`server.on("upgrade", …)`,
+/// `child.stdout.on("data", …)`, `child.on("exit", …)`). `connection`,
+/// `close` and `error` are Socket.IO's too, so they stay.
 pub fn foreign_routes(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("socket-io", "javascript" | "typescript") => &[
@@ -28234,6 +28235,15 @@ pub fn foreign_routes(id: &str, language: &str) -> &'static [&'static str] {
             "dropRequest",
             "secureConnection",
             "tlsClientError",
+            "data",
+            "end",
+            "exit",
+            "finish",
+            "drain",
+            "readable",
+            "spawn",
+            "pipe",
+            "unpipe",
         ],
         _ => &[],
     }
