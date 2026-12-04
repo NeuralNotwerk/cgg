@@ -91,6 +91,64 @@ fn shape_a_java_spring_mapping_keeps_its_route() {
 }
 
 #[test]
+fn spring_autowired_constructor_is_a_lifecycle_entry() {
+    let tmp = TempDir::new().unwrap();
+    // This is inferred from the explicit injection annotation. cgg does not
+    // observe component scanning, bean registration, active profiles or
+    // conditional configuration, so only the annotated callable is rooted.
+    write(
+        tmp.path(),
+        "src/main/java/demo/Service.java",
+        "package demo;\n\
+         import org.springframework.beans.factory.annotation.Autowired;\n\
+         class Service {\n\
+         \x20 @Autowired Service() { boot(); }\n\
+         \x20 private void boot() {}\n\
+         \x20 private void unused() {}\n\
+         }\n\
+         class Unmanaged {\n\
+         \x20 Unmanaged() { unrelated(); }\n\
+         \x20 private void unrelated() {}\n\
+         }\n",
+    );
+    write(
+        tmp.path(),
+        "src/main/java/demo/Lookalike.java",
+        "package demo;\n\
+         @interface Autowired {}\n\
+         class Lookalike {\n\
+         \x20 @Autowired Lookalike() { fake(); }\n\
+         \x20 private void fake() {}\n\
+         }\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(
+        g.contains("lifecycle::spring-di::") && g.contains("Service.Service"),
+        "{g}"
+    );
+    assert!(!g.contains("network::spring-di::"), "{g}");
+    assert!(err.contains("spring-di (lifecycle, 1 entry)"), "{err}");
+
+    let dead = dead_findings(tmp.path(), &[]);
+    assert!(
+        !dead.iter().any(|n| n.ends_with("Service.boot")),
+        "{dead:?}"
+    );
+    for expected in [
+        "Service.unused",
+        "Unmanaged.Unmanaged",
+        "Unmanaged.unrelated",
+        "Lookalike.Lookalike",
+        "Lookalike.fake",
+    ] {
+        assert!(
+            dead.iter().any(|n| n.ends_with(expected)),
+            "{expected}: {dead:?}"
+        );
+    }
+}
+
+#[test]
 fn shape_a_csharp_attribute_is_captured() {
     let tmp = TempDir::new().unwrap();
     write(

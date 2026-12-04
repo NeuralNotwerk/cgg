@@ -13406,6 +13406,26 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Spring's application context invokes explicit `@Autowired` injection
+    // points during bean construction. They are lifecycle callbacks, not
+    // inbound request handlers.
+    RuleSpec {
+        id: "spring-di",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &["org.springframework.beans.factory.annotation"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Autowired"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     // Guice calls provider methods and injectable methods reflectively.
     RuleSpec {
         id: "guice",

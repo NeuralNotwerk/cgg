@@ -146,6 +146,7 @@ APPS=(
     "app-immich-nestjs|https://github.com/immich-app/immich.git|android-activity,android-application,android-broadcastreceiver,android-worker,bullmq,cocoa-delegate,compose,express,fastapi,nestjs,node-event-emitter,playwright,py-context-manager,torch,uikit-appdelegate,vitest,~java-closeable,~nestjs-schedule,~py-argparse,~py-signal,~py-threading,~py-unittest,~pydantic,~react,~uikit-lifecycle"
     "app-calcom-nextjs|https://github.com/calcom/cal.com.git|bullmq,express,nestjs,node-event-emitter,playwright,react,vitest,wordpress,worker-threads"
     "app-spring-mall|https://github.com/macrozheng/mall.git|junit,servlet,spring,spring-jobs,spring-messaging,~java-closeable,~java-concurrent"
+    "app-keycloak-config-cli|https://github.com/adorsys/keycloak-config-cli.git|jakarta-rs,jackson,java-closeable,spring-context,spring-di,~java-concurrent,~java-runtime,~java-serialization,~spring"
     "app-thingsboard-concurrent|https://github.com/thingsboard/thingsboard.git|angular,angular-host,angular-router,express,hibernate-listeners,java-closeable,java-concurrent,junit,servlet,spring,spring-jobs,~aws-lambda,~jpa-lifecycle,jsr250-lifecycle,spring-context,testng,jackson,netty,spring-websocket,grpc-java"
     "app-akka-samples|https://github.com/akka/akka-samples.git|akka,junit,~java-closeable,~java-concurrent"
     "app-druid-jaxrs|https://github.com/apache/druid.git|jakarta-rs,java-closeable,java-concurrent,junit,react,servlet,~py-argparse,guice,jackson,junit-sources,grpc-java"
