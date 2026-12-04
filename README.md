@@ -2078,14 +2078,22 @@ Linked today:
 | Celery | `task.delay()`, `apply_async`, `send_task("name")` | `@app.task`, `@shared_task` |
 | Sidekiq / ActiveJob | `Job.perform_async`, `perform_later` | the job's `perform` |
 | gRPC | a stub's methods (`stub.SayHello`, `client.say_hello`, `SayHelloAsync`) in 14 languages | the `.proto` rpc, which links on to its implementation; with no `.proto`, the servicer itself |
+| HTTP | fetch/axios, requests/httpx, RestTemplate/OkHttp, Go `net/http`, Faraday, Guzzle, `HttpClient`, Dart `http`, URLSession, reqwest, test clients; Feign/Retrofit/Refit interfaces | every `network` entry routed `verb("path")`, joined to its class prefix |
+| tRPC | `x.a.b.useQuery()`, `.query()`, `.mutate()` | each procedure, routed by its full path through the router mounts |
+| GraphQL | operation documents (`gql`, `.graphql`, generated `useXQuery`) | resolver maps, gqlgen, Hot Chocolate, and annotated resolvers (DGS, Spring, NestJS, graphene, strawberry, graphql-ruby, …) |
+| Message queues | Kafka, RabbitMQ/AMQP, JMS, SQS, BullMQ, NATS producers; Temporal and RQ starts | the consumer's handler, per library and language |
+| STOMP | stompjs/rx-stomp/webstomp, `StompSession`, Dart `send` | `@MessageMapping`, `@SubscribeMapping` |
+| ActionCable, Phoenix, LiveView | `perform`, `push`, `pushEvent`, `phx-click` | channel methods, `handle_in`, `handle_event` |
+| In-process events | Node `emit`, Django `send`, Spring `publishEvent`, Guava/greenrobot `post`, MediatR `Send`/`Publish` | `on`, `@receiver`, `@EventListener`, `@Subscribe`, MediatR handlers |
+| Native bridges | React Native `NativeModules`, Flutter method channels, GWT `XAsync`, Wails, Workers RPC, Godot `Rpc`, Durable Functions, Lambda `Invoke` | the native module, channel handler, `RemoteService`, binding or function |
 
 A key written as a string constant the same file declares
 (`const string ReceiveEvent = "ReceiveMessage"`) is read too. A job
 reached through its own name (`send_email.delay()`) that several files
 define goes to the copy the language would pick: Ruby's enclosing
-namespace first, otherwise the copy nearest the caller. The other
-protocols (HTTP, gRPC, tRPC, GraphQL, message queues and more) are
-tracked in `dev_docs/client-server-links-2026-12.md`.
+namespace first, otherwise the copy nearest the caller. How the
+linker keys each protocol, and how to add one, is in
+[`dev_docs/frameworks/adding-detections.md`](dev_docs/frameworks/adding-detections.md).
 
 ### Adding a framework `cgg` does not know
 

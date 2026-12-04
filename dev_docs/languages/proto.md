@@ -1,5 +1,7 @@
 # proto
 
+> Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.5.0. The descriptor linker was narrowed in 0.14.0 (names compared with `_` removed; a declared base naming the service counts; stubs, generated files and messages never link; Rust `<X as Svc>` impls link), every rpc is a `descriptor:operation` dead-code root (0.14.0), several host gRPC rules now enumerate service implementations, and gRPC client stub calls reach the rpc through the channel linker (0.15.1). Descriptor/framework citations were re-located.
+>
 > Revised 2026-11-25 against cgg 0.13.3: re-verified every extraction and resolution claim by fixture (all still hold), added the `--externals` import inventory (0.12.0) and the new `stdlib.rs` proto entries, and refreshed CHANGELOG and `cross_file.rs` citations. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Protocol Buffers plugin (`ProtoPlugin`) lives in `crates/cgg-lang/src/plugins/proto.rs`, which is 294 lines including tests. Its job is descriptor topology: it maps a `.proto` schema onto cgg's callable/edge model (`proto.rs:1-17`).
@@ -117,40 +119,43 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 ## 09. FFI & cross-language links
 
 - **`ffi::link_ffi`**: no proto involvement.
-- **Descriptor link from rpc to host-language implementation** (`descriptor::link_descriptors`, `crates/cgg-resolve/src/descriptor.rs:60-157`; invoked at `crates/cgg/src/lib.rs:997-1002`, after FFI).
-  - **Which proto nodes link**: only `CallableKind::Method` nodes, i.e. rpcs. Messages, enums and services never link (`descriptor.rs:104-106`; the CHANGELOG fix "a `message` is not an RPC", `CHANGELOG.md:3046`).
-  - **Matching rule**: a host method links when its simple name equals the rpc name case-insensitively, **and** its owner contains the service name's last segment case-insensitively (`descriptor.rs:110-133`).
-  - **Edge properties**: confidence is always `Low`, with `Via::Descriptor("grpc")`, resolver `descriptor-linker`, and mermaid label `?desc` (`descriptor.rs:134-145`; `crates/cgg-format/src/mermaid.rs:37`; dot styling at `dot.rs:24`).
+- **Descriptor link from rpc to host-language implementation** (`descriptor::link_descriptors`, `crates/cgg-resolve/src/descriptor.rs:123-360`; invoked at `crates/cgg/src/lib.rs:997-1002`, after FFI).
+  - **Which proto nodes link**: only `CallableKind::Method` nodes, i.e. rpcs. Messages, enums and services never link (`descriptor.rs:247`; the CHANGELOG fix "a `message` is not an RPC", `CHANGELOG.md:3046`).
+  - **Matching rule** (narrowed in 0.14.0, `descriptor.rs:256-335`): a host method links when its simple name equals the rpc name compared ignoring case and `_`, **and** either its owner (raw, Rust `<X as Svc>` included) contains the service name's last segment, or a declared base (class records and method `base_types`) names the service. It never links:
+    - an owner with a stub prefix or suffix (`RPC_STUB_OWNER_PREFIXES`/`_SUFFIXES`: client, stub, mock, `Unimplemented*`);
+    - a file matching `GRPC_GENERATED_FILE_MARKERS`;
+    - an owner named like a proto message;
+    - an owner named exactly as the service, unless a base names it or it has a gRPC server base (`*ImplBase`, `*Servicer`, `*AsyncService`, `BindableService`, `Unimplemented*Server`).
+    - Tests `stubs_generated_code_and_messages_are_not_implementations`, `a_declared_base_naming_the_service_links_the_owner` (descriptor.rs). CHANGELOG 0.14.0: memos went from 584 descriptor edges to 73.
+  - **Edge properties**: confidence is always `Low`, with `Via::Descriptor("grpc")`, resolver `descriptor-linker`, and mermaid label `?desc` (`descriptor.rs:335-347`; `crates/cgg-format/src/mermaid.rs:37`; dot styling at `dot.rs:24`).
   - **Supported**:
-    - Go `GreeterServer.SayHello` (fixture `a`; test `a_proto_rpc_links_to_its_go_implementation`, `crates/cgg/tests/frameworks.rs:775`; unit test `rpc_links_to_a_conventionally_named_implementation`, `descriptor.rs:193`).
-    - Java `GreeterImpl.sayHello`, where only the first letter's case differs (unit test `java_lowercases_the_first_letter_and_still_links`, `descriptor.rs:205`).
+    - Go `GreeterServer.SayHello` (fixture `a`; test `a_proto_rpc_links_to_its_go_implementation`, `crates/cgg/tests/frameworks.rs:1520`; unit test `rpc_links_to_a_conventionally_named_implementation`, `descriptor.rs:450`).
+    - Java `GreeterImpl.sayHello`, where only the first letter's case differs (unit test `java_lowercases_the_first_letter_and_still_links`, `descriptor.rs:462`).
     - Java `NoPkgImpl.Do` (fixture `b`).
     - Python `NoPkgServicer.Do` (fixture `b`).
+    - A Rust/tonic `impl Greeter for MyGreeter` (audit fixture `proto/a`, 0.15.1: `hello.Greeter.SayHello -> crate::<MyGreeter as Greeter>::say_hello low descriptor`; `_` folded).
   - **Correctly refused**:
-    - A method whose owner does not name the service, e.g. `Cache.SayHello` (fixture `a`; tests `a_bare_method_name_match_is_not_enough`, `descriptor.rs:228`, and `a_bare_method_name_does_not_link_a_descriptor`, `frameworks.rs:801`).
-    - A message in a package, e.g. `a.state.Iterator` (`descriptor.rs:214`).
-    - The service declaration itself (`descriptor.rs:233`).
+    - A method whose owner does not name the service, e.g. `Cache.SayHello` (fixture `a`, re-checked 0.15.1; tests `a_bare_method_name_match_is_not_enough`, `descriptor.rs:482`, and `a_bare_method_name_does_not_link_a_descriptor`, `frameworks.rs:1547`).
+    - A message in a package, e.g. `a.state.Iterator` (`descriptor.rs:471`).
+    - The service declaration itself (`descriptor.rs:606`, `the_service_declaration_itself_links_to_nothing`).
+    - Stub/client/mock owners, generated files and message types (since 0.14.0, above).
   - **Weaknesses**:
     - The owner test is a substring check, so a service `Foo` also matches owners like `Football`.
-    - There is no fan-out cap. Fixture `c` linked one rpc to six `GreeterServerN.SayHello` methods.
-    - A Rust/tonic `impl Greeter for MyGreeter` matches only if the *owner* string contains `greeter` (unverified for trait-impl qualified names).
+    - There is no fan-out cap. Fixture `c` linked one rpc to six `GreeterServerN.SayHello` methods (re-checked 0.15.1, audit fixture `proto/c`).
+- **Client stubs** (0.15.1, `cgg_lang::grpc`, linker `grpc_served`): a call through a variable or field bound to a stub construction (`GreeterStub(ch)`, `XGrpc.newBlockingStub`, `NewGreeterClient`, `X::NewStub`, …) or declared with a stub type is a `channel-call` `Greeter.SayHello`, and becomes an edge to the rpc of that service and method (`Via::Dispatch("grpc")`, low, resolver `channel`); with no `.proto` in the tree, to the gRPC rules' service implementations. Audit fixture `proto/a`: `stub = greeter_pb2_grpc.GreeterStub(ch); stub.SayHello(...)` gives `client.run -> hello.Greeter.SayHello low channel dispatch`. Tests in `crates/cgg/tests/channels.rs`.
 - **Markup code-behind**: not applicable.
 
 ## 10. Frameworks & entry points
 
 - **Rule ids with `language: "proto"`**: none. `grep 'language: "proto"' crates/cgg-core/src/frameworks/rules.rs` is empty, and the per-language rule tally lists no proto.
-- **Host-language gRPC rules that mention protobuf** are all *gap-only* (detect-and-explain, no entries) and apply to the host language, not proto:
-  - `grpc-java` (`rules.rs:2330`)
-  - `grpc-go` (`:2398`)
-  - `grpc-dotnet` (`:2561`)
-  - the tonic gap (`:2747`)
-  - `grpc-gateway` (`:8858`)
-  - Kratos (`:8887`)
-  - Their gap texts note that the `option (google.api.http)` route annotations live in the `.proto` and are not read.
-- **Starlark/Bazel detect list** includes `@rules_proto` and `@com_google_protobuf` (`rules.rs:6711,6721`). That is a Starlark rule.
+- **Host-language gRPC rules** apply to the host language, not proto. Since 0.14.0 some enumerate service implementations by generated base:
+  - enumerating: `grpc-java` (`rules.rs:7398`, base `*ImplBase`/`AsyncService`), `grpc-kotlin` (`:23055`), `grpc-dotnet` (C# `:7654`, F# `:7672`, base `$.$Base`), `grpc-python` (`:20123`, `*Servicer`), `grpc-cpp` (`:14182`, `*::Service`/`*::CallbackService`/`*::AsyncService`);
+  - gap-only (detect-and-explain): `grpc-go` (`:7487`; audit fixture `proto/a`: "seen, no rules grpc-go"), tonic (`:7846`), `grpc-gateway` (`:18236`), Kratos (`:18253`).
+  - The `option (google.api.http)` route annotations in the `.proto` are not read.
+- **Starlark/Bazel detect list** includes `@rules_proto` and `@com_google_protobuf` (`rules.rs:15213,15223`). That is a Starlark rule.
 - No member_sources, signature_methods, container_attributes, markup_kinds or registrar verbs for proto.
 - `frameworks::detect` produces no `<framework-entry>` nodes for proto (fixture `a`: `framework_coverage.recognised: []`).
-- **Benchmark coverage**: the benchmark lists `proto-grpc` (grpc/grpc-proto) with no framework apps (`scripts/benchmark.sh:103,387`).
+- **Benchmark coverage**: the benchmark lists `proto-grpc` (grpc/grpc-proto) with no framework apps (`scripts/benchmark.sh`).
 
 ## 11. Test harness entries
 
@@ -158,12 +163,13 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 
 ## 12. Dead-code analysis
 
-- **Class**: proto is classified `LanguageClass::Descriptor` (`deadcode/caps.rs:41,163-164`). The stated reason is that an unreferenced node "is a wire contract whose consumers are by definition in another repository" (`caps.rs:38-40`).
+- **Class**: proto is classified `LanguageClass::Descriptor` (`deadcode/caps.rs:41,175`). The stated reason is that an unreferenced node "is a wire contract whose consumers are by definition in another repository" (`caps.rs:38-40`).
 - **Every finding is withheld** with `SuppressionReason::DescriptorLanguage` (`crates/cgg-resolve/src/deadcode/mod.rs:807-809`), and gets evidence `language-is-descriptor` (`mod.rs:926`; `cgg-core/src/deadcode.rs:387`).
   - Fixture `a` `--dead-code`: "proto never-referenced 4 withheld (descriptor language)" and "proto reachable-only-from-dead-code 7 withheld".
   - The signal table showed `proto … descriptor no no no no 0%`.
-  - Unit test `descriptor_languages_are_classified_apart` (`caps.rs:240`, exercised with openapi).
-- **Roots and signals**: no dead-code roots are produced for proto. Visibility, attributes, value refs, dispatch, exports and test tagging are all `no`, because `signals()` is the default.
+  - Unit test `descriptor_languages_are_classified_apart` (`caps.rs:265`, exercised with openapi).
+- **Roots**: since 0.14.0 each rpc is a `descriptor:operation` root (`framework-callback`; `is_descriptor_operation`, descriptor.rs:69; test `a_proto_rpc_keeps_its_implementation_live`), so the host implementations it links to are live. Audit fixture `proto/a` (0.15.1): root `hello.Greeter.SayHello`, `root_rules_active: ["descriptor:operation"]`, proto `reachable_pct 75`; the linked Go/Rust implementations become reachable.
+- **Signals**: visibility, attributes, value refs, dispatch, exports and test tagging are all `no`, because `signals()` is the default.
 - **Caps** (`implements-external-contract`, `macro-generated`, `reflection`): not applicable.
 
 ## 13. Builtins & stdlib tables
@@ -197,17 +203,10 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 - **Proto2 `group` fields fail to parse.** This yields `parse_status: error`, a truncated message span and a spurious `group` reference (fixture `b`).
 - There is no re-parse or fallback on parse errors (fixture `b/broken.proto`).
 - **The `service` node gets no edges.** All request/response edges originate at the rpc nodes, which contradicts the README row wording (`README.md:527`).
-- **`option (google.api.http)` route annotations are not read**, so grpc-gateway/Kratos HTTP routes are not entries (`rules.rs:8870,8887` gap texts).
-- **Descriptor linker weaknesses**:
-  - It has no fan-out cap (six links in fixture `c`).
-  - Its owner check is a substring match.
-  - It only covers implementations that follow a naming convention, by design (`descriptor.rs:23-37`).
-- **No `FileFacts::packages`, no `signals()`, and no visibility**. Dead code is fully suppressed for proto (12).
-- **Test coverage is thin**:
-  - 3 inline plugin tests (`proto.rs:264-293`)
-  - 5 descriptor unit tests (`descriptor.rs:192-236`)
-  - 2 integration tests (`frameworks.rs:775,801`)
-  - No ignored tests were found (`grep -n ignore proto.rs descriptor.rs` is empty; unverified across all test crates).
+- **`option (google.api.http)` route annotations are not read**, so grpc-gateway/Kratos HTTP routes are not entries (`rules.rs:18248` grpc-gateway and `:18265` kratos gap texts).
+- *Partly fixed (0.14.0):* **Descriptor linker weaknesses**: it has no fan-out cap (six links in fixture `c`) and its owner check is still a substring match. It links an owner that names the service or declares a base that does (`*Servicer`, `Unimplemented*Server`), comparing names with `_` removed. It never links generated files, stub/client/mock owners or message types, and a class named exactly like the service needs a server base.
+- **No `FileFacts::packages`, no `signals()`, and no visibility**. Proto findings are withheld (12), although rpcs are roots since 0.14.0.
+- *Partly fixed:* **Test coverage**: 3 inline plugin tests (proto.rs), 8 descriptor unit tests, and integration tests for rpc linking, rpc rooting and gRPC client→rpc channels (`frameworks.rs:1520`, `:1547`, `:2709`; `channels.rs`). No ignored tests.
 
 ## Summary scorecard
 
@@ -221,11 +220,11 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 | 06. Inheritance, dispatch & overloading | n/a | no inheritance/overloads; extend not modelled |
 | 07. Scoping & shadowing | none | nested scope resolution absent, causing wrong edges |
 | 08. Macros, preprocessor & codegen | n/a | no macros; protoc output not synthesized |
-| 09. FFI & cross-language links | partial | rpc → host impl by naming convention (low, uncapped, substring owner match) |
-| 10. Frameworks & entry points | none | no proto rules; host gRPC rules are gap-only |
+| 09. FFI & cross-language links | partial | rpc → host impl by naming convention or declared base (low, uncapped, substring owner match; stubs/generated/messages excluded) + client-stub → rpc edges (0.15.1) |
+| 10. Frameworks & entry points | none | no proto rules; Java/Kotlin/C#/F#/Python/C++ gRPC rules enumerate implementations, Go/tonic/gateway/Kratos gap-only |
 | 11. Test harness entries | n/a | no test constructs |
-| 12. Dead-code analysis | none | descriptor class, every finding withheld |
+| 12. Dead-code analysis | minimal | descriptor class: findings withheld; rpcs are roots, keeping linked implementations live |
 | 13. Builtins & stdlib tables | minimal | no stdlib table; `google/protobuf/` imports are `stdlib` in `--externals` only; well-known types screened external |
 | 14. Confidence & certainty | partial | same-file high, cross-file medium, descriptor links low |
 | 15. Dynamic use & reflection | n/a | not applicable |
-| 16. Known gaps & limitations | n/a | 10 concrete gaps listed above |
+| 16. Known gaps & limitations | n/a | 10 concrete gaps listed above (two partly fixed) |

@@ -1,14 +1,16 @@
 # java
 
+> Re-checked against 0.15.1 (2026-12-04): JSP/tag files are read as Java, initializer blocks are `<clinit>`/`<instance-init>` callables, Lombok and record members are synthetic `derive:` callables (0.15.0), a bare field name types its receiver (0.15.1; `this.field` still fans out), `socket-io` declares registrars, grpc-java and flink enumerate, `web.xml`/Spring XML/JSP views are entries or edges, client/server channels reach Java handlers, and the rule count is 91.
+>
 > Revised 2026-11-25 against cgg 0.13.3: `this(…)`/`super(…)` delegation is recorded and bound (WS21), declared return types type `var x = f()` and `f().g()` (WS23), bodiless members are tagged `abstract` (WS22), cross-file overloads cut to one by arity are `high`, JVM annotations are import-scoped per harness (WS24), and reflection screening is wider; generic `new` and field types are still gaps. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Java plugin (`JavaPlugin`, `crates/cgg-lang/src/plugins/java.rs`, 1,078 lines including inline tests) is a single recursive tree walker (`JavaWalker::walk`, java.rs:88-214). It records packages, imports, classes with their bases, methods, constructors, call sites, method references, `new` constructions and explicitly typed locals. It parses with the crates.io grammar `tree-sitter-java = "0.23"` (Cargo.toml:87; `tree_sitter_java::LANGUAGE`, java.rs:30-32); nothing is vendored. Java has no dedicated `resolver_kind` override. It goes through the generic pipeline: `intra_file`, then `cross_file`, plus Java-specific branches in `heads.rs` (JVM package vocabulary and external-head refusal), `cross_file.rs` (static imports, `member_of_calling_class`, `overrides_below`, overload sets, owner-path narrowing), `type_hints.rs` (`OVERLOAD_ARITY_LANGS`), `dispatch.rs` (`INHERITANCE_LANGS`, `CLASS_RECORDS_ARE_EXACT`) and the dead-code visibility model (`deadcode/mod.rs:646-680`). The plugin declares these signals: `unreachable`, `visibility`, `attributes`, `impls`, `value_refs` and `dyn_uses` (java.rs:18-28). Java has the most framework rules of any language: 60 `RuleSpec`s with `language: "java"`, against 49 for Python, the next highest (`grep -o 'language: "java"'` on rules.rs).
+The Java plugin (`JavaPlugin`, `crates/cgg-lang/src/plugins/java.rs`, 1,078 lines including inline tests) is a single recursive tree walker (`JavaWalker::walk`, java.rs:88-214). It records packages, imports, classes with their bases, methods, constructors, call sites, method references, `new` constructions and explicitly typed locals. It parses with the crates.io grammar `tree-sitter-java = "0.23"` (Cargo.toml:87; `tree_sitter_java::LANGUAGE`, java.rs:30-32); nothing is vendored. Java has no dedicated `resolver_kind` override. It goes through the generic pipeline: `intra_file`, then `cross_file`, plus Java-specific branches in `heads.rs` (JVM package vocabulary and external-head refusal), `cross_file.rs` (static imports, `member_of_calling_class`, `overrides_below`, overload sets, owner-path narrowing), `type_hints.rs` (`OVERLOAD_ARITY_LANGS`), `dispatch.rs` (`INHERITANCE_LANGS`, `CLASS_RECORDS_ARE_EXACT`) and the dead-code visibility model (`deadcode/mod.rs:646-680`). The plugin declares these signals: `unreachable`, `visibility`, `attributes`, `impls`, `value_refs` and `dyn_uses` (java.rs:18-28). Java has 91 `RuleSpec`s with `language: "java"` at 0.15.1, second to Python's 98 (60 at the 0.11.0 audit).
 
 Fixtures used below live in `<scratch>/parity/java/f1` … `f9`. They were run with `target/release/cgg` (0.11.0 tree, branch `remediate/cross-language`).
 
 ## 01. Detection & parsing
 
-- **Extension `.java`**. `h.java` is detected as `java`. Evidence: java.rs:15-17; detect.rs:686 test table `("h.java", "java")`; integration test `nine_language_sample_all_detect` (crates/cgg/tests/detect.rs).
+- **Extensions `.java`, and JSP `.jsp`/`.jspf`/`.jspx` and tag files `.tag`/`.tagx`** (java.rs:16; 0.15.0). `h.java` is detected as `java` (detect.rs test table; integration test `nine_language_sample_all_detect`). A JSP page or tag file is rewritten line-preserving into a class `Jsp_<stem>` (`Tag_<stem>`) whose `_jspService()` (`doTag()`) holds the scriptlets and expressions (`cgg_lang::jsp::to_java`). Fixture (0.15.1): `page.jsp` gives `Jsp_page._jspService -> q.Box.use` high.
 - **Shebangs**: none. The plugin does not override `shebangs()`. A single-file source launch script (`#!/usr/bin/java --source 11`) without the extension is not detected (unverified by fixture; inferred from java.rs having no `shebangs` fn).
 - **Content detection**: none. detect.rs has no Java header sniffing.
 - **Grammar**: one grammar, `tree-sitter-java` 0.23 (Cargo.toml:87, java.rs:31). There is no `ts_language_for` override. Parser smoke test: parser.rs:154 `("java", b"class A { void m() {} }")`.
@@ -39,16 +41,15 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 - **Enum methods and constructors**:
   - Enum methods follow class rules, and an enum constructor with no modifier is Private (java.rs:543-547). Test `enum_and_record_members_follow_class_rules`.
   - Fixture f1: `com.acme.svc.Helper.Mode.flip`.
-- **Record methods** `record Point(int x) { int twice() … }` are extracted. Fixture f1: `com.acme.svc.Helper.Point.twice`. **Not extracted**: the record's implicit canonical constructor and its component accessors (`x()`), because no declaration node exists for them (fixture f1: no `Point.x` node).
+- **Record methods** `record Point(int x) { int twice() … }` are extracted. Fixture f1: `com.acme.svc.Helper.Point.twice`. Record components get synthetic accessors, the canonical constructor and `equals`/`hashCode`/`toString`, tagged `derive:java.record` (call targets, never dead findings; 0.15.0). Fixture (0.15.1): `px -> q.Box.Point.x` high.
 - **Nested and inner classes** are scoped under the outer class. Fixture f1: `com.acme.svc.Helper.Nested.deep`; fixture f4: `p.Outer.Inner.i`.
 - **Local class inside a method** gets QN `Outer.Local.lm`, scoped by class name but not by the enclosing method (fixture f1: `com.acme.app.Main.Local.lm`).
 - **Anonymous class bodies**: their methods are extracted under the **enclosing class's** scope. Their `base_types` are the anonymous class's own base (java.rs:189-209; test `anonymous_class_methods_carry_the_anonymous_base`).
   - **Partial**: QN collisions follow. Fixture f1: `new Runnable() { public void run() {…} }` inside `Main.go` became `com.acme.app.Main.run`, indistinguishable from a real `Main.run`.
   - Fixture f4: the enum-constant body `A { void f() {…} }` produced a second `p.E.f` node colliding with the enum's own `p.E.f`.
 - **Lambdas** `x -> lambdaTarget(x)` are **not callables**. Their call sites are attributed to the enclosing method (fixture f1: `Main.go -> Main.lambdaTarget` high; fixture f2: `new Thread(() -> lam())` gives `User.use -> User.lam`).
-- **Initializers are not callables**: `static { … }`, an instance `{ … }` block and field initializers.
-  - Calls in them get `no-enclosing-callable`. Fixture f1: `boot`, `instanceInit` and `compute` at Service.java L5/L7/L8. Fixture f4: `fieldLambda = () -> fromFieldLambda()` was also `no-enclosing-callable`.
-  - The `java-runtime` rule gap text documents this (rules.rs:7144-7158).
+- **Initializer blocks** (0.15.0): `static { … }` is `<Class>.<clinit>` and an instance `{ … }` block is `<Class>.<instance-init>`, both lifecycle roots; a double-brace initializer stays in the method that creates it. Fixture (0.15.1): `q.Box.<clinit> -> q.Box.boot` and `q.Box.<instance-init> -> q.Box.inst` high.
+  - Field initializers (`f = compute()`, field lambdas) are still not callables: their calls are `no-enclosing-callable` (fixture f1 `compute`; fixture f4 `fieldLambda = () -> fromFieldLambda()`), and the callee is rooted as `toplevel:invocation`.
 - **Annotation type elements** `@interface Ann { String value(); }`: **not extracted**. `annotation_type_declaration` is not in the class arm (java.rs:108-111), and elements are `annotation_type_element_declaration`, not `method_declaration`. Fixture f4: `Ann.java` produced no callables.
 - **`native` methods** are extracted, and the attribute `native` is appended (java.rs:270-281). Tests `a_native_method_is_marked_native` and `an_annotation_containing_native_is_not_the_modifier`.
 - **Attributes**: annotations are kept verbatim through `attrs::collect`, for example `@GetMapping("/users")` and `@Override` (java.rs:268-271). Fixture f1: `Service.run` attributes `['@Override']`.
@@ -58,7 +59,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - A missing modifier maps to `Internal` (package-private), except that interface and annotation members are implicitly Public and an enum constructor is Private.
   - Tests: `an_annotation_argument_does_not_hide_the_access_modifier`, `modifier_words_outside_the_modifiers_node_are_not_modifiers`, `class_bodies_inside_an_interface_follow_class_rules`.
 - **Signature hint**: `extract_signature` of the declaration text (java.rs:265). Arity narrowing and framework signature hooks read it.
-- **Not extracted**: fields and properties (there is no getter/setter synthesis), generated code (Lombok, annotation processors), and record implicit members.
+- **Generated members** (0.15.0): Lombok (`@Data`/`@Value`/`@Getter`/`@Setter`/`@Builder`/…, `lombok.config` defaults, `@Delegate`) and record members are minted as `derive:`-tagged synthetic callables (`plugins/java_lombok.rs`). Fixture (0.15.1): `@Data` `q.L` gives `q.L.getSize`, `setSize`, … tagged `derive:lombok.Data`, and `UseL.u -> q.L.getSize` is high. Other annotation processors are not modelled; fields are not callables.
 
 ## 03. Call-site forms
 
@@ -82,7 +83,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Tests: `method_references_are_value_refs_through_their_receiver` and `method_references_need_reference_sites`.
   - Fixture f1: `xs.forEach(this::refTarget)` gives `Main.go -> Main.refTarget` high `reference`. Fixture f7: `Box::new` gives two medium reference edges, one to each constructor.
 - **Lambdas passed as values**: their bodies' calls are attributed to the enclosing method (section 02). The lambda itself is not a value reference.
-- **Registrar-argument capture** runs on every call (`registrar::capture`, java.rs:370-373). It is **inert for Java** because no built-in Java rule declares `registrars` (every Java `RuleSpec` has `registrars: NONE`; rules.out extraction) and `registrar_verbs_for` is built from those (rules.rs:11905-11930).
+- **Registrar-argument capture** runs on every call (`registrar::capture`, java.rs:370-373). Of the built-in Java rules only `socket-io` (0.15.1) declares registrars (`on`, `once`, `addEventListener`), so capture is live only in files with its evidence.
 - **Arity**: calls and constructions carry `arity` from `arg_count` (java.rs:182-184, 367; plugins.rs:67). Test `calls_record_their_argument_count`. Method references carry no arity.
 - **Switch-expression arms, try-with-resources, enhanced-for bodies**: their calls are recorded normally. Fixture f1: `switch (n) { case 1 -> sw(); … }` gave two high edges.
 - **Not recorded**: operator use (Java has no operator overloading), string concatenation's implicit `toString`, auto-unboxing, enhanced-for's implicit `iterator()`, try-with-resources' implicit `close()`. The `java-closeable` rule roots `close` instead (rules.rs:7127).
@@ -111,7 +112,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 - **Owner-path narrowing** (`narrow_owner_paths`, cross_file.rs:4835-4860): `Response.Builder` matches owners whose path ends with the qualifier as written, and a bare name prefers the type nested in the caller's scope. Covers java, kotlin, scala and groovy.
 - **Copies of one class**: copies across directories narrow to the nearest (`nearest_class_copies`; CHANGELOG lines 544-548). There is a unit test at cross_file.rs:8445-8459 (`has("java","Svc")`, `!has("java","Dup")`).
 - **Not applicable**:
-  - `not-in-imported-module` and `modules.rs` `ModuleIndex` cover JS/TS/Python/Go/Erlang only. Java is absent there (grep of modules.rs finds no `"java"`).
+  - `not-in-imported-module` and `modules.rs` `ModuleIndex` cover JS/TS/Python/Go/Lua only (`modules.rs:200`). Java is absent there.
   - There is no manifest reading. `pom.xml`, `build.gradle` and `settings.gradle` are not read, so module or artifact names are never workspace vocabulary.
   - There are no re-exports in Java.
 - **Kotlin/Scala/Groovy interop**: **none**. The JVM language family is commented out (lang_family.rs:32). Fixture f8: Kotlin `j.jm()` and `J.js()` on a Java class J both gave `no-candidate-in-file`.
@@ -129,9 +130,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Fixture f5: `one() { A x = new A(); x.go(); }` and `two() { B x = new B(); x.go(); }` led `one`'s `x.go()` to bind **`p.B.go`** (wrong edge, medium). Still reproduced on 0.13.3 (`<scratch>/lang-docs/java/f1`: `one`'s `x.work()` → `q.Other.work` medium).
   - Confidence is downgraded when the declaration is not in scope. Test `java_declared_receiver_through_import_is_high_file_wide_guess_is_medium` (crates/cgg/tests/resolve.rs).
 - **Return types** (WS23, supported since 0.11.1). Java is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4005): the declared type in front of the name (`public static Tool make()`) types a bare-call receiver (`make().work()`) and a local assigned from a bare call (`var t = make()`), looked up where that declaration is in scope. The type is the one every definition of the name declares (the calling file's own first; never a name the file imports); `void`, `Object`, `CompletableFuture`/`CompletionStage`/`Future` (`AWAITABLE_TYPES`, stdlib.rs:658) and one-letter types type nothing, and the receiver-name heuristic does not run for Java. 0.13.3 fixture `<scratch>/lang-docs/java/f1`: `var t = makeTool(); t.work()` and `makeTool().work()` → `q.Tool.work` high, where 0.11.0 fanned both out over `q.Tool.work` and `q.Other.work`.
-- **Field types: not recorded**. The plugin writes no `class_fields` (grep). Still so on 0.13.3: `private Tool tool; … tool.work()` fans out to `q.Tool.work` and `q.Other.work` at medium (`<scratch>/lang-docs/java/f1`).
-  - Fixture f4: `tool.work()` and `this.tool.work()` with `private Tool tool;` both fanned out to Tool and Other at medium.
-  - Fixture f1: `field.run()` and `this.field.run()` were unresolved.
+- **Field types** (0.15.1): `field_declaration` is read like a local, so `tool.work()` binds the field's class (high) when that class declares `work`; a field whose class lacks the member keeps the untyped reading. `this.tool.work()` still fans out (0.15.1 fixture: `zq.m()` → `A.m` high; `this.zq.m()` → `A.m` + `B.m` medium). On 0.13.3 both forms fanned out.
 - **Assignment from a typed local** `Tool local = tool;` is typed by its declaration. Fixture f4: `local.work()` was high.
 - **Casts and constructions** as receivers are typed (section 03).
 - **Not typed**:
@@ -142,7 +141,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Pattern variables (`o instanceof Foo f`, record patterns): no plugin code; 0.13.3 `o instanceof Tool tt` then `tt.work()` fans out by name at medium (`<scratch>/lang-docs/java/f1`).
   - Lambda parameters: `closure_types.rs` covers Dart, C# and Scala only.
 - **Nullability/wrappers** (`declared_type`): Java has no `MAYBE_TYPE_WRAPPERS` entry. `Optional<Foo>` stays the container `Optional<Foo>` (annotation.rs:230 test; stdlib.rs:100-123 comment "Java's `Optional<T>`" is deliberately absent). `@Nullable` annotations on parameters are stripped.
-- **Implicit receivers / weak receiver types**: not applicable. `implicit_receiver` and `weak_receiver_type` are Kotlin and Python only, and java.rs never sets them.
+- **Implicit receivers / weak receiver types**: `implicit_receiver` is Kotlin only; `weak_receiver_type` is set by type propagation for out-of-scope or guessed types (any language), never by java.rs.
 - **`this`/`super` receivers**: `this.m()` resolves in the calling class. `Outer.this.o()` is **not** understood: fixture f4 put it in the external bucket as `<external>::Outer.this::o`.
 
 ## 06. Inheritance, dispatch & overloading
@@ -166,7 +165,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 
 ## 07. Scoping & shadowing
 
-- **`FileFacts::locals`: not supported**. `locals::spec` has no Java entry; the list is JS/TS, Python, Lua, Scala, Kotlin, Swift, Rust, Dart, OCaml and Zig (locals.rs:380-393). So:
+- **`FileFacts::locals`: not supported**. `locals::collect` has no Java arm. So:
   - There is no `shadowed-by-local` refusal for Java.
   - No receiver is recognised as a local rather than an import head. heads.rs only checks `locals.shadows_receiver_head`, which is empty for Java. A local variable named like an imported class would read as the class (unverified by fixture).
 - **Lexical narrowing of nested definitions**: Java is not in the list. Java has no nested functions, so this is mostly not applicable. Local and anonymous classes are flattened into the enclosing class's scope (section 02).
@@ -178,7 +177,7 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
 
 - Not applicable: Java has no macros or preprocessor. No `macro:<name>` tagging and no `name_mentions` are recorded (java.rs never writes `name_mentions`).
 - **Generics** are not expanded. Generic arguments are stripped from parameter and local types (outer type kept). They are **not** stripped from `new` constructions (section 03 bug).
-- **Annotation processors, Lombok, Dagger/AutoValue codegen and protoc output** are invisible: the `grpc-java` gap text (rules.rs:2329-2345) and the `java-runtime` gap text say so.
+- **Lombok and records** (0.15.0): `@Getter`/`@Setter`/`@Data`/`@Value`/`@Builder`/… members (defaults from `lombok.config`, `@Delegate` expanded) and record accessors/constructors are `derive:`-tagged synthetic targets (`java_lombok.rs`). Dagger/AutoValue/MapStruct output and protoc stubs remain invisible.
 
 ## 09. FFI & cross-language links
 
@@ -186,17 +185,19 @@ Qualified names are `package.Outer.Inner.member`, joined with `.` from a scope s
   - Imports never get a peer edge: "Only exports get a speculative cross-language peer edge" (`detect_ffi_family`, ffi.rs:678-686).
   - Fixture f5: `public native int compute(int)` plus a C `JNIEXPORT jint JNICALL Java_p_Use_compute(...)` produced **no** Java↔C edge. Dead-code reported `Java_p_Use_compute` as an unreferenced C function.
   - A Java `native` method is not a dead-code root either. Fixture f3: `public native void jni()` was reported dead at medium (public).
-- **JNI, C side**: the `jniexport` attribute maps to `("jni", Export)` (ffi.rs:664). Whether the C plugin records `JNIEXPORT` as an attribute is unverified. In fixture f5 it did not root the function.
+- **JNI, C side**: the `jniexport` attribute maps to `("jni", Export)` (ffi.rs:664), but the C plugin does not record `JNIEXPORT` as an attribute (0.15.1 fixture: `Java_p_Use_compute` has no `attributes`), so there is still no Java↔C edge and `Java_p_Use_compute` is a medium finding.
 - **Protobuf rpc → Java implementation**: the descriptor linker lower-cases the first letter. Fixture f3: `rpc SayHello` gave `Greeter.SayHello -> w.GreeterImpl.sayHello` (low `descriptor`). Test `java_lowercases_the_first_letter_and_still_links` (descriptor.rs:205).
 - **Not applicable**: PyO3, wasm-bindgen, napi, P/Invoke, asm and markup code-behind (`markup_kinds_for` is C# only, rules.rs:11812-11818).
+- **Client/server links** (0.15.1): HTTP, gRPC stub, queue (Kafka/JMS/RabbitMQ), STOMP, event-bus (Spring `publishEvent`, Guava `post`), GWT RPC, React Native (`@ReactMethod`) and Flutter channel calls link to their Java handlers as `dispatch` edges (`low`, resolver `channel`). Fixtures: a Dart `http.get` → `s.Ctl.users` (class `@RequestMapping` prefix joined), `s.Cli.run -> Greeter.SayHello` (`dispatch:grpc`).
 
 ## 10. Frameworks & entry points
 
-All 60 rules with `language: "java"` are listed below, extracted from `crates/cgg-core/src/frameworks/rules.rs` (line = start of `RuleSpec`). Kind is the `TrustKind`. "node" means an entry node is minted; otherwise the rule only marks roots. Base-type matching follows the transitive chain: in fixture f9, `MainAct extends BaseAct extends AppCompatActivity` rooted `MainAct.onResume` through `android-activity:base-type`, even though `MainAct.java` imports nothing. It also accepts generic interfaces: fixture f9's `implements RequestHandler<String,String>` minted an `aws-lambda` entry.
+The 60 rules with `language: "java"` of the 0.11.0 audit are listed below, extracted from `crates/cgg-core/src/frameworks/rules.rs` (line = start of `RuleSpec` at that time; every line has drifted). At 0.15.1 there are **91**: the rows added since are `socket-io`, `react-native` (kind `ffi`), `spring-di`, `bukkit`, `mixin`, `forge-events`, `libgdx`, `jda`, `netty`, `quartz`, `bpmn-delegates`, `rocketmq`, `xxl-job`, `log4j-plugins`, `spring-websocket`, `spring-message-mapping`, `dgs`, `spring-graphql`, `temporal`, `fault-tolerance`, `spring-ai` (kind `tool`), `spring-ai-hooks`, `langchain4j` (`tool`), `langchain4j-agentic`, `langchain4j-hooks`, `intellij-platform`, `androidx-paging` and `room`. Kind is the `TrustKind`. "node" means an entry node is minted; otherwise the rule only marks roots. Base-type matching follows the transitive chain: in fixture f9, `MainAct extends BaseAct extends AppCompatActivity` rooted `MainAct.onResume` through `android-activity:base-type`, even though `MainAct.java` imports nothing. It also accepts generic interfaces: fixture f9's `implements RequestHandler<String,String>` minted an `aws-lambda` entry.
 
 | rule id | line | kind | node | trigger |
 | --- | --- | --- | --- | --- |
-| spring | 601 | network | yes | attrs RequestMapping, Get/Post/Put/Delete/PatchMapping, MessageMapping, ExceptionHandler, InitBinder, ModelAttribute; detect `org.springframework.web/boot`. Fixture f3: `<framework-entry>::network::spring::GetMapping("/users")`; test `shape_a_java_spring_mapping_keeps_its_route` |
+| spring | 601 | network | yes | attrs RequestMapping, Get/Post/Put/Delete/PatchMapping, ExceptionHandler, InitBinder, ModelAttribute (`MessageMapping` moved to `spring-message-mapping`); detect `org.springframework.web/boot`. Fixture f3: `<framework-entry>::network::spring::GetMapping("/users")`; test `shape_a_java_spring_mapping_keeps_its_route` |
+| spring-message-mapping | — | network | yes | attrs MessageMapping, SubscribeMapping; reached by STOMP clients (0.15.1). Fixture: `spring-message-mapping::MessageMapping("/chat")` |
 | spring-jobs | 629 | schedule | yes | attrs Scheduled, Async (f3: `spring-jobs::w.Web.tick`) |
 | spring-messaging | 646 | queue | yes | attrs KafkaListener, RabbitListener, JmsListener, StreamListener, RabbitHandler, KafkaHandler |
 | jakarta-rs | 679 | network | yes | attrs GET/POST/PUT/DELETE/PATCH/HEAD/OPTIONS/Path |
@@ -207,7 +208,7 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
 | vertx | 2274 | network | yes | detect only; **gap** (verticles, lambda routes) |
 | dropwizard | 2291 | network | yes | detect only; **gap** |
 | struts | 2308 | network | yes | detect only; **gap** |
-| grpc-java | 2329 | network | yes | detect only; **gap** (`QueryGrpc.QueryImplBase` bases are generated and matched by exact name) |
+| grpc-java | 2329 | network | yes | bases `*ImplBase`, `AsyncService` (0.14.0); every member of the implementation is an entry, private helpers too. Fixture: `grpc-java::p.Svc.sayHello` and `::p.Svc.helper` |
 | android-activity | 3367 | lifecycle | no | bases Activity/AppCompatActivity/…; methods onCreate…onNewIntent… |
 | android-fragment | 3414 | lifecycle | no | bases Fragment/DialogFragment/…; lifecycle methods |
 | android-service | 3456 | lifecycle | no | bases Service/IntentService/…; onCreate/onDestroy/… |
@@ -225,7 +226,7 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
 | junit-params | 7088 | test | yes | detect only; **gap** (indirect sources, @Nested, extensions) |
 | java-serviceloader | 7110 | lifecycle | no | detect only; **gap** (META-INF/services, `provides … with`) |
 | java-closeable | 7127 | lifecycle | no | bases AutoCloseable/Closeable; method close |
-| java-runtime | 7144 | lifecycle | no | detect only; **gap** (initializers, shutdown hooks, finalize, reflection) |
+| java-runtime | 7144 | lifecycle | no | detect only; **gap** (shutdown hooks, finalize, reflection; initializer blocks are read) |
 | jsr250-lifecycle | 7163 | lifecycle | no | attrs PostConstruct/PreDestroy (f3: `w.Web.init` rooted via `jsr250-lifecycle:attribute`; test `lifecycle_annotations_root_only_the_annotated_method`) |
 | spring-context | 7182 | lifecycle | no | attrs Bean, EventListener, TransactionalEventListener |
 | guice | 7203 | lifecycle | no | attrs Provides, ProvidesIntoSet/Map/Optional, Inject |
@@ -250,7 +251,7 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
 | jpa-lifecycle | 10034 | lifecycle | no | attrs PrePersist/PostPersist/PreUpdate/PostUpdate/PreRemove/PostRemove/PostLoad |
 | hibernate-listeners | 10084 | lifecycle | no | bases Pre/Post Insert/Update/Delete/Load EventListener; onPre*/onPost* |
 | kafka-streams | 10184 | queue | no | detect only; **gap** |
-| flink | 10201 | queue | no | detect only; **gap** |
+| flink | 10201 | queue | yes | bases MapFunction/RichMapFunction/ProcessFunction/…; methods open/close/map/flatMap/process/… (0.14.0). Fixture: `queue::flink::p.Fl.map` |
 | storm | 10218 | queue | yes | bases BaseRichBolt/BaseBasicBolt/…/spouts; execute/prepare/cleanup/declareOutputFields/nextTuple/open/… |
 | vaadin | 10288 | network | no | detect only; **gap** |
 | jsf | 10305 | network | no | detect only; **gap** (EL strings) |
@@ -261,16 +262,18 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
 | swing | 11216 | lifecycle | no | methods actionPerformed/mouseClicked/… (listener methods by name) |
 
 - **member_sources_for** (rules.rs:11719-11733): `("junit-sources","java")` handles `MethodSource` (`default_self: true`) and `ArgumentsSource` (`type_members: ["provideArguments"]`). Fixture f3: `@MethodSource("cases")` rooted `WebTest.cases` via `<framework-entry>::test::junit-sources`. Tests `method_source_roots_the_named_member_and_not_its_neighbours` and `member_sources_need_the_framework_detected`.
+- **member_sources_for `("fault-tolerance", "java" | "kotlin")`** (0.14.0): fallbacks named in `@CircuitBreaker`/`@Retry`/`@RateLimiter`/`@Bulkhead`/`@TimeLimiter` `fallbackMethod`, `@HystrixCommand`, MicroProfile `@Fallback`, `@SentinelResource` `blockHandler`/`fallback`/`defaultFallback` and Spring Retry `@Retryable(recover=)` are rooted (`MemberSource::named`).
 - **signature_methods_for** (rules.rs:11835-11859): `("java-serialization","java")` covers `readObject(ObjectInputStream)`, `writeObject(ObjectOutputStream)`, `readObjectNoData()`, `readResolve()` and `writeReplace()`. Test `serialization_hooks_match_by_name_and_parameter_list`.
 - **container_attributes_for**: none for Java (Rust only, rules.rs:11770-11794).
 - **markup_kinds_for**: none for Java (C# only).
 - **visibility_entries_for**: none for Java (Solidity only, rules.rs:11686-11690).
-- **Registrar verbs**: none. No Java rule declares `registrars` (all `NONE`), and `string_targets` is `false` on every Java rule.
+- **Registrar verbs**: only `socket-io` (`on`, `once`, `addEventListener`, gated on the rule's file evidence). `string_targets` is false on every Java rule.
 - **Built-in non-rule roots** (deadcode/roots.rs), in addition to the framework rules:
   - `main` (`UNIVERSAL_ENTRY`, roots.rs:20).
-  - Java `LIFECYCLE` names `main`, `run`, `call`, `onCreate`, `onStart`, `onResume`, `onPause` and `onDestroy` (roots.rs:119-130). These are by name alone, in any class.
+  - Java `LIFECYCLE` names `main`, `run`, `call`, `onCreate`, `onStart`, `onResume`, `onPause`, `onDestroy`, and since 0.15.0 `<clinit>` and `<instance-init>` (roots.rs `LIFECYCLE`). These are by name alone, in any class.
   - `CONVENTIONAL_METHODS` `toString`, `equals`, `hashCode`, … (roots.rs:162-170). Fixture f3: `w.Web.toString` was rooted `builtin:lifecycle`.
-- **Not covered** (gap texts above): Vert.x, Dropwizard, Struts, grpc-java, Camel, Spring Integration, Kafka Streams, Flink, Vaadin, JSF, ServiceLoader, and the `java-runtime` constructs.
+- **XML and view wiring** (0.15.0): `web.xml` servlets, filters and listeners and Spring XML beans and interceptors are entries or root marks (`web-xml`, `spring-xml`; fixture: `<framework-entry>::network::web-xml::/srv/*` → inherited `w.Base.doGet`); JSP pages are `Jsp_<stem>._jspService` dead-code roots, and view names and thrown exceptions are `spring-view`/`spring-error` `dispatch` edges (fixture: `w.Home.home -> Jsp_home._jspService`, low); `gwt-rpc` roots every public instance member.
+- **Not covered** (gap texts above; 11 gap-only rules): Vert.x, Dropwizard, Struts, junit-params, Camel, Spring Integration, Kafka Streams, Vaadin, JSF, ServiceLoader, and the `java-runtime` constructs.
 
 ## 11. Test harness entries
 
@@ -301,6 +304,7 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
   - `LifecycleCallback` (the LIFECYCLE names, `toString`/`equals`/`hashCode`).
   - `FrameworkCallback` (framework rules, both node and root-mark kinds).
   - `TestEntry` (harnesses, `builtin:test-name`, `builtin:test-attr`).
+  - `toplevel:invocation` (callees of field initializers) and `descriptor:operation` (the proto side of an rpc).
   - `UserDeclared` (`cgg-deadcode.toml`).
   - There is no `ExportedApi` root: Java records no `exports`, so `public` is **not** a root. It is evidence: `public-visibility` caps a finding at medium (deadcode/mod.rs:960-966). Fixture f3: `unusedPub` was medium and `unusedPkg`/`unusedPriv` were high.
 - **Visibility model**:
@@ -312,20 +316,20 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
 - **Unresolved doubt**: an untyped, generic or over-cap receiver site with the same name counts as doubt only where it could legally reach the member. Test `a_variable_or_generic_receiver_is_doubt_and_an_unrelated_declared_type_is_not`.
 - **Unreachable-code signal**: `cfg::JAVA` (cfg.rs:104-119) treats return, throw, break, continue and yield as terminators, with `local_variable_declaration` hoisted. It is extracted only under `deadcode_signals` (java.rs:52-55).
 - **False positives caused by extraction gaps**:
-  - Methods called only from `static {}`, instance initializers or field initializers read as dead (section 02). The `java-runtime` gap text says so. Re-checked on 0.13.3: `static { a2(); }` is still `no-enclosing-callable`.
+  - Field initializers make no edge; their callees are rooted as `toplevel:invocation`. `static {}`/instance blocks are callables since 0.15.0.
   - Constructors reached only through `new Generic<>()` (section 03).
   - JNI `native` methods (section 09).
-  - Members reached only through a field or a method return value can get *wrong* liveness (wrong-target edges, section 05).
-- **Not applicable**: `macro-generated` (no macros).
+  - Members reached only through a method return value can get *wrong* liveness (wrong-target edges, section 05); field receivers are typed since 0.15.1 (fixture: `repo.find()` binds only `f.Repo.find`).
+- **Not applicable**: `macro-generated` (no macros). Lombok and record members are synthetic `derive:` nodes, never candidates.
 
 ## 13. Builtins & stdlib tables
 
 - **`stdlib/java.txt`**: 399 names (`wc -l`), parsed into the stdlib table at stdlib.rs:230. It is used by `--include-stdlib` and by `jvm_package_head`'s `std_root` (heads.rs:793-794). Fixture f1 with `--include-stdlib`: `xs.add`/`xs.forEach` became `<stdlib>::List::add` / `::forEach`, and `new Runnable(){}` became `<stdlib>::Runnable`. Fixture f4: `Collections.emptyList()`, `E.valueOf`, `values()` and `gens.get(0)` were stdlib.
 - **`--include-external`** produces deduplicated `<external>::…` exit nodes. They include misattributions from the gaps above (fixture f1: `<external>::field::run`, `<external>::v::run`; fixture f7: `<external>::Box<String>`).
 - **`CAST_INTRINSICS`**: no Java entry. Java casts are syntax (`cast_expression`), handled by `receiver::peel` (receiver.rs:175).
-- **`CONSTRUCTING_METHODS`**: no Java entry (Ruby only, stdlib.rs:58). `new` is syntax (receiver.rs:197).
+- **`CONSTRUCTING_METHODS`**: no Java entry (Ruby `new` and Objective-C `alloc` only, stdlib.rs:59-60). `new` is syntax (receiver.rs:197).
 - **`MAYBE_TYPE_WRAPPERS`, `UNION_TYPE_CONSTRUCTORS`, `NULL_TYPE_MEMBERS`, `CALLBACK_TYPE_CONSTRUCTORS`**: no Java entries. **`TOP_TYPES`** has `("java", &["Object"])` (stdlib.rs:672), and **`AWAITABLE_TYPES`** `CompletableFuture`, `CompletionStage`, `Future` (stdlib.rs:658), so neither types a receiver.
-- **Implicit packages**: there is no Java equivalent of `SCALA_IMPLICIT_PACKAGES`. `java.lang` is not modelled; names like `String` and `Math` reach stdlib by the name list. `java`/`javax` appear only in Scala's list (stdlib.rs:73-75, 96).
+- **Implicit packages**: there is no Java equivalent of `SCALA_IMPLICIT_PACKAGES`. `java.lang` is modelled only for framework evidence (`IMPLICIT_IMPORTS`, 0.14.0); the stdlib screen reaches `String`/`Math` by the name list. `java`/`javax` appear only in Scala's list (stdlib.rs:73-75, 96).
 - **rust_types-like tables**: none.
 
 ## 14. Confidence & certainty
@@ -340,7 +344,7 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
 - **Forced `medium`**:
   - Overloads that stay several after arity (fixture f3).
   - Overloads cut to one but reached cross-file: medium on 0.11.0 (fixture f1/f2), high on 0.13.3 (section 06).
-  - By-name fan-out on an untyped receiver (fixture f4: `tool.work()` gave two medium edges).
+  - By-name fan-out on an untyped receiver (fixture f4: `tool.work()` gave two medium edges on 0.13.3; since 0.15.1 only `this.tool.work()` does, the bare field name being typed).
   - A receiver typed only by another method's local (test `java_declared_receiver_through_import_is_high_file_wide_guess_is_medium`; fixture f5).
   - Same-name class narrowing by package (fixture f2: `d.m()`).
   - Method-reference edges to a constructor overload set (fixture f7).
@@ -358,50 +362,50 @@ All 60 rules with `language: "java"` are listed below, extracted from `crates/cg
 - **Not covered**:
   - `getConstructor`/`getDeclaredConstructor`.
   - `java.beans` property names, `ServiceLoader`, `Proxy.newProxyInstance`.
-  - Spring EL / JSF EL strings, and annotation strings other than `@MethodSource`/`@ArgumentsSource`.
+  - Spring EL / JSF EL strings, and annotation strings other than `@MethodSource`/`@ArgumentsSource` and the fault-tolerance fallbacks (Resilience4j `fallbackMethod`, Hystrix, MicroProfile `@Fallback`, Sentinel, Spring Retry `recover`; `fault-tolerance`, 0.14.0).
   - Evidence: absence from dynuse.rs:41-44; the `java-runtime`/`jsf`/`java-serviceloader` gap texts.
 - **Module load screen**: not applicable. `DYN_MODULE_LOADERS` is require/importScripts/import_module (facts.rs:165).
 
 ## 16. Known gaps & limitations
 
 1. ~~No return-type extraction for Java~~: fixed in WS23 for bare calls (section 05).
-2. **No field types** (`class_fields` is never written by java.rs). `field.m()` and `this.field.m()` fan out or stay unresolved (fixtures f1, f4).
+2. **Field types (partly fixed in 0.15.1)**: a bare `field.m()` is typed from the field's declaration; `this.field.m()` still fans out (0.15.1 fixture `this.zq.m()` → `A.m` + `B.m` medium).
 3. **File-wide last-write-wins locals**: the same variable name in two methods types the wrong class (fixture f5: `one()`'s `x.go()` bound `B.go`). Java is not in the C#/Kotlin "calling function first" set.
 4. **Generic constructions never resolve**: `new Box<>()` and `new Box<String>()` keep their type arguments in the RefRecord name (java.rs:174-187). Fixture f7: three external exit nodes.
 5. ~~`this(…)`/`super(…)` constructor chaining is not recorded~~: fixed in WS21 (section 03).
-6. **Initializers are not callables**: `static {}`, instance `{}` and field initializers give `no-enclosing-callable` (fixtures f1, f4). Acknowledged in the `java-runtime` gap (rules.rs:7144-7158).
+6. **Field initializers are not callables**: `int v = compute();` gives `no-enclosing-callable` (its callee is rooted `toplevel:invocation`). Static and instance initializer blocks are callables (`<clinit>`, `<instance-init>`) since 0.15.0.
 7. **Anonymous classes and enum-constant bodies flatten into the enclosing class's QN**, which causes collisions (fixture f1: `Main.run`; fixture f4: duplicate `p.E.f`).
-8. **Annotation-type elements are not extracted** (fixture f4: `Ann`). Record implicit accessors and canonical constructors are not extracted either.
+8. **Annotation-type elements are not extracted** (fixture f4: `Ann`; still at 0.15.1). Record accessors, canonical constructor and `equals`/`hashCode`/`toString` are synthetic `derive:` members since 0.15.0.
 9. **Untyped binding sites**: enhanced-for variables, catch parameters, try-with-resources resources, pattern variables, lambda parameters, array elements, `Outer.this` and enum constants as receivers (fixture f4).
 10. ~~Cross-file overloads cut to one by arity stay `medium`~~: `high` on 0.13.3 (section 06).
-11. **No locals table**: no `shadowed-by-local`, and no local-versus-import disambiguation of receiver heads (locals.rs:380-393).
+11. **No locals table**: no `shadowed-by-local`, and no local-versus-import disambiguation of receiver heads (`locals::collect` has no Java arm).
 12. **JNI is one-way**: `native` methods are FFI imports with no peer edge to the C `Java_pkg_Cls_m` implementation. Both sides read as dead (fixture f5).
 13. **No JVM-family cross-language resolution**: Kotlin, Scala or Groovy calling Java and the reverse are unresolved (lang_family.rs:32 commented out; fixture f8).
 14. **No build-manifest reading** (`pom.xml`, Gradle) and no `module-info.java` directives.
-15. **Framework gaps declared by `gap_for`**: vertx, dropwizard, struts, grpc-java, junit-params, java-serviceloader, java-runtime, camel, spring-integration, kafka-streams, flink, vaadin, jsf (the table in section 10).
+15. **Framework gaps declared by `gap_for`**: vertx, dropwizard, struts, junit-params (its text points at `junit-sources`), java-serviceloader, java-runtime, camel, spring-integration, kafka-streams, vaadin, jsf (the table in section 10). grpc-java and flink enumerate since 0.14.0.
 16. ~~Harness attribution quirk~~: fixed in WS24 (section 11).
 17. **Reflection coverage is narrow**: a handful of callee names plus `getDeclaredMethods()`/`getMethods()` enumeration (section 15).
 18. **Non-static wildcard import** `import a.b.*;` is not marked as a wildcard by the plugin (java.rs:322-331). Behaviour in `cross_file` depends on suffix handling (cross_file.rs:1980-2000), and its impact is unverified.
 
-- No `#[ignore]`d Java tests were found (`grep -rn '#\[ignore' crates` shows none naming Java; unverified exhaustively).
+- Ignored tests: none for Java; the workspace's three `#[ignore]` tests are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`).
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01 Detection & parsing | full | `.java` only, one grammar, no shebang or fallback; Maven test layout recognised |
-| 02 Callables extracted | partial | methods, constructors, overloads, interface/enum/record members; no lambdas, initializers or annotation elements; anonymous bodies flattened |
+| 01 Detection & parsing | full | `.java` plus JSP/tag files (0.15.0), one grammar, no shebang or fallback; Maven test layout recognised |
+| 02 Callables extracted | partial | methods, constructors, overloads, interface/enum/record members; initializer blocks and record/Lombok members since 0.15.0; no lambdas, field initializers or annotation elements; anonymous bodies flattened |
 | 03 Call-site forms | partial | bare, method, qualified, casts, method refs, arity, `this()`/`super()`; generic `new` broken |
 | 04 Imports & module resolution | full | single, static, static-wildcard and wildcard imports; packages; external refusal; no manifests or JVM interop |
-| 05 Type inference & receiver typing | partial | params, typed locals, `new`, declared return types of bare calls; no field types; file-wide locals |
+| 05 Type inference & receiver typing | partial | params, typed locals, `new`, declared return types of bare calls, bare-name field types (0.15.1); file-wide locals |
 | 06 Inheritance, dispatch & overloading | full | class records, base chains, super, overrides_below, inheritance fan-out, arity narrowing |
 | 07 Scoping & shadowing | none | no locals table; not much needed for Java, but no shadowing at all |
-| 08 Macros, preprocessor & codegen | n/a | Java has none; codegen invisible |
-| 09 FFI & cross-language links | minimal | JNI `native` marked but never linked; proto rpc → Java impl works |
-| 10 Frameworks & entry points | full | 60 rules (most of any language), member-source and signature hooks; 13 gap-only rules |
+| 08 Macros, preprocessor & codegen | n/a | Java has none; Lombok and record members synthesised; other codegen invisible |
+| 09 FFI & cross-language links | partial | JNI `native` not linked; proto rpc → impl; HTTP/gRPC/queue/STOMP/RN/GWT client-server links (0.15.1) |
+| 10 Frameworks & entry points | full | 91 rules (second to Python's 98), member-source and signature hooks, web.xml/Spring XML/JSP views; 11 gap-only rules |
 | 11 Test harness entries | full | JUnit 3/4/5, TestNG, JMH, Caliper, Cucumber; test-class helpers not rooted |
 | 12 Dead-code analysis | full | Java visibility/package model, external-contract cap, reflection cap; extraction gaps cause false findings |
 | 13 Builtins & stdlib tables | partial | 399-name java.txt; no wrapper, top-type or implicit-package tables |
 | 14 Confidence & certainty | full | CertainCtx paths reach high, cross-file arity-to-one included |
 | 15 Dynamic use & reflection | partial | forName/getMethod/getDeclaredMethod/getField/getDeclaredField/loadClass/`find…` plus member enumeration |
-| 16 Known gaps & limitations | n/a | 18 listed, 5 fixed since 0.11.0; fields, file-wide locals, generic `new` most impactful |
+| 16 Known gaps & limitations | n/a | 18 listed, 5 fixed since 0.11.0 and 3 partly fixed since 0.15.0; file-wide locals, generic `new`, `this.field` most impactful |

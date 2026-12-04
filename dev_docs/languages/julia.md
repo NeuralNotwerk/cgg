@@ -1,8 +1,8 @@
 # julia
 
-> Revised 2026-11-25 against cgg 0.13.3: Julia now has a locals table (parameters, lambda/`do` parameters and function-body locals shadow functions, `shadowed-by-local`), another file's nested functions are no longer bare-name candidates, and `runtests.jl` is a test file by name. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): since 0.14.0 `M.f(x) = …` short forms are definitions, functions passed as values are reference sites, registrar arguments are captured and registrar closures and `do` blocks are `handler_at_<line>` callables, `genie` enumerates and `oxygen`/`http-jl`/`franklin` rules exist, and methods extending an external generic are dead-code roots. Revised 2026-11-25 against cgg 0.13.3: Julia now has a locals table (parameters, lambda/`do` parameters and function-body locals shadow functions, `shadowed-by-local`), another file's nested functions are no longer bare-name candidates, and `runtests.jl` is a test file by name. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Julia plugin (`crates/cgg-lang/src/plugins/julia.rs`, 442 lines, `JuliaPlugin`, id `"julia"`) is a single hand-written tree walker over the `tree-sitter-julia` crate, version 0.23.1 (`Cargo.toml:109`, `tree-sitter-julia = "0.23"`; bound at `julia.rs:21-23` as `tree_sitter_julia::LANGUAGE`). No grammar is vendored. It does not override `resolver_kind`, `signals()`, `max_line_bytes` or `ts_language_for`, so it takes the trait defaults (`crates/cgg-lang/src/lib.rs:295-340`). That means no dead-code signals are declared. It ignores `ExtractCtx` (`_ctx`, `julia.rs:27`). The plugin records only definitions (all `DefVariant::FreeFunction`), call references (bare name text, no receiver, no arity) and `using`/`import` records. Its locals are collected outside the plugin, by `locals::collect_julia` (`crates/cgg-lang/src/locals.rs:1676`). It records no classes/bases, packages, attributes, visibility, value refs, name mentions or dyn uses. Resolution is the generic intra-file and cross-file pipeline. Julia has a few explicit memberships: `lexically_scoped` (`crates/cgg-resolve/src/intra_file.rs:119-135`), `binds_same_name_set` (multiple-dispatch methods as one callee, `intra_file.rs:830-852`), and the "dotted module, unqualified import" arm of the `import` handler (`crates/cgg-resolve/src/cross_file.rs:2063-2077`).
+The Julia plugin (`crates/cgg-lang/src/plugins/julia.rs`, 442 lines, `JuliaPlugin`, id `"julia"`) is a single hand-written tree walker over the `tree-sitter-julia` crate, version 0.23.1 (`Cargo.toml:109`, `tree-sitter-julia = "0.23"`; bound at `julia.rs:21-23` as `tree_sitter_julia::LANGUAGE`). No grammar is vendored. It does not override `resolver_kind`, `signals()`, `max_line_bytes` or `ts_language_for`, so it takes the trait defaults (`crates/cgg-lang/src/lib.rs:295-340`). That means no dead-code signals are declared. Since 0.14.0 it reads `ExtractCtx`: registrar arguments are captured and, under `--reference-edges`/`--dead-code`, function values are `value_ref` sites. The plugin records definitions (`DefVariant::FreeFunction`, plus minted `handler_at_<line>` registrar closures), call references (bare name text, no receiver, no arity), value refs and `using`/`import` records. Its locals are collected outside the plugin, by `locals::collect_julia` (`crates/cgg-lang/src/locals.rs:1676`). It records no classes/bases, packages, attributes, visibility, name mentions or dyn uses. Resolution is the generic intra-file and cross-file pipeline. Julia has a few explicit memberships: `lexically_scoped` (`crates/cgg-resolve/src/intra_file.rs:119-135`), `binds_same_name_set` (multiple-dispatch methods as one callee, `intra_file.rs:830-852`), and the "dotted module, unqualified import" arm of the `import` handler (`crates/cgg-resolve/src/cross_file.rs:2063-2077`).
 
 Fixtures for this catalogue are in `<scratch>/parity/julia/` (p1 to p6, run with `target/release/cgg` 0.11.0).
 
@@ -13,7 +13,7 @@ Supported:
 - **Extension `.jl`.** Declared at `julia.rs:15-17`. Fixture p1: `detected_via: "extension:.jl"` in the audit.
 - **Shebang `julia`.** Declared at `julia.rs:18-20`. Fixture p2/script (`#!/usr/bin/env julia`, no extension): `detected_via: "shebang:julia"`.
 - **Grammar.** One grammar, `tree_sitter_julia::LANGUAGE` (`julia.rs:21-23`). There is no per-file dialect choice (`ts_language_for` default, `lib.rs:322`).
-- **Generic skip gates.** These apply as they do to every language: tree depth over `MAX_TREE_DEPTH` = 4000 gives `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:155`), and minified or long-line files are handled by the shared gate (`lib.rs:157`, `SkipReason::LongLine` at `lib.rs:439`). Julia sets no `max_line_bytes`, so the default is `None` (`lib.rs:310-312`).
+- **Generic skip gates.** Tree depth over `MAX_TREE_DEPTH` = 4000 gives `SkipReason::TooDeep`, as for every language. Julia has no long-line skip (`max_line_bytes` is not overridden; only Kivy sets one). A file with any line over 2,000 bytes (`MINIFIED_LINE_BYTES`) gets no locals collected.
 - **Malformed input does not panic.** Test `malformed_source_does_not_panic` (`julia.rs:417-420`); `an_empty_file_yields_nothing_and_does_not_panic` (`julia.rs:410-414`).
 
 Not supported:
@@ -46,11 +46,11 @@ Not supported or partial:
 
 - **Macro definitions** `macro twice(ex) … end` are NOT extracted. The plugin looks for a `name` field (`julia.rs:116-125`), but `macro_definition` in tree-sitter-julia 0.23.1 has no fields (its `node-types.json` lists only a `signature` child). The arm also does not use `walk_signature`, so the head `twice(ex)` is recorded as a call to `twice` (fixture p1: `external_calls … "twice"` at the `macro` line 30).
 - **`short_function_definition`** (`julia.rs:106-115`) is a node kind that does not exist in grammar 0.23.1 (absent from `node-types.json`). The arm is dead code; the short form is handled through `assignment`.
-- **Short-form methods with a qualified or operator name are NOT definitions.** `Base.length(c::Circle) = 1` (head is a `field_expression`) and `Base.:+(a::P, b::P) = …` fail the `identifier` check at `julia.rs:140`. They are recorded as calls named `Base.length` / `Base.:+`, screened as stdlib (fixtures p1 line 26, p4 line 13).
+- **Qualified short-form methods are definitions** since 0.14.0: `Base.length(c::Circle) = 1` → `Geo.Base.length` (module prefix prepended, as for the long form; test `a_qualified_short_form_method_is_a_definition`). Operator short forms (`Base.:+(a::P, b::P) = …`) are still not extracted; their head is recorded as a call named `Base.:+`, screened as stdlib (fixture p4 line 13; fixture 0.15.1: no node).
 - **Operator method definitions** `+(a::P) = a` are not extracted; the head is recorded as a call to `+` (fixture p4 line 14, external).
 - **Callable-struct (functor) methods** `function (c::Circle)(x) … end` are NOT extracted. The signature text starts with `(`, so the name before the paren is empty (`julia.rs:86-90`). Calls in the body have no caller (fixture p1 line 28, `src: null`). The `flux` rule gap (`rules.rs:6399`) states the same.
 - **Zero-method generic functions** `function gen end` are not extracted: there is no `(` in the signature (fixture p4, `gen()` is external).
-- **Anonymous functions and lambdas** (`x -> x * 2`, `function(z) z end`, `do` blocks) are not callables. Calls inside them are attributed to the enclosing named function (fixture p1: `helper` inside `map(x -> helper(x), v)` has `src` `Geo.outer`).
+- **Anonymous functions and lambdas** (`x -> x * 2`, `function(z) z end`, `do` blocks) are not callables, except an anonymous function or `do` block handed to a registrar verb (Genie/Oxygen/HTTP.jl `route("/w") do … end`, `@get "/x" function(req) … end`), which is minted `handler_at_<line>` routed by its path (since 0.14.0). Calls inside the others are attributed to the enclosing named function (fixture p1: `helper` inside `map(x -> helper(x), v)` has `src` `Geo.outer`).
 - **Types.** `struct`, `mutable struct`, `abstract type` and `primitive type` are not callables and are not recorded as classes. Default (field) constructors therefore do not exist as nodes (fixture p1: `Circle(1.0)` binds only to the outer constructor).
 - **Assigned aliases** `const alias = f1` record nothing (fixture p4).
 - **Owners.** No owner or `InherentMethod` variant is ever produced: Julia methods belong to generic functions, not types.
@@ -76,15 +76,15 @@ Partial:
 - **Field-call syntax** `obj.method(6)`. Recorded under the name `obj.method`, screened external (fixture p2).
 - **Calling a call result** `getfield(Geo, :area)(c)`. Recorded under the full text `getfield(Geo, :area)` as an external name, plus the inner `getfield` (fixture p1 line 54).
 - **Constructor calls** `Circle(1.0)`. Bound to a user-written outer or inner constructor with that name, if any; nothing else models construction.
+- **Functions passed as values** (since 0.14.0): `map(inner, v)`, `solve(p; callback = cb)`, `x = f`, `return f`, `[f, g]`, `"a" => f` are `value_ref` sites under `--reference-edges`/`--dead-code` (`f` bare, `M.f` whole; `capture_value_positions`, test `functions_passed_as_values_are_reference_sites`). Names a local or parameter binds are dropped through the Julia locals. Fixture 0.15.1 with `--reference-edges`: `Geo.outer -> Geo.inner` ref, high.
 
 Not supported:
 
 - **Broadcast calls** `inner.(v)`. `broadcast_call_expression` is not handled (fixture p1 line 47: no reference to `inner`).
 - **Infix operator calls** `p + p`, `a + b`, `v .|> inner`. `binary_expression` is not recorded (fixtures p1/p4).
 - **Pipe** `v |> sum`. Not recorded as a call of `sum`.
-- **Functions passed as values** `map(inner, v)`, `route("/", handler)`. Not recorded: there are no value refs (`ExtractCtx` ignored, `julia.rs:27`). Fixture p1: `Geo.inner` has no inbound edge and is reported dead.
 - **Calls through a local closure** `g = x -> …; g(2)`. Recorded as `g`, external (fixture p1 line 53).
-- **Arity, paren-less calls, registrar arguments, string targets.** None recorded (`RefRecord` built with defaults, `julia.rs:265-271`).
+- **Arity, paren-less calls, string targets.** None recorded. Registrar arguments are captured since 0.14.0 (§10).
 - **Macro invocations as references** `@twice …`. Not recorded as a reference to the macro (macros are not definitions anyway; see §02).
 
 ## 04. Imports & module resolution
@@ -132,7 +132,7 @@ Not supported or partial:
 - **Calls from code with no caller.** A call to such a name from a callable-struct body (no enclosing callable) is recorded `ambiguous-in-file` (fixture p1 line 28, `file_local: 3`).
 - **No inheritance.** `abstract type Shape end` and `struct Circle <: Shape` are not recorded (no `ClassDecl`, no `base_types`). Julia is not in `INHERITANCE_LANGS` (`crates/cgg-resolve/src/dispatch.rs:110-123`), so `inheritance_fanout` never runs.
 - **No `--dynamic-dispatch` edges.** No `trait_impl_target` is set; the dead-code capability table reports `dispatch: none` (fixture p1).
-- **Methods extending another module's function** (`function Base.show(…)`, `Base.length(x) = …`). Not linked to the generic function; only the long form is extracted, and it is only rooted via `julia-base-dispatch` (§10).
+- **Methods extending another module's function** (`function Base.show(…)`, `Base.length(x) = …`). Not linked to the generic function. Both forms are extracted (the short form since 0.14.0) and rooted via `julia-base-dispatch` (§10) or, for an external module's generic, `julia:external-generic` (§12).
 - **Not applicable to Julia:** super/base calls, `member_of_calling_class`, `overrides_below`, extension methods, mixins.
 
 ## 07. Scoping & shadowing
@@ -171,13 +171,16 @@ Rules with `language: "julia"` in `crates/cgg-core/src/frameworks/rules.rs`. Det
 - **`julia-module-init`** (`rules.rs:6333-6361`). Kind Lifecycle, `node: true`. Detected by an import of `Base, Core, Pkg, Test, LinearAlgebra, Random, Statistics, Printf, Dates, Logging, Serialization, SparseArrays`. Triggered by `methods: ["__init__"]`. Fixture p1: mints `<framework-entry>::lifecycle::julia-module-init::Geo.__init__` with a `low` `framework_entry` edge to `Geo.__init__`. Fixture p5 (no import): not minted, so a module whose `__init__` sits in a file that imports none of those prefixes gets no root.
 - **`julia-test`** (`rules.rs:6363-6385`). Kind Test, detect-only (no attributes, methods or registrars). Detected by `Test, ReTest, TestItems, TestItemRunner, ParallelTestRunner`. Fixture p1 prints "seen, no rules julia-test — … entries NOT enumerated". Gap: `@testset`/`@test` are macro blocks, not callables; test files come via `include`.
 - **`flux`** (`rules.rs:6386-6402`). Kind Lifecycle, detect-only. Detected by `Flux, NNlib, Lux, Optimisers, Zygote`. Gap: callable-struct forward passes are not extracted at all.
-- **`genie`** (`rules.rs:6403-6419`). Kind Network, detect-only. Detected by `Genie, Oxygen, Bukdu`. Gap: `route("/p", handler)` and `@get`/`@post` handlers are not linked, because no argument metadata is recorded.
+- **`genie`** (`rules.rs:13118`). Network, import `Genie`/`Bukdu`, registrars `route`, `channel`; enumerates since 0.14.0 (it no longer detects Oxygen).
+- **`oxygen`** (`:13138`). Network, import `Oxygen`, registrar macros/calls `@get`/`@post`/… `route`, `websocket`, `stream`, `cron`, `repeat`; route-named entries. Fixture 0.15.1: `@post "/x" route_handler` → `<framework-entry>::network::oxygen::post("/x")`. A handler defined inline in the macro (`@get "/hello" function hello(req) … end`) gets no entry and is reported dead.
+- **`http-jl`** (`:13169`). `HTTP.register!`/`serve`/`listen` handlers. Fixture 0.15.1: `HTTP.register!(router,"GET","/hh",hh)` → `…::http-jl::register!("GET /hh")`.
+- **`franklin`** (`:13189`). Public, import `Franklin`, `hfun_*`/`lx_*`/`env_*` in `utils.jl` (method-gated).
 - **`julia-base-dispatch`** (`rules.rs:6420-6464`). Kind Lifecycle, `node: false` (root mark only). Same detect list as `julia-module-init`. Triggered by `methods: ["Base.show","Base.print","Base.display","Base.summary","Base.iterate","Base.length","Base.size","Base.getindex","Base.setindex!","Base.eltype","Base.similar","Base.copy","Base.hash","Base.isequal","Base.convert"]`.
   - Fixture p1: `Geo.Base.show` is a root, `framework:rule … julia-base-dispatch:base-type`.
   - Fixture p6: with only `import Base: show` (a `selected_import`, not recorded), the rule is not detected and `M.Base.iterate` is reported dead. `function show(…)` after `import Base: show` does not match the `Base.`-qualified method names.
-  - Short-form `Base.length(x) = …` is never a definition, so it cannot be rooted (§02).
-- **Benchmark coverage.** `scripts/benchmark.sh:223-224,410,417` lists `julia-flux`, `julia-genie`, `app-alphapem-genie` and `app-crnn-flux` with these rules. The comment at `benchmark.sh:460` reads "julia-base-dispatch 35 entries julia-flux"; at `:466`, "julia-module-init detected, enumerated nothing julia-flux".
-- **None.** `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, registrar verbs and visibility entries (grep finds no Julia rows; the plugin records no attributes, which these require).
+  - Short-form `Base.length(x) = …` is a definition since 0.14.0 (`Geo.Base.length`) and is rooted like the long form (fixture 0.15.1: `framework:rule … julia-base-dispatch:base-type`).
+- **Benchmark coverage.** `scripts/benchmark.sh:225-226,455,462` lists `julia-flux`, `julia-genie`, `app-alphapem-genie` and `app-crnn-flux` with these rules; `julia-genie` now expects `genie` enumerated. New APPS rows: `app-julialang-franklin` (:475) and `app-pluto-httpjl` (:477). The oxygen row is verified only by `crates/cgg/tests/frameworks_perl_r_julia_ps.rs` (`APPS_UNVERIFIED`). The comments at `benchmark.sh:685` and `:691` read "julia-base-dispatch 35 entries julia-flux" and "julia-module-init detected, enumerated nothing julia-flux".
+- **None.** `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and visibility entries (grep finds no Julia rows; the plugin records no attributes, which these require). Registrar verbs: `genie`, `oxygen`, `http-jl` (above).
 
 ## 11. Test harness entries
 
@@ -189,11 +192,11 @@ Rules with `language: "julia"` in `crates/cgg-core/src/frameworks/rules.rs`. Det
 
 ## 12. Dead-code analysis
 
-- **Capability class `degraded`.** The fixture p1 dead-code JSON has `capabilities[julia]`: `class: degraded, visibility: none, attributes: none, value_references: none, dispatch: none, exports: none, test_tagging: none, max_confidence: medium`. `signals()` is not overridden, so every declared bit is false (`crates/cgg/src/lib.rs:1921-1940`). `caps::measure` classifies a language lacking visibility and attributes as Degraded (`crates/cgg-resolve/src/deadcode/caps.rs:160-170`). No Julia finding can reach `high`.
-- **Roots seen:** `framework:rule` (julia-base-dispatch), `framework:entry-node` (julia-module-init), `builtin:test-name` (fixture p1 `roots`).
+- **Capability class `degraded`.** The 0.15.1 fixture dead-code JSON has `capabilities[julia]`: `value_references: full` (observed; value refs since 0.14.0), and `visibility`, `attributes`, `dispatch`, `exports`, `test_tagging` all `none`, `max_confidence: medium`. `caps::measure` classifies a language lacking visibility and attributes as Degraded (`crates/cgg-resolve/src/deadcode/caps.rs:160-170`). No Julia finding can reach `high`.
+- **Roots seen:** `framework:rule` (julia-base-dispatch), `framework:entry-node` (julia-module-init and the route rules), `builtin:test-name` (fixture p1 `roots`), `julia:external-generic` (a method `M.f` extending a generic of an imported module the tree does not define, or `Base`/`Core`; fixture 0.15.1 `Geo.Plots.plot`, `deadcode::roots::julia_external_generics`, 0.14.0) and `toplevel:invocation`.
 - **No public or exported roots.** `export` is not recorded and visibility is always empty (`julia.rs:214`).
 - **Evidence kinds.** Fixture p1 findings carry `language-lacks-attributes` and `language-lacks-dispatch-model`, plus `ambiguous-site-in-same-file`, which lowers the `area` methods to `low`.
-- **False findings.** Functions passed as values (`map(inner, v)` gives `Geo.inner` "never-referenced") are reported at medium (fixture p1). So are functions reached only through `using` from another file (`helper`, `Utils.tool`, `do_stuff`).
+- **False findings.** Functions passed as values are credited since 0.14.0 (fixture 0.15.1: `Geo.apply → Geo.inner` is a `reference` edge, high). Functions reached only through `using` from another file remain findings (`helper`, `Utils.tool`, `do_stuff`).
 - **Not applicable to Julia:** `implements-external-contract`, `macro-generated` and reflection caps (none produced).
 - **No unreachable-code detection** (`unreachable: false`).
 
@@ -230,34 +233,34 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 - **Macro definitions are not extracted** (no `name` field in grammar 0.23.1), and the macro head is recorded as a self-named external call (`julia.rs:116-125`, fixture p1).
 - **`short_function_definition` arm is dead.** That node kind is not in grammar 0.23.1 (`julia.rs:106-115`).
 - **Callable-struct methods `function (m::T)(x)` are not extracted** (`rules.rs:6399`, fixture p1).
-- **Short-form definitions with a qualified or operator name are recorded as calls, not definitions:** `Base.length(x) = …`, `Base.:+(a,b) = …`, `+(a) = a` (fixtures p1, p4).
-- **No zero-method `function f end`, no lambda / anonymous / `do` callables, no struct or abstract-type records.**
+- **Short-form definitions with an operator name are recorded as calls, not definitions:** `Base.:+(a,b) = …`, `+(a) = a` (fixtures p1, p4). ~~`Base.length(x) = …`~~ is a definition since 0.14.0.
+- **No zero-method `function f end`, no lambda / anonymous / `do` callables, no struct or abstract-type records.** Closures and `do` blocks handed to a registrar (Genie/Oxygen/HTTP.jl routes) are `handler_at_<line>` callables since 0.14.0.
 - No receiver, argument-type or arity data, so multiple dispatch always fans out to every method.
-- **No value references, broadcast calls (`f.(x)`), infix operator calls or pipes (`x |> f`)** (fixture p1).
+- **No broadcast calls (`f.(x)`), infix operator calls or pipes (`x |> f`)** (fixture p1). ~~No value references~~: functions passed as values are reference sites since 0.14.0.
 - **Bare-name lookup ignores module boundaries** (fixture p4 `deep(4)` high).
 - **Nested function qualified names omit the enclosing function** (`Geo.inner`), because `scope` only tracks modules (`julia.rs:47,65-77`).
 - **Dead-code class is `degraded`:** no visibility or `export`, no attributes, so `max_confidence` is medium.
-- **Framework rules `julia-test`, `flux` and `genie` are detect-only.** `julia-module-init` and `julia-base-dispatch` need one of the listed `using` imports in the same file (fixture p5).
+- **Framework rules `julia-test` and `flux` are detect-only** (gap rows); `genie`, `oxygen`, HTTP.jl and Franklin enumerate since 0.14.0. `julia-module-init` and `julia-base-dispatch` need one of the listed `using` imports in the same file (fixture p5).
 - **`stdlib/julia.txt` is seeded from language references, not corpus-tuned** (CHANGELOG stdlib audit).
 - **No Julia-kernel notebooks** (`notebook.rs:11-13`).
-- **Tests.** There are no `#[ignore]` Julia tests. Coverage is the 10 inline tests in `julia.rs:294-442` plus the detection-only `crates/cgg/tests/detect_prefixes.rs:70`. No resolver-level test exercises Julia cross-file resolution (grep finds no `julia` in `crates/cgg-resolve` tests).
+- **Tests.** There are no `#[ignore]` Julia tests. Coverage is the 13 inline tests in `julia.rs` plus the detection-only `crates/cgg/tests/detect_prefixes.rs:70`. No resolver-level test exercises Julia cross-file resolution (grep finds no `julia` in `crates/cgg-resolve` tests).
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01 Detection & parsing | full | `.jl` + `julia` shebang; single grammar; generic skip gates; no content sniffing |
-| 02 Callables extracted | partial | long and short form, `where`/return-typed, dispatch methods, modules; no macros, functors, operator or `Base.f(x)=` short forms, lambdas or types |
-| 03 Call-site forms | partial | bare, `Foo{T}()`, do-block and macro-arg calls; qualified calls kept as one dotted name; no broadcast, infix, pipe or value refs |
+| 01 Detection & parsing | full | `.jl` + `julia` shebang; single grammar; depth gate, no long-line skip; no content sniffing |
+| 02 Callables extracted | partial | long and short form, `where`/return-typed, dispatch methods, modules; no macros, functors or operator short forms, or types; `M.f(x)=` extracted (0.14.0); lambdas only as registrar handlers |
+| 03 Call-site forms | partial | bare, `Foo{T}()`, do-block and macro-arg calls; qualified calls kept as one dotted name; value refs and registrar arguments since 0.14.0; no broadcast, infix or pipe |
 | 04 Imports & module resolution | minimal | only `import M` feeds resolution; `using`, `import M: f`, `using .M`, aliases and `include` are ignored |
 | 05 Type inference & receiver typing | none | no receivers, types or argument types recorded |
 | 06 Inheritance, dispatch & overloading | minimal | same-file dispatch methods bind as one set (medium); no type hierarchy, arity or dispatch narrowing |
 | 07 Scoping & shadowing | partial | lexical narrowing of nested defs; locals table with `shadowed-by-local`; module boundaries ignored |
 | 08 Macros, preprocessor & codegen | none | macros neither extracted nor expanded; macro head recorded as a call |
 | 09 FFI & cross-language links | none | `ccall`/PyCall not linked |
-| 10 Frameworks & entry points | partial | 5 rules: `julia-module-init` (node), `julia-base-dispatch` (root mark), `julia-test`/`flux`/`genie` detect-only |
+| 10 Frameworks & entry points | partial | 8 rules: `julia-module-init` (node), `julia-base-dispatch` (root mark), `genie`, `oxygen`, `http-jl`, `franklin` enumerate; `julia-test`/`flux` detect-only |
 | 11 Test harness entries | minimal | `julia-test` detect-only; generic `test_`/`Test` name roots only |
-| 12 Dead-code analysis | minimal | degraded class, max medium; no exports or visibility; value-passed functions show as dead |
+| 12 Dead-code analysis | minimal | degraded class, max medium; no exports or visibility; value refs and external-generic methods credited |
 | 13 Builtins & stdlib tables | partial | 248-name `julia.txt`, reference-seeded; no type or cast tables |
 | 14 Confidence & certainty | partial | high only from single-candidate intra-file or `import M`; some wrong highs (module boundary) |
 | 15 Dynamic use & reflection | none | no dynuse; `getfield`/`eval` are plain calls |

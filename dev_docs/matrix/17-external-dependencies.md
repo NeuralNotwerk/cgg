@@ -1,12 +1,18 @@
 # 17. External dependencies (`--externals`)
 
-> Re-checked against 0.13.3 (2026-11-25): the rung table against
+> Re-checked against 0.15.1 on 2026-12-04: the rung table against
 > `ExternalEvidence::confidence`, the Process / Native / System columns
 > against `PROCESS_SPAWN_APIS`, `LIBRARY_LOAD_APIS` and
-> `OS_BINDING_MODULES`, and the row set against
-> `crates/cgg/tests/externals.rs` (45 rows plus `graphql` in
-> `EXTERNALS_NA`). The Imports column was not re-verified beyond what
-> those tests assert. R, PowerShell and asm were re-run on fixtures.
+> `OS_BINDING_MODULES`, the report keys against a 0.15.1 fixture run,
+> and the row set against `crates/cgg/tests/externals.rs` (45 rows plus
+> `graphql`, `apex` and `sql` in `EXTERNALS_NA`, 48 plugins). Apex, SQL,
+> PowerShell, R and Haskell were re-run on fixtures
+> (`target/scratch/matrix-audit/fx-17/`). Still unverified: the Imports
+> column beyond what those tests assert, whether the PowerShell `& "x"`
+> site is missing from the resolver buckets or dropped by this pass,
+> whether Apex was meant to screen any built-in namespace, Rust
+> `<dynamic>` for `env!(…)`, and Nix `fetchFromGitHub` beyond its test
+> row. Earlier check: 0.13.3 (2026-11-25).
 
 This category covers what `--externals` can attribute in each language:
 which import forms classify a library as internal, stdlib, system or
@@ -22,7 +28,8 @@ report), `crates/cgg-lang/src/externals.rs` (side-channel extraction),
 `crates/cgg-core/src/stdlib.rs` (`STDLIB_ROOTS`, `PROCESS_SPAWN_APIS`,
 `LIBRARY_LOAD_APIS`, `OS_BINDING_MODULES`, `SYSTEM_HEADERS`,
 `SYSTEM_APIS`, `SYSCALL_MNEMONICS`, `SHELL_BUILTINS`) and the per-language
-fixtures in `crates/cgg/tests/externals.rs`, which every row below has.
+fixtures in `crates/cgg/tests/externals.rs`, which every row below has
+except the three `EXTERNALS_NA` languages (graphql, apex, sql).
 
 ## How a call is attributed
 
@@ -51,9 +58,14 @@ counted as withheld, never dropped (`cgg --help`). Evidence confidence is
 `typed-receiver` attribution drops to low when the receiver type was a
 propagation guess (`weak_receiver_type`). The JSON report's top-level keys
 are `schema`, `cgg_version`, `disclaimer`, `kinds`, `totals`, `coverage`,
-`libraries` and `unattributed` (0.13.3 fixture run).
+`libraries` and `unattributed` (0.13.3 and 0.15.1 fixture runs).
 
 ## The matrix
+
+Cells name representative entries; the tables in `stdlib.rs` are
+authoritative and list more (for example C# `Assembly.Load*` and
+`LoadLibrary(Ex)`, Go `exec.CommandContext`/`os.StartProcess`/`purego.Dlopen`,
+Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 
 | # | Language | Imports read | Process | Native / FFI | System | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -61,13 +73,13 @@ are `schema`, `cgg_version`, `disclaimer`, `kinds`, `totals`, `coverage`,
 | 2 | python | `import`, `from … import` (heads.rs judges) | `subprocess.*`, `os.system`, `os.exec*` | `ctypes`, `cffi` | `posix`, `fcntl`, `mmap`, … | |
 | 3 | kivy | `#:import`, `#:include` (side channel) | as python | as python | as python | |
 | 4 | javascript | `import`, `require` (heads.rs judges) | `child_process.*`, `execa`, `Bun.spawn`, `Deno.Command` | `ffi-napi`, `koffi`, `process.dlopen` | `node:os` | Library = npm package root |
-| 5 | typescript | as javascript | as javascript | as javascript | as javascript | |
+| 5 | typescript | as javascript | as javascript | as javascript | as javascript | `this.<field>` calls attribute through the field's declared type (typed fields, parameter properties, `new T()`, `inject(T)`; `Partial<T>`/`Readonly<T>`/… read as `T`; 0.15.0) |
 | 6 | go | `import` (heads.rs judges; stdlib = no dot in first element) | `exec.Command` | cgo `C.f`, `syscall.LoadDLL`, `plugin.Open` | `syscall`, `golang.org/x/sys` | Library = module root by host heuristic |
 | 7 | java | `import` | `Runtime.exec`, `ProcessBuilder` | `native` methods, `System.loadLibrary`, JNA | — | Library = namespace root |
 | 8 | kotlin | `import` | as java | `external`, `System.loadLibrary` | — | |
 | 9 | c | `#include` (ISO vs POSIX/Win32 vs third-party headers) | `system`, `popen`, `exec*`, `posix_spawn`, `CreateProcess` | `dlopen`, `LoadLibrary` | `SYSTEM_APIS` (POSIX, Win32) | A third-party call is tied to an included header by name prefix |
 | 10 | cpp | as c, plus `ns::f` paths | as c, `QProcess` | as c, `QLibrary` | as c | |
-| 11 | csharp | `using` (wildcard) | `Process.Start` | `DllImport`, `LibraryImport`, `NativeLibrary.Load` | `Microsoft.Win32` | |
+| 11 | csharp | `using` (wildcard), `global using` (per project directory, 0.15.0) | `Process.Start` | `DllImport`, `LibraryImport`, `NativeLibrary.Load` | `Microsoft.Win32` | `Microsoft.*` outside the stdlib module list is a package; a typed receiver goes to the file's one third-party library (low, `sole-wildcard`); keyword types (`string.X`, `int.Parse`) are `System` (0.15.0) |
 | 12 | bash | `source` | every non-builtin command | — | — | Builtins (`SHELL_BUILTINS`) are stdlib |
 | 13 | ruby | `require` | `system`, `spawn`, `Open3`, backticks | `ffi_lib`, `Fiddle` | `Etc`, `Fcntl` | |
 | 14 | swift | `import` | `Process`, `posix_spawn` | `dlopen` | `Darwin`, `Glibc` | Unimported type heads go to the only external import |
@@ -78,7 +90,7 @@ are `schema`, `cgg_version`, `disclaimer`, `kinds`, `totals`, `coverage`,
 | 19 | hcl | `module` `source`, `provider`, `required_providers` (side channel) | — | — | — | Providers and remote modules are third-party |
 | 20 | zig | `@import` | `std.process.Child` | `extern "lib" fn`, `@cInclude` | `std.os`, `std.posix` | |
 | 21 | objc | `#import`, `#include` | `NSTask`, `system` | `dlopen` | as c | |
-| 22 | r | `library`, `require`, `pkg::f` | `system`, `system2`, `shell`, `processx::run` | `dyn.load`, `library.dynam`, `useDynLib` | — | `.Call("sym", …)` / `.C(…)` are not attributed (0.13.3 fixture: `unattributed`) |
+| 22 | r | `library`, `require`, `pkg::f` | `system`, `system2`, `shell`, `processx::run` | `dyn.load`, `library.dynam`, `useDynLib` | — | `.Call("sym", …)` / `.C(…)` are not attributed (0.13.3 and 0.15.1 fixtures: `unattributed`) |
 | 23 | groovy | `import` | as java, `"cmd".execute()` | as java | — | |
 | 24 | julia | `using`, `import` | `run` | `ccall`, `dlopen` | `Base.Libc` | |
 | 25 | perl | `use`, `require` | `system`, `exec`, `qx`, backticks | `XSLoader`, `DynaLoader` | `POSIX` | |
@@ -88,7 +100,7 @@ are `schema`, `cgg_version`, `disclaimer`, `kinds`, `totals`, `coverage`,
 | 29 | clojure | `:require`, `:import` | `clojure.java.shell/sh` | `System/loadLibrary` | — | |
 | 30 | haskell | `import` (+ qualified aliases) | `System.Process` | `foreign import` | `System.Posix`, `System.Win32` | `base` modules listed one by one |
 | 31 | ocaml | `open`, `M.f` | `Unix.system`, `Sys.command` | `external` | `Unix` | |
-| 32 | powershell | `Import-Module`, dot-source | native commands | `Add-Type`, `[…NativeLibrary]::Load` | — | Verb-Noun cmdlets are stdlib. `Start-Process "x"` is listed in `PROCESS_SPAWN_APIS` but a 0.13.3 fixture attributes it `stdlib` (`Microsoft.PowerShell`, `stdlib-screen`), not `process` |
+| 32 | powershell | `Import-Module`, dot-source | native commands | `Add-Type`, `[…NativeLibrary]::Load` | — | Verb-Noun cmdlets are stdlib. `Start-Process "x"` and `Invoke-Expression` are listed in `PROCESS_SPAWN_APIS` but attributed `stdlib` (`Microsoft.PowerShell`, `stdlib-screen`), not `process`, and `& "x"` is not a site (0.15.1 fixture); a bare `x.exe` is `unattributed` as `exe` |
 | 33 | solidity | `import` (`@scope/pkg`) | — | — | — | Calls through an imported interface |
 | 34 | fsharp | `open` (wildcard) | `Process.Start` | `DllImport` | — | |
 | 35 | starlark | `load("@repo//…")` | `genrule`, `ctx.actions.run` | — | — | `//…` labels are internal |
@@ -103,6 +115,8 @@ are `schema`, `cgg_version`, `disclaimer`, `kinds`, `totals`, `coverage`,
 | 44 | openapi | external `$ref` (side channel) | — | — | — | |
 | 45 | asyncapi | external `$ref` (side channel) | — | — | — | |
 | 46 | lean | `import` | `IO.Process` | `@[extern]`, `Lean.loadDynlib` | — | `Init`/`Lean`/`Std` are stdlib |
+| 47 | apex | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Platform namespaces (`System`, `Database`, `Schema`) are built in and not screened, so every call leaving the tree is `unattributed` (0.15.1 fixture: 7 of 7 sites) |
+| 48 | sql | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Builtins and `sys.`/`SYSPROC.` system procedures (`stdlib/sql.txt`) are `stdlib` (library `sql`, `stdlib-screen`); `xp_cmdshell` and `ADMIN_CMD` count as stdlib, not process; an unknown schema-qualified procedure is `unattributed` (0.15.1 fixture) |
 
 ## Known gaps
 
@@ -114,4 +128,8 @@ are `schema`, `cgg_version`, `disclaimer`, `kinds`, `totals`, `coverage`,
 - Haskell qualified calls (`T.pack`) are not call sites in the plugin,
   so the externals walk records them in the side channel
   (`qualified-apply`). They count here but are still not edges.
+- C#: fluent chains (`b.Property(…).HasMaxLength(…)`) and untyped lambda
+  parameters are `unattributed`. The resolver applies `global using`s
+  run-wide, this pass per project directory, so the two can disagree
+  (CHANGELOG 0.15.0).
 - No dependency manifest is read, by design.

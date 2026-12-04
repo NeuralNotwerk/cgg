@@ -1,5 +1,7 @@
 # smithy
 
+> Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.5.0. The shared descriptor linker (rewritten in 0.14.0 for gRPC) now compares names folded (lowercase, `_` removed), so a snake_case handler links, and it never targets stub/client/mock owners or generated gRPC files. Descriptor citations were re-located.
+>
 > Revised 2026-11-25 against cgg 0.13.3: re-verified the extraction, resolution and descriptor-link claims by fixture (all still hold), added the `--externals` `use` inventory (0.12.0) and the `smithy.api` stdlib entries, and refreshed `cross_file.rs`, README and CHANGELOG citations. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 Smithy is an interface-definition language (IDL): it has no functions, only *shapes*. The plugin (`crates/cgg-lang/src/plugins/smithy.rs`, 372 lines, `SmithyPlugin`, id `"smithy"`) maps the Smithy shape graph onto cgg's callable/edge model. Every top-level shape becomes a callable named `namespace#Shape`, and every shape reference in a shape body becomes a call site (smithy.rs:1-22). The grammar is **vendored**: `parser.c` and `tree_sitter/parser.h` come from the `tree-sitter-smithy` 0.0.1 crate (ABI 14, MIT). The published crate pins `tree-sitter 0.20` and the deprecated `language()` API (`crates/cgg-lang/vendor/smithy/PROVENANCE.md`), so `crates/cgg-lang/build.rs:20-27` compiles the C parser and smithy.rs:30-34 binds the raw `tree_sitter_smithy()` symbol through `tree_sitter_language::LanguageFn`. `grammar.js` is kept for reference only and is not compiled. `LanguagePlugin` has no `resolver_kind` method in the current trait (`crates/cgg-lang/src/lib.rs:296-341`). Smithy's resolution is not a plugin property. It comes from three things: the `"smithy"` arm of the descriptor-language by-name block in `cgg-resolve/src/cross_file.rs:5930-5941`, `DESCRIPTOR_LANGUAGES` in `cgg-resolve/src/descriptor.rs:47`, and the dead-code `DESCRIPTOR` class in `cgg-resolve/src/deadcode/caps.rs:41`. The README language table describes it as "namespace shapes (global)" (README.md:536).
@@ -106,12 +108,12 @@ References are `RefRecord { name, site_line, site_byte }` with an empty `receive
 ## 09. FFI & cross-language links
 
 - `ffi::link_ffi`: no smithy coverage (grep returns nothing in ffi.rs).
-- **Descriptor link** (`descriptor::link_descriptors`, descriptor.rs:59-157): `smithy` is in `DESCRIPTOR_LANGUAGES` (line 47) and its family is `"smithy"` (line 54). For every smithy callable with an owner, the pass links to non-descriptor callables whose lowercased simple name equals the shape name and whose owner contains the "service" name. Edges are `confidence: Low`, `Via::Descriptor("smithy")`, resolver `descriptor-linker`, and render as `?desc` in mermaid.
+- **Descriptor link** (`descriptor::link_descriptors`, descriptor.rs:123-360): `smithy` is in `DESCRIPTOR_LANGUAGES` (line 60) and its family is `"smithy"` (line 111). For every smithy callable with an owner, the pass links to non-descriptor callables whose folded simple name equals the shape name and whose owner contains the "service" name. Since 0.14.0 the shared linker also accepts an owner whose declared base names the service; client/stub/mock/`Unimplemented*` owners (`RPC_STUB_OWNER_PREFIXES`/`_SUFFIXES`) and generated gRPC files (`GRPC_GENERATED_FILE_MARKERS`) are never targets, and an owner named exactly as the service needs a declared base naming it (descriptor.rs:262-330). Edges are `confidence: Low`, `Via::Descriptor("smithy")`, resolver `descriptor-linker`, and render as `?desc` in mermaid.
   - **Defect: the "service" for smithy is the namespace's first segment, not the service.** `owner_from_qn("example.weather#GetCity")` splits on the last `.`, giving owner `example` (names.rs:81-91). Fixture `a`: `example.weather#GetCity -> impl.ExampleHandler.GetCity low descriptor` links only because `examplehandler` contains `example`. A handler named `WeatherService.GetCity` would not link.
-  - **Defect: not limited to operations.** The `CallableKind::Method` filter applies only to proto (descriptor.rs:105-107). Fixture `f`: `structure Widget` in `acme.x` links to `s.AcmeStore.widget` (`?desc`).
-  - Name matching is a case-insensitive exact match. Snake case does not link: fixture `a` `get_city` is not linked.
-  - A single-segment namespace (`namespace weather`) has no `.`, so the owner is None and nothing links (by code reading, descriptor.rs:111-113; unverified at runtime).
-  - Unit tests in descriptor.rs cover only proto (`rpc_links_to_a_conventionally_named_implementation` etc.). No smithy test exists.
+  - **Defect: not limited to operations.** The `CallableKind::Method` filter applies only to proto (descriptor.rs:247). Fixture `f`: `structure Widget` in `acme.x` links to `s.AcmeStore.widget` (`?desc`).
+  - Names match case-insensitively with `_` removed since 0.14.0 (`fold`, descriptor.rs:82): `get_city` serves `GetCity` (audit fixture `smithy/s`, 0.15.1: `example.weather#GetCity -> i.ExampleSnake.get_city low descriptor`). The older fixture `a` `get_city` failed only on the owner test.
+  - A single-segment namespace (`namespace weather`) has no `.`, so the owner is None and nothing links (verified at 0.15.1, audit fixture `smithy/g`: no edge).
+  - Unit tests in descriptor.rs cover proto and OpenAPI (`rpc_links_to_a_conventionally_named_implementation`, `an_openapi_operation_id_names_its_python_handler`, …). No smithy test exists.
 - Markup code-behind: not applicable.
 
 ## 10. Frameworks & entry points
@@ -127,10 +129,10 @@ References are `RefRecord { name, site_line, site_byte }` with an empty `receive
 
 ## 12. Dead-code analysis
 
-- Smithy is classified `LanguageClass::Descriptor` (caps.rs:41, 163-164). Test `descriptor_languages_are_classified_apart` (caps.rs, openapi case) covers the same path.
+- Smithy is classified `LanguageClass::Descriptor` (caps.rs:41-45, 175). Test `descriptor_languages_are_classified_apart` (caps.rs, openapi case) covers the same path.
 - **All smithy findings are withheld** with `SuppressionReason::DescriptorLanguage` (deadcode/mod.rs:807-810, report label "descriptor language", crates/cgg/src/deadcode/report.rs:61). Their evidence lists `LanguageIsDescriptor` (mod.rs:926). Fixture `a --dead-code`: `never-referenced 5 withheld`, `reachable-only-from-dead-code 12 withheld`, `dead-cycle 2 withheld`, `roots 0 discovered`, signal coverage `vis no / attrs no / refs no / disp no / reach 0%`.
 - `signals()` is not overridden (default `PluginSignals::default()`, lib.rs:304-306), so no visibility, attribute, value-reference, export or test-tag signals are recorded.
-- No roots: services are not treated as roots, and there are no public/exported roots and no caps (implements-external-contract, macro-generated, reflection do not apply).
+- No roots: `is_descriptor_operation` (descriptor.rs:69) roots proto rpcs and OpenAPI operations (`descriptor:operation`) but not Smithy operations, so services and operations are not roots. There are no public/exported roots and no caps (implements-external-contract, macro-generated, reflection do not apply).
 
 ## 13. Builtins & stdlib tables
 
@@ -152,7 +154,7 @@ References are `RefRecord { name, site_line, site_byte }` with an empty `receive
 ## 16. Known gaps & limitations
 
 - `use` statements and namespaces are ignored for resolution. References bind globally by simple name to up to 4 candidates across all namespaces (fixture `f`), and 5 or more is unresolved (fixture `d`).
-- The descriptor link uses the namespace's first segment as the "service" and links any shape kind, not just operations (fixtures `a`, `f`; descriptor.rs:105-123). Expect both false edges and misses.
+- The descriptor link uses the namespace's first segment as the "service" and links any shape kind, not just operations (fixtures `a`, `f`; descriptor.rs:~227-345; re-confirmed at 0.15.1 by the §16 audit fixture: `example.weather#GetCity` → `ExampleImpl.getCity` and `#GetCityIn` → `ExampleImpl.getCityIn`, both `low`, while `WeatherImpl` is not linked). Expect both false edges and misses.
 - `bigInteger`/`bigDecimal` shapes are dropped by a grammar keyword bug (`big_integer`/`big_decimal`). Fixture `c`.
 - IDL 1.0 `set` is unsupported (fixture `e`). The smithy.rs:13 comment claims `set`.
 - Absolute shape ids in operation `errors: [...]` cause a parse error (grammar.js:800-806, fixture `g/e.smithy`).
@@ -163,8 +165,9 @@ References are `RefRecord { name, site_line, site_byte }` with an empty `receive
 - The JSON AST model format is not detected.
 - `--externals` lists `use` targets as libraries but leaves the shape references written through them `unattributed` (04).
 - The prelude skip is by simple name, so user shapes named like prelude types are never referenced.
-- Unit test coverage is limited to the four tests in smithy.rs (extraction only). There is no resolve-level or descriptor-link smithy test. `crates/cgg-py/tests/test_analyze.py:552` only asserts the language is listed. No ignored tests.
-- CHANGELOG: introduced with the descriptor plugins (CHANGELOG.md:8773-8778). README benchmark row 1531: `smithy/protocol-tests | 827 | 1,374 | 49%`.
+- ~~snake_case handlers do not link~~: names are folded since 0.14.0 (09).
+- Unit test coverage is limited to the five tests in smithy.rs (extraction only). There is no resolve-level or descriptor-link smithy test. `crates/cgg-py/tests/test_analyze.py:552` only asserts the language is listed. No ignored tests.
+- CHANGELOG: introduced with the descriptor plugins (0.3.0). README benchmark row: `smithy/protocol-tests | 827 | 1,374 | 49%`.
 
 ## Summary scorecard
 
@@ -178,7 +181,7 @@ References are `RefRecord { name, site_line, site_byte }` with an empty `receive
 | 06 Inheritance & dispatch | minimal | mixins only as plain edges; no dispatch membership |
 | 07 Scoping & shadowing | minimal | same-file first, then global; no locals |
 | 08 Macros & codegen | n/a | no macros; `apply` ignored |
-| 09 FFI & cross-language | partial | descriptor link exists but keys on namespace head and is not operation-only (low conf) |
+| 09 FFI & cross-language | partial | descriptor link exists (names folded, stubs/generated files excluded) but keys on namespace head and is not operation-only (low conf) |
 | 10 Frameworks & entry points | none | no rules; protocol traits skipped |
 | 11 Test harness entries | none | no test rules; protocol-test traits skipped |
 | 12 Dead-code analysis | minimal | Descriptor class: every finding withheld; no roots or signals |

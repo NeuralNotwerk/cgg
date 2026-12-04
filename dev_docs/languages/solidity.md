@@ -1,5 +1,7 @@
 # solidity
 
+> Re-checked against 0.15.1 (2026-12-04): contracts' `is` lists are `ClassDecl` records and Solidity joins inheritance dispatch (0.14.0), so `super.f()` binds through the bases at `high` and a `virtual` member reaches its in-tree overrides under `--dead-code`/`--dynamic-dispatch`; a `chainlink` rule enters oracle/CCIP callbacks (0.14.0); Foundry `test_*` names are `builtin:test-name` roots. Framework/dead-code citations were re-located; other `file:line` citations may have drifted.
+>
 > Revised 2026-11-25 against cgg 0.13.3: `new C(…)` and `constructor() Base(x)` now call constructors, bodiless interface/abstract functions are tagged `abstract`, Solidity has a locals table (a function-typed parameter shadows), an `import` binds the copy in the file it names, and `*.t.sol` is a test file. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Solidity plugin is `SolidityPlugin` in `crates/cgg-lang/src/plugins/solidity.rs` (399 lines, inline tests included). It parses `.sol` files with the crates.io grammar `tree-sitter-solidity` (workspace pin `"1.2"` at `Cargo.toml:115`; the lockfile resolves 1.2.13, `tree_sitter_solidity::LANGUAGE` at solidity.rs:28-30). Nothing is vendored. The plugin (509 lines in 0.13.3) is a single recursive `SolidityWalker` that does four things:
@@ -11,7 +13,7 @@ The Solidity plugin is `SolidityPlugin` in `crates/cgg-lang/src/plugins/solidity
 
 Its locals are collected outside the plugin, by `locals::collect_solidity` (`crates/cgg-lang/src/locals.rs:2671`; see §07).
 
-The plugin declares one signal only, `visibility: true` (solidity.rs:21-26). It does not override `resolver_kind`, `shebangs`, `ts_language_for` or `max_line_bytes`, and it ignores the `ExtractCtx` it is handed (`_ctx`, solidity.rs:34). As a result, registrar verbs, reference sites and dead-code signal switches have no effect on Solidity.
+The plugin declares one signal only, `visibility: true` (solidity.rs:21-26). It does not override `resolver_kind`, `shebangs`, `ts_language_for` or `max_line_bytes`, and it ignores the `ExtractCtx` it is handed (`_ctx`, solidity.rs:36). As a result, registrar verbs, reference sites and dead-code signal switches have no effect on Solidity.
 
 Solidity-specific resolution lives in five places:
 
@@ -23,7 +25,8 @@ Solidity-specific resolution lives in five places:
   - step 4e, `using … for` (6811-6840).
 - `cgg-resolve/src/intra_file.rs`: `binds_same_name_set` (827-850).
 - `cgg-resolve/src/frameworks/mod.rs`: `match_visibility` (1639-1685).
-- `cgg-core/src/frameworks/rules.rs`: the `solidity-public` rule (1416-1438) and `visibility_entries_for` (11677-11691).
+- `cgg-core/src/frameworks/rules.rs`: the `solidity-public` rule (6066), the `chainlink` rule (6093) and `visibility_entries_for` (27654).
+- `cgg-resolve/src/dispatch.rs`: Solidity in `INHERITANCE_LANGS` (155, since 0.14.0).
 
 Fixtures are under `<scratch>/parity/solidity/` (f1 … f9). Each was run with `target/release/cgg` 0.11.0 as `-t json -o out.json`, and dumped with `show.py` in that directory. Runs that needed exit nodes added `--include-external`.
 
@@ -64,7 +67,7 @@ Not extracted (fixtures f1, f8):
 - **Public state-variable getters** `uint public counter;`: no getter callable. `this.counter()` becomes an exit node `<external>::this::counter` (fixture f8).
 - **Yul functions** inside `assembly { function inner(x) -> y {…} }`: not extracted (fixture f8: no `inner` node).
 - **Function-typed state variables or parameters**: not callables (expected).
-- No `macro:`/generated tagging and no `ClassDecl` records (the plugin writes no `facts.classes`; solidity.rs has no such push).
+- No `macro:`/generated tagging. Since 0.14.0 each contract's `is` list is a `ClassDecl` (`solidity.rs:107`) and its functions carry `base_types` (used by inheritance dispatch, §06).
 
 ## 03. Call-site forms
 
@@ -77,7 +80,7 @@ Supported:
 - **Library call** `Math.mul(x, 2)` → `receiver="Math"`, and it binds to `Math.mul` at `high` (fixture f1, line 32).
 - **Nested path** `Lb.Math.mul(1,2)` → receiver `Lb.Math`. It still binds `high` to `Math.mul` (fixture f1, line 39).
 - **`this.f()`** → `this.peek()` binds `high`, intra-file (fixture f1, line 37).
-- **`super.f()`** → `receiver="super"`. It binds by name, at medium, through `cross-file:imports` (fixture f1 line 35, fixture f2 line 19). There is no Solidity-specific super path (§06).
+- **`super.f()`** → `receiver="super"`. Since 0.14.0 it binds through the recorded base chain at `high` (audit fixtures `fx/sol2`: `D.hook -> Base.hook`; `fx/sol3`: `super.only() -> A.only`). In 0.11.0 it bound by name at medium (fixtures f1, f2). See §06.
 - **`try` external call** `try v.peek() returns (uint) {} catch {}` → recorded like any call; binds `high` to `IVault.peek` (fixture f2, line 27).
 - **Chained/cast receivers** `Other(address(0)).ping()`, `IVault(address(this)).deposit(2)` → the receiver hint is the raw object text (`"Other(address(0))"`), which matches no type. The site is unresolved `candidates-in-other-files`, or becomes an exit node with `--include-external` (fixtures f1, f2). The plugin does not call `cgg_lang::receiver::peel`, so the cast is not read as a type.
 - **Conversion/cast calls** `IVault(x)`, `Other(x)`, `address(v)` → the type name is recorded as a bare call. It has no callable, so it ends as unresolved `no-candidate-in-file` (fixture f1 `Other`, f2 `IVault`). `address(...)` itself is not recorded: the grammar gives it a primitive-type callee (fixture f2: no `address` site).
@@ -156,20 +159,21 @@ Supported:
 
 Partial:
 
-- **Inherited members**: `contract C is A { … only(); }` reaches `A.only` at `high` (fixture f3), but only because `A.sol` is imported and holds the sole `only`. The plugin records no bases: the `inheritance_specifier` is ignored and nothing is written to `classes` or `base_types`. A same-named member of an unrelated imported contract is therefore bound too. Fixture f3: `common()` in `C is A` bound to both `A.common` and `B2.common` (B2 is not a base) at medium.
-- **`super.f()`**: binds by name via `cross-file:imports` at medium (fixtures f1, f2). It does not go through `resolve_via_bases` and is never refused as `super-base-out-of-graph`.
+- **Inherited members**: `contract C is A { … only(); }` reaches `A.only` at `high` (fixture f3). Since 0.14.0 (`934f7434`) the plugin records each contract's `is` list as a `ClassDecl` (`solidity.rs:107`) and gives its functions `base_types`, but a bare inherited call is still not restricted to the bases: a same-named member of an unrelated imported contract is bound too (audit fixture `fx/sol3`, 0.15.1: `C.run -> A.common` and `B.common`, medium).
+- **`super.f()`**: binds through the base chain at **high** since 0.14.0 (`fx/sol2` `D.hook -> Base.hook`; `fx/sol3` `super.only() -> A.only`).
+- **`--dynamic-dispatch` / `inheritance_fanout`**: Solidity is in `INHERITANCE_LANGS` since 0.14.0 (`dispatch.rs:155`). A base or interface member gets a `Via::Dynamic` edge (`dispatch:inheritance`, low) to each same-named override: `fx/q/sol --dynamic-dispatch` gives `IV.dep -> V.dep`; `fx/sol2` gives `Base.hook -> D.hook`. The pass also runs under `--dead-code`.
 
 Not supported:
 
-- **`--dynamic-dispatch` / `inheritance_fanout`**: Solidity is not in `INHERITANCE_LANGS` (dispatch.rs:110-123), and no `trait_impl_target` is set. Fixture f2 with `--dynamic-dispatch --reference-edges`: no `dyn` edges, and the interface `IVault.deposit` gets no edge to `Vault.deposit`.
-- **`super.f()` with no base declared in the file**: refused as `super-base-out-of-graph` in 0.13.3 (fixture `lang-docs/solidity/b`: `contract U { … super.f(); }`). With a base (`contract C is B`), `super.f()` still binds `B.f` by name at medium (`lang-docs/solidity/c`).
+- **`trait_impl_target`**: never set; dispatch fan-out comes only from the inheritance pass above.
+- **`super.f()` with no base declared in the file**: refused as `super-base-out-of-graph` (0.13.3, fixture `lang-docs/solidity/b`: `contract U { … super.f(); }`). With a base it binds through the chain at `high` (above).
 - **`member_of_calling_class` / `overrides_below`, linearisation (C3) and `virtual`/`override` reading**: none. `override_specifier` is not read, so there are no `OVERRIDE_MARKERS` attributes.
 - **Extension methods**: the analogue is `using L for T` (§05).
 
 ## 07. Scoping & shadowing
 
 - **Locals table (WS27, 0.11.1).** `locals::collect_solidity` (`crates/cgg-lang/src/locals.rs:2671`) records the parameters and named returns of functions, modifiers, constructors, `fallback` and `receive` over the definition (never a function type's own parameters, an event's or error's), block-scope and tuple declarations from the end of their statement to the end of their block, `for` initializers over the loop, `try … returns` names over the success block and `catch` parameters over their clause. State variables are members, not locals; a member call is never shadowed; Yul is not read. Fixture (2026-11-25, `lang-docs/solidity/a`): `function shadow(function() internal helper) internal { helper(); }` is now `shadowed-by-local` (it bound `high` to `S.helper` in 0.11.0, fixture f9).
-- **Intra-file binding ignores contract boundaries** (still true in 0.13.3, fixture `lang-docs/solidity/b`: `E.run -> C.freeA` high). Contract `C.run` calls the free function `freeA()` (declared in an imported file), while another contract `D` in the **same** file declares `freeA`. The call binds **high** to `D.freeA` (fixture f3, `C.run -> D.freeA high intra-file`). That is a wrong certain edge: `D` is neither a base of `C` nor visible to it by bare name.
+- **Intra-file binding ignores contract boundaries** (still true in 0.15.1, fixture `target/scratch/matrix-audit/fx-apex-sql/solchk`: `C.run -> D.freeA high intra-file`). When the caller's base also declares the name, the call binds the base's and the unrelated contract's copy, both at `medium` (§16 audit fixture: `C.hook -> Base.freeA`, `D.freeA`). Contract `C.run` calls the free function `freeA()` (declared in an imported file), while another contract `D` in the **same** file declares `freeA`. The call binds **high** to `D.freeA` (fixture f3, `C.run -> D.freeA high intra-file`). That is a wrong certain edge: `D` is neither a base of `C` nor visible to it by bare name.
 - **Lexical narrowing and positional shadowing**: not applicable or not implemented. Solidity is not in the narrowing list in CLAUDE.md, and there are no nested functions.
 - **Conditional definitions**: not applicable (no preprocessor).
 
@@ -188,28 +192,29 @@ Not supported:
 
 ## 10. Frameworks & entry points
 
-The only rule that applies to Solidity:
+Rules that apply to Solidity:
 
-- **`solidity-public`**, kind `TrustKind::Public` (`public` in output), `node: true` (rules.rs:1416-1438).
-  - **Trigger**: a definition whose native `visibility` string is `public` or `external` (`visibility_entries_for`, rules.rs:11686-11691), matched case-insensitively by `match_visibility` (frameworks/mod.rs:1654-1685).
-  - It has no detect gate, no attributes, no registrars, no base types and no methods. It is whitelisted as marker-only in `every_rule_is_either_detectable_or_a_declared_gap` (rules.rs:11966-11980).
+- **`solidity-public`**, kind `TrustKind::Public` (`public` in output), `node: true` (rules.rs:6066).
+  - **Trigger**: a definition whose native `visibility` string is `public` or `external` (`visibility_entries_for`, rules.rs:27654), matched case-insensitively by `match_visibility` (frameworks/mod.rs).
+  - It has no detect gate, no attributes, no registrars, no base types and no methods. It is whitelisted as marker-only in `every_rule_is_either_detectable_or_a_declared_gap` (rules.rs:28530).
   - **Output**: one synthetic node `<framework-entry>::public::solidity-public::<name>` per simple name, with an `entry` edge at `low` to every matching definition. Interface members are included: fixture f1 has `transfer` pointing at both `IToken.transfer` and `Token.transfer`. Evidence string: "`external` visibility".
-  - **Test**: `solidity_visibility_is_the_trust_boundary` (cgg/tests/frameworks.rs:661). `public` and `external` are entries; `internal` and `private` are not.
-  - **Benchmark claim**: `solidity-openzeppelin` APPS entry (scripts/benchmark.sh:171). CHANGELOG.md:4983-4986 records 1,495 entries on OpenZeppelin and a 37% drop in dead-code false positives.
-- **Stale comment**: frameworks/mod.rs:1646-1648 says Solidity "leaves the latter [`vis`] `Unknown`". solidity.rs:210-220 has populated `vis` since that note was written.
-- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `observer_types` and registrar verbs**: none for Solidity (every `RuleSpec` carries one `language`, and `solidity` appears only in the rule above; grep of rules.rs).
+  - **Test**: `solidity_visibility_is_the_trust_boundary` (cgg/tests/frameworks.rs:1406). `public` and `external` are entries; `internal` and `private` are not.
+  - **Benchmark claim**: `solidity-openzeppelin` APPS entry (scripts/benchmark.sh:173). An old CHANGELOG entry records 1,495 entries on OpenZeppelin and a 37% drop in dead-code false positives (not re-measured).
+- **`chainlink`** (since 0.14.0), kind `TrustKind::Network`, `node: true` (rules.rs:6093). Detected by an `@chainlink` import; the oracle/CCIP/Functions callbacks `fulfillRandomWords`, `fulfillRandomness`, `_ccipReceive` and `fulfillRequest` are entries even when `internal`. Test in cgg/tests/frameworks.rs (`expect: "chainlink (network, 1 entry)"`); benchmark app `app-frankencoin-chainlink`. Audit fixture `sol/f8` (0.15.1): `<framework-entry>::network::chainlink::C.fulfillRandomWords` on an `internal override`.
+- **Stale comment**: frameworks/mod.rs:3924-3925 says Solidity "leaves the latter [`vis`] `Unknown`". solidity.rs:210-220 has populated `vis` since that note was written.
+- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `observer_types` and registrar verbs**: none for Solidity (every `RuleSpec` carries one `language`, and only the two rules above name `solidity`; grep of rules.rs).
 - **Not modelled**:
   - `fallback`/`receive` (no callables, §02);
-  - OpenZeppelin hook conventions (`_beforeTokenTransfer`, `_update`, `_authorizeUpgrade`), invoked by a base contract — only reachable through ordinary edges if the base is in the tree;
+  - OpenZeppelin hook conventions (`_beforeTokenTransfer`, `_update`, `_authorizeUpgrade`): reached only when the base contract is in the tree (a direct call, or inheritance dispatch from the base's `virtual` call under `--dead-code`/`--dynamic-dispatch`; test `a_solidity_override_of_an_in_tree_virtual_hook_is_live`). With the base outside the tree they are reported dead (audit fixture `sol/f9`: `T._update`, `T._authorizeUpgrade` medium, no cap);
   - modifiers as entry wrappers (§03);
-  - Chainlink/Gelato keeper callbacks (`checkUpkeep`/`performUpkeep`), which are public anyway;
+  - Chainlink Automation/Gelato keeper callbacks (`checkUpkeep`/`performUpkeep`): only `solidity-public` (they are public); the VRF/CCIP/Functions callbacks are `chainlink` entries;
   - deploy scripts (Hardhat/Foundry `script/*.s.sol` `run()`), which are also only rooted because they are public.
 
 ## 11. Test harness entries
 
-- **No test harness rules** (no `kind: test` rule with a Solidity language; grep of rules.rs for `foundry`, `forge` and `hardhat` finds nothing). Foundry `function test_x() public`, `testFuzz_*`, `invariant_*` and `setUp()` are rooted **only** through `solidity-public`, because they are public. Fixture f7: `BoxTest.setUp`, `test_set` and `testFuzz_x` get `solidity-public` entries, not a `<framework-entry>::test::…` harness node.
+- **No test harness rules** (no `kind: test` rule with a Solidity language; grep of rules.rs for `foundry`, `forge` and `hardhat` finds nothing). Foundry `function test_x() public`, `testFuzz_*`, `invariant_*` and `setUp()` are rooted through `solidity-public`, because they are public; `test_*` names are also `builtin:test-name` roots (the generic `is_test_name` arm, `deadcode/roots.rs:1302`). No harness node. Audit fixture `sol/f7` (0.15.1): `BoxTest.test_set` root `test-entry` / `builtin:test-name`, `root_rules_active: ["builtin:test-name","framework:entry-node"]`; `testFuzz_x`, `invariant_*` and `setUp` match no name rule.
 - **Test-file classification**: since 0.11.1 (WS20) `classify_test_file` has a Solidity arm, `*.t.sol` (`crates/cgg-core/src/testfile.rs:138`). Fixture (2026-11-25, `lang-docs/solidity/a`): `test/Box.t.sol` has `test_role: "file-name"`. Fixture f7: the `internal` `BoxTest.helperT` in `test/Box.t.sol` is reported only with `--include-tests`.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** is `["python", "php", "ruby"]` (rules.rs:11806); Solidity is not in it.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** is `["python", "php", "ruby"]` (rules.rs:27943); Solidity is not in it.
 - **`test_defs` signal**: not declared (solidity.rs:21-26).
 
 ## 12. Dead-code analysis
@@ -218,21 +223,22 @@ The only rule that applies to Solidity:
   - With no library in the tree, the language class is **`degraded`** (fixture f7: `solidity 2 7 degraded yes no no no`).
   - With one, it is `analyzable` (fixture f1).
 - **Roots**:
-  - `solidity-public` entries (§10).
+  - `solidity-public` and `chainlink` entries (§10).
+  - `test_*` names (`builtin:test-name`, §11).
+  - In-tree overrides of a `virtual` member, through inheritance dispatch (`dispatch:inheritance`, low), which the dead-code pass runs (§06).
   - The universal `main` (roots.rs:20).
   - No `LANG_ENTRY` row for Solidity (roots.rs:23-32).
   - Constructors are **not** roots. Fixture f1: `unreferenced constructor 'Token.constructor'` at medium, with risk `implicitly-invokable-kind`. Callees reachable only from a constructor are also reported (`Token.init`, `incoming-only-from-dead-code`). Since 0.11.1 a constructor reached by `new C(…)` or a constructor-header base call has an incoming edge.
-- **Visibility evidence**: `Vis::Private` **and `Vis::Internal`** both add `private-visibility` (corroborating) evidence (deadcode/mod.rs:951-953). In Solidity, `internal` means "this contract and every contract deriving from it". For a library-style codebase (OpenZeppelin), an `internal` function of an abstract contract is exactly what out-of-tree derived contracts call. It is treated as unit-confined anyway (fixture f1 `Helper.go`, internal: `private-visibility`).
-- **Findings in fixture f1 (all medium)**:
-  - `Base.hook`: a bodiless `virtual` declaration that `Token.hook` overrides, with no dispatch model;
-  - `Token._check`;
-  - `Token.init`;
+- **Visibility evidence**: `Vis::Private` **and `Vis::Internal`** both add `private-visibility` (corroborating) evidence (deadcode/mod.rs:1097). In Solidity, `internal` means "this contract and every contract deriving from it". For a library-style codebase (OpenZeppelin), an `internal` function of an abstract contract is exactly what out-of-tree derived contracts call. It is treated as unit-confined anyway (fixture f1 `Helper.go`, internal: `private-visibility`).
+- **Findings in fixture f1 (all medium; re-run 0.15.1 as audit fixture `sol/f1`)**:
+  - `Base.hook` and `Token._check` are no longer findings: the inheritance pass adds `Base.hook -> Token.hook` and `IToken.transfer -> Token.transfer` (`dispatch:inheritance`, low);
+  - `Token.init` (reachable only from dead code);
   - `Token.dead`;
   - `Token.onlyOwner`: a modifier, because modifier invocations are not recorded (§03), so **every modifier is reported dead**;
   - `Token.constructor`;
   - `Helper.go`.
 
-  Each carries the risk tags `language-lacks-dispatch-model` and `language-lacks-value-references`; fixture f7 adds `language-lacks-attributes`.
+  Each carries the risk tags `language-lacks-dispatch-model` and `language-lacks-value-references`; fixture f7 adds `language-lacks-attributes`. The capability row still reports `dispatch: none` and the `language-lacks-dispatch-model` tag although inheritance dispatch now runs for Solidity; analyzable-class findings also carry `language-signals-complete`.
 - **Caps**: no `implements-external-contract` cap. `override` is not read, there are no `OVERRIDE_MARKERS`, and Solidity is not special-cased in `external_contract` (deadcode/mod.rs:470-530). An override of an OpenZeppelin hook whose base is outside the tree is therefore not capped. No `macro-generated` cap and no `reflection` cap.
 - **Unreachable-after-terminator**: not declared (`unreachable` signal off).
 - **Unresolved-doubt handling**: generic. A same-named unresolved site adds `name-matches-unresolved-site` (fixture f1 `Helper.go`, because of the unresolved `H.go()`).
@@ -255,12 +261,12 @@ The only rule that applies to Solidity:
 - A cross-file import-anchored single candidate (fixture f3 `A.only`, f6 `afn`, f4 `toStr`).
 - An uppercase library/contract qualifier (`Math.mul`, `L.lf`, `Lb.Math.mul`).
 - A typed parameter receiver with one owner (fixture f2 `v.deposit -> IVault.deposit`, `try v.peek()`).
+- `super.f()` through the base chain (0.14.0).
 
 `medium` is produced by:
 
 - overload sets (always, because there is no arity);
 - by-name fan-out on untyped receivers;
-- `super.f()`;
 - `using … for` step-4e binds (fixture f2 `p.shift`);
 - own-scope binds where intra-file found several candidates (fixture f1 `hook()`).
 
@@ -283,7 +289,7 @@ Collected from the sections above (fixture evidence in each).
 
 Wrong `high` edges:
 
-1. Intra-file binding crosses contract boundaries (`C.run -> D.freeA`, fixture f3).
+1. Intra-file binding crosses contract boundaries (`C.run -> D.freeA` `high`, fixture f3, re-checked 0.15.1). When the caller's base also declares the name, both copies bind at `medium` instead.
 2. ~~A function-typed parameter shadowing a function binds to the function (fixture f9).~~ Fixed by the 0.11.1 locals table (§07).
 
 Missing call kinds:
@@ -295,12 +301,12 @@ Missing call kinds:
 Imports:
 
 1. Import aliases (`import * as L`, `import "x" as L`, `{A as B}`) are dropped, so aliased calls are unresolved. Named imports do not narrow.
-2. No import remappings (`@openzeppelin/…`, `forge-std/…`, `remappings.txt`, `foundry.toml`), and no `external-module` classification for unresolvable imports.
+2. No import remappings (`@openzeppelin/…`, `forge-std/…`, `remappings.txt`, `foundry.toml`) and no `external-module` refusal; only the `--externals` inventory names `@scope/pkg` imports as libraries.
 3. Imports are not followed transitively; such calls bind by name at medium, including to unimported files (fixture f6).
 
 Typing, inheritance and dispatch:
 
-1. No base-contract records: inherited calls are not restricted to bases, `super` is name-matched, and there is no `--dynamic-dispatch`/`inheritance_fanout` (not in `INHERITANCE_LANGS`). (Interface members are tagged `abstract` since 0.11.1.)
+1. *Partly fixed (0.14.0):* base contracts are recorded and Solidity joins inheritance dispatch (`virtual` → overrides; `super` through the bases at `high`), but a bare inherited call is not restricted to the bases, and `override` is not read. (Interface members are tagged `abstract` since 0.11.1.)
 2. No local, state-variable, cast or construction typing. Only uppercase-typed parameters are typed. `using L for *` on primitive types relies on name fan-out.
 3. `using {f, g as +} for T global` (brace form) is not recorded.
 4. No arity, so every overload of a set binds at medium.
@@ -309,17 +315,18 @@ Builtins, tests and dead code:
 
  1. No stdlib table (`require`, `keccak256` and `abi.*` are `external`, never `stdlib`), and no stdlib guard on name fan-out.
  2. No Foundry/Hardhat test harness rule (`.t.sol` is a test file since 0.11.1).
- 3. Dead code: constructors are not roots. `internal` is treated as unit-private although derived contracts outside the tree can call it. No `implements-external-contract` cap for `override`. The language drops to `degraded` when the tree has no `library`, because `attributes` is not declared.
+ 3. Dead code: constructors are not roots. `internal` is treated as unit-private although derived contracts outside the tree can call it. No `implements-external-contract` cap for `override` (OpenZeppelin hooks with an out-of-tree base are reported). The language drops to `degraded` when the tree has no `library`, because `attributes` is not declared. The capability row still says `dispatch: none` although inheritance dispatch runs.
  4. No dynuse screening of selector/low-level-call dispatch.
+ 5. ~~Chainlink callbacks unrooted~~: VRF/CCIP/Functions callbacks are `chainlink` entries since 0.14.0; keepers only through `solidity-public`.
 
 Stale prose:
 
- 1. frameworks/mod.rs:1646-1648 (says `vis` is left `Unknown`) and README.md:517 (says no type inference).
+ 1. frameworks/mod.rs:3924-3925 (says `vis` is left `Unknown`) and the README language table (says "—" for type inference).
 
 Other notes:
 
 - Receiver text is the raw object text: casts and chained calls produce receivers like `Other(address(0))`, and a binary-expression receiver was garbled in fixture f8.
-- There are no `#[ignore]` tests and no `gap:` text for Solidity (`solidity-public` has `gap: ""`, rules.rs:1434).
+- There are no `#[ignore]` tests and no `gap:` text for Solidity (`solidity-public` and `chainlink` have empty `gap`).
 - CHANGELOG follow-ups name no open Solidity item; the Solidity entries (CHANGELOG.md:180-186, 953-954, 259, 1464, 2015, 4983) record fixes already shipped.
 
 ## Summary scorecard
@@ -331,14 +338,14 @@ Other notes:
 | 03 Call-site forms | partial | bare/member/qualified/`this`/`super`, `new C()` and constructor-header base calls; modifiers, `is Base(x)`, emit/revert, value refs and arity missing |
 | 04 Imports & module resolution | partial | relative and suffix-matched `import` paths plus `using-for`; no aliases, remappings, transitivity or external-module |
 | 05 Type inference & receiver typing | minimal | uppercase-typed parameters and `using L for T` only; no locals, state vars, casts or constructions |
-| 06 Inheritance, dispatch & overloading | partial | own-scope rule, library-member gate, overload sets (medium); no bases, super chain or dispatch fan-out |
+| 06 Inheritance, dispatch & overloading | partial | own-scope rule, library-member gate, overload sets (medium); contract bases, `super` through the chain and inheritance fan-out (0.14.0); `override` not recorded; bare inherited calls still reach unrelated contracts |
 | 07 Scoping & shadowing | partial | locals table (parameters, block declarations); intra-file binding still crosses contracts (wrong `high`) |
 | 08 Macros, preprocessor & codegen | n/a | the language has none; Yul assembly ignored |
 | 09 FFI & cross-language links | none | no ABI/typechain links; only `<external>` exit nodes |
-| 10 Frameworks & entry points | partial | single marker rule `solidity-public` (public/external); no fallback/receive/hook conventions |
-| 11 Test harness entries | minimal | Foundry tests rooted only as public functions; `*.t.sol` is a test file |
-| 12 Dead-code analysis | partial | visibility-driven; modifiers and constructors falsely dead, `internal` treated as private, class can drop to degraded |
+| 10 Frameworks & entry points | partial | `solidity-public` (public/external) + `chainlink` (oracle/CCIP callbacks); no fallback/receive/keeper/hook conventions |
+| 11 Test harness entries | minimal | Foundry tests rooted as public functions and `test_*` names; no harness node; `*.t.sol` is a test file |
+| 12 Dead-code analysis | partial | visibility-driven; inheritance dispatch reaches in-tree overrides; modifiers and constructors falsely dead, `internal` treated as private, class can drop to degraded |
 | 13 Builtins & stdlib tables | none | no `stdlib/solidity.txt`; builtins all `external` |
-| 14 Confidence & certainty | partial | generic `high` paths only, including some wrong ones; overloads always medium |
+| 14 Confidence & certainty | partial | generic `high` paths only, including some wrong ones; `super` through bases is `high`; overloads always medium |
 | 15 Dynamic use & reflection | none | selector/low-level-call dispatch not screened |
 | 16 Known gaps & limitations | n/a | gaps listed above; the cross-contract intra-file binding still produces wrong `high` edges |

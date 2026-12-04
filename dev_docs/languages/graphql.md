@@ -1,5 +1,7 @@
 # graphql
 
+> Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged and still extracts no fields or operations, but since 0.15.1 `cgg_lang::graphql_ops` reads operation documents (`.graphql` files and `gql`/`graphql` tags in host code) as client keys, and resolvers are framework entries routed by field coordinate (`Query.city`), so client code links to resolvers (`dispatch`, `low`, resolver `channel`). The SDL is still not linked to either.
+>
 > Revised 2026-11-25 against cgg 0.13.3: re-verified the extraction, resolution and descriptor-link claims by fixture (all still hold), recorded GraphQL's `EXTERNALS_NA` status for `--externals` (0.12.0), and refreshed `cross_file.rs`, `graph.rs`, README and benchmark citations. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The GraphQL plugin (`GraphqlPlugin`, id `"graphql"`, `crates/cgg-lang/src/plugins/graphql.rs`, 235 lines including tests) reads GraphQL **SDL** (schema definition language) only. It uses the crates.io grammar `tree-sitter-graphql` 0.1.0 (`Cargo.toml:126` declares `"0.1"`; `Cargo.lock:1538-1541` resolves 0.1.0; `crates/cgg-lang/Cargo.toml:63`; upstream is `joowani/tree-sitter-graphql`). Nothing is vendored. The plugin is registered at `crates/cgg-lang/src/plugins.rs:166` (module declared at `plugins.rs:19`).
@@ -24,9 +26,9 @@ Fixtures used below live under `<scratch>/parity/graphql/`:
   - Fixture `t1`: `schema.graphql` gives `detected_via: extension:.graphql`, `other.gql` gives `extension:.gql`, `ext.graphqls` gives `extension:.graphqls`.
   - Uppercase `Up.GRAPHQL` was also detected as `extension:.graphql`, because the extension match falls back to case-insensitive (`crates/cgg-lang/src/detect.rs:101-127`).
 - **Shebangs**: none (`graphql.rs:45-47`).
-- **Content detection**: none. Content sniffing in `detect.rs` covers only `.yaml`/`.yml`/`.json` (OpenAPI/AsyncAPI, `detect.rs:77-98`, `160`) and `.h`.
+- **Content detection**: none for GraphQL (`detect.rs` sniffs only YAML/JSON descriptors and AWS SSM documents, `.cls` Apex versus LaTeX, and `.h`; Jinja templates are detected in `analyze_in_pool`).
   - A `.json` introspection result (`__schema`) is not detected as GraphQL. This follows from the code and was not run.
-  - SDL embedded in host-language strings (`gql\`type X {...}\`` in JS/TS, `typeDefs` strings) is not parsed. No code path extracts it (grep for `gql` in `crates/cgg-lang/src` matches only the `.gql` extension at `graphql.rs:43`).
+  - SDL embedded in host-language strings (`gql\`type X {...}\`` in JS/TS, `typeDefs` strings) is not parsed. No code path extracts SDL from host strings. Since 0.15.1 `crates/cgg-lang/src/graphql_ops.rs` reads only *operation* documents in `gql`/`graphql` tags and calls, as client keys for the channel linker (§09).
 - **Grammar**: a single grammar, `tree_sitter_graphql::LANGUAGE` (`graphql.rs:48-50`). It parses both type-system documents and executable documents (`operation_definition`, `fragment_definition` and the `*_extension` kinds all exist in the grammar's `node-types.json`).
 - **Re-parse / fallback**: none. A file with a syntax error is extracted from the error-recovered tree.
   - Fixture `t3`: in `type A { b: B` (missing `}`) followed by `type B { c: C }`, the definition `B` **is lost entirely**. `A` spans lines 1-2, and `A -> C` is emitted, because B's field was attributed to A. `parse_status: error`.
@@ -58,7 +60,7 @@ Fixtures used below live under `<scratch>/parity/graphql/`:
   - **`directive @auth(...) on FIELD_DEFINITION`** (`directive_definition` is not in `DEF_KINDS`, `graphql.rs:26-33`). Fixture `t1`: no `auth` node.
   - **`schema { query: Query mutation: Mutation }`** (`schema_definition`).
   - **Type-system extensions**: `extend type`, `extend interface`, `extend union`, `extend input`, `extend enum`, `extend scalar` and `extend schema` (the `*_extension` kinds are absent from `DEF_KINDS`). The walker never enters them either, because `walk` only records `DEF_KINDS` and otherwise only recurses (`graphql.rs:80-94`). Fixture `t1`: `extend type City { mayor: Person }` produced no `City -> Person` edge.
-  - **Executable documents**: `query`, `mutation`, `subscription` and `fragment` definitions. Fixture `t1`: `ops.graphql` analyzed with `parse_status: ok` but contributed 0 callables and 0 references.
+  - **Executable documents** (`query`/`mutation`/`subscription`/`fragment`): no callable and no type reference (fixture `t1`: `ops.graphql` analyzed with `parse_status: ok`, 0 callables and 0 references). Since 0.15.1 a named operation is a `graphql-doc` view ref (`graphql_ops::collect`) whose root fields (`Query.f`) key client → resolver `dispatch` edges when host code uses it (§09).
   - **Descriptions** (`"""..."""`) are ignored.
 - **Not applicable**: methods, constructors, closures, nested defs, accessors, operators, overloads and generated code have no GraphQL counterpart.
 
@@ -82,7 +84,7 @@ The only "call" is a type reference: a `named_type` node inside a recorded defin
   - **Directive-definition argument types**: `directive @auth(role: Role)` is not inside a recorded definition.
   - **Root operation types** in `schema { query: Query }`. Fixture `t1`: `Query` and `Mutation` have no incoming edge and are listed by `--report-unreferenced`.
   - **References inside `extend ...` blocks** (see 02).
-  - **Executable documents**: variable types (`$f: CityInput`), fragment type conditions (`on City`), inline fragments, and field selections against schema fields.
+  - **Executable documents**: variable types (`$f: CityInput`), fragment type conditions (`on City`), inline fragments, and field selections against schema fields (root fields feed client-server links since 0.15.1, §09, but not as schema references).
 - **Not applicable**: method, qualified, chained, constructor, explicit-generic, operator, paren-less, value-ref and registrar shapes. There is also no arity recording (`RefRecord::arity` is left at default).
 
 ## 04. Imports & module resolution
@@ -126,13 +128,14 @@ The only "call" is a type reference: a `named_type` node inside a recorded defin
 ## 09. FFI & cross-language links
 
 - **`ffi::link_ffi`**: not applicable to GraphQL (grep of `crates/cgg-resolve/src/ffi.rs` for `graphql` finds nothing).
-- **`descriptor::link_descriptors`**: GraphQL is in `DESCRIPTOR_LANGUAGES` (`descriptor.rs:47`) with family `"graphql"` (`descriptor.rs:53`). **In practice it can never fire for GraphQL.**
+- **`descriptor::link_descriptors`**: GraphQL is in `DESCRIPTOR_LANGUAGES` (`descriptor.rs:~60` at 0.15.1) with family `"graphql"` (`descriptor.rs:53`). **In practice it can never fire for GraphQL.**
   - An operation must have an owner: `owner_from_qn(&op.qualified_name)` must return `Some` (`descriptor.rs:105-107`).
   - Every GraphQL qualified name is a bare type name with no owner (`graphql.rs:111-113`), and fields are not extracted at all.
   - Fixture `t2`: an SDL `type Query { city: City }` next to Go `func (r *queryResolver) City(...)`, Go `QueryResolver.Query` and TS `class CityResolver { city() }` produced only `Query -> City`. There is no `Via::Descriptor` edge.
   - `crates/cgg-core/src/graph.rs:94` documents `Via::Descriptor` as linking "a GraphQL field to its resolver", and README:1063-1064 lists GraphQL under descriptor linking. Both describe behaviour the GraphQL plugin cannot produce today.
 - **Markup code-behind**: not applicable.
-- **Host-language GraphQL frameworks** are covered on the host side only (see 10). Nothing links a Rust `#[Object] impl Query { fn city }` or an Apollo resolver map to the SDL `Query` type.
+- **Host-language GraphQL frameworks** are covered on the host side (see 10). There is still no SDL → resolver edge: nothing links a Rust `#[Object] impl Query { fn city }` or an Apollo resolver map to the SDL `Query` type.
+- **Client operations → resolvers** (0.15.1, `cgg_lang::graphql_ops`, `frameworks::graphql`): an operation document (a `gql`/`graphql` tag or call, a module-level operation string, a `.graphql` named operation used through a generated name such as `useXQuery`/`XDocument`) yields its root fields as `Query.f`/`Mutation.f`/`Subscription.f` keys, and each use links to the resolver entry routed by that coordinate (`KeyMatch::FieldName`; `dispatch`, `low`, resolver `channel`). Fixture (0.15.1): `<framework-entry>::network::graphql-resolvers::Query.city -> handler_at_2`, and `CityView -> handler_at_2` (`dispatch:graphql`).
 
 ## 10. Frameworks & entry points
 
@@ -146,17 +149,15 @@ GraphQL-server rules that exist for **host** languages, for the comparison pass:
 - **`juniper`** (rust, `Network`):
   - detect: `juniper` (`rules.rs:9268-9284`);
   - container attributes `graphql_object`, `graphql_subscription` and `graphql_interface` (`rules.rs:11784-11788`).
-- **`graphql-yoga`** (typescript and javascript, `Network`):
-  - detect: `graphql-yoga`, `@graphql-yoga/node`, `@graphql-tools/schema` (`rules.rs:8476-8513`);
-  - a gap-only rule: "cgg has no entry rules for GraphQL Yoga resolvers ... every resolver reads as dead code" (`rules.rs:8492`, `8513`).
-- **`apollo-server`** (typescript and javascript, `Network`): a gap-only rule with the same resolver-map limitation (`rules.rs:8538`, `8563`).
+- **`graphql-yoga`** and **`apollo-server`** (typescript and javascript, `Network`): detection rules; their gap texts (rules.rs:~17447-17514 at 0.15.1) now say resolver maps are entered by `graphql-resolvers`, routed `Query.user`.
+- **Since 0.15.1**, host rules route resolvers by field coordinate: `graphql-resolvers` (JS/TS resolver maps), `type-graphql` and `nestjs-graphql` (TS), `gqlgen` (Go), `graphene` and `strawberry` (Python), `dgs` and `spring-graphql` (Java/Kotlin), `hotchocolate` (C#) and `graphql-ruby` (`frameworks::graphql::entries`/`key_routes`).
 
 None of the following applies to graphql: `member_sources_for`, `signature_methods_for`, `markup_kinds_for` or registrar verbs.
 
 ## 11. Test harness entries
 
 - None. No `test`-kind rule applies to graphql, and `TEST_CLASS_MEMBERS_ARE_ROOTS` does not apply.
-- GraphQL has no test construct. Operation documents used as test fixtures are not extracted (see 02).
+- GraphQL has no test construct. Operation documents used as test fixtures are not callables (see 02); since 0.15.1 named operations are read as `graphql-doc` keys for client links (§09).
 
 ## 12. Dead-code analysis
 
@@ -185,18 +186,18 @@ None of the following applies to graphql: `member_sources_for`, `signature_metho
 
 ## 15. Dynamic use & reflection
 
-- Not applicable. `dynuse` covers Python, JS, Java, C#, Ruby and PHP only (CLAUDE.md, dispatch section).
+- Not applicable. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module loads (per CLAUDE.md).
 - GraphQL has no reflection. Introspection queries are executable documents, which are not extracted.
 
 ## 16. Known gaps & limitations
 
 - **Descriptor link is structurally dead for GraphQL**: there are no field nodes and no owners, so `link_descriptors` never produces an SDL → resolver edge (`descriptor.rs:105-107`; fixture `t2`). This contradicts `graph.rs:94` ("a GraphQL field to its resolver") and README:1063-1064.
-- **Fields are not callables**: the resolver-facing unit (`Query.city`) does not exist in the graph, so per-field liveness and resolver mapping are impossible.
+- **SDL fields are not callables** (partly addressed in 0.15.1): resolvers are routed by field coordinate (`Query.city`) as framework entries on the host side (`graphql-resolvers`, gqlgen, DGS, …), but the SDL type is not linked to them and per-field liveness in the schema is impossible.
 - **Type-system extensions are ignored**: references inside `extend type/interface/union/input/enum/schema` are lost (fixture `t1`: no `City -> Person`). This matters for federated and modular schemas, which use `extend` heavily.
 - **`schema { ... }` root operation types are not references**, and directive definitions and applications are not modelled (fixture `t1`).
-- **Executable documents are fully ignored**: queries, mutations, subscriptions, fragments and variable types (fixture `t1`: `ops.graphql` gives 0 callables, 0 references). There is no link from client operations to the schema.
-- **Embedded SDL is not seen**: SDL in JS/TS `gql` template literals or `typeDefs` strings is not extracted (no code path). The `graphql-yoga` and `apollo-server` rule gaps say so (`rules.rs:8492`, `8538`).
-- **Global by-name cross-file match with a hard-coded ≤4 cap**:
+- **Executable documents yield no GraphQL callables** (partly addressed in 0.15.1): queries, mutations, subscriptions, fragments and variable types give 0 callables and 0 references (fixture `t1`). Their root fields are read as client keys (`graphql_ops`), which link client code to resolvers by coordinate, not to the schema types.
+- **Embedded SDL is not seen**: SDL in JS/TS `gql` template literals or `typeDefs` strings is not extracted (no code path; `graphql_ops` reads operations only).
+- **Global by-name cross-file match with a hard-coded ≤4 cap** (`cross_file.rs:~6011` at 0.15.1):
   - over 4 candidates is refused as `candidates-in-other-files`;
   - unrelated schemas sharing a type name cross-link;
   - `--fanout-cap` has no effect (fixture `t5`).
@@ -204,25 +205,25 @@ None of the following applies to graphql: `member_sources_for`, `signature_metho
 - **Duplicate type names**: the same type defined in several files gives several identically named nodes with no file qualifier (fixture `t1`: `Ext` ×2).
 - **`--report-unreferenced` lists descriptor nodes** that `--dead-code` withholds (fixture `t1`).
 - **License metadata**: `tree-sitter-graphql` declares no `license` field and ships a plain MIT `LICENSE` file (README:1741-1742).
-- **Tests**: four inline unit tests (`graphql.rs:187`, `193`, `214`, `225`). No integration fixture under `crates/*/tests` is GraphQL-specific (grep finds only the `detect_prefixes.rs` exclusion), and no ignored tests. The benchmark entry is `graphql-github` (octokit/graphql-schema, `scripts/benchmark.sh:104`; README:1533 shows 1,623 nodes / 5,722 edges).
+- **Tests**: four inline unit tests (`graphql.rs:187`, `193`, `214`, `225`). No integration fixture under `crates/*/tests` is GraphQL-specific (grep finds only the `detect_prefixes.rs` exclusion), and no ignored tests (the workspace's three are template-rewrite tests). The benchmark entry is `graphql-github` (octokit/graphql-schema, `scripts/benchmark.sh:104`; README:1533 shows 1,623 nodes / 5,722 edges).
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.graphql`/`.gql`/`.graphqls` (case-insensitive); no embedded/JSON detection; no error-recovery hardening; legacy comma `implements` breaks the parse |
-| 02. Callables extracted | partial | 6 named type kinds only; no fields, directives, schema block, extensions or operations/fragments |
-| 03. Call-site forms | partial | field/arg/input/implements/union type references; no directive, default-value, root-operation, extension or executable-document refs |
+| 02. Callables extracted | partial | 6 named type kinds only; no fields, directives, schema block, extensions or operations/fragments (operations feed client-server links since 0.15.1, §09) |
+| 03. Call-site forms | partial | field/arg/input/implements/union type references; no directive, default-value, root-operation, extension or executable-document refs (operations feed client-server links since 0.15.1, §09) |
 | 04. Imports & module resolution | minimal | no import forms; global by-name ≤4 cap, all medium; `--fanout-cap` ignored |
 | 05. Type inference & receiver typing | n/a | references are type names; no receivers |
 | 06. Inheritance, dispatch & overloading | minimal | `implements`/union as forward refs only; no base records or dyn fan-out |
 | 07. Scoping & shadowing | n/a | no scopes; same-file binding wins first |
 | 08. Macros, preprocessor & codegen | n/a | no macros; directives not modelled |
-| 09. FFI & cross-language links | none | listed as a descriptor language, but the owner-less qns mean no SDL → resolver edge is ever produced |
-| 10. Frameworks & entry points | none | no graphql-language rules; host-side async-graphql/juniper (rust) and gap-only yoga/apollo (js/ts) |
+| 09. FFI & cross-language links | minimal | listed as a descriptor language, but the owner-less qns mean no SDL → resolver edge is ever produced; operation documents link clients to resolvers by coordinate (0.15.1) |
+| 10. Frameworks & entry points | none | no graphql-language rules; host rules in 8 languages; resolver maps entered (`graphql-resolvers`); clients link by coordinate |
 | 11. Test harness entries | n/a | no test constructs |
 | 12. Dead-code analysis | minimal | descriptor class: every finding withheld; `--report-unreferenced` still lists nodes |
 | 13. Builtins & stdlib tables | minimal | no stdlib file; 5 built-in scalars filtered in the plugin |
 | 14. Confidence & certainty | partial | intra-file high; every cross-file match medium (`?`), even single candidates |
 | 15. Dynamic use & reflection | n/a | no reflection in SDL |
-| 16. Known gaps & limitations | n/a | see list: dead descriptor link, no fields, extensions ignored, executable docs ignored |
+| 16. Known gaps & limitations | n/a | see list: dead descriptor link, no SDL fields, extensions ignored, executable docs give no callables (two items partly addressed in 0.15.1) |

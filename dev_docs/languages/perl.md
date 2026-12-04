@@ -1,6 +1,6 @@
 # perl
 
-> Revised 2026-11-25 against cgg 0.13.3: shebang detection is no longer a substring match (no `sh` hijack), `*.t` files are test files, and `POSIX::floor`-style qualified core-module calls are screened as stdlib (all 0.11.1). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): a bareword before `=>` routes an inline handler and `$app->plugin(Name => …)` is a `perl-plugin` import (0.14.0), `moose-lifecycle`, `irssi` and `minion` rules were added (8 in all), `DESTROY`/`AUTOLOAD`/`import`/`CLONE`/tie methods are lifecycle roots, and proto rpcs and other languages' HTTP clients link to Perl. Revised 2026-11-25 against cgg 0.13.3: shebang detection is no longer a substring match (no `sh` hijack), `*.t` files are test files, and `POSIX::floor`-style qualified core-module calls are screened as stdlib (all 0.11.1). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Perl plugin (`PerlPlugin`, `crates/cgg-lang/src/plugins/perl.rs`, 1,030 lines, of which 20 are inline tests at perl.rs:717-1030) parses Perl 5 with the crates.io grammar `tree-sitter-perl`. The workspace pins `"1.1"` (Cargo.toml:112), which Cargo.lock:1664-1666 resolves to 1.1.2. The plugin binds `tree_sitter_perl::LANGUAGE` (perl.rs:27-29); nothing is vendored. It does not override `resolver_kind`, `max_line_bytes` or `ts_language_for`.
 
@@ -68,10 +68,10 @@ Every definition is recorded by `record_def` (perl.rs:302-321) as `DefVariant::F
 - Prototype `sub f($$) {…}`, signature `sub f ($a, $b = 2, @rest) {…}`, attribute `sub f :lvalue {…}` → one callable each (f2 L28-30).
 - `my sub lexical_sub {…}` and `our sub our_sub {…}` → recorded as package subs `main::lexical_sub` and `main::our_sub` (f2 L32-33). The lexical scope of `my sub` is not modelled.
 - Forward declaration `sub forward_decl;` (no body) → **is a callable** `main::forward_decl` (f2 L34). The grammar's `function_definition` accepts `semi_colon` in place of the body. The result is a phantom node that can surface as dead code.
-- Special subs `AUTOLOAD` and `DESTROY` → ordinary callables (f2 L39-40). They get no special rooting (§12).
+- Special subs `AUTOLOAD` and `DESTROY` → ordinary callables (f2 L39-40). Since 0.14.0 they are lifecycle roots (§12).
 - A named sub nested inside another, `sub outer { sub nested_named {…} nested_named(); }`, → flat `main::nested_named`. This matches Perl semantics: named subs are package-global. The call binds `outer -> nested_named` high (f2 L46).
 - Redefinitions `sub dup {1} sub dup {2}` → two nodes with the same QN (f10). A bare call to them is `ambiguous-in-file` (§14).
-- **Synthetic inline route handlers**: a `sub { … }` argument of a registrar call that also has a leading route string becomes a `DefVariant::NamedClosure` named `handler_at_<line>` with attribute `synthetic` (perl.rs:658-703). Examples: `get '/x' => sub {…}`, `$r->any('/inline' => sub {…})`. Evidence: f5 (`Dapp::handler_at_3`, `MyApp::handler_at_9`) and f9 (`handler_at_2`, `handler_at_6`). Tests `an_inline_sub_handler_gets_a_name` (perl.rs:885-906) and `an_ordinary_callback_mints_no_handler` (perl.rs:908-920).
+- **Synthetic inline route handlers**: a `sub { … }` argument of a registrar call that also has a leading route string, or a bareword key before `=>` (`add_task(resize => sub {…})`, since 0.14.0, `registrar_route`), becomes a `DefVariant::NamedClosure` named `handler_at_<line>` with attribute `synthetic` (perl.rs:658-703). Examples: `get '/x' => sub {…}`, `$r->any('/inline' => sub {…})`. Evidence: f5 (`Dapp::handler_at_3`, `MyApp::handler_at_9`) and f9 (`handler_at_2`, `handler_at_6`). Tests `an_inline_sub_handler_gets_a_name` (perl.rs:885-906) and `an_ordinary_callback_mints_no_handler` (perl.rs:908-920).
 
 **Not supported:**
 
@@ -161,6 +161,7 @@ The walker records a `RefRecord` for four node kinds:
 - `use strict`/`use warnings` (any path starting with those words) are skipped (perl.rs:340-341; test `pragmas_are_not_imports`, perl.rs:802-814).
 - `package X;` → `kind:"perl-package", path:"X"`.
 - Base declarations → `kind:"perl-isa", path:<base>, alias:<current package>` (§06).
+- `$app->plugin(Name => …)` / `plugin 'Name';` → `kind:"perl-plugin", path:"Name"` (`record_plugin_import`, since 0.14.0). Framework detection evidence only (`minion`).
 
 **How the resolver uses them** (`cross_file.rs` import loop):
 
@@ -266,12 +267,13 @@ CHANGELOG.md:681-686 describes the same behaviour.
 ## 09. FFI & cross-language links
 
 - **XS / `Inline::C` / `FFI::Platypus` / SWIG**: no Perl coverage in `ffi.rs` (`grep perl crates/cgg-resolve/src/ffi.rs` is empty). `.xs` files are not detected (§01).
-- **Descriptor links** (protobuf rpc → host method): `descriptor.rs` has no Perl branch.
+- **Descriptor links** are language-agnostic: a proto rpc links to a same-named sub of a package whose name names the service (fixture `matrix-audit` scratch `pd/`: `package GreeterService; sub SayHello` gives `hello.Greeter.SayHello -> GreeterService::SayHello`, `low`).
+- **HTTP** (0.15.1): requests from other languages' clients reach Mojolicious/Dancer2 routes by path (`dispatch`, `low`, resolver `channel`; fixture `matrix-audit/fx-E/perl`: JS `fetch('/d')` gives `load -> Dapp::handler_at_3`). Perl clients (LWP, HTTP::Tiny, Mojo::UserAgent) are not read.
 - **Markup code-behind**: not applicable.
 
 ## 10. Frameworks & entry points
 
-Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"`; no multi-language rule includes Perl. `detect` prefixes are matched against every import path of a Perl file. Activation is tree-wide once any file matches (frameworks/mod.rs:58-110, 250-330).
+Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"` (8 at 0.15.1; line numbers below are from 0.11.0, now `rules.rs:8635-8830`); no multi-language rule includes Perl. `detect` prefixes are matched against every import path of a Perl file. Activation is tree-wide once any file matches (frameworks/mod.rs:58-110, 250-330).
 
 | rule id | kind | trigger | enumerates? | evidence |
 | --- | --- | --- | --- | --- |
@@ -280,6 +282,9 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"`;
 | `catalyst` | network | detect `Catalyst` | **no**: declared gap (`gap` text at rules.rs:3216) | rules.rs:3202-3218; f5 "seen, no rules" |
 | `plack` | network | detect `Plack` | **no**: declared gap (rules.rs:3233) | rules.rs:3219-3235 |
 | `test-more` | test | detect `Test::More`, `Test::Mojo` | **no**: declared gap (rules.rs:3250) | rules.rs:3236-3252; f5 "seen, no rules" |
+| `moose-lifecycle` | lifecycle | detect `Moose Moo Mouse Moose::Role Moo::Role Mouse::Role Role::Tiny Object::Pad Mojo::Base`; methods `BUILD BUILDARGS DEMOLISH FOREIGNBUILDARGS _build_*` (case-sensitive) | root marks only | rules.rs:8737 (0.14.0); `matrix-audit/fx-E/perl`: `Shape::_build_radius` live |
+| `irssi` | public | detect `Irssi`; registrars `command_bind* signal_add* timeout_add* input_add` | yes: registrar calls | rules.rs:8774 (0.14.0; not fixture-run) |
+| `minion` | queue | registrar `add_task`; `$app->plugin(Minion => …)` is its `perl-plugin` import | yes | rules.rs:8805 (0.14.0); fixture: `queue::minion::add_task("resize") -> MyApp::handler_at_8` |
 
 **What enumeration produces** (f5, f9):
 
@@ -287,19 +292,19 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"`;
   - a named handler (`\&list_users`, `\&save`, `\&handler`);
   - the synthetic `handler_at_N` closure.
 - `websocket '/ws' => sub {…}` → entry (f9).
-- The benchmark corpus lists `perl-dancer2` (`dancer2,~plack,~test-more`) and `perl-mojolicious` (`mojolicious,~test-more`) in `APPS` (scripts/benchmark.sh:225-226), plus apps `app-perlmaven-dancer2` and `app-ravada-mojolicious` (benchmark.sh:427-429). CHANGELOG.md:5054-5057 reports 283 Mojolicious routes on its own tree.
+- The benchmark corpus lists `perl-dancer2` (`dancer2,~plack,~test-more`) and `perl-mojolicious` (`mojolicious,~test-more`) in `APPS` (scripts/benchmark.sh:227-228), plus apps `app-perlmaven-dancer2` (benchmark.sh:472) and `app-ravada-mojolicious`. CHANGELOG.md:5054-5057 reports 283 Mojolicious routes on its own tree.
 
 **Not supported or partial:**
 
 - **Cross-framework bleed**: once both mojolicious and dancer2 are active anywhere in the tree, *every* Perl registrar call is enumerated under both rules. f5 minted 8 nodes for 4 routes: `dancer2::get("/users")` for a Mojolicious `$r->get`, and `mojolicious::get("/")` for a Dancer2 `get`. Registrar matching is per language, not per file.
 - **String targets**: `string_targets: false` for both rules. `$r->get('/logout')->to('users#logout')` and `->to(controller => 'Users', action => 'create')` do not link to `MyApp::Controller::Users::logout`/`create` (f5: both listed as dead findings). `get '/n' => 'named_tpl'` mints nothing (f9).
 - **Route without a leading string**: `under sub {…}` (f9) and Dancer2 `any ['get','post'] => '/both' => sub {…}` (f5) mint no entry. The second has an array as its first argument, so `first_string` is the array.
-- **Lifecycle methods**: `sub startup` of a Mojolicious app, `register` of a plugin, Catalyst actions, `Plack` `call`/`to_app`, and `app->start` are not rooted. In f5 `MyApp::startup` is a dead finding.
+- **Lifecycle methods**: `sub startup` of a Mojolicious app, `register` of a plugin, Catalyst actions, `Plack` `call`/`to_app`, and `app->start` are not rooted. In f5 `MyApp::startup` is a dead finding (still so at 0.15.1). Moose `BUILD`/`DEMOLISH`/`_build_*` are rooted by `moose-lifecycle`.
 - **Mojolicious hooks/helpers** `$app->hook(before_dispatch => sub {…})`, `$app->helper(name => sub {…})`: deliberately mint nothing (test `an_ordinary_callback_mints_no_handler`).
 - **Catalyst subroutine attributes** (`:Path`, `:Local`, `:Chained`, `:Args`): the plugin records no attributes (perl.rs:318), and the attribute syntax can fail to parse (f3 `l4.pl`). The `catalyst` gap prose claims `use parent -norequire, 'Catalyst::Controller'` records no import, so the controller is not seen. That claim is **stale**: the `perl-isa` record carries the path, and f5's `use base 'Catalyst::Controller'` was detected.
 - **PSGI**: `app.psgi` is not even parsed (unknown extension, f5/f6).
 - **No `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` or `self_module_markers_for` entries for Perl** (rules.rs helper tables after line 11627 contain no `perl`/rule-id match: `sed -n 11627,12100p rules.rs | grep -i 'perl\|mojolicious\|dancer\|catalyst\|plack\|test-more'` is empty).
-- **Other Perl frameworks with no rule at all**: Moose/Moo/Mouse (OO, not entries), Mojolicious::Plugin, Dancer (v1, detected only via the `Dancer` prefix of dancer2), CGI.pm, Web::Simple, Kelp, Poet/Mason, Template Toolkit, AnyEvent/IO::Async/POE event loops, Minion jobs, App::Cmd/MooseX::Getopt CLIs. Their imports are not even "seen" (no rule ids; code read of rules.rs perl entries).
+- **Other Perl frameworks with no rule at all**: Mojolicious::Plugin, Dancer (v1, detected only via the `Dancer` prefix of dancer2), CGI.pm, Web::Simple, Kelp, Poet/Mason, Template Toolkit, AnyEvent/IO::Async/POE event loops, App::Cmd/MooseX::Getopt CLIs. Their imports are not even "seen" (no rule ids; code read of rules.rs perl entries).
 
 ## 11. Test harness entries
 
@@ -307,7 +312,7 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"`;
   - `ok(…)`, `is(…)`, `subtest 'x' => sub {…}` and `$t->get_ok('/users')` produce no test case.
   - `subtest` bodies are anonymous (§02).
   - Top-level `.t` code has no callable.
-- **Test-name rule**: `is_test_name`'s default arm (`name.starts_with("test_") || name.starts_with("Test")`, roots.rs:975-987) applies to Perl. A sub named `test_*` or `Test*` becomes a `builtin:test-name` test root anywhere, not only in test files.
+- **Test-name rule**: `is_test_name`'s default arm (`test_*`, or `Test` at a word boundary: `TestFoo`, `Test_x`, not `Testing`/`Tester`; roots.rs:1281-1302) applies to Perl. Such a sub becomes a `builtin:test-name` test root anywhere, not only in test files.
 - **Test-file classification**: since 0.11.1 every `*.t` file is a test file by name (`testfile.rs:132`; fixture `lang-docs/perl/a/t/basic.t` on 0.13.3 → `test_role: file-name`). `TEST_DIRS` still lacks `t`, so a `.pl`/`.pm` helper under `t/` (e.g. `t/lib/Helper.pm`) is production code.
 - **Test::Class (`sub x : Test {…}`), Test2::V0, Test::Spec / Test::Spec-style `describe`/`it`**: no rules. `TEST_CLASS_MEMBERS_ARE_ROOTS` covers Python/PHP/Ruby only (CLAUDE.md), not Perl.
 - **Benchmark/fuzz harnesses**: none.
@@ -324,13 +329,14 @@ Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "perl"`;
 - **Root kinds that fire for Perl**:
   - `framework:entry-node` (§10);
   - `toplevel:invocation`: any callable whose `(language, simple_name)` matches a `no-enclosing-callable`/`value-ref-no-enclosing` site anywhere (roots.rs:560-611). f5: `Dapp::save` from `post '/save' => \&save` at top level; `test_helper` from top-level `test_helper();` in `t/basic.t`. The match is by simple name, so a top-level `new()` would root every `new`. A top-level *qualified* call `MyApp::helper_fn()` does not match a simple name.
-  - `builtin:test-name` for `test_*`/`Test*` subs (§11).
+  - `builtin:test-name` for `test_*`/`Test*` subs (§11);
+  - `builtin:lifecycle` for the special subs below.
 - **No public/exported roots**: no visibility or `@EXPORT` is read, so a library's API subs are dead unless called in-tree.
-- **No special-sub roots**: `import`, `unimport`, `AUTOLOAD`, `DESTROY`, `BEGIN`, `new`, `can`, `isa`, `VERSION` and `CLONE` are not rooted (code read: no Perl names in roots.rs).
+- **Special subs** (since 0.14.0): `DESTROY`, `AUTOLOAD`, `import`, `unimport`, `CLONE`, `CLONE_SKIP` and the tie interface (`TIESCALAR` … `UNTIE`, `PUSH`/`POP`/…, `PRINT`…) are lifecycle roots by exact name (`roots.rs:166-210`, `LIFECYCLE`; fixture `matrix-audit/fx-E/perl`: `MyApp::DESTROY` live, `AUTOLOAD` not reported). `BEGIN`, `new`, `can`, `isa` and `VERSION` are not.
 - **Phantom forward declarations**: `sub forward_decl;` is a callable and can be reported (§02).
 - **Confidence caps**: none of `implements-external-contract`, `macro-generated` or `reflection` (no dynuse) applies. An inherited override (`My::Domain::Void::greet`) gets no override doubt, because Perl is not in `INHERITANCE_LANGS`.
 - **Unresolved-doubt handling**: generic. An unresolved same-name site (`no-unresolved-site-with-name` / its opposite) is read by simple name. That includes the many `candidates-in-other-files` sites from untyped `$x->m()` (§05), which act as doubt for same-named subs (code read; mechanism in CLAUDE.md §dispatch).
-- **Moose builders, string-dispatched controller actions, `can('m')` targets**: false-positive dead (f4 `_build_radius`; f5 `Users::logout`/`create`).
+- **String-dispatched controller actions and `can('m')` targets**: false-positive dead (f5 `Users::logout`/`create`). Moose builders (`_build_*`), `BUILD` and `DEMOLISH` are rooted by `moose-lifecycle` since 0.14.0 (fixture `matrix-audit/fx-E/perl`: `Shape::_build_radius` live).
 
 ## 13. Builtins & stdlib tables
 
@@ -388,7 +394,7 @@ No `weak_receiver_type`, `OwnerFacts` or typed-receiver certainty paths apply.
   `can` is just an external method call (f4 L8, Dyn.pm L9). `$self->$m()` records nothing (§03).
 - **Module loads**: `require` is in `DYN_MODULE_LOADERS` (facts.rs:165), but that is consumed only by plugins that emit dyn uses. Perl's `require $mod`, `eval "require $mod"` and `Module::Runtime::require_module` are not screened (f4 Dyn.pm).
 - **String `eval`**: `eval` is a stdlib call (f4 Dyn.pm L5-6). Code inside `eval "…"` is not parsed. Calls inside `eval { … }` blocks are walked normally (`risky()` bound high, f4 Dyn.pm L6).
-- **`AUTOLOAD`**: a call to a missing method is not routed to the package's `AUTOLOAD`. `AUTOLOAD` is an ordinary unrooted callable (f2 L39).
+- **`AUTOLOAD`**: a call to a missing method is not routed to the package's `AUTOLOAD`, but `AUTOLOAD` itself (with `DESTROY`, `import`/`unimport`, `CLONE` and the tie methods) is a lifecycle root since 0.14.0 (`deadcode/roots.rs` `LIFECYCLE`), so it is never reported dead (fixture `matrix-audit/fx-15/pl`).
 
 ## 16. Known gaps & limitations
 
@@ -402,7 +408,7 @@ From code comments, CHANGELOG and rule `gap` text:
 Found while cataloguing (fixtures):
 
 1. **`Pkg::func()` qualified calls never bind**, even in the same file (f1 L13, f2 L18/L20, f7 L6/L11). Each one also emits a spurious ref named after the package (`Repo`, `My::Util`, `<external>::Data::Dumper`).
-2. **Untyped method calls `$x->m()` never bind**. Step 5's lowercase-first-char gate (cross_file.rs:6861) excludes every `$`-prefixed receiver. There is also no local type inference from `Pkg->new` (f1 L11, f7 L7/L8/L14).
+2. **Untyped method calls `$x->m()` never bind**, except on the sub's invocant (`$self->m`, `shift->m`, `SUPER::m`), which walks the package's `@ISA`/`parent`/`extends` chain (fixture `matrix-audit/fx-16/C/pl`: `$self->greet()` under `use parent -norequire, 'Base'` gives `Repo::run -> Base::greet` high). Step 5's lowercase-first-char gate (cross_file.rs:6861) excludes every other `$`-prefixed receiver, and there is no local type inference from `Pkg->new` (`my $o = Repo->new; $o->find()` is `candidates-in-other-files`; f1 L11, f7 L7/L8/L14).
 3. **`require Foo::Bar` resolves no file**: the `require` arm tries `.rb/.lua/.clj` only (cross_file.rs:1858-1865). There is no `Foo::Bar` → `Foo/Bar.pm` mapping, and the `"import"` arm's `"perl"` entry is dead (cross_file.rs:1689).
 4. **Exporter is not modelled**: `use A;` makes every sub of `A` reachable by bare name at high, exported or not (f7 L9).
 5. **No subroutine attributes and no visibility**:
@@ -410,7 +416,7 @@ Found while cataloguing (fixtures):
    - attribute-heavy subs can fail to parse (f3 `l4.pl`);
    - so no Catalyst actions, no `Test::Class` `: Test`, no `:lvalue`.
 6. **Package-block scope leaks** past `package X { … }`, and fully qualified `sub A::B::c {…}` is mis-named (f10).
-7. **Anonymous subs are not callables**, except registrar handlers. This covers `$cb = sub {…}`, dispatch tables `{ key => sub {…} }`, `subtest`, Moose `around`/`before`/`after`, hooks and helpers. Code-ref invocations (`$cr->()`, `&$cr`, `$self->$m`) record nothing (f1, f4).
+7. **Anonymous subs are not callables**, except registrar handlers. This covers `$cb = sub {…}`, dispatch tables `{ key => sub {…} }`, `subtest`, Moose `around`/`before`/`after`, hooks and helpers. Since 0.14.0 a sub registered under a bareword (`add_task(name => sub {…})`) is a handler too. Code-ref invocations (`$cr->()`, `&$cr`, `$self->$m`) record nothing (f1, f4).
 8. **Method::Signatures / Function::Parameters `method`/`func` and Perl 5.38 `class`/`method`/`field`** are not extracted (f4).
 9. **`.psgi`, `.cgi`, `.plx`, `.xs` and the `bin/` directory are skipped** (re-checked on 0.13.3: `app.psgi` `unknown-extension`, `bin/x.pl` `builtin` deny). The `#!…/shared/…/perl` → bash misdetection of 0.11.0 is fixed (§01).
 10. **`t/` is not a test directory** (only `.t` files are test files since 0.11.1, testfile.rs:132). There are no test harness entries (§11).
@@ -429,15 +435,15 @@ No Perl test is marked `#[ignore]` (`grep -n ignore crates/cgg-lang/src/plugins/
 | 01 Detection & parsing | partial | `.pl/.pm/.t` + `perl` shebang. `.psgi/.cgi/.xs` unknown, `bin/` denied, attribute/qualified-sub parse errors |
 | 02 Callables extracted | partial | Named subs with package QNs. No anonymous subs (except route handlers), Moose accessors, `method`/`func`, Corinna, glob/eval subs. Block-package scope leaks |
 | 03 Call-site forms | partial | Bare, `$obj->m`, `Pkg->m`, invocant/SUPER, registrar args. `Pkg::f()` never binds; code-ref/dynamic-method calls unrecorded; no arity |
-| 04 Imports & module resolution | partial | `use` opens a package to bare calls. `require` maps to no file; no Exporter lists, `@INC`, packages/heads refusal |
+| 04 Imports & module resolution | partial | `use` opens a package to bare calls; `perl-plugin` imports (detection only). `require` maps to no file; no Exporter lists, `@INC`, packages/heads refusal |
 | 05 Type inference & receiver typing | none | No local/return typing. `$`-receivers excluded from fan-out, so untyped method calls never bind |
 | 06 Inheritance, dispatch & overloading | partial | `use parent/base`, `@ISA`, `Mojo::Base`, `extends`/`with` feed a DFS invocant/SUPER walk. No inheritance fan-out, no Moose::Object base |
 | 07 Scoping & shadowing | minimal | Package-scoped bare calls only. No locals, no `my sub` scope, no conditional defs |
 | 08 Macros, preprocessor & codegen | none | Source filters, string-eval subs, AUTOLOAD, generated accessors unmodelled; no `name_mentions` |
-| 09 FFI & cross-language links | none | No XS/Inline/FFI::Platypus; `.xs` not detected |
-| 10 Frameworks & entry points | partial | mojolicious + dancer2 enumerate routes (low). catalyst/plack are gap rules. No string targets; cross-framework bleed |
+| 09 FFI & cross-language links | minimal | No XS/Inline/FFI::Platypus; `.xs` not detected. Proto rpc → Perl sub descriptor links; other languages' HTTP clients reach Perl routes (0.15.1) |
+| 10 Frameworks & entry points | partial | mojolicious + dancer2 enumerate routes (low); `minion` tasks and `irssi` handlers enumerate; `moose-lifecycle` roots `BUILD`/`DEMOLISH`/`_build_*`. catalyst/plack are gap rules. No string targets; cross-framework bleed |
 | 11 Test harness entries | none | `test-more` is a gap rule. `.t` files are test files (0.11.1), `t/` is not a test dir; only the `test_*` name rule |
-| 12 Dead-code analysis | minimal | Script-driven class. Findings capped/suppressed, roots = framework entries + top-level invocations; no visibility/exports |
+| 12 Dead-code analysis | minimal | Script-driven class. Findings capped/suppressed, roots = framework entries + top-level invocations + lifecycle special subs (`DESTROY`, `AUTOLOAD`, `import`, tie methods); no visibility/exports |
 | 13 Builtins & stdlib tables | full | 167-name `perl.txt` plus base pragma/keyword tables; in-file defs win over stdlib names |
 | 14 Confidence & certainty | partial | High for single-candidate intra-file, invocant and `use`d-package hits. Medium on same-name copies. Redefinitions refused |
 | 15 Dynamic use & reflection | none | Not in dynuse `REFLECTIVE`. `can`, `$obj->$m`, symbolic refs, `require $mod` unscreened |

@@ -1,5 +1,7 @@
 # hcl
 
+> Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.11.0 and every gap still holds (the false `high` label edge re-confirmed); the only Terraform rule is Go's provider-side `terraform-plugin-framework` (0.14.0), `tests/externals.rs` has an HCL row, and citations and the `dynuse` list are refreshed.
+>
 > Revised 2026-11-25 against cgg 0.13.3: the plugin is unchanged since 0.11.0; `*.tftest.hcl` is now classified as a test file, the locals language list is longer, and the false `high` intra-file label edge and the stdlib gaps were re-confirmed. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) covers Terraform, Terragrunt, Packer, Nomad and other HCL dialects. The grammar is the crates.io `tree-sitter-hcl` crate (`Cargo.toml:102`, `tree-sitter-hcl = "1.1"`; `crates/cgg-lang/Cargo.toml:40`). Nothing is vendored. It is registered at `crates/cgg-lang/src/plugins.rs:142`. The module doc says it does "dependency graph extraction": HCL has no user-defined functions, so a **labelled block** (`resource "t" "n"`, `module "m"`, `variable "v"`, …) becomes a definition and a **`function_call`** node becomes a reference (`hcl.rs:1-3`). The `LanguagePlugin` trait has no `resolver_kind` method (`grep resolver_kind crates` finds nothing, so CLAUDE.md is stale on this point). The plugin does not override `signals()` (default all-false, `crates/cgg-lang/src/lib.rs:304`), `max_line_bytes()` (None) or `ts_language_for()`. Every HCL file goes through the generic intra-file and cross-file resolvers, and HCL has no language-specific code anywhere in `cgg-resolve` or `cgg-core` except two entries: the `hcl.txt` stdlib table (`crates/cgg-core/src/stdlib.rs:203,244`) and the `SCRIPT_DRIVEN` dead-code class (`crates/cgg-resolve/src/deadcode/caps.rs:31`).
@@ -122,11 +124,11 @@ The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) co
 - **None.**
   - No HCL entry in `ffi::link_ffi` or `descriptor::link_descriptors`; HCL is not in the `DESCRIPTOR` list (`deadcode/caps.rs:40`).
   - No markup code-behind.
-  - A Terraform resource is never linked to the provider's Go implementation, even in a repo such as terraform-provider-aws that contains both (benchmark entry `scripts/benchmark.sh:369`, where `hcl-terraform-aws` is detected via Go frameworks only).
+  - A Terraform resource is never linked to the provider's Go implementation, even in a repo such as terraform-provider-aws that contains both (benchmark entry `scripts/benchmark.sh:~414` at 0.15.1, where `hcl-terraform-aws` is detected via Go frameworks only, including `terraform-plugin-framework`).
 
 ## 10. Frameworks & entry points
 
-- **No framework rule applies to hcl.** `grep -n '"hcl"\|terraform' crates/cgg-core/src/frameworks/rules.rs` returns nothing. There is no multi-language or wildcard rule, and no member_sources, signature_methods, container_attributes or markup_kinds.
+- **No framework rule applies to hcl.** No rule has `language: "hcl"`; the only Terraform rule is Go's `terraform-plugin-framework` (provider side, 0.14.0). There is no multi-language or wildcard rule, and no member_sources, signature_methods, container_attributes or markup_kinds.
 - Framework coverage on fixture a reported `"no_markers": [{"language": "hcl", "files": 5}]` and `nodes_minted: 0`.
 - `crates/cgg/tests/detect_prefixes.rs:94,179` explicitly skips hcl, saying descriptor/config languages "have no import statement to synthesize".
 - Terraform root-module conventions (`output`, `variable`, `provider`, `terraform` blocks) and Terragrunt/Packer/Nomad roots are not modelled as entries.
@@ -170,7 +172,7 @@ The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) co
 
 ## 15. Dynamic use & reflection
 
-- **None.** HCL is not covered by `dynuse` (Python/JS/Java/C#/Ruby/PHP per CLAUDE.md; no `hcl` in `crates/cgg-lang/src/plugins/dynuse.rs` per grep), and `signals().dyn_uses` is false.
+- **None.** HCL is not covered by `dynuse` (Python, Java, C#, Ruby, PHP and Go, plus JS/TS module loads, per CLAUDE.md; no `hcl` in `crates/cgg-lang/src/plugins/dynuse.rs` per grep), and `signals().dyn_uses` is false.
 - `lookup()`, `try()` and `can()` are ordinary stdlib calls. Dynamic resource addressing (`for_each`, `count`) is not modelled.
 
 ## 16. Known gaps & limitations
@@ -186,9 +188,9 @@ The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) co
   - Calls inside top-level `locals` and in `.tfvars` have `src: null` (fixture a audit).
 - **The stdlib list lags Terraform 1.5–1.10**: `strcontains`, `issensitive`, `templatestring`, `ephemeralasnull` are missing.
 - **Performance history**: `hcl-terraform-aws` (mostly Go) repeatedly timed out or was excluded in corpus runs (`CHANGELOG.md:794,919,1221,1237,1356`), and a reverted index left "`hcl` is 49s instead of 17s" (`CHANGELOG.md:3895-3900`). These concern the Go side, not the HCL plugin.
-- **Unit tests are minimal**: three tests in `hcl.rs:162-187` (`plugin_loads`, `extracts_blocks`, `extracts_module_blocks`), which assert only that definitions are non-empty. There are no integration tests or fixtures under `crates/*/tests` for HCL; the only mention is the skip in `detect_prefixes.rs`.
-- **Benchmark**: `terraform-vpc` reports `1,779 | 0 | —` (callables, edges, cross-file; `README.md:1331`). Zero edges in a real module confirms the extraction gap.
-- No ignored tests and no `gap_for()` entry for HCL (grep).
+- **Unit tests are minimal**: three tests in `hcl.rs:162-187` (`plugin_loads`, `extracts_blocks`, `extracts_module_blocks`), which assert only that definitions are non-empty. The only integration coverage is the `--externals` row in `crates/cgg/tests/externals.rs` (module sources and providers) and the skip in `detect_prefixes.rs`; there are no graph fixtures.
+- **Benchmark**: `terraform-vpc` reports `1,779 | 0 | —` (callables, edges, cross-file; `README.md:~2185` at 0.15.1). Zero edges in a real module confirms the extraction gap.
+- No ignored tests and no `gap_for()` entry for HCL (grep); the workspace's three `#[ignore]` tests are template-rewrite tests.
 
 ## Summary scorecard
 

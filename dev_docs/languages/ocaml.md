@@ -1,6 +1,6 @@
 # ocaml
 
-> Revised 2026-11-25 against cgg 0.13.3: function values are now reference sites, argument-less non-function bindings are data members, punned record fields are locals, and the wrong `high` edge from a parameter to another function's local `let` is gone, so those passages, fixture results and the scorecard were corrected; module qualification and `M.f` resolution are still missing. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): a `mirage` rule now enumerates MirageOS `start` and a disclosure-only `jane-street-command` rule exists (0.14.0), and `external` is listed in the `--externals` inventory; the plugin is unchanged and `B.foo`/`let ()` gaps were re-confirmed by fixture. Revised 2026-11-25 against cgg 0.13.3: function values are now reference sites, argument-less non-function bindings are data members, punned record fields are locals, and the wrong `high` edge from a parameter to another function's local `let` is gone, so those passages, fixture results and the scorecard were corrected; module qualification and `M.f` resolution are still missing. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The OCaml plugin (`crates/cgg-lang/src/plugins/ocaml.rs`, 560 lines at 0.13.3, `OcamlPlugin`, id `"ocaml"`) is a small hand-written tree-sitter walker over the `tree-sitter-ocaml` crate (`Cargo.toml:113`, `tree-sitter-ocaml = "0.25"`, Cargo.lock 0.25.0), bound as `tree_sitter_ocaml::LANGUAGE_OCAML` (ocaml.rs:21-23). Nothing is vendored. It does five things: it turns every `let_binding` / `value_definition` that has a `value_name` into a `DefRecord { variant: FreeFunction }` whose qualified name is the bare name (ocaml.rs:202-237); it records every `application_expression` whose head is a `value_name` / `value_path` as a `RefRecord` with the full written path as `name` and an empty `receiver_hint` (ocaml.rs:239-268); it records `open` as an `ImportRecord { kind: "open" }` (ocaml.rs:181-200); it records the top module of every qualified path once per file as `ImportRecord { kind: "module-use" }`, which only framework detection reads (ocaml.rs:72-84, 139-179); and it sets `RefRecord::not_def` for calls to the enclosing non-`rec` `let` (ocaml.rs:248-257). Since 0.11.1 (WS26b) it also reads `ExtractCtx::reference_sites` and records function values (`capture_value_positions`, ocaml.rs:318), and records an argument-less binding whose value is not a `fun`/`function` in `FileFacts::data_members` (`binds_function`, ocaml.rs:291). There is no `resolver_kind` method any more (grep finds none in `crates/`). The plugin does not override `max_line_bytes()` or `ts_language_for()`; it declares no visibility, attributes, exports, test defs or dynamic uses. OCaml-specific resolver code: lexical scoping and positional shadowing in `intra_file.rs` (:119-136, :400-415), the `open` import table and the `open A.B` → `a.ml` file rule in `cross_file.rs` (:1916-1925, :2064, :2178-2206), and `not_def` filtering (`cross_file.rs:2596`, `intra_file.rs:264`); locals come from `OCAML_SPEC` in `crates/cgg-lang/src/locals.rs:357` (0.13.3).
 
@@ -91,7 +91,7 @@ Supported:
 Not supported / partial:
 
 - **Qualified calls into workspace modules** `B.foo 1` (no `open`) — never resolved. The site name is `"B.foo"`; no callable has that qn (module qualification is never formed, see 02) and step 1b/1c only try `<prefix>.<name>` / bare names, so the site lands in the **external** bucket (`no-candidate-in-file`, `name_screen_applied: external`, `crates/cgg-core/src/external.rs:159-163`). Fixture f1: `B.foo`, `B.Sub.deep`, `M.mfun` (same file!); re-confirmed 0.13.3 o1 (`B.foo`, `M.mfun` → `<external>`). This is the dominant OCaml call form.
-- **`include M`** — not recorded (no `include_module` handling in ocaml.rs). Fixture f5 `inc.ml` (`include B` + `foo 1`) → `candidates-in-other-files`. README.md:515 claims "open, include"; only `open` is implemented.
+- **`include M`** — not recorded (no `include_module` handling in ocaml.rs). Fixture f5 `inc.ml` (`include B` + `foo 1`) → `candidates-in-other-files`. README.md:546 claims "open, include"; only `open` is implemented.
 - **Local open `M.(expr)`** — records no import (fixture f5 `dot.ml` → `candidates-in-other-files`); in f1 it resolved only because the file also had `open B`.
 - **Module aliases** `module X = B` then `X.foo` — not recorded; no edge (fixture f5 `alias.ml`). CHANGELOG.md:1349 lists "OCaml `open`/local-open/module aliases" as not covered (WS14); `open A.B` was later fixed, local-open and aliases still are not.
 - **Functors / first-class modules** — no module-level resolution.
@@ -161,7 +161,7 @@ None.
 
 ## 10. Frameworks & entry points
 
-Four rules apply to OCaml, all single-language and all **detect-only** (no attributes, registrars, base types, methods; `node: true` but nothing is enumerated). Detection keys on `open` and `module-use` imports, so a library used only through qualified names is still seen (CHANGELOG.md:1922-1924; `detect_prefixes.rs:67` writes `open <prefix>` for the synthetic detection test). Fixture f3: all four appear under `seen_no_rules`, `recognised: []`, no entry nodes minted.
+Six rules apply to OCaml, all single-language. Five are **detect-only** (dream, opium, alcotest, cmdliner, jane-street-command: no attributes, registrars, base types or methods); `mirage` (lifecycle, since 0.14.0) enumerates a `start` function in a file opening `Mirage`. Detection keys on `open` and `module-use` imports, so a library used only through qualified names is still seen (CHANGELOG.md:1922-1924; `detect_prefixes.rs:67` writes `open <prefix>` for the synthetic detection test). Fixture f3: dream, opium, alcotest and cmdliner appear under `seen_no_rules`, `recognised: []`, no entry nodes minted. Fixture `fx-E/ocaml` (0.15.1): `<framework-entry>::lifecycle::mirage::start → start`, and jane-street-command is listed under "seen, no rules".
 
 | rule id | kind | trigger | rules.rs | gap (abridged) |
 | --- | --- | --- | --- | --- |
@@ -169,11 +169,13 @@ Four rules apply to OCaml, all single-language and all **detect-only** (no attri
 | `opium` | network | module `Opium` | :6047-6062 | `App.get "/p" h` threaded with `\|>`; argument position + infix |
 | `alcotest` | test | module `Alcotest` | :6064-6079 | `test_case "n" \`Quick f` argument position; `let () = Alcotest.run` no callable |
 | `cmdliner` | cli | module `Cmdliner` | :6081-6096 | `Term.const f $ …` argument position; `let () = exit (Cmd.eval cmd)` no callable; `let main` too weak by name |
+| `mirage` | lifecycle | module `Mirage`, method `start` | :12752 (0.15.1) | none: enumerates `start` |
+| `jane-street-command` | cli | module `Command_unix` | :12771 (0.15.1) | subcommands are values in `Command.group` lists; `Command_unix.run` argument not followed |
 
-- **member_sources_for / signature_methods_for / container_attributes_for / markup_kinds_for** — no OCaml entries (grep in rules.rs finds OCaml only at the four specs above).
+- **member_sources_for / signature_methods_for / container_attributes_for / markup_kinds_for** — no OCaml entries (grep in rules.rs finds OCaml only at the six specs above).
 - **Visibility entries** — none (no visibility signal).
 - **Registrar verbs** — none; the plugin reads `ExtractCtx` only for `reference_sites`, so user-supplied registrar verbs have no effect for OCaml.
-- Corpus apps: `app-ocamlci-alcotest`, `app-ocamlorg-dream`, `app-opam-cmdliner` (`scripts/benchmark.sh:336-338`); language repo `ocaml-dune` (benchmark.sh:89, update-readme-stats.sh:90).
+- Corpus apps: `app-ocamlci-alcotest`, `app-ocamlorg-dream`, `app-opam-cmdliner` (`scripts/benchmark.sh:381-383`), `app-qubesfirewall-mirage` (`benchmark.sh:616`); language repo `ocaml-dune` (benchmark.sh:89, update-readme-stats.sh:90).
 
 ## 11. Test harness entries
 
@@ -198,7 +200,7 @@ Roots that fire for OCaml:
 Not available:
 
 - **Public/exported API** — `.mli` signatures are not read, so every `val`-exported function of a library with no in-tree caller reads as dead (no `lang:export` roots; `FileFacts::exports` unset).
-- **Framework roots** — none (10).
+- **Framework roots** — only `mirage` `start` (entry node); the other five rules are detect-only (10).
 - **Value references** — since WS26b, functions passed as arguments or through `|>` are credited under `--dead-code` (the 0.11.0 fixture f2/f7 findings `app2`, `lab`, `opt`, `piped` came from their absence).
 - **Over-extracted nodes** (`_`, plain values, local lets) add findings that are not functions.
 - **Caps**: `implements-external-contract`, `macro-generated`, `reflection` never apply. Withheld category seen: `only-used-by-tests … signal not extracted` (fixture f2).
@@ -223,22 +225,22 @@ Not available:
 
 ## 15. Dynamic use & reflection
 
-None. `dynuse` covers Python, JS, Java, C#, Ruby and PHP only (CLAUDE.md; `crates/cgg-lang/src/plugins/dynuse.rs`); the plugin declares no dyn uses. `Obj.magic`, `Dynlink.loadfile`, `Callback.register "name" f` / `Callback.lookup` are not screened (fixture f5 `Obj.magic` is just a stdlib call). No `reflection` or `module-load` cap applies.
+None. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module loads (CLAUDE.md; `crates/cgg-lang/src/plugins/dynuse.rs`); the plugin declares no dyn uses. `Obj.magic`, `Dynlink.loadfile`, `Callback.register "name" f` / `Callback.lookup` are not screened (fixture f5 `Obj.magic` is just a stdlib call). No `reflection` or `module-load` cap applies.
 
 ## 16. Known gaps & limitations
 
 - **Module qualification never formed** — `extract_module` looks for `module_name` as a direct child of `module_definition`, but it is under `module_binding` (ocaml.rs:127-137); every qn is bare (fixture f1). Consequence: no `M.f` qualified names anywhere.
 - **Qualified workspace calls `Mod.f x` never resolve** — the dominant OCaml call form goes to the external bucket (fixture f1: `B.foo`, `B.Sub.deep`, even same-file `M.mfun`). Combined with the above, OCaml cross-file linking only works through `open`.
-- **`include M`, local open `M.(e)`, module aliases `module X = M`, functors** — not understood (fixture f5; CHANGELOG.md:1349). README.md:515 overstates "open, include".
+- **`include M`, local open `M.(e)`, module aliases `module X = M`, functors** — not understood (fixture f5; CHANGELOG.md:1349). README.md:546 overstates "open, include".
 - **Pipelines `|>` / `@@` and user operators are not call sites** — operands are value references only (since WS26b); user operators record nothing (fixture f1).
 - **Argument-position functions are values, not entries** — blocks every framework rule (rules.rs gaps); dead code credits them since WS26b.
-- **`let () = …` has no callable** — OCaml's program entry is invisible; calls inside are `no-enclosing-callable` (fixture f1, f7; rules.rs:6093).
+- **`let () = …` has no callable** — OCaml's program entry is invisible; calls inside are `no-enclosing-callable` (fixture f1, f7; dream gap text, rules.rs:12683 at 0.15.1).
 - **Over-extraction** — `let _ =` creates `_` nodes that steal attribution; plain values and local value lets are callables (0.13.3 o1). The fixture-f6 wrong `high` is fixed (07).
 - **Objects/classes, methods (`#`), `new`, `external`, operators, `.mli` `val`s** — not extracted / not recorded (fixture f1).
 - **No attributes, visibility, exports** → dead-code class `degraded`, max confidence medium (12).
 - **No ppx awareness** (`[@@deriving]` generated functions invisible) (08).
-- **No ffi** (`external` / `caml_*` C stubs) (09).
-- **Framework rules are all detect-only** (dream, opium, alcotest, cmdliner) (10).
+- **No ffi linking** (`external` / `caml_*` C stubs): `external` is listed only in the `--externals` inventory (`native`), with no callable or edge (09).
+- **Framework rules dream, opium, alcotest and cmdliner are detect-only**; `mirage` (`start`) enumerates, and `jane-street-command` is disclosed only (10).
 - No `#[ignore]`d OCaml tests found (the six plugin tests at 0.13.3, including `function_values_are_reference_sites`, all run).
 
 ## Summary scorecard
@@ -254,9 +256,9 @@ None. `dynuse` covers Python, JS, Java, C#, Ruby and PHP only (CLAUDE.md; `crate
 | 07. Scoping & shadowing | full | locals (incl. record puns), lexical + positional shadowing, `not_def`; nested lets not cross-file candidates |
 | 08. Macros, preprocessor & codegen | none | no ppx/cppo; no name_mentions |
 | 09. FFI & cross-language links | none | `external` not extracted; no ffi family |
-| 10. Frameworks & entry points | minimal | 4 detect-only rules (dream, opium, alcotest, cmdliner); no enumeration |
+| 10. Frameworks & entry points | minimal | 6 rules; only `mirage` (`start`) enumerates; dream/opium/alcotest/cmdliner/jane-street-command detect-only |
 | 11. Test harness entries | minimal | alcotest detect-only; generic `test_*` name root only |
-| 12. Dead-code analysis | minimal | degraded, max medium; value refs credited; roots main / top-level / test-name only; no `.mli` exports |
+| 12. Dead-code analysis | minimal | degraded, max medium; value refs credited; roots main / top-level / test-name / mirage `start`; no `.mli` exports |
 | 13. Builtins & stdlib tables | full | 116-entry ocaml.txt, dotted-head matching, low exit nodes |
 | 14. Confidence & certainty | partial | high intra-file only; cross-file always medium (`?`) |
 | 15. Dynamic use & reflection | none | no dynuse coverage |

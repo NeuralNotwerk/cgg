@@ -1,6 +1,6 @@
 # zig
 
-> Revised 2026-11-25 against cgg 0.13.3: function values are now recorded as value references (WS26), `_test.zig` files are test files, the dead-code `refs` signal is observed, and `--externals` tables exist for Zig. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): `zig-httpz` and `zig-websocket` hook rules enumerate entries (§10), `weak_receiver_type` does not arise for Zig (§14), the README type-inference row is fixed and `@cInclude` headers reach the `--externals` inventory (§16). Revised 2026-11-25 against cgg 0.13.3: function values are now recorded as value references (WS26), `_test.zig` files are test files, the dead-code `refs` signal is observed, and `--externals` tables exist for Zig. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Zig plugin (`crates/cgg-lang/src/plugins/zig.rs`, 1,068 lines, `ZigPlugin`, id `"zig"`) is a hand-written tree-sitter walker over the `tree-sitter-zig` crate (`Cargo.toml:103`, `tree-sitter-zig = "1.1"`, bound as `tree_sitter_zig::LANGUAGE`, zig.rs:18-20; nothing is vendored). It extracts every named `function_declaration` as a `DefVariant::FreeFunction` whose qualified name is the bare function name (zig.rs:158-210), records every `call_expression` as a `RefRecord` split on the last `.` (zig.rs:245-266), turns `@import("x")` into `ImportRecord { kind: "import" }` with the bound name as alias (zig.rs:267-305), records file-level member aliases (`alias`, `import-member`, zig.rs:600-648), records container spans (`FileFacts::type_spans`, with container-level `decls`) and `@This()` aliases (zig.rs:211-225, 335-418), and types function locals from what is written or what a same-file function returns (`local_types`, zig.rs:424-597). A `build.zig` additionally yields `zig-module` import records from `addModule(...)` (zig.rs:42-49, `manifest.rs:88-133`). There is no `resolver_kind` method any more; Zig goes through the shared pipeline plus a dedicated Zig library-scope resolver in `crates/cgg-resolve/src/libscope.rs` (`build_zig` :1233, `zig_target` :1385, `resolve_zig` :1449, `zig_member_call` :1529, `zig_alias_call` :1574, `zig_generic_call` :1628, `zig_type` :1774, `zig_walk` :1836), called from `cross_file.rs:5455-5476` (WS14), plus Zig-only branches in `cross_file.rs` (alias follow :5777-5820, own-file bare-name guard :5974-5988, typed-receiver read-as-written fallback :2525) and `type_hints.rs` (scoped local lookup :419, param type peel `zig_peel_type` :2709, `untyped_receivers` :933). `ExtractCtx` is read only for `reference_sites` (zig.rs:39-46): when it is set (`--reference-edges`, or `--dead-code`), function values are recorded as `RefRecord::value_ref` sites (`ZigWalker::value`, zig.rs:392-437; §03). The plugin does not override `signals()` (default `PluginSignals::default()`), so it declares no visibility, attributes, exports, test defs or dyn uses; the dead-code value-reference signal is observed from the recorded sites (§12).
 
@@ -171,20 +171,22 @@ Not supported:
 
 ## 10. Frameworks & entry points
 
-Rules whose `language` is `zig` (all four are detect-only: `attributes`, `registrars`, `base_types`, `methods` all `NONE`, so they never mint a node; they surface under "seen, no rules" in the coverage table). Fixture p1 coverage: `recognised: []`, `seen_no_rules: zig-build, zig-export, zig-main, zig-test`.
+Rules whose `language` is `zig` (6). `zig-main`, `zig-build`, `zig-test` and `zig-export` are detect-only (`attributes`, `registrars`, `base_types`, `methods` all `NONE`, so they never mint a node; they surface under "seen, no rules" in the coverage table; fixture p1 coverage: `recognised: []`, `seen_no_rules: zig-build, zig-export, zig-main, zig-test`). `zig-httpz` and `zig-websocket` (0.14.0) match handler hook names and mint network entries (fixture 0.15.1: `<framework-entry>::network::zig-httpz::notFound -> notFound`, same for `uncaughtError`).
 
 | rule id | kind | detect (import spec) | trigger / gap |
 | --- | --- | --- | --- |
-| `zig-main` | `Cli` | `std`, `builtin`, `root` | detect-only; gap text: `main` too common to match by name (rules.rs:6561-6576) |
-| `zig-build` | `Cli` | `std`, `builtin` | detect-only; `build` not rooted (rules.rs:6578-6593) |
-| `zig-test` | `Test` | `std`, `builtin` | detect-only; `test` blocks produce no callable (rules.rs:6595-6610) |
-| `zig-export` | `Ffi` | `std`, `builtin` | detect-only; no visibility/callconv recorded (rules.rs:6612-6628) |
+| `zig-main` | `Cli` | `std`, `builtin`, `root` | detect-only; gap text: `main` too common to match by name (rules.rs:15064) |
+| `zig-build` | `Cli` | `std`, `builtin` | detect-only; `build` not rooted (rules.rs:15081) |
+| `zig-test` | `Test` | `std`, `builtin` | detect-only; `test` blocks produce no callable (rules.rs:15098) |
+| `zig-export` | `Ffi` | `std`, `builtin` | detect-only; no visibility/callconv recorded (rules.rs:15115) |
+| `zig-httpz` | `Network` | `httpz` | methods `notFound`, `uncaughtError` (App hooks), node true (rules.rs:14763); route handlers (`router.get(…, h, …)`) are not entries (CHANGELOG 0.14.0 known gaps) |
+| `zig-websocket` | `Network` | `websocket`, `httpz` | methods `clientMessage`, `clientClose`, `clientPing`, `clientPong`, `afterInit`, node true (rules.rs:14781) |
 
-- No multi-language rule lists Zig (grep `"zig"` in rules.rs finds only these four).
-- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`: no Zig entries (no attributes are extracted, so none could fire).
+- No multi-language rule lists Zig (grep `"zig"` in rules.rs finds only these six).
+- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`: no Zig entries (no attributes are extracted, so none could fire). Method-name rules (`zig-httpz`, `zig-websocket`) fire without attributes.
 - Registrar verbs: none. Visibility entries: none.
 - Detection is verified by `crates/cgg/tests/detect_prefixes.rs:74` (writes `const _x = @import("<prefix>");`).
-- Corpus apps (scripts/benchmark.sh:318-321): `app-ghostty-zig` (`~zig-build`), `app-libxev-zig` (`~zig-export`), `app-zls-zig` (`~zig-main`), `app-tigerbeetle-zig` (`~zig-test`) — `~` marks expected-unverified.
+- Corpus apps (scripts/benchmark.sh:320-323, 354-355): `app-ghostty-zig` (`~zig-build`), `app-libxev-zig` (`~zig-export`), `app-zls-zig` (`~zig-main`), `app-tigerbeetle-zig` (`~zig-test`), `app-maiden-httpz` (`zig-httpz`), `app-nullclaw-websocket` (`zig-websocket`) — `~` marks expected-unverified.
 - `main` is rooted by the dead-code pass (`builtin:main`, §12), not by a framework rule; `build` in `build.zig` is not rooted (fixture p1 dead-code finding `build` medium).
 
 ## 11. Test harness entries
@@ -201,7 +203,7 @@ Rules whose `language` is `zig` (all four are detect-only: `attributes`, `regist
 Fixture p1 `--dead-code`: signal table row `zig … class degraded, vis no, attrs no, refs no, disp no`; `findings 0 shown (high) · 10 withheld (medium)`.
 
 - **Class `Degraded`**: the plugin declares no visibility or attributes (`signals()` default) and none are observed (caps.rs), so every Zig finding carries `language-lacks-visibility`, `language-lacks-attributes`, `language-lacks-dispatch-model` and is capped at **medium** (never high). Value references are observed since WS26: fixture `lang-docs/zig/a` (0.13.3) signal row `zig … degraded no no yes no` (`refs yes`), and findings no longer carry `language-lacks-value-references`. Fixture p1 findings: `build`, `c_entry`, `callc`, `puts`, `inl`, `unusedPrivate`, `unusedPublic`, `name`, `testHelperName`, `other`.
-- **Roots found**: `main` (`builtin:main`, `UNIVERSAL_ENTRY`, roots.rs:20), `_start` (`LANG_ENTRY` zig, roots.rs:29), test-name roots (§11), top-level invocations from `test`/`comptime` blocks (§11).
+- **Roots found**: `main` (`builtin:main`, `UNIVERSAL_ENTRY`, roots.rs:20), `_start` (`LANG_ENTRY` zig, roots.rs:33), test-name roots (§11), top-level invocations from `test`/`comptime` blocks (§11), and the http.zig/websocket.zig hook methods as framework roots (`zig-httpz`, `zig-websocket`, §10).
 - **Not roots**: `pub` functions (no visibility recorded — `unusedPublic` reported), `export fn` / `callconv(.c)` (no `ffi:export`; `c_entry`, `callc` reported), `@export`ed functions (rooted only incidentally if called from top level), `build` in `build.zig`, `extern fn` prototypes (`puts` reported as dead).
 - **Value uses**: a function passed as a value inside a function (`callback(local)`) gets a `ref` edge; a value outside any callable (a container-level vtable initialiser `const vt = VTable{ .run = cb2 };`) is a root credited only to the file's own same-named callables (`FILE_SCOPED_VALUE_REF_LANGS`, bare Zig values; fixture `lang-docs/zig/a`: `cb2` → `toplevel:invocation` "named at class or module level"); a container-level value through an imported file (`.free = mod.free`) credits that file's function (roots.rs:1369-1387). `@call(.auto, f, …)` is still invisible.
 - **Unresolved-doubt**: a same-named unresolved site should downgrade a finding; fixture p1 `name` still shows `no-unresolved-site-with-name` although `Color.red.name()` was recorded (in the external bucket), so external-bucket sites do not count as doubt for it.
@@ -223,7 +225,7 @@ Fixture p1 `--dead-code`: signal table row `zig … class degraded, vis no, attr
 - **Medium**: type-function result members (`certain: false`, libscope.rs:1765; p1 `lib.List(u8).init()`, `l.push`), container-level alias via a type function (p3 `w.frame()`), re-export alias called bare (p1 `lib.zig:6 helper(x)`), duck fan-out on untyped receivers (p3 `y.inc()`, payloads, field chains; p2 `self.*.visit2()`).
 - **Low**: only synthetic exit-node edges (`--include-external`/`--include-stdlib`).
 - Mermaid prints `?` on arrows with no high site: fixture p3 `N3 -->|?| N9`, `N4 -->|?| N7` (duck edges).
-- `weak_receiver_type` is never set for Zig sites (plugin does not set it; type_hints sets it only from the `weak` set it builds — unverified for Zig specifics).
+- Zig skips the name and return-type heuristics (`type_hints.rs`, `if zig { continue; }`, WS14b), so its receivers are typed only from what is written and `weak_receiver_type` does not arise.
 
 ## 15. Dynamic use & reflection
 
@@ -233,18 +235,18 @@ Fixture p1 `--dead-code`: signal table row `zig … class degraded, vis no, attr
 
 ## 16. Known gaps & limitations
 
-- **`test` blocks are not callables** (rules.rs:6608 gap text; fixture p1). Calls in them are rooted as production top-level invocations.
-- **No visibility / no attributes** (`pub`, `export`, `extern`, `inline`, `callconv` dropped; zig.rs:200-201; rules.rs:6625). Consequences: dead-code class `Degraded`, every finding capped at medium, `pub`/`export` functions reported as dead.
+- **`test` blocks are not callables** (rules.rs:15098 gap text; fixture p1). Calls in them are rooted as production top-level invocations.
+- **No visibility / no attributes** (`pub`, `export`, `extern`, `inline`, `callconv` dropped; zig.rs:200-201; `zig-export` gap text, rules.rs:15115). Consequences: dead-code class `Degraded`, every finding capped at medium, `pub`/`export` functions reported as dead.
 - **Qualified names have no owner** (zig.rs:192-193): same-named members of several containers in one file are indistinguishable in output and bare calls to them are `ambiguous-in-file` (fixture p4). No lexical narrowing for Zig (intra_file.rs:119-135).
 - **Field-chain receivers** (`self.child.m()`, `self.vtable.write()`, `priv.config orelse …`) are untyped — CHANGELOG.md:705-706 ("Not covered (WS14b)"); CHANGELOG.md:1394-1396 notes Zig recovered only 105 of 437 `candidates-in-other-files` and 86 of 266 `shadowed-by-local` sites ("the rest: field-chain receivers, comptime function parameters").
 - **Payload captures and `anytype`/`comptime` parameters untyped** → duck fan-out (fixture p3).
 - **Containers declared inside a function** cannot be named (`Local.inner()` external, fixture p2/p4; zig.rs:342-345).
 - **Value references** are recorded since WS26 (§03), but a call through a local bound to a function value (`const f = local; f();`) is not followed, and `@call`/`@export` are not read.
 - **No FFI linking** of `export fn` / `extern fn` with C (fixture p5); `extern fn` prototypes become callables that absorb same-file calls at high.
-- **`usingnamespace`**, `@cImport`, `build.zig.zon` dependencies, `b.createModule`/`addImport` not followed.
+- **`usingnamespace`**, `@cImport`, `build.zig.zon` dependencies, `b.createModule`/`addImport` not followed (`@cInclude` headers appear only in the `--externals` inventory).
 - **Error recovery can drop definitions** (fixture `p2/err.zig`).
 - **Duplicate bucket records**: a site bound later by cross-file resolution can also appear in the external bucket and get an `<external>` exit node (fixture p1 line 24 `helperAlias`: high edge to `util.helper` *and* `<external>::helperAlias`; p2 line 8 `write` in both unresolved and external buckets). Observed, cause not investigated.
-- **README stale**: README.md:506 lists Zig type inference as "—" although WS14b added local/parameter typing.
+- ~~**README stale**: README.md lists Zig type inference as "—"~~: closed; the README row now reads ``params, `x: T` locals``.
 - **Performance note**: `zig-zig` was ~12% slower with audit due to Zig library scopes (CHANGELOG.md:1167-1170); `zig-zig` exceeds 60 s under `--dead-code` (CHANGELOG.md:1583).
 - No ignored tests mention Zig (grep `#[ignore]` with zig finds none — unverified beyond grep of test names listed above). Tests relevant to Zig: zig.rs `functions_extracted`, `a_member_alias_is_recorded`, `calls_and_imports`, `import_names_and_build_modules`, `locals_are_typed_from_returns_and_annotations`; locals.rs `a_zig_same_named_member_alias_is_not_a_binding` + multi-language table; libscope.rs `zig_return_types_are_peeled`; cross_file.rs `module_alias_copies_need_evidence`, `zig_member_aliases_and_own_declarations`, `zig_alias_of_a_dependency_is_external_and_of_the_tree_is_followed`, `zig_import_paths_and_build_modules`, `zig_container_typed_receiver_reaches_its_member`; `crates/cgg/tests/detect_prefixes.rs` (zig arm). Not run for this document.
 
@@ -261,9 +263,9 @@ Fixture p1 `--dead-code`: signal table row `zig … class degraded, vis no, attr
 | 07. Scoping & shadowing | partial | locals/params/payloads shadow positionally; no lexical narrowing of container members |
 | 08. Macros, preprocessor & codegen | minimal | type-function `return struct` members bind at medium; no comptime reflection |
 | 09. FFI & cross-language links | none | `export fn` / `extern fn` / `@export` never linked to C |
-| 10. Frameworks & entry points | minimal | 4 detect-only rules (zig-main/build/test/export), none mint nodes |
+| 10. Frameworks & entry points | minimal | `zig-httpz`/`zig-websocket` hook entries; zig-main/build/test/export detect-only |
 | 11. Test harness entries | none | test blocks not callables; zig-test detect-only; `_test.zig` files classified; only `test_*`/`Test*` name roots |
-| 12. Dead-code analysis | minimal | Degraded class, all findings medium; value refs observed; only `main`/`_start`/name/top-level/value roots |
+| 12. Dead-code analysis | minimal | Degraded class, all findings medium; value refs observed; only `main`/`_start`/name/top-level/value and httpz/websocket hook roots |
 | 13. Builtins & stdlib tables | partial | 160-name `zig.txt`; no cast/constructor/wrapper tables |
 | 14. Confidence & certainty | full | high for exact module/container/typed paths; medium for generic results and duck fan-out |
 | 15. Dynamic use & reflection | none | `@field`/`@call`/`@hasDecl` not recognised |

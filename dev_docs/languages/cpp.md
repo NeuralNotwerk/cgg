@@ -1,6 +1,6 @@
 # cpp
 
-> Revised 2026-11-25 against cgg 0.13.3: C++ now has a locals table and function-value references, records `override` and `abstract`, makes base/delegating initializers calls, narrows workspace namespace aliases, types `auto x = f()` locals from declared return types, and has `gtest`/`gtest-fixture`/`libfuzzer` harnesses, `implements-external-contract` evidence and unreachable-region consumption; the affected sections are corrected. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): embedded-SQL hosts `.sqC`/`.sqx`, the `parse_source` macro rewrite (export/calling-convention macros, `Q_OBJECT`/`GENERATED_BODY()`, `UFUNCTION`/`UPROPERTY`/`Q_INVOKABLE` as attributes), Catch2/doctest `TEST_CASE` bodies as callables, the 27 C++ rules of 0.14.0 (Qt, QtTest, Boost.Test, gRPC C++, ROS 2, JUCE, Arduino, embedded RTOS, …), `Reset_Handler`, gRPC stub clients and the narrowed protobuf link are added; closed and partly closed gaps in §16 are marked. Revised 2026-11-25 against cgg 0.13.3: C++ now has a locals table and function-value references, records `override` and `abstract`, makes base/delegating initializers calls, narrows workspace namespace aliases, types `auto x = f()` locals from declared return types, and has `gtest`/`gtest-fixture`/`libfuzzer` harnesses, `implements-external-contract` evidence and unreachable-region consumption; the affected sections are corrected. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The C++ plugin is `CppPlugin` (`crates/cgg-lang/src/plugins/cpp.rs`, 2,939 lines including inline tests). It parses C++ with the crates.io grammar `tree-sitter-cpp` 0.23 (`Cargo.toml:89`, `tree_sitter_cpp::LANGUAGE`, cpp.rs:45-47). Nothing is vendored.
 
@@ -40,7 +40,7 @@ Fixtures cited below live under `<scratch>/parity/cpp/` (f1 … f14). Each was r
 
 **Supported:**
 
-- **Extensions:** `.cc .cpp .cxx .C .hpp .hh .hxx` (cpp.rs:33-35). The detect.rs test table maps `j.cpp` and `k.cc` to cpp (detect.rs:688-689). In fixture f11, `x.cc` was detected as `extension:.cc`.
+- **Extensions:** `.cc .cpp .cxx .C .hpp .hh .hxx`, plus the embedded-SQL hosts `.sqC`/`.sqx`, whose `EXEC SQL` statements are blanked before parsing (cpp.rs:34-36, 49-60). The detect.rs test table maps `j.cpp` and `k.cc` to cpp (detect.rs:688-689). In fixture f11, `x.cc` was detected as `extension:.cc`.
 - **`.h` disambiguation** (`header_verdict`, detect.rs:226-261). `.h` belongs to the C plugin (c.rs:25-27), but a `.h` is re-assigned to cpp in two cases:
   - **Content sniff** (`has_cpp_content`, detect.rs:270-327), over the first 8 KiB with comments and strings stripped. The triggers are:
     - a raw string `R"(`;
@@ -59,7 +59,7 @@ Fixtures cited below live under `<scratch>/parity/cpp/` (f1 … f14). Each was r
   - **Sibling heuristic:** a same-stem `.cpp/.cc/.cxx/.hpp/.hh/.hxx/.C` file in the same directory (detect.rs:236-254). In fixture f11, `x.h` next to `x.cc` was detected as `header-heuristic:cpp`, and `plain.h` was detected as `header-heuristic:c`.
   - Tests: `header_disambiguation_prefers_cpp_when_sibling_exists` (cgg/tests/detect.rs:88), and the detect.rs unit tests at 742-1060.
 - **Shebangs:** none, because `shebangs()` is not overridden.
-- **Re-parse/fallback:** none. Unlike C#, there is no `#if` blanking. A file with syntax errors is still extracted (`parse_status: error`). The plugin also cleans up error recovery locally:
+- **Re-parse/fallback:** no `#if` blanking (unlike C#). Since 0.14.0 `parse_source` hands the grammar a same-length rewrite (`c_family::parse_rewrite(src, true)`, c_family.rs:323): an export macro in a class head (`class MYLIB_API Win : public QObject`), a calling-convention macro (`void* JUCE_CALLTYPE createPlugin()`) and a bare class-body `Q_OBJECT`/`GENERATED_BODY()` line are blanked, and a `;` is written after a member macro with arguments (`UFUNCTION(…)`); extraction reads the original bytes. Fixture (0.15.1): `Win::onClick`/`Win::wire` keep their class, `createPlugin` is extracted, and `AMy::Fire`/`AMy::Tick` are both extracted after `GENERATED_BODY()`. A file with syntax errors is still extracted (`parse_status: error`). The plugin also cleans up error recovery locally:
   - `clean_qualified` (cpp.rs:463-504) drops a return type or macro that the grammar folded into a qualified declarator name. Test: `a_recovered_return_type_is_not_a_scope_of_the_name` (cpp.rs:1820).
   - `try_record_prototype` refuses a "declaration" whose text contains `{` before the declarator. This is the macro-prefixed method body case (cpp.rs:590-615). Test: `a_macro_prefixed_method_body_mints_no_phantom_prototype` (cpp.rs:1910).
   - A block-scope `declaration` is never a prototype. This is the most-vexing-parse case `std::ifstream info(path);` (cpp.rs:605). Test: `a_local_constructed_with_arguments_is_not_a_prototype` (cpp.rs:1804).
@@ -96,7 +96,8 @@ Fixtures cited below live under `<scratch>/parity/cpp/` (f1 … f14). Each was r
 
 - the CUDA qualifiers `__global__`/`__device__`/`__host__`, matched on the declaration head only (`cuda_qualifiers`, cpp.rs:2713-2729; test `kernel_qualifier_is_captured_from_the_declaration_head`);
 - `virtual`, when the definition has a `virtual` token or a pure-virtual clause (`is_virtual_method`);
-- `abstract` for a pure virtual (`= 0`, WS22), and `override` for an `override`/`final` specifier (`attrs::with_override_marker`, WS20; copied from the in-class declaration onto an out-of-class body). Fixture `lang-docs/cpp/f1` (2026-11-25): `Vec::draw` has `['virtual', 'abstract']`, `Derived::draw` has `['override']`.
+- `abstract` for a pure virtual (`= 0`, WS22), and `override` for an `override`/`final` specifier (`attrs::with_override_marker`, WS20; copied from the in-class declaration onto an out-of-class body). Fixture `lang-docs/cpp/f1` (2026-11-25): `Vec::draw` has `['virtual', 'abstract']`, `Derived::draw` has `['override']`;
+- the Unreal/Qt member macros `UFUNCTION(…)`, `UPROPERTY(…)` and `Q_INVOKABLE` written before a member (0.14.0), and a function-defining macro's invocation text (`TEST_CASE("…")`). Fixture (0.15.1): `Win::wire ['Q_INVOKABLE']`, `AMy::Fire [… 'UFUNCTION(BlueprintCallable)']`, `TEST_CASE_at_13 ['TEST_CASE("does things")']`. (`AMy::Fire` also picks up `GENERATED_BODY()` as an attribute, which looks unintended.)
 
 Its `base_types` are the enclosing class's bases (cpp.rs:336-351). `visibility` is always empty (cpp.rs:346).
 
@@ -136,8 +137,8 @@ Its `base_types` are the enclosing class's bases (cpp.rs:336-351). `visibility` 
 - **Variant gaps.** There is no `StaticMethod` or `Property` variant. (Pure virtuals are tagged `abstract` since 0.11.1, so the abstract-candidate narrowing of duck fan-out applies.)
 - **Function-pointer fields and variables** are not callables, by design. Test: `function_pointer_field_is_not_a_callable` (cpp.rs:2038).
 - **Inheriting constructors** (`using Vec::Vec;`) produce no record (fixture f13).
-- **Doctest/Catch2 tests are absent.** A `TEST_CASE("…")` body is not a callable (`cpp-test-macros` gap prose; fixture f8). gtest `TEST(Suite, Name)` parses as a function named `TEST`/`TEST_F` (fixture `lang-docs/cpp/f2`, 2026-11-25: nodes `TEST`, `TEST_F`), so every gtest test shares one QN per macro; they are now entered by the `gtest` harness (§11).
-- **Qt `slots:` sections are lost.** A class with `Q_OBJECT` and `public slots:` lost its slot method `onClick` to error recovery; only `Win::wire` was extracted (fixture f8, `src/qt.cpp`).
+- **gtest tests share one QN.** gtest `TEST(Suite, Name)` parses as a function named `TEST`/`TEST_F` (fixture `lang-docs/cpp/f2`, 2026-11-25: nodes `TEST`, `TEST_F`; re-confirmed 0.15.1), so every gtest test shares one QN per macro; they are entered by the `gtest` harness (§11). Catch2/doctest `TEST_CASE("…")`, `SCENARIO`, `TEST_CASE_METHOD`, `TEST_CASE_TEMPLATE` and `TEST_CASE_FIXTURE` bodies are callables `TEST_CASE_at_<line>` (and kin) since 0.14.0, through `C_FN_DEFINING_MACROS` (fixture (0.15.1): `TEST_CASE_at_13 → helper` high). Catch2 `TEMPLATE_TEST_CASE` is not read.
+- ~~**Qt `slots:` sections are lost.**~~ Fixed in 0.14.0: the bare `Q_OBJECT` line is blanked before parsing. Fixture (0.15.1, `Q_OBJECT` + `public slots: void onClick()`): `Win::onClick` is extracted and `Win::wire → Win::onClick` is high.
 
 ## 03. Call-site forms
 
@@ -161,7 +162,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:336-351). `visibility` 
 - **`new T(args)`** becomes a reference to `T` with arity (`record_new`, cpp.rs:720-738). It binds the constructor, arity-narrowed. Fixture f2, L41: `new Shape(2)` reaches `Shape::Shape(int)`, high.
 - **Construction by call.** `Widget(1)` binds the constructors by arity (fixture f1, L12: both one-argument constructors at medium). Fixture f2, L36: `Shape()` binds the zero-argument constructor, high.
 - **Indexed member-pointer call** `(m->*table[i])(…)` is recorded as the name `->*` with the table as receiver (cpp.rs:742-750, 1027-1064). `&Type::method` inside a table initializer is recorded as a `MemberPtrTake` (cpp.rs:831-857). These are consumed only by `cpp_virtual_dispatch` (§06). Tests: `member_pointer_table_and_indexed_call_are_recorded` (cpp.rs:2258) and `cpp_member_pointer_table_reaches_overrides` (cgg/tests/resolve.rs:1285).
-- **Registrar arguments.** The callee text of every call is passed to `registrar::capture` (cpp.rs:285-290), which is gated on the call's last segment being a registrar verb of some rule (registrar.rs:424-440). Identifier arguments then become value references. For C++ the verbs come from the `aws-lambda` (`run_handler`) and `cpp-callbacks` rules (§10). With `--reference-edges` these show as `?ref` edges (fixture f8, `src/app.cpp`: six `-->|?ref|` arrows).
+- **Registrar arguments.** The callee text of every call is passed to `registrar::capture` (cpp.rs:285-290), which is gated on the call's last segment being a registrar verb of some rule (registrar.rs:424-440). Identifier arguments then become value references. For C++ the verbs come from `aws-lambda` (`run_handler`), `cpp-callbacks`, `glib-signals`, `zephyr`, `redis-module`, `sqlite-ext`, `esp-idf` and `freertos` (§10). An argument written `&f`, cast, or wrapped in an ALL-CAPS cast macro (`G_CALLBACK(f)`) is captured. With `--reference-edges` these show as `?ref` edges (fixture f8, `src/app.cpp`: six `-->|?ref|` arrows).
 - **Base and delegating member initializers (WS21).** `D() : Base(1)` and `D(int) : D()` are recorded as constructor delegation (receiver `super`, or the class's own name) and resolve through the base chain, limited to constructors; a miss for a constructor name is refused rather than name-matched. Fixture `lang-docs/cpp/f1` (2026-11-25): `Derived() : Vec(1), n_(0)` gives `Derived::Derived → Vec::Vec` high, and `n_(0)` leaves no record.
 - **Function values (WS26/WS27).** Under `--reference-edges` or `--dead-code`, `c_values.rs` records function names in arguments (not registrar verbs or ALL-CAPS macro-style callees), initializer lists, initializer and assignment values and returns, through `&`, casts and `?:`, qualified only behind `&` (`&Class::m`), as `value_ref` records. Names a C++ parameter or local in scope binds are pruned (locals table, plus parameters over the whole function), and a name followed by `::` or `(` is never a value. Fixture `lang-docs/cpp/f1`: `run_all(callee_value)`, `void (*fp)() = &only_by_ptr;` and `caller(handler)` give `via: reference` edges at high.
 - **Calls inside macro arguments** are ordinary `call_expression`s and are recorded (fixture f7: `SQUARE(2)` binds the `SQUARE` macro node).
@@ -234,7 +235,7 @@ Its `base_types` are the enclosing class's bases (cpp.rs:336-351). `visibility` 
 - **Explicit base call.** `Base::draw()` and `this->Mid::draw()` reach exactly that class (fixture f5, L10/L15: high).
 - **Virtual dispatch** (`cpp_virtual_dispatch`, cross_file.rs:2898-3200, resolver `cross-file:cpp-virtual`). For each resolved edge whose target slot is virtual (declared `virtual` anywhere up the base chain, depth 8), the pass adds a `Via::Dynamic` low edge to every same-named override below the owner, uncapped. Destructors and constructors are excluded.
   - It runs **only under `--dynamic-dispatch`**, which `--dead-code` forces on (cross_file.rs:2899-2905).
-  - Note: the function's doc comment at cross_file.rs:2915-2918 still says the edges "stay in the default graph". That is stale against the gate at 2902.
+  - Note: the function's doc comment (now cross_file.rs:3376-3386) still says the edges "stay in the default graph". That is stale against the gate at 3366-3368.
   - Tests: `cpp_virtual_call_reaches_overrides` (resolve.rs:1038), `cpp_virtual_overrides_are_not_capped` (1089), `cpp_non_virtual_call_does_not_fan_out_to_overrides` (1139), `cpp_typed_derived_pointer_does_not_reach_sibling_overrides` (1194) and `cpp_virtual_dyn_edges_are_opt_in_behind_dynamic_dispatch` (1244).
   - Fixture f5 with `--dynamic-dispatch`: `use -> Mid::draw/Leaf::draw` and `use -> Mid::tick/Leaf::tick` are low dynamic.
 - **Member-pointer tables.** `(m->*table[i])()` reaches every `&Type::m` in `table`, plus their overrides (same pass). Test: `cpp_member_pointer_table_reaches_overrides`.
@@ -286,20 +287,22 @@ Its `base_types` are the enclosing class's bases (cpp.rs:336-351). `visibility` 
 - **Object-like macros** are used only to type receivers (§05).
 - **Item-position invocations** become dead-code roots (`toplevel:macro-invocation`, roots.rs:616-660; fixture f9: `DEF_GETTER`, `REGISTER`).
 - **Identifier arguments of unexpanded invocations** go to `name_mentions`, which only the dead-code report reads (CLAUDE.md). Fixture f9: `registered`, passed only through `REGISTER(registered);`, is reported with the evidence `name-collides-with-screened-site` at medium.
+- **Function-defining macros of known frameworks** (`cgg_core::stdlib::C_FN_DEFINING_MACROS`, 0.14.0) name the function they define instead of being expanded: Catch2/doctest `TEST_CASE("…")` → `TEST_CASE_at_<line>`, likewise `SCENARIO`, `TEST_CASE_METHOD`, `TEST_CASE_TEMPLATE`, `TEST_CASE_FIXTURE`; `ZTEST(s, t)` → `s::t`; the invocation is kept as an attribute (§02).
+- **Class-body framework macros** are handled by the `parse_source` rewrite (§01): bare `Q_OBJECT`/`GENERATED_BODY()` lines are blanked, and `UFUNCTION(…)`/`UPROPERTY(…)`/`Q_INVOKABLE` become attributes of the next member.
 - **Templates** are parsed as their bodies (§02). Template arguments are stripped from call names (§03) and from QNs for unification.
 
 **Not supported or partial:**
 
 - **Single-level expansion only.** There is no nested or rescanned expansion, and macros used inside function bodies are never expanded (c_macro.rs:9-17). In fixture f9, `REGISTER(fn)` expands to a static initializer, not a function, so the `register_fn` call inside it is lost and `register_fn` is reported dead.
 - **No `#if` evaluation** (§01). Both branches, and `#if 0` blocks, are extracted (fixture f11: `disabled`).
-- **Misparse can corrupt the rest of the file.** In fixture f7, two consecutive semicolon-less macro invocations in a class body after a data member (`int b_; DEF_GETTER(b) DECL_HANDLER(click)`) caused the following:
-  - a phantom method `DECL_HANDLER`;
-  - no `Panel::get_b`;
-  - every later free function in the file reclassified as kind `method`;
-  - a lost `ns::on_key`.
+- **Misparse can still damage the rest of the file, less than before.** In fixture f7, two consecutive semicolon-less macro invocations in a class body after a data member (`int b_; DEF_GETTER(b) DECL_HANDLER(click)`) caused, at 0.11.0, a phantom method `DECL_HANDLER`, no `Panel::get_b`, every later free function reclassified as kind `method` and a lost `ns::on_key`. At 0.15.1 (the same shape, after the 0.14.0 class-body macro fixes):
+  - no phantom method;
+  - `Panel::get_b` is minted;
+  - `free_fn` stays a `function`;
+  - `ns::on_key` is minted, but with kind `method`;
+  - `Panel::on_click` is still lost, and the file is still `parse_status: error`.
 
   Each macro alone works (fixtures f7b and f7c/a).
-- **README is stale.** README.md:1459 says "C/C++ function-like macros are extracted as callables but not expanded", which contradicts the `c_macro.rs` expansion (CHANGELOG.md:1019-1034).
 - **Not applicable to C++:** quote/unquote.
 
 ## 09. FFI & cross-language links
@@ -312,65 +315,82 @@ Its `base_types` are the enclosing class's bases (cpp.rs:336-351). `visibility` 
   - The same call also binds the C++ `extern "C"` prototype at high (intra-file), because the prototype stays a node when no body exists.
   - Value and string references are skipped (CLAUDE.md step 4).
 - **C ↔ C++ ↔ Obj-C by include.** These are same-family name lookups, not FFI edges (§04; CHANGELOG.md:1894).
-- **Protobuf rpc → C++ implementation** (`descriptor::link_descriptors`, descriptor.rs:60-140). This is language-agnostic: the owner name must contain the service name. Fixture f14: `hello.Greeter.SayHello -> GreeterServiceImpl::SayHello`, low `descriptor:grpc`.
+- **Protobuf rpc → C++ implementation** (`descriptor::link_descriptors`, descriptor.rs:255-335). This is language-agnostic: the owner, or a base it declares, must contain the service name (folded); since 0.14.0 a class named exactly like the service links only through a server base, and stub/mock/`Unimplemented*` owners, generated files (`*.grpc.pb.h`) and message types are never targets. Fixture f14: `hello.Greeter.SayHello -> GreeterServiceImpl::SayHello`, low `descriptor:grpc`; fixture (0.15.1): a bare `Greeter::SayHello` (exact name, no base) is not linked.
+- **gRPC stub clients** (0.15.1, `cgg_lang::grpc`): a call through an `X::NewStub(…)` stub is a `channel-call` reaching the `.proto` rpc (`dispatch`/`grpc`, low).
+- **Embedded SQL** (`.sqC`/`.sqx`, 0.15.0): `EXEC SQL CALL p` links to the SQL procedure `p` (`ffi`/`embedded-sql`). Fixture (0.15.1): `run2@host2.sqC → do_thing@p.sql`.
+- **Flutter method channels**: C++ handlers are served keys reached from Dart `invokeMethod` (`bridges/flutter.rs`, `cpp` in its languages).
 
 **Not supported:**
 
 - **`extern "C"`, `JNIEXPORT`, `__declspec(dllexport)` and `__attribute__((visibility("default")))`** are not recorded as attributes. `classify_ffi` needs `extern:c`, `jniexport` or `dllexport` attributes (ffi.rs:643-676), so C++ exports are never `ffi:export` roots and get no peer edges. Fixture f9: `extern "C" void c_export()` is reported dead, medium.
 - **JNI.** A Java `native` method has no link to `Java_com_x_Native_compute` in C++ (fixture f10: no edge). Pass B links exports only, and the Java `native` attribute is an import (ffi.rs:670).
 - **Python `ctypes`/`cffi` → C++.** Not linked (fixture f10: `lib.c_api()` is external, and the bare `c_api()` is unresolved).
-- **pybind11/nanobind/Boost.Python, napi/node-addon-api, wasm (Emscripten `EMSCRIPTEN_KEEPALIVE`) and P/Invoke targets.** There are no C++-side rules or attributes. A grep of the plugin finds none.
+- **pybind11/nanobind/Boost.Python, napi/node-addon-api, wasm (Emscripten `EMSCRIPTEN_KEEPALIVE`) and P/Invoke targets.** There are no C++-side rules or attributes. A grep of the plugin finds none. Host-loaded entry points are rooted by the `ffi`-kind rules `juce-plugin` (`createPluginFilter`), `redis-module` and `sqlite-ext` instead (§10).
 - **Not applicable to C++:** markup code-behind.
 
 ## 10. Frameworks & entry points
 
-Rules with `language: "cpp"` (rules.rs). Matching is per exact language, with no family sharing (frameworks/mod.rs:82-111), so the `c-*` rules do not apply to C++ files.
+Rules with `language: "cpp"` (rules.rs; 27 since 0.14.0). Matching is per exact language, with no family sharing (frameworks/mod.rs:82-111), so the `c-*` rules do not apply to C++ files.
 
 | rule id | kind | node | trigger | evidence |
 | --- | --- | --- | --- | --- |
-| `cuda` | Lifecycle | true | attribute `__global__`, read from the declaration head by `cuda_qualifiers`; no import gate | rules.rs:1377-1397; fixture f8: `saxpy` in `kern.cpp` gives `<framework-entry>::lifecycle::cuda::saxpy -> saxpy` (low `framework_entry:cuda`); test frameworks/mod.rs:3093 |
-| `aws-lambda` | Network | true | detect `aws/lambda-runtime/runtime.h` (system include); registrar `run_handler` (shape B, identifier argument) | rules.rs:4598-4614; fixture f8: `<framework-entry>::network::aws-lambda::my_handler -> my_handler`; cgg/tests/frameworks.rs:1210 |
-| `gtest` | Test | true | detect `gtest`, `gmock`, `gtest/gtest.h`, `gmock/gmock.h`; methods `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TYPED_TEST_P` (exact case) | rules.rs:8425; fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest → TEST`, `→ TEST_F` |
-| `gtest-fixture` | Test | true | same detect; `SetUp`/`TearDown` and suite hooks of a class deriving from `testing::Test`/`TestWithParam` (`::testing::Test` read as `testing::Test`) | rules.rs:8447; fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest-fixture → Fix::SetUp` |
-| `libfuzzer` | Test | true | a file defining `LLVMFuzzerTestOneInput` or its optional hooks (no detect inputs) | rules.rs:8491 |
-| `cpp-test-macros` | Test | true | detect doctest/Catch2 headers; **no matchers** (gap: `TEST_CASE("…")` bodies are not callables) | rules.rs:7896-7918; fixture f8 `seen_no_rules` |
-| `cpp-runtime` | Lifecycle | false | detect `signal.h csignal stdlib.h cstdlib pthread.h setjmp.h stdio.h`; **no matchers**. A disclosure rule that points at `cpp-callbacks` and lists uncovered shapes | rules.rs:7919-7942; fixture f8 `seen_no_rules: cpp-runtime` |
+| `cuda` | Lifecycle | true | attribute `__global__`, read from the declaration head by `cuda_qualifiers`; no import gate | rules.rs:6025; fixture f8: `saxpy` in `kern.cpp` gives `<framework-entry>::lifecycle::cuda::saxpy -> saxpy` (low `framework_entry:cuda`); test frameworks/mod.rs:3093 |
+| `aws-lambda` | Network | true | detect `aws/lambda-runtime/runtime.h` (system include); registrar `run_handler` (shape B, identifier argument) | rules.rs:10370; fixture f8: `<framework-entry>::network::aws-lambda::my_handler -> my_handler`; cgg/tests/frameworks.rs:1210 |
+| `gtest` | Test | true | detect `gtest`, `gmock`, `gtest/gtest.h`, `gmock/gmock.h`; methods `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TYPED_TEST_P` (exact case) | rules.rs:16695; fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest → TEST`, `→ TEST_F` |
+| `gtest-fixture` | Test | true | same detect; `SetUp`/`TearDown` and suite hooks of a class deriving from `testing::Test`/`TestWithParam` (`::testing::Test` read as `testing::Test`) | rules.rs:16717; fixture `lang-docs/cpp/f2`: `<framework-entry>::test::gtest-fixture → Fix::SetUp` |
+| `libfuzzer` | Test | true | a file defining `LLVMFuzzerTestOneInput` or its optional hooks (no detect inputs) | rules.rs:16761 |
+| `cpp-test-macros` | Test | true | detect doctest/Catch2 headers; **no matchers**. Bodies are callables `<MACRO>_at_<line>` since 0.14.0, but no entry is minted (gap text, rules.rs:16796) | rules.rs:16778; fixture (0.15.1): `TEST_CASE_at_9 → under_test` high, `TEST_CASE_at_9` a medium finding |
+| `cpp-runtime` | Lifecycle | false | detect `signal.h csignal stdlib.h cstdlib pthread.h setjmp.h stdio.h`; **no matchers**. A disclosure rule that points at `cpp-callbacks` and lists uncovered shapes | rules.rs:16801; fixture f8 `seen_no_rules: cpp-runtime` |
 | `cpp-callbacks` | Lifecycle | false (root marks only) | `detect_calls` and registrars `signal atexit at_quick_exit on_exit pthread_create pthread_once pthread_key_create qsort bsearch call_once`; only identifier arguments that name in-tree functions | rules.rs:8012-8045; fixture f8: `on_sig`, `on_exit_hook`, `thread_main`, `cmp` and `once_fn` are rooted as `framework-callback` with rule `cpp-callbacks:registrar` (5 root marks) |
+| `qt-widgets` | Lifecycle | false | base `QWidget`/`QObject`/… with methods `on_*` (auto-connected slots), `*Event` and model overrides | rules.rs:13794; fixture (0.15.1): `Win::paintEvent`, `Win::on_button_clicked` rooted `qt-widgets:base-type` |
+| `qtest` | Test | true | detect `QTest`/`QtTest`/`QSignalSpy`; base `QObject`; methods `initTestCase`, `test*`, `*_data`, `benchmark*` (`base_types_need_harness_file`) | rules.rs:13894; fixture (0.15.1): `<framework-entry>::test::qtest → TestX::testFoo` |
+| `boost-test` | Test | true | detect `boost/test`; methods `BOOST_*_TEST_CASE*` (exact case) | rules.rs:13921; fixture (0.15.1): `<framework-entry>::test::boost-test → BOOST_AUTO_TEST_CASE` |
+| `ztest` | Test | true | detect `zephyr/ztest.h`; attributes `ZTEST*` | rules.rs:13529 |
+| `ros2-rclcpp` | Lifecycle | false | base `LifecycleNode`/`Node`; methods `on_configure`, `on_activate`, … | rules.rs:13947 |
+| `behaviortree-cpp` | Lifecycle | false | detect `behaviortree_cpp`; node base types and their `tick`/`onStart`/… | rules.rs:13977 |
+| `behaviortree-register` | Lifecycle | false | method `BT_REGISTER_NODES` | rules.rs:14017 |
+| `juce` | Lifecycle | false | JUCE component/processor base types and their callbacks | rules.rs:14036 |
+| `juce-plugin` | Ffi | true | detect `JuceHeader.h`/`juce_audio_processors`; method `createPluginFilter` | rules.rs:14163 |
+| `grpc-cpp` | Network | true | detect `grpcpp`/`grpc++`/`*.grpc.pb.h`; base `*::Service`/`*::CallbackService`/`*::AsyncService` | rules.rs:14182; fixture (0.15.1): `<framework-entry>::network::grpc-cpp::GreeterServiceImpl::SayHello` |
+| `arduino` | Lifecycle | false | detect `Arduino.h`; free functions `setup`, `loop` | rules.rs:14201 |
+| `glib-signals`, `zephyr`, `redis-module` (Ffi), `sqlite-ext` (Ffi), `esp-idf`, `freertos`, `cmsis-vectors`, `stm32-hal` | as for C | as for C | the C twins' triggers (see `c.md` §10) | rules.rs:14486-14714 |
 
 **Helper tables:**
 
-- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` and `self_module_markers_for` have **no cpp entries** (rules.rs:11666-11860, grep). Their entries are only for javascript, typescript, solidity, java, csharp and rust.
-- `TEST_CLASS_MEMBERS_ARE_ROOTS` is python, php and ruby only (rules.rs:11806).
+- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` and `self_module_markers_for` have **no cpp entries** (grep). Their entries are only for javascript, typescript, solidity, java, csharp and rust.
+- C++ rules do appear in `methods_case_sensitive` (gtest, gtest-fixture, libfuzzer, boost-test, arduino), `methods_are_free_functions` (arduino) and `base_types_need_harness_file` (qtest).
+- `TEST_CLASS_MEMBERS_ARE_ROOTS` is python, php and ruby only.
 
-**Registrar verbs active for C++:** `run_handler` and the ten `cpp-callbacks` verbs. User-supplied verbs can be added through `ExtractCtx` (the registrar gate, registrar.rs:433-440).
+**Registrar verbs active for C++:** `run_handler`, the ten `cpp-callbacks` verbs, and those of `glib-signals`, `zephyr`, `redis-module`, `sqlite-ext`, `esp-idf` and `freertos`. Capture reads `&f`, casts and `G_CALLBACK(f)`. User-supplied verbs can be added through `ExtractCtx` (the registrar gate, registrar.rs:433-440).
 
-**Built-in program entries:** `main`, plus `_start`, `WinMain` and `DllMain` (roots.rs:21-29).
+**Built-in program entries:** `main`, plus `_start`, `WinMain`, `DllMain` and `Reset_Handler` (roots.rs:32).
 
-**Not covered** (all from the `cpp-runtime` gap text, rules.rs:7940, plus fixtures):
+**Not covered** (all from the `cpp-runtime` gap text, rules.rs:16801, plus fixtures):
 
-- Qt (`connect`, slots, `Q_INVOKABLE`). Fixture f8: `onClick` was lost and `Win::wire` is reported dead.
+- Qt `connect()` targets and `Q_INVOKABLE` methods. `qt-widgets` roots `on_*` auto-connected slots and event overrides (0.14.0), but fixture (0.15.1) `Win::onClick` (incoming only from dead `wire`) and `Win::invokable` are medium findings.
 - `std::thread`/`std::async`.
 - Algorithm comparators (`std::sort`).
 - `std::function`/`std::bind` stored targets.
 - `__attribute__((constructor/destructor))`. Fixture f9: `init_ctor` is reported dead.
 - Static-object constructors.
 - `sigaction`.
-- Interrupt vectors.
-- Unreal (`UFUNCTION`), Boost.Asio handlers, gRPC C++ service registration (only the descriptor link in §09), Crow/Drogon/Pistache/cpprestsdk routes, Google Benchmark, ROS callbacks and Arduino `setup`/`loop`. There are no rules for any of these (grep of rules.rs for `language: "cpp"` finds only the eight rules above).
+- Interrupt vectors other than the CMSIS handler names (`cmsis-vectors`).
+- Unreal (`UFUNCTION` is recorded as an attribute but no rule reads it), Boost.Asio handlers, Crow/Drogon/Pistache/cpprestsdk routes, Google Benchmark, ROS topic callbacks (`create_subscription`; ROS 2 lifecycle callbacks are covered by `ros2-rclcpp`). Arduino `setup`/`loop` (`arduino`) and gRPC C++ services (`grpc-cpp`) have rules since 0.14.0.
 
 ## 11. Test harness entries
 
 **Supported:**
 
-- **gtest** (`gtest`, `gtest-fixture`) and **libFuzzer** harness nodes (§10). Fixture `lang-docs/cpp/f2` (2026-11-25): `TEST`, `TEST_F` and `Fix::SetUp` are `framework:test-harness` roots, and `under_test` (called only from them) is "live only in tests" (`--why-live`), withheld unless `--include-tests`.
+- **gtest** (`gtest`, `gtest-fixture`), **libFuzzer**, **Boost.Test** (`boost-test`), **QtTest** (`qtest`) and **ztest** harness nodes (§10). Fixture `lang-docs/cpp/f2` (2026-11-25): `TEST`, `TEST_F` and `Fix::SetUp` are `framework:test-harness` roots, and `under_test` (called only from them) is "live only in tests" (`--why-live`), withheld unless `--include-tests`.
 - **Name convention.** `is_test_name` uses the default arm for cpp: a name starting with `test_` or `Test`, with a word boundary after `Test` since WS20. It is **not gated** on the file being a test file. Fixture f12: `test_named_in_src` in `src/` is rooted as `test-entry` by `builtin:test-name`. Fixture f8: `test_helper_named` is rooted the same way.
-- **Test-file classification** (`testfile.rs:111-117`): `*_test.c/.cc/.cpp`, `test_*` and `*_unittest.*`, plus the generic test directories. This drives the `--include-tests` report scope.
+- **Test-file classification** (`testfile.rs:117-123`): `*_test.c/.cc/.cpp`, `test_*` and `*_unittest.*`, plus the generic test directories. This drives the `--include-tests` report scope.
 
 **Not supported:**
 
 - **gtest test names.** `TEST`/`TEST_F` bodies are still callables named after the macro, so all tests of one macro share a QN.
-- **Catch2/doctest.** There is no callable for the test body. In fixture f8, the `catch_target()` call in `TEST_CASE("adds")` became a `toplevel:invocation` root by accident, because the misparse leaves it at file scope.
-- **No other harness has a rule:** Google Benchmark (`BENCHMARK(fn)`), Boost.Test, CppUnit and QTest.
+- **Catch2/doctest.** Bodies are callables `TEST_CASE_at_<line>` since 0.14.0, so their calls are edges, but no rule enters them: the bodies themselves are medium findings (fixture (0.15.1) `TEST_CASE_at_9`).
+- **Boost.Test cases** are named after the macro (`BOOST_AUTO_TEST_CASE`), like gtest.
+- **No rule** for Google Benchmark (`BENCHMARK(fn)`) or CppUnit.
 - **No `test_defs` signal** (cpp.rs:36-43), so there is no `TestRole`. The dead-code capability table reports `test_tagging: none` (fixture f8 `capabilities`).
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`** does not include cpp.
 
@@ -386,11 +406,11 @@ language cpp: class degraded; visibility none; attributes full; value_references
 
 **Roots that fire for C++:**
 
-- `builtin:main` (`main`, `_start`, `WinMain`, `DllMain`).
+- `builtin:main` (`main`, `_start`, `WinMain`, `DllMain`, `Reset_Handler`).
 - `builtin:test-name`.
-- `framework:entry-node` (cuda, aws-lambda, and the test harness nodes).
-- `framework:test-harness` (gtest, gtest-fixture, libfuzzer).
-- `framework:rule` (cpp-callbacks).
+- `framework:entry-node` (cuda, aws-lambda, grpc-cpp, juce-plugin, redis-module, sqlite-ext, glib-signals, and the test harness nodes).
+- `framework:test-harness` (gtest, gtest-fixture, libfuzzer, boost-test, qtest, ztest).
+- `framework:rule` (cpp-callbacks, qt-widgets, ros2-rclcpp, behaviortree, juce, arduino, cmsis-vectors, stm32-hal, the embedded RTOS rules).
 - `toplevel:invocation` (calls in global initializers; fixture f13 `compute`).
 - `toplevel:macro-invocation` (roots.rs:616-660; fixture f9).
 - `user:roots`.
@@ -403,7 +423,7 @@ language cpp: class degraded; visibility none; attributes full; value_references
 
 **Signals extracted:**
 
-- CUDA attributes and `virtual`.
+- CUDA attributes, `virtual`, `abstract` and `override` (`attrs::with_override_marker`), `UFUNCTION(…)`/`UPROPERTY()`/`Q_INVOKABLE`, function-defining macro invocation text (`TEST_CASE("adds")`) and `macro:<name>`.
 - `unreachable` regions after a terminator (`cfg::unreachable_after_terminator`, under `deadcode_signals`), consumed by `cgg_resolve::unreachable`: edges from them are capped at medium and skipped by liveness. Fixture `lang-docs/cpp/f2` (2026-11-25): `int f() { return 1; dead_after(); }` reports `dead_after` with `incoming-only-from-unreachable-code`.
 - `name_mentions` from macro arguments.
 - Member-pointer takes, which go only to dispatch.
@@ -415,7 +435,7 @@ language cpp: class degraded; visibility none; attributes full; value_references
 - `implicitly-invokable-kind` for constructors. Fixture f9: `Ext::Ext`.
 - Destructors are never candidates (`is_candidate`, deadcode/mod.rs:598-601). Fixture f9: `~Ext` is absent from the findings.
 - `name-collides-with-screened-site` (fixture f9: `registered`).
-- `implements-external-contract`, from the `override` marker (WS20). Fixture `lang-docs/cpp/f2` (2026-11-25): `Ext::paintEvent() override` (base `QWidget`, outside the tree) carries it.
+- `implements-external-contract`, from the `override` marker (WS20). Fixture `lang-docs/cpp/f2` (2026-11-25): `Ext::paintEvent() override` (base `QWidget`, outside the tree) carries it. In a file with Qt includes such a `QWidget` event override is now a `qt-widgets:base-type` root (0.14.0) and no longer a finding; the evidence still applies to other external bases.
 - Virtual overrides reached by `cpp-virtual` low edges count as reached, because `--dead-code` forces dynamic dispatch. Fixture f9: `Impl::go` is not reported.
 
 **Not supported:**
@@ -426,7 +446,7 @@ language cpp: class degraded; visibility none; attributes full; value_references
 - **False dead findings in fixtures:**
   - `extern "C"` exports (`c_export`).
   - `__attribute__((constructor))` (`init_ctor`).
-  - Qt slot callers (`Win::wire`).
+  - Qt `connect()` slots and `Q_INVOKABLE` methods (fixture (0.15.1) `Win::onClick`, `Win::invokable`).
 
 ## 13. Builtins & stdlib tables
 
@@ -441,7 +461,7 @@ language cpp: class degraded; visibility none; attributes full; value_references
 
 **Not supported:**
 
-- **`CONSTRUCTING_METHODS`** has no cpp entry (ruby only, stdlib.rs:58).
+- **`CONSTRUCTING_METHODS`** has no cpp entry (Ruby `new` and Objective-C `alloc` only, stdlib.rs:59-60).
 - **No smart-pointer or wrapper table** like `rust_types`. Template pointee is generic: it takes the first type argument of any template (§05).
 - **No implicit-package table.** Not applicable.
 
@@ -479,7 +499,7 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 
 ## 15. Dynamic use & reflection
 
-- **No `dynuse` coverage.** `dynuse.rs` `REFLECTIVE` lists python, ruby, java, csharp, javascript, typescript and php (dynuse.rs:24-58). Only the java, go, php, ruby, javascript, typescript, csharp and python plugins call `dynuse::extract` (grep). cpp.rs does not call it and does not declare `dyn_uses`.
+- **No `dynuse` coverage.** `dynuse.rs` `REFLECTIVE` lists python, ruby, java, csharp, javascript, typescript, php and go (dynuse.rs:26-85). Only the java, go, php, ruby, javascript, typescript, csharp and python plugins call `dynuse::extract` (grep). cpp.rs does not call it and does not declare `dyn_uses`.
 - **Not handled:** `dlsym`/`GetProcAddress` lookups by literal name, `QMetaObject::invokeMethod(obj, "slot")`, RTTI `typeid`-based dispatch and plugin factories. A grep of the cpp plugin finds no handling.
 - **`std::function`/function-pointer dispatch** is unresolved (§03).
 - **Member-pointer tables** are the only modelled dynamic call. They are handled through `cpp_virtual_dispatch` under `--dynamic-dispatch` (§06).
@@ -493,8 +513,8 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
   - lambdas;
   - conversion operators (`operator bool`);
   - explicit specializations of free function templates;
-  - doctest/Catch2 test bodies;
-  - methods in Qt `slots:` sections lost to misparse (fixtures f1, f8 and f13; rules.rs:7915).
+  - Catch2 `TEMPLATE_TEST_CASE` bodies (doctest/Catch2 `TEST_CASE`/`SCENARIO`/`TEST_CASE_METHOD`/`TEST_CASE_TEMPLATE`/`TEST_CASE_FIXTURE` bodies are callables `TEST_CASE_at_<line>` since 0.14.0);
+  - methods in Qt `slots:` sections after unusual macros (fixtures f1, f8 and f13; the `Q_OBJECT`/`GENERATED_BODY()` case is fixed in 0.14.0, and at 0.15.1 `Q_OBJECT` plus two `;`-less macro lines plus `public slots:` keeps every method).
 - **Wrong names or kinds:**
   - namespace free functions get kind `method` (cpp.rs:393-399; fixture f1);
   - inline `friend` functions are owned by the class;
@@ -507,8 +527,8 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
   - operators;
   - call operator `obj()`;
   - constructions by declaration;
-  - CUDA launches;
-  - `::ns::f()` (fixtures f2, f3 and f13).
+  - CUDA launches (fixtures f2, f3 and f13).
+- **`::ns::f()`** is recorded since 0.14.0 but does not bind (`candidates-in-other-files`, even when `ns::f` is in the calling file; fixture (0.15.1)).
 - **Typing gaps:**
   - `auto` locals other than those assigned from a bare call;
   - method return types in chains;
@@ -522,19 +542,19 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 - **Preprocessor:**
   - no `#if` evaluation, so `#if 0` code is extracted (fixture f11);
   - macro expansion is one level and item position only (c_macro.rs:9-17);
-  - consecutive semicolon-less class-body macros can derail parsing of the rest of the file (fixture f7).
-- **Duplicate prototypes:** when the same free function has bodies in two or more other files, the header prototype is kept, and calls bind to the body-less prototype (cpp.rs:1397-1412; fixture f11: `ua -> a/dup.h::dup`, high, and the body in `a/dup.cpp` gets no caller).
+  - consecutive semicolon-less class-body macros can still derail part of a class (fixture f7: `Panel::on_click` lost, `ns::on_key` kind `method`; §08), though two `DECLARE_X(y)` lines no longer derail the class at 0.15.1.
+- **Duplicate prototypes:** when the same free function has bodies in two or more other files, the header prototype is kept, and calls bind to the body-less prototype (`unify_declarations`, cpp.rs; fixture f11: `ua -> a/dup.h::dup`, high, and the body in `a/dup.cpp` gets no caller).
 
 **Dispatch and dead code:**
 
 - **Dispatch:**
   - the virtual fan-out also fans out an explicitly qualified (non-virtual) call (fixture f5: `Mid::draw -> Leaf::draw`);
   - cpp is not in `INHERITANCE_LANGS`;
-  - the stale doc comment at cross_file.rs:2915-2918 says the virtual edges are in the default graph, but they are gated at 2902.
+  - the stale doc comment at cross_file.rs:3376-3386 says the virtual edges are in the default graph, but they are gated at 3366-3368.
 - **FFI:** no `extern "C"`/`JNIEXPORT`/`dllexport` attributes, so there are no export roots and no JNI, ctypes or pybind11 links (fixtures f9 and f10).
 - **Frameworks and tests:**
-  - doctest/Catch2 are detected but have no matchers (`cpp-test-macros` gap prose);
-  - Qt, `__attribute__((constructor))`, `std::thread` and the other shapes listed in the `cpp-runtime` gap (rules.rs:7940) are not covered;
+  - doctest/Catch2 are detected but have no matchers (`cpp-test-macros` gap prose): their bodies are callables but not entries;
+  - Qt `connect(...)` slots and `Q_INVOKABLE` (the `qt-widgets` rule roots `on_*` slots and Qt event overrides since 0.14.0), `__attribute__((constructor))`, `std::thread` and the other shapes in the `cpp-runtime` gap (rules.rs:16801) are not covered;
   - there is no benchmark harness rule.
 - **Dead code:**
   - every finding is capped at medium (no visibility);
@@ -542,26 +562,26 @@ The CHANGELOG reports precision of 30/30 on sampled C++ high-promotion edges, an
 
 **Documentation and tests:**
 
-- **Docs:** README.md:1459 ("function-like macros … not expanded") is stale against `c_macro.rs`. The README C++ row (README.md:494) is otherwise consistent.
+- ~~**Docs:** README.md:1459 ("function-like macros … not expanded") is stale~~: that sentence is gone; the README now describes function-defining macro expansion, and the C++ row (README.md:525) is consistent with the code.
 - **Ignored tests:** a grep of crates/ for `#[ignore` lines mentioning cpp or C++ finds none.
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01 Detection & parsing | partial | 7 extensions plus `.h` content and sibling sniffing; `.cu`/`.cuh`/`.inl`/`.tpp`/`.ino` are not detected; no `#if` evaluation |
-| 02 Callables extracted | partial | functions, methods, ctors/dtors, operators, templates, out-of-line bodies and prototype unification are good; no lambdas or conversion operators; namespace functions have kind `method`; friends get the wrong owner |
-| 03 Call-site forms | partial | bare, qualified, template, arrow/dot, casts, `new`, base initializers, function values and member-pointer calls work; operators, call operator, constructions by declaration and `::ns::f` are missing |
+| 01 Detection & parsing | partial | 9 extensions (incl. `.sqC`/`.sqx`) plus `.h` content and sibling sniffing; export/calling-convention/class-body macro rewrite; `.cu`/`.cuh`/`.inl`/`.tpp`/`.ino` are not detected; no `#if` evaluation |
+| 02 Callables extracted | partial | functions, methods, ctors/dtors, operators, templates, out-of-line bodies and prototype unification are good; Catch2/doctest `TEST_CASE` bodies are callables; Unreal/Qt member macros are attributes; no lambdas or conversion operators; namespace functions have kind `method`; friends get the wrong owner |
+| 03 Call-site forms | partial | bare, qualified, template, arrow/dot, casts, `new`, base initializers, function values and member-pointer calls work; operators, call operator, constructions by declaration are missing; `::ns::f` is recorded but unbound |
 | 04 Imports & module resolution | partial | transitive `#include` closure, external-namespace refusal and namespace aliases (narrowing since 0.13.2) work; `using` is not recorded; out-of-closure by-name binds |
 | 05 Type inference & receiver typing | partial | params, locals, fields, chains, aliases, macros, casts, template pointee and bare-call return types work; no other `auto`, chained method returns, containers or CRTP |
 | 06 Inheritance, dispatch & overloading | partial | base chains, class-first lookup, arity overloads, `override`/`abstract` markers and virtual/member-pointer fan-out (opt-in) work; qualified calls are fanned out |
 | 07 Scoping & shadowing | partial | locals table (params, lambdas, block declarations) gives `shadowed-by-local`; no lexical narrowing |
-| 08 Macros, preprocessor & codegen | partial | one-level function-macro expansion with `macro:` tags and object-macro typing; no `#if` evaluation; misparse risk |
-| 09 FFI & cross-language links | minimal | asm↔C/C++ and protobuf rpc only; no `extern "C"`/JNI/ctypes/pybind11 |
-| 10 Frameworks & entry points | minimal | cuda, aws-lambda, cpp-callbacks, gtest, gtest-fixture and libfuzzer enumerate; doctest/cpp-runtime are disclosure-only; no Qt/Unreal/web frameworks |
-| 11 Test harness entries | partial | gtest, gtest fixtures and libFuzzer enter through harness nodes; Catch2/doctest bodies are not callables; `test_`/`Test` name rule (ungated) |
+| 08 Macros, preprocessor & codegen | partial | one-level function-macro expansion with `macro:` tags and object-macro typing; function-defining macros (`TEST_CASE`) name their function; `Q_OBJECT`/`GENERATED_BODY()` rewrite; no `#if` evaluation; reduced misparse risk |
+| 09 FFI & cross-language links | minimal | asm↔C/C++, protobuf rpc, gRPC stub clients → rpc, embedded SQL (`.sqC`/`.sqx`), Flutter channels; no `extern "C"`/JNI/ctypes/pybind11 |
+| 10 Frameworks & entry points | partial | 27 rules: Qt Widgets, QtTest, Boost.Test, gRPC C++, ROS 2, BehaviorTree.CPP, JUCE, Arduino, GLib, Zephyr, ESP-IDF, FreeRTOS, CMSIS, STM32 HAL, Redis/SQLite modules, plus the original eight; doctest/cpp-runtime are disclosure-only; no Unreal or web frameworks |
+| 11 Test harness entries | partial | gtest, fixtures, libFuzzer, Boost.Test, QtTest, ztest via harness nodes; Catch2/doctest bodies are callables but not entered; `test_`/`Test` name rule (ungated) |
 | 12 Dead-code analysis | partial | class `degraded`, max confidence medium; macro, top-level and harness roots, external-contract evidence, unreachable regions; no visibility, exports or FFI roots |
 | 13 Builtins & stdlib tables | full | 553-name `cpp.txt`, cast intrinsics, stdlib header list, platform-header guard, include-stdlib/external nodes |
 | 14 Confidence & certainty | partial | high for typed, include-anchored and arity-narrowed calls; the 0.11.0 function-pointer-parameter false high is fixed |
 | 15 Dynamic use & reflection | none | no dynuse; only member-pointer tables are modelled |
-| 16 Known gaps & limitations | n/a | listed above |
+| 16 Known gaps & limitations | n/a | listed above (Qt `slots:`, Catch2/doctest bodies and the README note closed or mostly closed in 0.14.0) |

@@ -1,5 +1,7 @@
 # powershell
 
+> Re-checked against 0.15.1 (2026-12-04): AWS SSM documents whose steps run PowerShell are content-detected and their steps are `aws-ssm` entries (0.15.0), the `chocolatey-au` rule was added (0.14.0), and the cast-receiver false high is gone. `powershell.rs` is unchanged since 0.13.3; every other gap below still holds. Most `rules.rs` line numbers have drifted and are updated only where noted.
+>
 > Revised 2026-11-25 against cgg 0.13.3: `pwsh`/`powershell` shebangs are now detected as PowerShell (WS25), `[T]::new()` binds the class constructor (WS21), `*.Tests.ps1` files are test files and `Test-*` functions are no longer test roots (0.11.1), and `--externals` attributes Verb-Noun cmdlets as stdlib; the other gaps were re-run and still hold. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The PowerShell plugin is `PowerShellPlugin` in `crates/cgg-lang/src/plugins/powershell.rs`. The file is 587 lines, including inline tests.
@@ -26,7 +28,7 @@ Fixtures cited below live under `<scratch>/parity/powershell/` (f1 … f14, bis,
   - f2: `Mod.psm1` and `Mod.psd1` report `extension:.psm1` / `extension:.psd1`.
   - Matching is case-insensitive. f9: `x.PS1` → `extension:.ps1`.
 - **Shebangs `pwsh`, `powershell`** (powershell.rs:18-20). On 0.11.0 they never won: detection was a substring test in registration order, and Bash's `sh` matched first (f9: `#!/usr/bin/env pwsh`, `#!/usr/bin/pwsh -NoProfile`, `#!/opt/microsoft/powershell/7/powershell` and even `s2.ps1` were all routed to bash). Since WS25 (0.11.1) the interpreter is the program's basename or the first operand after `env`, matched exactly (or followed by a version). Fixture `lang-docs/powershell/a/a.ps1` (0.13.3, `#!/usr/bin/env pwsh`) → `language: powershell`, `detected_via: shebang:pwsh`.
-- **Content detection**: none. The only content sniff is the YAML/JSON descriptor sniff (detect.rs:77-97).
+- **Content detection**: only AWS SSM documents whose steps run PowerShell (`content:ssm`, 0.15.0; `cgg_lang::ssm`): script lines keep their document line, and a command step is wrapped in `ssm_step_<Name>` (attribute `ssm-step:<action>`). 0.15.1 audit fixture `ssm.yaml` (`aws:runPowerShellScript`): `powershell content:ssm`, callables `ssm_step_step1` and `Do-It`, entry `<framework-entry>::network::aws-ssm::step1`.
 - **Grammar**: one grammar for all three extensions. `.psd1` manifests parse as a hashtable expression and contribute nothing (f2: `Mod.psd1` gives `parse_status ok`, 0 callables, no facts).
 - **Constructs that put the file in `parse_status: error`** with this grammar. Extraction proceeds on the error-recovered tree, with no re-parse or fallback.
   - Constructor chaining `S([string]$n) : base() { … }`: bis2/a.ps1 → `error`. The constructor is still extracted.
@@ -201,13 +203,14 @@ The plugin records two shapes: `command` (bare reference, no receiver; powershel
 
 ## 10. Frameworks & entry points
 
-Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.rs`. No multi-language rule names PowerShell.
+Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.rs` (five at 0.15.1; line numbers below are from 0.11.0, now azure-functions 10387, pester 13282, powershell-dsc 13299, powershell-module 13326). No multi-language rule names PowerShell.
 
 | rule id | kind | trigger | node | effect |
 | --- | --- | --- | --- | --- |
 | `azure-functions` (rules.rs:4616-4636) | Network | `detect_paths: ["run.ps1"]` | `node: false`, no matchers | detect-only. Reported under `seen_no_rules` with its `gap` text; no entries (f7 HttpTrigger/run.ps1) |
 | `pester` (rules.rs:6466-6481) | Test | `detect: ["Pester"]` (import prefix) | `node: true`, no matchers | detect-only. `seen_no_rules` with gap text (f7 pester/a.Tests.ps1) |
 | `powershell-dsc` (rules.rs:6483-6508) | Lifecycle | `detect`: `PSDesiredStateConfiguration`, `PSDscResources`, `DscResource.Common`, `DscResource.Base`, `xPSDesiredStateConfiguration` | `node: true` | `methods`: `Get-TargetResource`, `Set-TargetResource`, `Test-TargetResource`. Mints `<framework-entry>::lifecycle::powershell-dsc::<name>` nodes with `entry` edges at **low** (f7: 4 entries) |
+| `chocolatey-au` (rules.rs:13256, 0.14.0) | Lifecycle | `detect`: `au`, `AU`, `Chocolatey-AU`; `method_paths_for` gates it to `update.ps1`/`*_update.ps1` | `node: false` | `methods`: `au_GetLatest`, `au_SearchReplace`, `au_BeforeUpdate`, `au_AfterUpdate`, scope-qualified `*:` forms included. Root marks only (0.15.1 audit fixture: `global:au_GetLatest` rooted `framework:rule`, coverage `chocolatey-au (lifecycle, 1 entry)`) |
 | `powershell-module` (rules.rs:6510-6535) | Cli | `detect`: `Microsoft.PowerShell.Utility`, `Microsoft.PowerShell.Management`, `Microsoft.PowerShell.Security`, `System.Management.Automation`, `PSScriptAnalyzer`, `PowerShellGet`, `Az.Accounts`, `ActiveDirectory` | `node: true`, no matchers | detect-only. `seen_no_rules` with gap text (f7 mod/m.psm1) |
 
 - **Detection mechanics** (frameworks/mod.rs:264-337):
@@ -215,10 +218,12 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
   - `detect_paths` is matched against the file path.
   - Activation is **per tree** (`is_active`, frameworks/mod.rs:362-365). Once any file imports a DSC module, every PowerShell `Get/Set/Test-TargetResource` in the tree becomes an entry. f7: `dsc2/res2.psm1` has no import, yet still got an entry.
 - **Corpus evidence**:
-  - `scripts/benchmark.sh:288` `app-importexcel-pester` (`~pester,~powershell-module`, i.e. expected detect-only).
-  - `scripts/benchmark.sh:335` `app-networkingdsc-dsc` (`powershell-dsc`).
-  - `scripts/benchmark.sh:90` / `386` PowerShellGet.
-- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `detect_calls_for`**: no PowerShell entries (grep of rules.rs finds the language only at the four rules above). The plugin records no attributes or visibility, so attribute/visibility rules could not fire anyway.
+  - `scripts/benchmark.sh:290` `app-importexcel-pester` (`~pester,~powershell-module`, i.e. expected detect-only).
+  - `scripts/benchmark.sh:380` `app-networkingdsc-dsc` (`powershell-dsc`).
+  - `scripts/benchmark.sh:92` / `431` PowerShellGet.
+  - `scripts/benchmark.sh:474` `app-chocolateypackages-au` (`chocolatey-au`).
+- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `detect_calls_for`**: no PowerShell entries (grep of rules.rs finds the language only at the five rules above; `method_paths_for` has the `chocolatey-au` arm). The plugin records no attributes or visibility for `.ps1` source, so attribute/visibility rules could not fire anyway; SSM-converted documents carry `ssm-step:`, `ssm-input:` and `ssm-interpolated:` attributes, so a tree holding one reports PowerShell `attributes: full`.
+- **`aws-ssm`** (not a RuleSpec; `deploy_templates`, 0.15.0): each script step of an SSM document is an entry, and `aws-ssm` handlers written `file#function` bind through `frameworks::deploy::resolve_ssm`. 0.15.1 audit fixture: `<framework-entry>::network::aws-ssm::RunIt -> ssm_step_RunIt`, attribute `ssm-step:aws:runPowerShellScript`.
 - **Registrar verbs**: none (`ExtractCtx` is ignored).
 - **Not supported**, each named in the rules' own `gap` text:
   - `[CmdletBinding()]` / `[Parameter()]` advanced functions;
@@ -243,10 +248,11 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
 - **Class `script-driven`** (caps.rs:27-36, 165-166). For root-dependent findings, every finding gets evidence `language-is-script-driven` → confidence **Low** (cgg-core/src/deadcode.rs:314-316).
   - With the default threshold all are withheld. f6: `0 … marked unreferenced at high confidence, 5 withheld`.
   - With `--dead-code-confidence low`, 5 are shown, each with risk `language-is-script-driven, language-lacks-attributes, language-lacks-dispatch-model, language-lacks-value-references, language-lacks-visibility` (f6 `out.json.deadcode.txt`).
-- **Capability row** (f6 deadcode JSON): visibility/attributes/value_references/dispatch/exports/test_tagging all `none`, `max_confidence: medium`, `root_rules_active: ["toplevel:invocation"]`.
+- **Capability row** (f6 deadcode JSON): visibility/attributes/value_references/dispatch/exports/test_tagging all `none` (attributes is `full` when the tree holds an SSM document, §10), `max_confidence: medium`, `root_rules_active: ["toplevel:invocation"]`.
 - **Roots**:
   - **`toplevel:invocation`**: a function called from script top level (roots.rs:590-620). f6: `Public-Fn` rooted by `Public-Fn` on line 8, which makes `Private-Fn` reachable. f7: `Build-Body` in run.ps1, `Test-Helper` in a Pester file.
-  - **`framework:entry-node`**: DSC `*-TargetResource` (f7).
+  - **`framework:entry-node`**: DSC `*-TargetResource` (f7), SSM steps (`aws-ssm`).
+  - **`framework:rule`**: `chocolatey-au` `au_*` functions in `update.ps1` (§10).
   - ~~`builtin:test-name`~~: no longer applies to PowerShell since 0.11.1 (§11).
 - **Not roots**:
   - `Export-ModuleMember -Function X` and `FunctionsToExport` (f6: `Unused-Fn` etc. reported, and `Public-Fn` live only because of the top-level call).
@@ -262,7 +268,7 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
 - **No `stdlib/powershell.txt`.** There is still no PowerShell stdlib manifest (fixture `lang-docs/powershell/b` on 0.13.3: `--include-stdlib --include-external` gives `<external>::Write-Host`, `<external>::New-Object`, 0 stdlib).
   - Built-in cmdlets (`Write-Host`, `ForEach-Object`, `New-Object`, `Out-Null`, …) all land in the **external** bucket, not stdlib. f5 `--include-external --include-stdlib` mints `<external>::New-Object`, `<external>::ForEach-Object` and `<external>::Get-Thing` (an undefined function) alike, with 0 stdlib.
   - The step-1d stdlib screen (cross_file.rs:6021-6022) therefore never excludes a PowerShell builtin name.
-- **`rust_types`-like tables, `CAST_INTRINSICS`, `CONSTRUCTING_METHODS`, implicit packages**: none for PowerShell. `[T]::new` is not a recognised construction.
+- **`rust_types`-like tables, `CAST_INTRINSICS`, `CONSTRUCTING_METHODS`, implicit packages**: none for PowerShell. `[T]::new(…)` binds T's constructor (0.11.1) but does not type the variable it is assigned to (fixture `fx-13/ps3`: `Run->Foo.Foo` high; `$f.Bar()` → `Foo.Bar` and `Baz.Bar` medium).
 - **`--include-stdlib`**: produces nothing for PowerShell (f5 shows 0 stdlib).
 - **`--externals`** (0.12.0) does classify: a bare capitalized Verb-Noun command is attributed to stdlib `Microsoft.PowerShell` (`externals.rs`, the `"bash" | "powershell"` shell arm), any other capitalized non-Verb-Noun command is `unattributed`, and `Microsoft.PowerShell`/`System` are stdlib heads; `Start-Process`, `Invoke-Expression` and `&` are listed as process-spawn APIs (stdlib.rs `PROCESS_SPAWN_APIS`). Fixture `lang-docs/powershell/b`: `Write-Host`, `New-Object`, `Start-Process notepad` and an undefined `Get-Undefined` all land under stdlib `Microsoft.PowerShell` at medium (the Verb-Noun rule does not distinguish an undefined user function, and `Start-Process` is reported as a stdlib symbol, not a `process` site).
 
@@ -273,12 +279,12 @@ Rules whose `language` is `powershell` in `crates/cgg-core/src/frameworks/rules.
   - type-literal static calls (f5 `[Service]::Create()`, f9 cross-file via dot-source);
   - **dot-source / Import-Module through `direct_imports`**: f3 `Main -> Get-Help2 high`, `Main2 -> Get-Private high`.
 - **False highs observed**:
-  - `([B]$this).Hello()` → self-edge high (bis2/c.ps1).
   - `[Service]::Create().Stop()` outer call bound high by bare name (f5, correct only by luck).
   - `Main2 -> Get-Private high`: binds a non-exported module function.
 - **Medium**:
   - every untyped-receiver member call (duck fan-out, f5/f11);
-  - every step-1d workspace-name binding (f2, f4).
+  - every step-1d workspace-name binding (f2, f4);
+  - `([B]$this).Hello()` → `B.Hello`, by name (`cross-file:imports`; 0.15.1 audit fixture: no self-edge, no longer high).
 - **Low**: framework entry edges (f7).
 - **Mermaid `?` marker**: shown on every medium arrow (f5 `--include-external` mermaid: `N4 -->|?| N0`).
 - `CertainCtx` / `OwnerFacts` typed-receiver certainty cannot apply, because no receiver type is ever recorded (05).
@@ -317,7 +323,7 @@ Before 0.11.0 the CHANGELOG had PowerShell entries only for the computed `-Child
 
 | section | support | note |
 | --- | --- | --- |
-| 01. Detection & parsing | partial | `.ps1/.psm1/.psd1` work case-insensitively; `pwsh`/`powershell` shebangs detected; several constructs break the parse and lose calls |
+| 01. Detection & parsing | partial | `.ps1/.psm1/.psd1` work case-insensitively; `pwsh`/`powershell` shebangs detected; SSM documents content-detected; several constructs break the parse and lose calls |
 | 02. Callables extracted | partial | functions, filters, workflows, class methods/ctors/statics; no top level, script blocks, enums, properties or DSC configs; flat nested names |
 | 03. Call-site forms | partial | commands, `&` with a bare name, `$x.M()`, `[T]::M()`, `[T]::new()` → constructor; no quoted/variable `&`, script paths, `${function:}`, aliases; case-sensitive matching |
 | 04. Imports & module resolution | partial | Import-Module / dot-source / using recorded; forward-slash paths resolve high; backslash paths fail; non-transitive; exports ignored; any import enables a medium global fallback |
@@ -326,10 +332,10 @@ Before 0.11.0 the CHANGELOG had PowerShell entries only for the computed `-Child
 | 07. Scoping & shadowing | none | no locals, no lexical narrowing; redefinitions and conditional defs ambiguous |
 | 08. Macros, preprocessor & codegen | n/a | no macros; aliases and Invoke-Expression unexpanded |
 | 09. FFI & cross-language links | none | no Add-Type/C# cmdlet bridge; script invocation not linked |
-| 10. Frameworks & entry points | minimal | 4 rules; only powershell-dsc mints entries (tree-wide activation); module/pester/azure-functions detect-only |
+| 10. Frameworks & entry points | minimal | 5 rules; powershell-dsc mints entries (tree-wide activation), chocolatey-au root-marks `au_*` in `update.ps1`, SSM steps are `aws-ssm` entries; module/pester/azure-functions detect-only |
 | 11. Test harness entries | none | Pester detect-only; `*.Tests.ps1` test files; no name-based tests |
 | 12. Dead-code analysis | minimal | script-driven: all findings low and withheld; only toplevel:invocation and DSC roots; exports not roots |
 | 13. Builtins & stdlib tables | minimal | no stdlib/powershell.txt (cmdlets land in external); `--externals` attributes Verb-Noun commands to `Microsoft.PowerShell` |
-| 14. Confidence & certainty | partial | high for intra-file and include-anchored bindings; false highs from cast/chained receivers and non-exported module functions |
+| 14. Confidence & certainty | partial | high for intra-file and include-anchored bindings; false highs from chained receivers and non-exported module functions |
 | 15. Dynamic use & reflection | none | no dynuse; Invoke-Expression, `& $fn`, `$x.$m()` unmodelled |
 | 16. Known gaps & limitations | n/a | 17 gaps listed (3 fixed in 0.11.1); top-level/script-block blindness and silent call loss are the most severe |

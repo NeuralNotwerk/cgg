@@ -1,5 +1,7 @@
 # fsharp
 
+> Re-checked against 0.15.1 (2026-12-04): generic `inherit` and `interface I with` are bases (0.14.0), an `inherit`-based gRPC service class is descriptor-linked, the .NET twins of 26 rules include F# (`grpc-dotnet`, `aws-lambda`, `orleans`, `reqnroll`, …), and a bare call after one `open` binds `high`. Most `rules.rs` line numbers have drifted and are updated only where noted.
+>
 > Revised 2026-11-25 against cgg 0.13.3: module paths in qualified names, module-qualified call resolution and module abbreviations, constructors and `inherit`, every `let`/`and` binding, operator-folded calls, value references and the locals table now exist, so the stale gaps, fixture results and scorecard were corrected. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The F# plugin (`FsharpPlugin`, `crates/cgg-lang/src/plugins/fsharp.rs`) is 955 lines at 0.13.3, inline tests included. It parses `.fs`, `.fsi` and `.fsx` with the crates.io grammar `tree-sitter-fsharp` 0.3.0 (`Cargo.toml:116` pins `"0.3"`; `Cargo.lock:1518-1519` resolves 0.3.0). It always uses `LANGUAGE_FSHARP` (fsharp.rs:18-20). Nothing is vendored. The crate also ships a `LANGUAGE_SIGNATURE` grammar for signature files (`tree-sitter-fsharp-0.3.0/bindings/rust/lib.rs:32`), and the plugin does not use it.
@@ -15,7 +17,7 @@ One recursive `FsharpWalker` (`walk`, fsharp.rs:124-216) handles these node kind
 - `application_expression` becomes a call site (`record_call`, fsharp.rs:404).
 - Under `reference_sites`, every node is also checked for value positions (`capture_value_positions`, fsharp.rs:550).
 
-The plugin overrides none of `shebangs`, `ts_language_for`, `max_line_bytes`. The F# locals table is `locals::collect_fsharp` (shared with the plugin's `let` reader, `locals::fsharp_let_bindings`). Resolution adds `LibIndex::resolve_fsharp` (module-qualified calls) to the generic pipeline, and F# is in `lexically_scoped`, ML-style positional shadowing and `binds_same_name_set` in `intra_file.rs`. Seven `RuleSpec`s in `rules.rs` name F#.
+The plugin overrides none of `shebangs`, `ts_language_for`, `max_line_bytes`. The F# locals table is `locals::collect_fsharp` (shared with the plugin's `let` reader, `locals::fsharp_let_bindings`). Resolution adds `LibIndex::resolve_fsharp` (module-qualified calls) to the generic pipeline, and F# is in `lexically_scoped`, ML-style positional shadowing and `binds_same_name_set` in `intra_file.rs`. 26 `RuleSpec`s in `rules.rs` name F# at 0.15.1 (seven at 0.13.3; §10).
 
 Fixtures cited below are under `<scratch>/parity/fsharp/` (f1 … f11). Each was run with `target/release/cgg` 0.11.0 as `-t json -o out.json` and read with `show.py`/`aud.py` in that directory. The `--dead-code` runs used `--dead-code-format json --dead-code-confidence low -o dc.json`. Claims marked 0.13.3 were re-checked on new fixtures under `<scratch>/lang-docs/fsharp/` (n1 = `f1/`, n2 = `f2/`, n3 = `f3/`), run with `target/release/cgg` 0.13.3.
 
@@ -171,11 +173,11 @@ Not supported or partial:
 
 ## 06. Inheritance, dispatch & overloading
 
-- **Base records**: `inherit Base(…)` is recorded on the type's scope (fsharp.rs:136-141) and its constructor call reaches `Base`'s constructor (0.13.3 n1: `Service.Service -> Base.Base` `high`). `interface I with` is not a base.
+- **Base records**: `inherit Base(…)` is recorded on the type's scope (fsharp.rs:136-141) and its constructor call reaches `Base`'s constructor (0.13.3 n1: `Service.Service -> Base.Base` `high`). `interface I with` and generic `inherit Base<T>()` are bases too (0.14.0).
 - **`base.M()`** is resolved by name.
   - Fixture f5: inside `Dog.Speak`, `base.Speak()` → `Animal.Speak` **and** `Cat.Speak` (medium, `cross-file:imports`). Cat is a sibling, so this is a wrong edge.
   - Fixture f4 got the single right answer (`high`) only because the base was literally named `Base`. That matches the receiver text `base` case-insensitively (coincidence; unverified mechanism).
-- **Inherited `this.M()`**: `this.Helper()` in `Derived` → `Base.Helper`, high, but only because exactly one `Helper` exists in the file. Fixture f4. There is no `resolve_via_bases` support without base records.
+- **Inherited `this.M()`**: `this.Helper()` in `Derived` → `Base.Helper`, high, but only because exactly one `Helper` exists in the file. Fixture f4. Base records exist, but `this.M()`/`base.M()` are not resolved through them: 0.15.1 audit fixture `fx/fs5` still shows `base.Speak()` fanning out to the sibling `Cat.Speak` across files (an intra-file `base.M()` binds only the base member, at `medium`).
 - **Untyped receiver fan-out**: `x.Speak()` → all three `Speak` (medium; `?` in mermaid). Fixture f5.
 - **`member_of_calling_class` / `overrides_below`**: F# is not wired into either path. `bare_call_reaches` treats F# like Python/Rust: a bare name never reaches a member (cross_file.rs:4067-4069, 4137-4139).
 - **Interface → implementation**: abstract members are not nodes (§02), so no declaration exists to dispatch from.
@@ -210,26 +212,26 @@ Not supported or partial:
 
 ## 09. FFI & cross-language links
 
-- **P/Invoke from F#**: `[<DllImport("native.so")>] extern int native_add(int a, int b)` produces no callable. The call `native_add(1, 2)` is `no-candidate-in-file`, and there is no edge to the C `native_add` in the same tree. Fixture f8.
+- **P/Invoke from F#**: `[<DllImport("native.so")>] extern int native_add(int a, int b)` produces no callable. The call `native_add(1, 2)` is an external call (since 0.15.0's per-family known names keep the C family and .NET apart), and there is no edge to the C `native_add` in the same tree. Fixture f8; 0.15.1 audit fixture: `external_calls[].name = native_add`.
   - `ffi.rs`'s `pinvoke` pass is documented for C# only (ffi.rs:13, 629, 799-846).
 - **PyO3, wasm-bindgen, napi, JNI and `extern "C"`**: not applicable to F#.
-- **Descriptor links**: no Protobuf/gRPC → F# link. `descriptor.rs` has no F# reference (grep).
+- **Descriptor links**: an rpc links (low) to the same-named member of a class whose `inherit` base names the service (`Greeter.GreeterBase`; the generic owner/base check, 0.14.0); the F# `grpc-dotnet` row enters it. 0.15.1 audit fixture: `type GreeterImpl() = inherit Greeter.GreeterBase()` with `override this.SayHello` gives `greet.Greeter.SayHello -> GreeterImpl.SayHello` descriptor low.
 - **Markup code-behind**: none. `markup.rs` is read by the C# plugin only, and `markup_kinds_for` has only C# arms (rules.rs:11812-11816). Avalonia/WPF F# code-behind is not linked.
 - **C# ↔ F# in one solution**: no family link (lang_family.rs:34 is commented out).
 
 ## 10. Frameworks & entry points
 
-Every `RuleSpec` with `language: "fsharp"` is listed below. Each spec has a single language, and no multi-language rule includes F#.
+There are 26 `RuleSpec`s with `language: "fsharp"` at 0.15.1. The table lists the seven F#-specific ones, with their 0.15.1 line numbers. The other 19 are F# twins of .NET rules (each spec has a single language): `grpc-dotnet` (7671, base `$.$Base`), `aws-lambda` (9989; a function taking the runtime's `ILambdaContext` last), `orleans` (24334), `harmony`, `reqnroll`, `mcmaster-cli`, `spectre-cli`, `fluentvalidation`, `fluentmigrator`, `rebus`, `nservicebus`, `dotnetcore-cap`, `fastendpoints`, `abp-appservice`, `abp`, `akka-net`, `mcp-csharp-sdk` (tool), `semantic-kernel` (tool) and `semantic-kernel-hooks`. 0.15.1 audit fixture: `aws-lambda` enters `let handler (req) (ctx: ILambdaContext)`, and `grpc-dotnet` enters `GreeterImpl`.
 
 | rule id | kind | detect | trigger | effective? |
 | --- | --- | --- | --- | --- |
-| `azure-functions` (rules.rs:2746) | network | `Microsoft.Azure.Functions.Worker`, `Microsoft.Azure.WebJobs` | attributes `Function`, `FunctionName` | **Yes** |
-| `fsharp-entrypoint` (rules.rs:6422) | cli | `System`, `Argu`, `CommandLine` | none | No, detect-only gap |
-| `giraffe` (rules.rs:6439) | network | `Giraffe` | none | No, gap |
-| `saturn` (rules.rs:6456) | network | `Saturn` | none | No, gap |
-| `suave` (rules.rs:6473) | network | `Suave` | none | No, gap |
-| `expecto` (rules.rs:6490) | test | `Expecto` | none | No, gap |
-| `fsharp-nunit` (rules.rs:6507) | test | `NUnit.Framework`, `FsUnit`, `NUnitLite` | attributes `Test`, `TestCase`, `TestCaseSource`, `SetUp`, `TearDown`, `OneTimeSetUp`, `OneTimeTearDown`, `Fact`, `Theory` | **Yes** (§11) |
+| `azure-functions` (rules.rs:7607) | network | `Microsoft.Azure.Functions.Worker`, `Microsoft.Azure.WebJobs` | attributes `Function`, `FunctionName` | **Yes** |
+| `fsharp-entrypoint` (rules.rs:12788) | cli | `System`, `Argu`, `CommandLine` | none | No, detect-only gap |
+| `giraffe` (rules.rs:12805) | network | `Giraffe` | none | No, gap |
+| `saturn` (rules.rs:12822) | network | `Saturn` | none | No, gap |
+| `suave` (rules.rs:12839) | network | `Suave` | none | No, gap |
+| `expecto` (rules.rs:12856) | test | `Expecto` | none | No, gap |
+| `fsharp-nunit` (rules.rs:12873) | test | `NUnit.Framework`, `FsUnit`, `NUnitLite` | attributes `Test`, `TestCase`, `TestCaseSource`, `SetUp`, `TearDown`, `OneTimeSetUp`, `OneTimeTearDown`, `Fact`, `Theory` | **Yes** (§11) |
 
 Notes on each rule:
 
@@ -245,16 +247,18 @@ Notes on each rule:
   - The `expecto` gap says "the fsharp plugin populates no attributes".
   - The `fsharp-nunit` gap says the plugin "hardcodes `attributes: Vec::new()`".
 
-  Both have been false since 0.6.8, and fixtures f6 and f10 show attributes recorded and `fsharp-nunit` matching. Both texts are still unchanged at 0.13.3 (rules.rs:6502, 6529); 0.13.3 n1 records `['EntryPoint']` on `Main.start`.
-- **`member_sources_for`**: no F# arm. `TestCaseSource` data members named by string are not rooted. Only `nunit-runner`/`xunit-data` for C# exist (rules.rs:11719-11760).
-- **`signature_methods_for`**, **`container_attributes_for`**, **`markup_kinds_for`**, **`visibility_entries_for`** and **`self_module_markers_for`**: no F# arm (rules.rs:11666-11866).
-- **Registrar verbs**: no F# rule declares `registrars`, so `registrar_verbs_for("fsharp")` is `None` (rules.rs:11929-11955), and the plugin does no capture.
+  Both have been false since 0.6.8, and fixtures f6 and f10 show attributes recorded and `fsharp-nunit` matching. Both texts are still unchanged at 0.15.1 (rules.rs:12856, 12873); 0.13.3 n1 records `['EntryPoint']` on `Main.start`.
+- **`member_sources_for`**: no F# arm. `TestCaseSource` data members named by string are not rooted. `member_sources_for` (rules.rs:27708) has C#, Java and other arms, none for F#.
+- **`signature_methods_for`**, **`container_attributes_for`**, **`markup_kinds_for`**, **`visibility_entries_for`** and **`self_module_markers_for`**: no F# arm (re-checked at 0.15.1; helper tables now from about rules.rs:27600).
+- **Registrar verbs**: no F# rule declares `registrars`, so `registrar_verbs_for("fsharp")` is `None` (re-checked at 0.15.1), and the plugin does no capture.
 - **Corpus apps**: `benchmark.sh` covers each rule with an app:
-  - `app-fsautocomplete-expecto` (`~expecto`), line 253;
-  - `app-cardmgmt-giraffe` (`~giraffe`), line 258;
-  - `app-swate-saturn` (`~saturn`), line 299;
-  - `app-fssnip-suave` (`~suave`), line 308;
-  - `~fsharp-entrypoint` and `~fsharp-nunit` in `app-avalonia-samples`/`app-orleans-samples`, lines 203 and 209.
+  - `app-fsautocomplete-expecto` (`~expecto`), line 255;
+  - `app-cardmgmt-giraffe` (`~giraffe`), line 260;
+  - `app-swate-saturn` (`~saturn`), line 301;
+  - `app-fssnip-suave` (`~suave`), line 310;
+  - `~fsharp-entrypoint` and `~fsharp-nunit` in `app-avalonia-samples`/`app-orleans-samples`, lines 205 and 211;
+  - `app-grace-orleans` (`fsharp-nunit`, `~giraffe`, `~fsharp-entrypoint`), line 576;
+  - `app-fantomastools-lambda` (`aws-lambda`, `~suave`), line 577.
 
   The `~` prefix marks rules expected to be gap/unverified.
 
@@ -268,6 +272,7 @@ Notes on each rule:
   - xUnit `Fact`/`Theory` are included in the same rule's attribute list (rules.rs:6197-6198).
 - **Unattributed members of a `[<TestFixture>]` class are not roots.** Fixture f6: `MyTests.NotATest` is reported never-referenced. F# is not in `TEST_CLASS_MEMBERS_ARE_ROOTS` (`["python", "php", "ruby"]`, rules.rs:11806).
 - **`expecto`**: kind `test`, but no matcher (§10). `testCase`/`testList`/`testProperty` values are invisible.
+- **`reqnroll`** (F# twin, rules.rs:24493, 0.14.0): an attribute harness for SpecFlow/Reqnroll step bindings (`Given`/`When`/`Then`, hooks).
 - **FsCheck properties, `[<Property>]`, xUnit through `FsUnit.Xunit`, BenchmarkDotNet in F#**: no F# rule. `benchmarkdotnet` is C#-only.
 - **`--no-test-entries`**: generic. It turns the harness node into root marks (not exercised for F#).
 - **Test tagging (`TestRole`)**: none. `test_defs` is not declared; capabilities show `"test_tagging": "none"` (fixture f6). One `only-used-by-tests` finding was withheld for `missing-signal`.
@@ -287,11 +292,12 @@ Notes on each rule:
 - **Roots**:
   - `main` by name (`UNIVERSAL_ENTRY`, roots.rs:20). F# has no `LANG_ENTRY` row (roots.rs:23-32).
   - Framework entries and test harnesses (§10, §11).
+  - `toplevel:invocation`: a function called from a module-level value (0.15.1 audit fixture: `Main.helper2`, called from a module-level `testList` value).
   - `cgg-deadcode.toml` user roots (generic).
 - **`[<EntryPoint>]` with a name other than `main` is reported dead.** Fixture f10: `[<EntryPoint>] let start argv = 0` → finding `start` (medium); re-confirmed 0.13.3 n1 (`Main.start`).
 - **Visibility**: `private` and `internal` are not recorded, so `hidden`/`inner` are judged the same as public functions (fixture f6). There are no public/exported roots.
 - **Caps**:
-  - `implements-external-contract`: never applied. `override` members are not recognised as overriding anything, and there are no base records.
+  - `implements-external-contract`: never applied. F# records no `override` marker, so although `inherit` bases are recorded (§06), no member is treated as a contract implementation (0.15.1 audit fixture: `Impl.Run` with `inherit External.Base()` + `override` carries no contract evidence).
   - `macro-generated`: not applicable.
   - `reflection`: not applicable (§15).
 - **False positives the gaps cause**:
@@ -321,7 +327,7 @@ Notes on each rule:
 - **`medium` is forced by**:
   - by-name fan-out on untyped receivers (`s.Run()`, `x.Speak()`, `base.Speak()`);
   - same-QN overload sets (`Service.Create`);
-  - bare calls after `open` (fixture f3: `run2 → Other.only` medium);
+  - bare calls after `open` when several opened modules carry the name (fixture f3: `run2 → Other.only` medium); with one opened module declaring it the call is `high` (0.15.1 audit fixture: `open Util` then `only 2` gives `Util.only` high, `cross-file:imports`);
   - constructions of a type with several constructors (0.13.3 n1 `Service("a")`).
 - **Framework entries** are `low` (fixtures f6 and f10).
 - **`low` through `--guess-unique-names`**: Rust only; not applicable.
@@ -330,7 +336,7 @@ Notes on each rule:
 
 ## 15. Dynamic use & reflection
 
-- **Not covered.** `dyn_uses` is not declared, and `dynuse.rs` covers Python, JS, Java, C#, Ruby and PHP only (CLAUDE.md, step 7; grep shows no F# entry).
+- **Not covered.** `dyn_uses` is not declared, and `dynuse.rs` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module loads (CLAUDE.md, step 7; grep shows no F# entry).
 - `t.GetMethod("Length")`, `Activator.CreateInstance(t)`, `typeof<…>` and `nameof` do not cap any finding.
   - Fixture f8: `GetMethod` is an external call with receiver `t`.
   - `System.Activator.CreateInstance` is recorded as an external call (0.13.3 n4), with no reflection screen.
@@ -340,8 +346,8 @@ Notes on each rule:
 
 From code, rule gap texts and CHANGELOG:
 
-- `gap_for("fsharp-entrypoint" | "giraffe" | "saturn" | "suave" | "expecto", "fsharp")`: entries are not enumerated (rules.rs:6110, 6127, 6144, 6161, 6178).
-- The `fsharp-nunit` and `expecto` gap texts are **stale**: they claim attributes are never populated (rules.rs:6178, 6205; contradicted by fsharp.rs:168-173 and fixture f6).
+- `gap_for("fsharp-entrypoint" | "giraffe" | "saturn" | "suave" | "expecto", "fsharp")`: entries are not enumerated (rules.rs:12789-12874).
+- The `fsharp-nunit` and `expecto` gap texts are **stale**: they claim attributes are never populated (rules.rs:12856, 12873; contradicted by fsharp.rs:168-173 and fixture f6).
 - F#/C# family sharing is disabled (lang_family.rs:34).
 - No `#[ignore]`d F# tests.
 
@@ -350,12 +356,12 @@ Fixed since the 0.11.0 audit (re-checked with 0.13.3 fixtures): multi-segment mo
 Still open at 0.13.3:
 
 1. **Pipelines, composition and operator operands are value references, not call edges** (`x |> f`, `f >> g`); user-defined operator calls record nothing (§03).
-2. **Bare calls after `open` fan out by name**, reaching never-opened modules (§04).
+2. **Bare calls after `open` fan out by name**, reaching never-opened modules (§04). Re-confirmed at 0.15.1: after `open App.Core`, a bare `step x` binds `App.Core.Util.step` and the never-opened `App.Other.step`, both `medium`; it narrows only when the opened module itself declares the name (`high`).
 3. **Module abbreviations with a dotted target** (`module U = A.B.C`) do not resolve (§04).
-4. **No interface records**: `base.M()` fans out to siblings, and `--dynamic-dispatch` does nothing (§06).
+4. **No inheritance dispatch** (partly closed): bases (`inherit`, `interface I with`) are recorded since 0.14.0 and an intra-file `base.M()` binds the base member at `medium`, but a cross-file `base.M()` still reaches a sibling, and F# is not in `INHERITANCE_LANGS`, so `--dynamic-dispatch` adds nothing (§06).
 5. **Missing callables**: operators, active patterns, `member val`, abstract slots, `.fsi` `val`s, `extern` (P/Invoke), and point-free value bindings (§02).
 6. **Record, union and type-extension members are owner-less** (§02).
-7. **No visibility**, so dead code is capped at medium; **`[<EntryPoint>]` is not a root** (§12).
+7. **No visibility**, so dead code is capped at medium. An `[<EntryPoint>]` function is a root only through the built-in `main` name rule, not by its attribute (§12).
 8. **Duplicate call sites** for curried applications (§03).
 9. **`.fsi` parsed with the implementation grammar** produces a false `val` call site; `LANGUAGE_SIGNATURE` is unused (§01).
 10. **`.fsx` shebang scripts without an extension** are not detected; top-level script calls are `no-enclosing-callable` (§01, §02).
@@ -374,14 +380,14 @@ Still open at 0.13.3:
 | 03. Call-site forms | partial | bare, dotted (any depth), type-applied and operator-folded applications; value refs under `--reference-edges`; pipelines are values not calls; no chains or arity; duplicate curried sites |
 | 04. Imports & module resolution | partial | module-qualified calls via `resolve_fsharp` (high); module abbreviations (single-segment targets only); packages recorded; bare calls after `open` still by name |
 | 05. Type inference & receiver typing | minimal | first parenthesised parameter annotations only; no locals, return types, curried params, lambdas or casts |
-| 06. Inheritance, dispatch & overloading | minimal | same-QN overload sets bind at medium; `inherit` reaches the base constructor; `base.` fans to siblings, not in INHERITANCE_LANGS or arity langs |
+| 06. Inheritance, dispatch & overloading | minimal | same-QN overload sets bind at medium; `inherit` (generic too) and `interface I with` recorded as bases, `inherit` reaches the base constructor; cross-file `base.` fans to siblings, not in INHERITANCE_LANGS or arity langs |
 | 07. Scoping & shadowing | good | locals table (parameters, patterns, local lets); lexical narrowing and ML positional shadowing |
 | 08. Macros, preprocessor & codegen | n/a | no macros; `#if` not handled (both branches kept); quotations walked as code |
-| 09. FFI & cross-language links | none | `extern`/DllImport not extracted; no C# family link; no markup code-behind |
-| 10. Frameworks & entry points | partial | 7 rules: azure-functions works; giraffe/saturn/suave/fsharp-entrypoint/expecto are gaps; stale gap texts |
+| 09. FFI & cross-language links | minimal | protobuf rpc → `inherit`-based service class (low); `extern`/DllImport not extracted; no C# family link; no markup code-behind |
+| 10. Frameworks & entry points | partial | 26 rules: azure-functions, aws-lambda (ILambdaContext), grpc-dotnet, orleans and the .NET twins work; giraffe/saturn/suave/fsharp-entrypoint/expecto are gaps; stale gap texts |
 | 11. Test harness entries | partial | fsharp-nunit attributes mint a harness node; Expecto invisible; fixture members not rooted |
 | 12. Dead-code analysis | partial | class `degraded`, max medium; no visibility; value refs credited; `[<EntryPoint>]` non-`main` reported dead |
 | 13. Builtins & stdlib tables | none | no `stdlib/fsharp.txt`, no wrapper or cast tables |
-| 14. Confidence & certainty | partial | high for intra-file single candidate, typed first param, module-qualified calls; receiver calls and bare calls after `open` are medium |
+| 14. Confidence & certainty | partial | high for intra-file single candidate, typed first param, module-qualified calls, a bare call after one `open`; receiver calls and ambiguous bare calls after `open` are medium |
 | 15. Dynamic use & reflection | none | no dynuse coverage; reflection calls neither cap nor screen |
-| 16. Known gaps & limitations | n/a | 15 gaps open at 0.13.3; stale rule gap texts |
+| 16. Known gaps & limitations | n/a | 15 gaps, all still open at 0.15.1 (two partly closed); stale rule gap texts |

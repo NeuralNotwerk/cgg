@@ -1,6 +1,6 @@
 # r
 
-> Revised 2026-11-25 against cgg 0.13.3: R now has a locals table (parameters, function-body assignments and `for` variables shadow functions), `source()` binds the copy in the file it names (several matching files bind at `medium`), `test-*.R`/`test_*.R` are test files by name, `pkg::f` with a base package (`stats::median`) is screened as stdlib, and shebang matching is by interpreter name. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): `.Rmd`/`.rmd`/`.qmd` are R and only their R chunks are parsed, `tar_source()` imports expand to the scripts under a directory, a `targets` rule exists (all 0.14.0), and a non-base `pkg::f` binds at `medium`, not `high`. Revised 2026-11-25 against cgg 0.13.3: R now has a locals table (parameters, function-body assignments and `for` variables shadow functions), `source()` binds the copy in the file it names (several matching files bind at `medium`), `test-*.R`/`test_*.R` are test files by name, `pkg::f` with a base package (`stats::median`) is screened as stdlib, and shebang matching is by interpreter name. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The R plugin (`RPlugin`, `crates/cgg-lang/src/plugins/r.rs`, 255 lines including 3 inline tests) parses R scripts with the crates.io grammar `tree-sitter-r` (workspace pin `"1.2"` at Cargo.toml:105, resolved to 1.2.0 in Cargo.lock:1715-1716; `tree_sitter_r::LANGUAGE`, r.rs:21-23). Nothing is vendored. It is registered 22nd in `plugins::register_all` (plugins.rs:145).
 
@@ -28,25 +28,25 @@ Fixtures cited below live under `<scratch>/parity/r/` (f1 … f15, plus `g*` imp
 
 ## 01. Detection & parsing
 
-- **Extensions `.r`, `.R`, `.Rmd`** (r.rs:15-17). Evidence:
+- **Extensions `.r`, `.R`, `.Rmd`, `.rmd`, `.qmd`** (r.rs; `.rmd`/`.qmd` since 0.14.0). Evidence:
   - f6 `x.r` → `extension:.r`;
   - f1 `defs.R` → `extension:.R`;
-  - f6 `doc.Rmd` → `extension:.Rmd`.
-- **Case handling**: detect.rs:101-125 tries a case-sensitive match first and then the lowercased extension. Matching `.rmd` or `.RMD` against the list therefore finds nothing (the lowercased form `.rmd` is not listed). This is inferred from the code and was not run (unverified).
+  - f6 `doc.Rmd` → `extension:.Rmd`;
+  - fixture 0.15.1 `q.qmd` → `extension:.qmd`, callable `qmd_fn`.
+- **Case handling**: detect.rs tries a case-sensitive match first and then the lowercased extension. `.RMD`/`.rmd` match through the lowercased `.rmd` entry (fixture 0.15.1: `D.RMD` → `extension:.rmd`, callable `up_fn`).
 - **Shebang `Rscript`** (r.rs:18-20). Since 0.11.1 (WS25) the interpreter is the program's basename, or the first operand after `env`, and must equal the keyword or be the keyword followed by a version (`shebang_interpreter`/`interpreter_matches`, `crates/cgg-lang/src/detect.rs:257,306`); a substring no longer matches. Evidence (0.11.0):
   - f6 `main.R` with `#!/usr/bin/env Rscript` → `shebang:Rscript`;
   - f6 extensionless `runme` → `shebang:Rscript`, parsed as R.
 
   `#!/usr/bin/R` or `#!/usr/bin/env R` (the `R` binary, not `Rscript`) is not a keyword, so it is not recognised by shebang (inferred from r.rs:18-20 and the exact-match rule; not run).
 - **Not detected** (f6, `file_skipped … unknown-extension`):
-  - `.Rprofile`, `.qmd` (Quarto);
+  - `.Rprofile`;
   - `DESCRIPTION` and `NAMESPACE` package manifests. They are not read at all; see §04 and §12.
   - `.Rd`, `.Rhistory`, `.Rnw` (Sweave) and `.Rmarkdown` have no extension entry, so they are not detected either (inferred from r.rs:16).
-- **R Markdown is parsed as raw R** (partial / effectively broken). There is no chunk extractor equivalent to `notebook::extract_python_source` for `.ipynb`.
-  - f6 `doc.Rmd` (YAML front matter plus a ```` ```{r} ```` chunk containing `rmd_fn <- function() 1`) reported `parse_status: ok` but produced **0 callables**. `rmd_fn` was not extracted.
+- **R Markdown and Quarto** (`.Rmd`/`.rmd`/`.qmd`, since 0.14.0): every line outside an R chunk (```` ```{r …} ````, up to three spaces of indent) is blanked before parsing (`r.rs` `parse_source`/`r_chunks_only`), so line numbers match the document and only chunk code is extracted. Fixture 0.15.1 `doc.Rmd` gives `rmd_fn`, `parse_status ok` (on 0.11.0 it gave 0 callables).
 - **Content detection**: none for R. The only content sniff is the YAML/JSON descriptor sniff (detect.rs:77-97).
 - **Grammar**: one grammar, no dialects, no `ts_language_for` override.
-- **Re-parse/fallback**: none. A file with syntax errors is extracted as-is.
+- **Re-parse/fallback**: none. A file with syntax errors is extracted as-is. (`.Rmd`/`.qmd` are parsed from the chunk-only rewrite above.)
 - **Depth skip**: `MAX_TREE_DEPTH` (4,000) and `SkipReason::TooDeep` are shared by every language (CLAUDE.md, cgg/src/lib.rs). There is no R-specific handling.
 - **Minified / long-line handling**: `max_line_bytes` is not overridden (default `None`, lib.rs:313-315). The shared locals rule skips locals collection in a file with any line over 2,000 bytes.
 
@@ -134,6 +134,7 @@ Import forms recognised (r.rs:128-151). The recorded path is the first argument'
   - f2: `source("R/util.R")` makes `util_fn` bind at **high**.
   - f2: `R/util.R`'s own `source("../sub/deep.R")` binds `deep_fn` at high from `util.R`.
   - f2: from `main.R`, a function in the twice-removed file (`fn_in_sub`) bound only at **medium** through the step-1d by-name fallback, not through the source closure. The relative path is not re-anchored at the intermediate file; this is observed behaviour, and the mechanism was not traced (unverified).
+- **`tar_source()`** (targets) / `targets::tar_source()` → `kind:"source-dir"` per directory (default `R`), expanded after extraction (`cgg_lang::plugins::r::expand_source_dirs`, run in `analyze_in_pool`) into one `source` import per `.R` script under it (since 0.14.0).
 - **What `"import"` records do in resolution**: cross_file.rs:1679-1736 inserts `module_aliases[pkg] = pkg`. Their practical effect is to open the step-1d `has_imports` gate (cross_file.rs:6015-6052). With that gate open, an unresolved bare call binds by simple name to any workspace definition with ≤3 candidates whose name is not in `stdlib/r.txt`, at medium:
   - f8b: an unrelated `library(foo)` makes `target()` bind to `b.R` at medium.
   - f8: the same file with **no** import leaves `target()` unresolved (`candidates-in-other-files`, 1 candidate).
@@ -151,8 +152,8 @@ Other import handling:
 - **`FileFacts::packages`**: never set. The plugin does not read `DESCRIPTION` (`Package:` field) or `NAMESPACE` (`export()`, `importFrom()`, `S3method()`). Both files are skipped as `unknown-extension` (f6).
 - **Manifest reading** (`plugins/manifest.rs`): not used by R.
 - **External-module refusal (heads.rs)**: R is **not** in the list (heads.rs covers Python/JS/TS/Go/Java/Kotlin/C#/C++; grep finds no `"r"` there). Consequences:
-  - f3: `dplyr::filter(df)` with `library(dplyr)` and a workspace `filter` in another file binds to that workspace `filter` at **high**.
-  - f2: `mypkg::pkgfn()` binds high to a `pkgfn` in an unrelated file that is not package `mypkg`.
+  - f3: `dplyr::filter(df)` with `library(dplyr)` and a workspace `filter` in another file binds to that workspace `filter` (at **high** on 0.11.0; at **medium** on 0.15.1, fixture `r2/`).
+  - f2: `mypkg::pkgfn()` binds to a `pkgfn` in an unrelated file that is not package `mypkg` (medium on 0.15.1).
   - f9: `nolib::target()` with no `library()` call binds at medium by duck fan-out.
 
   A namespace qualifier is never checked against the package the definition belongs to.
@@ -220,7 +221,7 @@ Other import handling:
 
 ## 10. Frameworks & entry points
 
-Five rules in the `SPECS` table name `language: "r"` (rules.rs:6209-6320). Detection is **repository-wide**: a `library()`/`require()` import of a `detect` package in *any* R file activates the rule for every R file.
+Six rules in the `SPECS` table name `language: "r"` (rules.rs:12900-13030 at 0.15.1). Detection is **repository-wide**: a `library()`/`require()` import of a `detect` package in *any* R file activates the rule for every R file.
 
 - f13: `library(rlang)` in `a.R` activates `.onLoad` in `zzz.R`.
 - f10: with no import anywhere, nothing is minted.
@@ -233,6 +234,7 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 | `testthat` (rules.rs:6250) | test | detect `testthat` | No: detect-only. The gap text says `test_that("desc", { … })` has no named callable. Reported under "seen, no rules" (f5) |
 | `shiny` (rules.rs:6267) | network | detect `shiny, shinydashboard, shinyWidgets, golem, bslib` | No: detect-only. The gap covers `observeEvent`, `reactive`, `renderPlot`, `moduleServer`. `server <- function(input, output, session)` is reported dead (f5) |
 | `plumber` (rules.rs:6284) | network | detect `plumber` | No: detect-only. `#* @get /path` comment annotations are not read. `echo` is reported dead (f5) |
+| `targets` (rules.rs:12995, 0.14.0) | schedule | detect `targets, tarchetypes` | No: detect-only. A `tar_target(name, f(x))` pipeline's functions are disclosed, not enumerated (a top-level call into a sourced script does not bind; CHANGELOG 0.14.0 Known gaps). Fixture 0.15.1: "found in 1 file(s), entries NOT enumerated" |
 | `r-s3-dispatch` (rules.rs:6301) | lifecycle | same detect list as `r-package-hooks` | No: detect-only disclosure that S3/S4/S7 methods are reached by dispatch (f5 coverage: "found in 2 file(s), entries NOT enumerated") |
 
 - **No multi-language rule** includes R (grep for `languages:` in rules.rs finds no list form containing `"r"`).
@@ -242,6 +244,7 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
   - `r-ggplot2` (:233): `r-package-hooks`, `~r-s3-dispatch`, `~testthat`;
   - `app-arcos-plumber` (:290): `~r-package-hooks`, `~plumber`;
   - `app-tweetconf-shiny` (:302): `~shiny`;
+  - `app-wastewater-targets` (benchmark.sh:479): `~targets`;
   - `r-package-hooks` is also seen in `app-dataverse-jsf` (:273), `app-basedosdados-prefect` (:291) and `scala-spark` (:397).
 
   A `~` prefix marks a rule as expected detect-only.
@@ -292,11 +295,9 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 
 - **high** appears for:
   - same-file unique-name binds (f1 `plain -> helper`, f7 `use_area -> area`);
-  - a single candidate reached through the `source()` include closure (f2 `run -> util_fn`, `util_fn -> deep_fn`; f8c);
-  - a `pkg::name` receiver with one workspace candidate (f2 `run -> pkgfn`, f3 `go -> filter`).
-
-  The last case is **structurally wrong**, because the package qualifier is never verified (§04).
+  - a single candidate reached through the `source()` include closure (f2 `run -> util_fn`, `util_fn -> deep_fn`; f8c).
 - **medium** appears for:
+  - a `pkg::name` receiver bound by bare name (f2, f3; fixture 0.15.1 `r2/`: `mypkg::pkgfn(1)` and `dplyr::filter(1)` bind the workspace functions at medium); the qualifier is never verified (§04), so the edge can be wrong, but it is `medium`;
   - step-1d by-name fallback when the file has any import (f2 `run -> unsourced_fn`, f8b);
   - untyped `$` duck fan-out (f3, f9);
   - multi-candidate fan-out (f3 `mutate` ×2).
@@ -308,7 +309,7 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 
 ## 15. Dynamic use & reflection
 
-- **No dynuse coverage.** `dynuse` covers Python, JS, Java, C#, Ruby and PHP only (CLAUDE.md). The plugin emits no `dyn_uses` (default `signals()`).
+- **No dynuse coverage.** `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module loads (CLAUDE.md). The plugin emits no `dyn_uses` (default `signals()`).
 - Each of the following is recorded only as a plain stdlib or external call, with no edge, no doubt cap and no `reflection` screen:
   - `get("helper")(1)` → name `get("helper")` external (f1 L38);
   - `match.fun("helper")(1)` (f1 L31);
@@ -326,7 +327,7 @@ Gaps the code itself discloses:
 
 Gaps found while cataloguing:
 
-- **Namespace qualifier not enforced**: `pkg::f()` binds by bare name to any workspace `f`, at **high** when unique (f2, f3). There is no heads.rs/modules.rs entry for R and no `DESCRIPTION` reading.
+- **Namespace qualifier not enforced** for non-base packages: `pkg::f()` binds by bare name to a workspace `f` at medium (f2, f3; fixture 0.15.1 `dplyr::helper_b(1)` → `helper_b` medium). Base/recommended packages (`stats::`, `utils::`) are screened as stdlib since 0.11.1. There is no heads.rs/modules.rs entry for R and no `DESCRIPTION` reading.
 - **Cross-file resolution is gated on having any `library`/`require`/`source`** (f8 vs f8b). R packages, whose `R/*.R` files share one namespace with no imports between them, therefore get **no cross-file edges** for bare calls from import-free files.
 - **No lexical scoping** (f7): a nested function binds from other functions of its file at high. Parameter/local shadowing was added in 0.11.1 (§07).
 - **Redefinitions are ambiguous rather than last-wins** (f15).
@@ -334,34 +335,34 @@ Gaps found while cataloguing:
 - **No S3/S4/R6 dispatch model**: `print.myclass`-style methods are always dead and never linked to their generic (f5, f7).
 - **User infix operators** (`%op%`) are never recorded as calls (f1 L37).
 - **No value references**: `lapply(x, f)`, `do.call(f)`, `Reduce(f, …)`, and Shiny/plumber handler registration (f1, f14).
-- **`.Rmd` is parsed as raw R and yields nothing**. `.qmd`, `.Rprofile` and `NAMESPACE` are not detected (f6).
+- **`.Rprofile` and `NAMESPACE` are not detected** (f6). ~~`.Rmd` is parsed as raw R and yields nothing~~: `.Rmd` and `.qmd` are read since 0.14.0 (their R chunks only).
 - **Top-level calls to functions in other files are not roots** (f6 `lib_fn` reported dead).
 - Other defects:
   - Backtick names keep their backticks in the QN (f1).
   - `pkg:::f` leaves the receiver `pkg:` (f1).
   - `match.fun("x")(…)` records the literal call text as the name (f1).
   - `source()` with a computed path records the expression text (r.rs:134-139).
-- **Tests**: only 3 inline unit tests (r.rs:221-254), plus the synthetic detection test `detect_prefixes.rs:71`. There are no R fixtures under `crates/*/tests` and no ignored tests.
-- **README** language-table row (README.md:500): "R | library(), source() | — | `<-` and `=` assignment". The benchmark row is `ggplot2 | r | 946 | 419 | 3% | 66ms` (README.md:1326), from `r-ggplot2` (benchmark.sh:74).
-- **CHANGELOG**: R entries since 0.11.0 are the WS27 locals table, WS19 include-style `source()` binding, WS20 `test-*`/`test_*` test files and WS25 stdlib qualifier screening (0.11.1).
+- **Tests**: only 7 inline unit tests in r.rs, plus the synthetic detection test `detect_prefixes.rs:71`. There are no R fixtures under `crates/*/tests` and no ignored tests.
+- **README** language-table row (README.md:531): "R | library(), source(), `tar_source()` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read". The benchmark row is `ggplot2 | r | 946 | 419 | 3% | 66ms` (README.md:1326), from `r-ggplot2` (benchmark.sh:74).
+- **CHANGELOG**: R entries since 0.11.0 are the WS27 locals table, WS19 include-style `source()` binding, WS20 `test-*`/`test_*` test files and WS25 stdlib qualifier screening (0.11.1), then `.qmd`/`.Rmd` chunk parsing, the `targets` rule and `tar_source()` expansion (0.14.0).
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01. Detection & parsing | partial | `.r/.R/.Rmd` + `Rscript` shebang; `.Rmd` parsed as raw R (0 callables); `.qmd`/`.Rprofile`/NAMESPACE not detected |
+| 01. Detection & parsing | partial | `.r/.R/.Rmd/.rmd/.qmd` + `Rscript` shebang; R chunks of `.Rmd`/`.qmd` parsed (0.14.0); `.Rprofile`/NAMESPACE not detected |
 | 02. Callables extracted | partial | `<-`, `=`, `<<-`, `\(x)` to an identifier only; no R6/RC/S4/`obj$f<-`/list-member methods; backticks kept in QN |
 | 03. Call-site forms | partial | bare, `pkg::f`, `$` calls; no infix `%op%`, no value refs, no arity, 26-name hard skip list |
-| 04. Imports & module resolution | minimal | library/require/source; `source()` binds the named file's copy; `pkg::` not enforced, no external refusal, no DESCRIPTION/NAMESPACE |
+| 04. Imports & module resolution | minimal | library/require/source/`tar_source()`; `source()` binds the named file's copy; `pkg::` not enforced, no external refusal, no DESCRIPTION/NAMESPACE |
 | 05. Type inference & receiver typing | none | no typing; `$` receivers duck-fan out by name |
 | 06. Inheritance, dispatch & overloading | none | no S3/S4/R6 class or dispatch model; not in INHERITANCE_LANGS/OVERLOAD_ARITY_LANGS |
 | 07. Scoping & shadowing | partial | locals table (parameters, assignments, `for`; non-function bindings skipped); not lexically scoped, so nested defs produce false high edges |
 | 08. Macros, preprocessor & codegen | n/a | no macro layer; NSE/quote not modelled |
 | 09. FFI & cross-language links | none | no `.Call`/Rcpp/reticulate links |
-| 10. Frameworks & entry points | minimal | 5 rules; only `r-package-hooks` enumerates (`.onLoad` etc.); shiny/plumber/s3 detect-only |
+| 10. Frameworks & entry points | minimal | 6 rules; only `r-package-hooks` enumerates (`.onLoad` etc.); shiny/plumber/s3/targets detect-only |
 | 11. Test harness entries | minimal | testthat detect-only; test files by `test-*`/`test_*` name or `tests/` directory |
 | 12. Dead-code analysis | minimal | script-driven (max medium, observed low); top-level cross-file calls not roots; no export roots |
 | 13. Builtins & stdlib tables | partial | `stdlib/r.txt` 321 names + plugin skip list; base-package `pkg::` calls screened stdlib |
-| 14. Confidence & certainty | partial | high from same-file/source closure, but false highs from unverified `pkg::` and missing lexical scoping |
+| 14. Confidence & certainty | partial | high from same-file/source closure; unverified `pkg::` binds at medium; false highs from missing lexical scoping |
 | 15. Dynamic use & reflection | none | no dynuse; get/match.fun/do.call/eval are plain calls |
-| 16. Known gaps & limitations | n/a | documented above; 3 unit tests, no R fixtures |
+| 16. Known gaps & limitations | n/a | documented above; 7 unit tests, no R fixtures |

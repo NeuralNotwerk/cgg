@@ -1,5 +1,7 @@
 # kivy
 
+> Re-checked against 0.15.1 (2026-12-04): no commit since 0.13.3 touches `kivy.rs`, `tests/kivy.rs` or the vendored grammar, so every claim and gap stands; the Python `kivy` rule's method count is corrected to 44, the `dynuse` language list is updated, and moved citations are refreshed.
+>
 > Revised 2026-11-25 against cgg 0.13.3: the plugin and linker are unchanged since 0.11.0 (core claims re-run in `lang-docs/kivy/`); added `--externals` reading of `#:import`/`#:include` and a multi-selector rule bug (a `<A,B>` rule after another rule links nothing). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Kivy plugin (`KivyPlugin`, id `"kivy"`, `crates/cgg-lang/src/plugins/kivy.rs`, 1,417 lines) reads Kivy KV markup (`.kv`). It is a markup/host-bridge plugin, not a general-purpose language plugin. Each `on_*` event-binding property (for example `on_release: root.foo()`) becomes a callable node. Every call written inside a binding, or inside another property expression, is recorded as a reference. A dedicated kv→python linker in `cgg-resolve::ffi` (`link_kivy_python`, `crates/cgg-resolve/src/ffi.rs:272`) binds those references onto **Python** methods and emits `Via::Ffi("kv-python")` edges. No crates.io crate exists for the grammar. `tree-sitter-kivy` v0.1.0 (ABI 15, MIT) is vendored under `crates/cgg-lang/vendor/kivy/` (`parser.c` + indent/dedent `scanner.c`) and compiled in `crates/cgg-lang/build.rs:29-38`. The plugin binds the raw `tree_sitter_kivy()` symbol through `LanguageFn` (`kivy.rs:24-28`). One local grammar patch accepts colon-less rule headers (`vendor/kivy/PROVENANCE.md`). There is no `resolver_kind` in the current `LanguagePlugin` trait (grep for `resolver_kind` in `crates/` finds nothing), so this item does not apply. The plugin does not override `signals()`, so every `PluginSignals` flag is false (`crates/cgg-lang/src/lib.rs:269-288`, the trait default at `:300-302`). It is registered at `crates/cgg-lang/src/plugins.rs:130`.
@@ -131,13 +133,13 @@ Rules whose `language` is `"kivy"`: **none**. `RuleSpec` has one `language` per 
 
 The rule that serves Kivy applications targets the **Python** side:
 
-- **`kivy`**: `language: "python"`, `kind: TrustKind::Lifecycle`, `detect: ["kivy"]` (the file imports kivy), `node: false` (root-marks only, mints no node), `handler_on_enclosing_owner: true` (`crates/cgg-core/src/frameworks/rules.rs:290-414`). Its triggers:
+- **`kivy`**: `language: "python"`, `kind: TrustKind::Lifecycle`, `detect: ["kivy"]` (the file imports kivy), `node: false` (root-marks only, mints no node), `handler_on_enclosing_owner: true` (`crates/cgg-core/src/frameworks/rules.rs:3122-3290` at 0.15.1). Its triggers:
   - `registrars`: `bind`, `fbind`, `schedule_once`, `schedule_interval`. Handlers passed by value are rooted, preferring the same class (tests `kivy_bind_and_app_build_are_framework_roots`, `kivy_bind_prefers_same_class_when_handler_names_collide`, `frameworks/mod.rs::value_ref_registrar_prefers_handler_on_enclosing_class`).
   - `base_types`: 33 widget/app bases (`App`, `Widget`, `Popup`, `Screen`, `BoxLayout`, …, `FileChooser`).
-  - `methods`: 50 lifecycle and observer names (`build`, `on_start`, `on_stop`, `on_pause`, `on_resume`, `on_touch_*`, `on_kv_post`, `on_open`/`on_dismiss`, `on_value`, `on_text`, `on_press`, `on_release`, …) on subclasses of those bases (tests `kivy_slider_and_settingitem_lifecycle_methods_are_live`, `frameworks.rs::shape_d_kivy_app_build_marks_a_root_without_minting_a_node`).
+  - `methods`: 44 lifecycle and observer names (`build` and 43 `on_*`) (`build`, `on_start`, `on_stop`, `on_pause`, `on_resume`, `on_touch_*`, `on_kv_post`, `on_open`/`on_dismiss`, `on_value`, `on_text`, `on_press`, `on_release`, …) on subclasses of those bases (tests `kivy_slider_and_settingitem_lifecycle_methods_are_live`, `frameworks.rs::shape_d_kivy_app_build_marks_a_root_without_minting_a_node`).
   - `observer_types`: 14 `*Property` types. A class field `foo = StringProperty()` roots `on_foo` (tests `kivy_property_observer_is_live`, `frameworks/mod.rs::observer_callback_matches_a_declared_property_field`, `observer_callback_does_not_fire_without_a_matching_field`).
-- **KV-side entry**: every kivy callable is a dead-code root `RootKind::LifecycleCallback`, rule `kivy:kv-binding` (`crates/cgg-resolve/src/deadcode/roots.rs:725-737`). This is a dead-code root, not a `<framework-entry>` node.
-- **Not applicable**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`. No kivy entries (grep of `rules.rs` for `kivy` hits only lines 48, 64, 291, 294, 358).
+- **KV-side entry**: every kivy callable is a dead-code root `RootKind::LifecycleCallback`, rule `kivy:kv-binding` (`crates/cgg-resolve/src/deadcode/roots.rs:~926-933`). This is a dead-code root, not a `<framework-entry>` node.
+- **Not applicable**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`. No kivy entries (grep of `rules.rs` for `kivy` hits only the `handler_on_enclosing_owner` doc comment and the `kivy` rule itself).
 - **Registrar verbs** (`ExtractCtx`): ignored, because `extract` takes `_ctx` (`kivy.rs:91`).
 
 ## 11. Test harness entries
@@ -149,7 +151,7 @@ The rule that serves Kivy applications targets the **Python** side:
 
 ## 12. Dead-code analysis
 
-- **Roots**: every kivy callable (`on_*`, `kv_suite`, `kv_rule`) is a lifecycle root, `kivy:kv-binding` (`roots.rs:725-737`). The fixture `a` report listed 12/12 kivy callables as roots, 100% reachable.
+- **Roots**: every kivy callable (`on_*`, `kv_suite`, `kv_rule`) is a lifecycle root, `kivy:kv-binding` (`roots.rs:~926-933`). The fixture `a` report listed 12/12 kivy callables as roots, 100% reachable.
 - **Capability row** (fixture `a` `--dead-code-format json`): `class: degraded`, `visibility: none`, `attributes: full`, `value_references: none`, `dispatch: none`, `exports: none`, `test_tagging: none`, `max_confidence: medium`.
 - **Blind spots** named in the report (`deadcode/caps.rs:59-66`): `ids.foo` lookups, canvas instruction properties, `#:include` not followed, KV in `Builder.load_string`.
 - **Effect on Python findings**: KV edges keep the Python methods they reach live. Tests: `kv_binding_keeps_python_method_live`, `kv_indented_on_release_keeps_python_methods_live`, `kv_statement_if_keeps_python_methods_live`, `kv_property_expression_call_keeps_method_live`.
@@ -177,14 +179,14 @@ KV edges do not use `CertainCtx`/`OwnerFacts`. Confidence comes from `link_kivy_
 
 ## 15. Dynamic use & reflection
 
-- **None.** The `dynuse` screens cover Python, JS, Java, C#, Ruby and PHP only, and `kivy.rs` records no `dyn_uses`.
+- **None.** The `dynuse` screens cover Python, Java, C#, Ruby, PHP and Go, plus JS/TS module loads (per CLAUDE.md), and `kivy.rs` records no `dyn_uses`.
 - **String-named dispatch**: `root.dispatch('on_x')`, `Factory.<Name>`, `ids['x']` and `getattr` in KV expressions are not interpreted. In fixture `b`, `dispatch` was unresolved and `Root.dispatched` had no edge.
 
 ## 16. Known gaps & limitations
 
 - KV in Python strings (`Builder.load_string`) is not seen (CHANGELOG known limitations; `caps.rs:64`; fixture `b`).
 - `#:include` is not followed, and `#:import` aliases are not resolved (`caps.rs:62`; fixture `a`).
-- `ids.<id>.method()` and `canvas:` instruction calls are blind spots (`caps.rs:60-61`). Canvas calls give `no-enclosing-callable` when the rule is a top-level widget rather than `<Rule>` (fixture `b`).
+- `ids.<id>.method()` and `canvas:` instruction calls are blind spots (`crates/cgg-resolve/src/deadcode/caps.rs:66-71`, the `BLIND_SPOTS` kivy entry). Canvas calls give `no-enclosing-callable` when the rule is a top-level widget rather than `<Rule>` (fixture `b`).
 - Multi-selector rules `<A,B>:` bind only to the first selector (`kivy.rs:154`; fixture `b`), and link nothing when another rule precedes them (§02).
 - Template rules `[Name@Base]:` are a parse error, and their owner falls back to the base widget (fixture `d/b.kv`).
 - Rule bases (`@Base+Mixin`) are not recorded, and the linker does no base-chain walk for inherited Python methods.
@@ -196,8 +198,8 @@ KV edges do not use `CertainCtx`/`OwnerFacts`. Confidence comes from `link_kivy_
 - There is no parse-time budget, only the 32 KB line cap. CHANGELOG: "the real fix is a parse-time budget, which is a pre-existing gap".
 - `PluginSignals` are all false, so the dead-code class is `degraded` and findings are capped at medium.
 - No KV-file test harness or `test_role`.
-- Not in the README benchmark sweep as a separate "kivy" row besides `Carvera_Controller` (`scripts/update-readme-stats.sh:102`). Eight Kivy apps are listed in `scripts/benchmark.sh` `APPS` (lines 201, 331-346, 377).
-- No `#[ignore]`d tests: neither `kivy.rs` nor `tests/kivy.rs` has `#[ignore]` (grep).
+- Not in the README benchmark sweep as a separate "kivy" row besides `Carvera_Controller` (`scripts/update-readme-stats.sh:104`). Eight Kivy apps are listed in `scripts/benchmark.sh` `APPS` (lines 203, 376-391, 422 at 0.15.1).
+- No `#[ignore]`d tests: neither `kivy.rs` nor `tests/kivy.rs` has `#[ignore]`; the workspace's three are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`).
 
 ## Summary scorecard
 

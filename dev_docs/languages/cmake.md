@@ -1,8 +1,10 @@
 # cmake
 
+> Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.11.1; three Public root-mark rules (`cpm-cmake`, `cmake-codecoverage`, `cmake-package-init`, 0.14.0) keep vendored CMake APIs out of the dead-code report (§10, §12). Framework/dead-code citations and the include-arm citations were re-located.
+>
 > Revised 2026-11-25 against cgg 0.13.3: `CMakeLists.txt` is now detected by file name, built-in commands are stdlib (`stdlib/cmake.txt`), an include binds the copy in the file it names, and the literal `CMakeLists.txt` include try-path now leaks every `CMakeLists.txt` into the import table. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmake.rs`, 226 lines including tests) parses `.cmake` files and files named `CMakeLists.txt` with the crates.io grammar `tree-sitter-cmake` 0.7.1 (`Cargo.toml:118` declares `"0.7"`; `Cargo.lock` resolves 0.7.1; `crates/cgg-lang/Cargo.toml:57`). It is a small, single-pass walker: `function(...)`/`macro(...)` blocks become `FreeFunction` definitions, every `normal_command` becomes a bare call reference, and `include`/`add_subdirectory`/`find_package` are recorded as import records (`cmake.rs:1-7`, `56-173`). It declares no `signals()`, `shebangs()`, `max_line_bytes()` or `ts_language_for()` override, so all of those take the trait defaults (`crates/cgg-lang/src/lib.rs:298-324`). The `LanguagePlugin` trait has no `resolver_kind` method in this tree (grep of `crates/cgg-lang/src/lib.rs` finds none), so there is no per-plugin resolver kind to report. Resolution goes through the generic include arm of `cross_file::resolve`, which CMake shares with Verilog, VHDL, Erlang and Fortran (`crates/cgg-resolve/src/cross_file.rs:2123-2153`). For dead-code purposes the language is classed `script-driven` (`crates/cgg-resolve/src/deadcode/caps.rs:27-36`). It is registered at `crates/cgg-lang/src/plugins.rs:159`.
+The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmake.rs`, 226 lines including tests) parses `.cmake` files and files named `CMakeLists.txt` with the crates.io grammar `tree-sitter-cmake` 0.7.1 (`Cargo.toml:118` declares `"0.7"`; `Cargo.lock` resolves 0.7.1; `crates/cgg-lang/Cargo.toml:57`). It is a small, single-pass walker: `function(...)`/`macro(...)` blocks become `FreeFunction` definitions, every `normal_command` becomes a bare call reference, and `include`/`add_subdirectory`/`find_package` are recorded as import records (`cmake.rs:1-7`, `56-173`). It declares no `signals()`, `shebangs()`, `max_line_bytes()` or `ts_language_for()` override, so all of those take the trait defaults (`crates/cgg-lang/src/lib.rs:298-324`). The `LanguagePlugin` trait has no `resolver_kind` method in this tree (grep of `crates/cgg-lang/src/lib.rs` finds none), so there is no per-plugin resolver kind to report. Resolution goes through the generic include arm of `cross_file::resolve`, which CMake shares with Verilog, VHDL, Erlang and Fortran (`crates/cgg-resolve/src/cross_file.rs:2289-2303`). For dead-code purposes the language is classed `script-driven` (`crates/cgg-resolve/src/deadcode/caps.rs:27-36`). It is registered at `crates/cgg-lang/src/plugins.rs:159`.
 
 ## 01. Detection & parsing
 
@@ -11,7 +13,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 - **`CMakeLists.txt` is detected by exact file name** (`CmakePlugin::filenames` returns `["CMakeLists.txt"]`, `cmake.rs:24-26`; added in WS25, 0.11.1). Detection runs after the walk, so the deny list and ignore files still apply. Fixture `lang-docs/cmake/t1` (0.13.3): `./CMakeLists.txt` and `./sub/CMakeLists.txt` are analyzed with `detected_via: filename:CMakeLists.txt`.
   - `CMakeLists.txt` also appears in `crates/cgg/src/rollup.rs` as a project-root marker for `--rollup`.
 - **Shebangs**: none. The trait default is `&[]` (`lib.rs:298-300`), and CMake scripts run as `cmake -P` carry no shebang anyway.
-- **Content detection**: none. Content sniffing exists only for `.yaml`/`.yml`/`.json` and `.h` (`detect.rs:76-98`, `detect.rs:999`).
+- **Content detection**: none for CMake (detect.rs sniffs only YAML/JSON descriptors and SSM documents, `.cls`, and `.h`).
 - **Grammar**: a single grammar, `tree_sitter_cmake::LANGUAGE` (`cmake.rs:24-26`). No dialects and no `ts_language_for` override.
 - **Re-parse / fallback**: none. A file that fails to parse is still extracted from the error-recovered tree, with no retry (contrast the C# `#if` re-parse described in CLAUDE.md).
   - Fixture `t7` (an unbalanced `broken(` inside `function(user)`): the audit shows `parse_status: error`, and the definitions `user` and `after_error` that follow were **lost entirely**. Only `${name}`, `baz_fn`, `cfg_fn`, `find_fn` and `sub_fn` were extracted. With the line removed, `user` and `after_error` come back. One stray parenthesis can swallow the rest of the file.
@@ -58,7 +60,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
   - `variable_watch(VAR fn)`.
   - Fixture `t1`: `deferred_fn` and `watcher_fn` have no inbound edge and are dead-code findings. `util_fn` was linked only by its separate direct call.
 - **Not applicable**: method calls, qualified/path calls, chained calls, constructors, explicit generics, operators, paren-less calls. `RefRecord::arity` is never set (`cmake.rs:166-172` uses `..Default::default()`).
-- **Value refs / registrar arguments**: none. The plugin never reads `ExtractCtx` (the parameter is `_ctx`, `cmake.rs:30`), so `--reference-edges` and registrar verbs have no effect on cmake.
+- **Value refs / registrar arguments**: none. The plugin never reads `ExtractCtx` (the parameter is `_ctx`, `cmake.rs:33`), so `--reference-edges` and registrar verbs have no effect on cmake.
 
 ## 04. Imports & module resolution
 
@@ -66,7 +68,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
   - `include(FetchContent)` gives kind `include` (test `include_is_import`, `cmake.rs:212`);
   - `add_subdirectory(deps/foo)` gives kind `add_subdirectory` (same test);
   - `find_package(Threads REQUIRED)` gives kind `find_package` (code path; fixtures `t1`/`t7`).
-- **Path resolution** (`cross_file.rs:2123-2153`). For lang `cmake`, each import path is tried as a fixed list, each passed to `collect_include_defs` at depth 4:
+- **Path resolution** (`cross_file.rs:2289-2303`). For lang `cmake`, each import path is tried as a fixed list, each passed to `collect_include_defs` at depth 4:
   - `path`
   - `path.cmake`
   - `path.v`
@@ -84,7 +86,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
   - `include(cmake/util)` with a second `u3` in `x/other.cmake` now binds the included copy at high (fixture `lang-docs/cmake/t5`, 0.13.3); see the fixed bug below.
 - **Forms that do not resolve**:
   - **The CMake `find_package` file conventions are not modelled.** `find_package(Foo)` does not try `FindFoo.cmake` and `find_package(Bar CONFIG)` does not try `BarConfig.cmake`/`bar-config.cmake`. Fixture `t7`: `find_fn` and `cfg_fn` bound only at medium through the step-1d global fallback.
-  - **`add_subdirectory(dir)` does not look at `dir/CMakeLists.txt`.** The literal `CMakeLists.txt` try-path (`cross_file.rs:2262`) is joined to the *includer's* directory, not to `dir`. In fixture `lang-docs/cmake/t3`, `add_subdirectory(nothere)` and `add_subdirectory(sub)` give the same result: `sub_fn` binds at medium to both `sub/CMakeLists.txt` and an unrelated `zz/q.cmake` copy.
+  - **`add_subdirectory(dir)` does not look at `dir/CMakeLists.txt`.** The literal `CMakeLists.txt` try-path (`cross_file.rs:2303`) is joined to the *includer's* directory, not to `dir`. In fixture `lang-docs/cmake/t3`, `add_subdirectory(nothere)` and `add_subdirectory(sub)` give the same result: `sub_fn` binds at medium to both `sub/CMakeLists.txt` and an unrelated `zz/q.cmake` copy.
   - **BUG (0.13.3): every import pulls in every `CMakeLists.txt`.** Now that `CMakeLists.txt` files are analyzed, the literal `CMakeLists.txt` try-path matches them through the last-segment fallback whatever the include names. Fixture `lang-docs/cmake/t6`: `m/x.cmake` containing only `include(nothing_here)` binds `rootfn()` to `./CMakeLists.txt` at **high** (one `CMakeLists.txt` in the tree) or at medium (several); without the include the call is `candidates-in-other-files`.
   - **Paths containing variables are unresolved**: `include(${CMAKE_CURRENT_LIST_DIR}/cmake/util.cmake)` and `include(${D}/...)` are not expanded. Fixture `t4`: the call stays `candidates-in-other-files`.
   - **`CMAKE_MODULE_PATH` is not modelled.** Only the suffix fallback stands in for it.
@@ -128,7 +130,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 - **CMake `macro()`**: extracted as an ordinary `FreeFunction` (section 02). It gets no `macro:<name>` tag and no expansion. The `macro-generated` cap does not apply.
 - **`#define`/`#if`, templates, quote/unquote**: not applicable.
 - **`name_mentions`**: never populated by the cmake plugin (no write to it in `cmake.rs`). Function names in string arguments (`cmake_language(CALL fn)`, `variable_watch(VAR fn)`, `set_property(... fn)`) are therefore not even recorded as doubt for the dead-code pass (fixture `t1`: `deferred_fn` and `watcher_fn` are findings with evidence `no-unresolved-site-with-name`).
-- **Generated code** (`configure_file`, `file(WRITE ...)`, `cmake_language(EVAL CODE ...)`): not modelled. The rule `gap` text names `EVAL CODE` explicitly (`rules.rs:6675`).
+- **Generated code** (`configure_file`, `file(WRITE ...)`, `cmake_language(EVAL CODE ...)`): not modelled. The `cmake` rule's `gap` text names `EVAL CODE` explicitly (`rules.rs:15131-15180`).
 
 ## 09. FFI & cross-language links
 
@@ -139,7 +141,9 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 
 ## 10. Frameworks & entry points
 
-- **Rule `cmake`** (`rules.rs:6629-6678`): `language: "cmake"`, `kind: TrustKind::Lifecycle`, `node: true`. The only rule whose language is cmake (grep `language: "cmake"`; no multi-language rule lists cmake).
+Four rules: the detect-only Lifecycle `cmake` and, since 0.14.0, three Public root-mark rules (`node: false`) for vendored APIs.
+
+- **Rule `cmake`** (`rules.rs:15131-15180`): `language: "cmake"`, `kind: TrustKind::Lifecycle`, `node: true`.
   - `detect` (32 import prefixes, all matched against `include`/`find_package`/`add_subdirectory` paths):
     - module include names: `FetchContent`, `ExternalProject`, `ExternalData`, `CTest`, `CPack`, `GNUInstallDirs`, `CMakePackageConfigHelpers`, `CMakeParseArguments`, `CMakeDependentOption`, `CMakeFindDependencyMacro`, `FindPackageHandleStandardArgs`, `FeatureSummary`, `GoogleTest`, `InstallRequiredSystemLibraries`;
     - check modules: `CheckIncludeFile`, `CheckIncludeFiles`, `CheckSymbolExists`, `CheckFunctionExists`, `CheckLibraryExists`, `CheckCSourceCompiles`, `CheckCXXSourceCompiles`, `CheckSourceCompiles`, `CMakePushCheckState`, `TestBigEndian`;
@@ -148,12 +152,17 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
   - It is a **detect-only** rule: detection runs through `prefix_index` (`crates/cgg-resolve/src/frameworks/mod.rs:204-211`, `262-269`), and the only effect is a "seen, no rules" disclosure carrying the `gap` text.
   - Fixture `t1` (`include(FetchContent)`, `find_package(Threads)`): `seen, no rules cmake — found in 1 file(s), entries NOT enumerated`, `nodes_minted: 0`.
   - Test `every_detect_prefix_can_actually_fire` (`crates/cgg/tests/detect_prefixes.rs:149`, cmake form at `:87`).
-- **Entry nodes**: none are ever minted for cmake. The `gap` text explains why: the entry is the file itself, run as `CMakeLists.txt`, `cmake -P`, `ctest -S`, a toolchain file or `Find<Pkg>.cmake`/`<Pkg>Config.cmake`, or a callable reached through `cmake_language(DEFER CALL ...)`.
-- The remaining rule tables have no cmake entries (nothing in `rules.rs` names cmake outside the rule above):
+- **Vendored-API root marks** (0.14.0; `TrustKind::Public`, `node: false`; test `vendored_cmake_apis_are_public_roots`, `crates/cgg/tests/frameworks_native.rs:385`):
+  - `cpm-cmake` (`rules.rs:14806`): `detect_paths: ["CPM.cmake","get_cpm.cmake"]`; methods `CPMAddPackage`, `CPMFindPackage`, `CPMGetPackage`, `CPMDeclarePackage`, `CPMUsePackageLock`, `CPMRegisterPackage`, `CPMGetPackageVersion`, `CPMAddPackagesFromList`;
+  - `cmake-codecoverage` (`rules.rs:14833`): `detect_paths: ["CodeCoverage.cmake"]`; methods `setup_target_for_coverage_*`, `append_coverage_compiler_flags`, `append_coverage_compiler_flags_to_target`;
+  - `cmake-package-init` (`rules.rs:14856`): the `@PACKAGE_INIT@` macros `set_and_check`, `check_required_components`, detected by their definition.
+  - Audit fixture `cmake/t1` (0.15.1): `recognised cmake-package-init (public, 2 entries) / cpm-cmake (public, 2 entries)`, "0 node(s) minted, 4 root-marked only"; `cpm_internal` is reachable through `CPMAddPackage`.
+- **Entry nodes**: none are ever minted for cmake (the three vendored-API rules root-mark their functions instead). The `gap` text explains why: the entry is the file itself, run as `CMakeLists.txt`, `cmake -P`, `ctest -S`, a toolchain file or `Find<Pkg>.cmake`/`<Pkg>Config.cmake`, or a callable reached through `cmake_language(DEFER CALL ...)`.
+- The remaining rule tables have no cmake entries (nothing in `rules.rs` names cmake outside the four rules above):
   - `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`: none.
   - Visibility entries: none (no visibility is extracted).
   - Registrar verbs: none (the plugin ignores `ExtractCtx`).
-- **Benchmark corpus**: `scripts/benchmark.sh:95` (`cmake-kitware`, subdir `Modules`). README benchmark row: `CMake/Modules | cmake | 946 callables | 866 edges | 9% cross-file | 376ms` (`README.md:1347`). The `APPS` line at `benchmark.sh:355` lists the C++/other rules seen in the Kitware repo, not cmake ones.
+- **Benchmark corpus**: `scripts/benchmark.sh:97` (`cmake-kitware`, subdir `Modules`). README benchmark row: `CMake/Modules | cmake | 946 callables | 866 edges | 9% cross-file | 376ms` (not re-checked at 0.15.1). The `APPS` line at `benchmark.sh:400` lists the C++/other rules seen in the Kitware repo. The vendored-API rules are verified on `app-zrythm-cpm` (`cpm-cmake`), `app-fujinet-cmake` (`cmake-codecoverage`, `cmake-package-init`) and `app-keepassxc-qttest` (`cmake-codecoverage`); `~cmake` marks many C/C++ apps.
 
 ## 11. Test harness entries
 
@@ -161,11 +170,12 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 
 ## 12. Dead-code analysis
 
-- **Language class `script-driven`**: `SCRIPT_DRIVEN` contains `"cmake"` (`caps.rs:27-36`, applied at `caps.rs:165`; test `script_languages_are_classified_apart`, `caps.rs:250`, exercises the bash member).
-  - **Confidence cap**: `Evidence::LanguageIsScriptDriven` caps a finding at **low** (`crates/cgg-core/src/deadcode.rs:314-316`). Root-dependent categories get `SuppressionReason::ScriptDriven` (`crates/cgg-resolve/src/deadcode/mod.rs:811-812`), so no cmake finding is ever shown at the default high threshold.
+- **Language class `script-driven`**: `SCRIPT_DRIVEN` contains `"cmake"` (`caps.rs:27-36`, applied at `caps.rs:176`; test `script_languages_are_classified_apart`, `caps.rs:274`, exercises the bash member).
+  - **Confidence cap**: `Evidence::LanguageIsScriptDriven` caps a finding at **low** (`crates/cgg-core/src/deadcode.rs:317`). Root-dependent categories get `SuppressionReason::ScriptDriven` (`crates/cgg-resolve/src/deadcode/mod.rs:811-812`), so no cmake finding is ever shown at the default high threshold.
   - Fixture `t1`: `findings 0 shown (high) · 4 withheld (low)`.
-  - Capabilities row: `class script-driven, visibility none, attributes none, value_references none, dispatch none, exports none, test_tagging none, max_confidence medium, root_rules_active [toplevel:invocation]`.
+  - Capabilities row: `class script-driven, visibility none, attributes none, value_references none, dispatch none, exports none, test_tagging none, max_confidence medium, root_rules_active [toplevel:invocation]`; with a vendored-API rule present, `["framework:rule","toplevel:invocation"]` (audit fixture `cmake/t1`, 0.15.1).
 - **Roots**:
+  - **`framework:rule`** root marks (`framework-callback`) from `cpm-cmake`, `cmake-codecoverage` and `cmake-package-init` (§10).
   - **`toplevel:invocation`** (`crates/cgg-resolve/src/deadcode/roots.rs:550-612`). A top-level call is recorded as `no-enclosing-callable`, and every callable of the same `(language, simple_name)` *anywhere in the tree* is rooted. Fixture `t1`: `driver()` at `main.cmake:23` rooted `driver`, and 7 of 11 callables were reachable (63%). Fixture `t9`: `user()` rooted `user`.
   - **Case limitation**: the match is case-sensitive. Fixture `t2`: top-level `upper_macro()` against `macro(Upper_Macro)` went to the external bucket rather than `no-enclosing-callable`, so `Upper_Macro` was not rooted.
   - Top-level calls in `CMakeLists.txt` root like any other since the file is analyzed (fixture `lang-docs/cmake/t1`, 0.13.3: `driver()` at top level of `CMakeLists.txt` is `no-enclosing-callable`; dead-code `roots 1 discovered`, findings still withheld at low).
@@ -210,7 +220,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 - **Command-name case sensitivity**: CMake is case-insensitive, cgg is not (`cmake.rs:134`; fixtures `t1` `MY_HELPER`, `t2` `Only_Here`/`upper_macro`). This loses both edges and top-level roots.
 - **No global function namespace**: a file with no resolved include gets no cross-file edges (fixture `t2`). Any one resolved include enables an unrelated global ≤3 fallback at medium (fixture `t6`). Both behaviours are inconsistent with CMake's model, where any previously defined function is visible.
 - **Transitive includes need the explicit `.cmake` suffix** (`cross_file.rs:3480-3490`; fixture `t8`). `add_subdirectory`/`find_package` are not followed transitively.
-- **`find_package`'s `Find<Pkg>.cmake` / `<Pkg>Config.cmake` / `<pkg>-config.cmake` conventions are not modelled** (`cross_file.rs:2133-2141`; fixture `t7`). `add_subdirectory(dir)` does not reach `dir/CMakeLists.txt`.
+- **`find_package`'s `Find<Pkg>.cmake` / `<Pkg>Config.cmake` / `<pkg>-config.cmake` conventions are not modelled** (fixture `t7`). `add_subdirectory(dir)` does not reach `dir/CMakeLists.txt`.
 - **Variable-bearing paths and names are unexpanded**: `include(${CMAKE_CURRENT_LIST_DIR}/x.cmake)` (fixture `t4`), `function(${name})` (fixture `t7`).
 - **Quoted function names keep their quotes**: `"quoted_fn"` (fixture `t2`).
 - **Parse errors silently drop every later definition in the file**, with no re-parse (fixture `t7`).
@@ -219,6 +229,7 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 - **Redefinition and override semantics** (last-wins, `_name` for the previous definition) are not modelled (fixture `t9`).
 - **`signature_hint` is the whole body**: `extract_signature` finds no `{` (fixture `t1`).
 - **No test harness rule**: CTest `add_test` is not recognised.
+- ~~Vendored CPM.cmake / CodeCoverage.cmake / `@PACKAGE_INIT@` helpers reported dead~~: root-marked since 0.14.0 (§10).
 - **No CMake → C/C++ source link**: no FFI-like linking of targets.
 - **CHANGELOG**: 0.11.1 WS19 (include-style imports bind the named copy) and WS25 (`CMakeLists.txt` detection, built-in command manifest) target the CMake plugin; the other `cmake` mentions are about the `cmake-kitware` corpus repository.
 - No ignored tests: the two plugin tests are plain `#[test]` (`cmake.rs:196`, `211`).
@@ -236,9 +247,9 @@ The CMake plugin (`CmakePlugin`, id `"cmake"`, `crates/cgg-lang/src/plugins/cmak
 | 07 Scoping & shadowing | minimal | no locals; generic intra-file only |
 | 08 Macros, preprocessor & codegen | none | `macro()` not tagged; no name_mentions; EVAL CODE/configure_file unmodelled |
 | 09 FFI & cross-language links | none | no CMake→C/C++ or `-P` script links |
-| 10 Frameworks & entry points | minimal | one detect-only Lifecycle rule `cmake` (32 prefixes) that discloses a gap; no entry nodes |
+| 10 Frameworks & entry points | minimal | detect-only `cmake` gap rule (32 prefixes) + three vendored-API root-mark rules (CPM, CodeCoverage, package-config macros); no entry nodes |
 | 11 Test harness entries | none | CTest `add_test` not recognised |
-| 12 Dead-code analysis | minimal | script-driven class: findings capped low/withheld; only `toplevel:invocation` roots (case-sensitive) |
+| 12 Dead-code analysis | minimal | script-driven class: findings capped low/withheld; `toplevel:invocation` roots (case-sensitive) and vendored-API root marks |
 | 13 Builtins & stdlib tables | full | `stdlib/cmake.txt` built-in command manifest; built-ins counted as stdlib |
 | 14 Confidence & certainty | partial | high for intra-file and resolved includes (named copy since WS19; the `CMakeLists.txt` try-path can still be wrong), medium via step-1d global fallback and shared include paths |
 | 15 Dynamic use & reflection | none | no dynuse; `cmake_language`/`variable_watch` ignored |

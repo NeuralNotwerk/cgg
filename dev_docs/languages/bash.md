@@ -1,6 +1,6 @@
 # bash
 
-> Revised 2026-11-25 against cgg 0.13.3: shebang detection no longer steals `pwsh`/perl/fish scripts and takes `dash`/`ksh`/`mksh`/`ash` (WS25), a sourced name binds the copy in the file the `source` names (the false-high decoy bug is fixed), and `*_test.sh` files are test files. Extraction (bash.rs) is unchanged since 0.11.0. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): `.bats`, the `bats` shebang and `PKGBUILD` are Bash and bats `@test` blocks are `handler_at_<line>` callables (0.14.0), AWS SSM shell steps are content-detected (0.15.0), and the shUnit2, bats, makepkg and mkinitcpio rules exist (0.14.0). Revised 2026-11-25 against cgg 0.13.3: shebang detection no longer steals `pwsh`/perl/fish scripts and takes `dash`/`ksh`/`mksh`/`ash` (WS25), a sourced name binds the copy in the file the `source` names (the false-high decoy bug is fixed), and `*_test.sh` files are test files. Extraction (bash.rs) is unchanged since 0.11.0. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Bash plugin (`BashPlugin`, `crates/cgg-lang/src/plugins/bash.rs`, 291 lines including 4 inline tests) parses shell scripts with the crates.io grammar `tree-sitter-bash` (workspace pin `"0.25"` at Cargo.toml:95, resolved to 0.25.1 in Cargo.lock:1418-1419; `tree_sitter_bash::LANGUAGE`, bash.rs:21-23). Nothing is vendored. A single recursive `BashWalker` (bash.rs:43-212) does three things:
 
@@ -21,20 +21,18 @@ Fixtures cited below live under `<scratch>/parity/bash/` (f1 … f12). Each was 
   - f1: `#!/bin/bash` → `shebang:bash`; f2: `#!/bin/sh` → `shebang:sh`.
   - Fixture `lang-docs/bash/a` (0.13.3): `#!/bin/dash` → `shebang:dash`, `#!/bin/zsh` → `shebang:zsh`.
 - **Shebang beats extension.** On 0.11.0 the `sh` substring over-matched (f7: `pwsh`, `/home/shared/bin/perl` and `fish` scripts were routed to Bash). Fixed in WS25: fixture `lang-docs/bash/a` (0.13.3) gives `ps.ps1` with `#!/usr/bin/env pwsh` → powershell (`shebang:pwsh`), `#!/home/shared/bin/perl` → perl, and an extensionless `fish` script is skipped (`unknown-extension`).
-- **Not detected** (all f7, `file_skipped … unknown-extension`):
-  - `.zsh`, `.ksh` and `.bats` extensions;
-  - dotfiles such as `.bashrc`;
-  - extensionless `#!/usr/bin/env bats`.
-- **Content detection**: none for Bash. The only content sniff is the YAML/JSON descriptor sniff (detect.rs:77-97).
+- **`.bats`, the `bats` shebang and `PKGBUILD`** (exact file name) are Bash since 0.14.0 (`bash.rs:15-25`). Fixtures 0.15.1: `t.bats` → `shebang:bats`; `PKGBUILD` → `filename:PKGBUILD` with the callable `build`.
+- **Not detected** (f7, `file_skipped … unknown-extension`): `.zsh` and `.ksh` extensions, and dotfiles such as `.bashrc`.
+- **Content detection**: only for AWS SSM documents whose steps run shell scripts (`content:ssm`, 0.15.0; `cgg_lang::ssm`). `ssm::to_script` keeps each script line on its document line and wraps a command step in `ssm_step_<Name>`.
 - **Grammar**: one grammar, no dialects. POSIX `sh`, `dash`, `ksh` and `zsh` scripts are all parsed with the Bash grammar. The f7 ksh/dash/zsh fixtures parsed `ok` because they used Bash-compatible syntax; zsh-only syntax was not tested (unverified).
-- **Re-parse/fallback**: none. A file with syntax errors is extracted as-is with `parse_status = "error"` (f7 `fishscript`).
+- **Re-parse/fallback**: none. A file with syntax errors is extracted as-is with `parse_status = "error"` (f7 `fishscript`). `.bats` files are parsed from a same-length rewrite (`parse_source`, bash.rs:26-45) in which `@test "d" {` is a function header.
 - **Depth skip**: `MAX_TREE_DEPTH` = 4000 and `SkipReason::TooDeep` are shared by every language (cgg/src/lib.rs, per CLAUDE.md). There is no Bash-specific handling.
 - **Minified / long-line handling**: `max_line_bytes` is not overridden (default `None`, lib.rs:313-315). There is no locals spec, so the 2,000-byte locals rule has nothing to skip.
 - **Heredoc bodies**: a `$(…)` inside an unquoted heredoc body is walked and recorded. f8: `cat <<EOT\n$(plat)\nEOT` produces edge `go -> plat L12`. The `heredoc_body` is a sibling of the command in the tree, not one of its arguments.
 
 ## 02. Callables extracted
 
-Every definition is `DefVariant::FreeFunction`, with `simple_name == qualified_name ==` the literal function name (bash.rs:87-112). Other properties of every definition:
+Every definition except a bats test (below) is `DefVariant::FreeFunction`, with `simple_name == qualified_name ==` the literal function name (bash.rs:87-112). Other properties of every definition:
 
 - There is **no owner, no module, no file and no directory component** in the qualified name.
 - `visibility` is the empty string and `attributes` is empty.
@@ -50,6 +48,7 @@ Supported shapes:
 - **Nested definitions**: `outer() { inner() { …; }; inner; }` gives two flat nodes, `outer` and `inner` (f1 L9-10). `walk_children` continues into the body (bash.rs:55-59). The inner node is not qualified by its parent, and calls inside `inner` are attributed to `inner` (f1 edge `inner -> plain`).
 - **Redefinitions** `dup() {…}; dup() {…}` give two nodes with identical QNs (f1 L13-14, f2).
 - **Conditional definitions** `if …; then plat() {…}; else plat() {…}; fi` give two nodes, both kept (f8).
+- **bats tests** `@test "desc" { … }` → `handler_at_<line>` (`NamedClosure`, `synthetic`, route = the description; since 0.14.0). Fixture 0.15.1 `t.bats`: `handler_at_2` and `<framework-entry>::test::bats`.
 
 Not supported:
 
@@ -172,9 +171,19 @@ Bash scripts are the archetypal glue that invokes other programs: `python tool.p
 
 ## 10. Frameworks & entry points
 
-One rule names Bash. No multi-language rule includes it: there is no `languages: &[` or `"*"` in rules.rs.
+Five rules name Bash (since 0.14.0). No multi-language rule includes it.
 
-- **`bash-dispatch`** (rules.rs:6536-6560)
+| rule id | kind | trigger | effect |
+| --- | --- | --- | --- |
+| `shunit2` | test | detect `shunit2` + assert calls; methods `test*`, `setUp`/`tearDown`/`oneTime*`/`suite` | harness node (§11) |
+| `bats` | test | registrar `@test`; methods `setup`/`teardown`/`setup_file`/…; path `*.bats` | harness node (§11) |
+| `makepkg` | lifecycle, `node: false` | `PKGBUILD`/`*.install` | root marks (`build`, `package`, …) |
+| `mkinitcpio` | lifecycle, `node: false` | `run_*hook` | root marks |
+| `bash-dispatch` | cli | see below | detect-only |
+
+Fixture 0.15.1 (`sh1`): `<framework-entry>::test::shunit2 -> testAdd`, `<framework-entry>::test::bats -> setup`, `-> handler_at_5`; PKGBUILD `build`/`package` rooted `framework:rule`.
+
+- **`bash-dispatch`** (rules.rs:13481)
   - Kind: `TrustKind::Cli`, `node: true`.
   - Trigger: a `source` import whose path is one of `/etc/os-release`, `/etc/profile`, `/etc/bashrc`, `/etc/init.d/functions`, `/etc/rc.d/init.d/functions`, `/lib/lsb/init-functions` or `/usr/share/bash-completion/bash_completion`.
   - Empty fields: `detect_paths`, `detect_calls`, `attributes`, `registrars`, `base_types` and `methods` are all `NONE`.
@@ -186,19 +195,17 @@ One rule names Bash. No multi-language rule includes it: there is no `languages:
     4. `main "$@"`.
 
     The text also notes that real `source` targets are variables, so the detect rarely fires (e.g. acme.sh).
-- **Other rule tables**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and visibility entries all have no Bash entries. Bash has no attributes for them to read.
-- **Registrar verbs**: none. `ExtractCtx` is unused (bash.rs:27).
-- **Interaction with dead code**: top-level invocations are the de-facto entry roots (§12). README line 1195 shows Bash listed under "no rules".
+- **AWS SSM documents** (0.15.0): content-detected documents with `aws:runShellScript` steps are Bash `ssm_step_<Name>` functions (attribute `ssm-step:aws:runShellScript`) and `aws-ssm` network entries (fixture 0.15.1: `<framework-entry>::network::aws-ssm::Install -> ssm_step_Install`).
+- **Other rule tables**: `method_paths_for` gates bats/makepkg to `*.bats`/`setup_suite.bash` and `PKGBUILD`/`*.install`, and `methods_case_sensitive` covers shunit2/makepkg/mkinitcpio. `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and visibility entries have no Bash entries; Bash has no attributes for them to read.
+- **Registrar verbs**: `ExtractCtx` is still unused (bash.rs `_ctx`), but a bats `@test "…" {` block is rewritten (`parse_source`) into `handler_at_<line>` with `@test` as its registering context, which the `bats` rule's `@test` registrar enters.
+- **Interaction with dead code**: top-level invocations are the de-facto entry roots for scripts with no rule (§12).
 
 ## 11. Test harness entries
 
-None.
-
-- There are no `kind: test` rules for bats, shunit2 or shellspec (grep `bats|shunit|shellspec` in rules.rs finds nothing).
-- `.bats` files are not even detected (§01, f7).
+- **`shunit2`** and **`bats`** are `kind: test` rules since 0.14.0 (§10): each mints one harness node with entry edges to its cases (`test*` functions; bats `@test` blocks as `handler_at_<line>`, plus `setup`/`teardown`). shellspec still has no rule.
 - No `TestRole` is assigned: `test_defs` is false and there is no `go_test_role` analogue.
 - Bash is not in `TEST_CLASS_MEMBERS_ARE_ROOTS`.
-- **Test-file gating**: since 0.11.1 `*_test.sh` is a test file by name (`testfile.rs:159`; fixture `lang-docs/bash/a/foo_test.sh` → `test_role: file-name`), plus the generic directory rule (`test/`, `tests/`, `__tests__/` …, `TEST_DIRS`). `.bats` files are still not detected.
+- **Test-file gating**: since 0.11.1 `*_test.sh` is a test file by name (`testfile.rs:159`; fixture `lang-docs/bash/a/foo_test.sh` → `test_role: file-name`), plus the generic directory rule (`test/`, `tests/`, `__tests__/` …, `TEST_DIRS`). `*.bats` and `setup_suite.bash` are test files too (testfile.rs:158-161).
 
 ## 12. Dead-code analysis
 
@@ -207,7 +214,7 @@ None.
   - f6/f11: `findings 0 shown (high) · N withheld (low)`.
   - Evidence list on each finding: `language-is-script-driven`, `language-lacks-attributes`, `language-lacks-dispatch-model`, `language-lacks-value-references`, `language-lacks-visibility`, `no-incoming-edges`.
   - The capabilities row reports `max_confidence: "medium"`, but the findings themselves come out `low` (f11).
-- **Roots**: only `toplevel:invocation` (roots.rs:555-620). A top-level call site recorded as `no-enclosing-callable` roots **every** Bash callable sharing that simple name, across all files.
+- **Roots**: `toplevel:invocation` (roots.rs), plus `framework:entry-node`, `framework:rule` and `framework:test-harness` from the rules of §10 (fixture `sh1` `root_rules_active`). A top-level call site recorded as `no-enclosing-callable` roots **every** Bash callable sharing that simple name, across all files.
   - f11: `main "$@"` → root `main`.
   - f6: `run` inside a top-level `case` → root `run`.
   - f1 shows each top-level site recorded twice in the audit, as `no-enclosing-callable` and `candidates-in-other-files`.
@@ -265,22 +272,22 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 2. ~~Shebang detection misroutes other languages to Bash~~ — fixed by WS25 in 0.11.1 (§01).
 3. **Calls inside command arguments and declaration values are lost**: `echo "$(f)"`, `local x=$(f)`, `export X=$(f)`, `sudo f`, `xargs f`, `time f`, `trap f EXIT` (bash.rs:60-69; f1 L21-23, L29-31, L42-43).
 4. **`source` is not transitive** (cross_file.rs:3507-3521 follows only `include`/`system-include`; f3). Variable paths (`"$DIR/x.sh"`, `"$(dirname "$0")/x.sh"`) never resolve (f2, f12).
-5. **The cross-file gate is all-or-nothing.** A file with no resolved `source` gets zero cross-file edges, even to a unique name (f4, f5b, f5c). A file with one resolved `source` gets by-name edges to anything with ≤3 copies (f5a; cross_file.rs:6018).
+5. **A file with no resolved `source` gets zero cross-file edges**, even to a unique name (f4, f5b, f5c). ~~A file with one resolved `source` gets by-name edges to anything with ≤3 copies~~: since 0.11.1 a sourced file's names bind only within the include closure (fixture 0.15.1: `fc`, defined only in an unsourced file, is `candidates-in-other-files`).
 6. **Backtick substitution** is recorded with the backticks in the name, so the edge is lost (f1 L41).
-7. **No `.zsh`, `.ksh` or `.bats` extensions**, no dotfile (`.bashrc`) detection, and no bats/shunit2 test harness rules (f7; §11; `.bats` and a `bats` shebang still skipped on 0.13.3).
+7. **No `.zsh` or `.ksh` extensions** and no dotfile (`.bashrc`) detection (f7). `.bats`, the `bats` shebang and `PKGBUILD` are read since 0.14.0, with bats, shUnit2, makepkg and mkinitcpio rules (§10, §11).
 8. **Entry mechanisms are invisible** (rules.rs:6557 gap text): argv `case` dispatch (partly covered only when at top level, via the `toplevel:invocation` root), `trap` handlers, `eval`/dynamic names, and script-to-script invocation.
 9. **Dead code is suppressed wholesale**: script-driven, so every finding is low and withheld (deadcode.rs:314-316, mod.rs:811-812). There is no Bash `BLIND_SPOTS` entry.
 10. **Redefinition and conditional definition** bind every copy at medium. There is no last-definition-wins rule (f2, f8).
 11. **Nested functions are flat** and globally visible (f1).
 12. **Two separate builtin lists drift independently**: the plugin skip list (bash.rs:164-198) and `stdlib/bash.txt`.
 13. **`check_source`** is a dead stub (bash.rs:209-211). It is called for every `declaration_command`, which causes the early return that loses `$(…)` values.
-14. **Test coverage is thin**: 4 inline tests (bash.rs:234-290), 1 integration test (`bash_source_resolves`, resolve.rs:1500) and 1 prefix-detection row (detect_prefixes.rs:73). There are no tests for shebang collisions, nested definitions, argument-position calls or decoy copies. No ignored tests.
+14. **Test coverage is thin**: 6 inline tests in bash.rs, 1 integration test (`bash_source_resolves`, resolve.rs:1500) and 1 prefix-detection row (detect_prefixes.rs:73). There are no tests for shebang collisions, nested definitions, argument-position calls or decoy copies. No ignored tests.
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01. Detection & parsing | partial | `.sh`/`.bash` and exact-interpreter shebangs (bash/sh/zsh/dash/ksh/mksh/ash); no `.zsh`/`.ksh`/`.bats`/dotfiles |
+| 01. Detection & parsing | partial | `.sh`/`.bash` and exact-interpreter shebangs (bash/sh/zsh/dash/ksh/mksh/ash); `.bats`/`bats` shebang/`PKGBUILD` since 0.14.0; SSM shell steps (0.15.0); no `.zsh`/`.ksh`/dotfiles |
 | 02. Callables extracted | partial | Every function form is captured; names are bare and flat (no owner, nesting or file), aliases are ignored |
 | 03. Call-site forms | partial | Bare commands everywhere except inside command arguments/declarations; backticks are mangled; wrappers lose their target |
 | 04. Imports & module resolution | partial | `source`/`.` with literal paths binds the sourced file's copy; non-transitive, variable paths fail |
@@ -289,9 +296,9 @@ None. Bash is not covered by dynuse (Python, Java, C#, Ruby, PHP and Go, plus JS
 | 07. Scoping & shadowing | minimal | No locals or lexical narrowing; same-file definitions win over sourced ones |
 | 08. Macros, preprocessor & codegen | n/a | No macros; aliases are not expanded |
 | 09. FFI & cross-language links | none | Script-to-program/script invocations are not linked |
-| 10. Frameworks & entry points | minimal | One detect-only rule (`bash-dispatch`) that mints no nodes |
-| 11. Test harness entries | none | No bats/shunit2 rules, `.bats` is undetected; `_test.sh` and test dirs are test files |
-| 12. Dead-code analysis | minimal | Script-driven: every finding is low and withheld; only the `toplevel:invocation` root |
+| 10. Frameworks & entry points | partial | shUnit2/bats harnesses, makepkg/mkinitcpio roots, aws-ssm steps; `bash-dispatch` detect-only |
+| 11. Test harness entries | partial | shUnit2 and bats harness nodes; `.bats` detected; `_test.sh` and test dirs are test files |
+| 12. Dead-code analysis | minimal | Script-driven: every finding is low and withheld; roots are top-level invocations and the §10 rules |
 | 13. Builtins & stdlib tables | full | 170-name `bash.txt` plus a 29-name plugin skip list; `--include-stdlib` works |
 | 14. Confidence & certainty | partial | High for intra-file and sourced names (the sourced file's own copy); medium for copies and by-name fallback |
 | 15. Dynamic use & reflection | none | `eval`, `"$fn"` and `${!x}` are not modelled; dynamic names become literal externals |

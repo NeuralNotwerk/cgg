@@ -1,5 +1,7 @@
 # vhdl
 
+> Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.5.0; a `vunit` Test rule (0.14.0) enters VUnit testbenches by entity name, a Python `cocotb` rule enters cocotb tests, and `--externals` classes `ieee`/`std` imports as stdlib. Framework/dead-code citations were re-located.
+>
 > Revised 2026-11-25 against cgg 0.13.3: no corrections needed; the plugin is unchanged since 0.11.0, and the absence of call sites, the `use`-gated cross-file `of <entity>` binding at medium and case-sensitive entity binding were re-confirmed (fixture `lang-docs/vhdl/a`). `file:line` citations date from the 0.11.0 audit and may have drifted.
 
 The VHDL plugin (`VhdlPlugin`, `crates/cgg-lang/src/plugins/vhdl.rs`, 322 lines including three inline tests) parses `.vhd` and `.vhdl` files with the crates.io grammar `tree-sitter-vhdl` 1.4 (`Cargo.toml:121` `tree-sitter-vhdl = "1.4"`, `crates/cgg-lang/Cargo.toml:60`; `tree_sitter_vhdl::LANGUAGE`, vhdl.rs:25-27). Nothing is vendored. It is registered at `crates/cgg-lang/src/plugins.rs:162`. The plugin does four things:
@@ -159,7 +161,9 @@ None.
 
 ## 10. Frameworks & entry points
 
-- **`vhdl-toplevel`**: `kind: TrustKind::Lifecycle`, `language: "vhdl"` (`crates/cgg-core/src/frameworks/rules.rs:6767-6784`).
+Two rules: `vhdl-toplevel` (gap) and, since 0.14.0, `vunit` (Test, §11).
+
+- **`vhdl-toplevel`**: `kind: TrustKind::Lifecycle`, `language: "vhdl"` (`crates/cgg-core/src/frameworks/rules.rs:15270-15287`).
   - `detect: ["ieee", "IEEE", "std", "STD", "work", "WORK"]`, so it is detected by import prefix.
   - `attributes`, `registrars`, `base_types`, `methods`, `detect_paths`, `detect_calls` and `observer_types` are all `NONE`; `string_targets: false`; `node: true`.
   - It is **detect-only**: it enumerates no entries and carries a `gap:` string. Fixture a's stderr prints it under "seen, no rules: vhdl-toplevel — found in 2 file(s), entries NOT enumerated".
@@ -168,33 +172,32 @@ None.
     - testbench entities (no port list);
     - processes;
     - configuration and VHPI/foreign bindings.
-  - Benchmark: `scripts/benchmark.sh:322` `"app-neorv32-vhdl|...|~vhdl-toplevel"`. The `~` means detected with a gap (benchmark.sh:120). Line 404 lists `vhdl-uvvm` with `~py-argparse` (UVVM's Python scripts).
-- **No other rule names `vhdl`**: `grep -n '"vhdl"' rules.rs` hits only line 6769.
+  - Benchmark: `scripts/benchmark.sh:324` `"app-neorv32-vhdl|...|~vhdl-toplevel"`. The `~` means detected with a gap. Line 449 lists `vhdl-uvvm` with `~py-argparse` (UVVM's Python scripts). `app-microwatt-vunit` and `app-dvbfpga-vunit` verify `vunit` (benchmark.sh:362-363).
+- **`vunit`** (since 0.14.0, `rules.rs:15047`): Test kind, `detect: ["vunit_lib","VUNIT_LIB"]`, methods `tb_*`, `*_tb`, `TB_*`, `*_TB` matched against entity names. See §11.
 - **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`**: none apply.
 - **Registrar verbs**: none, since `_ctx` is ignored.
 
 ## 11. Test harness entries
 
-None. No `kind: test` rule exists for VHDL:
+- **VUnit: rule `vunit`** (since 0.14.0, `rules.rs:15047`; test `vunit_testbenches_by_entity_name`, `crates/cgg/tests/frameworks_native.rs:466`). In a file naming `vunit_lib`, an entity named `tb_*`/`*_tb` (or the upper-case variants) is a test case under one `<framework-entry>::test::vunit` node; `run("name")` cases inside it are not separate entries. Audit fixture `vhdl/a` (0.15.1): `recognised vunit (test, 1 entry)`, `<framework-entry>::test::vunit -> tb_top`.
+- **cocotb** (a Python harness over VHDL): the Python `cocotb` rule (`rules.rs:20076`) roots the Python coroutines; nothing links them to the VHDL.
+- UVVM and OSVVM testbenches have no rule.
 
-- VUnit (`library vunit_lib; context vunit_lib.vunit_context;`, `test_runner_setup`, `run("name")`) is not recognised;
-- neither are UVVM or OSVVM testbenches, nor cocotb (a Python harness over VHDL).
-
-Testbench entities (no ports) are not tagged as test roots. VHDL is not in `TEST_CLASS_MEMBERS_ARE_ROOTS`. There is no test-file gating. The dead-code capabilities row reports `test_tagging: none` (fixture a, `dc.json`).
+VUnit-named testbenches are `test-entry` roots (`framework:test-harness`); port-less entities without that naming or a `vunit_lib` use are not tagged as test roots. VHDL is not in `TEST_CLASS_MEMBERS_ARE_ROOTS`. There is no test-file gating. The dead-code capabilities row reports `test_tagging: none` (fixture a, `dc.json`).
 
 ## 12. Dead-code analysis
 
-- **Capabilities row** (fixture a, `--dead-code --dead-code-format json`): `{"language":"vhdl","class":"degraded","visibility":"none","attributes":"full","value_references":"none","dispatch":"none","exports":"none","test_tagging":"none","max_confidence":"medium","root_rules_active":[]}`.
+- **Capabilities row** (fixture a, `--dead-code --dead-code-format json`): `{"language":"vhdl","class":"degraded","visibility":"none","attributes":"full","value_references":"none","dispatch":"none","exports":"none","test_tagging":"none","max_confidence":"medium","root_rules_active":[]}`. With a VUnit testbench present, `root_rules_active` is `["framework:entry-node","framework:test-harness"]` (audit fixture `vhdl/a`, 0.15.1).
   - `attributes: full` is *observed*, not declared: the `entity`, `architecture`, `function` and `procedure` tags are non-empty `attributes`, so `caps.rs:133-135` counts them.
-  - Visibility is never set, so the class is `Degraded` (`crates/cgg-resolve/src/deadcode/caps.rs:163-172`).
-  - Only `Analyzable` with visibility and attributes can produce `High` (`signals_complete`, caps.rs:85-96), so **every VHDL finding caps at medium**.
-- **Roots**: none.
-  - VHDL has no `LANG_ENTRY` and no root rule (`grep -i vhdl` over `crates/cgg-resolve/src/deadcode/` and `crates/cgg/src/` is empty).
+  - Visibility is never set, so the class is `Degraded` (`crates/cgg-resolve/src/deadcode/caps.rs:174-184`).
+  - Only `Analyzable` with visibility and attributes can produce `High` (`signals_complete`, caps.rs:94), so **every VHDL finding caps at medium**.
+- **Roots**: none from VHDL itself; `vunit` testbenches are harness roots (§11).
+  - VHDL has no `LANG_ENTRY` and no built-in root rule (`grep -i vhdl` over `crates/cgg-resolve/src/deadcode/` and `crates/cgg/src/` is empty).
   - Fixture a: `roots 0 discovered · root-reachability disabled:no-roots-found`, which withholds `reachable-only-from-dead-code` (2 withheld).
 - **Findings**: in fixture a all 9 non-entity callables are `never-referenced` at `medium`.
   - This includes `inc` and `log_msg`, which the process does call. The calls are invisible because call sites are not extracted (03), so for VHDL the dead-code report is essentially "everything except entities bound by an architecture".
   - Entities that an architecture's `of` reaches are referenced. `rtl` and `sim` (architectures) are reported as never-referenced (fixture a, `dc.json` findings).
-- **No VHDL-specific blind spots**: `BLIND_SPOTS` (caps.rs:44) has no `vhdl` entry. VHDL is not in `SCRIPT_DRIVEN` or `DESCRIPTOR` (caps.rs:27, :41).
+- **No VHDL-specific blind spots**: `BLIND_SPOTS` (caps.rs:50) has no `vhdl` entry. VHDL is not in `SCRIPT_DRIVEN` or `DESCRIPTOR` (caps.rs:27, :41).
 - **Not supported**: exported or public roots, the `implements-external-contract` cap, the `macro-generated` cap, the `reflection` cap, and unresolved-doubt handling. The last has nothing to work with, because there are no unresolved call sites: 0 in fixture a.
 
 ## 13. Builtins & stdlib tables
@@ -227,15 +230,15 @@ Not applicable. VHDL is not covered by `dynuse` (CLAUDE.md lists Python, JS, Jav
   - fixture a: 0 unresolved and 2 edges, both architecture→entity.
 - **Instantiation hierarchy is invisible**. `entity work.counter` and `counter port map` produce no edge, so the design hierarchy, which is the main "call graph" of an HDL, is absent.
 - **Case-sensitive name matching** in a case-insensitive language (fixture b: `of adder` does not bind `entity Adder`).
-- **Processes are not extracted**. A procedure called only from a process reads as unreferenced. This is stated in the `vhdl-toplevel` gap (rules.rs:6780).
+- **Processes are not extracted**. A procedure called only from a process reads as unreferenced. This is stated in the `vhdl-toplevel` gap (rules.rs:~15283).
 - **No package qualification**: package-body and protected-body subprograms get bare QNs. Same-named subprograms in different packages are indistinguishable by QN.
 - **Operator overloads** (`function "+"`) and **subprogram declarations / prototypes** are not extracted (fixture a).
-- **No library model** (`work.pkg` → file). There is no stdlib table, and `ieee` names are not classed as stdlib.
+- **No library model** (`work.pkg` → file) and no stdlib call table. *Partly closed:* only the `--externals` inventory (0.12.0) classes `ieee`/`std` imports as stdlib (`STDLIB_ROOTS`).
 - **Cross-file entity binding needs a `use` clause**. Otherwise it is refused (fixture c). A selected `of work.e1` always goes external.
-- **Dead `"include"` arm** for VHDL in cross_file.rs:2124-2129.
-- **No test-harness or framework entries** (VUnit, UVVM, OSVVM, cocotb). `vhdl-toplevel` is detect-only.
+- **Dead `"include"` arm** for VHDL in cross_file.rs (~2286-2293).
+- *Partly closed (0.14.0):* VUnit testbenches (`vunit` rule, by `tb_*`/`*_tb` name in files using `vunit_lib`) and cocotb tests (Python) are entries. UVVM and OSVVM have no rules, and `vhdl-toplevel` is detect-only.
 - **Dead-code is capped at medium** (`degraded`: no visibility). With no call edges it would otherwise be mostly noise.
-- **Tests**: only three inline unit tests (vhdl.rs:256-321), plus the `detect_prefixes.rs:90` import form. No ignored tests. No fixture-level tests under `crates/*/tests` cover VHDL call resolution. CHANGELOG.md mentions VHDL only in a perf-sampling note (line 2420); there are no VHDL feature entries.
+- **Tests**: only three inline unit tests (vhdl.rs:256-321), plus the `detect_prefixes.rs:90` import form. No ignored tests. No fixture-level tests under `crates/*/tests` cover VHDL call resolution. CHANGELOG mentions VHDL in the VUnit rule entry and a perf-sampling note.
 
 ## Summary scorecard
 
@@ -250,9 +253,9 @@ Not applicable. VHDL is not covered by `dynuse` (CLAUDE.md lists Python, JS, Jav
 | 07. Scoping & shadowing | minimal | architecture is the only scope; no locals or shadowing |
 | 08. Macros, preprocessor & codegen | n/a | no macro system; generic instantiation not handled |
 | 09. FFI & cross-language links | none | VHPI / foreign / mixed-HDL not linked |
-| 10. Frameworks & entry points | minimal | `vhdl-toplevel` detect-only Lifecycle rule with gap string |
-| 11. Test harness entries | none | no VUnit / UVVM / OSVVM / cocotb rules |
-| 12. Dead-code analysis | minimal | class degraded, max medium, no roots; nearly every subprogram reported |
+| 10. Frameworks & entry points | minimal | `vhdl-toplevel` detect-only Lifecycle rule with gap string; `vunit` (§11) |
+| 11. Test harness entries | minimal | VUnit testbenches by entity name; cocotb only on the Python side; no UVVM/OSVVM |
+| 12. Dead-code analysis | minimal | class degraded, max medium, no roots except VUnit testbenches; nearly every subprogram reported |
 | 13. Builtins & stdlib tables | none | no `stdlib/vhdl.txt`; implicit std / work not modelled |
 | 14. Confidence & certainty | minimal | intra-file arch→entity high; cross-file via `use` medium |
 | 15. Dynamic use & reflection | n/a | not covered by dynuse; language has little reflection |

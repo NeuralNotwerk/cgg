@@ -1,5 +1,7 @@
 # scala
 
+> Re-checked against 0.15.1 (2026-12-04): case-class members are synthetic `derive:scala.case` callables (0.15.0), `val`/`var` fields and class parameters type their receivers at `high` (0.15.1) while locals stay untyped, ZIO Test, `@main`, Scala.js exports, Slick, Flink and LangChain4j rules exist (18 rules), `@native` classifies as a JNI import, and gRPC stub and HTTP client links reach Scala.
+>
 > Revised 2026-11-25 against cgg 0.13.3: primary and auxiliary constructors are callables reached by `new`, call-form construction, `this(…)` and `extends Base(x)` (WS21/WS22), method values are references (WS26), `override` is recorded (WS20), and arity-narrowed overloads bind at `high`. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Scala plugin is `ScalaPlugin` in `crates/cgg-lang/src/plugins/scala.rs` (1,039 lines including inline tests). It is one recursive tree walker, `ScalaWalker::walk` (scala.rs:72-254). The walker keeps three stacks:
@@ -21,7 +23,7 @@ Scala has no dedicated resolver kind. It runs the generic `intra_file` → `cros
 | `INHERITANCE_LANGS`, `free_variant_is_member` | `dispatch.rs` |
 | Arity narrowing, callback types | `type_hints.rs` (`OVERLOAD_ARITY_LANGS`, `accepts_arity`, `callback_param_types`) |
 
-The plugin overrides no `signals()`, so it declares every `PluginSignals` bit false (default at cgg-lang/src/lib.rs:304-306). From its `ExtractCtx` it reads only `reference_sites` (scala.rs:35, 45): method values (§03) and `FileFacts::data_members` (its `class_fields` names, scala.rs:45-54) are recorded only when it is set. Twelve `RuleSpec`s in `crates/cgg-core/src/frameworks/rules.rs` have `language: "scala"`.
+The plugin overrides no `signals()`, so it declares every `PluginSignals` bit false (default at cgg-lang/src/lib.rs:304-306). From its `ExtractCtx` it reads only `reference_sites` (scala.rs:35, 45): method values (§03) and `FileFacts::data_members` (its `class_fields` names, scala.rs:45-54) are recorded only when it is set. Eighteen `RuleSpec`s in `crates/cgg-core/src/frameworks/rules.rs` have `language: "scala"` (0.15.1; twelve at 0.13.3).
 
 Fixtures used below are `f1` … `f8` under `<scratch>/parity/scala/`. They were run with `target/release/cgg` 0.11.0 (branch `remediate/cross-language`). The dump helper is `dump.py` in the same directory: `E` lines are edges, `U` lines are audit records.
 
@@ -76,6 +78,7 @@ Supported shapes:
 - **`override`** (WS20): the `override` modifier is recorded as the `override` attribute (`attrs::with_override_marker`, scala.rs:448; test `override_modifier_is_recorded`, scala.rs:732). It does not count as attribute capture.
 - **Bases** are read by `attrs::base_types_with_ctor_args` (attrs.rs:195; scala.rs:138-139). They go on every `DefRecord::base_types` of the type (scala.rs:344-346) and on `TypeSpan::bases`.
   - A base written with constructor arguments (`extends Compactible[Entry](v, spark, p) with Mixin`) is kept with its type arguments (test `a_base_with_constructor_arguments_is_recorded`, scala.rs:653).
+- **Case-class members** (0.15.0): `copy`, `apply`, `unapply`, `equals`, `hashCode` and `toString` are synthetic `derive:scala.case` callables (`plugins/generated.rs`). Fixture (0.15.1, audit `fx/m08/scala`): `c.copy` and `C.apply` bind high.
 - **Anonymous classes.** `new T { … }` is recorded as a `TypeSpan` of kind `anon`, with bases `T` (scala.rs:106-131). It does not get its own scope.
 
 Not supported, or only partly:
@@ -186,8 +189,8 @@ Not supported, or only partly:
   - `Option[Foo]` stays a container (annotation.rs:233; the stdlib.rs:99-104 comment says this is on purpose).
   - Fixture f2: `n: Animal | Null; n.speak()` → `Animal::speak`. `o: Option[Animal]; o.get.speak()` fell back to by-name fan-out over `Dog::speak` and `Cat::speak` at `medium`.
 - **Top types.** `Any`, `AnyRef` and `AnyVal` say nothing about the receiver (`TOP_TYPES`, stdlib.rs:152). Fixture f7: `x: Any` → `fanout-cap-exceeded` (6).
-- **Locals.** `val s = new Square(2.0)`, `val c: Cat = new Cat` and `val local = new Svc()` are typed by the generic file-wide propagation. Calls through them bind, at `medium` (fixture f1 L36 `s.area()`; fixture f3 L15 `local.handle(3)`; fixture f2 L39 `c.go(…)`). Which pass assigns the local type, and why the edge is not `high`, was not confirmed.
-- **Fields and constructor parameters.** `class App(svc: Svc)` and `private val helper: Svc = new Svc` are recorded in `class_fields` with their written type (scala.rs:206-236). Calls through them bind at `medium` (fixture f3 L12, L13).
+- **Locals are untyped**: annotated and constructed `val`s fan out by name (0.15.1 fixture: `val x: A = new A(); x.m()` and `val y = new A(); y.m()` each give `A::m` + `B::m` medium). The 0.11.0 reading that they were typed at `medium` (fixture f1 L36 `s.area()`, f3 L15, f2 L39) was by-name fan-out landing on one candidate.
+- **Fields and constructor parameters** (0.15.1): `val`/`var` members and class parameters type `f.m()` and `this.f.m()` in the class's methods through `plugins::record_member_fields` (high). Fixture: `zp.m()`, `zq.m()` and `this.zq.m()` → `A::m` high. `class_fields` itself is still not read by type propagation.
 - **Casts and constructions as receivers** are marked `typed_receiver` (section 03; scala.rs:285-295).
 - **Typed closure parameters and typed patterns** are recorded by span in `FileFacts::scoped_types`. This covers `(d: Dog) => d.bark()` (lambda `bindings`) and `case d: Dog => d.bark()` (`typed_pattern`) (closure_types.rs:53-75, 131-135, 197; test `scala_typed_lambdas_and_patterns_are_scoped`, closure_types.rs:397). They win over every other binding.
   - Fixture f2 L16-17: both → `Dog::bark` `high`.
@@ -258,6 +261,7 @@ Not supported, or only partly:
 
 ## 08. Macros, preprocessor & codegen
 
+- **Case classes** (0.15.0): `copy`, `apply`, `unapply`, `equals`, `hashCode` and `toString` are minted as `derive:scala.case` synthetic targets (fixture: `c.copy`, `C.apply` high).
 - **Not applicable / none.**
   - Scala 2 `def m: T = macro impl` and Scala 3 `inline` / `${ … }` quotes are not expanded or specially tagged. The plugin has no macro handling (grep: no `macro` in scala.rs).
   - No `#define` / `#if`.
@@ -269,17 +273,19 @@ Not supported, or only partly:
 ## 09. FFI & cross-language links
 
 - **`ffi::link_ffi`**: there are no Scala-specific passes (ffi.rs:7-14 lists the families).
-  - A Scala `@native def` carries the attribute `@native`. The JNI classifier keys on `native` / `JNIEXPORT` (ffi.rs:664-668, 812-823). Whether `@native` (with `@`) classifies was not confirmed. Fixture f4 produced no FFI edge, but it had no C side, so this is unverified.
+  - A Scala `@native def` carries the attribute `@native`. `classify_ffi` strips a leading `@`, so `@native` classifies as a JNI import (0.15.1 fixture `Main::nat`); imports get no peer edge, so nothing links, and `Main::nat` is a medium finding.
   - No PyO3, wasm-bindgen, napi or P/Invoke analogues apply.
 - **Descriptor links** (`descriptor::link_descriptors`) are host-language-agnostic.
   - Fixture f4: proto `rpc SayHello` in `service Greeter` → `GreeterImpl::sayHello`, `low`, resolver `descriptor-linker`, `Via::Descriptor`.
   - A proto `message` never links to a Scala callable (test `a_proto_message_in_a_package_links_to_nothing`, descriptor.rs:216-222, which uses a Scala callable).
 - **Java interop inside one tree is not linked** (section 04, fixture f6).
 - **Markup code-behind**: not applicable (`markup.rs` is C#-only).
+- **Scala.js exports** (0.14.0): `scalajs-export` entries are kind `ffi` (`@JSExportTopLevel`/`@JSExport`/…; fixture `<framework-entry>::ffi::scalajs-export::JSExportTopLevel("f")`).
+- **Client/server links** (0.15.1): gRPC stub calls (`cgg_lang::grpc` reads Scala) and HTTP clients (sttp, http4s client, Play WS chains) link to their servers (`dispatch`, `low`, resolver `channel`).
 
 ## 10. Frameworks & entry points
 
-Twelve rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.rs`. No rule lists Scala among several languages; every multi-runtime framework has its own per-language row (rules.rs:4203 comment). Detection is by import prefix (`detect`).
+Eighteen rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.rs` at 0.15.1 (line numbers below date from 0.11.0). No rule lists Scala among several languages; every multi-runtime framework has its own per-language row (rules.rs:4203 comment). Detection is by import prefix (`detect`), except `scala-main`, whose marker is the evidence (`marker_is_the_evidence`).
 
 | rule id | line | kind | trigger | binds? |
 | --- | --- | --- | --- | --- |
@@ -295,17 +301,23 @@ Twelve rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.r
 | `spark` | 5615 | cli | import `org.apache.spark` | **no**: gap-only |
 | `scalatest` | 5632 | test | import `org.scalatest`, `org.scalatestplus` | **no**: gap-only. Fixture f3 reported it under `seen_no_rules` with its gap text |
 | `specs2` | 5649 | test | import `org.specs2` | **no**: gap-only |
+| `langchain4j` | — | tool | `@Tool` / `ToolExecutor` | yes (0.14.0) |
+| `flink` | — | queue | base types | yes (0.14.0) |
+| `zio-test` | — | test | bases `ZIOSpecDefault`/`ZIOSpec`/…; methods `spec`/`bootstrap`/`aspects` | yes (0.14.0). Fixture: `<framework-entry>::test::zio-test -> MySpec::spec` |
+| `slick` | — | lifecycle | bases `Table`/`AbstractTable`; method `*` | root marks (0.14.0) |
+| `scalajs-export` | — | ffi | attrs `JSExportTopLevel`/`JSExport`/`JSExportAll`/`JSExportStatic` | yes (0.14.0) |
+| `scala-main` | — | cli | attr `main`, no import needed | yes (0.14.0). Fixture: `<framework-entry>::cli::scala-main::Main::run` |
 
 - A gap-only rule is still detected. It surfaces in `--framework-coverage` / the audit `framework_coverage.seen_no_rules` with its `gap` text (fixture f3).
 - **Entry nodes.** These are `<framework-entry>::<kind>::<id>::…` nodes with `entry` edges at `low` (fixture f3). `--no-entry-nodes` suppresses them (generic).
 - **Helper tables**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` and `self_module_markers_for` have no Scala entries. Grep of rules.rs:11620-12123 shows only `java` keys.
 - **Registrar verbs**: none (section 03).
-- **Not covered**: Spring for Scala, JUnit for Scala, Finatra, ZIO, Cats Effect `IOApp`, Scalatra, Lift, Lagom. There is no Scala rule for any of them, and `junit` exists only for `java` and `kotlin` (rules.rs:7058, 7496).
+- **Not covered**: Spring for Scala, JUnit for Scala, Finatra, ZIO apps (`ZIOAppDefault`), Cats Effect `IOApp`, Scalatra, Lift, Lagom. There is no Scala rule for any of them, and `junit` exists only for `java` and `kotlin` (rules.rs:7058, 7496).
 - **Stale gap prose.** The `play-mvc` gap says "the Scala plugin records no base types and no annotations" (rules.rs:5512). Both have been recorded since 0.6.8 (scala.rs:52-55, 356-360), and fixtures f2/f3 show them. The `akka-scala` gap ("scala carries no base type cgg can constrain them with", rules.rs:5571) is stale for the same reason. The claims about classes, vals and closures in those texts are still accurate.
 
 ## 11. Test harness entries
 
-- **No working Scala test harness rule.** `scalatest` and `specs2` are kind `test`, but they have no attributes, methods or registrars (rules.rs:5632-5664). So they mint no `<framework-entry>::test::…` node and root nothing (fixture f3: `nodes_minted` 2, both network).
+- **Only `zio-test` enumerates** (0.14.0): it mints `<framework-entry>::test::zio-test` and roots `spec` (`framework:test-harness`). `scalatest` and `specs2` are kind `test`, but they have no attributes, methods or registrars (rules.rs:5632-5664), so they mint no node and root nothing (fixture f3: `nodes_minted` 2, both network).
   - ScalaTest bodies (`test("…") { … }`, `"x" should "y" in { … }`) are class-body statements, which belong to no callable (section 02).
   - Fixture f3: `new Svc().handle(1)` inside `test("handles")` was `no-candidate-in-file`.
   - The curried registration recorded a junk external name `test("handles")` (section 03).
@@ -328,10 +340,10 @@ Twelve rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.r
     - Fixture f1: `Shape::describe` was rooted as a lifecycle callback purely by its name.
   - `toplevel:invocation`: the target of a class-body or script-level call with no enclosing callable is rooted by name (fixture f1: `scriptFn`, `Square::compute`). This partly offsets the missing class-body callables.
   - `builtin:test-attr`: see section 11.
-  - `framework:entry-node`: `aws-lambda`, `azure-functions`, `gcp-functions` (fixture f3).
+  - `framework:entry-node`: `aws-lambda`, `azure-functions`, `gcp-functions` (fixture f3), plus `scala-main`, `zio-test`, `scalajs-export`, `flink` and `langchain4j` entries and `slick` root marks (0.14.0).
   - `user:roots`: generic.
 - **Not rooted:**
-  - `apply` / `unapply` (fixture f1: `Square::apply` and `Square::unapply` were findings);
+  - a hand-written `apply`/`unapply` (fixture f1: `Square::apply` and `Square::unapply` were findings); case-class ones are synthetic `derive:` members since 0.15.0, never findings;
   - Scala 3 `given` members (fixture f3: `compare`);
   - `extension` methods (`shoutIt`) and enum members (`label`);
   - operator methods (`Square::+`, `Square::unary_-`);
@@ -350,7 +362,7 @@ Twelve rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.r
   - Fixtures f1, f2 and f4: `println`, `List`, `Seq`, `Some`, `Option`, `ArrayBuffer`, `map` and `foldLeft` sites went to the `stdlib` bucket.
 - **`SCALA_IMPLICIT_PACKAGES`** (stdlib.rs:71-84) and **`SCALA_ROOT_PACKAGES`** (stdlib.rs:96): section 04.
 - **`CAST_INTRINSICS`**: `("scala", &["asInstanceOf"])` (stdlib.rs:45). `isInstanceOf` is not listed; it is a test, not a cast.
-- **`CONSTRUCTING_METHODS`**: no Scala entry (stdlib.rs:56; Ruby only). Construction by call (`Foo(…)`) is handled structurally (receiver.rs:47-51).
+- **`CONSTRUCTING_METHODS`**: no Scala entry (Ruby `new` and Objective-C `alloc` only, stdlib.rs:59-60). Construction by call (`Foo(…)`) is handled structurally (receiver.rs:47-51).
 - **`NULL_TYPE_MEMBERS`**: `Null`, `Nothing` (stdlib.rs:136). **`TOP_TYPES`**: `Any`, `AnyRef`, `AnyVal` (stdlib.rs:152).
 - **No `rust_types`-like wrapper tables** for Scala (`Future`, `Option`, `Try` and similar are not seen through).
 - **`--include-stdlib` / `--include-external`** mint `<stdlib>::println` and `<external>::Class::forName`-style leaves. The external leaf names the receiver text verbatim: fixture f6 printed `<external>::classOf[S.type]::getMethod` and `<external>::'abc'::length`.
@@ -366,7 +378,7 @@ Twelve rules have `language: "scala"` in `crates/cgg-core/src/frameworks/rules.r
   - casts and constructions as receivers (fixture f1);
   - typed closure parameters and typed patterns, including callback-settled closures (fixture f2).
 - **`medium` was observed for:**
-  - receivers typed through a local `val`, a constructor parameter or a class `val` (fixtures f1, f3; re-checked on 0.13.3: `val s = new Square(2.0); s.area()` is still medium);
+  - receivers through a local `val` (fixtures f1, f3; still medium on 0.15.1: `val s = new Square(2.0); s.area()`, by-name fan-out); class `val`/`var` fields and constructor parameters with a declared type are `high` since 0.15.1 (audit fixture `fx/field/scala`: `zp.m()`, `zq.m()`, `this.zq.m()` → `A::m` high);
   - typed parameters whose package is not mirrored by the directory (fixture f2);
   - `super.m()`, which is never high for Scala (cross_file.rs:4693-4699);
   - wildcard-imported object members (fixture f1 `helperFn`) and package-object members (fixture f3 `pkgFn`);
@@ -395,7 +407,7 @@ From code comments, `gap` texts and the CHANGELOG:
 - Scala self-types (CHANGELOG.md:1351).
 - Implicit-class extensions and Java interface methods behind typed patterns are unresolved (`candidates-in-other-files`, CHANGELOG.md:1491-1493).
 - The framework gap texts for `play-mvc`, `play-module`, `akka-http`, `akka-scala`, `akka-typed`, `http4s`, `spark`, `scalatest` and `specs2` (rules.rs:5499-5664) list:
-  - no callable for classes, objects, constructors, `val`s or closures;
+  - no callable for classes, objects, `val`s or closures (constructors are callables since 0.11.1; the gap texts are stale on that point);
   - routes in `conf/routes` are not read;
   - UDFs are registered by string;
   - partial-function routes.
@@ -418,7 +430,7 @@ Found while cataloguing (fixtures):
 - libscope's `scala_import` does not split multi-clause imports, while heads.rs does (libscope.rs:2313 vs heads.rs:959-960). This is from code reading, not run.
 - The stale "records no base types and no annotations" claim in the `play-mvc` and `akka-scala` gap prose (section 10).
 
-Ignored tests: none found for Scala (grep `#[ignore]` near Scala tests: none in scala.rs; not exhaustively checked across the repo, unverified).
+Ignored tests: none for Scala; the workspace's three `#[ignore]` tests are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`).
 
 ## Summary scorecard
 
@@ -428,14 +440,14 @@ Ignored tests: none found for Scala (grep `#[ignore]` near Scala tests: none in 
 | 02 Callables extracted | partial | defs, abstract decls, primary and aux ctors, operators, overloads, `override`; no class, `val`-function or lambda callables; Scala 3 enum/given/extension members ownerless; no visibility |
 | 03 Call-site forms | partial | bare, member, generic, cast/new receivers, constructions, `this(…)`/`extends Base(x)`, arity, paren-less, method values; curried calls mangled, infix/prefix ops and `apply` sugar missing |
 | 04 Imports & module resolution | partial | selectors, wildcards, renames, implicit packages, external refusal; renamed receivers, Scala 3 top-level defs and Scala→Java unresolved |
-| 05 Type inference & receiver typing | partial | params, `T \| Null`, typed lambdas/patterns, callback settling; local/field typing only medium; no implicit conversions |
+| 05 Type inference & receiver typing | partial | params, `T \| Null`, typed lambdas/patterns, callback settling, field typing (0.15.1); no local typing; no implicit conversions |
 | 06 Inheritance, dispatch & overloading | partial | bases via imports, inherited bare calls, super, inheritance fan-out, arity overloads; no linearization, no extension methods |
 | 07 Scoping & shadowing | partial | locals table, shadowed-by-local, lexical nesting; same-file cross-object bare calls bind falsely at high |
-| 08 Macros, preprocessor & codegen | none | no macro/inline/quote handling, no name_mentions |
-| 09 FFI & cross-language links | minimal | protobuf rpc → Scala method (low); no JNI confirmation, no Java interop |
-| 10 Frameworks & entry points | partial | 12 rules; only aws-lambda, azure-functions, gcp-functions bind; 9 gap-only |
-| 11 Test harness entries | minimal | scalatest/specs2 gap-only; only `@Test` attr and file gating |
-| 12 Dead-code analysis | minimal | degraded class, max medium; main / toplevel / conventional-name roots only |
+| 08 Macros, preprocessor & codegen | partial | case-class members synthesised (0.15.0); no macro/inline/quote handling, no name_mentions |
+| 09 FFI & cross-language links | partial | protobuf rpc → Scala method; Scala.js exports; gRPC stub and HTTP client links; JNI imports unlinked; no Java interop |
+| 10 Frameworks & entry points | partial | 18 rules; 9 enumerate (Lambda, Azure, GCP, `@main`, ZIO Test, Slick, Flink, Scala.js, LangChain4j); 9 gap-only |
+| 11 Test harness entries | minimal | ZIO Test enumerates; scalatest/specs2 gap-only; `@Test` attr and file gating |
+| 12 Dead-code analysis | minimal | degraded class, max medium; main / toplevel / conventional-name roots and the 0.14.0 rule roots |
 | 13 Builtins & stdlib tables | full | scala.txt (248), implicit packages, cast, null and top types |
 | 14 Confidence & certainty | partial | high on structural paths; reproducible false highs (f5) |
 | 15 Dynamic use & reflection | none | no dynuse table, no reflection doubt |

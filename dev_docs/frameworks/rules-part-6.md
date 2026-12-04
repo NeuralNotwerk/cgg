@@ -47,7 +47,7 @@ tables in `rules.rs`; the doc comment of each says more):
   `GRAPHQL_SERVER_RULES` rewrites a resolver entry's route to its field
   coordinate (`Query.users`).
 - **Channels** (client-server links, see
-  [`../client-server-links-2026-12.md`](../client-server-links-2026-12.md)):
+  [`adding-detections.md`](adding-detections.md)):
   `CHANNEL_SERVERS`, `CHANNEL_CLIENTS`, `channel_space`,
   `CHANNEL_KEY_BY_NAME_VERBS`, `CHANNEL_RECEIVER_SCOPED`,
   `CHANNEL_IN_PROCESS`, `EMITTER_HOST_EVENTS`, `STOMP_PREFIX_SPACE`,

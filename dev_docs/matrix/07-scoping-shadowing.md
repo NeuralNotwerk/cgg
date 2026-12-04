@@ -1,6 +1,8 @@
 # 07. Scoping & shadowing
 
-> **Re-checked against 0.13.3 (2026-11-25).** Written against 0.11.0; code line numbers refer to that snapshot. WS19 and WS27 (0.11.1) and WS37 (0.11.2) changed this category most. Re-verified at 0.13.3 with fixtures under `scratchpad/matrix-docs/m07/`: the 0.11.0 fixture table (each row now carries its 0.13.3 result), and parameter shadowing (`shadowed-by-local`) in Go, C#, C, C++ (incl. a lambda local), Groovy, R, Julia, Haskell, Clojure (`let`), Nix, Starlark, Solidity, F# and Fortran. The shared-machinery rows for the locals table, lexical narrowing and `not_def` were re-read from the current code. The Locals/Shadow/Lexical cells of those rows were updated; DeclOrder, Container, ImportShadow and CondDefs were not re-run except where a note says so.
+> **Re-checked against 0.15.1 on 2026-12-04.** Fixtures under `target/scratch/matrix-audit/fx/s07*` (cgg 0.15.1) corrected the objc row and the `not_def` writer list, and re-confirmed gaps 9, 10, 11, 15, 16 and 19 and the TS import-named parameter. Apex and SQL rows added. Not re-run at 0.15.1: Go DeclOrder/RecvHead, C# RecvHead/DeclOrder and Kotlin BareScope cells, the Haskell, Erlang, Julia, OCaml, Clojure, Nix, Starlark, R, Perl, Lean, Kivy, Verilog, VHDL, asm, CMake and IDL rows, and the cells marked ❔ or "unverified".
+>
+> **Earlier re-check against 0.13.3 (2026-11-25).** Written against 0.11.0; code line numbers refer to that snapshot. WS19 and WS27 (0.11.1) and WS37 (0.11.2) changed this category most. Re-verified at 0.13.3 with fixtures under `scratchpad/matrix-docs/m07/`: the 0.11.0 fixture table (each row now carries its 0.13.3 result), and parameter shadowing (`shadowed-by-local`) in Go, C#, C, C++ (incl. a lambda local), Groovy, R, Julia, Haskell, Clojure (`let`), Nix, Starlark, Solidity, F# and Fortran. The shared-machinery rows for the locals table, lexical narrowing and `not_def` were re-read from the current code. The Locals/Shadow/Lexical cells of those rows were updated; DeclOrder, Container, ImportShadow and CondDefs were not re-run except where a note says so.
 
 **Category definition.** This category covers how cgg decides which *name binding* a bare call (or the head of a receiver) refers to, given where in the source the call sits. It includes:
 
@@ -17,7 +19,7 @@
 
 Class-member lookup (`member_of_calling_class`, bases) is category 06. Import resolution is category 04. Type-binding shadowing (`RustBindings::shadowed_since`) is category 05.
 
-**Sources.** Section `## 07. Scoping & shadowing` and Summary-scorecard row 07 of all 46 `dev_docs/languages/<lang>.md`. I re-read the shared code (`locals.rs`, `scope.rs`, `intra_file.rs`, `cross_file.rs:2380-2445`, `cross_file.rs:4110-4140`). New fixtures were run with `target/release/cgg` 0.11.0 under `scratchpad/parity/matrix-07/<dir>/` and are cited as `fx:<dir>`. Inputs and results:
+**Sources.** Section `## 07. Scoping & shadowing` and Summary-scorecard row 07 of all 46 (now 48) `dev_docs/languages/<lang>.md`. I re-read the shared code (`locals.rs`, `scope.rs`, `intra_file.rs`, `cross_file.rs:2380-2445`, `cross_file.rs:4110-4140`). New fixtures were run with `target/release/cgg` 0.11.0 under `scratchpad/parity/matrix-07/<dir>/` and are cited as `fx:<dir>`. Inputs and results:
 
 | fixture | input (abridged) | result |
 | --- | --- | --- |
@@ -49,7 +51,7 @@ Class-member lookup (`member_of_calling_class`, bases) is category 06. Import re
 | Nested-in-caller always reachable | A definition nested inside the calling function passes `bare_call_reaches` in every language | `cross_file.rs:4120-4128` |
 | Package scope (Perl) | A bare call keeps only candidates of the caller's package; `main` equals the empty package | `intra_file.rs:329-347` |
 | Conditional definitions | `DefRecord::conditional` is set only by the PHP plugin. `PhpIndex::one_copy` prefers the unconditional copy | `php.rs:159`; `libscope.rs:2023-2029, 2114` |
-| `not_def` | A non-recursive binding is not its own callee. 0.11.0: set non-trivially only by `ocaml.rs`. At 0.13.3 `not_def` is also written by csharp, java, groovy, scala, fsharp and php (constructor delegation excludes the constructor itself; `grep 'not_def: Some'`) | `ocaml.rs:248-257`; grep `not_def` in `crates/cgg-lang/src/plugins/` |
+| `not_def` | A non-recursive binding is not its own callee. 0.11.0: set non-trivially only by `ocaml.rs`. At 0.13.3 `not_def` is also written by csharp, java, groovy, scala and fsharp (constructor delegation excludes the constructor itself; `grep 'not_def: Some'`) | `ocaml.rs:248-257`; grep `not_def` in `crates/cgg-lang/src/plugins/` |
 
 ## Legend
 
@@ -92,7 +94,7 @@ Columns:
 | scala | ✅ `SCALA_SPEC` | ✅ | ✅ heads.rs:676-678; member `val`s shadow packages | ✅ | 🟡 lone nested def leaks (shared rule) | ⬜ | — | ⬜ bare call to another object in the same file binds **high** | ⬜ | — | Cross-object bare calls in one file bind at **high** |
 | hcl | — (no user functions) | — | — | — | — | — | — | ⬜ a call binds to a block whose last label matches, **high** | — | — | Function call bound to a same-named resource block (always wrong) |
 | zig | ✅ `ZIG_SPEC` | ✅ | ✅ cross_file.rs:5456 | ✅ (zig doc p2) | ⬜ not in `lexically_scoped`; container members `ambiguous-in-file` | ⬜ | — | ⬜ containers do not narrow bare calls | — | ⬜ comptime branches both kept | Bare call inside a container not narrowed to that container |
-| objc | ⬜ | — (C calls not recorded) | — | — | — | — | — | — | — | ⬜ | No locals; C call sites are not recorded at all |
+| objc | ⬜ | ⬜ | — | — | — | — | — | — | — | ⬜ | No locals table: C calls are recorded since 0.11.1, so a function-pointer parameter named like a function binds it at **high** (0.15.1, fx/s07/objc: `void run(void (*cb)(void)){ cb(); }` → `run -> cb`) |
 | r | ✅ `locals::collect_r` (WS27, 0.11.1) | ✅ param → `shadowed-by-local` (m07/r) | — | ⬜ | ⬜ nested `inner` reached from outside **high** | ⬜ | — | — | ⬜ | ⬜ both branches kept | Not lexically scoped, despite R closures being lexical **0.13.3:** the 0.11.0 note above predates WS27; see the updated cells. |
 | groovy | ✅ `locals::collect_groovy` (WS27, 0.11.1) | ✅ param → `shadowed-by-local` (m07/groovy) | — | ⬜ | — (closures are not callables) | ⬜ | — | ⬜ no class scoping of bare calls | — | — | No locals; closure-variable calls misfiled as external **0.13.3:** the 0.11.0 note above predates WS27; see the updated cells. |
 | julia | ✅ `locals::collect_julia` (WS27, 0.11.1) | ✅ param → `shadowed-by-local` (m07/julia) | — | ⬜ | 🟡 (shared rule) | ⬜ | — | ⬜ module boundaries ignored | — | ⬜ | Parameters do not shadow, giving false **high** edges **0.13.3:** the 0.11.0 note above predates WS27; see the updated cells. |
@@ -118,6 +120,8 @@ Columns:
 | openapi | — | — | — | — | — | — | — | — | — | — | Same-file duplicate names fall through to global medium |
 | asyncapi | — | — | — | — | — | — | — | — | — | — | `$ref`s outside every def are unattributed |
 | lean | 🟡 declaration binders only (lean.rs:396-429) | 🟡 `let`/`fun`/`match` binders → external, no wrong edge | — | — | — (nested defs not extracted) | — | — | 🟡 namespace prefixes; `section variable` not modelled | — | — | `fun`/`let`/`have` binders untracked |
+| apex | ⬜ | — (a local cannot be called bare) | ❔ | — | — (no nested functions) | — | — | — | — | — | Extracted by the Java walker, so it has Java's (absent) locals table; receiver-head locals unverified |
+| sql | ⬜ | — (a variable cannot be called) | — | — | — | — | — | — | — | — | Procedure variables are not recorded; calls bind by name, case-insensitively when one spelling matches (`plugins::sql::settle_case`) |
 
 ## Parity gaps
 

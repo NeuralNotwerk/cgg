@@ -1,6 +1,6 @@
 # clojure
 
-> Revised 2026-11-25 against cgg 0.13.3: name metadata, protocol/type methods, multimethods, `letfn`, `#_`, `#(…)`, value references, the locals table, `:refer` scoping, `import-vars`, schema `defn`s and external-contract roots now work, so the stale gaps, fixture results and scorecard were corrected. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): keyword flags in name metadata are attributes, so ClojureScript `^:export` functions are `cljs-export` entries and shadow-cljs reload hooks are roots, re-frame registrations enumerate, `#'f` is noted as a value reference rather than unscreened reflection, and the both-branches `#?` edges were re-confirmed. Revised 2026-11-25 against cgg 0.13.3: name metadata, protocol/type methods, multimethods, `letfn`, `#_`, `#(…)`, value references, the locals table, `:refer` scoping, `import-vars`, schema `defn`s and external-contract roots now work, so the stale gaps, fixture results and scorecard were corrected. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Clojure plugin (`ClojurePlugin`, `crates/cgg-lang/src/plugins/clojure.rs`, 2,450 lines including inline tests at 0.13.3) parses Clojure, ClojureScript and `.cljc`/`.edn` files with the crates.io grammar `tree-sitter-clojure-orchard`. The workspace pins `"0.2"` (Cargo.toml:90), resolved to 0.2.5 (Cargo.lock:1448-1449), and the plugin uses `tree_sitter_clojure_orchard::LANGUAGE` (clojure.rs:21-23). Nothing is vendored.
 
@@ -35,7 +35,7 @@ Fixtures cited below live under `<scratch>/parity/clojure/` (p1 … p5). Each wa
 ## 02. Callables extracted
 
 - **13 `def*` heads become callables** (`is_defn_form`, clojure.rs:101-123): `defn`, `defn-`, `defmacro`, `defmacro-`, `def`, `defonce`, `defprotocol`, `definterface`, `deftype`, `defrecord`, `defstruct`, `defmulti`, `defmethod`. The test `every_def_form_is_recognised` (clojure.rs:525-550) checks 12 of the 13; `defmacro-` is not exercised.
-  - All of them get `DefVariant::FreeFunction`, so JSON `kind` is `function`. `defmacro`/`defmacro-` carry the `macro` attribute, `defmulti` the `multimethod:<qn>` attribute. A `def` of a non-function (`(def ^:dynamic *dyn* 1)`, `(def handler-val inner)`) is still a "callable" (p1).
+  - All of them get `DefVariant::FreeFunction`, so JSON `kind` is `function`. `defmacro`/`defmacro-` carry the `macro` attribute, `defmulti` the `multimethod:<qn>` attribute. Since 0.14.0 keyword flags in the name's metadata (`^:export`, `^:dev/after-load`, `^{:export true}`) are attributes too (`name_metadata_flags`; test `name_metadata_flags_are_attributes`): `(defn ^:export init! …)` carries `export`. A type hint and a `false` flag are not. A `def` of a non-function (`(def ^:dynamic *dyn* 1)`, `(def handler-val inner)`) is still a "callable" (p1).
   - The span covers the whole form (test `definition_spans_cover_the_whole_form`, clojure.rs:645-661).
   - `signature_hint` = `extract_signature(form text)` (plugins.rs:74). For Clojure that is usually the entire form, because no `{` appears at depth 0. Example from p1: `"(defn run [] (u/helper 1) …)"`.
 - **Qualified name** = `<ns>/<name>` when an `ns` form came earlier in the file, otherwise the bare name (`qn`, clojure.rs:57-63). Tests: `the_namespace_qualifies_every_definition`, `without_a_namespace_the_bare_name_is_used`.
@@ -52,7 +52,7 @@ Fixtures cited below live under `<scratch>/parity/clojure/` (p1 … p5). Each wa
   - **Multi-arity `defn`** (`(defn multi ([] …) ([x] …))`) is ONE callable. Arities are not split and no arity is recorded (p1 `app.core/multi`, one node).
   - **Not definitions at all:** `extend` (the map form), `gen-class` methods, `fn` / `#(…)` lambdas, `deftest`, `defspec`, `defroutes`, `s/fdef`/`s/def` (spec), `declare`, and any user `def*` macro whose namespace is not settled as a `defn` macro (`defn-traced`, `defsc`, …). `deftest` is named explicitly as missing in the `clojure-test` rule gap (rules.rs:3590).
   - **Quoted templates.** A `defn` whose name is unquoted (`~n`, `~(symbol …)`, an `unquoting_lit`) is skipped (test `unquoted_defn_names_are_not_definitions`). A quoted `` `(defn literal-name …) `` inside a macro body would still be a definition (unverified).
-  - **Synthetic route handlers.** `handler_at_<line>` is a `NamedClosure` with attribute `synthetic`, covered in §10.
+  - **Synthetic route handlers.** `handler_at_<line>` is a `NamedClosure` with attribute `synthetic`, covered in §10. Since 0.14.0 a leading keyword id also routes an inline `(fn …)` (re-frame `(reg-event-db ::save (fn …))` → `handler_at_<line>`), except on a `clojure.core` verb.
 
 ## 03. Call-site forms
 
@@ -142,16 +142,17 @@ Fixtures cited below live under `<scratch>/parity/clojure/` (p1 … p5). Each wa
 
 ## 09. FFI & cross-language links
 
-- **None.** `ffi.rs` has no Clojure handling. Java interop calls, `gen-class` exports and ClojureScript `js/` calls all go `<external>`. `^:export` metadata is stripped from the name but is not an attribute or a root.
+- **No linking.** `ffi.rs` has no Clojure handling. Java interop calls, `gen-class` exports and ClojureScript `js/` calls all go `<external>`.
+- **`^:export` functions are `cljs-export` entries** (kind `ffi`, attribute `export`, the marker is the evidence; since 0.14.0). Fixture 0.15.1: `<framework-entry>::ffi::cljs-export::app.ui/start`. `gen-class` is still unread.
 - **Descriptor links** (protobuf rpc → host): no Clojure host binding.
 - **Markup code-behind:** not applicable.
 
 ## 10. Frameworks & entry points
 
-Six rules carry `language: "clojure"` (rules.rs:3482-3592). No multi-language rule names Clojure.
+Nine rules carry `language: "clojure"` (rules.rs:8821-8988 at 0.15.1). No multi-language rule names Clojure.
 
 - **`compojure`**, kind `Network`, `detect: ["compojure"]`, registrars `get post put patch delete head options any context defroutes` (rules.rs:3482).
-  - Since 0.11.1 a registrar verb that is also a `clojure.core` function (`get`), written without a route string, captures nothing (test `a_core_get_without_a_route_captures_no_handler`). This is the only enumerating rule. `app-metabase-compojure` in benchmark.sh:200 is the verified app.
+  - Since 0.11.1 a registrar verb that is also a `clojure.core` function (`get`), written without a route string, captures nothing (test `a_core_get_without_a_route_captures_no_handler`). `app-metabase-compojure` in benchmark.sh:202 is the verified app. re-frame, `cljs-export` and `shadow-cljs-hooks` (below) enumerate or root too.
   - **Registrar capture** (`record_registrar`, clojure.rs:291-410). It is gated on `ctx.is_registrar_verb(last_segment(head))`. The builtin verbs are per language (lib.rs:110-130, 202-235) and also match case-insensitively, so `GET` matches. `compojure.core/GET` reduces to `GET` (test `a_namespaced_operator_reduces_to_its_verb`).
     - A **leading** `str_lit` is the route. A non-leading string never is: `(get m "k")` stays a map lookup (test `a_map_lookup_does_not_mint_a_handler`).
     - With a route present, slot 1 is the request binding and is skipped (test `the_request_binding_slot_is_not_a_handler`).
@@ -167,9 +168,12 @@ Six rules carry `language: "clojure"` (rules.rs:3482-3592). No multi-language ru
 - **`pedestal`**, `Network`, `detect: ["io.pedestal"]`, gap rule: routes are data (rules.rs:3315-3330).
 - **`reitit`**, `Network`, `detect: ["reitit"]`, gap rule: `:handler` values sit inside literals (rules.rs:3332-3347).
 - **`clojure-test`**, `Test`, `detect: ["clojure.test"]`, gap rule (rules.rs:3349-3367), covered in §11.
+- **`re-frame`** (since 0.14.0), `Lifecycle`, node, `detect: ["re-frame"]`, registrars `reg-event-db`, `reg-event-fx`, `reg-event-ctx`, `reg-sub`, `reg-sub-raw`, `reg-fx`, `reg-cofx`, `reg-global-interceptor`. The keyword id is the route; an inline `(fn …)` handler is minted `handler_at_<line>`. Fixture 0.15.1: `<framework-entry>::lifecycle::re-frame::reg-event-db(":init") -> app.ui/handle-init`.
+- **`cljs-export`** (since 0.14.0), `Ffi`, node, attribute `export` (from `^:export` metadata); no `detect` (the marker is the evidence). §09.
+- **`shadow-cljs-hooks`** (since 0.14.0), `Lifecycle`, root marks only (`node: false`), attributes `dev/after-load`, `dev/before-load`, `dev/after-load-async`, `dev/before-load-async`. Fixture 0.15.1: `app.ui/reload` rooted `shadow-cljs-hooks:attribute`.
 - **Detection** matches the `detect` prefixes against import paths. The test `crates/cgg/tests/detect_prefixes.rs:47` writes `(ns m (:require [<prefix>]))` for each Clojure rule and asserts that it is detected.
-- **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `observer_types`, `base_types`, `attributes`, `methods`: none for Clojure.** The plugin emits no attributes for them to match.
-- **Missing frameworks with no rule at all** (from catalogue knowledge; none appear in rules.rs): Integrant/Component/Mount lifecycle, re-frame (`reg-event-fx` / `reg-sub`), core.async `go` blocks, Luminus, Yada, Liberator, Duct.
+- **Attribute rules:** `cljs-export` and `shadow-cljs-hooks`, matched against the attributes the plugin records from `^:` metadata (§02). **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `observer_types`, `base_types`, `methods`: none for Clojure.**
+- **Missing frameworks with no rule at all** (from catalogue knowledge; none appear in rules.rs): Integrant/Component/Mount lifecycle, core.async `go` blocks, Luminus, Yada, Liberator, Duct.
 
 ## 11. Test harness entries
 
@@ -187,10 +191,10 @@ Six rules carry `language: "clojure"` (rules.rs:3482-3592). No multi-language ru
   - `builtin:main` for a fn named `main` (UNIVERSAL_ENTRY, roots.rs:19).
   - `builtin:test-name` for `test_*` / `Test*`.
   - `toplevel:invocation` for any name called outside every callable; a top-level `(alias/f)` or `#'alias/f` roots exactly that var, through aliases and re-exports. 0.13.3 p1: `inner` is a root through the `deftest` body.
-  - `framework:entry-node` for Compojure entries.
+  - `framework:entry-node` for Compojure, re-frame and `cljs-export` entries; `framework:rule` for `shadow-cljs-hooks`.
   - `clojure:external-contract` for a method implementing a protocol or interface the tree does not declare, and a `defmethod` of a multimethod the tree does not declare. 0.13.3 p2: `a.m/Runnable.run` (`reify Runnable`) and `a.m/print-method[String]` are roots.
 - **`-main` is not a root.** Clojure's `:gen-class` entry `-main` is reported as a `medium` finding (0.13.3 p1 `app.core/-main`). `LANG_ENTRY` has no Clojure row, and `LIFECYCLE` has none either.
-- **Not roots:** `^:export` (cljs) functions and `deftest`s (they are not callables). Protocol implementations and `defmethod`s of in-tree contracts are reached through the dispatch fan-out, and values (`(def handler-val inner)`, `(map f xs)`) are reference edges under `--dead-code`.
+- **Not roots:** `deftest`s (they are not callables). ClojureScript `^:export` functions are entry-node roots (`cljs-export`, §10) and shadow-cljs reload hooks are rule roots since 0.14.0. Protocol implementations and `defmethod`s of in-tree contracts are reached through the dispatch fan-out, and values (`(def handler-val inner)`, `(map f xs)`) are reference edges under `--dead-code`.
 - **Exports: none** (`exports: false`), so there is no `ExportedApi` root.
 - **Confidence caps.** `implements-external-contract` is never applied (outside contracts are roots instead, above). `macro-generated` never applies (no `macro:` tags). The `reflection` cap never applies (no dynuse, §15).
 - **Unresolved-doubt handling** is generic: p1 findings whose name matches an unresolved bare call (`hidden`, `y`) carry `name-matches-unresolved-site`.
@@ -210,9 +214,9 @@ Six rules carry `language: "clojure"` (rules.rs:3482-3592). No multi-language ru
   - Intra-file single-candidate bare calls (`run -> inner`, `-main -> run`), including a protocol var call to its declaration and a multimethod call to its `defmulti`.
   - Alias and fully-qualified calls (`u/helper`, `app.util/helper`) and `:refer`'d bare calls (`w`).
 - **`low`** is used for framework-entry edges, dispatch fan-out and exit nodes.
-- **False `high` edges still observed** at 0.13.3:
+- **False `high` edges still observed** at 0.13.3 and 0.15.1:
   - `(comment (inner 1))` (p1 L25);
-  - the both-branches `#?` edges (from the 0.11.0 audit; not re-run).
+  - the both-branches `#?` edges (confirmed at 0.15.1: `#?(:clj (inner 3) :cljs (inner 4))` gives two high edges).
 - The 0.11.0 false-`high` shapes for `#_`, `let` shadowing and un-referred bare calls are fixed (§03, §04, §07).
 - **Mermaid** prefixes `?` on arrows with no `high` site.
 - **No `CertainCtx` / `OwnerFacts` paths** apply, because there are no typed receivers.
@@ -222,18 +226,18 @@ Six rules carry `language: "clojure"` (rules.rs:3482-3592). No multi-language ru
 - **None.** The plugin never calls `plugins/dynuse.rs` (no `clojure` match in dynuse.rs at 0.13.3). In p1:
   - `(resolve 'app.util/unused-pub)` → only a stdlib `resolve` edge. The quoted symbol is not a value (quoted data is skipped) and does not mark the var live.
   - `requiring-resolve` → external (0.11.0 audit).
-- **`ns-resolve`, `find-var`, `var-get`, `#'var`, `eval`, `load-file`, `load-string` and `(apply (symbol …))`**: no screen and no cap. `DYN_MODULE_LOADERS` is `["require", "importScripts", "import_module"]` (cgg-core/src/facts.rs:165), but it applies only through dynuse, which Clojure does not use.
+- **`ns-resolve`, `find-var`, `var-get`, `eval`, `load-file`, `load-string` and `(apply (symbol …))`**: no screen and no cap. (`#'f` is not reflection: it is a value reference, §03, and roots `f`; fixture 0.15.1: `(#'by-var)` leaves `by-var` unreported, `(resolve 'a.core/by-resolve)` still reported.) `DYN_MODULE_LOADERS` is `["require", "importScripts", "import_module"]` (cgg-core/src/facts.rs:165), but it applies only through dynuse, which Clojure does not use.
 
 ## 16. Known gaps & limitations
 
 - **Framework gap strings** (rules.rs): ring, http-kit, pedestal, reitit, clojure-test (rules.rs:3590: "the Clojure plugin does not treat `deftest` as a definition at all").
 - **Fixed since the 0.11.0 audit** (re-checked with 0.13.3 fixtures p1/p2): name metadata in callable names; protocol/interface/type/`reify`/`extend-*` members (now methods, with dispatch fan-out); value references; the locals table; `#_` discards; `#(…)` bodies; `letfn` functions; multimethods sharing one qn; `:refer` scoping and the wrong hyphenated-namespace fan-out.
-- **Gaps and bugs still confirmed at 0.13.3:**
+- **Gaps and bugs still confirmed at 0.13.3** (re-run at 0.15.1: items 1-4, 6-8 and 10 still hold; item 5 partly closed):
   1. `defn-` / `^:private` visibility is not recorded, and there is no dispatch capability, so the language is `degraded` and every dead-code finding is capped at medium.
   2. `(comment …)` bodies produce false edges.
   3. Not understood: prefix lists, `:as-alias`, top-level `(require …)`, and stdlib aliases (`s/join`).
   4. With `--include-external`, a resolved alias call also emits an `<external>` exit edge.
-  5. `deftest`/`defspec` are not callables, and `-main` and `^:export` are not roots.
+  5. `deftest`/`defspec` are not callables, and `-main` is not a root. ClojureScript `^:export` functions are `cljs-export` entries since 0.14.0.
   6. Redefinitions are `ambiguous-in-file`, with no last-def-wins.
   7. No reflection screening for `resolve` / `requiring-resolve` / `ns-resolve`.
   8. `.edn` data files are parsed as code. `.bb` files and the `bb` shebang are not detected.
@@ -255,11 +259,11 @@ Six rules carry `language: "clojure"` (rules.rs:3482-3592). No multi-language ru
 | 06. Inheritance, dispatch & overloading | partial | protocol and multimethod dispatch fan-out by attribute (`--dynamic-dispatch`); no arity narrowing |
 | 07. Scoping & shadowing | partial | plugin-built locals table (`binding_spans`); `letfn` lexical visibility; no positional shadowing |
 | 08. Macros, preprocessor & codegen | minimal | defmacro is a callable (`macro` attr); `~name` templates skipped; no expansion, no `macro:` tags, no name_mentions |
-| 09. FFI & cross-language links | none | Java/JS interop all external; no ffi or descriptor links |
-| 10. Frameworks & entry points | partial | compojure enumerates (registrar capture + inline handler synthesis); ring/http-kit/pedestal/reitit are detect-only gaps |
+| 09. FFI & cross-language links | minimal | Java/JS interop all external; no ffi or descriptor links; `^:export` functions are `cljs-export` entries |
+| 10. Frameworks & entry points | partial | compojure and re-frame enumerate (registrar capture + inline handler synthesis); `^:export` and shadow-cljs hooks root; ring/http-kit/pedestal/reitit are detect-only gaps |
 | 11. Test harness entries | none | clojure-test is a gap rule; deftest not a callable; only `test_`/`Test` name roots |
-| 12. Dead-code analysis | partial | class degraded (no visibility, no dispatch capability), all findings medium; external-contract and top-level alias roots; `-main`/`^:export` not roots |
+| 12. Dead-code analysis | partial | class degraded (no visibility, no dispatch capability), all findings medium; external-contract and top-level alias roots, `^:export` entries; `-main` not a root |
 | 13. Builtins & stdlib tables | partial | 367-name clojure.txt incl. special forms; alias entries keyed by conventional alias only (`str/`, `io/`, `walk/`) |
 | 14. Confidence & certainty | partial | high for intra-file unique, exact alias and `:refer` calls; `comment` bodies still give false highs |
 | 15. Dynamic use & reflection | none | no dynuse; resolve/requiring-resolve/ns-resolve unscreened |
-| 16. Known gaps & limitations | n/a | 10 gaps confirmed at 0.13.3; 5 framework gap strings; no ignored tests |
+| 16. Known gaps & limitations | n/a | 10 gaps listed, 9 still open at 0.15.1 (item 5 partly closed); 5 framework gap strings; no ignored tests |

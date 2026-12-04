@@ -1,260 +1,12 @@
-# cgg: framework and language coverage work items
+# Regression repositories for the 0.15.0 stacks
 
-Received 2026-12-01; tracked from `BACKLOG.md` ("Framework and language
-coverage work items (2026-12-01)"), where each item's status lives.
-
-Source: cgg 0.14.1 run with `--framework-coverage --externals=all
---module-scope-calls --property-edges` over a corpus of enterprise web services
-and front ends (Java, TypeScript/JavaScript, C#, Python, Salesforce, SQL). Each
-item below is a gap seen in real code, where the gap hid either the changed code
-or its network entry point.
-
-Ground rules:
-
-- Write every fixture from scratch. Small and synthetic, one shape per fixture.
-- Each entry rule needs a fixture that pins a positive (entry minted with the
-  right kind) and a negative (look-alike code without the marker gets no entry).
-- New edges default to the confidence level their evidence supports.
-  Config-derived and name-derived links are `low` and tagged.
-- Keep the coverage table honest. Anything detected but not enumerated stays
-  under "seen, no rules" with a gap note.
-- A graph-changing default must be opt-in or byte-identical when off, as with
-  existing flags.
-
-Priority order: P0 items hide whole files or every network entry of an app; P1
-items remove large edge sets or entry kinds; P2 are refinements. Every item has
-public test repos, a measured 0.14.1 baseline and expected results in the last
-section.
-
-## P0-1. JSP and JSP tag files (.jsp, .jspf, .tag, .tagx)
-
-Today these are skipped as unknown extensions, and in Java web apps the views
-are where output encoding happens.
-
-- Extract `<% %>`, `<%= %>`, `<%! %>` as Java code (same approach as `.ipynb`
-  extraction: per-file synthetic callable, real line numbers).
-- Extract EL `${…}` / `#{…}`. Bean property reads resolve to getters, like
-  `--property-edges`.
-- Edges:
-  - `<%@ include file>`, `<jsp:include page>`, `<c:import url>` → included
-    file;
-  - custom tag `<p:name>` → `WEB-INF/tags/name.tag` (via
-    `<%@ taglib tagdir>`) or the TLD `<tag-class>` handler (`doTag`,
-    `doStartTag`, `doEndTag`).
-- Node attribute: mark output sites that are not encoded (`<%= %>`, bare `${}`
-  in HTML context, outside `<c:out>` / `fn:escapeXml`). Metadata only; no taint
-  claim.
-- Same machinery should then cover ERB, EEx and Jinja (already in BACKLOG as
-  P2; raise it).
-
-## P0-2. Salesforce: Apex, Visualforce, Aura, LWC
-
-A Salesforce repo currently analyzes zero server-side files.
-
-- Language plugin for Apex `.cls` and `.trigger`. Evaluate the community
-  tree-sitter-sfapex grammar (license, coverage of SOQL/SOSL blocks).
-- Entry rules:
-  - network: `@AuraEnabled`, `@RemoteAction`, `@RestResource` classes with
-    `@HttpGet/@HttpPost/@HttpPut/@HttpPatch/@HttpDelete`, `webservice`
-    methods, `@InvocableMethod`;
-  - lifecycle (data-event): `trigger T on Obj (before insert, after update, …)`;
-  - queue/schedule: `@future`, `Queueable.execute`, `Database.Batchable`
-    `start/execute/finish`, `Schedulable.execute`;
-  - Visualforce `<apex:page controller="C" extensions="E" action="{!m}">` and
-    `<apex:component controller>`: the controller constructor and every
-    `{!method}` action are network entries.
-- Cross-language edges:
-  - LWC `import m from '@salesforce/apex/Class.method'` → Apex method;
-  - Aura `component.get("c.method")` → `@AuraEnabled` method;
-  - Aura markup `{!c.handler}` → `*Controller.js` → `*Helper.js`;
-  - LWC template `onclick={handler}` → component class method (kind ui);
-  - `@wire(apexMethod)` → Apex method.
-- Node attribute on Apex classes: `with sharing` / `without sharing` /
-  `inherited sharing` / unspecified. It is authorization context.
-
-## P0-3. Classic ASP.NET MVC 5 / Web API 2
-
-`aspnet-mvc` detects only `Microsoft.AspNetCore*`, so .NET Framework apps get
-no network entries.
-
-- Add `System.Web.Mvc` and `System.Web.Http` to detect; add `ApiController` and
-  `AsyncController` to base types. Existing attributes (`HttpGet`, `Route`, …)
-  then apply. Public action methods on a `Controller` subclass are entries even
-  without attributes (convention routing).
-- Razor `.cshtml`: extract `@{ }`, `@expr`, `@functions`; `@Html.Raw(…)` is an
-  unencoded-output attribute.
-- `return View("Name")` / `View()` → `Views/<Controller>/<Name|Action>.cshtml`
-  edge (low confidence).
-- Autofac / Unity / Ninject registrations as DI edges (P2).
-
-## P3-0. Document user rules for private RPC frameworks (no code change)
-
-Already works in 0.14.1 (verified with a synthetic fixture): a
-`cgg-deadcode.toml` `[[framework]]` rule covers all three common in-house RPC
-shapes:
-
-- `attributes = ["Operation"]`: an operation annotation on a method;
-- `base_types = ["Abstract*Activity"]`, `methods = ["enact"]`: an override of
-  an out-of-tree generated base, with glob matching;
-- `base_types = ["Handler"]`, `methods = ["before", "after"]`: request-pipeline
-  interceptors.
-
-Action: add this as a worked example in `skills/cgg-frameworks/SKILL.md`, and
-suggest `kind = "network"` for interceptors that run on every request.
-Optional: a `pipeline` trust kind.
-
-## P1-1. Lombok-synthesized members (Java)
-
-Lombok-generated accessors do not exist in source, so calls to them are
-unresolved. In Lombok-heavy services this is the largest single source of Java
-unresolved calls (one `@Data` class alone: about 2,000 call sites).
-
-- Synthesize `synthetic` callables (never dead-code candidates) for:
-  - `@Getter` / `@Setter` (class and field level), `@Data`, `@Value`;
-  - `@Builder` (`builder()`, `Builder.<field>()`, `build()`), `@SuperBuilder`,
-    `toBuilder = true`;
-  - `@With` (`with<Field>`), `@Accessors(fluent = true)` naming;
-  - `@NoArgsConstructor` / `@AllArgsConstructor` / `@RequiredArgsConstructor`,
-    `@ToString`, `@EqualsAndHashCode`, `@Delegate`.
-- `@AllArgsConstructor(onConstructor = @__(@Inject))` (and `onConstructor_`)
-  carries an injection marker that the JSR-330 rule should see.
-- Same idea, smaller: Kotlin data classes, C# auto-properties, Java records
-  (check whether they already work).
-
-## P1-2. Lambda handlers named in deploy config
-
-The TS/JS `aws-lambda` rule binds only `handler` / `lambdaHandler` names. Real
-names live in templates cgg reads for CDK but not for CloudFormation/SAM.
-
-- Read `AWS::Lambda::Function` and `AWS::Serverless::Function` `Handler:`
-  (`path/file.export`, Java `pkg.Class::method`, Python `module.func`) in
-  `.yaml/.yml/.json` templates, and `serverless.yml` `functions.*.handler`.
-- Kind from the event source when declared (`Events:` Api/HttpApi → network;
-  SQS/SNS/Kinesis/DynamoDB/EventBridge → queue; Schedule → schedule); otherwise
-  network with a gap note.
-- `aws-serverless-express` / `@vendia/serverless-express` /
-  `serverless-http` wrapping an Express app: the Express routes are the
-  entries.
-
-## P1-3. Spring MVC dispatch edges (no call expression exists)
-
-- Controller → view: `return "name"`, `new ModelAndView("name")`,
-  `setViewName("name")`, resolved through `InternalResourceViewResolver`
-  prefix/suffix (Java config or XML) to a JSP/Thymeleaf file. Low confidence.
-- Exception → handler: `throw new X` in code reachable from an entry →
-  `@ExceptionHandler(X.class)` methods (same controller or
-  `@ControllerAdvice`), and `web.xml <error-page><exception-type|error-code>` →
-  the error view. The common miss: a message built from request data reaches an
-  error page that renders it unencoded.
-- Read Spring XML (`<bean class>`, `<context:component-scan>`,
-  `<mvc:annotation-driven>`, `<mvc:interceptors>`) and `web.xml`
-  (`<servlet-class>`, `<filter-class>`, `<url-pattern>`). The servlet base-type
-  rule finds the class today; the mapping adds the route and catches XML-only
-  servlets and filters.
-
-## P1-4. AWS Systems Manager documents
-
-Automation and Command documents (YAML/JSON) embed scripts that are only
-reachable through document parameters.
-
-- Detect by `schemaVersion` plus `mainSteps` / `runtimeConfig`.
-- Extract `aws:executeScript` `Script:` as Python or PowerShell, with
-  `Handler:` naming the entry function; extract `aws:runShellScript` /
-  `aws:runPowerShellScript` `commands:` as shell.
-- Each document is an entry whose `parameters` are caller-supplied (network /
-  untrusted). `{{ Param }}` interpolation into a script or command is an edge
-  from the entry to that step, and is worth an attribute (command built from a
-  parameter).
-- `aws:invokeLambdaFunction`, `aws:executeAwsApi`, `aws:executeAutomation` →
-  externals.
-
-## P1-5. SQL procedural code (Db2 SQL PL first, then PL/pgSQL, T-SQL)
-
-Stored procedures (e.g. `.sqlsp`, `.sql`, `.db2`) are skipped.
-
-- Callables from `CREATE [OR REPLACE] PROCEDURE | FUNCTION`.
-- Edges from `CALL proc(...)` and function invocations.
-- Attributes on dynamic SQL: `EXECUTE IMMEDIATE`, `PREPARE … FROM`,
-  string-built statements; and on administrative command calls
-  (`SYSPROC.ADMIN_CMD`, shell-outs).
-- Shell callers (`db2 -tvf file`, `db2 "CALL …"`, `psql -f`, `sqlcmd -i`) →
-  process externals pointing at the SQL file or procedure.
-
-## P1-6. AngularJS 1.x
-
-The `angular` rule detects only `@angular/core`.
-
-- New rule detecting `angular` / `angular.module(`. Registrars: `.controller`,
-  `.directive`, `.component`, `.factory`, `.service`, `.provider`, `.filter`,
-  `.config`, `.run`, plus `$routeProvider.when` / `$stateProvider.state`
-  (`controller:`, `templateUrl:`).
-- String-named DI: `['$http', 'Svc', function ($http, Svc) {…}]`, `$inject`
-  arrays and bare parameter names → the registered service (low confidence).
-- Templates (HTML, HAML, Pug): `ng-click`, `ng-submit`, `ng-change`, `ng-init`
-  → scope or controller-as method (kind ui). `ng-bind-html` and `{{ }}` with
-  `$sce.trustAsHtml` are output attributes. Adding HAML/Pug extraction helps
-  Rails front ends too.
-
-## P2-1. React function components
-
-Only class lifecycle is recognised; most React code is function components.
-
-- JSX `<Comp …/>` → component function edge (if not already emitted).
-- `on*={fn}` props → reference edge (kind ui).
-- Hooks: `useEffect(fn)` / `useCallback(fn)` bodies attached to the component.
-- Attributes: `dangerouslySetInnerHTML`, `innerHTML =`, `insertAdjacentHTML`,
-  `document.write`.
-
-## P2-2. Shared-state edges (writer → reader of the same key)
-
-Code linked only through a store has no call edge, so the consumer of written
-data is never in view.
-
-- react-query / TanStack Query: `setQueryData(key)` and
-  `invalidateQueries(key)` → `useQuery(key)` readers, matched on literal or
-  constant keys.
-- Redux: `dispatch({type})` / action creators → reducer `case type` and
-  `createSlice` reducers; `connect(mapStateToProps)` / `useSelector` →
-  component.
-- redux-saga: `takeEvery/takeLatest/takeLeading(type, saga)` as registrar plus
-  a type link.
-- Tag as `reference`, low confidence, opt-in flag.
-
-## P2-3. Smaller items
-
-- Starlette `Route(path, endpoint=f)`, `Mount`, `WebSocketRoute` (currently
-  "seen, no rules").
-- Tornado `RequestHandler` verb methods; Jupyter server extension
-  `load_jupyter_server_extension` / `_load_jupyter_server_extension` and the
-  handlers it registers.
-- Next.js file-system routes (`pages/**`, `app/**/page.tsx`, `route.ts`,
-  `getServerSideProps`).
-- inversify `container.bind<T>(id).to(Impl)` → DI dispatch edges.
-- Java `static {}` and instance initializer blocks extracted as callables
-  (flagged as a gap in every Java tree).
-- Kotlin lambdas, coroutine bodies and value references (already disclosed).
-- GWT client `EntryPoint.onModuleLoad`, `@UiHandler`.
-
-## P3. Externals attribution
-
-Attributed share of external call sites was about 65% for Java/Kotlin and about
-56% for Python, but only 15-26% for JS/TS/C#. The shortfall is receiver typing,
-not missing libraries. Optional: read `package.json`, `.csproj`, `pom.xml` and
-`build.gradle` to confirm library identity (the report says manifests are not
-read).
-
-## Validation checklist for each item
-
-1. Synthetic fixture, positive and negative.
-2. Coverage table: framework moves from "seen, no rules" (or absent) to
-   "recognised" with the right kind.
-3. For language and template plugins: files move from `unknown-extension` to
-   analyzed, with correct line numbers on extracted code.
-4. Byte-identical output with the feature off, where it is behind a flag.
-5. Re-run on a few public repos that use the stack and check entries and edges
-   by hand.
-
-## Test repos: 0.14.1 baseline and expected results
+Pinned public repositories, with their 0.14.1 baselines and the results
+expected once each 0.15.0 stack (JSP and Spring dispatch, Salesforce,
+classic ASP.NET, user rules for private RPC, Lombok, deploy-config
+Lambda handlers, SSM documents, procedural SQL, AngularJS and HAML,
+React components and shared state) landed. Re-run them when changing
+any of those readers. The work items themselves shipped in 0.15.0
+(CHANGELOG); what remains is in `BACKLOG.md`.
 
 Baselines were measured with cgg 0.14.1:
 `cgg <path> -t json -o out.json --framework-coverage`. Commits are the
@@ -262,7 +14,7 @@ shallow-clone HEADs on 2026-12-01; pin them so the numbers reproduce.
 "Expected" is the acceptance target for the item. Where a count is given, treat
 it as a floor, not an exact match.
 
-### P0-1 JSP, and P1-3 Spring dispatch
+## P0-1 JSP, and P1-3 Spring dispatch
 
 Repo: <https://github.com/spring-petclinic/spring-framework-petclinic> @
 4ae5db929a
@@ -290,7 +42,7 @@ Repo: <https://github.com/spring-petclinic/spring-framework-petclinic> @
     → error view that renders the message unencoded;
   - `return "redirect:/owners/{ownerId}"` gets no view edge (negative case).
 
-### P0-2 Salesforce
+## P0-2 Salesforce
 
 Repos:
 
@@ -340,7 +92,7 @@ Expected:
   - the run completes within the usual cgg time envelope for a tree of about
     14k files.
 
-### P0-3 Classic ASP.NET
+## P0-3 Classic ASP.NET
 
 Repo: <https://github.com/dotnet-architecture/eShopModernizing> @ 63bc9ec441
 
@@ -365,7 +117,7 @@ Repo: <https://github.com/dotnet-architecture/eShopModernizing> @ 63bc9ec441
   - `return View()` in `CatalogController.Index` →
     `Views/Catalog/Index.cshtml`.
 
-### P3-0 User rules for private RPC frameworks
+## P3-0 User rules for private RPC frameworks
 
 No public repo; use the synthetic fixture. A `@Service`-annotated class with an
 `@Operation` method, a class extending `AbstractPutThingActivity` with `enact`,
@@ -378,7 +130,7 @@ three rules from P3-0, 0.14.1 produces:
 
 Keep this as a regression test once the doc example lands.
 
-### P1-1 Lombok
+## P1-1 Lombok
 
 Repo: <https://github.com/projectlombok/lombok> @ effbae9382, directories
 `test/transform/resource/before` and `test/transform/resource/after-delombok`.
@@ -401,7 +153,7 @@ with the generated members written out.
   `EqualsAndHashCode`, `GetterLazy` and `DelegateTypesAndExcludes`. Skip files
   that pin compiler error messages (those under `messages-*`).
 
-### P1-2 Lambda handlers in deploy config
+## P1-2 Lambda handlers in deploy config
 
 Repos:
 
@@ -439,7 +191,7 @@ Expected:
 - SAM Java `Handler: com.example.OrderConsumer::handleRequest` in
   `sqs-lambda-dynamodb/java/sam/template.yml` is a queue entry.
 
-### P1-4 SSM documents
+## P1-4 SSM documents
 
 Repos:
 
@@ -469,7 +221,7 @@ Expected:
   - `{{ LogLevel }}`, `{{ EnableCloudWatchUpload }}` and `{{ LogGroup }}` are
     flagged as parameter interpolation into a command.
 
-### P1-5 SQL procedural code
+## P1-5 SQL procedural code
 
 Repos:
 
@@ -496,7 +248,7 @@ Expected:
 - Stretch: `.sqc` embedded `EXEC SQL` blocks, mapping C hosts to procedures
   they `CALL`.
 
-### P1-6 AngularJS 1.x and HAML
+## P1-6 AngularJS 1.x and HAML
 
 Repos:
 
@@ -536,7 +288,7 @@ Expected:
   - `!=` lines (`views/report/_reports.haml:16`, `:43`) and `raw(...)` are
     flagged as unescaped output sites, while `=` lines are not.
 
-### P2-1 React function components, and P2-2 shared state
+## P2-1 React function components, and P2-2 shared state
 
 Repos:
 
@@ -574,7 +326,7 @@ Expected:
 - redux `examples/shopping-cart`: `dispatch(receiveProducts(products))` in
   `actions/index.js` → the reducer `case RECEIVE_PRODUCTS` in `reducers/`.
 
-### P2-3 Smaller items
+## P2-3 Smaller items
 
 Repos:
 
@@ -601,7 +353,7 @@ Repos:
   - Expected: no regression. Add `container.bind<T>(TYPES.X).to(Impl)` DI edges
     from injected interface calls to `Impl` (low confidence).
 
-### Running the corpus
+## Running the corpus
 
 Clone each repo at the pinned commit; sparse checkouts are fine for lombok,
 serverless-patterns, serverless/examples, sql-server-samples and redux. Run the

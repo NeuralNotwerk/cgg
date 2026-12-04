@@ -1,6 +1,8 @@
 # 14. Confidence & certainty
 
-> **Re-checked against 0.13.3 (2026-11-25).** Written against 0.11.0 (2026-10-17); line numbers refer to that snapshot. At 0.13.3 the false-`high` claims of 14 rows were re-run on new fixtures (`<scratch>/matrix-docs/m14/`): python, javascript, typescript, go, java, kotlin, c, cpp, csharp, bash, swift, scala, groovy and starlark. Each re-run cell names its fixture in the row's notes; the 0.11.0 note follows it. The column definitions were updated where the code changed (`OVERLOAD_ARITY_LANGS`, the locals languages, intra-file `weak_receiver_type`). Every other cell is unverified since 0.11.0; 0.11.1 (WS19, "confidence honesty") dropped 10,875 `high` edges across the corpus (CHANGELOG), so other rows' false-`high` claims may be stale too.
+> **Re-checked against 0.15.1 on 2026-12-04.** Re-run on fixtures under `target/scratch/matrix-audit/fx-14/<name>/` (`-t json -o`, printed by `fx-14/bin/show.py`): the HEUR cells of Rust, JS, TS, Swift, ObjC and Lean, the SCOPE/COPIES cells of R, Groovy, Julia, Fortran, Clojure, Haskell, Starlark, Solidity, Nix and CMake, the 0.15.1 typed field receivers (Dart, Scala, Groovy, Swift, PHP), Swift cross-file owners, the C++ namespace alias, F# `open` and the PowerShell cast. Apex and SQL (0.15.0) gained rows from fixture `fx-m0104-mx/apexsql/`. Still unverified: the Kivy row (owner score in `link_kivy_python`), the VHDL and AsyncAPI rows, Go INHER (consistent with fixture `goe/`, not proven for every shape), the Ruby PATH/TYPED, Lua, Zig, Elixir and Erlang `m:f` `high` paths, and every ❔ cell. All `cross_file.rs`/`intra_file.rs`/`type_hints.rs` line numbers below are 0.11.0 locations and have drifted, often by 500 lines or more (`cross_file.rs` is now ~16,800 lines); every cited symbol still exists (`CertainCtx` ~5064, `one_declaring_ancestor` ~5257, `super_owner_may_be_anonymous` ~5300, `OVERLOAD_ARITY_LANGS` `type_hints.rs:2622`).
+>
+> **Earlier: re-checked against 0.13.3 (2026-11-25).** Written against 0.11.0 (2026-10-17); line numbers refer to that snapshot. At 0.13.3 the false-`high` claims of 14 rows were re-run on new fixtures (`<scratch>/matrix-docs/m14/`): python, javascript, typescript, go, java, kotlin, c, cpp, csharp, bash, swift, scala, groovy and starlark. Each re-run cell names its fixture in the row's notes; the 0.11.0 note follows it. The column definitions were updated where the code changed (`OVERLOAD_ARITY_LANGS`, the locals languages, intra-file `weak_receiver_type`). Every other cell is unverified since 0.11.0; 0.11.1 (WS19, "confidence honesty") dropped 10,875 `high` edges across the corpus (CHANGELOG), so other rows' false-`high` claims may be stale too.
 
 Every edge cgg emits carries a confidence band: `high`, `medium` or `low`. `high` is meant to say "structurally certain": exactly one candidate, reached by a path the tree itself proves. That path can be an exact or import-anchored qualified name that only one callable carries, a receiver whose declared, cast or constructed type names exactly one owner, the caller's own class, an inherited member with one declaring ancestor, or an overload or clause set cut to one by arity. `medium` is any guess: by-name matching, duck fan-out, sets with several survivors, receivers whose type was itself guessed, and minified callers. `low` is reserved for opt-in guesses (`--guess-unique-names`) and synthetic edges: dynamic dispatch, framework entries, descriptor-to-host links, FFI name fallbacks and exit nodes. Mermaid adds a leading `?` to the label of any arrow with no `high` site. This category asks three things of each language:
 
@@ -15,14 +17,15 @@ The machinery is mostly shared:
 - Inherited members go through `one_declaring_ancestor` (`cross_file.rs:4654-4691`).
 - The `super` exception is `super_owner_may_be_anonymous` (`cross_file.rs:4697-4699`).
 - `qn_carries_module` is at `cross_file.rs:4772-4777`.
-- The intra-file linker has its own rule: a single candidate is **always** `high` (`crates/cgg-resolve/src/intra_file.rs:629-640`), and a same-name set is `high` only when arity or clauses cut it to one (`intra_file.rs:660-669`).
+- The intra-file linker has its own rule: a single candidate is `high` unless its receiver type was guessed (`weak_receiver_type`) or it is a nested definition not visible at the site (`lexically_hidden`), both `medium` (the single-candidate arm, `intra_file.rs` ~834-841 at 0.15.1); same-file C/C++/ObjC preprocessor alternatives bind each at `medium` (`PREPROC_ALTERNATIVE_LANGS`); and a same-name set is `high` only when arity or clauses cut it to one (`intra_file.rs:660-669`).
+- Under `--dead-code`, edges from sites inside unreachable regions (`cfg.rs`) are capped at `medium` before exit-node synthesis (`cgg_resolve::unreachable`).
 
 Per-language differences come from four sources:
 
 - what the plugin extracts (locals, types, arity);
 - which language-specific scope engine sets `module_certain` (`cross_file.rs:5400-5620`: modules.rs for JS/TS/Python/Go/Lua; libscope for Dart, Zig, Perl, Elixir and Scala; PhpIndex for PHP; dedicated arms for Clojure and Erlang);
 - the per-language arms of `CertainCtx::anchored` and `unique_owner_names`;
-- the generic bare-import arm (`cross_file.rs:2728-2736`), which does not consult `CertainCtx`.
+- the bare-import arm (`cross_file.rs:2728-2736` at 0.11.0), which instead of `CertainCtx` requires `import_binding_certain` since 0.11.1 (the copy is in the caller's include closure, or no other file carries its qn).
 
 ## Legend
 
@@ -42,7 +45,7 @@ Per-language differences come from four sources:
 | **PATH** | Cross-file `high` through an exact, import-anchored or module-anchored path (`module_certain`, `CertainCtx::path`) | `cross_file.rs:2722-2726`, `4488-4498`, the scope engines at `5400-5620`, `5766`, `5960-5967`, `6073-6272` |
 | **TYPED** | `high` through a typed receiver: declared parameter, local or field, cast, or construction naming one owner (`OwnerFacts` + `anchored`) | `cross_file.rs:4504-4518`, `4582-4651`, `6133-6141` |
 | **INHER** | `high` for an inherited member or `super` (`one_declaring_ancestor`, `bases_anchored`) | `cross_file.rs:4554-4565`, `4654-4691`, `4697-4699`, `6510-6640` |
-| **ARITY** | An overload or clause set cut to one by argument count → `high` | `type_hints.rs:1583` (`OVERLOAD_ARITY_LANGS` = java, scala, cpp at 0.11.0; at 0.13.3 also csharp, groovy, swift, kotlin, typescript, `type_hints.rs:2357`), `intra_file.rs:835-860`, `870-932`, `cross_file.rs:2611-2643`, `4811-4830` |
+| **ARITY** | An overload or clause set cut to one by argument count → `high` | `type_hints.rs:1583` (`OVERLOAD_ARITY_LANGS` = java, scala, cpp at 0.11.0; since 0.11.1 also csharp, groovy, swift, kotlin, typescript, `type_hints.rs:2622` at 0.15.1), `intra_file.rs:835-860`, `870-932`, `cross_file.rs:2611-2643`, `4811-4830` |
 | **COPIES** | Same-name copies (vendored, `#[cfg]`/build-tag/preprocessor twins, redefinitions) demote to `medium` or are refused, never `high` | `qn_collisions` `cross_file.rs:1009-1021` → `CertainCtx::path` |
 | **SCOPE** | No false `high` from scope blindness: params and locals shadowing a callable, out-of-scope nested defs, unimported modules, other classes' members | locals tables `crates/cgg-lang/src/locals.rs:380-393` (JS, TS, Python, Lua, Scala, Kotlin, Swift, Rust, Dart, OCaml, Zig only at 0.11.0; 0.11.1–0.13.x added Go, C#, C, C++, Groovy, R, Julia, Haskell, Clojure, Nix, Starlark, Solidity, F# and Fortran — `spec` and `collect` in `locals.rs`) |
 | **HEUR** | A receiver type that was only guessed (`weak_receiver_type`: name heuristic, return-type guess, file-wide last write) is never `high` | set in `type_hints.rs:805-811`, `853`, `865`, `943`; honoured cross-file (`cross_file.rs:2724`, `4489`, `5203`); **not** honoured intra-file (`intra_file.rs:638`) at 0.11.0; honoured by intra-file's single-candidate, overload and clause arms since 0.11.1 (CHANGELOG WS19; fixture `m14/py`) |
@@ -53,43 +56,43 @@ Per-language differences come from four sources:
 
 | Language | IF | PATH | TYPED | INHER | ARITY | COPIES | SCOPE | HEUR | LOWG | MARK | notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| rust | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | 🟡 | ✅ | ✅ | Crate-anchored `rust_owner_certain` (`cross_file.rs:4713-4770`). Guessed file-wide `let` types are weak (`type_hints.rs:807`) but still `high` intra-file. Pattern-bound, `Deref` and glob paths are always `medium` |
+| rust | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | ✅ | ✅ | ✅ | Crate-anchored `rust_owner_certain` (`cross_file.rs:4713-4770`). Guessed `let` types are weak and `medium` in both linkers (0.15.1 fixture `rs/`: `let k = make(); k.kw()` → `K::kw` medium). Pattern-bound, `Deref` and glob paths are always `medium` |
 | python | ✅ | ✅ | ✅ | ✅ | — | ❔ | ✅ | ✅ | ⬜ | ✅ | *0.13.3 (fixture `m14/py`): the name-heuristic `def f(k): k.kw()` now binds `K.kw` at `medium` — fixed in 0.11.1 (WS19: intra-file honours `weak_receiver_type`).* **Name-heuristic types reach `high` intra-file** (fixture `py/`: `def f(k): k.kw()` → `K.kw` high; doc fixtures f4-f6) |
 | kivy | 🟡 | — | 🟡 | — | — | 🟡 | 🟡 | — | ⬜ | ✅ | No `CertainCtx`; band comes from the owner score in `link_kivy_python` (`ffi.rs:381-428`). Owner matched by name only, and a name-only fallback binds unrelated classes |
-| javascript | ✅ | ✅ | ✅ | 🟡 | — | ❔ | ✅ | 🟡 | ⬜ | ✅ | *0.13.3 (fixture `m14/js`): `const x = new X(); x.m()` binds `X.m` at `high` with a same-named `Y.m` present — the construction types the local since 0.11.1 (WS23).* `const x = new X(); x.m()` is not a typing source (fixture `js2/` go2 fans out to `Other.run`). `anchored` requires the caller's file (`cross_file.rs:4605`). Cross-file `super` is `medium` |
-| typescript | ✅ | ✅ | ✅ | 🟡 | ✅ | ❔ | 🟡 | ⬜ | ⬜ | ✅ | *0.13.3 (fixtures `m14/ts`, `m14/ts2`): annotated and `new` locals bind `Svc.run` at `high` with `Other.run` present, and an overload set cut to one by arity is `high`; TypeScript is in `OVERLOAD_ARITY_LANGS` since 0.11.1.* **Annotated and `new` locals fan out** (fixtures `ts/` go4 `const t: Svc = new Svc()` and `ts3/` → 3 `medium` edges). Lowercase heuristic gives false `high` (doc f16). Overload sets always `medium` |
+| javascript | ✅ | ✅ | ✅ | 🟡 | — | ❔ | ✅ | ✅ | ⬜ | ✅ | *0.15.1 (fixture `jsh/`): `function f(base) { base.step(); }` binds `Base.step` at `medium` (weak heuristic).* *0.13.3 (fixture `m14/js`): `const x = new X(); x.m()` binds `X.m` at `high` with a same-named `Y.m` present — the construction types the local since 0.11.1 (WS23).* `const x = new X(); x.m()` is not a typing source (fixture `js2/` go2 fans out to `Other.run`). `anchored` requires the caller's file (`cross_file.rs:4605`). Cross-file `super` is `medium` |
+| typescript | ✅ | ✅ | ✅ | 🟡 | ✅ | ❔ | 🟡 | ✅ | ⬜ | ✅ | *0.15.1 (fixture `tsf/`): `this.<field>` typed since 0.15.0 (`this.s.run()` with `s: Svc` imported → `Svc.run` high cross-file); the lowercase heuristic is `medium` (typescript.md §14).* *0.13.3 (fixtures `m14/ts`, `m14/ts2`): annotated and `new` locals bind `Svc.run` at `high` with `Other.run` present, and an overload set cut to one by arity is `high`; TypeScript is in `OVERLOAD_ARITY_LANGS` since 0.11.1.* **Annotated and `new` locals fan out** (fixtures `ts/` go4 `const t: Svc = new Svc()` and `ts3/` → 3 `medium` edges). Lowercase heuristic gives false `high` (doc f16). Overload sets always `medium` |
 | go | ✅ | ✅ | ✅ | ⬜ | — | ✅ | ✅ | ⬜ | ⬜ | ✅ | *0.13.3 (fixture `m14/go`): a parameter and a `range` variable named like a package function are `shadowed-by-local` — Go has a locals table since 0.11.1 (WS27).* No locals table: param and range shadowing give false `high` (doc f10). File-wide `var` last write wins (f9). The `New*` heuristic is firm. Embedded promotion is never `high` |
 | java | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⬜ | ✅ | *0.13.3 (fixture `m14/jv`): cross-file arity-to-one is now `high` (`CertainCtx::path` treats a qualified name carried only within one file as one callee).* **Cross-file arity-to-one stays `medium`** (fixture `jv/`), because overloads share a QN in `qn_collisions` (`cross_file.rs:1013-1021`) and `CertainCtx::path` refuses |
 | kotlin | ✅ | ✅ | ✅ | 🟡 | ✅ | ❔ | ✅ | ❔ | ⬜ | ✅ | *0.13.3 (fixture `m14/kt`): `over(1)` binds the one-parameter overload at `high`; Kotlin is in `OVERLOAD_ARITY_LANGS` since 0.11.1.* `super` is never `high` (blanket `super_owner_may_be_anonymous`). Not in `OVERLOAD_ARITY_LANGS`: fixture `kt/` `over(1)` → both overloads `medium` |
-| c | ✅ | ✅ | — | — | — | 🟡 | ✅ | — | ⬜ | ✅ | *0.13.3 (fixture `m14/c`): a function-pointer parameter named like a function is `shadowed-by-local` (C locals since 0.11.1, `locals::collect_c`).* No locals: a function-pointer param named like an included function gives a false `high` (doc §07 f7). Preprocessor alternatives bind once at `high` (`cross_file.rs:7316-7360`) |
-| cpp | ✅ | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ | ❔ | ⬜ | ✅ | *0.13.3 (fixture `m14/cpp`): the function-pointer parameter shadow is `shadowed-by-local`.* No locals table: fn-pointer param false `high` (doc f11). Namespace-alias and static-field-chain calls are `medium`. Cross-file arity-to-one **is** `high` (fixture `cp/`) |
+| c | ✅ | ✅ | — | — | — | 🟡 | ✅ | — | ⬜ | ✅ | *0.13.3 (fixture `m14/c`): a function-pointer parameter named like a function is `shadowed-by-local` (C locals since 0.11.1, `locals::collect_c`).* No locals: a function-pointer param named like an included function gives a false `high` (doc §07 f7). Preprocessor alternatives in an included file bind once at `high` (`cross_file.rs:7316-7360`); in the caller's own file each binds at `medium` (`PREPROC_ALTERNATIVE_LANGS`) |
+| cpp | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❔ | ⬜ | ✅ | *0.13.3 (fixture `m14/cpp`): the function-pointer parameter shadow is `shadowed-by-local`.* No locals table: fn-pointer param false `high` (doc f11). Static-field-chain calls are `medium`; a namespace-alias call is `high` (0.15.1 fixture `cpa/`: `namespace d = lib::detail; d::util()` → `lib::detail::util` high). Cross-file arity-to-one **is** `high` (fixture `cp/`) |
 | csharp | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⬜ | ✅ | *0.13.3 (fixtures `m14/cs`, `m14/cs2`): `M(1)` binds the one-parameter overload at `high`, and an `Action Helper` parameter shadows `Helper()` (`shadowed-by-local`).* No arity narrowing (fixture `cs/`: `M(1)` → both overloads `medium`). Owner uniqueness is keyed per directory (`cross_file.rs:4415`), so namespace-narrowed singles stay `medium`. Delegate-shadow false `high` (doc f11b) |
 | bash | ✅ | ✅ | — | — | — | ✅ | — | — | ⬜ | ✅ | *0.13.3 (fixture `m14/sh`): `source ./b.sh` binds `b.sh:dup`, not the un-sourced `c.sh:dup` — fixed in 0.11.1 (WS19: include-style imports bind the copy the include names; a path several files share binds each at `medium`).* **The sourced-name `high` ignores copies**: fixture `sh2/` binds the *un-sourced* `c.sh:dup` at `high`, and renaming the file flips the target. Cause: bare-import arm `cross_file.rs:2728-2736` |
-| ruby | ✅ | 🟡 | 🟡 | ✅ | — | ⬜ | 🟡 | ❔ | ⬜ | ✅ | `require_relative` binds the non-required copy at `high` (doc p5). A reopened class binds a subclass method at `high` (p3). Only construction receivers are typed |
-| swift | ✅ | ⬜ | 🟡 | ✅ | ⬜ | ❔ | ✅ | ⬜ | ⬜ | ✅ | *0.13.3 (fixtures `m14/swift`, `m14/sw2`): `let engine = Motor(); engine.start()` now binds `Engine.start` at `medium`, not `high` — still the wrong target, because the construction `Motor()` does not type the local (with two `start`s and a neutral local name, both bind at `medium`).* **`let engine = Motor(); engine.start()` → `Engine.start` at `high`** (fixture `swift/`). Owner uniqueness per file, so cross-file static and construction calls are `medium` |
+| ruby | ✅ | 🟡 | 🟡 | ✅ | — | ✅ | 🟡 | ❔ | ⬜ | ✅ | *`require_relative` copies fixed in 0.11.1 (WS19).* A reopened class binds a subclass method at `high` (p3; 0.15.1 fixture `rb/`: `Shop::Base::again -> Shop::Derived::step` high). Only construction receivers are typed |
+| swift | ✅ | 🟡 | 🟡 | ✅ | ✅ | ❔ | ✅ | ✅ | ⬜ | ✅ | *0.15.1 (fixtures `sw/`, `swa/`, `sw2/`): a cross-file static or construction call (`Square.make()`, `Square(side: 1).cleanup()`) binds `high` when `Square` is declared in one file, `medium` when an `extension Square` puts members in another file (owner uniqueness is per file); `over(1)` binds one overload `high` (Swift is in `OVERLOAD_ARITY_LANGS`); a stored property with a declared type types `self.x.m()` (0.15.1), while an annotated local `let t: Svc = Svc(); t.run()` still fans out at `medium`.* *0.13.3 (fixtures `m14/swift`, `m14/sw2`): `let engine = Motor(); engine.start()` now binds `Engine.start` at `medium`, not `high` — still the wrong target, because the construction `Motor()` does not type the local (with two `start`s and a neutral local name, both bind at `medium`).* **`let engine = Motor(); engine.start()` → `Engine.start` at `high`** (fixture `swift/`). Owner uniqueness per file, so cross-file static and construction calls are `medium` |
 | lua | ✅ | ✅ | ⬜ | — | — | ❔ | 🟡 | — | ⬜ | ✅ | No typed-receiver path at all. Use-before-`local` mis-binding is `high` (doc §07) |
-| php | ✅ | ✅ | 🟡 | ⬜ | — | ✅ | 🟡 | — | ⬜ | ✅ | Inherited and trait hits are never certain (no `one_declaring_ancestor` arm, `libscope.rs:2059-2293`). Intra-file binds another class's method at `high` (doc p10). No duck fan-out |
-| dart | ✅ | ✅ | 🟡 | ✅ | — | ✅ | ✅ | ❔ | ⬜ | ✅ | Local and field receivers stay `medium` (doc f1 L55-57, f10). Extensions are `medium` |
-| scala | ✅ | 🟡 | 🟡 | 🟡 | ✅ | ❔ | 🟡 | ❔ | ⬜ | ✅ | *0.13.3 (fixture `m14/scala`): cross-file `A.over(1)` binds one overload at `high`.* `super` is never `high`. Cross-file arity-to-one is `medium` (fixture `sc2/`), while intra-file is `high` (fixture `sc/`). A bare call to another object's member is a false `high` (doc f5) |
+| php | ✅ | ✅ | 🟡 | ⬜ | — | ✅ | 🟡 | — | ⬜ | ✅ | `$this->field` receivers typed by a declared property bind `high` (0.15.1; fixture `php/`: `$this->h->help()` → `Helper.help` high cross-file). Inherited and trait hits are never certain (no `one_declaring_ancestor` arm, `libscope.rs:2059-2293`). Intra-file binds another class's method at `high` (doc p10). No duck fan-out |
+| dart | ✅ | ✅ | 🟡 | ✅ | — | ✅ | ✅ | ❔ | ⬜ | ✅ | Local receivers stay `medium`, even annotated ones (doc f10); field receivers are typed since 0.15.1 (fixture `dart/`: `s.run()` → `Svc.run` high). Extensions are `medium` |
+| scala | ✅ | 🟡 | 🟡 | 🟡 | ✅ | ❔ | 🟡 | ❔ | ⬜ | ✅ | *0.13.3 (fixture `m14/scala`): cross-file `A.over(1)` binds one overload at `high`.* `super` is never `high`. Cross-file arity-to-one is `medium` (fixture `sc2/`), while intra-file is `high` (fixture `sc/`). A bare call to another object's member is a false `high` (doc f5; still true at 0.15.1, fixture `sc/`). Class fields are typed since 0.15.1 (fixture `sc2/`: `val s2: Square` → `s2.area()` high); local `val`s stay `medium` |
 | hcl | 🟡 | ⬜ | — | — | — | — | ⬜ | — | ⬜ | ✅ | The only `high` path is a same-file label match, and it is always wrong (doc fixture c) |
 | zig | ✅ | ✅ | ✅ | — | — | ✅ | ✅ | ✅ | ⬜ | ✅ | Type-function results are `medium` (`libscope.rs:1765`). The name heuristics are skipped for Zig (`type_hints.rs:815-820`) |
-| objc | ✅ | 🟡 | 🟡 | ⬜ | — | ❔ | ❔ | ⬜ | ⬜ | ✅ | Declared pointer types (`Engine *e`) are ignored (doc §05 line 151). The lowercase heuristic gives `high` intra-file (doc f2). `super` is `medium` |
-| r | ✅ | 🟡 | — | — | — | 🟡 | ⬜ | — | ⬜ | ✅ | The `pkg::name` qualifier is never verified, yet binds `high` (doc f2, f3). No locals (f8c, f7) |
-| groovy | ✅ | ✅ | ✅ | 🟡 | ✅ | ❔ | ⬜ | ❔ | ⬜ | ✅ | *0.13.3 (fixture `m14/groovy`): `over(1)` binds one overload at `high`; Groovy is in `OVERLOAD_ARITY_LANGS` since 0.11.1.* Bare same-file call across classes is a false `high` (doc f13). `super` is never `high`. Overloads are always `medium` |
-| julia | ✅ | 🟡 | — | — | ⬜ | ❔ | ⬜ | — | ⬜ | ✅ | Param shadowing and unimported nested modules give false `high` (doc p6, p4). Multiple-dispatch sets are always `medium` (not in `OVERLOAD_ARITY_LANGS`) |
+| objc | ✅ | 🟡 | 🟡 | ⬜ | — | ❔ | ❔ | ✅ | ⬜ | ✅ | Declared pointer types (`Engine *e`) are ignored (doc §05 line 151; 0.15.1 fixture `objc/`: `[eng start]` fans out at `medium`). The lowercase heuristic is weak and `medium` intra-file (fixture `objc2/`). `super` is `medium` |
+| r | ✅ | 🟡 | — | — | — | 🟡 | 🟡 | — | ⬜ | ✅ | The `pkg::name` qualifier is never verified (bound by name at `medium`, 0.15.1 fixture `r2/`). Locals since 0.11.1 (`collect_r`). A bare call can bind another function's nested definition at `high` (f7; fixture `r/`) |
+| groovy | ✅ | ✅ | ✅ | 🟡 | ✅ | ❔ | 🟡 | ❔ | ⬜ | ✅ | *0.15.1 (fixtures `grv/`, `grv2/`): locals since 0.11.1 (`collect_groovy`); a field `Svc s` types `s.run()` → `Svc.run` high (0.15.1); the bare same-file cross-class call is still a false `high` (`B1.go -> A1.onlyInA`).* *0.13.3 (fixture `m14/groovy`): `over(1)` binds one overload at `high`; Groovy is in `OVERLOAD_ARITY_LANGS` since 0.11.1.* Bare same-file call across classes is a false `high` (doc f13). `super` is never `high`. Overloads are always `medium` |
+| julia | ✅ | 🟡 | — | — | ⬜ | ❔ | 🟡 | — | ⬜ | ✅ | Unimported nested modules give false `high` (doc p4; 0.15.1 fixture `jl/`: `deep(4)` high); parameter shadowing is fixed (`collect_julia`; `caller(helper) = helper(1)` is `shadowed-by-local`). Multiple-dispatch sets are always `medium` (not in `OVERLOAD_ARITY_LANGS`) |
 | perl | ✅ | 🟡 | 🟡 | ✅ | — | ✅ | ❔ | — | ⬜ | ✅ | `use`d-package bare calls are `high` without an Exporter check (doc f7 `not_exported`). Untyped receivers are refused |
 | elixir | ✅ | 🟡 | — | — | 🟡 | 🟡 | 🟡 | — | ⬜ | ✅ | An imported bare call can be `high` to the wrong module (doc f5 `E::e`). Multi-arity imports are `medium` and possibly the wrong clause |
 | erlang | ✅ | 🟡 | — | — | 🟡 | ✅ | 🟡 | — | ⬜ | ✅ | A variable `Mod:f()` binds the local `f` at `high` (doc f10). Arity fallback gives a false `high` (f2). `-import` is always `medium` and arity-blind |
-| fortran | ✅ | 🟡 | ❔ | ❔ | — | 🟡 | ⬜ | — | ⬜ | ✅ | File-wide `use` scope and a module-prefix leak give false `high`. Type-bound procedures (`obj%m`) are not covered by the doc (unverified) |
-| clojure | ✅ | 🟡 | — | — | — | 🟡 | ⬜ | — | ⬜ | ✅ | `#_`, `(comment …)`, `let` shadow, no-`:refer` and both-branch `#?` edges are false `high` (doc p1, p3, p4) |
-| haskell | ✅ | 🟡 | — | — | 🟡 | ✅ | ⬜ | — | ⬜ | ✅ | Param shadowing, ignored `hiding` and type-class instance selection give false `high` (doc f2, f5). A cross-file multi-equation call is `medium` |
+| fortran | ✅ | 🟡 | ❔ | ❔ | — | 🟡 | 🟡 | — | ⬜ | ✅ | Locals table since 0.11.1 (`collect_fortran`). File-wide `use` scope (0.15.1 fixture `fo/`: `nouse -> m2::work` high with no `use`, and `pr -> mb::area` high despite `only: myarea => area`) and a module-prefix leak give false `high`. Type-bound procedures (`obj%m`) are not covered by the doc (unverified) |
+| clojure | ✅ | 🟡 | — | — | — | 🟡 | 🟡 | — | ⬜ | ✅ | `(comment …)` bodies and both `#?` branches give false `high` (0.15.1 fixture `clj/`); the `#_`, `let` shadow and no-`:refer` cases are fixed (clojure.md) |
+| haskell | ✅ | 🟡 | — | — | 🟡 | ✅ | 🟡 | — | ⬜ | ✅ | Ignored `hiding` and type-class instance selection give false `high` (doc f2, f5; 0.15.1 fixtures `hs/`, `hs2/`); parameter shadowing is fixed (`collect_haskell`). A cross-file multi-equation call is `medium` |
 | ocaml | ✅ | ⬜ | — | — | — | ✅ | 🟡 | — | ⬜ | ✅ | Cross-file `high` is unreachable: step 1b needs a qn `B.foo` that OCaml never produces (`cross_file.rs:5942-5968`). Wrong `high` to another function's local `let` |
-| powershell | ✅ | 🟡 | 🟡 | ⬜ | — | ❔ | 🟡 | — | ⬜ | ✅ | No receiver types are recorded except type literals (`[T]::M()`). A non-exported module function is a `high` (doc f3). The `([B]$this)` cast gives a self-edge `high` |
-| solidity | ✅ | ✅ | 🟡 | ⬜ | ⬜ | ❔ | ⬜ | ❔ | ⬜ | ✅ | Cross-contract intra-file and shadowed `helper()` are false `high` (doc f1). `super` and overloads are always `medium` (no arity) |
-| fsharp | ✅ | 🟡 | 🟡 | ⬜ | ⬜ | ❔ | 🟡 | ❔ | ⬜ | ✅ | Only a first-group annotated param is typed. Bare calls after `open` are `medium`. `base.M()` is `medium` |
-| starlark | ✅ | 🟡 | — | — | — | ⬜ | ⬜ | — | ⬜ | ✅ | *0.13.3 (fixture `m14/st`): `load(":b.bzl", "dup")` with a second `dup` in `c.bzl` is now refused (`candidates-in-other-files`), not bound at `high`; the WS19 include rework (0.11.1) removed the false `high`, though the loaded copy is not bound either.* **`load("b.bzl","dup")` binds `c.bzl:dup` at `high`** (fixture `st_84071/`, same arm `cross_file.rs:2728-2736`). Shadowed param and nested def are `high` (doc t2) |
-| cmake | ✅ | 🟡 | — | — | — | ⬜ | 🟡 | — | ⬜ | ✅ | `high` to a file that was not included (doc t3) |
-| nix | ✅ | 🟡 | — | — | — | 🟡 | ⬜ | — | ⬜ | ✅ | Scoping is not modelled: param shadow, unbound `self.x` and an out-of-scope bare name are all `high` (doc f1-f3). One site gets both a `high` edge and an exit node (f4) |
+| powershell | ✅ | 🟡 | 🟡 | ⬜ | — | ❔ | 🟡 | — | ⬜ | ✅ | No receiver types are recorded except type literals (`[T]::M()`). A non-exported module function is a `high` (doc f3; `Get-Private`, confirmed at 0.15.1). The `([B]$this)` cast binds `B.Hello` at `medium` by name (0.15.1 fixture `ps/`; no longer a self-edge) |
+| solidity | ✅ | ✅ | 🟡 | ⬜ | ⬜ | ❔ | 🟡 | ❔ | ⬜ | ✅ | Cross-contract intra-file calls are false `high` (doc f1; 0.15.1 fixture `sol/`: `C.run -> D.freeA` high); the shadowed `helper()` is fixed (`collect_solidity`, 0.11.1). Overloads: `over(1)` → both `medium`. `super` and overloads are always `medium` (no arity) |
+| fsharp | ✅ | ✅ | 🟡 | ⬜ | ⬜ | ❔ | ✅ | ❔ | ⬜ | ✅ | Only a first-group annotated param is typed. `base.M()` is `medium`. Module-qualified calls are `high` through `LibIndex::resolve_fsharp`; a bare call after a single `open` is `high` (0.15.1 fixture `fs/`), and a same-named parameter shadows |
+| starlark | ✅ | 🟡 | — | — | — | ✅ | ✅ | — | ⬜ | ✅ | *Since 0.11.1 (starlark.md §14): `caller -> dup` binds the loaded file's copy at `high`, a shadowing parameter is `shadowed-by-local` (`collect_starlark`), and the nested def is `medium`. The 0.13.3 fixture `m14/st` (label `":b.bzl"`) was refused rather than bound.* **`load("b.bzl","dup")` binds `c.bzl:dup` at `high`** (fixture `st_84071/`, same arm `cross_file.rs:2728-2736`). Shadowed param and nested def are `high` (doc t2) |
+| cmake | ✅ | 🟡 | — | — | — | 🟡 | 🟡 | — | ⬜ | ✅ | The named copy is bound since 0.11.1 (WS19). `high` to a `CMakeLists.txt` nothing includes (literal try-path; 0.15.1 fixture `cm/`: `include(nothing_here)` then `rootfn()` → `CMakeLists.txt:rootfn` high) |
+| nix | ✅ | 🟡 | — | — | — | 🟡 | 🟡 | — | ⬜ | ✅ | An unbound `self.x` and an out-of-scope bare name are `high` (doc f2-f3; 0.15.1 fixture `nix/`); parameter shadowing is fixed (`collect_nix`). One site gets both a `high` edge and an exit node (f4) |
 | verilog | ✅ | ⬜ | — | — | — | ✅ | ✅ | — | — | ✅ | Cross-file instantiation never resolves, so there are no `medium` edges at all |
 | vhdl | ✅ | ⬜ | — | — | — | ✅ | ✅ | — | — | ✅ | Cross-file through `use` is `medium` only, even for a single candidate |
 | asm | ✅ | ⬜ | — | — | — | ✅ | ✅ | — | — | ✅ | Nothing cross-file. FFI edges are always `medium` (`ffi.rs:117`, `160`) |
@@ -98,7 +101,9 @@ Per-language differences come from four sources:
 | graphql | ✅ | ⬜ | — | — | — | ✅ | ✅ | — | — | ✅ | A single-candidate cross-file type is `medium` (doc t1) |
 | openapi | ✅ | ⬜ | — | — | — | ✅ | 🟡 | — | — | ✅ | A `$ref` inside `example:` gives a `high` edge (doc f). An explicit file `$ref` is still `medium` |
 | asyncapi | ✅ | ⬜ | — | — | — | ✅ | 🟡 | — | — | ✅ | The wrong `x.yaml#/…/M` and deep-pointer refs are `high` (doc §03) |
-| lean | ✅ | 🟡 | 🟡 | — | — | ❔ | 🟡 | 🟡 | ⬜ | ✅ | File-wide param typing gives `fun p => p.x` a `high`. Type-annotation "calls" are `high`. A qualified `B.foo` is not checked for an import |
+| lean | ✅ | 🟡 | 🟡 | — | — | ❔ | 🟡 | ✅ | ⬜ | ✅ | `List.map (fun p => p.x)` with two `x` gives two `medium` edges (0.15.1 fixture `lean3/`). Type-annotation "calls" are `high` (not reproduced at 0.15.1; unverified). A qualified `B.foo` is not checked for an import (fixture `lean/`) |
+| apex | ✅ | ✅ | ❔ | 🟡 | ⬜ | ❔ | ❔ | ❔ | ⬜ | ✅ | Added 0.15.0, extracted by the Java walker. Fixture `apexsql/`: class-qualified `Util.h()` from another file and from a trigger is `high`; `this(1)` and `super()` bind the constructor `high`; `new Acct()` over two constructors is `ambiguous-in-file` (Apex is not in `OVERLOAD_ARITY_LANGS`). Other cells not run |
+| sql | ✅ | 🟡 | — | — | ❔ | ❔ | — | — | ⬜ | ✅ | Added 0.15.0. Fixture `apexsql/`: `PERFORM log_it(x)` and `EXEC dbo.Log_It2` (one definition spelling, ignoring case: `plugins::sql::settle_case`) bind `high` intra-file. A schema qualifier is a receiver hint only. Overloaded routines and copies not run |
 
 ### Row-by-row evidence (what each mark rests on)
 
@@ -122,20 +127,18 @@ Per-language differences come from four sources:
     - Zig `libscope.rs:1479-1486`.
     - Solidity: solidity.md f3/f6.
     - Groovy: groovy.md f1/f5.
-  - 🟡 where the path exists but is either unguarded, so false `high` is observed, or covers only some forms (see notes).
+  - 🟡 where the path exists but is either unguarded, so false `high` is observed, or covers only some forms (see notes). Swift is 🟡: `unique_owner_names` is per file, so a type whose members an `extension` spreads over files is `medium` (fixture `sw/`).
   - ⬜ where cross-file `high` is unreachable:
-    - Swift (`unique_owner_names` `_` arm is per file, `cross_file.rs:4416`).
     - OCaml.
     - HCL, Verilog, VHDL, asm.
     - All five descriptor languages (`cross_file.rs:5222-5240` returns candidates without `module_certain`).
 - **TYPED.**
   - ✅ where declared params, locals, casts and constructions all reach `high`.
   - 🟡 where only some shapes reach it:
-    - JS: `new X().m()` only.
-    - TS: params, casts, `new`-expressions; not locals, fields or closures (typescript.md §05).
+    - TS: `this.<field>` since 0.15.0; a class whose base chain leaves the tree keeps the untyped reading (`TsClassIndex::field_call_typable`).
     - Ruby: construction only.
     - Swift: params and casts; cross-file construction is `medium`.
-    - Dart and Scala: locals and fields are `medium`.
+    - Dart and Scala: locals are `medium`; fields are typed since 0.15.1 (as in Groovy, Swift, PHP, Java and C++).
     - PHP: PhpIndex params and construction.
     - PowerShell: type literals only.
     - F#: first param group only.
@@ -153,10 +156,10 @@ Per-language differences come from four sources:
   - ⬜ for PHP: always uncertain.
   - ⬜ for ObjC, Solidity, F# and PowerShell: `super`/`base` are `medium`, or no class model exists.
 - **ARITY.**
-  - `OVERLOAD_ARITY_LANGS` is java, scala and cpp (`type_hints.rs:1583`).
+  - `OVERLOAD_ARITY_LANGS` = java, scala, cpp, csharp, groovy, swift, kotlin, typescript (`type_hints.rs:2622` at 0.15.1; java, scala, cpp at 0.11.0).
   - The clause languages (Erlang, Elixir, Haskell) use `clause_targets` (`intra_file.rs:906-932`) and Elixir `resolve_elixir` (`cross_file.rs:5547-5552`).
-  - ⬜ for overloading languages outside the list that `binds_same_name_set` still groups (`intra_file.rs:835-856`): Kotlin, C#, Swift, Groovy, F#, Solidity, TS and Julia. Fixtures `kt/` and `cs/` show both overloads at `medium`.
-  - Java and Scala are 🟡 because the cross-file narrowed-to-one case is `medium`, confirmed by fixtures `jv/` and `sc2/`. C++ is ✅: fixture `cp/` gives cross-file `high` via the include closure.
+  - ⬜ for overloading languages outside the list that `binds_same_name_set` still groups (`intra_file.rs:835-856`): F#, Solidity (0.15.1 fixture `sol/`: `over(1)` → both overloads `medium`), Julia and Apex.
+  - Java and Scala cross-file arity-to-one is `high` since 0.11.1 (rows above). C++ is ✅: fixture `cp/` gives cross-file `high` via the include closure.
 - **COPIES.**
   - ✅ where a doc fixture shows copies demoted or refused:
     - Rust `#[cfg]` twins.
@@ -171,15 +174,14 @@ Per-language differences come from four sources:
     - Haskell.
     - Verilog, VHDL and asm (refused).
     - The descriptor languages (always `medium`).
-  - ⬜ where a fixture shows a copy bound `high`: Bash (fixture `sh2/`), Starlark (fixture `st_84071/`), Ruby (doc p5) and CMake (doc t3).
+  - Bash, Starlark and Ruby are fixed (WS19, 0.11.1). 🟡 for CMake: only the literal `CMakeLists.txt` try-path still binds `high` (fixture `cm/`).
 - **SCOPE.**
   - ✅ requires a locals table (`locals.rs:380-393`) and no observed scope false `high`.
   - Java and C# have no bare call through a local, so Java is ✅ by language shape.
-  - C# is ⬜ because of the delegate case (csharp.md §07 f11b).
 - **HEUR.**
   - `weak` is computed for every language that reaches pass 3 of `propagate_types_with_returns` (`type_hints.rs:557-943`). Only Zig skips the name heuristics (`815-820`).
-  - Cross-file honours it (`cross_file.rs:2724`, `CertainCtx::path` `4489`). Intra-file does not (`intra_file.rs:638`). Every language with a heuristic-typed receiver is therefore at best 🟡.
-  - ⬜ where a doc or fixture shows the false `high`: Python (fixture `py/`), Swift (fixture `swift/`), TS (doc f16), Go (`New*`), ObjC (doc f2).
+  - Cross-file honours it (`cross_file.rs:2724`, `CertainCtx::path` `4489`), and intra-file has since 0.11.1 (WS19). Python, Swift, TS, JS, ObjC, Rust and Lean are `medium` at 0.15.1 (fixtures `rs/`, `jsh/`, `objc2/`, `lean3/`).
+  - ⬜ for Go only: the `New*` naming convention is a firm type and beats the declared result (fixture `go/`: `n := NewServer(); n.Zap()` with `func NewServer() *Other` → `Server.Zap` high).
   - ✅ for Java (test `java_declared_receiver_through_import_is_high_file_wide_guess_is_medium`), C# and Zig.
   - ❔ where no doc or fixture exercised the heuristic.
 - **LOWG.** Rust only (`cross_file.rs:2687`). ⬜ for every other language with name lookup; — for HDLs, asm and descriptors.
@@ -189,7 +191,7 @@ Per-language differences come from four sources:
 
 Ranked by how many languages a gap affects, and by how wrong the resulting `high` is.
 
-1. **Intra-file `high` ignores `weak_receiver_type`. This affects every language with a type heuristic (Python, Swift, TS, JS, ObjC, Go, Rust, Lean). Cross-file already honours the flag.** *Fixed in 0.11.1 (WS19); fixture `m14/py` now gives `medium`.*
+1. **Intra-file `high` ignores `weak_receiver_type`. This affects every language with a type heuristic (Python, Swift, TS, JS, ObjC, Go, Rust, Lean). Cross-file already honours the flag.** *Fixed in 0.11.1 (WS19); fixture `m14/py` now gives `medium`, and at 0.15.1 Rust, JS, ObjC and Lean do too (fixtures `rs/`, `jsh/`, `objc2/`, `lean3/`). Go `New*` remains a false `high`, but that type is firm, not weak.*
    - Evidence: `intra_file.rs:629-640` emits `High` unconditionally, while `cross_file.rs:2724` and `CertainCtx::path` (`4489`) refuse `high` when the receiver type is weak.
    - Fixture `py/`: `def f(k): k.kw()` → `K.kw` `high`, with `J.kw` also present.
    - Fixture `swift/`: `let engine = Motor(); engine.start()` → `Engine.start` `high`, which is the wrong class.
@@ -200,7 +202,7 @@ Ranked by how many languages a gap affects, and by how wrong the resulting `high
    - Fixture `sh2/`: `a.sh` sources `b.sh`; `c.sh` defines `dup` too; the call binds `c.sh:dup` at `high`, and renaming `c.sh`→`0c.sh` makes it bind `b.sh` instead (the choice is name-order dependent).
    - Fixture `st_84071/`: `load("b.bzl","dup")` → `c.bzl:dup` `high`.
    - Effort **S** (add `cert.path(cids)` to the arm). Separately, the lookup must restrict to the sourced or loaded file: **M**.
-3. **No locals table, so there is no shadowing guard for Go, C, C++, C#, R, Groovy, Julia, Haskell, Clojure, Nix, Starlark, Solidity, Fortran and Perl. Rust, Kotlin, Dart, Scala, Swift, Python, JS, TS, Lua, OCaml and Zig have one.** *Mostly closed in 0.11.1–0.13.x: Go, C#, C, C++, Groovy, R, Julia, Haskell, Clojure, Nix, Starlark, Solidity, F# and Fortran now have locals (`locals.rs` `spec`/`collect`); re-run for Go, C, C++ and C# (`m14/{go,c,cpp,cs2}`). Perl still has none.*
+3. **No locals table, so there is no shadowing guard for Go, C, C++, C#, R, Groovy, Julia, Haskell, Clojure, Nix, Starlark, Solidity, Fortran and Perl. Rust, Kotlin, Dart, Scala, Swift, Python, JS, TS, Lua, OCaml and Zig have one.** *Mostly closed in 0.11.1–0.13.x: Go, C#, C, C++, Groovy, R, Julia, Haskell, Clojure, Nix, Starlark, Solidity, F# and Fortran now have locals (`locals.rs` `spec`/`collect`); re-run for Go, C, C++ and C# (`m14/{go,c,cpp,cs2}`). Perl still has none. The false highs left in R, Julia, Haskell, Clojure, Nix, Fortran, Groovy and Solidity at 0.15.1 are not shadowing defects (rows above).*
    - Evidence: `locals.rs:380-393` lists only 11 languages.
    - False `high` from shadowing is observed in go.md (f10), c.md (f7), cpp.md (f11), csharp.md (f11b), r.md (f8c), julia.md (p6), haskell.md (f2), clojure.md (p1), nix.md (f1), starlark.md (t2) and solidity.md (f1).
    - Effort **M** per language (a `Spec` of binder node kinds), **L** in total.
@@ -226,7 +228,7 @@ Ranked by how many languages a gap affects, and by how wrong the resulting `high
 10. **OCaml cross-file `high` is unreachable, while F# (stem-matched module) and Haskell (single opened module) reach it.**
     - Evidence: ocaml.md §14 (step 1b at `cross_file.rs:5942-5968` needs qn `B.foo`, and OCaml qns carry no module, ocaml.md §02).
     - Effort **M**: give file-module-qualified qns or a module-to-file map (`module_files` already exists for `open`).
-11. **Swift owner uniqueness is per file, so a cross-file static or construction call is `medium`; Kotlin and Java judge owners by QN path.**
+11. **Swift owner uniqueness is per file, so a cross-file static or construction call is `medium`; Kotlin and Java judge owners by QN path.** *Partly: at 0.15.1 a cross-file static or construction call is `high` when the type is declared in one file (fixture `sw/`); it stays `medium` when an `extension` puts members in another file.*
     - Evidence: `unique_owner_names` `_ => (path, file_path())` (`cross_file.rs:4416`); swift.md §14 (b.swift L5, L7).
     - Effort **S/M**: treat a Swift module (target directory) as the site, as Go and C# use directories.
 12. **C# owner uniqueness is keyed per directory even after namespace narrowing has left one candidate, while Java uses the QN path.**
@@ -235,10 +237,10 @@ Ranked by how many languages a gap affects, and by how wrong the resulting `high
 13. **ObjC ignores declared receiver types (`Engine *e`), while C++ and Swift use them.**
     - Evidence: objc.md §05 line 151 (`Engine *eng` fans out to `Engine::start` + `Motor::start`).
     - Effort **M**: record declaration types into `local_types` in the objc plugin.
-14. **Erlang `-import` bare calls are always `medium` and arity-blind, while Elixir `import` bare calls reach `high` (and Elixir module-qualified calls are arity-narrowed).**
+14. *Still open at 0.15.1: fixture `erl/` `-import(b, [g/1])` then `g(1)` binds `b:g/2` at `medium`, so it also picks the wrong arity.* **Erlang `-import` bare calls are always `medium` and arity-blind, while Elixir `import` bare calls reach `high` (and Elixir module-qualified calls are arity-narrowed).**
     - Evidence: erlang.md §14 (f2, f3); elixir.md §14 (`cross_file.rs:5945-5975`).
     - Effort **S**.
-15. **Dart and Scala local and field receivers stay `medium`, while Kotlin and Java locals and fields reach `high`.**
+15. **Dart and Scala local and field receivers stay `medium`, while Kotlin and Java locals and fields reach `high`.** *Fields are typed since 0.15.1 (Dart, Scala, Groovy, Swift, PHP, Java, C++); locals are still `medium` (fixtures `dart/`, `sc2/`).*
     - Evidence: dart.md §14 (f1 L55-57, f10); scala.md §14 (local `val`, constructor param, class `val`).
     - Effort **M**.
 16. **JS/TS typed anchoring requires the candidate in the caller's file. Python accepts "imported from the candidate's own package".**
@@ -258,6 +260,8 @@ Ranked by how many languages a gap affects, and by how wrong the resulting `high
     - Effort **M** each.
 
 ## Doc corrections
+
+Items 1–3 are still open in the language docs at 0.15.1 (rust.md, typescript.md and zig.md still carry the text).
 
 1. **rust.md §14** says "Rust does not set `weak_receiver_type` (Python only)". This is wrong: `type_hints.rs:805-811` marks a Rust receiver weak whenever its type came from the file-wide map rather than a visible `let` (`rust || …`). Strategies 4 and 2 (`type_hints.rs:853`, `865`) mark weak for every language, and `type_hints.rs:943` writes the flag on every reference.
 2. **typescript.md §14** says "Not applicable: `weak_receiver_type`". This is wrong for the same reason. TS receivers typed by the lowercase heuristic (`find_constructor_assignments`) are marked weak; the false `high` in fixture f16 arises because intra-file ignores the flag (`intra_file.rs:638`), not because the flag is never set.

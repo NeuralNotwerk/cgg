@@ -1,5 +1,7 @@
 # csharp
 
+> Re-checked against 0.15.1 (2026-12-04): Razor `.cshtml` views are read as C# and positional records mint synthetic members (0.15.0), a field's declared type types `_f.M()` and method groups through a variable are value refs as call arguments (0.14.0), `aspnet-mvc` enters public instance methods only (0.15.0), `grpc-dotnet` enters `$.$Base` service classes, Reqnroll and .NET DI (`csharp-di`) are read, and gRPC/SignalR clients link to their servers (0.15.1). Rule counts and the fixes are re-checked; most `rules.rs`/`ffi.rs`/`roots.rs` line numbers have drifted and are not all updated.
+>
 > Revised 2026-11-25 against cgg 0.13.3: constructions and `: this(…)`/`: base(…)` are constructor edges (WS21), declared return types type `var x = F()` and `F().M()` (WS23), calls carry arity and overloads narrow by it (WS28), a locals table now drives `shadowed-by-local` (the parameter-delegate false `high` is gone), bodiless members are tagged `abstract` (WS22), method groups through a type are registrar-captured (WS24), and reflection screening is wider. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The C# plugin is `CSharpPlugin` in `crates/cgg-lang/src/plugins/csharp.rs` (1,569 lines including inline tests). It is one recursive tree walker, `Walker::walk` (csharp.rs:131-288), with a scope stack of namespaces and types. It records:
@@ -24,13 +26,13 @@ C# has no dedicated resolver kind. It runs through the generic pipeline: `intra_
 | `INHERITANCE_LANGS`, `CLASS_RECORDS_ARE_EXACT` | `dispatch.rs` |
 | Dead-code visibility model | `deadcode/mod.rs:670` |
 
-The plugin declares these signals: `dyn_uses`, `visibility`, `attributes`, `impls` and `value_refs` (csharp.rs:42-51). It does not declare `unreachable`. There are 41 `RuleSpec`s with `language: "csharp"` in `crates/cgg-core/src/frameworks/rules.rs` (`grep -c 'language: "csharp"'`).
+The plugin declares these signals: `dyn_uses`, `visibility`, `attributes`, `impls` and `value_refs` (csharp.rs:42-51). It does not declare `unreachable`. There are 63 `RuleSpec`s with `language: "csharp"` in `crates/cgg-core/src/frameworks/rules.rs` at 0.15.1 (41 at 0.13.3; section 10).
 
 Fixtures used below live in `<scratch>/parity/csharp/f1` … `f11`. They were run with `target/release/cgg` (0.11.0 tree, branch `remediate/cross-language`). The dump helper is `dump.py` in the same directory.
 
 ## 01. Detection & parsing
 
-- **Extensions `.cs` and `.csx`** (csharp.rs:39-41).
+- **Extensions `.cs`, `.csx` and `.cshtml`** (csharp.rs:40). A `.cshtml` Razor view is first rewritten line-preserving into C# (`cgg_lang::razor::to_csharp`, 0.15.0): a class `Razor_<stem>` whose `Execute()` holds `@{ }` blocks, `@expr`, `@functions`/`@code` members, `@model`/`@inject` fields and partial-view calls. 0.15.1 audit fixture `Views/Home/Index.cshtml`: `extension:.cshtml`, `parse_status ok`, callable `Razor_Index.Execute`.
   - Test: detect.rs:690 `("l.cs", "csharp")` and the integration test crates/cgg/tests/detect.rs:76 `("cs1.cs", "csharp")`.
   - Fixture f7: `script.csx` was detected `extension:.csx` and its local function `ScriptFn` was extracted.
 - **Shebangs**: none. The plugin does not override `shebangs()`, so a `#!/usr/bin/env dotnet-script` file without the extension is not detected. This is inferred from csharp.rs having no `shebangs` fn; there is no fixture for it.
@@ -54,7 +56,7 @@ Fixtures used below live in `<scratch>/parity/csharp/f1` … `f11`. They were ru
   - The read is capped at 2 MiB (markup.rs:19). See section 09/10.
   - The markup files themselves are skipped as `unknown-extension` (fixture f7: `Counter.razor` and `Main.tscn` skipped).
 - **Not handled**:
-  - `.razor`/`.cshtml` bodies (`@code { }` blocks) are not parsed as C#. Only their attribute pairs are scanned for event bindings.
+  - `.razor` (Blazor) bodies (`@code { }`) are not parsed as C#; only their attribute pairs are scanned for event bindings. (`.cshtml` is read, see above.)
   - `.csproj`/`.sln` are never read. There is no project or assembly model, and C# has no `manifest.rs` reading (section 04).
 
 ## 02. Callables extracted
@@ -91,7 +93,7 @@ Qualified names join the scope stack with `.`. The stack holds every enclosing b
 - **Abstract members** `public abstract void Abs();` are extracted bodiless (fixture f1: `Acme.Lib.Base.Abs`). Since WS22 a bodiless interface or abstract member is tagged `abstract`, so duck-typed fan-out prefers a concrete candidate (0.13.3 `<scratch>/lang-docs/csharp/f1`: `Acme.Lib.Base.Abs ['abstract']`).
 - **Structs, records, record structs** contribute scope (csharp.rs:165-169).
   - Fixture f1: `Acme.Lib.Pt.Move`, `Acme.Lib.Rec.R`, `Acme.Lib.RS.S`.
-  - **Not extracted**: the positional record's synthesized constructor, properties and `Deconstruct`, because no declaration node exists for them.
+  - **Positional records** (0.15.0): the synthesized constructor, `Deconstruct`, `ToString`, `Equals`, `GetHashCode` and `PrintMembers` are minted as synthetic call targets tagged `derive:csharp.record` (never dead-code candidates). The positional properties are not callables. 0.15.1 audit fixture: `public record Pt(int X, int Y);` gives `Pt.Pt` and `Pt.Deconstruct`; `new Pt(1,2)` and `p.Deconstruct(…)` bind them `high`. In a file with a file-scoped namespace the synthetic members carry it (`Acme.App.Pt.Pt`) while the file's real methods do not, so one file mixes two naming schemes.
 - **Nested types** are scoped under the outer type (fixture f3: `Alpha.Util.Nested.Deep`; fixture f9: `P.Inner.K`).
 - **Enums** produce no callables (fixture f1: `enum Color` gave nothing).
 - **Operators and conversion operators are NOT extracted**. `operator_declaration` and `conversion_operator_declaration` are not in the walker's match. Fixture f1: `public static Svc operator +(…)` and `implicit operator int(Svc s)` produced no nodes (re-checked on 0.13.3, `<scratch>/lang-docs/csharp/f1`).
@@ -118,7 +120,7 @@ Qualified names join the scope stack with `.`. The stack holds every enclosing b
   - Tests: `an_attribute_argument_does_not_hide_the_access_modifier` (1105), `modifier_words_outside_modifier_nodes_are_not_modifiers` (1129), `combined_access_modifiers_reach_subtypes` (1139), `class_struct_and_record_members_default_to_private` (1174).
   - **Partial**: the default for a top-level type's member is applied, but a member of an `internal` type declared `public` reads as Public. The enclosing type's accessibility is not intersected (by code reading of csharp.rs:774-819).
 - **Signature hint**: `extract_signature` of the declaration text (csharp.rs:329). It is read by extension-method detection, closure-arg settling and markup handler matching.
-- **Not extracted**: fields, auto-properties without bodies (`{ get; set; }` gives `get`/`set` accessor nodes with no body; unverified whether bodiless accessors are kept outside interfaces), operators, delegates, events, source-generator output, records' synthesized members, `[DllImport]`-less `extern` methods (unverified).
+- **Not extracted**: fields, auto-properties without bodies (`{ get; set; }` gives `get`/`set` accessor nodes with no body; unverified whether bodiless accessors are kept outside interfaces), operators, delegates, events, source-generator output, `[DllImport]`-less `extern` methods (unverified).
 
 ## 03. Call-site forms
 
@@ -166,7 +168,7 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
   - Fixture f2: `Changed += OnChanged` gave a `Wire -> OnChanged` reference.
   - Fixture f3: `nameof(Helper2)` gave a reference edge to `Helper2`, and `Func<int> f = Helper` too.
   - `value_refs::prune` drops a value ref no C# callable names (test `a_value_ref_naming_no_callable_is_dropped`, value_refs.rs:297).
-- **Not recorded as method groups**: `obj.Handler` through a lowercase variable or field. The plugin rejects it deliberately (csharp.rs:494-500), and CHANGELOG.md:752 lists it under "Not covered (WS6)".
+- **Method groups through a variable**: `obj.Handler` through a lowercase variable, field or parameter is recorded as a method group only as a call argument (`Create(_svc.GetTime)`, receiver `_svc`, since 0.14.0). In other value positions it is rejected as a member read (csharp.rs), and a group through an untyped variable never fans out by name. 0.15.1 audit fixture, `--reference-edges`: `AIFunctionFactory.Create(_svc.GetTime)` gives `Startup.Configure → Svc.GetTime` `reference` high.
 - **Registrar arguments**: every invocation is also passed to `registrar::capture` with context `recv.Name` (csharp.rs:276-281). This is how `app.MapGet("/x", Handler)` reaches the `aspnet-minimal` rule.
   - Fixture f2: entry `<framework-entry>::network::aspnet-minimal::mapget("/x") -> Startup.Handler`.
   - Since WS24 the C# capture reads `member_access_expression`, so a method group through its type is captured: 0.13.3 `<scratch>/lang-docs/csharp/f2`: `app.MapGet("/a", Handlers.List)` mints `<framework-entry>::network::aspnet-minimal::mapget("/a") → Handlers.List`.
@@ -220,9 +222,9 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
   - Fixture f8: `Foo? nf` → `nf.M()` high; `Nullable<Foo> nn` → `nn.M()` high. Fixture f1: `UseParam(Svc p) { p.Run(); }` high.
   - **Generic parameters type as the generic**: `List<Square> sq` is `List`, so `sq.First()` goes to stdlib.
 - **Return types** (WS23, supported since 0.11.1). C# is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4006): the type in front of the name types a bare-call receiver (`Make().M()`) and a `var` local assigned from a bare call, when every definition of the name agrees and the name is not imported. `void`, `Object`, one-letter types and `Task`/`ValueTask`/`IAsyncEnumerable` (`AWAITABLE_TYPES`, stdlib.rs:653) type nothing (test `ret("csharp", "[HttpGet] public async Task<Tool> MakeAsync()")`, type_hints.rs:4530). A receiver written as a member call (`s.MakeRepo()`) is not covered: fixture f1 `var r = s.MakeRepo(); r.Save()` bound by name, medium (not re-checked).
-- **Fields and properties are NOT typed**. The C# plugin records no `field_types`/`class_fields`. Re-checked on 0.13.3: `_f.M()` with `private Foo _f` is `candidates-in-other-files` (2) (`<scratch>/lang-docs/csharp/f1`).
-  - Fixture f1: `_repo.Save()` with `private readonly Repo _repo` was unresolved `candidates-in-other-files` (1).
-  - Fixture f3: `_field.Inst()` was unresolved (2), `Prop.Draw()` unresolved (3), and `this._field.Inst()` fanned out to `Alpha.Util.Inst` + `Beta.Util.Inst` medium.
+- **Fields are typed** (0.14.0): `field_declaration` types are recorded with the locals, so a field's declared type types `_f.M()` (looked up after any same-named local of the calling function). 0.15.1 audit fixtures: `_zq.M()` gives `A.M` high; `_repo.Find()` gives `Repo.Find` high beside a competing `Other.Find`.
+  - `this._f.M()` and properties (`Prop.M()`) are not typed: `Prop.M()` stays unresolved (2) and `this.Zp.M()` fans out (0.15.1 audit fixture).
+  - On 0.13.3 and earlier, `_repo.Save()` (fixture f1) and `_field.Inst()` (f3) were unresolved, and `this._field.Inst()` fanned out to `Alpha.Util.Inst` + `Beta.Util.Inst` medium.
 - **Pattern, `out`, `foreach`, `catch` and deconstruction bindings are NOT typed**. `closure_types.rs` records C# typed patterns? No: only `lambda_expression` (closure_types.rs:38-50, 122-130).
   - Fixture f1: `foreach (Svc each in …) each.Run()` and `o is Svc pat; pat.Run()` were unresolved (2 candidates). On 0.13.3 both shapes fan out by name at medium (`<scratch>/lang-docs/csharp/f1`): the locals table now knows the binding, but not its type.
   - Fixture f3: `o is Circle cc`, `out Square outSq` and `var (a, b) = (new Circle(), 1)` fanned out medium.
@@ -275,7 +277,7 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
 - **`FileFacts::locals`** (since 0.11.1): `CSHARP_SPEC` (locals.rs:437, selected at 516) records parameters (lambdas, local functions, anonymous methods, `params`), locals, `foreach`/`for`/`using`/`fixed`/`catch` variables, pattern and `out var` variables (in scope to the end of the enclosing block from an `if` condition or expression statement, otherwise the statement) and query range variables, with a local function's name bound in its block.
 - **Consequence: a parameter or local delegate shadowing a same-class method is refused.** Fixture f11b: `class B { void Work(){} void F(System.Action Work) { Work(); } }` gave a false `B.F -> B.Work` high on 0.11.0; on 0.13.3 the call is `shadowed-by-local` (`<scratch>/lang-docs/csharp/f1`).
 - **Cross-file**: a bare call to a parameter delegate is not bound to another class's same-named method. `member_of_calling_class`/`bare_call_reaches` refuses non-members. Fixture f11: `Work()` and `Inst()` were unresolved with reason `candidates-in-other-files`, not `shadowed-by-local`.
-- **Lexical narrowing of nested definitions**: C# is not in the list (CLAUDE.md: JS/TS, Lua, OCaml, F#, Scala, Kotlin, Swift, Rust, Dart, Haskell, Julia). Local functions are owned by the type (section 02), so two same-named local functions in different methods of one class share a QN.
+- **Lexical narrowing of nested definitions**: C# is not in the list (`intra_file.rs::lexically_scoped`). Local functions are owned by the type (section 02), so two same-named local functions in different methods of one class share a QN.
 - **Local type scoping**: the local *type* map is per-function first (type_hints.rs:785). That is type scoping, not name shadowing.
 - **Positional shadowing**: not applicable (OCaml/F#/Lua only).
 - **Conditional definitions**: `#if` alternatives keep only the clean parse (section 01/08). There is no `DefRecord::conditional` (PHP only).
@@ -286,22 +288,25 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
 - **`#if`/`#elif`/`#else`/`#endif`**: handled only as a parse-repair step (section 01). On a clean parse, every branch is in the tree and both alternatives of a method are extracted. On a repaired parse, only the first branch survives when the all-branches copy fails. `#define` symbols are never evaluated. `#region`, `#pragma` and `#nullable` are ignored by the grammar.
 - **Generics**: type arguments are stripped from callee names (section 03) and from bases (`push_bare_base`). Generic owners are bare names (`Gen<T>` becomes owner `Gen`; fixture f7 `Gen.Put`). There is no specialization narrowing, because `narrow_specializations` applies to `Name<args>` owners, which C# QNs never carry.
 - **Source generators, `partial` codegen, `.Designer.cs` and `*.g.cs`** are parsed as ordinary C# when present on disk. Generated halves that exist only at build time are invisible. Partial methods carry `PARTIAL_DECLARATION`, which caps dead findings (section 12).
+- **Positional records** (0.15.0): `record R(int X)` mints the constructor, `Deconstruct`, `Equals`, `GetHashCode`, `ToString` and `PrintMembers` as `derive:csharp.record` synthetic targets (0.15.1 audit fixture: `r.Deconstruct` high). This is the one compiler-generated surface cgg models.
+- **Razor `.cshtml`** (0.15.0): rewritten into `Razor_<stem>.Execute()` before parsing (section 01).
 - **T4 templates (`.tt`)**: not read.
 
 ## 09. FFI & cross-language links
 
 - **P/Invoke `[DllImport]`**:
-  - It is classified `("pinvoke", Import)` (ffi.rs:667). Imports get **no** cross-language edge (ffi.rs:687-694, `detect_ffi_family` returns `""` for imports).
+  - It is classified `("pinvoke", Import)` (`classify_ffi`, ffi.rs:859-893). Imports get **no** cross-language edge (`detect_ffi_family`, ffi.rs:895, returns `""` for imports).
   - The `static extern` stub is a C# node, and C# calls bind to it.
   - Fixture f6: `Main -> Native.add` high intra-file, and **no** edge to the C `add` in `lib.c`.
-  - `[LibraryImport]` (.NET 7 source-generated P/Invoke) is not in `classify_ffi` (ffi.rs:653-672).
-- **`[UnmanagedCallersOnly]`** is classified `("c-abi", Export)` (ffi.rs:661).
+  - `[LibraryImport]` (.NET 7 source-generated P/Invoke) is not in `classify_ffi` (ffi.rs:859-893).
+- **`[UnmanagedCallersOnly]`** is classified `("c-abi", Export)` (`classify_ffi`).
   - C-family call sites of the same name link to it.
   - Fixture f6: the C prototype `managed_cb -> Native.managed_cb` medium `ffi-linker`.
   - It is also a `dotnet-ffi-export` framework entry (section 10).
-- **`[DllExport]`** is classified c-abi Export (ffi.rs:663). `[JSExport]` and `[ComRegisterFunction]` are entries only (rule `dotnet-ffi-export`), not FFI edges.
+- **`[DllExport]`** is classified c-abi Export (`classify_ffi`). `[JSExport]` and `[ComRegisterFunction]` are entries only (rule `dotnet-ffi-export`), not FFI edges.
 - **Blazor JS interop** `[JSInvokable]` is an entry through the `blazor-jsinterop` rule. No JS→C# edge is created.
-- **Protobuf → C# (`descriptor::link_descriptors`)**: an rpc links to a same-named C# override at `low`. Fixture f6: `Greeter.SayHello (proto) -> GreeterImpl.SayHello` low `descriptor-linker`. The protoc-generated `Greeter.GreeterBase` is not in the tree, so the C# method's base is unresolvable (rule `grpc-dotnet` gap).
+- **Protobuf → C# (`descriptor::link_descriptors`)**: an rpc links at `low` to the same-named method of a class whose owner or declared base names the service (`Greeter.GreeterBase`; since 0.14.0 the owner or base must name it). `grpc-dotnet` enters the class by the `$.$Base` nested-base pattern. A client stub call (`new Greeter.GreeterClient(ch).SayHelloAsync`) reaches the rpc (`Via::Dispatch("grpc")`, low, resolver `channel`, 0.15.1). 0.15.1 audit fixture: `greet.Greeter.SayHello -> App.GreeterImpl.SayHello` descriptor low, `<framework-entry>::network::grpc-dotnet::App.GreeterImpl.SayHello`, and `App.Client.Go -> greet.Greeter.SayHello` `dispatch(grpc)` low.
+- **Client↔server (0.15.0/0.15.1)**: SignalR JS/.NET clients → `Hub` methods (0.15.1 audit fixture: JS `connection.invoke("SendMessage")` gives `send -> ChatHub.SendMessage` `dispatch(signalr)` low; `signalr-client` rule with an `On` registrar), gRPC stubs → `.proto` rpcs, HTTP clients → routed entries (`Via::Dispatch`, low). .NET DI registrations link service members to implementations (`csharp-di`, low, 0.15.0). `View()` links to `Views/<C>/<A>.cshtml` (`aspnet-view`, 0.15.0).
 - **Markup code-behind** (`plugins/markup.rs`): XAML/AXAML `Event="Handler"`, Razor `@onX="H"`/`OnX="H"` and Godot `.tscn` `[connection signal=… method=…]` become `FileFacts::markup_bindings`.
   - They are read only by framework detection, and never become an edge (markup.rs:1-12).
   - The XAML match requires the `(sender, …EventArgs/…Args)` signature (markup.rs:136-150).
@@ -311,11 +316,11 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
 
 ## 10. Frameworks & entry points
 
-There are 41 rules with `language: "csharp"` (rules.rs). Kinds: N = `node: true` (an entry node is minted), R = `node: false` (root mark only). "Gap" means the rule has an enumeration gap text (`gap_for`).
+There are 63 rules with `language: "csharp"` (rules.rs, 0.15.1). The table lists the 41 present at 0.13.3, with their 0.11.0 line numbers (all have drifted: `aspnet-mvc` is now at 5639, `blazor-jsinterop` at 26871). The 22 rules added in 0.14.0–0.15.1 are `hotchocolate`, `signalr-client`, `harmony`, `reqnroll`, `mcmaster-cli`, `spectre-cli`, `roslyn`, `fluentvalidation`, `fluentmigrator`, `rebus`, `nservicebus`, `dotnetcore-cap`, `fastendpoints`, `abp-appservice`, `abp`, `akka-net`, `mcp-csharp-sdk` (tool), `semantic-kernel` (tool), `semantic-kernel-hooks`, `microsoft-agent-framework-workflows`, `microsoft-agent-framework` and `microsoft-extensions-ai` (tool). Kinds: N = `node: true` (an entry node is minted), R = `node: false` (root mark only). "Gap" means the rule has an enumeration gap text (`gap_for`).
 
 | Rule id (rules.rs line) | Kind | Node | Detect (import prefix) | Trigger |
 | --- | --- | --- | --- | --- |
-| `aspnet-mvc` (1153) | network | N | `Microsoft.AspNetCore.Mvc`, `Microsoft.AspNetCore` | attributes `HttpGet/HttpPost/HttpPut/HttpDelete/HttpPatch/HttpHead/HttpOptions/Route`; bases `Controller`, `ControllerBase`, `PageModel` |
+| `aspnet-mvc` (1153) | network | N | `Microsoft.AspNetCore.Mvc`, `Microsoft.AspNetCore`, `System.Web.Mvc`, `System.Web.Http` | attributes `HttpGet/HttpPost/HttpPut/HttpDelete/HttpPatch/HttpHead/HttpOptions/Route`; bases `Controller`, `ControllerBase`, `PageModel`, `ApiController`, `AsyncController`; every public instance method of a matched class is an entry except `[NonAction]` and `Dispose` (`public_members_are_entries`, 0.15.0) |
 | `aspnet-minimal` (1179) | network | N | `Microsoft.AspNetCore.Builder`, `Microsoft.AspNetCore` | registrars `MapGet/MapPost/MapPut/MapDelete/MapPatch/MapMethods/MapGroup/MapHub` (handler in argument position) |
 | `dotnet-hosting` (1205) | lifecycle | R | `Microsoft.Extensions.Hosting` | bases `BackgroundService`, `IHostedService`; methods `ExecuteAsync`, `StartAsync`, `StopAsync` |
 | `quartz` (1222) | schedule | N | `Quartz` | base `IJob`, method `Execute` |
@@ -323,18 +328,18 @@ There are 41 rules with `language: "csharp"` (rules.rs). Kinds: N = `node: true`
 | `blazor` (1256) | network | N | `Microsoft.AspNetCore.Components` | no matchers. Gap: the `@page` route is in markup |
 | `azure-functions` (2496) | network | N | `Microsoft.Azure.Functions.Worker`, `Microsoft.Azure.WebJobs` | attributes `Function`, `FunctionName`. Gap: trigger kind is on the first parameter and not read; every entry is `network` |
 | `wcf` (2544) | network | N | `System.ServiceModel`, `CoreWCF` | no matchers. Gap: `[OperationContract]` through `[ServiceContract]` interfaces |
-| `grpc-dotnet` (2561) | network | N | `Grpc.Core`, `Grpc.AspNetCore`, `Grpc.Net.Client` | no matchers. Gap: generated `*Base` classes |
+| `grpc-dotnet` (2561) | network | N | `Grpc.Core`, `Grpc.AspNetCore`, `Grpc.Net.Client` | base `$.$Base` (nested-base pattern, `Greeter.GreeterBase`; 0.14.0). No gap |
 | `xunit` (2578) | test | N | `Xunit` | attributes `Fact`, `Theory` (the gap text says the runner-built class, fixtures and `IAsyncLifetime` are not covered) |
 | `nunit` (2595) | test | N | `NUnit.Framework`, `NUnitLite` | no matchers. Gap: `[ValueSource]`, `[SetUpFixture]` |
 | `nunit-runner` (2614) | test | N | `NUnit.Framework` | attributes `Test/TestCase/TestCaseSource/Theory/SetUp/TearDown/OneTimeSetUp/OneTimeTearDown`; member sources `TestCaseSource`, `ValueSource` (type member `GetEnumerator`) (rules.rs:11738-11749) |
 | `xunit-data` (2643) | test | N | `Xunit` | member sources `MemberData`, `ClassData` (type member `GetEnumerator`) (rules.rs:11750-11761) |
 | `dotnet-serialization` (2661) | lifecycle | R | `System.Runtime.Serialization`, `Newtonsoft.Json` | attributes `OnDeserialized/OnDeserializing/OnSerialized/OnSerializing/OnError` |
 | `unity` (3931) | lifecycle | R | `UnityEngine`, `UnityEditor` | bases `MonoBehaviour/ScriptableObject/NetworkBehaviour/StateMachineBehaviour/EditorWindow/Editor/PropertyDrawer`; about 90 message methods (`Awake`, `Start`, `Update`, `OnTriggerEnter`, `OnGUI`, …) |
-| `aws-lambda` (4233) | network | N | `Amazon.Lambda` | attributes `LambdaFunction`, `LambdaStartup`; method `FunctionHandler`. Gap: handlers named only in `aws-lambda-tools-defaults.json`/SAM |
+| `aws-lambda` (4233) | network | N | `Amazon.Lambda` | attributes `LambdaFunction`, `LambdaStartup`; method `FunctionHandler`; any method whose last parameter (of at most two) is `ILambdaContext` (`parameter_types_for`). SAM/CloudFormation `Assembly::Ns.Class::Method` handlers are `aws-sam`/`aws-cloudformation` entries (0.15.0). Gap: handlers named only in `aws-lambda-tools-defaults.json` |
 | `gcp-functions` (4952) | network | N | `Google.Cloud.Functions` | bases `IHttpFunction/ICloudEventFunction/ITypedFunction`, method `HandleAsync` |
 | `mstest` (7564) | test | N | `Microsoft.VisualStudio.TestTools.UnitTesting` (also the literal `global using …` form) | attributes `TestMethod/DataTestMethod/TestInitialize/TestCleanup/ClassInitialize/ClassCleanup/AssemblyInitialize/AssemblyCleanup/DataRow/DynamicData/TestProperty` |
 | `csharp-disposable` (7596) | lifecycle | R | `System` | bases `IDisposable`, `IAsyncDisposable`; methods `Dispose`, `DisposeAsync` |
-| `csharp-runtime` (7613) | lifecycle | R | `System` | no matchers. Gap: event `+=`, finalizers, static constructors, serialization constructors, `Task.Run` lambdas, `Activator`/`GetMethod`/DI |
+| `csharp-runtime` (7613) | lifecycle | R | `System` | no matchers. Gap: event `+=`, finalizers, static constructors (rooted as `builtin:lifecycle` since 0.15.0; the gap text still lists them), serialization constructors, `Task.Run` lambdas, `Activator`/`GetMethod`/DI |
 | `unity-editor` (9328) | ui | N | `UnityEditor`, `UnityEngine` | attributes `MenuItem/ContextMenu/ContextMenuItem/DrawGizmo/InitializeOnLoadMethod/RuntimeInitializeOnLoadMethod/DidReloadScripts/PostProcessBuild/PostProcessScene/OnOpenAsset` |
 | `godot-rpc` (9358) | network | N | `Godot` | attribute `Rpc` |
 | `dotnet-ffi-export` (9379) | ffi | N | none (always on) | attributes `JSExport/UnmanagedCallersOnly/DllExport/ComRegisterFunction/ComUnregisterFunction` |
@@ -370,15 +375,17 @@ Helper tables and their C# entries:
   - Fixture f2: `[MemberData(nameof(Data))]` rooted `XTests.Data`, and `[TestCaseSource(nameof(Cases))]` rooted `NTests.Cases`.
   - `[ValueSource]` sits on a parameter, and parameter attributes are not recorded (nunit gap; CHANGELOG.md:809).
 - **`signature_methods_for`**: no C# entries. Only `java-serialization` has any (rules.rs:11835-11866). C# deserialization constructors `(SerializationInfo, StreamingContext)` are not rooted (`csharp-runtime` gap).
-- **`container_attributes_for`**: no C# entries (Rust `impl` blocks only, rules.rs:11770-11795).
+- **`container_attributes_for`**: no C# entries (Rust `impl` blocks only).
+- **`parameter_types_for`**: `aws-lambda` (`ILambdaContext` as last parameter).
+- **`public_members_are_entries`**: `aspnet-mvc` (public instance methods, minus `[NonAction]` and `Dispose` via `public_member_exclusions`).
 - **`markup_kinds_for`**: `xaml`, `razor`, `godot-signal` (rules.rs:11812-11819).
 - **`visibility_entries_for`**: Solidity only. C# has none.
 - **`self_module_markers_for`**: JS/TS only.
-- **Registrar verbs**: only `aspnet-minimal`'s `Map*` verbs. User verbs through `--registrar` reach C# through the generic `registrar::capture`.
+- **Registrar verbs**: `aspnet-minimal`'s `Map*` verbs, `signalr-client` (`On`), `mcp-csharp-sdk` (`WithCallToolHandler` and 10 more), `semantic-kernel` (`CreateFromMethod`, `CreateFunctionFromMethod`), `microsoft-agent-framework-workflows` (`BindExecutor`, `BindAsExecutor`) and `microsoft-extensions-ai` (`AIFunctionFactory.Create`). User verbs through `--registrar` reach C# through the generic `registrar::capture`.
 
 Issues found while cataloguing:
 
-- **`aspnet-mvc` mints an entry for every method of a `Controller`/`ControllerBase` subclass, including `private` ones.** Fixture f2: `<framework-entry>::network::aspnet-mvc::Web.UsersController.Unused -> UsersController.Unused` for a `private void Unused()`. ASP.NET only routes public non-`[NonAction]` methods.
+- ~~`aspnet-mvc` mints an entry for every method of a `Controller`/`ControllerBase` subclass, including `private` ones~~ (fixture f2, 0.13.3). Fixed in 0.15.0: only public instance methods are entered, minus `[NonAction]` and `Dispose` (`public_member_exclusions`). 0.15.1 audit fixture: private `UsersController.Unused` and `[NonAction] NotAct` get no entry; `Unused` is a high dead finding.
 - Lambdas passed to `MapPost` mint no entry (section 03).
 - The `maui`, `wpf-winforms` and `avalonia-xaml` gap texts still say `.xaml` is not parsed (rules.rs:10515, 10532, 11083), while `markup.rs` now reads sibling `.xaml`/`.axaml` for `Click=`-style events.
 
@@ -390,10 +397,11 @@ Issues found while cataloguing:
   - `xunit-data` (member sources)
   - `mstest` (`TestMethod`, `DataTestMethod`, init/cleanup hooks, `DataRow`, `DynamicData`, `TestProperty`)
   - `benchmarkdotnet` (`Benchmark`, setup/cleanup, `ArgumentsSource`, `ParamsSource`)
+  - `reqnroll` (0.14.0; detect `Reqnroll`/`TechTalk.SpecFlow`: `Given`/`When`/`Then`/`StepDefinition`, `Before*`/`After*` hooks, `StepArgumentTransformation`). 0.15.1 audit fixture: `<framework-entry>::test::reqnroll -> App.Steps.GivenThing`.
   - Fixture f2: one `<framework-entry>::test::xunit` node with entry edges to `XTests.A` and `XTests.B`, and one `nunit-runner` node to `Init`, `T1`, `T2`, `Cases` and `XTests.B` (`Theory` is in both lists).
 - **Built-in dead-code test roots**:
   - `TEST_ATTRS` contains `Test`, `Fact`, `Theory` and `TestMethod` (deadcode/roots.rs:211-225; rule `builtin:test-attr`).
-  - `is_test_name` falls through to `name.starts_with("test_") || name.starts_with("Test")` for C# (roots.rs:975-988; rule `builtin:test-name`). **Any C# method whose name begins `Test` (for example a production `TestConnection()`) is a test root regardless of file or attribute.** This is from code reading; there is no fixture for it.
+  - `is_test_name`'s default arm matches `test_`, exactly `Test`, or `Test` followed by a character that is neither lowercase nor `-` (roots.rs:1278-1301; rule `builtin:test-name`). So `Testing` and `Tester` are no longer roots, but **a production `TestConnection()` still is a test root regardless of file or attribute** (0.15.1 audit fixture: `App.Program.TestConnection` rooted `builtin:test-name`).
 - **Test-file gating**:
   - `*Test.cs`/`*Tests.cs` and the generic `test`/`tests`/`Test`/`Tests` directories count (testfile.rs:104, 35-46). Fixture f2: findings in `Tests.cs` were withheld from the report.
   - A `.Tests` project-name directory does not count (fixture f7).
@@ -405,7 +413,6 @@ Issues found while cataloguing:
   - xUnit test-class constructors and `IClassFixture<T>` fixture types (`xunit` gap)
   - `IAsyncLifetime.InitializeAsync`/`DisposeAsync` (only `DisposeAsync` is rooted, through `csharp-disposable`/`blazor-lifecycle` names)
   - NUnit `[SetUpFixture]`, `[ValueSource]`
-  - SpecFlow/Reqnroll `[Given]/[When]/[Then]` (no rule; `grep -c Given rules.rs` for C# finds none, unverified for other spellings)
   - FsCheck/CsCheck property tests
 
 ## 12. Dead-code analysis
@@ -414,9 +421,10 @@ Issues found while cataloguing:
 - **Root kinds seen for C#**:
   - `builtin:lifecycle`: `LIFECYCLE` C# names `Main`, `Dispose`, `ToString`, `Equals`, `GetHashCode` (roots.rs:144-147), plus `CONVENTIONAL_METHODS` (`Dispose`, `toString`, …). These are rooted by name in any class. Fixture f2: `Proc.ToString` rooted `builtin:lifecycle`; fixture f1: `Program.Main`.
   - `builtin:test-attr`, `builtin:test-name` (section 11).
+  - `builtin:lifecycle` also roots C# static constructors (0.15.0; 0.15.1 audit fixture `App.Proc.Proc`) and Razor view bodies `Razor_<stem>.Execute*` (0.15.0).
   - `toplevel:invocation`: calls from field initializers, expression-bodied properties and top-level statements. Fixture f1: `Svc.Calc` from the `Expr => Calc()` property; fixture f7: `TopHelper`, `Gen.Put`, `ScriptFn`.
   - `framework:rule`, `framework:entry-node`, `framework:test-harness` (section 10).
-  - `ffi:export` from `FFI_EXPORT_ATTRS` (roots.rs:173-183) contains no C# attribute. C# FFI exports are rooted through the `dotnet-ffi-export` framework rule instead.
+  - `ffi:export`: the root pass asks `classify_ffi` first, so `[UnmanagedCallersOnly]` and `[DllExport]` methods are `ffi:export` roots (0.15.1 audit fixture: `App.Native.managed_cb`, `App.Native.exported`). Only `JSExport` and `ComRegisterFunction`/`ComUnregisterFunction` are rooted through the `dotnet-ffi-export` framework rule alone.
 - **Visibility evidence**:
   - `Private`/`Internal` give `private-visibility` (corroborates `high`).
   - `Public`/`Protected` give `public-visibility` (caps at medium).
@@ -451,9 +459,10 @@ Issues found while cataloguing:
   - `CALLBACK_TYPE_CONSTRUCTORS`: `Action`, `Func` (stdlib.rs:144-145)
   - `TOP_TYPES`: `Object`, `Dynamic` (stdlib.rs:670)
   - `AWAITABLE_TYPES`: `Task`, `ValueTask`, `IAsyncEnumerable` (stdlib.rs:653)
+  - `CSHARP_TYPE_KEYWORDS` (0.15.0, stdlib.rs:1118): a call through a keyword type (`string.IsNullOrEmpty`, `int.Parse`) is attributed to `System` in the `--externals` report only (`cgg-resolve/src/externals.rs`).
   - No C# row in `CAST_INTRINSICS`, `CONSTRUCTING_METHODS`, `UNION_TYPE_CONSTRUCTORS` or `NULL_TYPE_MEMBERS`.
 - **No `rust_types`-like wrapper table** for `Task<T>`, `Lazy<T>`, `IEnumerable<T>` and the like. So `Task<Foo>` reads as `Task` (section 05).
-- **Implicit packages**: no C# equivalent of `SCALA_IMPLICIT_PACKAGES`. Implicit global usings from the SDK (`ImplicitUsings` in `.csproj`: `System`, `System.Linq`, …) are not modelled. The stdlib-root check covers `System.*` heads only when the root word is in csharp.txt (unverified whether `System` itself is listed; `cs_namespace_head` passed for `System.IO.File` in fixture f1).
+- **Implicit packages**: no C# equivalent of `SCALA_IMPLICIT_PACKAGES`. Implicit global usings from the SDK (`ImplicitUsings` in `.csproj`: `System`, `System.Linq`, …) are not modelled. `System` itself is listed in csharp.txt (`grep -x System`), so `System.*` heads screen as stdlib (`cs_namespace_head` passed for `System.IO.File` in fixture f1).
 - **`--include-stdlib` / `--include-external`**: these mint `<stdlib>::Path::Combine` and `<external>::JsonConvert::SerializeObject` leaf nodes (fixture f1 mermaid, N38-N44).
   - **Misattribution**: unresolved workspace calls in the external bucket also become `<external>` nodes. Fixture f1: `<external>::each::Run`, `<external>::pat::Run` and `<external>::_repo::Save`, which are workspace methods cgg could not type.
 
@@ -490,9 +499,9 @@ Issues found while cataloguing:
   - `Type.GetType("…")` or `o.GetType()` followed by `.GetMethods()` enumeration (only `typeof(T)` is read)
   - `dynamic` dispatch (fixture f7: `d.Zap()` was `fanout-cap-exceeded`, which counts as doubt for every `Zap`)
   - `Expression.Call(..., "Name")`
-  - DI container registration by `typeof`/generic (`services.AddTransient<IFoo, Foo>()`)
   - Source-generator and `[DynamicDependency]` attributes
 - **Module loads**: there is no C# entry in `DYN_MODULE_LOADERS` (facts.rs:165: `require`, `importScripts`, `import_module`). `Assembly.Load("x")` is not captured.
+- **DI registrations** (`services.AddTransient<IFoo, Foo>()`, `typeof` forms, Autofac/Unity/Ninject) are read since 0.15.0 (`cgg_lang::csharp_di`, `frameworks::csharp_di`): the implementation's constructor is rooted (`csharp-di` lifecycle root mark) and service members dispatch to the implementation's members (`Via::Dispatch("csharp-di")`, `low`).
 - **`nameof(X)`** is not reflection. It is recorded as a value reference, and its target gets a `reference` edge (fixture f3).
 
 ## 16. Known gaps & limitations
@@ -501,48 +510,48 @@ Each item below has evidence above.
 
 1. ~~No constructor call edges~~: fixed in WS21 (section 03).
 2. ~~No return-type inference~~: fixed in WS23 for bare calls; member-call results (`s.MakeRepo()`) and awaited results are still untyped (section 05).
-3. **No field or property typing**: `_repo.M()` and `Prop.M()` stay unresolved; `this._f.M()` fans out (fixtures f1, f3, f8).
+3. **No property typing**: `_repo.M()` binds through the field's declared type (0.14.0), but `Prop.M()` stays unresolved and `this._f.M()` fans out (0.15.1 audit fixture; fixtures f1, f3, f8).
 4. ~~No `FileFacts::locals`~~: added in 0.11.1 (section 07).
 5. ~~No arity narrowing of overloads~~: added in WS28 (section 06).
 6. **Pattern, `out`, `foreach`, `catch` and deconstruction variables are untyped** (fixtures f1, f3).
 7. **`var x = (T)y` / `y as T` locals are untyped** (fixture f8). Only `var x = new T()` is read.
 8. **`await` receivers** read as `Task`, not `T` (fixture f8; CHANGELOG.md:1474).
-9. **Operators, conversion operators, delegates, events and record synthesized members are not callables** (fixture f1). Accessors are named `get`/`set`/`init`, not after their property, so all accessors of a type share one QN.
+9. **Operators, conversion operators, delegates and events are not callables** (fixture f1; positional-record members are synthetic `derive:csharp.record` callables since 0.15.0). Accessors are named `get`/`set`/`init`, not after their property, so all accessors of a type share one QN, unless `--property-edges` is on (`A.Size.get`).
 10. **Expression-bodied properties and field initializers are not callables**. Their calls are `no-enclosing-callable` (fixtures f1, f9). Top-level statements likewise (fixture f7).
 11. **Local functions are owned by the type, not the enclosing method** (fixture f1).
-12. **File-scoped namespaces do not prefix qualified names** (fixture f1: `Program.Main`), so they are inconsistent with block-namespace files.
+12. **File-scoped namespaces do not prefix qualified names** (fixture f1: `Program.Main`), so they are inconsistent with block-namespace files, and since 0.15.0 with the same file's synthetic record members (`Acme.App.Pt.Pt`).
 13. **`global using static` is ignored** (csharp.rs:428; fixture f10).
-14. **`aspnet-mvc` enters private controller methods** (fixture f2).
+14. ~~`aspnet-mvc` enters private controller methods~~: fixed in 0.15.0 (public instance methods only, minus `[NonAction]`/`Dispose`; section 10).
 15. **Implicit interface implementations get no `implements-external-contract` evidence**, and the contract name reported for explicit ones can be the wrong base (fixture f2).
 16. **C# methods named `Test*` are test roots by name**: `is_test_name` (deadcode/roots.rs:1134) now needs a word boundary after `Test`, so `Testing()` is no longer rooted, but a production `TestConnection()` still is (0.13.3, `<scratch>/lang-docs/csharp/f2`: `builtin:test-name`).
 17. **`.Tests` project directories are not test-tagged** (fixture f7).
-18. **Method groups through lowercase variables or fields are not value refs** (CHANGELOG.md:752).
+18. **Method groups through variables or fields are value refs only as call arguments** (`Create(_svc.M)`, 0.14.0), not in assignments or returns (section 03).
 19. **No static/instance distinction**: no `StaticMethod` variant, so the "static members never override" rule in dispatch.rs:390 never fires for C#.
-20. **`[LibraryImport]` is not FFI, and P/Invoke never links to an in-tree C body** (ffi.rs:653-672; fixture f6).
-21. **`dynuse` misses `Assembly.Load` and `Expression.Call`** (`InvokeMember`/`GetField` are screened since 0.11.1).
-22. **Stale gap texts**: `maui`, `wpf-winforms` and `avalonia-xaml` say `.xaml` is not parsed (rules.rs:10515, 10532, 11083).
+20. **`[LibraryImport]` is not FFI, and P/Invoke never links to an in-tree C body** (`classify_ffi`, ffi.rs:859-893; fixture f6).
+21. **`dynuse` misses `Assembly.Load` and `Expression.Call`** (`InvokeMember`/`GetField` are screened since 0.11.1; `Assembly.Load` appears only in the `--externals` `LIBRARY_LOAD_APIS`).
+22. **Stale gap texts**: `maui`, `wpf-winforms` and `avalonia-xaml` say `.xaml` is not parsed, although `plugins/markup.rs` reads sibling `.xaml`/`.axaml` and a `xaml` rule exists; `csharp-runtime` still lists static constructors, rooted since 0.15.0.
 23. **No .NET project model**: no `.csproj` `RootNamespace`, `ImplicitUsings` or project references.
-24. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `grpc-dotnet`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (JSON-named handlers), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
+24. Rule gaps listed by `gap_for`: `blazor` (routes), `azure-functions` (trigger kinds), `wcf`, `xunit` (fixtures/constructors), `nunit` (`ValueSource`, `SetUpFixture`), `aws-lambda` (handlers named only in JSON outside SAM/CloudFormation), `gcp-functions`, `csharp-runtime`, `hangfire`, `maui`, `wpf-winforms`, `godot-signal` (other scenes), `avalonia-xaml`.
 25. The plugin header comment (csharp.rs:19-23) says that generics, extension methods and explicit interface implementations are "best-effort". It also says partial classes merge "only by exact name".
-26. **No `#[ignore]`d C# tests** (`grep -rn 'ignore]'` finds none touching C#).
+26. **No `#[ignore]`d C# plugin tests**. The workspace's `#[ignore]` tests are template-rewrite tests, one of them in `razor.rs` (the `.cshtml` rewrite).
 
 ## Summary scorecard
 
 | section | support | one-line note |
 | --- | --- | --- |
-| 01. Detection & parsing | full | `.cs`/`.csx`, `#if` re-parse repair, sibling markup read; no shebang, `.razor` bodies unparsed |
-| 02. Callables extracted | partial | methods, ctors, dtors, accessors, local functions; no operators/delegates/events/record members; accessors named `get`/`set` |
+| 01. Detection & parsing | full | `.cs`/`.csx`/`.cshtml` (Razor rewrite), `#if` re-parse repair, sibling markup read; no shebang, `.razor` bodies unparsed |
+| 02. Callables extracted | partial | methods, ctors, dtors, accessors, local functions; positional-record members synthetic (`derive:csharp.record`); no operators/delegates/events; accessors named `get`/`set` |
 | 03. Call-site forms | partial | bare/member/generic/`?.`/`base`/casts/method groups, `new T()` and `: this`/`: base` constructor edges, arity; no operator sites |
 | 04. Imports & module resolution | partial | using/alias/static/global using + namespace visibility + external refusal; `global using static` ignored, no `.csproj` |
-| 05. Type inference & receiver typing | partial | locals, `var = new`, params, nullable, typed/settled lambdas, bare-call return types; no fields, patterns, await |
+| 05. Type inference & receiver typing | partial | locals, `var = new`, params, nullable, typed/settled lambdas, bare-call return types, fields (0.14.0); no properties, patterns, await |
 | 06. Inheritance, dispatch & overloading | partial | base records, `base.`, member_of_calling_class, overrides_below, extensions, inheritance fan-out, arity narrowing |
 | 07. Scoping & shadowing | partial | `CSHARP_SPEC` locals table and `shadowed-by-local`; no lexical narrowing of local functions |
 | 08. Macros, preprocessor & codegen | partial | `#if` repair only; no symbol evaluation; generated code only if on disk |
-| 09. FFI & cross-language links | partial | `UnmanagedCallersOnly` export links, protobuf rpc links, markup bindings; DllImport/LibraryImport never link to C |
-| 10. Frameworks & entry points | full | 41 rules incl. ASP.NET, Unity, Godot, Blazor, EF Core, MediatR, XAML/Razor markup; private MVC methods over-entered |
-| 11. Test harness entries | full | xUnit/NUnit/MSTest/BenchmarkDotNet + member sources; `Test*` name rule overbroad, `.Tests` dirs untagged |
-| 12. Dead-code analysis | partial | vis, override/partial contract caps, reflection cap; implicit interface impls uncapped, ctors never reached |
-| 13. Builtins & stdlib tables | partial | 380-name csharp.txt, Nullable/Action/Func/TOP_TYPES; no Task/Lazy wrapper table, no implicit usings |
+| 09. FFI & cross-language links | partial | `UnmanagedCallersOnly` export links, protobuf rpc links, gRPC stub→rpc and SignalR client→hub links, `csharp-di`/`aspnet-view` dispatch, markup bindings; DllImport/LibraryImport never link to C |
+| 10. Frameworks & entry points | full | 63 rules incl. ASP.NET, Unity, Godot, Blazor, EF Core, MediatR, XAML/Razor markup, MCP/Semantic Kernel tools, Reqnroll; public-only MVC actions |
+| 11. Test harness entries | full | xUnit/NUnit/MSTest/BenchmarkDotNet/Reqnroll + member sources; `Test*` name rule overbroad, `.Tests` dirs untagged |
+| 12. Dead-code analysis | partial | vis, override/partial contract caps, reflection cap; static ctors and Razor views rooted; implicit interface impls uncapped |
+| 13. Builtins & stdlib tables | partial | 380-name csharp.txt, Nullable/Action/Func/TOP_TYPES; `CSHARP_TYPE_KEYWORDS` (externals only); no Task/Lazy wrapper table, no implicit usings |
 | 14. Confidence & certainty | full | high via typed/exact/static-using paths; medium for overloads/extensions/by-name; `?` marker works |
-| 15. Dynamic use & reflection | partial | GetMethod/GetType/CreateInstance/GetProperty/GetField/GetMember/GetEvent/InvokeMember/CreateDelegate literals and `typeof(T)` member enumeration; no module-load or DI coverage |
-| 16. Known gaps & limitations | n/a | 26 items listed above, all with fixture or code evidence |
+| 15. Dynamic use & reflection | partial | GetMethod/GetType/CreateInstance/GetProperty/GetField/GetMember/GetEvent/InvokeMember/CreateDelegate literals and `typeof(T)` member enumeration; DI registrations read (0.15.0); no module-load coverage |
+| 16. Known gaps & limitations | n/a | 26 items listed above (2 closed by 0.15.1, 4 partly), all with fixture or code evidence |

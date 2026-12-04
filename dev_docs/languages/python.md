@@ -1,5 +1,7 @@
 # python
 
+> Re-checked against 0.15.1 (2026-12-04): Jinja/Django templates and SSM documents are read as Python, attribute value refs through a variable are reference edges, the stale from-import audit record is gone, OpenAPI `operationId` and client/server channels link into Python, tornado and starlette enumerate, the rule count is 98, and `behave`/`pytest-bdd`/`cocotb` are test rules.
+>
 > Revised 2026-11-25 against cgg 0.13.3: guessed receiver types no longer reach `high`, unreachable regions are consumed, lambda parameters shadow, never-imported bare names and other files' nested defs are refused, PEP 420 imports resolve, async methods take the external-contract cap, member-read aliases and `inspect.getmembers` are read. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Python plugin (`crates/cgg-lang/src/plugins/python.rs`, 1,978 lines, `PythonPlugin`, id `"python"`) does one recursive AST pass over a `tree-sitter-python` tree (workspace dependency `tree-sitter-python = "0.25"`, `Cargo.toml:83`; `ts_language` at `python.rs:58-60`; no vendored grammar). It extracts definitions (`def`, `async def`, methods, named lambdas), call sites (`call` nodes whose callee is an `identifier` or `attribute`), imports (`import` / `from … import`), class records with bases, class-level field declarations, instance-field types, an `__all__` export list, dead-code signals and test roles. It is registered at `crates/cgg-lang/src/plugins.rs:125`. It declares the signals `attributes, dyn_uses, exports, impls, test_defs, unreachable, value_refs, visibility` (`python.rs:44-56`). Python has no plugin-specific "resolver kind" switch beyond the shared pipeline. Language-specific branches live in `cgg-resolve` (`cross_file.rs`, `modules.rs`, `heads.rs`, `intra_file.rs`, `type_hints.rs`, `dispatch.rs`, `ffi.rs`, deadcode) and are cited section by section below. Jupyter notebooks (`.ipynb`) go through the same plugin after their code cells are extracted.
@@ -13,6 +15,7 @@ Supported:
 - **Extensions** `.py`, `.pyi`, `.ipynb` (`python.rs:38-40`). Fixtures f9/f16: `stub.pyi` is detected as `extension:.pyi`, and `nb.ipynb` yields callable `nb.nbf`.
 - **Shebangs** `python3`, `python`, `python2`, `vpython3`, `vpython` (`python.rs:42-44`). Since WS25 the interpreter must equal a keyword or the keyword plus a version (`python3.11`). Test `crates/cgg-lang/src/detect.rs:708 python_shebang_beats_extension`. Fixture f9: an extensionless `tool` with `#!/usr/bin/env python3` yields `tool.shebang_fn`.
 - **Notebooks**: `crates/cgg/src/lib.rs:405-423` routes `.ipynb` through `cgg_lang::notebook::extract_python_source`. That function keeps only `cell_type == "code"` cells, joins them with blank lines (`notebook.rs:22-60`), and drops lines starting with `%`, `!` or `?` (`notebook.rs:70-85`). Malformed JSON is skipped as `ParseError("ipynb: malformed notebook JSON")` (`lib.rs:414-418`). Tests: `notebook.rs extracts_code_cells_and_skips_markdown`, `strips_ipython_magics`.
+- **Templates and SSM documents** (0.15.0): Jinja/Django templates (`.j2`/`.jinja`/`.jinja2`, or a tagged `.html`/`.htm`/`.xml`/`.txt` under `templates/`, only in a run with Python) are rewritten as a function `Jinja_<file>` (`cgg_lang::jinja`). Fixture (0.15.1): `templates/page.html` gives `page.Jinja_page_html`, and `view -> page.Jinja_page_html` is `dispatch` `low` (`jinja-render`). AWS SSM documents are content-detected (`content:ssm`) and their Python steps are read as Python (`cgg_lang::ssm`).
 - **Grammar**: a single grammar for every Python file. There is no per-file grammar switch (`ts_language_for` is not overridden).
 - **Depth guard**: a file whose tree is deeper than `MAX_TREE_DEPTH = 4000` is skipped as `SkipReason::TooDeep` (`lib.rs:155, 451-456`). This applies to every language.
 - **Minified guard**: `FileFacts::locals` is not collected when any line exceeds `MINIFIED_LINE_BYTES = 2000` (`lib.rs:159, 476-486`). `CertainCtx::minified_caller` (average line over 1,000 bytes) keeps the edges of such a file below `high` (`cross_file.rs:4545-4550`).
@@ -23,7 +26,7 @@ Not supported / partial:
 
 - **No per-plugin long-line cap**: `max_line_bytes` is not set for Python (only Kivy sets it; README "Limitations").
 - **Non-Python notebook kernels**: R or Julia kernels are parsed as Python and produce parse errors (`notebook.rs:11-15`).
-- **Cell magics**: only the `%%magic` line is dropped. The body of a `%%bash` cell stays and is parsed as Python (`notebook.rs:70-85`). Unverified by fixture.
+- **Cell magics**: only the `%%magic` line is dropped. The body of a `%%bash` cell stays and is parsed as Python: `strip_magics` drops only lines starting with `%`, `!` or `?` (`notebook.rs:70-84`; confirmed by code read at 0.15.1).
 - **Inline shell assignment**: `x = !ls` is kept, because the line does not start with `!` (`notebook.rs:74-77`).
 - **Implicit namespace packages (PEP 420)**: a directory without `__init__.py` contributes no module segment, so the qualified name falls back to the file stem (`python.rs:145-156`). Imports still resolve: `ModuleIndex` keeps a path fallback (`py_by_path`, modules.rs:167, 450, 1246). Fixture (0.13.3): `from ns.sub import mod; mod.nsf()` with no `__init__.py` bound `mod.nsf` (QN from the stem) at high.
 
@@ -89,7 +92,7 @@ Not supported / partial:
 - **Operator dunders** `x + y` → `__add__`, `x[k]` → `__getitem__`, `len(x)` → `__len__`, and context managers (`with X() as y` → `__enter__`/`__exit__`) create no edges. Fixture f17: `ops` produces no edges to `X.__add__`/`__getitem__`/`__len__`. The dead-code dunder root rule covers liveness instead (section 12).
 - **Paren-less calls**: Python has no paren-less call syntax, so `RefRecord::paren_less` does not apply.
 - **Explicit generic calls**: not applicable (Python has no call-site type-argument syntax). `Foo[int]()` is a subscript callee and is not recorded.
-- **Attribute value refs reached through a variable** (`handler.on_click` passed as a value) are not covered (CHANGELOG.md:752 "Not covered (WS6)").
+- **Attribute value refs reached through a variable** (`handler = H(); reg(handler.on_click)`) are reference edges under `--reference-edges` (0.15.1 fixture: `setup -> H.on_click`, `reference`, medium). The CHANGELOG "Not covered (WS6)" note is historical.
 - **Member-read aliases** (`f = a.b.load; f()`): the plugin records `FileFacts::member_aliases` (python.rs:790) and `settle_python_member_refs` (type_hints.rs:224, run after per-file propagation) rewrites the call to `a.b.load()`, typing a dotted chain whose base is a constructor-typed local through the run-wide field table, as a weak type. Fixture (0.13.3): `window = MainWindow(); real_launch = window._download.launch_worker; real_launch(1)` bound `DownloadController.launch_worker` at medium. **Partial**: a single-segment head (`l = Loader(); f = l.load; f()`) or a `self.`-headed one (`f = self.loader.load; f()`) is rewritten but left untyped, so it is refused `candidates-in-other-files` even when `l.load()` / `self.loader.load()` written out binds high (fixture f2).
 - **Decorator applications** are recorded as calls (`@app.route("/x")` is a `call`), but at module or class level they have no enclosing callable.
 
@@ -132,7 +135,7 @@ Not supported / partial:
 - **Bare call to a name that is never imported** is refused, not name-matched. Fixture (0.13.3, f4): `run()` in `a.py`, where only `b.py` defines `run`, is `candidates-in-other-files {candidates: 1}` (in 0.11.0 it bound at medium).
 - **Another file's nested `def`** is never a bare-name candidate (`cross_file::nested_function_ids`, WS33). Fixture f4: `inner()` in `b.py` against `a.outer.inner` is `candidates-in-other-files`.
 - **Workspace module with a missing member** (`lib.nothere()`) was minted as `<external>::lib::nothere` under `--include-external` (fixture f11), although `lib` is a workspace module.
-- **Stale audit record**: a from-import call that resolved cross-file (`hh()` → `lib.helper`, high) still leaves an intra-file `external_calls … no-candidate-in-file` record in the per-file audit (fixtures f1 `h`, f11 `hh`). Observed in the audit; whether the reconciliation should drop it is unverified.
+- **Stale audit record** (fixed): a from-import call that resolved cross-file leaves no `external_calls` record. Fixture (0.15.1): `from lib.mod import there; there()` binds `lib.mod.there` high, and the audit `external_calls` holds only the unresolved sites.
 - **`sys.path` manipulation, `.pth` files and namespace-package merging across directories** are not modelled. Only `__init__.py` chains and same-directory narrowing are (`modules.rs:1127-1146`).
 
 ## 05. Type inference & receiver typing
@@ -195,11 +198,12 @@ Not supported / partial:
   - Fixture f14: the same with `from pkg.base import Plain2` and `from .base import Plain2` (sub, sub2).
   - Fixture f2: `self.helper_inherited()`.
   - Root cause unverified. `S1().inh()` from the same file resolves, at medium.
+  - Worse when the caller's file holds an *unrelated* class with a same-named method: the inherited `self.inh()` binds that method at **high** (0.15.1 fixture: `sub.S.go -> sub.Other.inh`, intra-file; 0.12.0 behaves the same).
 - **Overload arity narrowing**: Python is not in `OVERLOAD_ARITY_LANGS` (`type_hints.rs:2357`). `@overload` stubs are not dropped as declarations (only `abstractmethod`/`abstract`/Protocol are). Fixture f2: `z.f(1)` → three `Proc.f` edges.
 - **`member_of_calling_class` / `overrides_below`** for bare calls are the Java/C#/Ruby/Scala/Dart paths. Python bare calls cannot reach methods by design.
 - **Mixins and multiple inheritance**: bases are recorded in order, but the C3 MRO is not computed. `one_declaring_ancestor` refuses `high` when several ancestors declare the member (`cross_file.rs:4654`).
 - **Extension methods and traits**: not applicable.
-- **Metaclass keyword** `class X(Base, metaclass=M)`: presumably dropped from bases by `is_type_name` (`attrs.rs:199-240`). Unverified.
+- **Metaclass keyword** `class X(Base, metaclass=M)`: not counted as a base (`attrs.rs:558`, test at `attrs.rs:690`; verified by code read at 0.15.1). Not a gap.
 - **Dynamically injected methods** (`setattr(cls, …)`, class decorators adding members, `__getattr__` forwarding) are not modelled.
 
 ## 07. Scoping & shadowing
@@ -241,20 +245,22 @@ Supported:
   - Fixture f9 with a `mymod.pyi` stub declaring `rust_add`: `caller.py_calls → mymod.rust_add` (high) and `mymod.rust_add → crate::rust_add` (medium, via `ffi pyo3`).
   - Tests `ffi.rs pyo3_cross_language_edge`, `pyo3_export_links_a_python_caller_of_the_same_name`.
 - **Kivy KV → Python**: `.kv` `on_release: root.do_it()` → `server.Root.do_it`, high, via `ffi` (`link_kivy_python`, `ffi.rs:270-560`). It uses Python `class_fields` and `App.build` return constructors (`kivy_app_context`, `ffi.rs:485-540`). Fixture f10. Tests `crates/cgg/tests/kivy.rs kv_on_release_resolves_to_python_method` and siblings.
-- **Protobuf rpc → Python servicer**: `Greeter.SayHello → server.GreeterServicer.SayHello`, low, via `descriptor grpc`. The match is by method name plus an owner containing the service name, language-agnostic (`descriptor.rs:95-145`). Fixture f10.
+- **Protobuf rpc → Python servicer**: `Greeter.SayHello → server.GreeterServicer.SayHello`, low, via `descriptor grpc`, when the owner or a declared base names the service (`_` ignored). Since 0.14.0, generated files, client/stub/mock/`Unimplemented*` classes and messages are never targets, and an owner named exactly like the service links only through a server base (`descriptor.rs:262-330`). A call through a stub (`helloworld_pb2_grpc.GreeterStub(ch).SayHello(…)`) is `dispatch` `low`, resolver `channel`, to the rpc (0.15.1). Fixture f10; 0.15.1 fixture `app.call_stub -> Greeter.SayHello`.
+- **OpenAPI `operationId` → Python handler** (0.14.0): a dotted `operationId` links to the Python callable of that qualified name (`descriptor:openapi`, `medium`), or one ending in it on segment boundaries over two or more segments (`low`); a bare one under `x-openapi-router-controller` is qualified by it (`descriptor.rs`). Fixture (0.15.1): `users.list_users -> users.list_users` medium, `users.items.get_items -> items.get_items` low.
+- **Client/server links** (0.15.1): requests/httpx calls to HTTP routes, gRPC stubs, queues (Celery `.delay`, RQ, Temporal, Kafka, …), Django signals `send` → `@receiver`, python-socketio; `dispatch` edges, `low`, resolver `channel` (CLAUDE.md, `frameworks::channels`).
 - **Rust `#[pymethods]` container**: `container_attributes_for("ffi-export","rust")` (`rules.rs:11770-11777`) roots the Rust side. The Python side gets nothing extra.
 
 Not supported / partial:
 
 - **PyO3 without a Python definition**: fixture f9 without the stub has `rust_add(1)` / `mymod.rust_add(2)` and no FFI edge. Pass B links callables, not call sites (`ffi.rs:197-210`).
-- **`ctypes` / `cffi` → C** (`CDLL(...).func()`): the `c-abi` family accepts only C-family callers (`ffi.rs:698`). No Python→C edge. Unverified by fixture.
+- **`ctypes` / `cffi` → C** (`CDLL(...).func()`): `ffi.rs` has no ctypes or cffi family, and the `c-abi` family accepts only C-family callers. No Python→C edge (verified by code read at 0.15.1).
 - **Cython (`.pyx`/`.pxd`)**: not detected (not in the extension list).
 - **wasm-bindgen, napi, JNI, P/Invoke, asm**: not applicable to Python callers.
 - **Markup code-behind** (`markup.rs`: xaml/razor/tscn): C# only. The Kivy link above is Python's markup equivalent.
 
 ## 10. Frameworks & entry points
 
-Every rule in `SPECS` with `language: "python"`, extracted from `crates/cgg-core/src/frameworks/rules.rs` by `rules.py` in the scratch directory. The 49 rules are listed in file order. Format: id, kind (TrustKind), and trigger (`detect` import prefixes; then attrs = decorator keys, regs = registrar verbs, bases = base classes, methods = method names). "node:false" means root-mark only. "gap" means the rule only reports coverage.
+Every rule in `SPECS` with `language: "python"`, extracted from `crates/cgg-core/src/frameworks/rules.rs` by `rules.py` in the scratch directory. The table lists the 49 rules of the 0.11.0 audit in file order; the `line` column dates from then and has drifted. At 0.15.1 there are **98** `language: "python"` rules; the 49 added since are listed after the table. Format: id, kind (TrustKind), and trigger (`detect` import prefixes; then attrs = decorator keys, regs = registrar verbs, bases = base classes, methods = method names). "node:false" means root-mark only. "gap" means the rule only reports coverage.
 
 | line | id | kind | trigger |
 | --- | --- | --- | --- |
@@ -265,11 +271,11 @@ Every rule in `SPECS` with `language: "python"`, extracted from `crates/cgg-core
 | 222 | celery | queue | detect `celery`. attrs task/shared_task/periodic_task/on_after_configure. bases Task. methods run |
 | 239 | click | cli | detect `click`, `typer`. attrs command/group/callback |
 | 256 | torch | lifecycle (node:false) | detect torch/pytorch_lightning/lightning. bases nn.Module/Module/LightningModule/Dataset/IterableDataset. methods forward/training_step/…/`__getitem__`/`__len__` |
-| 290 | kivy | lifecycle (node:false) | detect `kivy`. regs bind/fbind/schedule_once/schedule_interval. bases App/Widget/… (34). methods build/on_*(45). observer_types*Property (14). handler_on_enclosing_owner = true |
-| 1484 | tornado | network | gap (no matchers) |
+| 290 | kivy | lifecycle (node:false) | detect `kivy`. regs bind/fbind/schedule_once/schedule_interval. bases App/Widget/… (33). methods build + 43 on_*. observer_types*Property (14). handler_on_enclosing_owner = true |
+| 1484 | tornado | network | bases RequestHandler/WebSocketHandler with the 12 HTTP methods (enumerates since 0.15.0) |
 | 1501 | aiohttp | network | gap |
 | 1518 | sanic | network | gap |
-| 1535 | starlette | network | gap (detect starlette.applications/endpoints) |
+| 1535 | starlette | network | detect starlette.applications/endpoints. regs Route/WebSocketRoute/add_route/add_websocket_route. bases HTTPEndpoint/WebSocketEndpoint/BaseHTTPMiddleware (enumerates since 0.15.0) |
 | 1552 | bottle | network | gap |
 | 1569 | pyramid | network | gap |
 | 1586 | airflow | schedule | gap |
@@ -294,7 +300,7 @@ Every rule in `SPECS` with `language: "python"`, extracted from `crates/cgg-core
 | 8052 | litestar | network | attrs get/post/put/patch/delete/head/options/route/asgi/websocket/websocket_listener/websocket_stream |
 | 8082 | falcon | network | regs add_route/add_static_route/add_sink/add_error_handler. methods on_get/…/on_websocket/process_request/process_resource/process_response |
 | 8116 | quart | network | detect quart/quart_cors/quart_schema. attrs route/HTTP verbs/websocket/errorhandler/before_*/after_*. regs add_url_rule/add_websocket |
-| 8150 | connexion | network | detect connexion. No matchers. Gap text is a non-literal (unverified) |
+| 8150 | connexion | network | detect connexion. No matchers; handlers are reached by `descriptor:openapi` edges from the spec's operations (§09). The gap text is a literal saying so |
 | 8167 | robyn | network | attrs HTTP verbs/websocket.on/before_request/after_request/startup_handler/shutdown_handler/exception. regs add_route/add_web_socket |
 | 8200 | nicegui | network | gap |
 | 8217 | panel | network | gap |
@@ -308,7 +314,9 @@ Every rule in `SPECS` with `language: "python"`, extracted from `crates/cgg-core
 | 9288 | marimo | lifecycle | detect marimo. attrs cell/function/class_definition |
 | 9307 | sqlalchemy-events | lifecycle | detect sqlalchemy. attrs listens_for |
 
-Helper tables (`rules.rs` after line 11627):
+Rules added since the table was taken (49, through 0.15.1): flask-appbuilder, flask-admin, jupyter-server, jupyter-server-extension, python-socketio, blender-addon, blender-addon-register, qt, textual, home-assistant, home-assistant-entity, django-hooks, django-lifecycle, drf-serializers, odoo, odoo-model, behave, pytest-bdd, cocotb, temporal-python, grpc-python, graphene, strawberry, discord-py, discord-py-extension, slack-bolt, django-ninja, and the `tool`-kind (0.14.0) agent/MCP rows mcp-python, dspy, dspy-tools, langchain-python(-middleware), langgraph-python(-tools), llamaindex-workflows/-tools, crewai-tools/-project/-flow, strands-python(-hooks), pydantic-ai(-hooks), openai-agents-python(-hooks), claude-agent-sdk-python(-hooks), bedrock-agentcore-python, a2a-python. Fixture (0.15.1): `<framework-entry>::network::tornado::app.MainHandler.get` and `<framework-entry>::network::starlette::route("/") -> app.homepage`.
+
+Helper tables (`rules.rs` after line 11627 at 0.11.0; now ~27632):
 
 - `member_sources_for`: no Python entries (Java/C# only; `rules.rs:11719-11760`).
 - `signature_methods_for`: no Python entries (Java only; `rules.rs:11835-11860`).
@@ -335,7 +343,7 @@ Fixtures and tests:
 
 Not supported / partial:
 
-- **Gap-only rules** enumerate nothing: tornado, aiohttp, sanic, starlette, bottle, pyramid, airflow, prefect, dagster, streamlit, gradio, nicegui, panel, connexion, py-setuptools-entrypoints.
+- **Gap-only rules** enumerate nothing: aiohttp, sanic, bottle, pyramid, airflow, prefect, dagster, streamlit, gradio, nicegui, panel, connexion, py-setuptools-entrypoints. (tornado and starlette enumerate since 0.15.0; connexion handlers are reached through the OpenAPI link, §09.)
 - **Comma-import detection**: `import a, b` defeats rule detection (fixture f12, section 04).
 - **Django class-based views reached via `as_view()`** are covered by the test above. Other URL-confs (`include()` strings) are unverified.
 
@@ -354,6 +362,7 @@ Supported:
   - `test_*` → Case.
 - **Test-file classification** (`testfile.rs:79-83`): `test_*.py`, `*_test.py` and `conftest.py`. Test `testfile.rs:154-166`. Test files are withheld from dead-code findings unless `--include-tests` is passed (fixture f7).
 - **Dead-code test-name fallback**: `is_test_name("python")` is `test_*`, `setUp` or `tearDown` (`roots.rs:984`).
+- **`behave`, `pytest-bdd` steps and `cocotb` tests** (kind test, 0.14.0).
 - **`--no-test-entries`** turns the harness nodes into root marks. Fixture f7: 5 framework-entry lines instead of 6 with the flag.
 
 Not supported / partial:
@@ -399,7 +408,7 @@ Not supported / partial:
 - **Constructor and call-operator names**: `constructor_names("python") = ["__init__"]`, `call_operator_names = ["__call__"]` (`cross_file.rs:383-397`).
 - **`DYN_MODULE_LOADERS`** includes `import_module` (`facts.rs:165`).
 - **Inheritance-ignored bases**: see section 06 (`dispatch.rs:443-460`).
-- **Not populated for Python**: `CAST_INTRINSICS`, `CONSTRUCTING_METHODS` (Ruby `new` only), `CALLBACK_TYPE_CONSTRUCTORS` (Python `Callable[[A], R]` is not used to type closures), `TOP_TYPES` (no `object`/`Any` entry), implicit-package tables (Scala only), and `rust_types`-style wrapper tables.
+- **Not populated for Python**: `CAST_INTRINSICS`, `CONSTRUCTING_METHODS` (Ruby `new` and Objective-C `alloc` only), `CALLBACK_TYPE_CONSTRUCTORS` (Python `Callable[[A], R]` is not used to type closures), `TOP_TYPES` (no `object`/`Any` entry), implicit-package tables (Scala's for the screen; Python builtins appear in `IMPLICIT_IMPORTS`, read only by framework detection, 0.14.0), and `rust_types`-style wrapper tables.
 - **`--include-stdlib` / `--include-external`** mint `<stdlib>::os::getcwd` / `<external>::requests::get` leaf nodes (fixture f11). With `--include-external`, the leaf for `o.m()` on a parameter receiver was minted as `<external>::o::m`, although `o` is a local, not a module (fixture f11).
 - **`--externals[=KINDS]`** (0.12.0) attributes every post-reconciliation stdlib/external site to a library and kind without changing any in-tree edge. Fixture f6 (0.13.3): `import requests; requests.get("u")` is reported under third-party `requests` (symbol `get`), and `os.getcwd()` is the withheld `stdlib` site. Row: `crates/cgg/tests/externals.rs:85`.
 
@@ -439,15 +448,15 @@ Forced below high:
 Not supported:
 
 - **`__import__`, `eval`, `exec`, `compile`, `operator.methodcaller`, `operator.attrgetter`**: not in the table (`dynuse.rs:26-29`).
-- **Non-literal reflection**: `getattr(o, name)` with a variable or an f-string records nothing (`is_identifier_shaped` needs a literal, `dynuse.rs:47-57`).
-- **`__getattr__` / `__getattribute__` forwarding, `setattr(cls, …)` method injection, `globals()[name]()`, `vars()`**: no handling.
+- **Non-literal reflection**: `getattr(o, name)` with a variable or an f-string records nothing (`is_identifier_shaped` needs a literal, `dynuse.rs:87-96`).
+- **`__getattr__` / `__getattribute__` forwarding** (the hooks are rooted as dunders, but what they forward to is not modelled), **`setattr(cls, …)` method injection, `globals()[name]()`, `vars()`**: no handling.
 - **`importlib.import_module("x").f()`**: no edge, a dead-code signal only.
 
 ## 16. Known gaps & limitations
 
 Confirmed by fixture in this pass:
 
-1. **Inherited `self.m()` across files never resolves** and is audited `candidates-in-other-files` (fixtures f2, f13, f14). It works same-file, and for typed receivers and `super()`.
+1. **Inherited `self.m()` across files never resolves** and is audited `candidates-in-other-files` (fixtures f2, f13, f14; still at 0.15.1). It works same-file, and for typed receivers and `super()`. If the caller's file holds an unrelated class with a same-named method, that method is bound at `high` (wrong; section 06).
 2. **Wrong edges from the variable-name type heuristic**, now at medium (fixture f1): `def t(k): k.kw()` → `K.kw`; `case L() as k: k.kw()` → `K.kw` (wrong class); `circle = obtain()` → `Circle.area`.
 3. **Typing gaps**: return types are not applied to chained calls or differently named locals; local variable annotations (`x: Foo = …`) are ignored; `with … as`, `for` over `list[Foo]`, `typing.cast`, `isinstance` narrowing, walrus, tuple unpacking and module globals are not typed (fixtures f3, f4).
 4. **Member-read aliases through a one-segment or `self.` head stay untyped** (`f = self.loader.load; f()` is refused; section 03).
@@ -462,24 +471,24 @@ Confirmed by fixture in this pass:
 13. **PyO3 links Rust exports only to same-named Python callables (stubs), never to call sites** (fixture f9).
 14. **Fixed since 0.11.0**: bare calls to never-imported names are refused (section 04); unreachable regions are consumed and async methods take the external-contract cap (section 12).
 15. **`--include-external` mints `<external>::` leaves** for local-headed receivers (`<external>::o::m`) and for missing members of workspace modules (`<external>::lib::nothere`) (fixture f11).
-16. **Audit quirk**: a from-import call that resolved cross-file keeps a stale intra-file `external_calls` record (fixtures f1, f11).
+16. ~~Audit quirk~~: fixed. A from-import call bound cross-file leaves no `external_calls` record (0.15.1 re-check).
 
 From code comments, CHANGELOG and README:
 
 - `__all__ += […]` / `.extend()` deliberately not read (`python.rs:1202-1207`).
-- Python attribute value refs reached through a variable (`handler.on_click`) are not covered (CHANGELOG.md:752).
+- Attribute value refs through a variable (`reg(handler.on_click)`) are reference edges (0.15.1). The CHANGELOG 'not covered' note is historical.
 - The module docstring is stale: it says "Module name … derived from the file stem for Task 4 … stack-graphs". Since then `module_name` walks `__init__.py` (`python.rs:17-19` vs `:139-159`), and stack-graphs is a no-op (CLAUDE.md).
 - The `pytest` rule's `gap` text claims "cgg has no entry rules for pytest" although the rule has attrs and methods (`rules.rs:8380-8405`).
-- Gap-only framework rules (section 10): tornado, aiohttp, sanic, starlette, bottle, pyramid, airflow, prefect, dagster, streamlit, gradio, nicegui, panel, connexion, py-setuptools-entrypoints.
+- Gap-only framework rules (section 10): aiohttp, sanic, bottle, pyramid, airflow, prefect, dagster, streamlit, gradio, nicegui, panel, py-setuptools-entrypoints. `tornado` and `starlette` enumerate since 0.15.0, and connexion handlers are reached through OpenAPI `operationId` (descriptor linker).
 - README "Limitations": type inference is partial and "does not handle generics or fully dynamic typing".
-- Ignored tests: `grep '#\[ignore\]'` across `crates/` returned nothing.
-- **Unverified**: `ctypes`/`cffi` linkage (no fixture run); metaclass keyword filtering in bases; `%%bash` cell bodies being parsed as Python.
+- Ignored tests: none for Python; the workspace's three `#[ignore]` tests are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`).
+- Verified at 0.15.1 by code read (formerly unverified): `ctypes`/`cffi` are not linked (no family in `ffi.rs`; open); the metaclass keyword is not a base (`attrs.rs:558`; not a gap); `%%bash` cell bodies are parsed as Python (open).
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01 Detection & parsing | full | .py/.pyi/.ipynb + shebangs. Notebook magic stripping is line-prefix only |
+| 01 Detection & parsing | full | .py/.pyi/.ipynb + shebangs; Jinja templates and SSM documents (0.15.0). Notebook magic stripping is line-prefix only |
 | 02 Callables extracted | partial | functions/methods/ctors/props/named lambdas/nested defs. No setter/alias/anonymous lambda callables. Async methods have kind `function` |
 | 03 Call-site forms | partial | bare/attribute/ctor/`__call__`/kwargs/value refs. No arity, subscript callees or operator dunders |
 | 04 Imports & module resolution | full | absolute/relative/aliased/star/re-export via ModuleIndex, external refusal. Comma imports break framework detection |
@@ -487,11 +496,11 @@ From code comments, CHANGELOG and README:
 | 06 Inheritance, dispatch & overloading | partial | class records, super, typed inherited lookup, inheritance fan-out. Cross-file inherited `self.m()` fails. No overload narrowing |
 | 07 Scoping & shadowing | partial | locals table + lexical nesting. Comprehension/loop-leak scoping wrong. No conditional-def handling |
 | 08 Macros, preprocessor & codegen | n/a | no macros. Decorator/dataclass-generated members not synthesised |
-| 09 FFI & cross-language links | partial | PyO3 (via same-named Python def), Kivy KV, protobuf servicers. No ctypes/cffi/Cython |
-| 10 Frameworks & entry points | full | 49 rules (34 with matchers, 15 gap-only). Broadest rule set after Java |
-| 11 Test harness entries | full | unittest + pytest harness nodes, test-class members rooted. conftest hooks are a declared gap |
+| 09 FFI & cross-language links | partial | PyO3 (via same-named Python def), Kivy KV, protobuf servicers, OpenAPI `operationId` (0.14.0), client/server channels incl. gRPC stubs (0.15.1). No ctypes/cffi/Cython |
+| 10 Frameworks & entry points | full | 98 rules (0.15.1), 13 gap-only; `tool` kind for agent/MCP SDKs (0.14.0) |
+| 11 Test harness entries | full | unittest + pytest harness nodes, behave/pytest-bdd/cocotb, test-class members rooted. conftest hooks are a declared gap |
 | 12 Dead-code analysis | full | visibility/exports/dunders/external-contract/reflection caps, unreachable regions, `getmembers` enumeration |
 | 13 Builtins & stdlib tables | partial | 1,180-name stdlib list + typing wrapper tables. No cast/callback/top-type entries |
 | 14 Confidence & certainty | full | anchored high paths well defined; weak (name-heuristic) types capped at medium |
 | 15 Dynamic use & reflection | partial | getattr/setattr/hasattr/delattr/import_module literals. No eval/**import**/attrgetter |
-| 16 Known gaps & limitations | n/a | 16 confirmed gaps listed above |
+| 16 Known gaps & limitations | n/a | 14 open gaps listed above (items 14 and 16 record fixes) |

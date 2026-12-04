@@ -14,8 +14,6 @@ Read first:
   write a rule, from a user's point of view.
 - `CLAUDE.md`, the `frameworks::detect` paragraph of *Architecture*: the
   authoritative description of every matcher and guard named below.
-- `dev_docs/client-server-links-2026-12.md`: the design of the
-  client ↔ server linker.
 
 ## 1. Pick the mechanism
 
@@ -160,6 +158,26 @@ key is: `NameOrFirstString`, `FirstString`, `Receiver`, `Field(name)`,
 `OwnerMember`, `Keyed(name)`, `ArgType`. The collector
 (`cgg_lang::channels::collect`) records each site as a `channel-call`
 view ref; it also follows a string constant the file declares once.
+
+### Measured when each protocol landed (0.15.1)
+
+Corpus links per protocol, with what was checked by hand. Use these as
+the baseline when changing a protocol: a large move needs explaining.
+
+| Protocol | Corpus links | Checked |
+| --- | --- | --- |
+| MCP | 88 in 11 apps | all; none dropped |
+| HTTP | 8,313 in 85 repos | 39/40 sampled correct |
+| Tauri | 87 (app-clashverge-tauri) | |
+| tRPC | 219 (app-calcom-nextjs), 82 (app-zero-cfagents) | all |
+| GraphQL | 2,211 (app-saleor-celery), 189 (app-chaskiq-graphql) | all textually; 10 by hand |
+| Queues | 540 in 7 apps | 40/40 sampled correct |
+| ActionCable, LiveView | 4, 202 | all; 25 LiveView sampled for module |
+| React Native, Flutter | 53 (app-rn-expensify), 100 in 4 apps | |
+| GWT RPC | 258 (app-kapua-camel) | |
+| Node events | 151 in 11 apps | 30/30 (first run: 548 at ~70%) |
+| Django signals, Spring events, EventBus | 88, 55, 156 | 20 sampled each, correct |
+| MediatR | 55 | ~14/20 (sibling-project handlers, open generics) |
 
 ### Queues, HTTP, bridges
 

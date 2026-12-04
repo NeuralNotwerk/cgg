@@ -1,8 +1,10 @@
 # lean
 
+> Re-checked against 0.15.1 (2026-12-04): since 0.14.0 Lean attributes reach rule tables (`attribute_key` strips `@[`): `lean-ffi` makes `@[export]`/`@[extern]` declarations FFI entries, `lean-attributes` roots `@[init]`/`@[implemented_by]`/`@[csimp]`/elaborator attributes, `@[test]` is a builtin test root, and `@[implemented_by f]` records a value reference. Framework/dead-code citations were re-located.
+>
 > Revised 2026-11-25 against cgg 0.13.3: the untyped-lambda receiver is now a weak (medium) binding rather than a false high, and Lean has `--externals` rows (stdlib roots, process-spawn and library-load APIs, `@[extern]` scan); the plugin itself is unchanged since 0.11.0. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Lean 4 plugin (`LeanPlugin`, id `"lean"`, `crates/cgg-lang/src/plugins/lean.rs`, 909 lines) is a best-effort *syntactic* extractor for Lean 4 sources. It produces declarations (`def`/`theorem`/`lemma`/`abbrev`/`instance`/`axiom`/`opaque`/`constant`/`example`), structures/classes with their fields, and inductives with their constructors. It records function application, dot-projection references, and the lemma references inside tactic blocks (`exact`/`apply`/`simp [..]`/`simp only [..]`/`rw [..]`/`rewrite [..]`/`unfold`), plus `import`/`open` records. The grammar is vendored rather than taken from crates.io: `crates/cgg-lang/vendor/lean4/{parser.c,scanner.c,tree_sitter/}` from `wvhulle/tree-sitter-lean` rev `79a84684…` via Nathan Howell's fork (`vendor/lean4/PROVENANCE.md`). It is compiled in `crates/cgg-lang/build.rs:40-49` and bound through `tree_sitter_language::LanguageFn::from_raw(tree_sitter_lean)` (`lean.rs:43-50`), because the published `tree-sitter-lean4` crate has `links = "tree-sitter"` and cannot coexist with the workspace runtime. Registered at `crates/cgg-lang/src/plugins.rs:173`. The trait has no `resolver_kind` method. Lean declares **no** `signals()`, so it gets `PluginSignals::default()` with every bit false (`crates/cgg-lang/src/lib.rs:304-306`). On the resolver side it uses the generic "dotted module, unqualified import" branch of `cross_file` (`crates/cgg-resolve/src/cross_file.rs:2188`) and no language-specific resolver. The module docs list what the plugin does not attempt: typeclass-method dispatch, macro/`notation` expansion, and type-directed dot resolution, all of which need the Lean elaborator (`lean.rs:22-26`). It came in with the 0.10.0 Lean contribution (CHANGELOG.md:1835-1849).
+The Lean 4 plugin (`LeanPlugin`, id `"lean"`, `crates/cgg-lang/src/plugins/lean.rs`, 985 lines) is a best-effort *syntactic* extractor for Lean 4 sources. It produces declarations (`def`/`theorem`/`lemma`/`abbrev`/`instance`/`axiom`/`opaque`/`constant`/`example`), structures/classes with their fields, and inductives with their constructors. It records function application, dot-projection references, and the lemma references inside tactic blocks (`exact`/`apply`/`simp [..]`/`simp only [..]`/`rw [..]`/`rewrite [..]`/`unfold`), plus `import`/`open` records. The grammar is vendored rather than taken from crates.io: `crates/cgg-lang/vendor/lean4/{parser.c,scanner.c,tree_sitter/}` from `wvhulle/tree-sitter-lean` rev `79a84684…` via Nathan Howell's fork (`vendor/lean4/PROVENANCE.md`). It is compiled in `crates/cgg-lang/build.rs:40-49` and bound through `tree_sitter_language::LanguageFn::from_raw(tree_sitter_lean)` (`lean.rs:43-50`), because the published `tree-sitter-lean4` crate has `links = "tree-sitter"` and cannot coexist with the workspace runtime. Registered at `crates/cgg-lang/src/plugins.rs:173`. The trait has no `resolver_kind` method. Lean declares **no** `signals()`, so it gets `PluginSignals::default()` with every bit false (`crates/cgg-lang/src/lib.rs:304-306`). On the resolver side it uses the generic "dotted module, unqualified import" branch of `cross_file` (`crates/cgg-resolve/src/cross_file.rs:2188`) and no language-specific resolver. The module docs list what the plugin does not attempt: typeclass-method dispatch, macro/`notation` expansion, and type-directed dot resolution, all of which need the Lean elaborator (`lean.rs:22-26`). It came in with the 0.10.0 Lean contribution (CHANGELOG.md:1835-1849).
 
 ## 01. Detection & parsing
 
@@ -23,7 +25,7 @@ The Lean 4 plugin (`LeanPlugin`, id `"lean"`, `crates/cgg-lang/src/plugins/lean.
   - `MAX_TREE_DEPTH` = 4000 → `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:155, 451-454`).
   - `max_line_bytes()` is not overridden, so it is `None` and there is no `LongLine` skip (`lib.rs:313-315`, `crates/cgg/src/lib.rs:433-439`).
   - There is no minified-file handling, because Lean records no `FileFacts::locals`, which is where the 2,000-byte minified rule lives.
-- **Unicode safety**: the `visibility()` scan is capped at 48 bytes and snapped to a char boundary (`lean.rs:321-341`). Test `unicode_signature_does_not_panic` (`lean.rs:893-908`).
+- **Unicode safety**: the `visibility()` scan is capped at 48 bytes and snapped to a char boundary (`lean.rs:346-365`). Test `unicode_signature_does_not_panic` (`lean.rs:893-908`).
 - **Not supported**: `.olean`/`.ilean` build artifacts (they are not source), and `lakefile.lean`-specific handling. `lakefile.lean` is parsed as ordinary Lean; there is no manifest reading (unverified that anything special happens; there is no `manifest.rs` entry).
 
 ## 02. Callables extracted
@@ -98,7 +100,7 @@ References are recorded only by `record()` (`lean.rs:497-572`). In term mode (`b
   - `#eval foo 3` / `#check nc` (`iso/eval`: no reference).
   - `|>.` method chains (`xs.map foo |>.filter …`): only `map` (receiver `List Nat`) is recorded (`iso/dotpipe`).
 - **Leading-dot constructor `.red`**: recorded with receiver_hint `"."` and never bound. It is unresolved `candidates-in-other-files` and goes to the external bucket even when `Color.red` is in the same file (fixture `proj` lines 43-44, `iso/matchdot`).
-- **Explicit generics / call operator / paren-less / value refs / registrar arguments / arity**: none apply or are recorded. `ExtractCtx` is ignored (`_ctx`, `lean.rs:68`), so `--reference-edges`, registrar verbs and `RefRecord::value_ref` produce nothing. `RefRecord::arity` is never set (`push_ref`, `lean.rs:481-495`, sets only name/receiver/site).
+- **Explicit generics / call operator / paren-less / registrar arguments / arity**: none. The only value reference is `@[implemented_by f]` (`f` recorded with its receiver split on the last `.`), recorded under `--reference-edges`/`--dead-code` since 0.14.0 (`extract` reads `ctx.reference_sites`, `lean.rs:68-77`; test `implemented_by_target_is_a_value_reference`). A function passed as a value (`xs.map foo`) is still not one. `RefRecord::arity` is never set.
 
 ## 04. Imports & module resolution
 
@@ -123,7 +125,7 @@ References are recorded only by `record()` (`lean.rs:497-572`). In term mode (`b
 - **Aliases**: `ImportRecord.alias` is always empty (`lean.rs:291`).
 - **`FileFacts::packages`**: not set by the Lean plugin (no `packages` in `lean.rs`).
 - **Manifest reading** (`lakefile.lean`, `lakefile.toml`, `lake-manifest.json`): none. `plugins/manifest.rs` has no Lean entry.
-- **External-module refusal (`heads.rs` `WorkspaceVocab`/`FileHeads`)**: not applicable. heads.rs covers only Python/JS/TS/Go/Java/Kotlin/C#/C++, and there is no `lean` in heads.rs.
+- **External-module refusal (`heads.rs` `WorkspaceVocab`/`FileHeads`)**: not applicable. heads.rs covers only Python/JS/TS/Go/Java/Kotlin/Scala/C#/C++, and there is no `lean` in heads.rs.
 - **`not-in-imported-module` (`modules.rs`)**: not applicable; there is no `lean` in modules.rs or libscope.rs.
 - **External bucket**: a name no workspace callable carries is filed as external by the generic name screen `classify_external` (`crates/cgg-core/src/external.rs:145-168`, `name_screen_applied: "external"`). Fixture: `Nat.add_zero`, `IO.println`, `rfl`, `List`.
 
@@ -183,27 +185,29 @@ References are recorded only by `record()` (`lean.rs:497-572`). In term mode (`b
 
 ## 09. FFI & cross-language links
 
-- **`@[extern "c_fn"]` / `@[export lean_fn]`**: captured only as the attribute strings `@[extern]` / `@[export]`, with the arguments dropped (`lean.rs:265-268`). `ffi::link_ffi` has no Lean case (no `lean` in `crates/cgg-resolve/src/ffi.rs`), so no Lean↔C edge is created. The dead-code FFI-export root table is keyed on other attributes (unverified whether `@[export]` matches `FFI_EXPORT_ATTRS`; not tested).
+- **`@[extern "c_fn"]` / `@[export lean_fn]`**: captured as the attribute strings `@[extern]` / `@[export]`, with the symbol argument dropped. Since 0.14.0 they are `lean-ffi` entries (Ffi kind, one node per declaration; §10): audit fixture `lean/proj` (0.15.1) gives `<framework-entry>::ffi::lean-ffi::Demo.foo` (`@[export lean_foo]`) and `…::Demo.bar` (`@[extern "c_bar"]`). `ffi::link_ffi` has no Lean case, so no Lean↔C edge is made (the C `lean_foo`/`c_bar` stay unlinked). `FFI_EXPORT_ATTRS` (`deadcode/roots.rs:231`) has no `export`; the rule does the rooting.
 - **Descriptor links (protobuf rpc → host)**: not applicable (no Lean in `descriptor.rs`).
 - **Markup code-behind**: not applicable.
 
 ## 10. Frameworks & entry points
 
-- **No framework rules apply to Lean.**
-  - Per-language counts of `language: "…"` in `crates/cgg-core/src/frameworks/rules.rs` list 36 languages and no `lean`.
-  - `grep -n lean rules.rs` matches only `orleans` (`rules.rs:10357`) and string fragments.
+- **Two marker-only rules (no import gate), since 0.14.0** (together with the fix "Lean attributes could never match a rule": `attribute_key` strips `@[`, `deadcode/roots.rs:360`). Tests `lean_export_and_extern_are_ffi_entries`, `lean_attribute_registered_declarations_are_not_dead` (`crates/cgg/tests/native_misc.rs:87, 99`).
+  - `lean-ffi` (`rules.rs:15293`, `TrustKind::Ffi`, `attributes: ["export","extern"]`, `node: true`): an entry node per `@[export]`/`@[extern]` declaration (§09).
+  - `lean-attributes` (`rules.rs:15315`, Lifecycle, `node: false`): root marks for `@[init]`, `@[implemented_by]`, `@[csimp]`, `@[command_elab]`, `@[term_elab]`, `@[tactic]`, `@[macro]` and `@[builtin_*]`.
   - There are no `member_sources_for`, `signature_methods_for`, `container_attributes_for` or `markup_kinds_for` entries for Lean.
-- **Registrar verbs**: not applicable. `ExtractCtx` is unused (`lean.rs:68`).
-- **Benchmark coverage**: the only corpus entry is `lean-batteries` (`scripts/benchmark.sh:93`, `scripts/update-readme-stats.sh:94`), with no framework `APPS` for Lean. README benchmark row: Batteries, 2,335 callables, 7,472 edges, 59% (`README.md:1345`).
+- **Registrar verbs**: not applicable. `ExtractCtx` supplies only `reference_sites` (the `implemented_by f` value reference, `lean.rs:77`).
+- **Benchmark coverage**: `lean-batteries` in `REPOS` (`scripts/benchmark.sh:95`), plus the framework apps `app-leancopilot-lean` (`lean-ffi`) and `app-loogle-lean` (`lean-attributes`, `lean-ffi`) (benchmark.sh:326-327). README benchmark row: Batteries, 2,335 callables, 7,472 edges, 59% (not re-checked at 0.15.1).
 - **Entry points actually recognised**:
   - `main`, through the universal entry list (`crates/cgg-resolve/src/deadcode/roots.rs:20`). Fixture: `main` → root kind `program-entry`, rule `builtin:main`.
-  - A top-level reference with no enclosing callable (anonymous instance, `example`, a body that failed to parse) roots every same-named callable via `toplevel:invocation` (`roots.rs:593-611`). Fixture `proj`: `instance : Shape Demo.Point where …` rooted `Shape` (`top-level-invocation`).
-- **Not modelled**: `#eval`/`#print`/`#check` commands, `@[init]`/`initialize`/`builtin_initialize` declarations, Lake `script`/`lean_exe` targets, `@[command_elab]`/`@[tactic]`/`@[macro]` elaborator registrations, `@[simp]`/`@[ext]`/`@[instance]` attribute-driven use, and typeclass instances (see §12).
+  - A top-level reference with no enclosing callable (anonymous instance, `example`, a body that failed to parse) roots every same-named callable via `toplevel:invocation`. Fixture `proj`: `instance : Shape Demo.Point where …` rooted `Shape` (`top-level-invocation`); since 0.14.0 `@[implemented_by implFast]` roots `implFast` the same way (audit fixture `lean/proj`).
+  - `lean-ffi` entry nodes and `lean-attributes` root marks (audit fixture `lean/proj`: `Demo.myRef` `@[init]`, `Demo.evalMyTac` `@[tactic]`, `Demo.slow` `@[implemented_by]`; fixture `lean/q`: `@[builtin_tactic]`, `@[command_elab]`).
+  - `@[test]` declarations (`builtin:test-attr`, §11).
+- **Not modelled**: `#eval`/`#print`/`#check` commands, `initialize`/`builtin_initialize` commands (audit fixture `lean/q`: `mk`, used by `initialize … ← mk` and `#eval mk`, is reported), the function an `@[init f]` names (fixture `lean/proj`: `Demo.initFn` reported), Lake `script`/`lean_exe` targets, `@[simp]`/`@[ext]`/`@[instance]` attribute-driven use, and typeclass instances (see §12).
 
 ## 11. Test harness entries
 
-- **No test rules for Lean**: there are no kind-`test` rules, no LSpec/`#guard`/`#test`/`Plausible` handling, and `@[test]` is captured as an attribute string only (fixture `p2`: `aTest` has `['@[test]']` and is not a root).
-- **`classify_test_file`**: no Lean file-name rule (`crates/cgg-core/src/testfile.rs:75-118`, falls to `_ => false`). The generic directory rule applies: a file under `test`/`tests`/`Test`/`Tests`/`spec`/… (`testfile.rs:36-45, 125-130`) gets a test role (`crates/cgg/src/lib.rs:569`). Unverified for Lean by fixture.
+- **No test rules for Lean**: there are no kind-`test` rules and no LSpec/`#guard`/`#test`/`Plausible` handling. `@[test]` is a builtin test root since 0.14.0: `TEST_ATTRS` contains `test` and `attribute_key("@[test]") == "test"` (audit fixture `lean/proj`: `Demo.aTest` root `test-entry` / `builtin:test-attr`). No harness node.
+- **`classify_test_file`**: no Lean file-name rule (`crates/cgg-core/src/testfile.rs`, falls to `_ => false`). The generic directory rule applies: a file under `test`/`tests`/`Test`/`Tests`/`spec`/… gets a test role. Verified (audit fixture `lean/proj`, 0.15.1): `Test/T.lean` has file `test_role: "directory"`, callable `test_role: "support"`.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: not applicable (Python/PHP/Ruby only).
 - **Test-file gating of name-only rules**: not applicable (there are no rules).
 
@@ -211,22 +215,22 @@ References are recorded only by `record()` (`lean.rs:497-572`). In term mode (`b
 
 - **Capability class: `degraded`**. Fixture `proj` `--dead-code` shows `lean … class degraded, vis no, attrs yes, refs no, disp no`.
   - `signals()` declares nothing (`lib.rs:304-306`).
-  - Attributes are upgraded to "yes" by observation, because some node carried `@[simp]`/`instance` (`crates/cgg-resolve/src/deadcode/caps.rs:130-136, 165-170`).
+  - Attributes are upgraded to "yes" by observation, because some node carried `@[simp]`/`instance` (`crates/cgg-resolve/src/deadcode/caps.rs:~140, 174-184`).
   - Visibility is never observed (next bullet), so Lean cannot reach `Analyzable` / `signals_complete` (`caps.rs:88-96`). Every finding carries `language-lacks-visibility`, `language-lacks-value-references` and `language-lacks-dispatch-model`, and none reaches `high`.
 - **Visibility capture is effectively dead code**:
-  - `visibility()` scans the first 48 bytes of the *definition node* for `private`/`protected` (`lean.rs:321-341`).
+  - `visibility()` scans the first 48 bytes of the *definition node* for `private`/`protected` (`lean.rs:346-365`).
   - The grammar puts the modifier outside that node: `private def helper` starts at the `def`, byte 61 in fixture `proj`, after `private` at 53-60.
   - As a result `private def helper` and `protected def prot` carry no visibility (fixture JSON: no `visibility` key; dead-code `vis no`).
   - `DefRecord::vis` (the normalized enum) is never set either (`lean.rs:306-318`), so it stays `Vis::Unknown`, which counts as public/escaping (`crates/cgg-core/src/facts.rs:133-136`).
-- **`@[simp]` and `instance` markers do not root anything**:
-  - The plugin docs and CHANGELOG say they are captured "so dead-code reporting can treat implicitly used declarations as live" (`lean.rs:14-20`, CHANGELOG.md:1840-1842).
-  - No consumer reads them: there is no `simp`/`instance` match in `crates/cgg-resolve/src/deadcode/` or `crates/cgg-core/src/frameworks/`.
+- **`@[simp]` and `instance` markers do not root anything** (compiler and elaborator attributes do since 0.14.0, through `lean-ffi`/`lean-attributes`, §10):
+  - The plugin docs and CHANGELOG say they are captured "so dead-code reporting can treat implicitly used declarations as live" (`lean.rs:14-20`).
+  - No consumer reads `simp` or `instance` in `crates/cgg-resolve/src/deadcode/` or `crates/cgg-core/src/frameworks/` (re-checked 0.15.1: audit fixture `lean/proj` reports `Demo.double_eq` and `Demo.instAddPoint`).
   - Fixture `proj` reports `Demo.double_eq` (`@[simp]`) and `Demo.instAddPoint` (`instance`) as unreferenced at medium. Only a `--suppress-attribute`-style user filter (`cli --help` line ~312) could exclude them (unverified).
-- **Root kinds seen**: `program-entry` (`main`) and `top-level-invocation` (§10). User roots from `cgg-deadcode.toml` work generically.
+- **Root kinds seen**: `program-entry` (`main`), `top-level-invocation`, `framework-callback` (`framework:rule`, `framework:entry-node`) and `test-entry` (`builtin:test-attr`) (§10, §11; audit fixture `lean/proj` `root_rules_active: [builtin:main, builtin:test-attr, framework:entry-node, framework:rule, toplevel:invocation]`). User roots from `cgg-deadcode.toml` work generically.
 - **Theorems are reported as dead**: every `theorem`/`lemma` that nothing references by name is a D001 finding, which is the normal state of a library's public theorems (fixture `proj`: `t`, `t2`). Properties and constructors get `implicitly-invokable-kind` (`crates/cgg-resolve/src/deadcode/evidence.rs:234-239`), which lowers them (`Demo.Color.red` low).
 - **Unresolved-site doubt**: generic name-match. `Color.red` is lowered to `low` because of the unresolved `.red` site (`name-matches-unresolved-site`, fixture `proj`).
 - **`implements-external-contract` / `macro-generated` / `reflection` caps**: never produced for Lean (no override, `macro:` or dynuse signals).
-- **`BLIND_SPOTS`**: no Lean entry (`caps.rs:42-67`), so the report names none of Lean's known blind spots (macros, notation, typeclass dispatch).
+- **`BLIND_SPOTS`**: no Lean entry (`caps.rs:50-74`), so the report names none of Lean's known blind spots (macros, notation, typeclass dispatch).
 
 ## 13. Builtins & stdlib tables
 
@@ -266,18 +270,18 @@ The items below were found in source comments, the CHANGELOG, or fixtures run fo
 
 - **Typeclass-method dispatch** (`a + b` → `HAdd` instance), **macro/notation expansion** and **type-directed dot resolution** are explicitly out of scope (`lean.rs:22-26`, CHANGELOG.md:1964-1967).
 - **Visibility never captured**: `private`/`protected` sit outside the `definition` node and the 48-byte scan never sees them. `DefRecord::vis` is never set. The dead-code class is stuck at `degraded` (§12, fixture `proj`).
-- **`@[simp]`/`instance` markers are recorded but unused** by dead-code or frameworks, contrary to the plugin docs and CHANGELOG (§12).
+- *Partly fixed (0.14.0):* **`@[simp]`/`instance` markers are recorded but unused**, contrary to the plugin docs; compiler and elaborator attributes (`@[export]`, `@[extern]`, `@[init]`, `@[implemented_by]`, `@[csimp]`, `@[command_elab]`, `@[tactic]`, …) are rooted by `lean-ffi` and `lean-attributes` (§10, §12).
 - **Callables not extracted**: `where` auxiliaries, `let rec`, instance-method bodies, anonymous instances, `instance (priority := …)`, `open … in def`, `macro`/`syntax`/`notation`/`elab` (§02).
-- **Call forms silently dropped** (no edge and no audit record): `<|`, `|>`, `$`, `@f`, a function passed as a value, `#eval` bodies (§03).
+- **Call forms silently dropped** (no edge and no audit record): `<|`, `|>`, `$`, `@f`, a function passed as a value (except an `@[implemented_by f]` target, a value reference since 0.14.0), `#eval` bodies (§03).
 - **False call references from type annotations** (`List`, `Add`, `IO`, and in-workspace `Demo.Point` / `Sh` edges at high) and from intermediate path segments (`Foo.Bar.baz` → `Bar`) (§03).
 - **Applied receiver types** (`List Nat`) break typed method lookup. File-wide parameter typing still guesses an untyped lambda's receiver, now at `medium` (§05).
 - **No base records for `extends`**, and the current namespace is not implicitly opened (§04, §06).
 - **Leading-dot constructors `.red` are never bound** (§03).
 - **No stdlib table**, so every Lean core/Mathlib call is reported external rather than stdlib (§13).
-- **No framework/test rules**: LSpec, `#guard`, Lake targets, `initialize`, `@[command_elab]`/`@[tactic]` (§10, §11).
-- **No `PluginSignals` declared** (`lib.rs:304-306`) and **no `BLIND_SPOTS` entry** (`caps.rs:42-67`).
-- **No integration tests or fixtures**: Lean coverage is the 13 inline unit tests in `lean.rs:575-909`. There are no `.lean` files under `crates/*/tests`, and no ignored tests.
-- **Corpus coverage**: one repository only (`lean-batteries`, `scripts/benchmark.sh:93`). Mathlib-style `lemma` is handled (`lean.rs:344`), but no Mathlib repo is in the corpus.
+- *Partly fixed (0.14.0):* **No test or build rules**: LSpec, `#guard`, Lake targets, `initialize`; elaborator and FFI attributes are covered by `lean-attributes`/`lean-ffi`, and `@[test]` is a builtin test root (§10, §11).
+- **No `PluginSignals` declared** (`lib.rs:304-306`) and **no `BLIND_SPOTS` entry** (`caps.rs:50-74`).
+- *Partly fixed:* **Few integration tests**: 15 inline unit tests in `lean.rs`, the `lean-ffi`/`lean-attributes` tests in `crates/cgg/tests/native_misc.rs` (which write a `Main.lean`) and the `--externals` row; no resolution fixture and no ignored tests.
+- *Partly fixed:* **Corpus coverage**: `lean-batteries` in `REPOS` (`scripts/benchmark.sh:95`) plus two framework apps (`app-leancopilot-lean`, `app-loogle-lean`); Mathlib-style `lemma` is handled, but no Mathlib repo is in the corpus.
 
 ## Summary scorecard
 
@@ -285,17 +289,17 @@ The items below were found in source comments, the CHANGELOG, or fixtures run fo
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.lean` only, vendored grammar; no shebang/content detection; `where`/priority/`macro` produce parse errors |
 | 02. Callables extracted | partial | defs/theorems/axioms/structures/inductives/named instances; no `where`/`let rec`/lambdas/anonymous instances/`open … in` defs |
-| 03. Call-site forms | partial | application, projection, tactic lemma lists; `<\|`/`\|>`/`$`/`@f`/value refs dropped silently; type annotations recorded as calls |
+| 03. Call-site forms | partial | application, projection, tactic lemma lists; `<\|`/`\|>`/`$`/`@f` dropped silently; value refs only for `@[implemented_by f]`; type annotations recorded as calls |
 | 04. Imports & module resolution | partial | `import`/`open` feed unqualified prefixes; no manifest/packages/heads/modules; current namespace not auto-opened |
 | 05. Type inference & receiver typing | minimal | `(x : T)` binders typed file-wide; applied types (`List Nat`) unusable; file-wide typing guesses untyped lambdas at medium |
 | 06. Inheritance, dispatch & overloading | none | no `extends` bases, no instance dispatch, not in any dispatch/overload list |
 | 07. Scoping & shadowing | minimal | declaration binders only; no `FileFacts::locals`, not lexically scoped |
 | 08. Macros, preprocessor & codegen | none | no macro/notation/deriving expansion; `attribute [..]` command ignored |
-| 09. FFI & cross-language links | none | `@[extern]`/`@[export]` kept as attribute strings only |
-| 10. Frameworks & entry points | minimal | no rules; only universal `main` and top-level-invocation roots |
-| 11. Test harness entries | none | no test rules; generic test-directory classification only |
-| 12. Dead-code analysis | minimal | class degraded; visibility never captured; `@[simp]`/`instance` markers unused; theorems reported dead |
+| 09. FFI & cross-language links | minimal | `@[export]`/`@[extern]` are `lean-ffi` entries; no Lean↔C edges |
+| 10. Frameworks & entry points | minimal | `lean-ffi` entries, `lean-attributes` root marks, universal `main`, top-level invocation |
+| 11. Test harness entries | minimal | `@[test]` is a builtin test root; no test rules; generic test-directory classification only |
+| 12. Dead-code analysis | minimal | class degraded; visibility never captured; compiler/elaborator attributes rooted, `@[simp]`/`instance` markers unused; theorems reported dead |
 | 13. Builtins & stdlib tables | minimal | no `stdlib/lean.txt`, so every core call is external; `--externals` roots/process/library-load rows only |
 | 14. Confidence & certainty | partial | high via intra-file/open/qualified; false highs from type-annotation edges |
 | 15. Dynamic use & reflection | none | no dynuse; quoted names/`evalConst` not modelled |
-| 16. Known gaps & limitations | n/a | documented above; only inline unit tests, one corpus repo |
+| 16. Known gaps & limitations | n/a | documented above; few integration tests, one corpus repo plus two apps |

@@ -1,8 +1,8 @@
 # c
 
-> Revised 2026-11-25 against cgg 0.13.3: C now has a locals table (parameters and block-scope declarators shadow functions), general function-value references (`c_values.rs`), same-file preprocessor alternatives bound at `medium` (`preproc_branches`), a consumer for unreachable regions, a `libfuzzer` harness and declared return types; the sections on scoping, value references, alternatives, tests and dead code are corrected accordingly. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): embedded-SQL hosts `.sqc`/`.pgc`, the `parse_source` macro rewrite, function-defining macros (`C_FN_DEFINING_MACROS`), the 0.14.0 C rules (GLib, Zephyr, ztest, ESP-IDF, FreeRTOS, CMSIS, STM32 HAL, Arduino, Redis/SQLite modules), `Reset_Handler` and the embedded-SQL FFI link are added; closed and partly closed gaps in §16 are marked. Revised 2026-11-25 against cgg 0.13.3: C now has a locals table (parameters and block-scope declarators shadow functions), general function-value references (`c_values.rs`), same-file preprocessor alternatives bound at `medium` (`preproc_branches`), a consumer for unreachable regions, a `libfuzzer` harness and declared return types; the sections on scoping, value references, alternatives, tests and dead code are corrected accordingly. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The C plugin (`CPlugin`, `crates/cgg-lang/src/plugins/c.rs`, 634 lines including inline tests) parses `.c` and `.h` files with the crates.io grammar `tree-sitter-c` (`tree_sitter_c::LANGUAGE`, c.rs:35-37). Nothing is vendored. A single recursive `CWalker` (c.rs:86-384) does the following:
+The C plugin (`CPlugin`, `crates/cgg-lang/src/plugins/c.rs`, 634 lines including inline tests) parses `.c`, `.h`, `.sqc` and `.pgc` files with the crates.io grammar `tree-sitter-c` (`tree_sitter_c::LANGUAGE`, c.rs:35-37). Nothing is vendored. A single recursive `CWalker` (c.rs:86-384) does the following:
 
 - Records `function_definition` bodies, prototypes (`declaration` with a function declarator) and function-like `#define`s as `FreeFunction` definitions.
 - Records quoted `#include "…"` as `include` imports and `<…>` as `system-include` imports.
@@ -34,7 +34,7 @@ Fixtures cited below are under `<scratch>/parity/c/` (f1 … f12). Each was run 
 
 ## 01. Detection & parsing
 
-- **Extensions `.c` and `.h`** (c.rs:25-27). Fixture f1: `detected_via: "extension:.c"`.
+- **Extensions `.c`, `.h`, and the embedded-SQL hosts `.sqc`/`.pgc`** (c.rs:26). In the embedded-SQL hosts, `EXEC SQL …;` statements are blanked before parsing (`cgg_lang::embedded_sql`, c.rs:37-45). Fixture f1: `detected_via: "extension:.c"`; fixture (0.15.1) `b.sqc`: `detected_via: extension:.sqc`, `parse_status ok`, `run → helper` high.
 - **`.h` disambiguation** (`header_verdict`, detect.rs:224-261). It applies to any `.h`, whichever plugin matched the extension first (detect.rs:104-108, 118-120). The order is:
   1. **Content sniff of the first 8 KiB** (`has_cpp_content`, detect.rs:270-327), after comments and strings are stripped. The following make the file C++ (`header-content:cpp`):
      - a C++ stdlib include;
@@ -51,7 +51,7 @@ Fixtures cited below are under `<scratch>/parity/c/` (f1 … f12). Each was run 
 - **Shebangs**: none. Fixture f5: an extensionless file starting `#!/usr/bin/tcc -run` → `unknown-extension`.
 - **Content detection**: none beyond the `.h` rule.
 - **Grammar**: one grammar, with no dialect switch.
-- **Re-parse/fallback**: none; unlike C#, there is no `#if` blanking. A file with syntax errors is still extracted with `parse_status: "error"`. Fixture f1: `util.c` with a `;`-less `DEF_GETTER(x)` is `error` but its five functions are extracted.
+- **Re-parse/fallback**: no `#if` blanking (unlike C#). Since 0.14.0 `parse_source` hands the grammar a same-length rewrite with an export macro between `struct` and the name and a calling-convention macro between the return type and the name blanked (`c_family::parse_rewrite`, c_family.rs:323), and `EXEC SQL` blanked in `.sqc`/`.pgc`; extraction still reads the original bytes. Fixture (0.15.1): `int MYCALL api_fn(int x)` → callable `api_fn`, and `main → api_fn` high. A file with syntax errors is still extracted with `parse_status: "error"`. Fixture f1: `util.c` with a `;`-less `DEF_GETTER(x)` is `error` but its five functions are extracted.
 - **Macro-swallowed headers.** A macro invocation with no `;` before a function makes the grammar fold the real header into the declarator. `swallowed_header` (c.rs:398-436) recovers the function name, and the swallowed `helper(void)` is not recorded as a call. Test: `a_macro_invocation_without_semicolon_does_not_swallow_the_next_function`. `LIST(DECL)` parsed as a `macro_type_specifier` return type is handled at c.rs:195-203.
 - **Depth skip**: shared. A tree deeper than `MAX_TREE_DEPTH` (4,000) is skipped as `SkipReason::TooDeep` (cgg/src/lib.rs, `cgg_lang::exceeds_depth`). Test: `deep_nesting.rs` (a 3,000-term `sum.c` still extracts `h`, line 100-110).
 - **Minified handling**: `max_line_bytes` is not overridden. The generic rule that skips locals on lines over 2,000 bytes applies to the C locals table. The `--skip-minified` behaviour is generic and was not exercised for C (unverified).
@@ -59,7 +59,7 @@ Fixtures cited below are under `<scratch>/parity/c/` (f1 … f12). Each was run 
 
 ## 02. Callables extracted
 
-Every C callable is `DefVariant::FreeFunction` (kind `function`), with `qualified_name == simple_name`. There are no owners, scopes or file prefixes (c.rs:206-222, 237-249, 296-308). Two `static` functions of the same name in different files have identical QNs and are told apart only by file. Fixture f2: `dup_static` appears in both `a.c` and `b.c`.
+Every C callable except a function-defining-macro definition (below) is `DefVariant::FreeFunction` (kind `function`), with `qualified_name == simple_name`. There are no owners, scopes or file prefixes (c.rs:206-222, 237-249, 296-308). Two `static` functions of the same name in different files have identical QNs and are told apart only by file. Fixture f2: `dup_static` appears in both `a.c` and `b.c`.
 
 Supported:
 
@@ -72,13 +72,14 @@ Supported:
 - **Macro-generated functions**: `#define DEF_GETTER(n) int get_##n(void) {…}` invoked at file scope as `DEF_GETTER(x)` → node `get_x` with attribute `macro:DEF_GETTER` (c_macro.rs:779-895). See §08. Fixture f1 `get_x ['macro:DEF_GETTER']`; fixture f9 `made_a`, `made_b`.
 - **GCC nested functions** `int outer(void) { int nested(int y) {…} return nested(2); }` → node `nested`, bound intra-file at high. Fixture f6.
 - **`static inline` in a header** → node in the `.h`. Fixture f1 `inl`.
+- **Function-defining macros from outside the tree** (`cgg_core::stdlib::C_FN_DEFINING_MACROS`, `c_family::fn_macro_def`, 0.14.0): `PHP_METHOD(C, m) {…}` → `C::m` (kind method), `ZTEST(s, t)` → `s::t`, `BPF_KPROBE(name, …)` → `name`, Criterion `Test(s, t)` and Unity Fixture `TEST(g, t)` likewise. The invocation text is kept as an attribute. Fixture (0.15.1): `PHP_METHOD(Redis, get) {…}` → `Redis::get` with attribute `PHP_METHOD(Redis, get)`, and `Redis::get → h` high.
 - **Functions under `#if 0`** are extracted like any other, because the grammar parses both branches. Fixture f9: `disabled` (inside `#if 0`) is a node, and `caller → disabled` is **high**.
 - **`#ifdef`/`#else` alternatives** produce one node per branch. Fixture f9: `dbg` at lines 5 and 7. Fixture f2: `plat` at lines 8 and 10.
 
 Not supported or partial:
 
 - **No visibility**: `visibility` is always `""` (c.rs:215, 246, 305), so `static` vs external linkage is not recorded. Fixture f1: no `vis` column on any C node.
-- **No attributes** on functions: `attributes: Vec::new()` (c.rs:216, 247). `__attribute__((constructor))`, `__attribute__((weak))`, `__declspec(dllexport)` and `__global__` are all dropped. Fixture f2: `init_ctor` has no attributes.
+- **No `__attribute__`/`__declspec` attributes**. A plain definition's `attributes` is empty; only a fn-like `#define` (`macro`), a macro-generated function (`macro:<NAME>`) and a function-defining-macro definition (its invocation text) carry one. `__attribute__((constructor))`, `__attribute__((weak))`, `__declspec(dllexport)` and `__global__` are all dropped. Fixture f2: `init_ctor` has no attributes.
 - **Prototypes whose parameter text differs from the body are not unified.** `unify_declarations` matches on `overload_key(signature_hint)`. Fixture f2: header `int apply(int (*f)(int), int x);` vs body `int apply(cb_t f, int x)` → **two `apply` nodes** (`a.h:2` and `a.c:13`).
 - **A prototype whose bodies live in more than one other file is kept** (cpp.rs:1393-1409, the cuda-samples rule). Calls through the header bind to the bodyless prototype. Fixture f4: `go → solve@inc/api.h` (high); `p1/solve.c` and `p2/solve.c` get no edge.
 - **Function-pointer variables, struct members and typedefs** (`int (*fp)(int);`, `struct ops { int (*run)(int); }`, `typedef int (*cb_t)(int);`) are not callables. Test: the `fp` assertion in `pointer_returning_functions_are_named_and_pointer_variables_are_not`.
@@ -94,9 +95,10 @@ Supported:
 - **Bare call** `add(1, 2)` → `RefRecord{name:"add"}`. Test `call_expressions_captured`. Fixture f1.
 - **Field / arrow call** `ptr->run()` and `o.run(3)` → `name:"run", receiver_hint:"ptr"`. Test `call_expressions_captured`. Fixture f1: `run` with `receiver_hint` `o` and `p`. A chained `n->next->fn()` → `name:"fn", receiver_hint:"n->next"` (fixture f2, external bucket).
 - **Macro call** `SQUARE(3)` is a `call_expression` in tree-sitter-c and is recorded like a call. Test `macro_call_looks_like_call`. Fixture f1: `main → SQUARE` high.
-- **Registrar arguments (value refs).** A function named by identifier in a call to a registrar verb becomes a `VALUE_REF_HINT` reference with `context` = the verb (c.rs:142-149 → `registrar::capture`, registrar.rs:424+). The verbs come from `rules::registrar_verbs_for("c")`, i.e. the `c-callbacks` registrars plus any user rule verbs (registrar.rs:431-436). The built-in verbs are `signal`, `atexit`, `at_quick_exit`, `on_exit`, `pthread_create`, `pthread_once`, `pthread_key_create`, `qsort` and `bsearch`. Test `functions_passed_to_runtime_registrars_are_value_refs` (`log_it(g)` is not captured). Fixture f5 with `--reference-edges`: `main → worker` and `main → bye` are edges with `via: reference`, at medium.
+- **Registrar arguments (value refs).** A function named by identifier in a call to a registrar verb becomes a `VALUE_REF_HINT` reference with `context` = the verb (c.rs:142-149 → `registrar::capture`, registrar.rs:424+). The verbs come from `rules::registrar_verbs_for("c")` (registrar.rs:431-436): the `c-callbacks` (`signal`, `atexit`, `pthread_create`, `qsort`, …), `glib-signals`, `zephyr`, `redis-module`, `sqlite-ext`, `esp-idf` and `freertos` rules, plus user verbs. An argument written `&f`, cast, or wrapped in an ALL-CAPS cast macro (`G_CALLBACK(f)`) is captured (0.14.0). Fixture (0.15.1, `--reference-edges`): `signal(SIGINT, &h)` → `main → h` and `atexit((void(*)(void))bye)` → `main → bye`, both references at medium. Test `functions_passed_to_runtime_registrars_are_value_refs` (`log_it(g)` is not captured). Fixture f5 with `--reference-edges`: `main → worker` and `main → bye` are edges with `via: reference`, at medium.
 - **Swallowed header is not a call** (c.rs:112-118, 138-141). Test `a_macro_invocation_without_semicolon_does_not_swallow_the_next_function`.
 - **Function values (WS26).** Under `--reference-edges` or `--dead-code`, `c_values::collect` (one cursor walk, c_values.rs:46) records a function name in an argument (not of a registrar verb or an ALL-CAPS macro-style callee), an initializer list, an initializer or assignment value, or a `return`, also through `&`, casts and `?:`, as a `value_ref`. Names a local in scope binds are pruned through the locals table; names the function assigns to and file-scope variables are skipped; a type keyword, standard type (`C_TYPE_NAMES`) or `typedef`/tag the file or its include closure declares is never a value; a bare name some struct the file can see declares as a field is data unless the file defines the function. Fixture (2026-11-25, `lang-docs/c/f1`, `--reference-edges`): `fp = twice` and `run_all(hook)` give `caller → twice` and `caller → hook` edges with `via: reference` at **high**; a file-scope `static const struct ops tbl = { lonely };` roots `lonely` under `--dead-code` (`toplevel:invocation`, `lang-docs/c/f2`).
+- **`EXEC SQL CALL p`** in `.sqc`/`.pgc` → a `sql-call` view ref, linked to the SQL procedure `p` as an `embedded-sql` FFI edge (§09). `PREPARE`/`EXECUTE IMMEDIATE` mark the function `dynamic-sql`.
 - **Macro credit references.** A file-scope invocation of a function-like macro gets a `RefRecord{macro_call: true}` at its first byte (c_macro.rs:919-960).
 
 Not supported:
@@ -178,6 +180,7 @@ Not applicable to C, which has no classes, inheritance or overloading. Specifica
   - Only `function_definition`s that parse with no error are kept (`collect_clean_functions`, 898-916). They are tagged `macro:<name>`, given slot spans inside the invocation, and calls in their bodies are re-attributed to them (779-895).
   - Tests: `pastes_and_stringizes`, `variadic_arguments_and_gnu_comma`, `header_macro_generates_functions_in_the_including_file`, `macros_that_define_no_function_or_are_not_visible_generate_nothing`, `arguments_split_on_parenthesis_depth_only`.
   - Fixture f9: `FN_DEF(made_a, 1)` and `FN_DEF(made_b, made_a())` → nodes `made_a` and `made_b`, with `made_b → made_a` high and `use2 → made_b` high.
+- **Function-defining macros of known frameworks** (`C_FN_DEFINING_MACROS`, 0.14.0) are not expanded but name the function they define (§02): `PHP_METHOD`, `ZTEST`, `BPF_*`, Criterion `Test`, Unity `TEST`.
 - **Credit and name mentions** (`credit`, c_macro.rs:919-990):
   - A file-scope invocation gets a `macro_call` reference to the macro.
   - An invocation that generated nothing records its identifier arguments as `name_mentions` (`via: "macro-arg"`). An argument that is itself a function-like macro is credited instead.
@@ -200,32 +203,45 @@ Not applicable to C, which has no classes, inheritance or overloading. Specifica
 - **Rust/C# exports → C callers** (Pass B, ffi.rs:188-262). A `c-abi` export (`#[no_mangle]`, `extern "C"`, `[UnmanagedCallersOnly]`, `dllexport`; ffi.rs:660-665) accepts C-family callers only (`allowed_source_languages`, ffi.rs:698).
   - The edge goes from a **same-named C callable** (in practice the C prototype node), not from the call site, at `site_line: 0`, medium.
   - Fixture f8: `rs_add@ffi.h → x::rs_add@src/lib.rs` (`ffi`/`c-abi`, medium). `main → rs_add@ffi.h` is high.
-- **C as an FFI export side: none.** The C plugin records no attributes, so `__declspec(dllexport)` and `__attribute__((visibility("default")))` are never seen, and `classify_ffi` cannot fire on a C callable.
+- **Embedded SQL** (`.sqc`, `.pgc`; `ffi::link_embedded_sql`, 0.15.0): `EXEC SQL CALL p` links to the SQL procedure `p`, ignoring case (`ffi`/`embedded-sql`; `high` for one target, copies `medium`). `PREPARE`/`EXECUTE IMMEDIATE` put `dynamic-sql` on the host function. Fixture (0.15.1): `run@host.sqc → do_thing@p.sql`, `ffi/embedded-sql`, high.
+- **C as an FFI export side: none.** `__declspec(dllexport)` and `__attribute__((visibility("default")))` are not recorded (C callables carry only `macro` and function-defining-macro attributes), so `classify_ffi` cannot fire on a C callable. Host-loaded module entry points are rooted by the `ffi`-kind rules `redis-module` and `sqlite-ext` instead (§10).
 - **JNI (`Java_pkg_Cls_m`), PyO3, napi, P/Invoke, wasm-bindgen into C**: no C-side matching. Pass B only links exports that carry a family attribute. A Java `native` method has no family-specific C name matching (no code path found; unverified beyond the grep of ffi.rs).
 - **Descriptor links** (protobuf rpc → host language): not applicable to C (no C target in descriptor.rs; unverified beyond grep).
 - **Markup code-behind**: not applicable.
 
 ## 10. Frameworks & entry points
 
-Rules whose `language` is `"c"` (rules.rs). `RuleSpec.language` is a single string, and matching is exact `f.language == rule.language` (frameworks/mod.rs:241, 596, 648), so `cpp` rules never apply to C files.
+Rules whose `language` is `"c"` (rules.rs; 14 since 0.14.0, each with a `cpp` twin except `c-runtime`/`c-callbacks`, whose twins are `cpp-runtime`/`cpp-callbacks`). `RuleSpec.language` is a single string, and matching is exact `f.language == rule.language` (frameworks/mod.rs:241, 596, 648), so `cpp` rules never apply to C files.
 
 | rule id | kind | trigger | effect |
 | --- | --- | --- | --- |
-| `cuda` (rules.rs:1399) | Lifecycle | attribute `__global__` (marker-only rule) | Mints a node per kernel. **Can never fire for C**: the C plugin records no attributes, and `.cu` is not a recognised extension (fixture f11). The live CUDA path is the `cpp` rule (rules.rs:1378) via `cuda_qualifiers` (cpp.rs:2713). |
-| `c-runtime` (rules.rs:7945) | Lifecycle | detect on system-include paths `signal.h`, `pthread.h`, `stdlib.h`, `setjmp.h`, `stdio.h`, `unistd.h`, `sys/signal.h` | `node: false`; no attributes, registrars or methods. It exists to **report a coverage gap** (`gap_for`): sigaction handlers, constructor/destructor attributes, ISR vector tables, longjmp targets, and function pointers in variables or struct fields. Fixture f1/f3: listed under "seen, no rules". It can fire only because `system-include` records exist (c.rs:333-351; CHANGELOG line 5043). |
-| `c-callbacks` (rules.rs:7976) | Lifecycle | `detect_calls` and `registrars` = `signal`, `atexit`, `at_quick_exit`, `on_exit`, `pthread_create`, `pthread_once`, `pthread_key_create`, `qsort`, `bsearch` | `node: false`. Root-marks the in-tree function named by identifier in the arguments. Fixture f1/f3: `on_sig` (via `signal`) and `cmp` (via `qsort`) are roots with `framework:rule` "invoked by framework rule `c-callbacks:registrar`". The audit reports `recognised c-callbacks (lifecycle, 2 entries)`. |
+| `cuda` (rules.rs:6046) | Lifecycle | attribute `__global__` (marker-only rule) | Mints a node per kernel. **Can never fire for C**: the C plugin records no attributes, and `.cu` is not a recognised extension (fixture f11). The live CUDA path is the `cpp` rule (rules.rs:6025) via `cuda_qualifiers` (cpp.rs:2713). |
+| `c-runtime` (rules.rs:16826) | Lifecycle | detect on system-include paths `signal.h`, `pthread.h`, `stdlib.h`, `setjmp.h`, `stdio.h`, `unistd.h`, `sys/signal.h` | `node: false`; no attributes, registrars or methods. It exists to **report a coverage gap** (`gap_for`): sigaction handlers, constructor/destructor attributes, ISR vector tables, longjmp targets, and function pointers in variables or struct fields. Fixture f1/f3: listed under "seen, no rules". It can fire only because `system-include` records exist (c.rs:333-351; CHANGELOG line 5043). |
+| `c-callbacks` (rules.rs:16857) | Lifecycle | `detect_calls` and `registrars` = `signal`, `atexit`, `at_quick_exit`, `on_exit`, `pthread_create`, `pthread_once`, `pthread_key_create`, `qsort`, `bsearch` | `node: false`. Root-marks the in-tree function named by identifier in the arguments. Fixture f1/f3: `on_sig` (via `signal`) and `cmp` (via `qsort`) are roots with `framework:rule` "invoked by framework rule `c-callbacks:registrar`". The audit reports `recognised c-callbacks (lifecycle, 2 entries)`. |
+| `glib-signals` (rules.rs:14239) | Lifecycle | detect `glib.h`, `gtk/gtk.h`, `glib-object.h`, `gio/gio.h`; registrars `g_signal_connect*`, `g_timeout_add*`, `g_idle_add*`, `g_thread_new`, … | Mints an entry node per registration. Fixture (0.15.1): `<framework-entry>::lifecycle::glib-signals::g_signal_connect("clicked") → gcb`. |
+| `zephyr` (rules.rs:14272) | Lifecycle | registrars `SYS_INIT`, `K_THREAD_DEFINE`, `SHELL_CMD*`, `DEVICE_*DEFINE`, … | Roots the registered function. |
+| `ztest` (rules.rs:13510) | Test | detect `zephyr/ztest.h`; attributes `ZTEST`, `ZTEST_F`, `ZTEST_USER`, `ZTEST_USER_F` | Harness node (§11). |
+| `arduino` (rules.rs:14220) | Lifecycle | detect `Arduino.h`; methods `setup`, `loop` (free functions, case-sensitive) | Roots `setup`/`loop`. |
+| `redis-module` (rules.rs:14318) | Ffi | detect `redismodule.h`/`valkeymodule.h`; methods `RedisModule_OnLoad`/`OnUnload`; registrars `RedisModule_CreateCommand`, … | Roots the host-loaded hooks and registered commands. |
+| `sqlite-ext` (rules.rs:14349) | Ffi | detect `sqlite3ext.h`; methods `sqlite3_*_init`, `sqlite3_extension_init`; registrars `sqlite3_create_function*`, … | Same, for SQLite extensions. |
+| `esp-idf` (rules.rs:14376) | Lifecycle | methods `app_main`; event/timer registrars | Roots `app_main` and registered handlers. |
+| `freertos` (rules.rs:14409) | Lifecycle | detect `FreeRTOS.h`; methods `vApplication*`; registrars `xTaskCreate*`, `xTimerCreate*` | Roots hooks and task/timer functions. |
+| `cmsis-vectors` (rules.rs:14436) | Lifecycle | methods `*_Handler`, `*_IRQHandler` (no detect) | `node: false`; root marks for CMSIS exception and IRQ handlers. |
+| `stm32-hal` (rules.rs:14467) | Lifecycle | detect_calls `HAL_Init`; methods `HAL_*Callback` | `node: false`; root marks. |
+| `libfuzzer` (rules.rs:16744) | Test | defines `LLVMFuzzerTestOneInput` | Harness node (§11). |
 
-- **member_sources, signature_methods, container_attributes, markup_kinds, visibility_entries**: none for C (no `"c"` entry; grep of rules.rs helper tables 11666-11870).
-- **Registrar verbs**: the nine `c-callbacks` verbs above, plus any user-supplied rule verbs (`ExtractCtx`).
-- **Program entry roots** (dead code, not framework nodes): `main` (`UNIVERSAL_ENTRY`), plus `_start`, `WinMain` and `DllMain` (`LANG_ENTRY`, deadcode/roots.rs:27).
-- Not covered (as stated by the `c-runtime` gap): `sigaction`, `__attribute__((constructor/destructor))`, ISRs, `dlsym` targets, plugin tables, GLib/GObject signal connects, Linux kernel `module_init`/`EXPORT_SYMBOL`, libuv/libevent callbacks. None of these have rules; for the last four this comes from a grep of rules.rs ids with `language: "c"` (only three exist).
+- **member_sources, signature_methods, container_attributes, markup_kinds, visibility_entries**: none for C. C rules do appear in `methods_case_sensitive` (`libfuzzer`, `arduino`) and `methods_are_free_functions` (`arduino`).
+- **Registrar verbs**: the `c-callbacks` verbs plus those of `glib-signals`, `zephyr`, `redis-module`, `sqlite-ext`, `esp-idf` and `freertos`, plus any user-supplied rule verbs (`ExtractCtx`). Capture reads `&f`, casts and ALL-CAPS cast macros (`G_CALLBACK(f)`).
+- **Program entry roots** (dead code, not framework nodes): `main` (`UNIVERSAL_ENTRY`), plus `_start`, `WinMain`, `DllMain` and `Reset_Handler` (`LANG_ENTRY`, deadcode/roots.rs:31).
+- Not covered: `sigaction`, `__attribute__((constructor/destructor))`, longjmp targets, `dlsym` targets other than the Redis/SQLite module hooks, Linux kernel `module_init`/`EXPORT_SYMBOL`, libuv/libevent callbacks (no rule; fixture (0.15.1) `init_ctor` is still a medium finding). GLib signal connects, CMSIS ISRs and the embedded RTOS hooks are covered since 0.14.0 (table above).
 
 ## 11. Test harness entries
 
-- **One test-kind rule: `libfuzzer`** (`language: "c"`, rules.rs:8474; also a `cpp` twin). A file defining `LLVMFuzzerTestOneInput` (or its optional hooks) gets a `<framework-entry>::test::libfuzzer` node with an entry edge to it. Fixture `lang-docs/c/f2` (2026-11-25): `<framework-entry>::test::libfuzzer → LLVMFuzzerTestOneInput`, and under `--dead-code` the function is a `framework:test-harness` root.
-- **No unit-test harness rule for C.** There is no Unity (C), cmocka, Check, CUnit, Criterion, greatest or munit rule.
+- **`libfuzzer`** (`language: "c"`, rules.rs:16744; also a `cpp` twin). A file defining `LLVMFuzzerTestOneInput` (or its optional hooks) gets a `<framework-entry>::test::libfuzzer` node with an entry edge to it. Fixture `lang-docs/c/f2` (2026-11-25): `<framework-entry>::test::libfuzzer → LLVMFuzzerTestOneInput`, and under `--dead-code` the function is a `framework:test-harness` root.
+- **ztest** (`ztest`, Test, 0.14.0): `ZTEST(suite, case)` bodies are callables `suite::case`, entered from `<framework-entry>::test::ztest`. Fixture (0.15.1): `<framework-entry>::test::ztest → suite::t1`, a `framework:test-harness` root.
+- **Criterion** `Test(s, t)` is a callable `s::t` (§02), rooted as `builtin:test-attr` (its attribute matches `TEST_ATTRS` `Test`; no harness node). **Unity Fixture** `TEST(g, t)` is a callable `g::t` but is not rooted (fixture (0.15.1): `grp::t2` reported dead at medium). No rule for cmocka, Check, CUnit, greatest or munit.
 - **Name-based test roots** (dead code only): `is_test_name` → `builtin:test-name`, `RootKind::TestEntry`. A `Test` prefix now needs a word boundary after it (WS20). Fixture `lang-docs/c/f1`: `test_one` is a root, `Testament` is not (it is reported dead).
-- **Test-file classification** (`classify_test_file`, testfile.rs:111-117) for `"c" | "cpp"`:
+- **Test-file classification** (`classify_test_file`, testfile.rs:117-123) for `"c" | "cpp"`:
   - names ending `_test.c`, `_test.cc` or `_test.cpp`;
   - names starting `test_`;
   - names containing `_unittest.`;
@@ -237,16 +253,17 @@ Rules whose `language` is `"c"` (rules.rs). `RuleSpec.language` is a single stri
 
 ## 12. Dead-code analysis
 
-- **Capability class: `degraded`.** C declares no `visibility` and no `attributes` (c.rs:28-33), and observation can upgrade a signal only if a C callable carries one. Function-like macros carry `macro`, so a tree with any `#define F(x)` observes attributes. Visibility never appears, so **every C finding is capped at medium**. Fixture `lang-docs/c/f1` (2026-11-25) capabilities: `class degraded, visibility none, attributes none, value_references full, dispatch none, max_confidence medium`.
+- **Capability class: `degraded`.** C declares no `visibility` and no `attributes` (c.rs:28-33), and observation can upgrade a signal only if a C callable carries one. Function-like macros carry `macro` and function-defining-macro definitions their invocation text, so a tree with either observes attributes (fixture (0.15.1): `attributes: full`). Visibility never appears, so **every C finding is capped at medium**. Fixture `lang-docs/c/f1` (2026-11-25) capabilities: `class degraded, visibility none, attributes none, value_references full, dispatch none, max_confidence medium`.
 - **Root kinds that apply to C**:
-  - `builtin:main` for `main`, `_start`, `WinMain`, `DllMain` (roots.rs:739-757);
-  - `framework:rule` from `c-callbacks`;
-  - `framework:test-harness` from `libfuzzer`;
+  - `builtin:main` for `main`, `_start`, `WinMain`, `DllMain`, `Reset_Handler`;
+  - `framework:rule` from `c-callbacks` and the 0.14.0 rules (`zephyr`, `arduino`, `cmsis-vectors`, `stm32-hal`, …), and `framework:entry-node` from `glib-signals` and the `ffi`-kind `redis-module`/`sqlite-ext`;
+  - `framework:test-harness` from `libfuzzer` and `ztest`;
+  - `builtin:test-attr` (Criterion `Test`, §11);
   - `builtin:test-name` (§11);
   - `toplevel:invocation` for a call outside any function (roots.rs:552-614);
   - `toplevel:macro-invocation`, for a C-family `macro` callable whose name has an unresolved site with no enclosing callable (roots.rs:616-660; fixture f3: `DEF_GETTER` rooted, "macro invoked outside any function at ./util.c:8");
   - `user:roots`.
-- **No `ffi:export`, `lang:export`, lifecycle or conventional roots** for C. `LIFECYCLE` has no `c` row, `CONVENTIONAL_METHODS` are OO names, and C records no exports.
+- **No `ffi:export`, `lang:export`, lifecycle or conventional roots** for C. `LIFECYCLE` has no `c` row, `CONVENTIONAL_METHODS` are OO names, and C records no exports. Host-loaded module entry points (`RedisModule_OnLoad`, `sqlite3_*_init`) are rooted as `framework:entry-node` by the `ffi`-kind rules instead.
 - **Evidence and caps seen on C findings**:
   - `language-lacks-dispatch-model`, `language-lacks-visibility`, and `language-lacks-attributes` when no macro is in the tree;
   - `macro-generated` (fixture f3: `get_x`);
@@ -291,13 +308,13 @@ What yields **medium**:
 - `--reference-edges` registrar references (f5). Other value references can be `high` when one in-closure function carries the name (`lang-docs/c/f1`: `caller → twice`, `caller → hook`, `via: reference`, high).
 - Same-file preprocessor alternatives (§07).
 
-What yields **low**: exit-node edges (`--include-stdlib`/`--include-external`), and framework-entry edges when such a node exists (none are minted for C).
+What yields **low**: exit-node edges (`--include-stdlib`/`--include-external`), and framework-entry edges (minted for C by `glib-signals`, `ztest`, `libfuzzer`, `redis-module`, `sqlite-ext` and kin since 0.14.0).
 
 **Mermaid `?` marker**: an arrow with no high site gets a leading `?`. Fixture f2 mermaid: `N12 -->|?| N1` (`use → noproto`), while `N12 --> N6` (`use → plat`) is unmarked.
 
 ## 15. Dynamic use & reflection
 
-- **No C entry in `dynuse::REFLECTIVE`** (dynuse.rs:25-56: python, ruby, java, csharp, javascript, typescript, php, go). Consequences:
+- **No C entry in `dynuse::REFLECTIVE`** (dynuse.rs:26-85: python, ruby, java, csharp, javascript, typescript, php, go). Consequences:
   - `dlsym(h, "name")`, `GetProcAddress(h, "name")` and string-keyed dispatch tables neither cap findings nor produce edges;
   - the C plugin does not declare `dyn_uses` and does not call `dynuse::extract`.
 - **`DYN_MODULE_LOADERS`** (`require`, `importScripts`, `import_module`; facts.rs:165): none apply to C. `dlopen` is not treated as a module load.
@@ -307,15 +324,15 @@ What yields **low**: exit-node edges (`--include-stdlib`/`--include-external`), 
 
 From code comments, gap text and CHANGELOG:
 
-- The `c-runtime` `gap_for` text (rules.rs:7945+) lists what is invisible:
-  - sigaction handlers;
-  - `__attribute__((constructor))` / `__attribute__((destructor))`;
-  - ISRs wired through vector tables or linker scripts;
+- The `c-runtime` `gap_for` text (rules.rs:16826-16846) lists what is invisible. The text itself is partly stale: it still says the C plugin extracts no other value references, which has been false since WS26 (0.11.1). At 0.15.1:
+  - sigaction handlers: the function assigned to `sa_handler`/`sa_sigaction` is a value reference (rooted under `--dead-code`; fixture (0.15.1) `use → sig_h` reference, high), but there is no call edge from the signal delivery;
+  - `__attribute__((constructor))` / `__attribute__((destructor))` (still open; fixture `init_me` is a dead finding);
+  - ISRs wired through a linker script (CMSIS handler names are rooted by `cmsis-vectors`, and a vector table written as a C initializer list is read as value references);
   - longjmp targets;
-  - callbacks passed through a variable or cast;
-  - function pointers stored in structs ("the vtable pattern that carries most C plugin and driver architectures").
-- The `cuda` rule for `c` (rules.rs:1399) is unreachable: no attributes are extracted, and `.cu` is not an extension of any plugin (fixture f11).
-- README (README.md:493) row "C | `#include` transitive (depth 8) | — | Macros as callables", where `—` means no type inference.
+  - callbacks passed through a variable (a cast, `&f` or `?:` is read as a value reference);
+  - function pointers stored in structs: the stored function is a value reference (kept live; fixture (0.15.1) `static const struct ops OPS = { .run = handler_fn };` roots `handler_fn`), but a call through the member binds by name, not through the struct's type (item 2).
+- The `cuda` rule for `c` (rules.rs:6046) is unreachable: no attributes are extracted, and `.cu` is not an extension of any plugin (fixture f11).
+- README (README.md:524) row "C | `#include` transitive (depth 8) | — | Macros as callables", where `—` means no type inference.
 - CHANGELOG.md:2175-2179 (Known limitations): a `.h` without a C++ sibling or C++ content is parsed as C, so class declarations in it are invisible to the C++ resolver (188 of 323 headers on one firmware repo).
 - `c_macro.rs` header (1-25) is limited by design: one level, item position only, clean function definitions only.
 
@@ -334,27 +351,27 @@ Found while cataloguing (fixtures):
 11. **A `;`-less macro invocation before a `static` function** is not credited, and the function span starts at the invocation (f12).
 12. **Obj-C `@interface` headers are parsed as C**, with parse errors (f11).
 13. ~~Unreachable-statement extraction has no consumer~~: consumed since 0.11.1 (§12).
-14. **No C unit-test harness rules** (only `libfuzzer`); test detection is a `test_`/`Test` name prefix (word boundary after `Test`).
-15. **No dynuse** (`dlsym`/`GetProcAddress`).
+14. **Few C unit-test harness rules**: `libfuzzer` and `ztest` only (0.14.0). Criterion `Test(…)` bodies are named callables rooted by `builtin:test-attr`, and Unity Fixture `TEST(…)` bodies are named callables (`g::t`) that are not test roots. Otherwise test detection is a `test_`/`Test` name prefix (word boundary after `Test`).
+15. **No dynuse** (`dlsym`/`GetProcAddress`). `dlsym` appears only in the `--externals` `LIBRARY_LOAD_APIS` table, not as a dynuse screen.
 16. No `#[ignore]`d tests reference C. A grep of `crates/*/tests` and `c.rs`/`c_macro.rs` for `#[ignore]` near C tests found none (unverified beyond that grep).
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01. Detection & parsing | full | `.c`/`.h` with content and sibling `.h` disambiguation; no `.cu`, no Obj-C header sniff, no shebang |
-| 02. Callables extracted | partial | functions, K&R, prototypes, fn-macros, macro-generated fns; no visibility/attributes; flat QNs; mismatched prototypes duplicate |
-| 03. Call-site forms | partial | bare, field/arrow, macro calls, registrar and general value refs (`c_values`); drops `(*fp)()`, `f()()`, calls in `#define` bodies |
+| 01. Detection & parsing | full | `.c`/`.h` (+ `.sqc`/`.pgc` embedded SQL) with content and sibling `.h` disambiguation; export/calling-convention macro rewrite; no `.cu`, no Obj-C header sniff, no shebang |
+| 02. Callables extracted | partial | functions, K&R, prototypes, fn-macros, macro-generated fns; function-defining macros (`PHP_METHOD`, `ZTEST`) name their function; no visibility or `__attribute__`s; flat QNs; mismatched prototypes duplicate |
+| 03. Call-site forms | partial | bare, field/arrow, macro calls, registrar and general value refs (`c_values`), `EXEC SQL CALL`; drops `(*fp)()`, `f()()`, calls in `#define` bodies |
 | 04. Imports & module resolution | partial | `#include` "…" and <…> closure to depth 8 with copy narrowing; no packages/heads refusal; fallback needs a resolvable include |
 | 05. Type inference & receiver typing | none | declared return types read but unused for C; no fields, params or casts; member calls bind by name |
 | 06. Inheritance, dispatch & overloading | n/a | language has none; function-pointer vtables not modelled |
 | 07. Scoping & shadowing | partial | locals table (params, block declarators) gives `shadowed-by-local`; same-file preprocessor alternatives bind at medium; `static` not modelled |
 | 08. Macros, preprocessor & codegen | partial | one-level item-position expansion, `macro:` tagging, name_mentions; no nested expansion, no `#if` evaluation, no object-like aliases |
-| 09. FFI & cross-language links | partial | asm↔C both ways, Rust/C# c-abi exports ← C prototypes; C never an export side |
-| 10. Frameworks & entry points | minimal | `c-callbacks` (9 verbs), `c-runtime` gap-only, `cuda` (dead for C) |
-| 11. Test harness entries | minimal | `libfuzzer` only; `test_`/`Test` name prefix and test-file names |
-| 12. Dead-code analysis | partial | degraded class (medium max); main/_start/WinMain/DllMain, macro-invocation, libfuzzer roots; value refs credit; unreachable regions consumed |
+| 09. FFI & cross-language links | partial | asm↔C both ways, Rust/C# c-abi exports ← C prototypes, embedded SQL (`.sqc`/`.pgc`) → SQL procedures; C never an export side |
+| 10. Frameworks & entry points | partial | 14 rules: callbacks, GLib signals, Zephyr, ESP-IDF, FreeRTOS, CMSIS vectors, STM32 HAL, Arduino, Redis/SQLite module hooks; `c-runtime` gap-only; `cuda` dead for C |
+| 11. Test harness entries | minimal | `libfuzzer`, `ztest`; Criterion `Test` via test-attr; Unity Fixture `TEST` unrooted; `test_`/`Test` names and test-file names |
+| 12. Dead-code analysis | partial | degraded class (medium max); main/_start/WinMain/DllMain/Reset_Handler, macro-invocation, test-attr, libfuzzer/ztest roots; value refs credit; unreachable regions consumed |
 | 13. Builtins & stdlib tables | partial | `stdlib/c.txt` (278 names) and platform-header table; no cast/type tables |
 | 14. Confidence & certainty | partial | high for include-closure singles; included-file alternatives still one at high; same-file alternatives medium |
 | 15. Dynamic use & reflection | none | no dynuse entry (`dlsym`, `GetProcAddress` unseen) |
-| 16. Known gaps & limitations | n/a | 16 items listed (1, 6, 13 since fixed) |
+| 16. Known gaps & limitations | n/a | 16 items listed (1, 6, 13 since fixed; 14 and the `c-runtime` list partly closed in 0.14.0) |

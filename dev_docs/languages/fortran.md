@@ -1,37 +1,36 @@
 # fortran
 
-> Revised 2026-11-25 against cgg 0.13.3: routine bodies inside an `interface` block are tagged `abstract`, and Fortran has a lowercased locals table (dummy arguments, declared variables, statement functions) so an array element or dummy procedure named like a function is `shadowed-by-local`. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): `.f77`/`.ftn` are extensions and fixed-form column-1 comments are rewritten before parsing (§01, 0.14.0); the plugin captures registrar arguments (§03); Abaqus/ANSYS/LS-DYNA user subroutines and ESMF/NUOPC entry points are framework entries (§09–§10, §12); four inline tests plus integration tests exist (§16). Revised 2026-11-25 against cgg 0.13.3: routine bodies inside an `interface` block are tagged `abstract`, and Fortran has a lowercased locals table (dummy arguments, declared variables, statement functions) so an array element or dummy procedure named like a function is `shadowed-by-local`. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Fortran plugin (`FortranPlugin`, `crates/cgg-lang/src/plugins/fortran.rs`, 237 lines including one inline test) parses Fortran with the crates.io grammar `tree-sitter-fortran = "0.6"` (`Cargo.toml:111`, `crates/cgg-lang/Cargo.toml:49`, bound at `fortran.rs:21-23` via `tree_sitter_fortran::LANGUAGE`). Nothing is vendored. One recursive `FortranWalker` (`fortran.rs:44-203`) handles five node kinds and nothing else:
+The Fortran plugin (`FortranPlugin`, `crates/cgg-lang/src/plugins/fortran.rs`, 426 lines including four inline tests) parses Fortran with the crates.io grammar `tree-sitter-fortran = "0.6"` (`Cargo.toml:111`, `crates/cgg-lang/Cargo.toml:49`, bound at `fortran.rs:21-23` via `tree_sitter_fortran::LANGUAGE`). Nothing is vendored. One recursive `FortranWalker` (`fortran.rs:44-203`) handles five node kinds and nothing else:
 
 - `module_statement`: sets a module-name prefix.
 - `use_statement`: becomes a `use` import.
 - `function` / `subroutine` / `program`: each becomes a `FreeFunction` definition.
 - `call_expression` / `subroutine_call`: each becomes a bare-name reference.
 
-`extract` ignores `ExtractCtx` (`_ctx`, `fortran.rs:27`), and the plugin keeps the default `signals()` (all false, `crates/cgg-lang/src/lib.rs:304-306`). There is no separate resolver kind on the trait. Fortran goes through the generic `intra_file` → `cross_file` pipeline and has no Fortran-specific branch apart from one `use` comment (`cross_file.rs:1941`) and an `include` arm that the plugin never feeds (`cross_file.rs:2130`). It is one of the thinnest plugins in the tree. Its locals are collected outside the plugin, by `locals::collect_fortran` (`crates/cgg-lang/src/locals.rs:3280`; see §07).
+`extract` reads `ExtractCtx` only for registrar-argument capture (walker field `ctx`, `fortran.rs:109-112`; since 0.14.0), and the plugin keeps the default `signals()` (all false, `crates/cgg-lang/src/lib.rs:304-306`). There is no separate resolver kind on the trait. Fortran goes through the generic `intra_file` → `cross_file` pipeline and has no Fortran-specific branch apart from one `use` comment (`cross_file.rs:1941`) and an `include` arm that the plugin never feeds (`cross_file.rs:2130`). It is one of the thinnest plugins in the tree. Its locals are collected outside the plugin, by `locals::collect_fortran` (`crates/cgg-lang/src/locals.rs:3280`; see §07).
 
 ## 01. Detection & parsing
 
 Supported:
 
-- **Extensions** `.f90 .f95 .f03 .f08 .f .for .fpp` (`fortran.rs:15-17`). The detector lowercases the extension on a second pass (`crates/cgg-lang/src/detect.rs:116-123`), so `.F90` and `.F` are detected too.
+- **Extensions** `.f90 .f95 .f03 .f08 .f .for .f77 .ftn .fpp` (`fortran.rs:15-18`; `.f77`/`.ftn` since 0.14.0). The detector lowercases the extension on a second pass (`crates/cgg-lang/src/detect.rs:116-123`), so `.F90` and `.F` are detected too.
   - Fixture `a/pre.F90`: `detected_via: extension:.f90`.
   - Fixture `g/up.F`: `extension:.f`.
 - **Shebangs**: none (`fortran.rs:18-20`). That is normal for a compiled language.
-- **Grammar**: one grammar for every extension. There is no `ts_language_for` override, so fixed-form and free-form source share the free-form grammar.
+- **Grammar**: one grammar for every extension. There is no `ts_language_for` override, so fixed-form and free-form source share the free-form grammar; fixed-form files get a comment rewrite first (below).
 - **Depth guard**: the generic `MAX_TREE_DEPTH = 4000` / `SkipReason::TooDeep` applies (`crates/cgg/src/lib.rs:155`, `:451-454`). Nothing Fortran-specific.
 - **Long lines**: `max_line_bytes` is not overridden (default `None`, `lib.rs:313-315`), so no long-line skip applies.
 
 Not supported / partial:
 
-- **`.f77`, `.ftn`, `.f18`, `.F77`**: not in the extension list. Fixture `g/old.f77` → `file_skipped … unknown-extension`.
+- **`.f18`**: not in the extension list (fixture 0.15.1: `y.f18` → `unknown-extension`). `.f77`, `.ftn` (and `.F77` through the lowercase pass) are claimed since 0.14.0.
 - **`.inc` / `.h` Fortran include files**: never analyzed. Fixture `a/defs.inc` → `unknown-extension`.
-- **Fixed-form source** (`.f`, `.for`, column-1 `C`/`*` comments, statement labels) parses with errors because the grammar is free-form.
-  - Fixture `g/fixed.f` → `parse_status: error`. Error recovery still produced `LEGACY`, `STEP` and `FN` and the edge `LEGACY -> STEP`.
-  - The function reference `X = FN(I)` inside `STEP` produced no edge and no audit record. The site was silently lost.
-  - The fixed-form `util.f` without comment lines parsed `ok` (fixture `a/util.f`).
-- **No re-parse or fallback.** Unlike C#'s `#if` blanking, a file with parse errors is extracted from the error-recovered tree as-is.
+- **Fixed-form source**: still parsed by the free-form grammar, but since 0.14.0 `parse_source` rewrites column-1 `C`/`c`/`*` comments to `!` (same length, offsets unchanged; `fortran.rs:27-103`, `fixed_form_comments_as_bang`, test `fixed_form_column_one_comments_do_not_hide_routines`). It applies to `.f .for .f77 .ftn` by extension, or by layout.
+  - A fixed-form file with comment lines now parses `ok`, and `X = FN(I)` binds: fixture 0.15.1 `fixed.f` gives `LEGACY -> STEP` and `STEP -> FN`, both high (at 0.13.3 the file parsed with `error` and the `FN` site was silently lost).
+  - Continuation lines (column-6 marks) are not rewritten (CHANGELOG 0.14.0 *Known gaps*).
+- **No re-parse after a failed parse.** The only repair is the fixed-form comment rewrite done before parsing (above); a file with parse errors is extracted from the error-recovered tree as-is.
 - **Preprocessed `.F90` / `.fpp`**: `#ifdef`/`#else` lines are passed to the grammar raw (see §08).
 - **Minified-file skip**: the shared rule skips locals collection in a file with a line over 2,000 bytes.
 
@@ -91,7 +90,7 @@ Not supported / partial:
 - **Operator use** `a + b` against `interface operator(+)`: not a call.
 - **Renamed use** `use mb, only: ar => area; call ar()` → `ar` external (fixture `g/nest.f90:23`).
 - **No receiver, arity, `value_ref`, `typed_receiver` or `path_receiver`** fields are ever set (`fortran.rs:188-194`). There is no explicit-generics form in the language.
-- **No registrar-argument capture** (no `ctx` use, no `registrar.rs` call).
+- **Registrar-argument capture** since 0.14.0 (`registrar::capture`, `fortran.rs:268`). Only `esmf-nuopc` declares Fortran registrars (`ESMF_*SetEntryPoint`, `NUOPC_CompSpecialize`, …), so a procedure named there is an entry (§10). A procedure passed to any other call is still not a value reference (above).
 - **I/O statements** (`print`, `write`, `read`, `open`) are statements, not call nodes. They are listed in the stdlib table (§13).
 
 ## 04. Imports & module resolution
@@ -179,22 +178,26 @@ None:
 - **Fortran calls into C** via a `bind(c)` interface bind to the interface body (fixture `f`: `fmod::f_side -> fmod::c_side`, the Fortran prototype at lines 6-10), not to the C definition `c_side` in `c.c`. `ffi_detected: 0`.
 - The `bind(c)` attribute is not read at all (`attributes: Vec::new()`, `fortran.rs:171`), so it is neither an FFI export root (§12) nor an FFI link.
 - f2py / Cython / ctypes (Python → Fortran): not modelled.
+- Host-called user subroutines (Abaqus `UMAT`/`VUMAT`/…, ANSYS `USERMAT`…, LS-DYNA `UMAT41`–`UMAT50`) are `ffi` entries by name since 0.14.0 (§10; fixture 0.15.1: `<framework-entry>::ffi::abaqus-user-subroutine::mymod::UMAT -> UMAT`); there is no edge to a C/host caller.
 - Descriptor links and markup code-behind: not applicable.
 
 ## 10. Frameworks & entry points
 
-Rules that apply to `fortran` (grep `language: "fortran"` in `crates/cgg-core/src/frameworks/rules.rs`, one hit):
+Rules that apply to `fortran` (grep `language: "fortran"` in `crates/cgg-core/src/frameworks/rules.rs`, five hits):
 
-- **`fortran-program`** (`rules.rs:6736-6766`), kind `TrustKind::Cli`, `node: true`.
+- **`abaqus-user-subroutine`** (`rules.rs:14915`; `UMAT`, `VUMAT`, `UEL`, …), **`ansys-user-material`** (`rules.rs:14968`; `USERMAT`, `USERHYPER`, `USERCREEP`, `USERFRIC`) and **`lsdyna-user-material`** (`rules.rs:14986`; `UMAT41`–`UMAT50`), all kind `Ffi`, methods by name, `node: true`, no detect (0.14.0). Fixture 0.15.1: `<framework-entry>::ffi::abaqus-user-subroutine::mymod::UMAT -> UMAT`. Test: `frameworks_native.rs::solver_called_fortran_subroutines`.
+- **`esmf-nuopc`** (`rules.rs:15008`, 0.14.0), kind `Lifecycle`: detect `ESMF`/`NUOPC`/`MAPL`…; methods `SetServices`, `SetVM`; registrars `ESMF_GridCompSetEntryPoint`, `ESMF_CplCompSetEntryPoint`, `ESMF_*SetServices`, `ESMF_MethodAdd`, `NUOPC_CompSpecialize`, `NUOPC_CompSetEntryPoint`, `NUOPC_DriverAddComp`, `MAPL_GridCompSetEntryPoint`. Fixture 0.15.1: `<framework-entry>::lifecycle::esmf-nuopc::mymod::my_run` "registered by `ESMF_GridCompSetEntryPoint`" (`userRoutine=my_run`) and `…::SetServices`. Test: `frameworks_native.rs::esmf_set_services_is_a_component_entry`.
+- **`fortran-program`** (`rules.rs:15239`), kind `TrustKind::Cli`, `node: true`.
   - **Trigger**: detect-only. Its `detect` list holds the import prefixes `iso_fortran_env`, `ISO_FORTRAN_ENV`, `iso_c_binding`, `ISO_C_BINDING`, `ieee_arithmetic`, `IEEE_ARITHMETIC`, `omp_lib`, `OMP_LIB`, `mpi`, `MPI`, `mpi_f08`, `netcdf`, `hdf5`.
   - **Empty fields**: `detect_paths`, `detect_calls`, `attributes`, `registrars`, `base_types`, `methods` and `observer_types` are all `NONE`.
   - **Effect**: when a file `use`s one of the prefixes, `--framework-coverage`/stderr lists it under "seen, no rules … entries NOT enumerated" and prints the `gap` text. That text explains that PROGRAM units, `bind(c)` procedures and callback actuals are the real entry points and cgg cannot see them. Fixture `f`: `seen, no rules fortran-program — found in 1 file(s)`.
   - **No `<framework-entry>` node is ever minted.**
-  - Benchmark corpus: `app-fpm-fortran|…|~fortran-program` (`scripts/benchmark.sh:323`). The `~` marks an expected detect-only rule.
+  - Benchmark corpus: `app-fpm-fortran|…|~fortran-program` (`scripts/benchmark.sh:325`). The `~` marks an expected detect-only rule. The new rows are covered by `app-pdalac-abaqus` (`abaqus-user-subroutine`, :360) and `app-mom6-esmf` (`esmf-nuopc`, :361).
   - Test: `crates/cgg/tests/detect_prefixes.rs:86` writes `program p / use <prefix>` to prove every `detect` prefix fires.
-- **Multi-language rules naming fortran**: none found.
-- **Also absent**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and visibility entries (no Fortran rows), and registrar verbs (`ExtractCtx` is unused).
+- **Multi-language rules naming fortran**: none found (all five rules above are Fortran-only).
+- **Also absent**: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and visibility entries (no Fortran rows), Registrar verbs: `esmf-nuopc`'s (the plugin captures registrar arguments, keyword `name=proc` included).
 - **History**: Fortran used to be the "language with no rules" in the tests and now is not (`crates/cgg/tests/frameworks.rs:441-445`, `crates/cgg-resolve/src/frameworks/mod.rs:2542-2545`, which switched to verilog).
+- **Supported since 0.14.0**: ESMF/NUOPC entry-point registration and FEA solver user subroutines (above).
 - **Not supported**: OpenMP/OpenACC directives, MPI callbacks, `fpm` `[[executable]]` / `[[test]]` manifest entries, CMake `add_executable` targets.
 
 ## 11. Test harness entries
@@ -209,12 +212,13 @@ None:
 
 Minimal:
 
-- **Capability row** (fixture `a`, `--dead-code --dead-code-format json`): `class: degraded`, `visibility/attributes/value_references/dispatch/exports/test_tagging: none`, `max_confidence: medium`, `root_rules_active: []`. Degraded is assigned because neither visibility nor attributes are signalled (`crates/cgg-resolve/src/deadcode/caps.rs:165-172`). Fortran is not in `SCRIPT_DRIVEN` (`caps.rs:27-36`).
+- **Capability row** (fixture `a`, `--dead-code --dead-code-format json`): `class: degraded`, `visibility/attributes/value_references/dispatch/exports/test_tagging: none` (`value_references` is fixture-dependent at 0.15.1: `full` in a tree with a captured registrar argument, `none` without one), `max_confidence: medium`, `root_rules_active: []`. Degraded is assigned because neither visibility nor attributes are signalled (`crates/cgg-resolve/src/deadcode/caps.rs:165-172`). Fortran is not in `SCRIPT_DRIVEN` (`caps.rs:27-36`).
 - **Findings are always medium and so withheld at the default high threshold.** Fixture `a`: `0 shown (high) · 14 withheld (medium)`. Each carries the evidence `language-lacks-attributes`, `language-lacks-dispatch-model`, `language-lacks-value-references`, `language-lacks-visibility`, `no-incoming-edges`, `no-unresolved-site-with-name`.
 - **Roots**:
   - Fortran is not in `LANG_ENTRY` (`crates/cgg-resolve/src/deadcode/roots.rs:23-30`). Only `UNIVERSAL_ENTRY = ["main"]` (`roots.rs:20`, `:741-756`) applies.
   - A `program driver` is **not** a root. Fixture `a`: `roots 0 discovered · root-reachability disabled:no-roots-found`, so `reachable-only-from-dead-code` findings (9) are withheld.
   - Only a program literally named `main` roots, as `builtin:main` (fixture `f`: `roots 1 discovered`).
+  - Framework roots (0.14.0): Abaqus/ANSYS/LS-DYNA user subroutines and ESMF/NUOPC `SetServices`/registered entry points (§10).
 - **`bind(c)` procedures are not FFI-export roots**: attributes are empty, so `classify_ffi`/`FFI_EXPORT_ATTRS` (`roots.rs:760-777`) cannot see them. Fixture `a`: `geom::c_entry` is reported never-referenced.
 - **`public`/`private` statements and attributes are not read**, so there are no `ExportedApi` roots (`exports` empty). Fixture `a`: module `public :: area` does not root `geom::area`.
 - **No reflection, macro-generated or implements-external-contract caps** (no signals feed them).
@@ -257,11 +261,11 @@ Not applicable:
 
 ## 16. Known gaps & limitations
 
-- **The rule `gap` text** (`rules.rs:6763`) itself states the main ones:
+- **The rule `gap` text** (`rules.rs:15239`, `fortran-program`) itself states the main ones:
   - PROGRAM, SUBROUTINE and FUNCTION are recorded identically;
-  - `bind(c)` is not read;
+  - `bind(c)` is read only by the `--externals` inventory (a `native` `<c-abi>` foreign declaration; not an attribute, root or link);
   - `public`/`private` is not read;
-  - callback actuals are not referenced.
+  - callback actuals are referenced only as arguments of rule registrars (ESMF/NUOPC); solver user subroutines are entries by name.
 - **README** language table: `| Fortran | use module | — | Subroutines and functions |` (`README.md:512`). Benchmark: `stdlib | fortran | 335 | 181 | 4%` cross-file (`README.md:1338`).
 - **Case-insensitivity is not modelled** in intra-file, cross-file or stdlib matching (only the locals lookup folds case). Fixtures `b`, `h`; `lang-docs/fortran/a` (`WORK`, `SQRT` external).
 - **No cross-file resolution without a `use`**, which covers all F77-style code. Fixtures `c`, `d`.
@@ -270,32 +274,32 @@ Not applicable:
 - **Array references read as calls**; since 0.11.1 the locals table stops them binding a same-named function, but with no such function they still land in the external bucket (fixture `a`, `lang-docs/fortran/a`).
 - Further gaps, covered in their sections:
   - not extracted: submodules, separate module procedures, `entry`, statement functions, `block data`, generic/operator interfaces (§02);
-  - interface bodies duplicate real callables (§02, §06);
+  - interface bodies are extracted as `abstract` callables beside the real procedure; resolution prefers the concrete one (§02, §06);
   - `use` renames and `only:` lists are ignored; `include` is not followed (§04);
-  - fixed-form parses with errors and loses sites; no `.f77`/`.inc`/`.pf`/`.fypp` (§01);
+  - fixed-form column-1 comments are read since 0.14.0 (continuation lines are not); no `.inc`/`.pf`/`.fypp`/`.f18` (§01);
   - preprocessor branches are both extracted (§08);
   - no FFI linking for `bind(c)` (§09);
   - PROGRAM units are not dead-code roots (§12).
-- **Test coverage is minimal.** There is one inline test, `fortran::tests::module_and_functions` (`fortran.rs:226-236`), which only checks that `add` is extracted. The only integration mention is `detect_prefixes.rs:86`. There are no Fortran fixtures under `crates/*/tests/` and no ignored tests.
+- **Tests**: four inline tests in `fortran.rs` (`module_and_functions`, `interface_bodies_are_tagged_abstract`, `fixed_form_column_one_comments_do_not_hide_routines`, `free_form_sources_are_never_rewritten`), plus integration tests for locals shadowing (`resolve.rs::fortran_arrays_dummies_and_statement_functions_shadow_functions`), fixed form (`native_misc.rs`) and the solver/ESMF rules (`frameworks_native.rs`). No ignored tests.
 - **CHANGELOG**: `CHANGELOG.md:5469` corrected a skill claim that Fortran lacked cross-file resolution. `CHANGELOG.md:5975` notes the stdlib list is untuned.
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01 Detection & parsing | partial | 7 extensions, case-folded; free-form grammar only, fixed-form parses with errors and loses sites; no .f77/.inc |
+| 01 Detection & parsing | partial | 9 extensions incl. `.f77`/`.ftn`, case-folded; free-form grammar with a fixed-form comment rewrite (continuation lines still unhandled); no `.f18`/`.inc` |
 | 02 Callables extracted | partial | subroutine/function/program/module/internal procs; module prefix leaks past `end module`; no submodule/entry/stmt-fn/generic/type-bound |
-| 03 Call-site forms | minimal | bare `call x()` and `f(x)` only; `obj%m()` silently dropped; arrays read as calls; no value refs |
+| 03 Call-site forms | minimal | bare `call x()` and `f(x)` only; `obj%m()` silently dropped; arrays read as calls; no value refs; registrar capture for ESMF/NUOPC only |
 | 04 Imports & module resolution | partial | `use m` → unqualified prefix (high when unique); no rename/only, no include, no resolution without any `use` |
 | 05 Type inference & receiver typing | none | no type facts emitted |
 | 06 Inheritance, dispatch & overloading | none | no type extension, generic interfaces, or dispatch membership; interface bodies tagged `abstract` but still compete with bodies |
 | 07 Scoping & shadowing | partial | lowercased locals table (arrays, dummies, statement functions shadow); no nested narrowing; case-sensitive call matching |
 | 08 Macros, preprocessor & codegen | none | #ifdef branches both extracted; no include/define handling |
-| 09 FFI & cross-language links | none | bind(c) unread; C↔Fortran calls bind to prototypes |
-| 10 Frameworks & entry points | minimal | one detect-only rule `fortran-program` (Cli) that discloses a gap, mints no nodes |
+| 09 FFI & cross-language links | none | bind(c) unread; C↔Fortran calls bind to prototypes; user subroutines entered as `ffi` entries |
+| 10 Frameworks & entry points | minimal | Abaqus/ANSYS/LS-DYNA user subroutines (ffi) and ESMF/NUOPC entry points; `fortran-program` detect-only (PROGRAM units not entered) |
 | 11 Test harness entries | none | no pFUnit/test-drive/veggies rules |
-| 12 Dead-code analysis | minimal | degraded class, max medium; PROGRAM not a root (only `main`), bind(c)/public not roots |
+| 12 Dead-code analysis | minimal | degraded class, max medium; PROGRAM not a root (only `main`), bind(c)/public not roots; solver/ESMF framework roots |
 | 13 Builtins & stdlib tables | partial | 163 lowercase intrinsics, untuned; case-sensitive so uppercase intrinsics go external; no MPI/OpenMP |
 | 14 Confidence & certainty | partial | high via intra-file/unique use-prefix, medium via ≤3 fallback; several false highs |
 | 15 Dynamic use & reflection | n/a | no reflection in language; procedure pointers unmodelled |
-| 16 Known gaps & limitations | n/a | documented gaps: case, no-use resolution, prefix leak, `%` calls, one inline test |
+| 16 Known gaps & limitations | n/a | documented gaps: case, no-use resolution, prefix leak, `%` calls |

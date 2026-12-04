@@ -1,8 +1,10 @@
 # nix
 
+> Re-checked against 0.15.1 (2026-12-04): a function binding nested in attribute sets is qualified by its attribute path (0.14.0), and two new rules apply to Nix: `flake-parts` (`perSystem`/`perInput` entries) and `nixos-test` (a test harness for NixOS VM tests), both 0.14.0. Framework/dead-code citations were re-located.
+>
 > Revised 2026-11-25 against cgg 0.13.3: Nix now has a locals table (lambda parameters, formals, `let` bindings and `rec` attributes shadow functions), joins lexical narrowing of nested `let` functions, its nested functions are no longer bare-name candidates from other files, and a `nix-shell` script is no longer detected as Bash. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Nix plugin is `NixPlugin` in `crates/cgg-lang/src/plugins/nix.rs`. The file is 275 lines and includes 3 inline tests. It parses `.nix` files with the crates.io grammar `tree-sitter-nix`: the workspace pins `"0.3"` (Cargo.toml:119), Cargo.lock:1634-1636 resolves it to 0.3.0, and nix.rs:25-27 binds `tree_sitter_nix::LANGUAGE`. Nothing is vendored.
+The Nix plugin is `NixPlugin` in `crates/cgg-lang/src/plugins/nix.rs`. The file is 316 lines and includes 4 inline tests. It parses `.nix` files with the crates.io grammar `tree-sitter-nix`: the workspace pins `"0.3"` (Cargo.toml:119), Cargo.lock:1634-1636 resolves it to 0.3.0, and nix.rs:25-27 binds `tree_sitter_nix::LANGUAGE`. Nothing is vendored.
 
 A single recursive `NixWalker` (nix.rs:47-217) does three things:
 
@@ -19,7 +21,7 @@ The plugin overrides none of these trait methods, so it gets the defaults:
 
 The plugin also ignores `ExtractCtx` (`_ctx`, nix.rs:31). Its locals are collected outside the plugin, by `locals::collect_nix` (`crates/cgg-lang/src/locals.rs:2359`; see §07). The trait has no `resolver_kind` method, so the generic pipeline resolves Nix. Nix-specific resolver code: the `"dart" | "solidity" | "nix"` file-relative import arm (`crates/cgg-resolve/src/cross_file.rs:2153`), `lexically_scoped` (`crates/cgg-resolve/src/intra_file.rs:161`) and the nested-function cross-file drop (`cross_file.rs:5349`).
 
-Nix is registered at plugins.rs:160. Dead code classifies it as `SCRIPT_DRIVEN` (`crates/cgg-resolve/src/deadcode/caps.rs:27-36`). Its single framework rule `nix` (rules.rs:6679-6695) is a gap-only rule.
+Nix is registered at plugins.rs:160. Dead code classifies it as `SCRIPT_DRIVEN` (`crates/cgg-resolve/src/deadcode/caps.rs:27-36`). Three framework rules name it: the gap-only `nix` rule (rules.rs:15181-15197), `flake-parts` and `nixos-test` (§10, §11).
 
 Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was run with `target/release/cgg` 0.11.0 using `-t json -o <out>.json`. The graph was dumped with `show.py` and the audit sidecar with inline Python.
 
@@ -42,22 +44,22 @@ Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was r
 ## 02. Callables extracted
 
 - **Function-valued binding** in a `let`, an attrset or a `rec` attrset, for example `greet = name: "Hi ${name}";`.
-  - Becomes a `FreeFunction`. `simple_name` and `qualified_name` are both the raw attrpath text (nix.rs:126-151).
+  - Becomes a `FreeFunction`. `simple_name` is the binding's own attrpath text; `qualified_name` prefixes the attrpaths of the enclosing attribute-set bindings (`nodes = { machine = …; }` → `nodes.machine`; since 0.14.0, commit `cd53d97b`, test `a_nested_binding_is_qualified_by_its_attribute_path`). A binding inside a `let` or lambda body is not prefixed (`g`).
   - The span is the whole binding. `signature_hint` comes from `extract_signature` over the binding text.
   - Evidence: unit test `function_bindings_are_defs` (nix.rs:239-252); f1 `greet`, `add`.
 - **Curried function** `add = a: b: a + b;` is one callable; the inner lambdas are not separate (f1 `add`).
 - **Pattern-argument lambda** `pat = { a, b ? 2, ... }@args: a + b;` is a callable.
   - Its `signature_hint` is truncated to `pat`, because `extract_signature` stops at the first depth-0 `{` (plugins.rs:74-86) (f1).
 - **`rec { inner = x: outer x; outer = y: y; }`**: both members are callables, and `inner -> outer` is an intra-file high edge (f1).
-- **Nested attrpath binding** `attrs.nested.fn = z: z;` is named `attrs.nested.fn` for both simple and qualified name (f1, f4). Because the simple name contains dots, a call through the attrpath does not match it by name (see section 03).
+- **Nested attrpath binding** `attrs.nested.fn = z: z;` is named `attrs.nested.fn` for both simple and qualified name (f1, f4); `attrs = { inner = { fn = z: z; }; }` gives the qualified name `attrs.inner.fn` since 0.14.0 (audit fixture `nix/`, 0.15.1). Because the simple name contains dots, a call through the attrpath does not match it by name (see section 03).
 - **Quoted attribute name** `"quoted-name" = x: x;` keeps the quotes in its name: `"\"quoted-name\""` (f3/mod.nix).
 - **Flake `outputs` lambda** `outputs = { self, nixpkgs }: ...` is a callable spanning the whole outputs body (f3/flake.nix:4-9).
 - **Overlay** `overlays.default = final: prev: {...}` is a callable named `overlays.default` (f3).
 - **Nested definitions.** Lambdas bound inside another callable's `let` (for example `mk` inside `outputs`, or `inner` inside `outer`) are callables too.
-  - The qualified name is **not** qualified by the enclosing binding: `mk`, not `outputs.mk` (f3). Two `inner`s in different functions get the same qualified name `inner` (f2).
+  - The qualified name is **not** qualified by the enclosing binding: `mk`, not `outputs.mk` (f3). Two `inner`s in different functions get the same qualified name `inner` (f2). (Attribute-set nesting is qualified since 0.14.0; see above.)
 - **No owner.** Every def is a `FreeFunction` with empty visibility and attributes (nix.rs:138-150). An attrset is never an owner, so methods, constructors, properties, operators and overloads do not apply.
 - **Not extracted:**
-  - A file whose top-level expression is a lambda, such as `{ config, lib, pkgs, ... }: { ... }` or `{ stdenv }: stdenv.mkDerivation {...}`. It is not a `binding`, so the module/package function itself is never a node (f3/mod.nix, f3/pkg.nix: no callable for the file lambda). The `nix` rule's gap text says the same (rules.rs:6692).
+  - A file whose top-level expression is a lambda, such as `{ config, lib, pkgs, ... }: { ... }` or `{ stdenv }: stdenv.mkDerivation {...}`. It is not a `binding`, so the module/package function itself is never a node (f3/mod.nix, f3/pkg.nix: no callable for the file lambda). The `nix` rule's gap text says the same (rules.rs:~15194).
   - An anonymous lambda in argument position, such as `(n: v: v)` in `mapAttrs (n: v: v) {}` (f1: no callable).
   - `inherit f;` / `inherit (x) f;`: not a `binding` node, so nothing is extracted (code: nix.rs:73 matches only `binding`).
   - A binding whose value is a call returning a function, for example `f = lib.makeOverridable g;`. The right-hand side is not a `function_expression` (nix.rs:74-76).
@@ -96,7 +98,7 @@ Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was r
   - A bare `double x`, which in Nix is not in scope without `with`, bound **high** to the imported file's `double` (f2 line 7, `cross-file:imports`). That is a false-high edge.
 - **Directory import.** `import ./lib/helpers` resolved to `lib/helpers.nix` (by the `.nix` suffix try), not to `lib/helpers/default.nix`. `default.nix` is never tried; there is no such suffix in cross_file.rs:2034-2039.
 - **Non-imported files are reached by name.** `triple x` bound medium to `lib/other.nix`, which was never imported (f2 line 15). `set.go q` bound medium to `go` in both a.nix and the unrelated b.nix (f4).
-- **`callPackage ./pkg.nix {}`** is an ordinary call (`pkgs.callPackage`, external), not an import (f1 r13, f3). The rule gap text says the same (rules.rs:6692).
+- **`callPackage ./pkg.nix {}`** is an ordinary call (`pkgs.callPackage`, external), not an import (f1 r13, f3). The rule gap text says the same (rules.rs:~15194).
 - **NixOS `imports = [ ./sub.nix ]`** is a list-valued binding and is not an import record (f3/mod.nix; no code reads `imports`).
 - **`inherit (helpers) double; in double 9`** and **`with helpers; double 8`** do not bring names into scope. Both are unresolved `no-candidate-in-file` (f1 lines 26/27).
 - **Not supported:**
@@ -148,14 +150,18 @@ Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was r
 
 ## 10. Frameworks & entry points
 
-- **Rule `nix`** (rules.rs:6679-6695): `language: "nix"`, `kind: TrustKind::Lifecycle`.
+Three rules name `nix`: the gap-only `nix` rule, `flake-parts` (Lifecycle) and `nixos-test` (Test; §11).
+
+- **Rule `nix`** (rules.rs:15181-15197): `language: "nix"`, `kind: TrustKind::Lifecycle`.
   - `detect: ["nixpkgs", "nixos", "home-manager", "flake-utils", "."]`.
   - `node: true`, with no attributes, registrars, base_types, methods, `detect_calls` or `detect_paths`. The gap text explains why entries cannot be enumerated.
-  - Because the rule has no matchers it is reported only under "seen, no rules" (frameworks/mod.rs:388-416), and it **never mints an entry node**.
+  - Because the rule has no matchers it is reported only under "seen, no rules" (frameworks/mod.rs:388-416), and it **never mints an entry node** (`flake-parts` and `nixos-test` do).
   - The `"."` prefix matches every relative import, via `import_matches`, which accepts a remainder starting with `/` (frameworks/mod.rs:492-509). So any Nix file containing `import ./x.nix` triggers the coverage line (f1 stderr: "seen, no rules nix — found in 1 file(s)").
-- No other rule in `SPECS` names `nix`: grep for `language: "nix"` gives only line 6681. `benchmark.sh` lists `~nix` as an unverified or absent app on `app-jabref-javafx` and `haskell-pandoc` (benchmark.sh:206, 220).
-- **Not covered:**
-  - the `outputs` lambda (it *is* a callable, but has no entry rule);
+- **Rule `flake-parts`** (since 0.14.0, rules.rs:14875): Lifecycle, `detect: ["flake-parts"]`, `detect_calls: ["mkFlake"]`, methods `perSystem`, `perInput`, `node: true`. Test `flake_parts_per_system_is_detected_by_mkflake` (`crates/cgg/tests/frameworks_native.rs:412`). Audit fixture `nix/f1` (0.15.1): `recognised … flake-parts (lifecycle, 1 entry)`, `<framework-entry>::lifecycle::flake-parts::perSystem -> perSystem`.
+- **Rule `nixos-test`** (since 0.14.0, rules.rs:14894): Test kind; see §11.
+- `benchmark.sh` verifies `flake-parts` on `app-attic-flakeparts`, `app-superposition-leptos` and `app-flameshot-qt`, and `nixos-test` on `app-lanzaboote-nixostest`; `~nix` marks about 14 apps (benchmark.sh:333-359).
+- **Not covered** (`perSystem`/`perInput` of a flake-parts flake are entries since 0.14.0):
+  - the `outputs` lambda (it *is* a callable, but has no entry rule; audit fixture `nix/f1` reports it);
   - NixOS/home-manager module functions (not callables at all);
   - overlays;
   - `callPackage` targets;
@@ -165,18 +171,19 @@ Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was r
 
 ## 11. Test harness entries
 
-- **None.** There is no `kind: test` rule for Nix: no `nixosTest`/`runNixOSTest`, `lib.runTests` or `nix-unit` harness. The only Nix rule is the Lifecycle gap rule.
+- **One rule: `nixos-test`** (since 0.14.0, rules.rs:14894, `detect_calls: ["runNixOSTest","nixosTest","makeTest"]`, methods `testScript`, `nodes.*`, `containers.*`). It mints a harness node with `entry` edges to `testScript` and each `nodes.<name>`/`containers.<name>` lambda. Test `nixos_test_script_and_nodes` (`crates/cgg/tests/frameworks_native.rs:424`). Audit fixture `nix/f1` (0.15.1): `recognised nixos-test (test, 2 entries)`, `<framework-entry>::test::nixos-test -> testScript, nodes.machine`; roots `test-entry` / `framework:test-harness`.
+- No `lib.runTests` or `nix-unit` rule.
 - `TEST_CLASS_MEMBERS_ARE_ROOTS` does not apply. `signals().test_defs` is false, so the dead-code `test_tagging` capability is `none` (f2 `--dead-code-format json` capabilities).
 
 ## 12. Dead-code analysis
 
-- **Class `script-driven`.** Nix is in `SCRIPT_DRIVEN` (caps.rs:27-36, assigned at caps.rs:165-166).
-  - The evidence `language-is-script-driven` caps every finding at **low** (`crates/cgg-core/src/deadcode.rs:314-316`).
+- **Class `script-driven`.** Nix is in `SCRIPT_DRIVEN` (caps.rs:27-36, assigned at caps.rs:176-177).
+  - The evidence `language-is-script-driven` caps every finding at **low** (`crates/cgg-core/src/deadcode.rs:317`).
   - The capability row reports `max_confidence: "medium"`.
   - Categories that depend on roots are **withheld** with reason "script-driven language" (`crates/cgg-resolve/src/deadcode/mod.rs:811-812`).
   - f2: 3 findings, all `low`, 0 shown at the default high threshold. `reachable-only-from-dead-code` had 2 withheld.
 - **Capabilities.** All are `none`: visibility, attributes, value_references, dispatch, exports, test_tagging (f2 JSON `capabilities`).
-- **Roots.** Only `toplevel:invocation` (roots.rs:585-612): a top-level call site whose name matches a callable roots that callable.
+- **Roots.** `toplevel:invocation` (roots.rs): a top-level call site whose name matches a callable roots that callable. With the 0.14.0 rules present, also `framework:entry-node` (`flake-parts`) and `framework:test-harness` (`nixos-test`) (audit fixture `nix/f1` `root_rules_active`).
   - f2: `main` rooted, "called from module top level at f2/default.nix:23".
   - The match is by `(language, simple_name)`, so it would root every same-named callable.
 - **No public or exported roots.** Attrset members a file returns are effectively its exports, but nothing marks them.
@@ -220,8 +227,8 @@ Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was r
 
 ## 16. Known gaps & limitations
 
-- **Gap text** `rules::gap_for("nix", "nix")` (rules.rs:6692) says:
-  - there are no entry rules;
+- **Gap text** `rules::gap_for("nix", "nix")` (rules.rs:~15194) says:
+  - the `nix` row has no entry rules (only `flake-parts` `perSystem`/`perInput` and `nixos-test` test scripts enumerate, since 0.14.0);
   - flake `outputs`, module lambdas, overlays and `callPackage` targets are the real entry points;
   - a file whose body is one lambda contributes no callable;
   - `callPackage` is not an import.
@@ -235,19 +242,19 @@ Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was r
   6. `inherit (x) …` and `with x;` do not import names (f1 lines 26/27); `inherit` only binds a local (§07), except `inherit (import ./f.nix) x;`, which reaches that file's `x`.
   7. Curried applications are recorded once per `apply_expression` level, so the audit counts duplicates (f1, f3). Parenthesised or computed callees and `|>` pipes are dropped (f1 r9, f3 user4/user8).
   8. Value references (`map f xs`) are not recorded.
-  9. Attrpath names: `a.b.f = …` keeps its dots as the simple name, and quoted names keep their quotes (f3 `"quoted-name"`). Qualified names carry no enclosing-binding context, so same-named nested lambdas collide.
+  9. *Partly fixed (0.14.0):* attrpath names: `a.b.f = …` keeps its dots as the simple name, and quoted names keep their quotes (f3 `"quoted-name"`). Nested attribute-set lambdas are named by their attribute path (`one.run`, `two.run`), but a `let`-bound lambda's name carries no enclosing binding, so same-named nested `let` lambdas still collide.
   10. There is no stdlib table, so all `builtins` and `lib` calls are "external".
-  11. There are no test harness rules (`nixosTest`, `lib.runTests`).
+  11. *Partly fixed (0.14.0):* `nixos-test` enters NixOS VM tests (`testScript`, `nodes.*`); there is no `lib.runTests` or `nix-unit` rule.
   12. There are no shebang keywords. Since 0.11.1 a `nix-shell` script is not detected at all (no longer bash by the `sh` substring accident).
   13. Possible spurious `{}` import record for `import <p> {}` (unverified, nix.rs:189).
-- No `#[ignore]` tests for Nix were found. The only tests are the 3 inline tests in nix.rs:239-274 and `detect_prefixes.rs:88`.
+- No `#[ignore]` tests for Nix were found. The tests are the 4 inline tests in nix.rs, `detect_prefixes.rs:88`, and the `flake-parts`/`nixos-test` tests in `crates/cgg/tests/frameworks_native.rs`.
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
 | 01 Detection & parsing | partial | `.nix` only; no shebang or content detection (`nix-shell` scripts skipped); error-recovered trees extracted |
-| 02 Callables extracted | partial | only function-valued bindings; file-level module/package lambdas and anonymous lambdas are not nodes; flat names |
+| 02 Callables extracted | partial | only function-valued bindings; file-level module/package lambdas and anonymous lambdas are not nodes; names flat except attribute-set nesting (0.14.0) |
 | 03 Call-site forms | partial | bare and select applications; curried calls are duplicated; parenthesised callees, pipes and value refs are dropped |
 | 04 Imports & module resolution | minimal | `import path` gives file-relative include defs; no alias↔receiver link, no `default.nix`, no `inherit`/`with`/`callPackage` |
 | 05 Type inference & receiver typing | none | receiver is a textual hint only and is ignored intra-file |
@@ -255,10 +262,10 @@ Fixtures are under `<scratch>/parity/nix/`, as directories f1 … f4. Each was r
 | 07 Scoping & shadowing | partial | locals table (parameters, formals, `let`, `rec`); lexical narrowing of nested `let` functions; `with` not modelled |
 | 08 Macros, preprocessor & codegen | n/a | language has none; `name_mentions` unused |
 | 09 FFI & cross-language links | none | builder scripts and embedded shell are not linked |
-| 10 Frameworks & entry points | minimal | one gap-only Lifecycle rule `nix`; coverage line only, no entry nodes |
-| 11 Test harness entries | none | no `nixosTest` / `runTests` rules |
-| 12 Dead-code analysis | minimal | script-driven: findings capped low, root-dependent ones withheld; only `toplevel:invocation` roots |
+| 10 Frameworks & entry points | minimal | gap-only `nix` rule + `flake-parts` (`perSystem`/`perInput` entries); `outputs`, modules, overlays, `callPackage` not entries |
+| 11 Test harness entries | minimal | `nixos-test` (`testScript`, `nodes.*`); no `runTests`/nix-unit |
+| 12 Dead-code analysis | minimal | script-driven: findings capped low, root-dependent ones withheld; `toplevel:invocation` roots plus `flake-parts`/`nixos-test` framework roots |
 | 13 Builtins & stdlib tables | none | no `stdlib/nix.txt`; all builtins and `lib` calls are external |
 | 14 Confidence & certainty | partial | high from unique-name intra-file and import paths; false highs remain for receivers and out-of-scope bare names; `?` marker works |
 | 15 Dynamic use & reflection | none | `getAttr`, `${}` selection and computed imports are not screened |
-| 16 Known gaps & limitations | n/a | 13 gaps listed above; gap text at rules.rs:6692 |
+| 16 Known gaps & limitations | n/a | 13 gaps listed above (two partly fixed); gap text at rules.rs:~15194 |

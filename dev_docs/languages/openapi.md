@@ -1,5 +1,7 @@
 # openapi
 
+> Re-checked against 0.15.1 (2026-12-04): since 0.14.0 every operation carries the `openapi-operation` attribute and is a dead-code root (`descriptor:operation`), a bare `operationId` under `x-openapi-router-controller` is qualified by the controller, and a dotted `operationId` links to the Python handler of that name (`descriptor:openapi`, `medium`; suffix match `low`). An AWS SSM document is now claimed by `content:ssm`; the sniff function is `sniff_descriptor_head`. Every other gap still holds.
+>
 > Revised 2026-11-25 against cgg 0.13.3: re-verified the detection, extraction and resolution gaps by fixture (all still hold), added the `--externals` `$ref` inventory and the stdlib-table entry (0.12.0), and refreshed `detect.rs`, `cross_file.rs`, README and CHANGELOG citations. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The OpenAPI / Swagger plugin (`OpenApiPlugin`, `crates/cgg-lang/src/plugins/openapi.rs`, 225 lines) is one of cgg's five interface/descriptor languages. It maps a REST API document's shape graph onto the call-graph model. Each reusable component (schema, parameter, requestBody, response, header) and each HTTP operation becomes a callable. Each `$ref` pointer becomes a call site, attributed by byte containment to the component or operation it sits inside. There is no grammar of its own: YAML and JSON documents are both parsed with the workspace `tree-sitter-yaml` crate (`Cargo.toml:129` `tree-sitter-yaml = "0.7"`, `openapi.rs:43-45`), because JSON is flow-style YAML. The tree walking lives in the shared helper module `crates/cgg-lang/src/plugins/structured.rs`, which the AsyncAPI plugin also uses. The plugin does not override `resolver_kind`, `signals`, `ts_language_for` or `max_line_bytes`, so it takes the trait defaults (`crates/cgg-lang/src/lib.rs:304-324`). Resolution has no OpenAPI-specific code except one branch in `cross_file::try_resolve_ref` that matches by global simple name (`crates/cgg-resolve/src/cross_file.rs:5930-5941`).
@@ -10,11 +12,11 @@ Fixtures used below live in `<scratch>/parity/openapi/` (directories `a/`, `b/`,
 
 Supported:
 
-- **Extensions `.yaml` / `.yml` / `.json`, content-gated.** The plugin declares `[".yaml", ".yml", ".json"]` (`openapi.rs:37-39`). The detector never assigns these extensions by extension alone. Rule 1b (`crates/cgg-lang/src/detect.rs:104-126`; rule 3 in the module doc, after shebang and file name since 0.11.1) sniffs the content, and a file with no match is `Unknown` (it does not fall through to the extension rule). `detected_via = "content:openapi"`.
+- **Extensions `.yaml` / `.yml` / `.json`, content-gated.** The plugin declares `[".yaml", ".yml", ".json"]` (`openapi.rs:37-39`). The detector never assigns these extensions by extension alone. Rule 1b (`crates/cgg-lang/src/detect.rs:104-126`; rule 3 in the module doc, after shebang and file name since 0.11.1) sniffs the content, and a file with no descriptor key is `Unknown` unless it is an AWS SSM document (`content:ssm`, since 0.15.0); it never falls through to the extension rule. `detected_via = "content:openapi"`.
   - `openapi: 3.0.0` → openapi. `swagger: "2.0"` → openapi. Both map to `openapi` (`detect.rs:194-198`).
   - Test: `detect.rs:1025 openapi_and_swagger_yaml_json_detect_by_content` (YAML 3.x, Swagger 2 YAML, minified JSON).
-- **Sniff algorithm** (`detect.rs:187-232`, `sniff_structured_descriptor`):
-  - It reads the first 8 KiB (`detect.rs:190`).
+- **Sniff algorithm** (`sniff_descriptor_head`, `detect.rs:254-295` at 0.15.1; `sniff_structured_descriptor` survives only as a `#[cfg(test)]` wrapper; behaviour unchanged):
+  - It reads the first 8 KiB of a shared 64 KiB head (the SSM sniff reads the rest).
   - Matcher 1 looks at the first 64 lines (`detect.rs:201`) for a line-leading `key:`, with leading quotes and indentation stripped. That covers block YAML and pretty-printed JSON.
   - Matcher 2 applies when the head starts with `{`. It looks for a quoted `"openapi"` / `"swagger"` anywhere in the first 2048 bytes, char-boundary safe (`detect.rs:220`). Regression test at `detect.rs:~1095` (a non-ASCII catalogue straddling byte 2048 returns `None`, no panic).
   - Fixture `b/min.json`, a one-line minified JSON document: detected `content:openapi`, analyzed.
@@ -33,7 +35,7 @@ Not supported or partial:
 
 ## 02. Callables extracted
 
-Every definition is a `DefRecord` with `variant: DefVariant::FreeFunction`, empty `visibility`, no attributes, and a span covering the value node (`structured.rs:111-134`). In the JSON output its `kind` is `"function"`. `qualified_name == simple_name == key` (no owner, no file or section prefix). `signature_hint` is `"<kind> <name>"`.
+Every definition is a `DefRecord` with `variant: DefVariant::FreeFunction`, empty `visibility`, no attributes except `openapi-operation` on operations (since 0.14.0, `cgg_lang::plugins::openapi::OPERATION_ATTR`), and a span covering the value node (`structured.rs:111-134`). In the JSON output its `kind` is `"function"`. `qualified_name == simple_name == key` (no owner, no file or section prefix). `signature_hint` is `"<kind> <name>"`.
 
 Supported:
 
@@ -47,6 +49,7 @@ Supported:
   - Methods recognised: `get put post delete options head patch trace` (`openapi.rs:26-28`). Any other key under a path item is skipped (`x-custom: {operationId: notAnOp}` was not extracted in fixture `a/`).
   - With a missing or empty `operationId`, the name is synthesized as `"<METHOD> <path>"` (`openapi.rs:79-84`): `POST /pets` (test `extracts_schema_and_operation_defs`), and `GET /a` for `operationId: ''` (fixture `f/`).
   - A dotted operationId is kept verbatim: `operationId: users.list_users` → qn `users.list_users` (fixture `b/v2.yaml`).
+  - **Connexion controller** (since 0.14.0): a bare `operationId` under a path item's `x-openapi-router-controller: <ctrl>` is named `<ctrl>.<operationId>` (0.15.1 fixture: `app.pets.list_pets`; test `router_controller_qualifies_a_bare_operation_id`).
 - **JSON documents** extract the same way (test `parses_json_documents_too`; fixture `b/min.json` gave `A`, `Dup`, `Dup`, `getA`).
 
 Not supported or partial:
@@ -57,7 +60,7 @@ Not supported or partial:
 - **Path-item `$ref`** (`/pets/{id}: {$ref: 'paths.yaml#/PetById'}`) is recorded as a reference, not a definition.
 - **Names collide across sections.** `qualified_name` carries no section, so `components/schemas/Dup` and `components/responses/Dup` are two callables both named `Dup` (fixtures `b/min.json`, `e/api.yaml`). Duplicate operationIds become two same-named callables (fixture `f/`: `getA` at lines 14 and 18).
 - **YAML anchors and aliases are not followed.** `Alias: *base` becomes a callable `Alias` spanning only the alias token (fixture `a/`, `Alias` lines 57-57), with no edge to `Base`.
-- **No owner or kind beyond `function`:** operations are not grouped under a tag or path, and nothing is marked `abstract` or carries an attribute.
+- **No owner or kind beyond `function`:** operations are not grouped under a tag or path; they carry only the `openapi-operation` attribute, and nothing is marked `abstract`.
 
 ## 03. Call-site forms
 
@@ -128,18 +131,18 @@ Not supported or partial:
 ## 09. FFI & cross-language links
 
 - **`ffi::link_ffi`:** no OpenAPI coverage (grep: no `openapi` in `crates/cgg-resolve/src/ffi.rs`).
-- **The descriptor linker excludes OpenAPI.** `descriptor::link_descriptors` covers only `DESCRIPTOR_LANGUAGES = ["proto", "graphql", "smithy"]` (`crates/cgg-resolve/src/descriptor.rs:47`). No operation → host-language handler edge is ever produced for an operationId.
-  - Fixture `b/`: `operationId: users.list_users` next to `b/users.py` `def list_users()` (Python qn `users.list_users`) gave no edge between them.
-  - The README says (README.md:1063-1064) that descriptor linking covers "`$ref` and shape-member edges for … OpenAPI". That holds only for `$ref` edges, which come from the ordinary intra-file and cross-file passes, not from `descriptor.rs`.
+- **Descriptor linker** (since 0.14.0): `DESCRIPTOR_LANGUAGES = ["proto", "graphql", "smithy", "openapi"]` (`crates/cgg-resolve/src/descriptor.rs:~58-60`). A dotted `operationId` (a bare one qualified by `x-openapi-router-controller`) links to the Python function of that qualified name, `descriptor:openapi`, `medium` (exact) or `low` (a segment-boundary suffix over two or more segments) (`link_openapi_operation`; test `an_openapi_operation_id_names_its_python_handler`). Python only (`OPENAPI_HANDLER_LANGUAGES`); a bare `operationId` with no controller is not linked.
+  - 0.15.1 fixture: `operationId: users.list_users` next to `users.py` `def list_users()` gives `users.list_users -> users.list_users` (`descriptor:openapi`, medium, `descriptor-linker`); `x-openapi-router-controller: users.items` + `get_items` gives `users.items.get_items -> items.get_items` (low).
+  - The README (now README.md:~1489-1490) says descriptor linking covers "`$ref` and shape-member edges for … OpenAPI". The `$ref` edges come from the ordinary intra-file and cross-file passes; the operationId edges come from `descriptor.rs`.
 - **Markup code-behind:** not applicable.
 
 ## 10. Frameworks & entry points
 
-- **No `RuleSpec` names `openapi` as its language.** grep for `language: "openapi"` in `crates/cgg-core/src/frameworks/rules.rs` finds nothing. In `scripts/benchmark.sh:384`, `openapi-spec` lists no frameworks.
+- **No `RuleSpec` names `openapi` as its language.** grep for `language: "openapi"` in `crates/cgg-core/src/frameworks/rules.rs` finds nothing. In `scripts/benchmark.sh` (line ~429 at 0.15.1), `openapi-spec` lists no frameworks.
 - Two rules in other languages mention OpenAPI only in their `gap` prose:
-  - `connexion` (python, kind `Network`, detect `["connexion"]`, no attributes, registrars or methods; `rules.rs:8151-8165`). Its gap explains that Connexion handlers are named by operationId strings in the OpenAPI document (`x-openapi-router-controller`, `x-*InfoFunc`), so they read as dead code. cgg does not read the spec to root them.
+  - `connexion` (python, kind `Network`, detect `["connexion"]`, no attributes, registrars or methods; `rules.rs:8151-8165`). Its gap text (rules.rs:~17032-17044 at 0.15.1) now says an in-tree spec's dotted `operationId` links to the Python function and the operation is a dead-code root, which keeps the handler live (test `a_connexion_operation_id_keeps_its_handler_live`). `x-*InfoFunc` names are not read.
   - `poem` (rust, `rules.rs:2718-2730`, detect `poem`, `poem_openapi`). Its gap notes that `#[OpenApi] impl` / `#[oai(...)]` routes are not entry rules. That concerns Rust source, not OpenAPI documents.
-- **No entry nodes are minted for OpenAPI operations.** Operations are not roots (dead-code `roots: 1` on fixture `a/`, and that one was the top-level `$ref`; see Section 12).
+- **No entry nodes are minted for OpenAPI operations**, but every operation is a dead-code root `descriptor:operation` (`descriptor::is_descriptor_operation`; Section 12).
 - **Not applicable:** `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and registrar verbs.
 - `crates/cgg/tests/detect_prefixes.rs:94, 179` explicitly exempts `openapi` from the synthesized-import framework detection test ("detected by file type or by structure, which this test cannot express").
 
@@ -153,8 +156,8 @@ Not supported or partial:
   - Tests: `deadcode/mod.rs:2017 descriptor_language_findings_are_withheld_with_a_count` and `caps.rs:241 descriptor_languages_are_classified_apart`.
   - Fixture `a/` `--dead-code`: `0 shown`. Withheld: never-referenced 6, reachable-only-from-dead-code 7, dead-cycle 2, all `(descriptor language)`.
   - The signal row reads `openapi 2 files 16 callables, class descriptor, vis no, attrs no, refs no, disp no, reach 6%`.
-- **Roots:** only `toplevel:invocation`. A `$ref` with no enclosing callable roots its target: fixture `a/`'s JSON report lists root `Limit`, kind `top-level-invocation`, rule `toplevel:invocation`, "called from module top level at a/api.yaml:7". Operations are not treated as public or exported roots.
-- **Signals:** none (default `PluginSignals`, `lib.rs:304-306`). No visibility, attributes, value refs or dispatch. There is no `BLIND_SPOTS` entry for openapi (`caps.rs:44-68`).
+- **Roots:** every operation is a root, kind framework-callback, rule `descriptor:operation` (since 0.14.0), and a `$ref` under an operation is reached through it (0.15.1 fixture: roots `users.list_users` and `users.items.get_items`, 0 `toplevel:invocation` roots, reachable 100%). A `$ref` with no enclosing callable still roots its target: fixture `a/`'s JSON report lists root `Limit`, kind `top-level-invocation`, rule `toplevel:invocation`, "called from module top level at a/api.yaml:7".
+- **Signals:** none declared (default `PluginSignals`, `lib.rs:304-306`). The capability row now reads `attributes: full` because operations carry `openapi-operation`, and `root_rules_active` lists `descriptor:operation`. No visibility, value refs or dispatch. There is no `BLIND_SPOTS` entry for openapi (`caps.rs:44-68`).
 - **Not applicable:** the `implements-external-contract`, `macro-generated` and `reflection` caps (moot, since every finding is withheld).
 
 ## 13. Builtins & stdlib tables
@@ -176,13 +179,13 @@ Not supported or partial:
 
 ## 15. Dynamic use & reflection
 
-- Not applicable. `dynuse` covers Python, JS, Java, C#, Ruby and PHP only (no `openapi` in `plugins/dynuse.rs` per grep). OpenAPI has no eval or reflection. The language's "dynamic" construct is the operationId string naming a host handler (Connexion), which is not followed (Sections 09 and 10).
+- Not applicable. `dynuse` covers Python, Java, C#, Ruby, PHP and Go, plus JS/TS module loads (per CLAUDE.md; no `openapi` in `plugins/dynuse.rs`). OpenAPI has no eval or reflection. The language's "dynamic" construct is the `operationId` string naming a host handler (Connexion). Since 0.14.0 a dotted `operationId` (or a bare one under `x-openapi-router-controller`) links to the Python callable of that qualified name (`medium`, `low` for a suffix match), and each operation is a dead-code root (Sections 09, 10 and 12). Other host languages are not linked.
 
 ## 16. Known gaps & limitations
 
 These were found while cataloguing. Each was confirmed by a fixture or by code.
 
-1. **No operationId → host handler link.** The descriptor linker excludes openapi (`descriptor.rs:47`), and the `connexion` rule gap (`rules.rs:8163`) states Connexion handlers read as dead code. Fixture `b/`.
+1. ~~**No operationId → host handler link.**~~ Partly fixed in 0.14.0: a dotted `operationId` (or one qualified by `x-openapi-router-controller`, Connexion) links to the Python function of that name (`descriptor:openapi`, medium; suffix match low), and operations are dead-code roots. Bare operationIds with no controller and other host languages are still not linked.
 2. **The `$ref` pointer path and file are discarded.** Only the last segment is kept (`structured.rs:105-107`), so these all happen:
    - schema/response/parameter names collide (fixture `e/` `Dup` bound twice);
    - local `#/...` pointers bind into other files (fixture `a/` `Shared → Pet`);
@@ -190,18 +193,18 @@ These were found while cataloguing. Each was confirmed by a fixture or by code.
    - JSON-pointer escapes `~0`/`~1` are not decoded (fixture `a/` `a~1b`).
 3. **Swagger 2 top-level `parameters` / `responses` are not extracted** (`openapi.rs:61-70` reads only `definitions`). Fixture `b/v2.yaml`.
 4. **OpenAPI 3.1 `webhooks` and `components/pathItems`, callback operations, `securitySchemes`, `links` and `examples` are not extracted.** Fixture `a/`.
-5. **Split-spec fragment files without a root `openapi:` key are skipped** (`unknown-extension`), and the root key must appear in the first 64 lines (`detect.rs:201`). Fixtures `a/paths.yaml` and `b/late.yaml`.
+5. **Split-spec fragment files without a root `openapi:` key are skipped** (`unknown-extension`), and the root key must appear in the first 64 lines (`detect.rs:~264`). Fixtures `a/paths.yaml` and `b/late.yaml`.
 6. **Only the first YAML document of a multi-document stream is read** (`structured.rs:94-101`). Fixture `b/multi.yaml`.
 7. **`$ref` inside literal `example` / `examples` data is recorded as a reference** (`collect_refs` walks the whole tree). Fixture `f/`.
 8. **Refs outside an extracted definition** (path-level `parameters`, path-item `$ref`) have no caller: `no-enclosing-callable` or `src: null` external. A side effect is that they root their targets for dead code (fixture `a/` `Limit`).
 9. **YAML anchors, aliases and merge keys are not resolved.** Fixture `a/` `Alias`.
 10. **Discriminator `mapping`, `operationRef` and links' `operationId` are not edges.**
-11. **The global-name fan-out cap is fixed at 4** (`cross_file.rs:5936`) and is independent of `--fanout-cap`.
-12. **Dead-code is entirely withheld** for the language (by design, `caps.rs:41`).
+11. **The global-name fan-out cap is fixed at 4** (`cross_file.rs:~6011` at 0.15.1) and is independent of `--fanout-cap`.
+12. **Dead-code is entirely withheld** for the language (by design, `crates/cgg-resolve/src/deadcode/caps.rs:41`), although operations are now roots.
 
 - No `gap_for()` text, `#[ignore]` tests or TODO comments exist in `openapi.rs` / `structured.rs` (grep).
-- CHANGELOG 0.3-era entries (`CHANGELOG.md:8773-8792`) describe the initial plugin. No later OpenAPI-specific follow-up was found.
-- README benchmark row: `OpenAPI-Specification | openapi | 132 | 334 | 0% | 22ms` (`README.md:1534`; the benchmark subdirectory moved to `_archive_/schemas` in 0.12.0, `scripts/benchmark.sh:105`). Cross-file 0% on the corpus.
+- CHANGELOG: the initial plugin is a 0.3-era entry. 0.14.0 makes operations dead-code roots, links Connexion operationIds to Python handlers and qualifies bare operationIds by `x-openapi-router-controller`.
+- README benchmark row: `OpenAPI-Specification | openapi | 132 | 334 | 0% | 67ms` (`README.md:~2211` at 0.15.1; the benchmark subdirectory moved to `_archive_/schemas` in 0.12.0, `scripts/benchmark.sh:105`). Cross-file 0% on the corpus.
 
 ## Summary scorecard
 
@@ -215,11 +218,11 @@ These were found while cataloguing. Each was confirmed by a fixture or by code.
 | 06 Inheritance, dispatch & overloading | n/a | allOf/oneOf are plain `$ref` edges; not in INHERITANCE/OVERLOAD lists |
 | 07 Scoping & shadowing | n/a | No locals; byte-containment attribution only |
 | 08 Macros, preprocessor & codegen | none | YAML anchors/aliases/merge keys not expanded |
-| 09 FFI & cross-language links | none | Excluded from `descriptor::link_descriptors` (proto/graphql/smithy only); no operationId → handler edge |
-| 10 Frameworks & entry points | none | No rule for openapi; Connexion gap names the missing spec→handler rooting |
+| 09 FFI & cross-language links | partial | operationId → Python handler (descriptor linker, 0.14.0); no other host languages |
+| 10 Frameworks & entry points | minimal | No rule for openapi; operations root their Python handlers (Connexion) |
 | 11 Test harness entries | n/a | No tests in the language |
-| 12 Dead-code analysis | minimal | Descriptor class: all findings withheld; only `toplevel:invocation` roots |
+| 12 Dead-code analysis | minimal | Descriptor class: all findings withheld; operations are `descriptor:operation` roots |
 | 13 Builtins & stdlib tables | n/a | No stdlib list; built-in types are never refs |
 | 14 Confidence & certainty | partial | High intra-file single candidate, medium cross-file (`?` in mermaid); high possible on example-data refs |
-| 15 Dynamic use & reflection | n/a | No dynuse; operationId strings not followed |
-| 16 Known gaps & limitations | n/a | 12 confirmed gaps listed above |
+| 15 Dynamic use & reflection | n/a | No dynuse; dotted operationId strings followed to Python handlers |
+| 16 Known gaps & limitations | n/a | 12 gaps listed above; item 1 partly fixed in 0.14.0 |

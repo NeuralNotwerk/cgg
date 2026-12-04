@@ -1,8 +1,8 @@
 # ruby
 
-> Revised 2026-11-25 against cgg 0.13.3: `Gemfile`/`Rakefile`/`config.ru` and the `jruby` shebang are detected (WS25), `T.new` calls `initialize` and bare `super` reaches the base method (WS21), a `require` binds the copy in the required file (WS19), and `method(:m)`/`alias_method`/`validate :m` are value references (WS26). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): ERB/HAML views are read as Ruby classes (0.15.0), every class records a `ClassDecl` with its bases (0.14.0), proto rpcs and gRPC/HTTP/ActiveJob/ActionCable clients link to Ruby servers, nine new framework rules (26 in all), and `actioncable` fires on a qualified base alone. Revised 2026-11-25 against cgg 0.13.3: `Gemfile`/`Rakefile`/`config.ru` and the `jruby` shebang are detected (WS25), `T.new` calls `initialize` and bare `super` reaches the base method (WS21), a `require` binds the copy in the required file (WS19), and `method(:m)`/`alias_method`/`validate :m` are value references (WS26). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Ruby plugin (`RubyPlugin`, `crates/cgg-lang/src/plugins/ruby.rs`, 613 lines including tests) is a single hand-written recursive tree walker over the `tree-sitter-ruby` 0.23 grammar (`Cargo.toml:96`, `tree_sitter_ruby::LANGUAGE`, `ruby.rs:31-33`). Nothing is vendored. It is registered in `plugins::register_all` (`crates/cgg-lang/src/plugins.rs:136`) and has no `resolver_kind` override, so it uses the default resolver path: `intra_file` → `cross_file` (with Ruby-specific arms for bare-call scope, `require`, constructor and call-operator names) → frameworks → dispatch. The plugin declares `PluginSignals { dyn_uses, impls, value_refs }` and leaves `visibility`, `attributes`, `exports`, `test_defs` and `unreachable` false (`ruby.rs:22-29`). Because visibility and attributes are both absent, the dead-code pass classes Ruby as **degraded**, which caps every Ruby finding at `medium` (confirmed in a fixture run: `"class": "degraded", "max_confidence": "medium"`).
+The Ruby plugin (`RubyPlugin`, `crates/cgg-lang/src/plugins/ruby.rs`, 885 lines including tests at 0.15.1) is a single hand-written recursive tree walker over the `tree-sitter-ruby` 0.23 grammar (`Cargo.toml:96`, `tree_sitter_ruby::LANGUAGE`, `ruby.rs:31-33`). Nothing is vendored. It is registered in `plugins::register_all` (`crates/cgg-lang/src/plugins.rs:136`) and has no `resolver_kind` override, so it uses the default resolver path: `intra_file` → `cross_file` (with Ruby-specific arms for bare-call scope, `require`, constructor and call-operator names) → frameworks → dispatch. The plugin declares `PluginSignals { dyn_uses, impls, value_refs }` and leaves `visibility`, `attributes`, `exports`, `test_defs` and `unreachable` false (`ruby.rs:22-29`). Because visibility and attributes are both absent, the dead-code pass classes Ruby as **degraded**, which caps every Ruby finding at `medium` (confirmed in a fixture run: `"class": "degraded", "max_confidence": "medium"`).
 
 Fixtures used for this document live under `<scratch>/parity/ruby/` (`p1` to `p8`, `rails`, `rails2`, `fw`, `tl`, `det`), and were run with `target/release/cgg` 0.11.0.
 
@@ -17,8 +17,8 @@ Supported:
 
 Not supported or partial:
 
-- **`Gemfile`, `Rakefile` and `config.ru` are detected by exact file name** since 0.11.1 (WS25, `RubyPlugin::filenames`). fixture `lang-docs/ruby/p1`/`p3`: `filename:Gemfile`, `filename:Rakefile`, `filename:config.ru`. `*.erb` and `*.rbw` are still skipped as `unknown-extension` (fixture `det`, 0.11.0), and `Guardfile`, `Capfile`, `.jbuilder` and other `.ru` files have no entry in `extensions()`/`filenames()`.
-- **ERB templates** are not parsed, so any helper called only from a view has no caller.
+- **`Gemfile`, `Rakefile` and `config.ru` are detected by exact file name** since 0.11.1 (WS25, `RubyPlugin::filenames`). fixture `lang-docs/ruby/p1`/`p3`: `filename:Gemfile`, `filename:Rakefile`, `filename:config.ru`. `.erb`/`.rhtml` and `.haml` views are detected since 0.15.0 and rewritten to Ruby (`cgg_lang::erb::to_ruby`, `cgg_lang::haml::to_ruby`; `ruby.rs:16-19`). `*.rbw` is still `unknown-extension`, and `Guardfile`, `Capfile`, `.jbuilder` and other `.ru` files have no entry in `extensions()`/`filenames()`.
+- **ERB and HAML views** (since 0.15.0) are rewritten into a class `Erb_<stem>`/`Haml_<stem>` whose `_render_template` holds the template's code (CLAUDE.md; `cgg_core::ERB_CLASS_PREFIX`/`HAML_CLASS_PREFIX`). Fixture `matrix-audit/fx-m0104-C/a/views/show.html.erb` gives `extension:.erb` and `Erb_show_html::_render_template`. Views get the `app/helpers` modules as bases, so helpers are reached at `low` (`rails-view-helper`), and `render 'x'` reaches `_x.*` (`rails-partial`, `low`).
 - **No content detection**: nothing in `detect.rs` mentions Ruby (`grep -n ruby crates/cgg-lang/src/detect.rs` finds nothing).
 - **No re-parse or fallback on a parse error**, unlike C#'s `#if` blanking.
 
@@ -51,7 +51,7 @@ Not supported or partial:
 - **Compact class name inside a module.** `module Shop; class Shop::Nested` gives qn `Shop::Shop::Nested::n`, doubling the prefix: the scope stack pushes the full text and does not resolve it against the enclosing scope (fixture `p3`). This is a bug.
 - **Visibility** is never recorded: `visibility: String::new()` is hard-coded (`ruby.rs:305`). `private`, `protected def`, `private_class_method` and `module_function` are ignored (fixture `p1`).
 - **Attributes** are always empty for real methods (`ruby.rs:306`).
-- **No `FileFacts::classes` / `ClassDecl` records.** A class's bases are known only through its methods' `base_types`, so a class with no methods (`class Empty < Base; end`) has no recorded bases (fixture `p3`, see section 06).
+- **Class records.** Since 0.14.0 every named class, bodiless ones included, records a `ClassDecl` with its superclass and included modules (`ruby.rs:191-200`). Framework base-type matching reads it (`class ApplicationTool < RubyLLM::Tool; end`). The call resolver's base chain still comes from method `base_types` only (commit `9e87352a`; see section 06).
 - **Redefinition** (`def dup_m(a)` followed by `def dup_m(a, b)`) gives two callables with the same qn. Calls bind to both at `medium`, not to the last definition (fixture `p8`).
 - **Conditional definitions** (`if … def cond_m … else def cond_m`) give two callables. There is no `DefRecord::conditional` marking, so calls bind to both at `medium` (fixture `p8`).
 
@@ -129,7 +129,7 @@ Supported:
 
 - **Base records**: `class X < Y` superclass plus body-level `include M`, `extend M` and `prepend M` constants are stored in every method's `DefRecord::base_types` (`ruby.rs:66-70, 178-185, 316-345`).
 - **Bare-call scope (WS8).** A bare call reaches the calling class's members, its superclass's and its included modules' members (`with_ancestors`, `cross_file.rs:4039`), or a top-level def. It never reaches an unrelated class's method (`bare_call_reaches`, `cross_file.rs:4142-4152`; CHANGELOG lines 856-859). Fixture `p1`: `greet` bound to `Base::greet` and `mixed_in` to `Util::mixed_in` (an included module), both high. Fixture `p2`: `bark` in `Runner` did not bind to `Dog::bark`.
-- **`member_of_calling_class` runs for Ruby** before step 1 (`cross_file.rs:5648-5666`). That includes overrides below the calling class and the fan-out cap on them. Fixture `p6`: `Coll::inside` (class reopened in another file) bound `puts` to `Coll::puts` at high.
+- **`member_of_calling_class` runs for Ruby** before step 1 (`cross_file.rs:5648-5666`). It does not add overrides below the calling class for Ruby: `derived_index` is Java/C# only (`cross_file.rs:461`). Fixture `p6`: `Coll::inside` (class reopened in another file) bound `puts` to `Coll::puts` at high.
 - **Typed receiver up the base chain**: `resolve_via_bases`. Fixture `p3`: `Shop::Derived.new.process` reached `Shop::Base::process`.
 - **`inheritance_fanout`**: `"ruby"` is in `INHERITANCE_LANGS` (`crates/cgg-resolve/src/dispatch.rs:110-123`). With `--dynamic-dispatch` (and always under `--dead-code`), fixture `p3` gave `Shop::Base::step -> Shop::Derived::step` (`low`, `dynamic`, `dispatch:inheritance`).
 - **Class reopening across files** is treated as one owner path: `unique_owner_names` lists `ruby` as a language whose qn carries the owner path (`cross_file.rs:4383-4384, 4411`), as does `qn_carries_module` (`cross_file.rs:4775`).
@@ -137,8 +137,8 @@ Supported:
 Not supported or partial:
 
 - **`super` (zsuper) and `super(...)`** resolve through the base chain since WS21 (section 03).
-- **Classes with no methods have no bases.** There are no `ClassDecl` records, so in `class Empty < Base; end`, `Shop::Empty.new.validate` stayed unresolved as `candidates-in-other-files` (fixture `p3`; still so in 0.13.3, fixture `lang-docs/ruby/p3`).
-- **Intra-file preempts ancestry.** In fixture `p3`, a reopened `class Shop::Base` in `derived.rb` calls `step`. Intra-file found only `Shop::Derived::step` in that file and bound it at **high**. The real target is `Shop::Base::step` in `base.rb`, and `Derived` is a subclass, not an ancestor of `Base`. Intra-file does not apply the ancestry rule that cross-file does. This is a wrong high edge (re-confirmed in 0.13.3, fixture `lang-docs/ruby/p3`: `Shop::Base::again -> Shop::Derived::step` high intra-file). Also in `p3`, `Shop::Base::process -> step` bound only `Shop::Base::step` at high intra-file. `Derived::step` is reached only by the low `--dynamic-dispatch` edge, not by `overrides_below`.
+- **Classes with no methods break the call resolver's chain.** Class records exist since 0.14.0 but serve framework base matching only (`cross_file` skips Ruby's, commit `9e87352a`), so in `class Empty < Base; end`, `Shop::Empty.new.validate` stayed unresolved as `candidates-in-other-files` (fixture `p3`; still so in 0.15.1, fixture `matrix-audit/fx/empty/rb`: `ambiguous-in-file`).
+- **Intra-file preempts ancestry.** In fixture `p3`, a reopened `class Shop::Base` in `derived.rb` calls `step`. Intra-file found only `Shop::Derived::step` in that file and bound it at **high**. The real target is `Shop::Base::step` in `base.rb`, and `Derived` is a subclass, not an ancestor of `Base`. Intra-file does not apply the ancestry rule that cross-file does. This is a wrong high edge (re-confirmed in 0.13.3, fixture `lang-docs/ruby/p3`: `Shop::Base::again -> Shop::Derived::step` high intra-file). At 0.15.1 a reopened base whose own method sits in the same file binds it, not the subclass's (`fx-16/C/rb/a.rb`: `Base::b -> Base::c` high, no edge to `Kid::c`); the `p3` shape above, where the base method lives in another file, was not re-run. Also in `p3`, `Shop::Base::process -> step` bound only `Shop::Base::step` at high intra-file. `Derived::step` is reached only by the low `--dynamic-dispatch` edge, not by `overrides_below`.
 - **`extend self` / `module_function` singleton semantics** are not modelled. `Tools.mf` still bound because of the name and owner match (fixture `p7`).
 - **`include` inside a method or conditional** is deliberately ignored (`ruby.rs:312-315`).
 - **Refinements (`refine`/`using`)**: no handling in `ruby.rs`.
@@ -168,39 +168,48 @@ Metaprogramming codegen, the closest analogue:
 
 - `define_method`, `attr_*`, `alias_method`/`alias` (beyond the old-name value reference), `class_eval`/`instance_eval` strings, `method_missing`-based dispatch and `Struct.new`/`Class.new` blocks are not expanded (fixtures `p1`, `p7`). Nothing is tagged `macro:<name>`.
 - `FileFacts::name_mentions` is never written by `ruby.rs`.
-- ERB templates are not parsed (section 01).
+- ERB and HAML views are rewritten into Ruby classes (section 01), not expanded as metaprogramming.
 
 ## 09. FFI & cross-language links
 
-None:
-
-- **`ffi::link_ffi`** has no Ruby coverage. `crates/cgg-resolve/src/ffi.rs` mentions neither `ruby`, `rb_define_method` nor `attach_function`. C extensions (`rb_define_method(klass, "name", c_fn, n)`), the `ffi` gem's `attach_function`, `Fiddle`, and Rust `magnus`/`rutie` bindings are not linked.
-- **Descriptor links** (`descriptor.rs`): no Protobuf → Ruby rpc link.
+- **No C-extension or FFI-gem links**: `ffi::link_ffi` has no Ruby coverage. `crates/cgg-resolve/src/ffi.rs` mentions neither `ruby`, `rb_define_method` nor `attach_function`. C extensions (`rb_define_method(klass, "name", c_fn, n)`), the `ffi` gem's `attach_function`, `Fiddle`, and Rust `magnus`/`rutie` bindings are not linked.
+- **Descriptor links** (since 0.14.0, host-language-agnostic): a proto rpc links to the Ruby method whose class or base names the service, names compared without `_` and case (`descriptor.rs`). Fixture `matrix-audit/fx-E/ruby/grpc`: `class GreeterServer < Helloworld::Greeter::Service` gives `helloworld.Greeter.SayHello -> GreeterServer::say_hello` (`descriptor`, `low`).
+- **Client-server links** (0.15.1, `dispatch`, `low`, resolver `channel`): gRPC stub calls (`Helloworld::Greeter::Stub.new(…)` then `stub.say_hello`) reach the proto rpc or the service implementation; Faraday/Net::HTTP/HTTParty/RestClient/Typhoeus/Excon/http.rb requests reach `network` routes by method and path (fixture `rails`: `Caller::kick -> PhotosController::index`, family `http`); `Job.perform_later`/`perform_async` reach the job's `perform` (family `background-job`: `Caller::kick -> HardJob::perform`); ActionCable JS `this.perform("speak")` reaches `ChatChannel#speak` (family `actioncable`).
+- **View templates** (0.15.0): ERB/HAML views call `app/helpers` modules (`rails-view-helper`, `low`) and `render 'x'` partials (`Via::Dispatch("rails-partial")`, `low`).
 - **Markup code-behind** (`markup.rs`): not applicable.
 
 ## 10. Frameworks & entry points
 
-Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "ruby"` (17 rules; no multi-language rule includes Ruby):
+Every rule in `crates/cgg-core/src/frameworks/rules.rs` with `language: "ruby"` (26 rules at 0.15.1; no multi-language rule includes Ruby, but Ruby also appears in the `HTTP_CLIENTS` and `CHANNEL_SERVERS` tables). Line numbers are as of 0.15.1:
 
 | rule id (line) | kind | trigger | node |
 |---|---|---|---|
-| `rails` (933) | network | detect imports `rails`, `action_controller`, `actionpack`, or paths `config/routes.rb`, `app/controllers/`. Registrars `get post put patch delete root match resources resource namespace scope`, with `string_targets: true` so `'photos#index'` decodes to `PhotosController#index` (`crates/cgg-resolve/src/frameworks/mod.rs:1910-1924`). Base types `ApplicationController`, `ActionController::Base`, `ActionController::API` combined with methods `index show new edit create update destroy`. | yes |
-| `sinatra` (972) | network | import `sinatra`; registrars `get post put patch delete options head`. The trailing `do … end` block becomes a `handler_at_<line>` closure (`ruby.rs:416-477`, `registrar.rs:238-247`). | yes |
-| `grape` (989) | network | import `grape`; registrars `get post put patch delete route` | yes |
-| `sidekiq` (1006) | queue | import `sidekiq` or paths `app/workers/`, `app/jobs/`. Base types `Sidekiq::Job`, `Sidekiq::Worker`, `ApplicationJob`, `ActiveJob::Base` (an `include` counts as a base), method `perform`. | yes |
-| `hanami` (2785) | network | import `hanami`; no matchers (gap text only) | yes, but enumerates nothing |
-| `roda` (2802) | network | import `roda`; no matchers (gap) | yes, but enumerates nothing |
-| `padrino` (2819) | network | imports `padrino*`, path `config/apps.rb`; no matchers (gap) | yes, but enumerates nothing |
-| `rake` (2844) | cli | import `rake`; no matchers (gap) | yes, but enumerates nothing |
-| `aws-lambda` (4659) | network | imports `aws_lambda_ric`, `aws-xray-sdk`, `aws-sdk-*` (9 listed); method `lambda_handler` | yes |
-| `gcp-functions` (4694) | network | import `functions_framework`; registrars `http`, `cloud_event`, `typed` (inline block handler) | yes |
-| `minitest` (6979) | test | see section 11 | yes |
-| `rspec` (7009) | test | gap only | — |
-| `rails-callbacks` (10724) | lifecycle | imports `rails`, `active_record`, `activesupport`, `active_job`, …; 37 registrars (`before_save`, `after_commit`, `before_action`, `around_perform`, `rescue_from`, …), `string_targets: true`, so the symbol arguments name the handler | no (root mark only) |
-| `actioncable` (10789) | network | imports `rails`, `action_cable`, `actioncable`, `actionpack`; base types `ApplicationCable::Channel`, `ActionCable::Channel::Base`, `ApplicationCable::Connection`, `ActionCable::Connection::Base`; no methods, so every member matches | yes |
-| `rack` (10811) | network | import `rack`; no matchers (gap: `call(env)` is too common, and `config.ru` is not parsed) | no |
-| `puma` (10828) | lifecycle | import `puma`, path `config/puma.rb`; no matchers (gap) | no |
-| `sidekiq-lifecycle` (10846) | lifecycle | import `sidekiq`; no matchers (gap) | no |
+| `rails` (5421) | network | detect imports `rails`, `action_controller`, `actionpack`, or paths `config/routes.rb`, `app/controllers/`. Registrars `get post put patch delete root match resources resource namespace scope`, with `string_targets: true` so `'photos#index'` decodes to `PhotosController#index` (`crates/cgg-resolve/src/frameworks/mod.rs:1910-1924`). Base types `ApplicationController`, `ActionController::Base`, `ActionController::API` combined with methods `index show new edit create update destroy`. | yes |
+| `sinatra` (5460) | network | import `sinatra`; registrars `get post put patch delete options head`. The trailing `do … end` block becomes a `handler_at_<line>` closure (`ruby.rs:416-477`, `registrar.rs:238-247`). | yes |
+| `grape` (5477) | network | import `grape`; registrars `get post put patch delete route` | yes |
+| `sidekiq` (5494) | queue | import `sidekiq` or paths `app/workers/`, `app/jobs/`. Base types `Sidekiq::Job`, `Sidekiq::Worker`, `ApplicationJob`, `ActiveJob::Base` (an `include` counts as a base), method `perform`. | yes |
+| `hanami` (7897) | network | import `hanami`; no matchers (gap text only) | yes, but enumerates nothing |
+| `roda` (7914) | network | import `roda`; no matchers (gap) | yes, but enumerates nothing |
+| `padrino` (7931) | network | imports `padrino*`, path `config/apps.rb`; no matchers (gap) | yes, but enumerates nothing |
+| `rake` (7956) | cli | import `rake`; no matchers (gap) | yes, but enumerates nothing |
+| `aws-lambda` (10432) | network | imports `aws_lambda_ric`, `aws-xray-sdk`, `aws-sdk-*` (9 listed); method `lambda_handler`. Since 0.15.0 handlers named in SAM/CloudFormation/`serverless.yml` with a `ruby*` runtime bind `file.method` as `aws-sam`/`aws-cloudformation`/`serverless` entries (`frameworks::deploy`) | yes |
+| `gcp-functions` (10467) | network | import `functions_framework`; registrars `http`, `cloud_event`, `typed` (inline block handler) | yes |
+| `minitest` (15536) | test | see section 11 | yes |
+| `rspec` (15566) | test | gap only | — |
+| `rails-callbacks` (26248) | lifecycle | imports `rails`, `active_record`, `activesupport`, `active_job`, …; 37 registrars (`before_save`, `after_commit`, `before_action`, `around_perform`, `rescue_from`, …), `string_targets: true`, so the symbol arguments name the handler | no (root mark only) |
+| `actioncable` (26313) | network | imports `rails`, `action_cable`, `actioncable`, `actionpack`; base types `ApplicationCable::Channel`, `ActionCable::Channel::Base`, `ApplicationCable::Connection`, `ActionCable::Connection::Base`; no methods, so every member matches | yes |
+| `rack` (26335) | network | import `rack`; no matchers (gap: `call(env)` is too common, and `config.ru` is not parsed) | no |
+| `puma` (26352) | lifecycle | import `puma`, path `config/puma.rb`; no matchers (gap) | no |
+| `sidekiq-lifecycle` (26370) | lifecycle | import `sidekiq`; no matchers (gap) | no |
+| `ar-migration` (26389) | lifecycle | `rails`/`active_record`, path `db/migrate/`; base `ActiveRecord::Migration`, methods `change up down` | no (root mark) |
+| `pundit` (26409) | lifecycle | `pundit`/`action_policy`, path `app/policies/`; bases `ApplicationPolicy`/`ActionPolicy::Base`…, methods `*?`, `resolve` | no (root mark) |
+| `graphql-ruby` (26433) | network | `graphql`, path `app/graphql/`; `GraphQL::Schema::Object`… bases (field coordinates routed since 0.15.1) | yes |
+| `thor` (26459) | cli | `thor`, `rails/generators`; bases `Thor`, `Rails::Generators::Base`… | yes |
+| `active-model-validators` (26483) | lifecycle | `rails`/`active_model`, path `app/validators/`; `ActiveModel::EachValidator`/`Validator`, `validate_each`/`validate` | no (root mark) |
+| `view-component` (26503) | lifecycle | `view_component`/`phlex`, path `app/components/`; ViewComponent/Phlex bases | no (root mark) |
+| `ruby-llm` (26530) | tool | `ruby_llm`; base `RubyLLM::Tool`, method `execute` | yes |
+| `mcp-ruby` (26549) | tool | `mcp`; registrars `define_tool`, `define_prompt`, `resources_read_handler`; bases `MCP::Tool`/`MCP::Prompt`, methods `call`/`template` | yes |
+| `active-model-serializers` (26566) | lifecycle | `active_model_serializers`, path `app/serializers/`; base `ActiveModel::Serializer` | no (root mark) |
 
 Confirmed in fixtures:
 
@@ -210,14 +219,14 @@ Confirmed in fixtures:
 - **`sinatra`, `grape`, `aws-lambda` and `minitest`** all fired in fixture `fw`.
 - **`gcp-functions`**: `crates/cgg/tests/frameworks.rs` CLOUD_CASES `gcp-functions/ruby`, with expected `gcp-functions::http('hello')`. **`aws-lambda`**: CLOUD_CASES `aws-lambda/ruby`.
 
-Helper tables: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for` and `detect_calls_for` have no Ruby entries (`rules.rs:11627-11900`, grep shows only `TEST_CLASS_MEMBERS_ARE_ROOTS`).
+Helper tables: `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for` and `detect_calls_for` have no Ruby entries (`rules.rs:27632-28440`). Ruby appears in `TEST_CLASS_MEMBERS_ARE_ROOTS`, `LEXICAL_CONSTANT_LANGS` (a bare base resolves through the enclosing modules) and `RUBY_SYMBOL_CALLBACK_VERBS` (`validate`).
 
 Not supported or partial:
 
 - **`resources :users`** is not expanded to the seven RESTful actions. The symbol produces only a value-ref record (fixture `rails`, `users` value-ref-no-enclosing). `UsersController::create` was rooted only by base type.
 - **`on: :create` false root mark.** The `rails-callbacks` `string_targets` option captured `on: :create` inside `after_commit :notify, on: :create` as a handler. With that file present, `UsersController::create` became a `rails-callbacks` root mark and lost its `rails` entry node (fixture `rails` vs `rails2`). The mechanism is inferred from the root-mark count, and the exact code path is **unverified**.
 - **Detection is per project, not per file.** In fixture `fw`, `sinatra` and `grape` each claimed the other's handlers (`sinatra::API::handler_at_4`, `grape::get('/hi')`), so every handler got two entry nodes.
-- **`actioncable`** did not fire when nothing required rails or actioncable, because it has no `detect_paths` (fixture `rails`: `ChatChannel::subscribed` and `::speak` were reported dead).
+- **`actioncable`** fires on `< ApplicationCable::Channel` alone since 0.14.0, because a base written namespace-qualified exactly as a rule base is detection evidence by itself (`declares_qualified_base`; fixture `matrix-audit/fx-E/ruby/rails`, no `require`: `<framework-entry>::network::actioncable::ChatChannel::subscribed` and `::speak`). A channel deriving from an unqualified local base still needs a `rails`/`action_cable` require.
 - **Grape `get :status do`**: the route is a symbol, so the entry is named after the qn (`API::handler_at_4`), not the route.
 - **Rails `controllers` DSL, Rails engines and `draw(:file)` route splitting, Hanami, Roda, Padrino, Rake tasks, Puma hooks, Rack `call(env)` and the Sidekiq server lifecycle** are listed only as gaps (see the `gap` strings).
 
@@ -225,15 +234,15 @@ Not supported or partial:
 
 Supported:
 
-- **`minitest`** (kind `test`, `rules.rs:6979`) is triggered by base type, not annotation. The bases are `Minitest::Test`, `Minitest::Spec`, `Test::Unit::TestCase`, `TestCase`, `ActiveSupport::TestCase` and `ActionDispatch::IntegrationTest`, with method patterns `test_*`, `setup`, `teardown`, `before_setup` and `after_teardown`. It mints one node, `<framework-entry>::test::minitest`, with entry edges to each case (fixture `fw`).
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes `ruby` (`rules.rs:11806`). The other members of a test class become test root marks without a node (`frameworks/mod.rs:898-906`). Fixture `fw`: `ThingTest::support_helper` and `::not_a_test` were rooted as `test:minitest:base-type`. Fixture `p7`: `AsTest::used_in_dsl` was rooted under `ActiveSupport::TestCase`.
+- **`minitest`** (kind `test`, `rules.rs:15536`) is triggered by base type, not annotation. The bases are `Minitest::Test`, `Minitest::Spec`, `Test::Unit::TestCase`, `TestCase`, `ActiveSupport::TestCase` and `ActionDispatch::IntegrationTest`, with method patterns `test_*`, `setup`, `teardown`, `before_setup` and `after_teardown`. It mints one node, `<framework-entry>::test::minitest`, with entry edges to each case (fixture `fw`).
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** includes `ruby` (`rules.rs:27943`). The other members of a test class become test root marks without a node (`frameworks/mod.rs:898-906`). Fixture `fw`: `ThingTest::support_helper` and `::not_a_test` were rooted as `test:minitest:base-type`. Fixture `p7`: `AsTest::used_in_dsl` was rooted under `ActiveSupport::TestCase`.
 - **Built-in name rule** `is_test_name("ruby", n) = n.starts_with("test_")` (`crates/cgg-resolve/src/deadcode/roots.rs:985`) applies in any file. Fixture `p7`: `Gen::test_named_outside` in non-test `misc.rb` was a `TestEntry` root.
 - **Test-file classification**: `*_spec.rb` and `*_test.rb` (`crates/cgg-core/src/testfile.rs:105`). Findings in test scope are hidden unless `--include-tests` is passed (fixture `fw`: `spec_util` was not reported).
 - **`--no-test-entries`** applies generically.
 
 Not supported:
 
-- **RSpec**: `it`/`describe`/`let`/`before` blocks are not enumerated. Only the `gap` text is reported (`rules.rs:7009-7022`, fixture `fw`: "seen, no rules").
+- **RSpec**: `it`/`describe`/`let`/`before` blocks are not enumerated. Only the `gap` text is reported (`rules.rs:15566`, fixture `fw`: "seen, no rules").
 - **ActiveSupport `test "name" do … end` DSL** blocks are anonymous. Their calls are attributed to no callable, and the methods they call are kept live only by the class-member root mark (fixture `p7`).
 - **Cucumber step definitions, Minitest::Spec `it` blocks and benchmark-ips**: no rules.
 
@@ -242,10 +251,11 @@ Not supported:
 Supported:
 
 - **Root kinds that fire for Ruby** (fixture `fw` capabilities: `root_rules_active`): `builtin:main` (a def named `main`), `builtin:lifecycle`, `builtin:test-name`, `framework:entry-node`, `framework:rule` and `framework:test-harness`.
+- **View bodies** (0.15.0): every ERB/HAML view's `Erb_<stem>`/`Haml_<stem>._render_template` is a `builtin:lifecycle` root (fixture `matrix-audit/fx-E/ruby/rails`: `Erb_index_html::_render_template`, "`_render_template` is invoked by the runtime"). The top-level rule is reported as `toplevel:invocation`.
 - **`builtin:lifecycle`** covers `CONVENTIONAL_METHODS` (`initialize`, `to_s`, …) and dunder names, because Ruby is in `DUNDER_LANGS` (`roots.rs:160-170, 868-886`).
 - **Top-level invocation rule** (`NoEnclosingCallable` / `ValueRefNoEnclosing`, `roots.rs:552-575`). Script-level `b()` and `c 1` rooted `b` and `c` (fixture `tl`), and class-body `before_action :x` symbols root `x`.
 - **Signals**: `value_references: full` and `dispatch: full` are reported from the declared signals (section 06 notes that dispatch is declared but never produced; value references are produced since WS26). `visibility`, `attributes`, `exports` and `test_tagging` are `none`. The language class is `degraded`, so `max_confidence` is `medium` (`caps.rs:85-95, 160-172`; fixture `fw` capabilities JSON). Every Ruby finding carries the `language-lacks-attributes` and `language-lacks-visibility` risks (fixture `rails`).
-- **Reflection screen**: `send`/`public_send`/`method`/`respond_to?`/`instance_variable_get` literals cap same-named findings at medium (`crates/cgg-resolve/src/deadcode/mod.rs:626-634`). For Ruby this changes nothing, because medium is already the ceiling.
+- **Reflection screen**: `send`/`public_send`/`method`/`respond_to?`/`instance_variable_get` literals cap same-named findings at medium (`crates/cgg-resolve/src/deadcode/mod.rs:626-634`). `T.instance_methods` screens every method `T` declares (fixture `matrix-audit/fx-E/ruby/tl`: `Refl::r1` carries `name-collides-with-screened-site`). For Ruby this changes nothing, because medium is already the ceiling.
 - **`inheritance_fanout`** runs under `--dead-code`, so overrides of in-tree base methods are reachable (`dispatch.rs:110-123, 270`).
 
 Not supported or partial:
@@ -253,7 +263,7 @@ Not supported or partial:
 - **A top-level paren-less call does not root its target.** Fixture `tl`: `a` (written bare at script level) was reported as an unreferenced method, while `b()` and `c 1` were rooted. The paren-less site leaves no audit record (`crates/cgg/src/lib.rs:1070-1086`), so the top-level-invocation rule never sees it. The same thing caused `rake_helper` called inside a `task` block to be reported dead (fixture `fw`). Re-confirmed in 0.13.3 (fixture `lang-docs/ruby/p3`: a script-level bare `a` leaves `a` `NOT REACHED`; fixture `lang-docs/ruby/p1`: `helper_r` called in a `task :default do … end` block of a `Rakefile`, now analyzed, is a medium finding).
 - **No `implements-external-contract` cap.** `external_contract` applies only to Rust, partial methods, override markers or Python (`deadcode/mod.rs:470-531`), so a Ruby method on a class with an outside base (`< ActiveRecord::Base`) gets no doubt evidence from that.
 - **No visibility.** `private` helpers and public API are indistinguishable. There are no exported or public roots for gems: `exports: none`, and nothing roots a gem's public methods.
-- **Not rooted**: `method_missing`, `respond_to_missing?`, `inherited`, `included`, `self.extended`, `<=>`, `each` (Enumerable contract), `to_str` and `coerce`. They are not in `LIFECYCLE` or `CONVENTIONAL_METHODS` (`roots.rs:96-170`), so they rely on there being a call. This follows from the code and was not run as a fixture (**unverified** in output).
+- **Not rooted**: `method_missing`, `respond_to_missing?`, `inherited`, `included`, `self.extended`, `<=>`, `each` (Enumerable contract), `to_str` and `coerce`. They are not in `LIFECYCLE` or `CONVENTIONAL_METHODS` (`roots.rs:96-170`), so they rely on there being a call. Verified at 0.15.1 (fixture `matrix-audit/fx-E/ruby/tl`: `Proxy::method_missing`, `respond_to_missing?`, `each`, `<=>`, `coerce` and `inherited` are medium findings with `no-incoming-edges`).
 
 ## 13. Builtins & stdlib tables
 
@@ -301,12 +311,13 @@ Mermaid marks arrows with no high site with `?` (fixture `p2`: `N10 -->|?2x| N5`
 Supported:
 
 - **Reflection capture** (`crates/cgg-lang/src/plugins/dynuse.rs:31-39`): the callees `send`, `public_send`, `method`, `respond_to?` and `instance_variable_get`, with string, symbol or simple-symbol literal arguments that are identifier-shaped. This runs only under `--dead-code` (`ExtractCtx::deadcode_signals`, `ruby.rs:53-55`). Test `dynuse::ruby_send_names_a_method`. Captured names are a suppression-only signal (screen `reflection`) and never edges (CHANGELOG lines 736-741).
+- **Reflective enumeration** (since 0.11.1): `T.instance_methods` and its visibility variants (`cgg_core::stdlib::MEMBER_ENUMERATION_APIS`) put every method `T` declares under the `reflection` screen.
+- **Methods named by symbol are value references, not reflection**: `obj.method(:m)`, `Klass.instance_method(:m)` and `alias_method`'s old name (WS26, `RUBY_METHOD_NAMING_CALLS`) root `m` rather than screen it (fixture `matrix-audit/fx-15/rb`: `by_im` not reported).
 
 Not supported:
 
 - **Module-load screen**: `DYN_MODULE_LOADERS = ["require", "importScripts", "import_module"]` (`crates/cgg-core/src/facts.rs:165`), but `require` is not in Ruby's REFLECTIVE list, so no Ruby `module-load` dyn-use is produced.
-- **Reflective enumeration** (since 0.11.1): `T.instance_methods` and its visibility variants (`cgg_core::stdlib::MEMBER_ENUMERATION_APIS`) put every method `T` declares under the `reflection` screen.
-- **Not captured**: `__send__`, `instance_variable_set`, `const_get`, `define_method`, `try` (Rails), `Object.const_get("X")`, `constantize`, `eval`, `instance_eval`, `class_eval` and `method_missing` dispatch.
+- **Not captured**: `__send__` (fixture `fx-15/rb`), `instance_variable_set`, `const_get`, `define_method`, `try` (Rails), `Object.const_get("X")`, `constantize`, `eval`, `instance_eval`, `class_eval` and `method_missing` dispatch.
 - **No `BLIND_SPOTS` entry for Ruby** in `caps.rs:43-67`, so the report names no Ruby-specific blind spot.
 
 ## 16. Known gaps & limitations
@@ -317,42 +328,42 @@ Bugs and gaps found while cataloguing (fixtures in the scratch directory):
 2. ~~**`super` / `super()` draw no edge**~~: fixed in 0.11.1 (WS21, section 03).
 3. **No local-variable typing** (`x = Foo.new; x.m` is refused or fanned out) and no return-type typing (`p2`).
 4. ~~**`require` does not anchor to the required file**~~: fixed in 0.11.1 (WS19, section 04).
-5. **Intra-file binding ignores ancestry** in a reopened base class. A wrong high edge to a subclass method was observed (`p3`).
+5. ~~**Intra-file binding ignores ancestry** in a reopened base class~~: at 0.15.1 a reopened base's call binds its own method, not a subclass's (`fx-16/C/rb/a.rb`; the cross-file `p3` shape was not re-run, section 06).
 6. **Doubled qn prefix**: `module Shop; class Shop::Nested` gives `Shop::Shop::Nested::n` (`p3`).
-7. **A class with no methods records no bases**, because there are no `ClassDecl` records (`p3`).
+7. ~~**A class with no methods records no bases**~~: fixed in 0.14.0; every class, bodiless too, records a `ClassDecl` with its superclass and included modules. The call resolver still reads method `base_types` only, so an empty intermediate class breaks resolution (section 06).
 8. **Setter (`x.y = 1`) and operator (`a + b`, `a[i]`) calls** don't reach their defs (`p4`).
 9. **`define_method`, `attr_*` and `alias_method`** produce no callables (the aliased method is a value reference since WS26). `Struct.new`/`Class.new` bodies are owner-less (`p1`, `p7`).
 10. **No visibility**, so Ruby is always `degraded` with medium-capped dead-code (section 12).
 11. **A top-level paren-less call does not root its target** (`tl`).
 12. **Redefinitions and conditional defs bind to every copy** (`p8`).
 13. **`&:sym` is not a value reference** (`p4`); `method(:x)` and `&method(:x)` are since WS26.
-14. **Framework issues**: detection is per project, so Sinatra and Grape cross-claim each other's handlers (`fw`); `on: :create` mis-roots `create` (`rails`); `resources` is not expanded; ActionCable is missed without a require; RSpec, Rake, Hanami, Roda, Padrino, Puma, Rack and the Sidekiq lifecycle have gap text only.
-15. **Not detected**: `.erb` and `.rbw` files (`det`). `Gemfile`, `Rakefile` and `config.ru` are detected since WS25.
+14. **Framework issues**: detection is per project, so Sinatra and Grape cross-claim each other's handlers (`fw`); `on: :create` mis-roots `create` (`rails`); `resources` is not expanded; ActionCable without a require is fixed (a qualified base is evidence, 0.14.0); RSpec, Rake, Hanami, Roda, Padrino, Puma, Rack and the Sidekiq lifecycle have gap text only.
+15. **Not detected**: `.rbw` files (`det`). ERB `.erb`/`.rhtml` and HAML views are read as Ruby since 0.15.0 (a class `Erb_<stem>`/`Haml_<stem>`); `Gemfile`, `Rakefile` and `config.ru` are detected since WS25.
 
 Documented elsewhere:
 
 - **CHANGELOG** 0.11.0 ("Not covered (WS14): … Ruby `require`"); `require` copies are handled since 0.11.1 WS19.
-- **Rule `gap` strings** for `hanami`, `roda`, `padrino`, `rake`, `rspec`, `rack`, `puma` and `sidekiq-lifecycle` (`rules.rs` lines listed in section 10).
+- **Rule `gap` strings** for `hanami`, `roda`, `padrino`, `rake`, `rspec`, `rack`, `puma` and `sidekiq-lifecycle` (`rules.rs:7897`, `7914`, `7931`, `7956`, `15566`, `26335`, `26352`, `26370` at 0.15.1).
 - **No `#[ignore]` tests** for Ruby: `grep -rn "ignore" crates/cgg-lang/src/plugins/ruby.rs` finds none.
-- **Thin test coverage.** The plugin has 4 unit tests. Elsewhere there are 1 receiver test, 1 dynuse test, 1 intra-file test, 1 `resolve.rs` integration test and 3 framework integration tests, and there are no `.rb` fixture files under `crates/`.
+- **Thin test coverage.** The plugin has 8 unit tests. Elsewhere there are 1 receiver test, 1 dynuse test, 1 intra-file test, 1 `resolve.rs` integration test and 3 framework integration tests, and there are no `.rb` fixture files under `crates/`.
 
 ## Summary scorecard
 
 | section | support | one-line note |
 |---|---|---|
-| 01 Detection & parsing | partial | `.rb`/`.rake`/`.gemspec`, `Gemfile`/`Rakefile`/`config.ru`, `ruby`/`irb`/`jruby` shebangs; ERB skipped |
+| 01 Detection & parsing | partial | `.rb`/`.rake`/`.gemspec`, `Gemfile`/`Rakefile`/`config.ru`, `ruby`/`irb`/`jruby` shebangs; `.erb`/`.rhtml`/`.haml` views read as Ruby classes (0.15.0) |
 | 02 Callables extracted | partial | defs, singleton defs, initialize and operators work; no attr_*/define_method/alias/visibility; doubled qn for `Shop::X` inside `module Shop` |
 | 03 Call-site forms | partial | calls with and without parens, `Foo.new.m` typed, `new`→`initialize`, `super`, `method(:m)` value refs; setters, operators, `.()` and `&:sym` missing |
 | 04 Imports & module resolution | partial | literal `require`/`require_relative`, anchored to the required file's copy (WS19); no heads/modules/packages |
 | 05 Type inference | minimal | only `Foo.new` construction receivers; no local, ivar or return typing |
-| 06 Inheritance & dispatch | partial | superclass and include bases, WS8 bare-call scope, `super` through the base chain, inheritance fan-out; no ClassDecl, intra-file ignores ancestry |
+| 06 Inheritance & dispatch | partial | superclass and include bases, WS8 bare-call scope, `super` through the base chain, inheritance fan-out; class records (0.14.0) feed framework matching only, so an empty intermediate class breaks resolution |
 | 07 Scoping & shadowing | partial | plugin-side local tracking per Ruby's rule; no `FileFacts::locals` or lexical narrowing |
 | 08 Macros & codegen | none | metaprogramming (define_method, attr_*, Struct.new) not modelled |
-| 09 FFI & cross-language | none | no C-ext/ffi-gem/magnus links |
-| 10 Frameworks | partial | rails, sinatra, grape, sidekiq, rails-callbacks, actioncable, aws-lambda and gcp enumerate; 8 rules are gap-only; per-project detection cross-claims |
+| 09 FFI & cross-language | partial | proto rpc → Ruby service links; gRPC/HTTP/ActiveJob/ActionCable client→server `dispatch` links; ERB/HAML helper and partial links; no C-ext/ffi-gem/magnus links |
+| 10 Frameworks | partial | rails, sinatra, grape, sidekiq, rails-callbacks, actioncable, aws-lambda, gcp, graphql-ruby, thor, ruby-llm and mcp-ruby (tool) enumerate; ar-migration, pundit, validators, view-component and serializers root-mark; 8 of 26 rules are gap-only; per-project detection cross-claims |
 | 11 Test harness | partial | minitest by base type plus `test_` names and class-member roots; RSpec and the `test "x" do` DSL are not enumerated |
-| 12 Dead-code | minimal | degraded class (medium max), no visibility or exports; top-level paren-less calls don't root |
+| 12 Dead-code | minimal | degraded class (medium max), no visibility or exports; view bodies rooted (0.15.0); top-level paren-less calls don't root |
 | 13 Builtins & stdlib | full | 792-name `ruby.txt` plus `CONSTRUCTING_METHODS` `new` |
-| 14 Confidence | partial | high paths exist; the reopened-class wrong high remains (the require-copy one was fixed in WS19) |
-| 15 Dynamic use | partial | send/public_send/method/respond_to?/ivar_get captured; no const_get/eval/module-load |
+| 14 Confidence | partial | high paths exist; the same-file reopened-class case binds correctly at 0.15.1 (the cross-file `p3` shape was not re-run); the require-copy wrong high was fixed in WS19 |
+| 15 Dynamic use | partial | send/public_send/method/respond_to?/ivar_get captured, `T.instance_methods` screened; no `__send__`/const_get/eval/module-load |
 | 16 Known gaps | n/a | 15 itemised gaps above |

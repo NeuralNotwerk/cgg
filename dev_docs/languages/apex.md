@@ -1,0 +1,309 @@
+# apex
+
+> Re-checked against 0.15.1 (2026-12-04). New catalogue: every claim cites
+> the code or a fixture run with the 0.15.1 binary
+> (`target/release/cgg`). Items marked ❔ were not verified.
+
+Salesforce Apex is read by `crates/cgg-lang/src/plugins/apex.rs` (145
+lines, id `"apex"`) over the `tree-sitter-sfapex` 3.0.2 grammar
+(`Cargo.toml:129`, `Cargo.lock:1748-1750`). The plugin has no walker of
+its own. `extract` hands the tree to the Java walker
+(`java::extract_java_like("apex", …)`, apex.rs:57; java.rs:48-87), and
+Apex-only shapes are arms inside that walker: triggers (java.rs:203),
+the `webservice` modifier and the `sharing:` attribute (java.rs:512-516,
+`apex_sharing` java.rs:840). Salesforce markup (Visualforce, Aura,
+Lightning Web Components) is read in the same run by `cgg_lang::salesforce`
+and linked by `cgg-resolve/src/frameworks/salesforce.rs` (342 lines) and
+`ffi::link_lwc_apex`. Apex arrived in 0.15.0 (CHANGELOG.md:180-196).
+
+Fixtures for this document are in
+`target/scratch/matrix-audit/fx-apex-sql/`:
+
+- `apex1/`: classes, an interface, a trigger, every rule marker, a test
+  class;
+- `apex2/`: return-type typing, case, unreachable code;
+- `sf/`: a Visualforce page, an Aura bundle and an LWC bundle;
+- `sh.py`: the dump script used for every output quoted below.
+
+Earlier audit fixture: `target/scratch/matrix-audit/fx-m0104-mx/apexsql`.
+
+## 01. Detection & parsing
+
+- **Extensions**: `.cls` and `.trigger` (apex.rs:32-34). Fixture `apex1`:
+  every file reports `detected_via: extension:.cls` /
+  `extension:.trigger`, `parse_status: ok`.
+- **`.cls` vs LaTeX**: before the extension rule, a `.cls` file whose
+  first non-blank line starts with `%` or `\` is classified `Unknown`
+  with `detected_via: content:latex` (detect.rs:138-147, `is_latex`
+  detect.rs:211-223, reads the first 2 KiB). Not measured over a LaTeX
+  corpus (CHANGELOG.md:416-417).
+- **Shebangs, file names**: none.
+- **Signals** declared: `unreachable`, `visibility`, `attributes`, `impls`
+  (apex.rs:35-43). The dead-code capability row for Apex
+  (fixture `apex1`, `--dead-code`): class `analyzable`, visibility `full`,
+  attributes `full`, dispatch `full`, value references `none`, exports
+  `none`, test tagging `none`, max confidence `high`.
+- **No fuzzing or sanitizer run** of the grammar (CHANGELOG.md:414-415).
+
+## 02. Callables extracted
+
+Fixture `apex1` output:
+
+- **Methods**: `Svc.doGet`, `Repo.find` (twice, one per overload), kind
+  `method`. Static and instance methods both `method`.
+- **Constructors**: `Svc.Svc` (two overloads), `BaseSvc.BaseSvc`, kind
+  `constructor`.
+- **Nested classes**: `Svc.Inner.go`, owner path joined with `.`.
+- **Interface methods**: `IWorker.work` with attribute `abstract`.
+- **Triggers**: `trigger AcctTrigger on Account (before insert, after
+  update)` is a `function` named `AcctTrigger` carrying
+  `trigger:Account(before insert, after update)` (java.rs:203-223).
+- **Attributes**: annotations as written (`@HttpGet`,
+  `@AuraEnabled(cacheable=true)`, `@future`, `@IsTest`), `webservice`,
+  and on every member `sharing:with|without|inherited|unspecified` from
+  the enclosing class (`Svc` members `sharing:with`, `Repo` members
+  `sharing:unspecified`).
+- **Visibility**: `public`, `private`, `protected` as written; `global`
+  members are recorded as `internal` (`Svc.doGet`, `Job.execute`), and so
+  are members with no modifier (`SvcTest.mk`).
+- **Not callables**: property accessors (`public Integer count { get {
+  return compute(); } }`: the call inside the getter has no enclosing
+  callable, `no-enclosing-callable`), enums and their constants,
+  anonymous blocks, static initialisers ❔.
+- **Inline test**: `classes_triggers_annotations_and_sharing`
+  (apex.rs:78).
+
+## 03. Call-site forms
+
+Fixture `apex1`, `apex2` (edge lines as printed by `sh.py`):
+
+| form | example | result |
+| --- | --- | --- |
+| bare call, same class | `helper();` | `Svc.helper` high intra-file |
+| `this.m()` | `this.helper();` | `Svc.helper` high intra-file |
+| static `Type.m()` | `Util.fmt('x')` | `Util.fmt` high cross-file |
+| nested static | `Inner.go()` | `Svc.Inner.go` high intra-file |
+| construction receiver | `new Other().go()` | `Other.go` high |
+| `super.m()` | `super.base()` | `BaseSvc.base` high |
+| constructor delegation | `this(new Repo())`, `super()` | `Svc.Svc` high, `BaseSvc.BaseSvc` high |
+| bare inherited member | `inherited();` | unresolved, `candidates-in-other-files` |
+| `new T()` with no declared constructor | `new Repo()` | unresolved, `no-candidate-in-file` |
+| call in a property getter | `get { return compute(); }` | `no-enclosing-callable` |
+| case-variant static call | `Util.FMT('b')`, `util.FMT('y')` | external bucket, no edge |
+| lowercase receiver | `util.fmt('a')` | `Util.fmt` medium (name match) |
+| platform call | `System.debug`, `Database.query` | external bucket |
+
+- **Arity** is not recorded: `r2.find(1)` and `r2.find(1, 2)` each bind
+  both `Repo.find` overloads at medium.
+- **SOQL/SOSL** (`[SELECT Id FROM Account WHERE Name = :q]`) and DML
+  statements produce no call records.
+- **Value references**: none (capability row `value_references: none`).
+
+## 04. Imports & module resolution
+
+- Apex has no imports: classes are global to the org. Cross-file binding
+  is by owner name and method name (`cross-file:imports` resolver on
+  every cross-file edge in `apex1`).
+- No import records, so no external-module refusal: platform classes
+  (`System`, `Database`, `String`, `Type`) land in the external bucket by
+  name (`name_screen_applied: external`, `apex1` audit).
+- Managed-package namespace prefixes (`ns__Class`) are not modelled ❔.
+- `--externals`: N/A by design (`crates/cgg/tests/externals.rs:54-57`).
+
+## 05. Type inference & receiver typing
+
+Apex is in no resolver language list of `cgg-resolve` (no `"apex"` in
+`type_hints`, `heads.rs`, `OVERLOAD_ARITY_LANGS`, `INHERITANCE_LANGS`).
+What types a receiver is the generic Java-walker locals plus the generic
+field and constructor paths:
+
+- **Typed local**: `Repo local = new Repo(); local.save();` →
+  `Repo.save` high.
+- **Field**: `private Repo repo; … repo.save();` → `Repo.save` high.
+- **`this.field`**: `this.repo.save()` → `Repo.save` and `Other.save`,
+  both medium (fan-out; the field type is not used).
+- **Cast**: `Repo r2 = (Repo) c; r2.find(1)` → typed to `Repo` (both
+  overloads, medium, for lack of arity).
+- **Local from a call**: `Repo x = make(); x.save();` → `Repo.save` high
+  (declared type of the local).
+- **Call result as receiver**: `make().save()` → `Repo.save` and
+  `Other.save` medium; return types are not read.
+- **Loop variable**: `for (Repo r : rs) { r.save(); }` → fan-out medium.
+- **Interface-typed local**: `IWorker w = this; w.work();` →
+  `IWorker.work` high (the declaration only).
+
+## 06. Inheritance, dispatch & overloading
+
+- **Bases** are read (the `apex-async` rule matches `Queueable` and
+  `Database.Batchable<SObject>`, so `implements` is visible to detection).
+- **`super.m()`** and **`super()`** bind through the base class (§03).
+- **Bare inherited calls** do not: `inherited()` in `Svc` (declared in
+  `BaseSvc`) stays `candidates-in-other-files`. Java and C# reach such a
+  call through `member_of_calling_class`; Apex does not.
+- **Interface dispatch**: none. `--dynamic-dispatch` adds no edge in
+  `apex1` (34 edges with and without), so `IWorker.work` never reaches
+  `Svc.work`.
+- **Overloads**: each overload is its own callable; every call binds all
+  same-named overloads at medium (no arity, §03). `new Acct()` over two
+  constructors is `ambiguous-in-file` in the audit fixture.
+
+## 07. Scoping & shadowing
+
+- `locals::collect` has no Apex arm (`locals.rs:505-560` lists the
+  supported languages), so no parameter or local shadows a bare call and
+  no lexical narrowing applies.
+- Same-class preference holds through intra-file resolution
+  (`helper()` → `Svc.helper` high).
+
+## 08. Macros, preprocessor & codegen
+
+n/a: Apex has no macros or code generation cgg could read. Lombok
+synthesis runs on the shared Java walker but needs a `lombok` import,
+which Apex cannot have.
+
+## 09. FFI & cross-language links
+
+Fixture `sf/` (`force-app/{classes,pages,aura/HH,lwc/list}`):
+
+- **Visualforce**: `<apex:page controller="Panel_CTRL">` with
+  `{!saveSettings}` and `{!title}` gives a `network` entry
+  `<framework-entry>::network::visualforce::/apex/Panel` with edges to
+  `Panel_CTRL.Panel_CTRL`, `Panel_CTRL.saveSettings` and
+  `Panel_CTRL.getTitle` (property read as its `get` accessor), all low.
+- **Aura**: `action="{!c.doInit}"` gives a `ui` entry
+  `<framework-entry>::ui::aura::HH:doInit`; `component.get("c.getHousehold")`
+  in the helper gives `load -> HH_LCTRL.getHousehold` high, `ffi-linker`,
+  `Via::Ffi("aura-apex")`.
+- **LWC**: `import getHousehold from '@salesforce/apex/HH_LCTRL.getHousehold'`
+  called in `List.load` gives `List.load -> HH_LCTRL.getHousehold` high,
+  `Via::Ffi("lwc-apex")` (`ffi::link_lwc_apex`); the template's
+  `onclick={load}` gives `<framework-entry>::ui::lwc::list:load`.
+- **Wrong edge observed**: the Aura controller's `helper.load(component)`
+  binds `List.load` (the LWC class) at medium by name; the Aura helper's
+  own `load` is not reached.
+- `@wire` and LWC lifecycle roots: covered by
+  `crates/cgg/tests/apex.rs::lwc_templates_wires_and_lifecycle`, not
+  re-run here.
+- Markup is read only when the run holds Apex (`crates/cgg/src/lib.rs:1576`).
+
+## 10. Frameworks & entry points
+
+Eight Apex rules (`rules.rs:5882-6026`), all with no `detect` inputs and
+admitted marker-only (`rules.rs:28580-28590`). Fixture `apex1` framework
+coverage lists every one, each entry edge `low`:
+
+| rule | kind | marker | fixture entry |
+| --- | --- | --- | --- |
+| `apex-aura` | network | `@AuraEnabled`, `@RemoteAction` | `Svc.load` |
+| `apex-rest` | network | `@HttpGet` and the other `@Http*` | `Svc.doGet` |
+| `apex-webservice` | network | `webservice` modifier | `Svc.ws` |
+| `apex-invocable` | public | `@InvocableMethod` | `Svc.inv` |
+| `apex-trigger` | lifecycle | `trigger:*` attribute | `AcctTrigger` |
+| `apex-async` | queue | `@future`; `Queueable`/`Batchable` `execute`/`start`/`finish` | `Svc.later`, `Svc.execute`, `Job.start`, `Job.finish`, both `Job.execute` |
+| `apex-schedulable` | schedule | `Schedulable` `execute` | both `Job.execute` |
+| `apex-test` | test | `@IsTest`, `@TestSetup` | `SvcTest.setup`, `SvcTest.itWorks` |
+
+- In `Job` (both `Schedulable` and `Batchable`), both `execute`
+  overloads are entered by both `apex-async` and `apex-schedulable`: the
+  rules match by name, not by parameter type.
+- Salesforce markup rules (`visualforce`, `aura`, `lwc`, `lwc-wire`)
+  are in §09; the `lwc` rule rows are `rules.rs:3868` (JavaScript) and
+  `rules.rs:3895` (TypeScript).
+- Benchmark: `apex-recipes` (`scripts/benchmark.sh:66`), app
+  `app-npsp-apex` (`benchmark.sh:137`).
+
+## 11. Test harness entries
+
+- `apex-test` mints one harness node `<framework-entry>::test::apex-test`
+  with an entry edge per `@IsTest`/`@TestSetup` method (fixture `apex1`).
+- The legacy `testMethod` modifier (`static testMethod void legacy()`) is
+  not entered: `SvcTest.legacy` is a dead-code finding.
+- `test_role` is not set on any Apex callable and the capability row
+  reports `test_tagging: none`; the dead-code report withholds
+  `only-used-by-tests` for Apex (`missing-signal`).
+
+## 12. Dead-code analysis
+
+Fixture `apex1` and `apex2` with `--dead-code --dead-code-format json`:
+
+- **Roots active**: `framework:entry-node`, `framework:test-harness`,
+  `toplevel:invocation`.
+- **Findings** are all medium, every one with
+  `language-lacks-value-references`.
+- **False positives observed**:
+  - `Svc.work`, an interface implementation reached only through
+    `IWorker.work` (no dispatch, §06);
+  - `BaseSvc.inherited`, called bare from a subclass (§06; evidence
+    `name-matches-unresolved-site`);
+  - `SvcTest.legacy` (`testMethod`, §11);
+  - constructors reached only through `new` of a class with an implicit
+    constructor or from dead code.
+- **Odd root**: `Svc.compute`, called inside a property getter, is a
+  `toplevel:invocation` root (the getter is not a callable).
+- **Unreachable code**: a call after `return` gives
+  `incoming-only-from-unreachable-code` (`A.afterReturn`, `apex2`); the
+  Java `cfg` table is used (java.rs:78-81).
+
+## 13. Builtins & stdlib tables
+
+- There is no `stdlib/apex.txt`; `stdlib.rs` has no Apex entry.
+- Platform calls (`System.debug`, `String.valueOf`, `Database.query`,
+  `Type.forName`, `t.newInstance()`) go to the external bucket
+  (`apex1` audit: `name_screen_applied: external`), never the stdlib one
+  (`0 stdlib` in the run summary).
+
+## 14. Confidence & certainty
+
+- **high**: static `Type.m()`, `super.m()`, constructor delegation, typed
+  locals and fields, a construction receiver, same-class bare calls, LWC
+  and Aura FFI edges.
+- **medium**: `this.field` calls, call-result receivers, loop variables,
+  every overload set, lowercase-receiver name matches.
+- **low**: framework entry edges.
+
+## 15. Dynamic use & reflection
+
+- `dynuse` has no Apex row (no `"apex"` in `plugins/dynuse.rs`), so
+  `Type.forName('Dyn')`, `t.newInstance()` and `Database.query('…')`
+  screen nothing and cap no finding.
+- Dynamic SOQL is not marked the way SQL `dynamic-sql` is.
+
+## 16. Known gaps & limitations
+
+1. Apex is case-insensitive; cgg is not: `Util.FMT()` does not bind
+   `Util.fmt` (§03).
+2. No arity: overloads always bind together at medium (§03, §06).
+3. Bare calls to inherited members do not resolve (§06).
+4. No interface dispatch, even under `--dynamic-dispatch` (§06); this
+   produces dead-code false positives (§12).
+5. Return types are not read (`make().save()` fans out); `this.field`
+   is not typed (§05).
+6. No locals table, so no shadowing (§07).
+7. Property accessors are not callables (§02, §12).
+8. `testMethod` is not a test marker (§11); no `test_role`.
+9. `global` visibility reads as `internal` (§02).
+10. No reflection screen (§15) and no stdlib table (§13).
+11. An Aura controller's `helper.x()` can bind a same-named LWC or Apex
+    method by name (§09).
+12. Not fuzzed; LaTeX `.cls` detection not measured on a corpus (§01).
+
+## Summary scorecard
+
+| section | support | note |
+| --- | --- | --- |
+| 01. Detection & parsing | full | `.cls` (LaTeX sniffed out), `.trigger`; sfapex 3.0.2 |
+| 02. Callables extracted | partial | methods, constructors, nested classes, triggers, attributes; no property accessors; `global` read as `internal` |
+| 03. Call-site forms | partial | bare, `this.`, static, `super`, delegation, construction receivers; no arity, case-sensitive, no value refs |
+| 04. Imports & module resolution | n/a | no imports in Apex; global owner-name binding |
+| 05. Type inference & receiver typing | partial | typed locals, fields, casts; no return types, no `this.field` |
+| 06. Inheritance, dispatch & overloading | minimal | `super` only; no inherited bare calls, no dispatch, no overload narrowing |
+| 07. Scoping & shadowing | none | no locals table |
+| 08. Macros, preprocessor & codegen | n/a | none in the language |
+| 09. FFI & cross-language links | full | Visualforce, Aura (`aura-apex`), LWC (`lwc-apex`, `lwc-wire`) |
+| 10. Frameworks & entry points | full | 8 rules, all verified in a fixture |
+| 11. Test harness entries | partial | `@IsTest`/`@TestSetup`; no `testMethod`, no `test_role` |
+| 12. Dead-code analysis | partial | analyzable, medium findings; dispatch and inheritance false positives |
+| 13. Builtins & stdlib tables | none | no Apex table; platform calls are external |
+| 14. Confidence & certainty | full | high only on structural paths; fan-out medium |
+| 15. Dynamic use & reflection | none | no `dynuse` row |
+| 16. Known gaps & limitations | n/a | see list |

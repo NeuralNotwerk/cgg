@@ -1,5 +1,7 @@
 # verilog
 
+> Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.5.0; `is_test_name` now needs a word boundary after `Test`, and a Python `cocotb` rule enters cocotb tests (no edge reaches the HDL). Dead-code citations were re-located.
+>
 > Revised 2026-11-25 against cgg 0.13.3: no corrections needed; the plugin is unchanged since 0.11.0, and the unrecorded task/function calls, unrecorded `` `include ``, cross-file refusal and the `task`-attribute dead-code root bug were re-confirmed (fixture `lang-docs/verilog/b`). `file:line` citations date from the 0.11.0 audit and may have drifted.
 
 The Verilog / SystemVerilog plugin (`VerilogPlugin`, id `"verilog"`, `crates/cgg-lang/src/plugins/verilog.rs`, 301 lines including 3 unit tests) is one of the smallest plugins in cgg. It uses the crates.io grammar `tree-sitter-verilog` (`Cargo.toml:120` `tree-sitter-verilog = "1.0"`, locked at 1.0.3 in `Cargo.lock`; nothing vendored). It is registered at `crates/cgg-lang/src/plugins.rs:161`. The plugin has no `resolver_kind` override, no `signals()` override (so every `PluginSignals` bit is false, `crates/cgg-lang/src/lib.rs:304`), no `shebangs`, and no `max_line_bytes`. It extracts modules, tasks and functions as callables. It records two reference shapes: module/checker/program/udp/interface instantiation, and `$system_tf` calls. It records no imports, no locals, no types, no bases and no attributes beyond a kind tag. The plugin's own doc comment (`verilog.rs:1-8`) says that "The 'call graph' in Verilog comes mainly from `module_instantiation` … Plain task-enable statements … may not be captured". Resolution in practice is **intra-file only**, because no Verilog file ever has an import record, so the cross-file fallbacks never run (see §04).
@@ -47,7 +49,7 @@ The Verilog / SystemVerilog plugin (`VerilogPlugin`, id `"verilog"`, `crates/cgg
 ## 04. Imports & module resolution
 
 - **Imports recorded**: none. `verilog.rs` never pushes to `facts.imports`.
-- **`` `include "file.v" ``**: not recorded. `crates/cgg-resolve/src/cross_file.rs:2123-2140` has an `"include"` arm that lists `lang == "verilog"` and tries `{path}.v`. That arm is unreachable, because the plugin emits no `ImportRecord`. Fixture `a/top.sv` (`` `include "counter.v" `` plus `counter c0(...)`) still ends `candidates-in-other-files {candidates: 1}`.
+- **`` `include "file.v" ``**: not recorded. `crates/cgg-resolve/src/cross_file.rs:~2290` has an `"include"` arm that lists `lang == "verilog"` and tries `{path}.v`. That arm is unreachable, because the plugin emits no `ImportRecord`. Fixture `a/top.sv` (`` `include "counter.v" `` plus `counter c0(...)`) still ends `candidates-in-other-files {candidates: 1}`.
 - **Doc claims disagree with the code**: the `crates/cgg/tests/detect_prefixes.rs:91` import form for verilog is `` `include "<prefix>.v" ``, and CHANGELOG.md:5471-5475 says Verilog "parses `` `include ``". The plugin does not record includes. README.md:522 is accurate ("`` `include `` yields no edges").
 - **SV `import pkg::*;` / `import pkg::helper;`**: not recorded. They also cause parse errors in grammar 1.0.3 (fixture `c/p5_import.sv`).
 - **Cross-file resolution**: none in practice.
@@ -91,24 +93,24 @@ Not applicable: the plugin records no parameters, locals, types or receivers. `"
 ## 10. Frameworks & entry points
 
 - **Rules applying to verilog**: none. `crates/cgg-core/src/frameworks/rules.rs` contains no `verilog` rule (grep). Two tests depend on that:
-  - `crates/cgg/tests/frameworks.rs::coverage_discloses_languages_with_no_rules_at_all` (line ~440) uses a `.v` file as the "no framework rules" exemplar.
-  - `crates/cgg-resolve/src/frameworks/mod.rs::languages_with_no_rules_at_all_are_disclosed` (line ~2541) does the same.
-- **Framework coverage**: fixture `a` audit gives `no_markers: [{language: "verilog", files: 2}]`, and `scripts/benchmark.sh:403` has an empty APPS list for `verilog-picorv32`.
+  - `crates/cgg/tests/frameworks.rs::coverage_discloses_languages_with_no_rules_at_all` (line 1168) uses a `.v` file as the "no framework rules" exemplar.
+  - `crates/cgg-resolve/src/frameworks/mod.rs::languages_with_no_rules_at_all_are_disclosed` (line 5177) does the same.
+- **Framework coverage**: fixture `a` audit gives `no_markers: [{language: "verilog", files: 2}]`, and `scripts/benchmark.sh:448` has an empty APPS list for `verilog-picorv32`.
 - **member_sources, signature_methods, container_attributes, markup_kinds, registrar verbs**: none.
-- **No testbench or simulator conventions** are modelled (UVM `uvm_test`/`build_phase`, cocotb, top-level uninstantiated modules).
+- **No testbench or simulator conventions** are modelled (UVM `uvm_test`/`build_phase`, top-level uninstantiated modules). cocotb tests are entries on the Python side only (the `cocotb` rule, since 0.14.0, `rules.rs:20076`); no edge reaches the HDL.
 
 ## 11. Test harness entries
 
-- **No `kind: test` rules** for verilog (no rules at all, §10). There are no UVM, SVUnit or cocotb harness nodes.
-- **Built-in name rule only**: the dead-code pass's default arm of `is_test_name` (`crates/cgg-resolve/src/deadcode/roots.rs:975-988`) is `name.starts_with("test_") || name.starts_with("Test")`. Modules named `test_top` and `TestBench` become `test-entry` roots via `builtin:test-name`. The common `tb_top` / `*_tb` naming does not (fixture `d/tb.v`).
+- **No `kind: test` rules** for verilog (no rules at all, §10). No UVM or SVUnit harness. cocotb tests are entries on the Python side (`cocotb` rule, test `cocotb_tests_are_test_entries`) only; no edge reaches the HDL.
+- **Built-in name rule only**: the dead-code pass's default arm of `is_test_name` (`crates/cgg-resolve/src/deadcode/roots.rs:1302`) takes `test_*`, `Test`, or `Test` followed by a character that is not lowercase and not `-` (`TestBench` yes, `Testbench` no). Modules named `test_top` and `TestBench` become `test-entry` roots via `builtin:test-name` (audit fixture `vlog/d`, 0.15.1; `Testbench2` is reported). The common `tb_top` / `*_tb` naming does not (fixture `d/tb.v`).
 - **TEST_CLASS_MEMBERS_ARE_ROOTS, test-file gating**: not applicable.
 
 ## 12. Dead-code analysis
 
-- **Capability row** (fixture `d`): `class: degraded`, `visibility: none`, `attributes: full` (because every def carries a kind attribute), `value_references: none`, `dispatch: none`, `exports: none`, `test_tagging: none`, `max_confidence: medium`. The class logic is at `crates/cgg-resolve/src/deadcode/caps.rs:163-172`.
+- **Capability row** (fixture `d`): `class: degraded`, `visibility: none`, `attributes: full` (because every def carries a kind attribute), `value_references: none`, `dispatch: none`, `exports: none`, `test_tagging: none`, `max_confidence: medium`. The class logic is at `crates/cgg-resolve/src/deadcode/caps.rs:174-184`.
 - **Roots that fire**:
-  - **Bug (verified)**: every Verilog **task** is rooted as `framework-callback` by `builtin:framework-attr` with detail `task`. The plugin tags tasks with the attribute `"task"` (`verilog.rs:151-152`), and that string is in `FRAMEWORK_ATTRS` (`crates/cgg-resolve/src/deadcode/roots.rs:199`, meant for Celery's `@task`). Fixtures `b` (`mid.show`) and `d` (`m.t`) show this. Functions (`"function"`) and modules (`"module"`) are not affected, so in fixture `d` `m.t` is a root and `m.f` is reported.
-  - `builtin:test-name` for `test_*`/`Test*` names (§11).
+  - **Bug (verified)**: every Verilog **task** is rooted as `framework-callback` by `builtin:framework-attr` with detail `task`. The plugin tags tasks with the attribute `"task"` (`verilog.rs:151-152`), and that string is in `FRAMEWORK_ATTRS` (`crates/cgg-resolve/src/deadcode/roots.rs:257`, meant for Celery's `@task`). Fixtures `b` (`mid.show`) and `d` (`m.t`) show this. Functions (`"function"`) and modules (`"module"`) are not affected, so in fixture `d` `m.t` is a root and `m.f` is reported.
+  - `builtin:test-name` for `test_*`/`Test<Word>` names (§11).
   - `main` (`UNIVERSAL_ENTRY`, `roots.rs:20`) applies by name. This was not tested on a fixture.
   - No `LANG_ENTRY` entry for verilog (`roots.rs:23-31`).
   - The top-level uninstantiated module (the real design or testbench root) is **not** a root. It is reported `never-referenced` (fixture `b`: `top`, fixture `d`: `tb_top`).
@@ -138,11 +140,11 @@ Not applicable / none. The dynuse covered languages are Python, JS, Java, C#, Ru
 ## 16. Known gaps & limitations
 
 - Task-enable statements and function calls in expressions are not recorded (`verilog.rs:6-8`, fixture `b`). This is the main gap. It is also why cross-file resolution and dead-code accuracy are near zero. README.md:522 and `skills/cgg/SKILL.md:501-502` document it.
-- No import/include records, so there are no cross-file edges even when module instantiation crosses files (fixture `a`, README benchmark picorv32 0%). The `cross_file.rs:2127` `verilog` include arm is dead code, and CHANGELOG.md:5472's "it parses `` `include ``" is inaccurate.
-- The task attribute `"task"` collides with `FRAMEWORK_ATTRS` `task` (`roots.rs:199`), so every task is wrongly a dead-code root (fixtures `b`, `d`).
+- No import/include records, so there are no cross-file edges even when module instantiation crosses files (fixture `a`, README benchmark picorv32 0%). The `cross_file.rs:~2290` `verilog` include arm is dead code, and CHANGELOG.md:5472's "it parses `` `include ``" is inaccurate.
+- The task attribute `"task"` collides with `FRAMEWORK_ATTRS` `task` (`roots.rs:257`), so every task is wrongly a dead-code root (fixtures `b`, `d`).
 - SystemVerilog OOP is not modelled: classes are not owners, `new` is not extracted, and there are no `extends` bases, no method calls, no `super`. Packages are not scopes (`pkg::f` qualified as `f`). Interfaces and programs are not callables. Several SV constructs produce parse errors with `tree-sitter-verilog` 1.0.3 (fixtures `c/p2`, `c/p5`, `c/p6`).
 - `` `ifdef `` alternatives make an instantiation ambiguous and refused (fixture `e`). Macros are not expanded (fixture `c/p4_gen.v`).
-- DPI-C is not linked. There is no stdlib table. Uninstantiated top modules and testbenches are not roots. There are no UVM/cocotb framework rules.
+- DPI-C is not linked. There is no stdlib table (`--externals` attributes system tasks to `system-tasks`). Uninstantiated top modules and testbenches are not roots, and there is no UVM rule. *Partly closed (0.14.0):* cocotb tests are entered on the Python side (`cocotb` rule).
 - No `#[ignore]` tests concern verilog (only 3 unit tests in `verilog.rs`, none ignored).
 
 ## Summary scorecard
@@ -159,7 +161,7 @@ Not applicable / none. The dynuse covered languages are Python, JS, Java, C#, Ru
 | 08 Macros/preprocessor | none | no `` `define `` expansion, no name_mentions |
 | 09 FFI | none | DPI-C not linked |
 | 10 Frameworks | none | no rules; verilog is the test exemplar for "no framework rules" |
-| 11 Test harness | minimal | only generic `test_*`/`Test*` name roots; no UVM/cocotb |
+| 11 Test harness | minimal | only generic `test_*`/`Test<Word>` name roots; no UVM; cocotb only on the Python side |
 | 12 Dead-code | minimal | degraded, medium cap; tasks falsely rooted via `task` attr; called functions reported dead |
 | 13 Builtins | none | no stdlib table; `$display` etc. counted external |
 | 14 Confidence | partial | intra-file instantiation is `high`; nothing else binds |

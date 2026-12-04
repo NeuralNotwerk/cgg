@@ -1,14 +1,14 @@
 # cgg language parity matrix
 
-> **Status (2026-11-25, cgg 0.13.3).** The scores and the gap ranking below are the 0.11.0 audit of 2026-10-17 and have **not** been re-scored. All 30 ranked gaps in §3 were fixed in 0.11.1 (see the status table under the gap table), and later releases (0.11.2 through 0.13.3) changed more cells, so most rows would now score higher. The category files under `matrix/` carry their own 0.13.3 re-check notes. Re-scoring is the open half of WS29 in [REMEDIATION_PLAN.md](REMEDIATION_PLAN.md).
+> **Status (2026-12-04, cgg 0.15.1).** The gap ranking below is the 0.11.0 audit of 2026-10-17, kept as history. Of the 30 ranked gaps in §3, 24 are closed, 2 (7 and 9) are closed for every language where the harm applies, and 4 (20, 25, 27 and 29) are closed only for some of the languages they name (see the status table under the gap table). The category files under `matrix/` were re-checked against 0.15.1 on 2026-12-04 and carry their own status notes, including the cells that remain unverified. The overview scores in §2 were recomputed on 2026-12-04 from the re-checked category files, with the scoring rule below, and now include Apex and SQL. The same script reproduces the 0.11.0 overview exactly from the 0.11.0 category files, so a change in a score is a change in a category cell.
 
 This document combines the sixteen per-category parity matrices into one view. It answers three questions:
 
-1. How evenly does cgg support each of its 46 languages across all sixteen feature categories?
+1. How evenly does cgg support each of its 48 languages across all sixteen feature categories?
 2. Which parity gaps are worth closing first?
 3. What did the catalogue not cover?
 
-It was compiled on 2026-10-17 from the `remediate/cross-language` tree (0.11.0 plus later commits). Every rating and gap below comes from a category file under [`matrix/`](matrix/). Each of those files cites the code (`file:line`) and the fixtures behind every cell. Read the category file before acting on a gap: this page is a summary and does not replace it.
+It was compiled on 2026-10-17 from the `remediate/cross-language` tree (0.11.0 plus later commits) and re-checked against 0.15.1 on 2026-12-04. Every rating and gap below comes from a category file under [`matrix/`](matrix/). Each of those files cites the code (`file:line`) and the fixtures behind every cell. Read the category file before acting on a gap: this page is a summary and does not replace it.
 
 ## 1. Purpose and how the docs are organised
 
@@ -16,8 +16,8 @@ It was compiled on 2026-10-17 from the `remediate/cross-language` tree (0.11.0 p
 
 | Layer | Files | What it holds |
 | --- | --- | --- |
-| Language catalogues | [`languages/*.md`](languages/) (46 files, one per registered plugin) | For each language, sections 01–16: what the plugin extracts and how the resolver treats it, with code citations and fixture results, then a summary scorecard. |
-| Framework catalogue | [`frameworks/rules-part-1.md`](frameworks/rules-part-1.md) · [`part-2`](frameworks/rules-part-2.md) · [`part-3`](frameworks/rules-part-3.md) · [`part-4`](frameworks/rules-part-4.md) · [`part-5`](frameworks/rules-part-5.md) · [`part-6`](frameworks/rules-part-6.md) · [`verified-versions`](frameworks/verified-versions.md) | Every `RuleSpec` in `crates/cgg-core/src/frameworks/rules.rs` (475 specs at 0.11.0; 507 `RuleSpec`s and 390 distinct ids at 0.13.3), with its triggers, its matching semantics and whether it enumerates entries or only detects the framework. |
+| Language catalogues | [`languages/*.md`](languages/) (48 files, one per registered plugin) | For each language, sections 01–16: what the plugin extracts and how the resolver treats it, with code citations and fixture results, then a summary scorecard. |
+| Framework catalogue | [`frameworks/rules-part-1.md`](frameworks/rules-part-1.md) · [`part-2`](frameworks/rules-part-2.md) · [`part-3`](frameworks/rules-part-3.md) · [`part-4`](frameworks/rules-part-4.md) · [`part-5`](frameworks/rules-part-5.md) · [`part-6`](frameworks/rules-part-6.md) · [`verified-versions`](frameworks/verified-versions.md) | Every `RuleSpec` in `crates/cgg-core/src/frameworks/rules.rs` (475 specs at 0.11.0, 507 at 0.13.3, 852 at 0.14.0, 869 at 0.15.0 and 900 `RuleSpec` rows on `main` at 0.15.1; parts 5 and 6 cover the rows added since 0.13.4), with its triggers, its matching semantics and whether it enumerates entries or only detects the framework. |
 | Category matrices | [`matrix/01…16-*.md`](matrix/) | One file per feature category. Each has a per-language × per-capability matrix, a ranked **Parity gaps** list, doc corrections and the fixtures run. |
 
 The sixteen categories, and the column labels used in the overview below:
@@ -52,7 +52,7 @@ All sixteen category files share the same cell marks:
 | 🟡 | partial: it exists, but misses a common case, loses data or has a verified wrong-result case (often a false `high`) |
 | ⬜ | none: the language has the concept and cgg does nothing with it |
 | — | n/a: the concept does not exist in the language, or does not matter for it |
-| ❔ / ? | unverified: the language doc is silent and no fixture was run (categories 03, 05, 06, 14 and 16 only) |
+| ❔ / ? | unverified: the language doc is silent and no fixture was run |
 
 **How a category-level rating is derived.** None of the category files has a single summary column. Each has between 9 and 24 capability columns. The overview cell is therefore computed from that language's row in the category file:
 
@@ -65,64 +65,67 @@ The score counts columns and does not weight them, so read it as a guide to pari
 
 ## 2. Overview matrix
 
-One row per registered language, in the order the category files use. The column numbers are the category numbers above. The **mean** column is the unweighted mean of that row's non-n/a scores. The last row is each category's mean across languages.
+One row per registered language, in the order the category files use (Apex and SQL, added in 0.15.0, last). Scores recomputed at 0.15.1 on 2026-12-04. The column numbers are the category numbers above. The **mean** column is the unweighted mean of that row's non-n/a scores. The last row is each category's mean across languages.
 
 | language | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08 | 09 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | mean |
 | --- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| [rust](languages/rust.md) | 🟡 62 | 🟡 75 | 🟡 73 | 🟡 83 | 🟡 64 | ✅ 94 | 🟡 50 | 🟡 62 | 🟡 50 | 🟡 62 | 🟡 79 | ✅ 91 | 🟡 73 | ✅ 94 | 🟡 75 | 🟡 79 | 🟡 73 |
-| [python](languages/python.md) | 🟡 67 | 🟡 72 | 🟡 82 | 🟡 83 | 🟡 39 | 🟡 69 | 🟡 44 | ⬜ 0 | 🟡 50 | 🟡 81 | 🟡 73 | ✅ 88 | ✅ 95 | 🟡 75 | ⬜ 31 | 🟡 72 | 🟡 64 |
-| [kivy](languages/kivy.md) | ✅ 88 | 🟡 62 | 🟡 50 | ⬜ 5 | 🟡 50 | ⬜ 0 | — | ⬜ 0 | ✅ 100 | 🟡 50 | — | 🟡 57 | ⬜ 20 | 🟡 50 | ⬜ 12 | 🟡 42 | 🟡 42 |
-| [javascript](languages/javascript.md) | 🟡 67 | 🟡 65 | 🟡 69 | 🟡 83 | ⬜ 17 | ⬜ 33 | 🟡 57 | ⬜ 0 | 🟡 40 | 🟡 44 | ⬜ 28 | 🟡 53 | ✅ 94 | 🟡 69 | ⬜ 21 | 🟡 58 | 🟡 50 |
-| [typescript](languages/typescript.md) | 🟡 65 | 🟡 66 | 🟡 71 | 🟡 83 | ⬜ 27 | 🟡 42 | 🟡 50 | ⬜ 0 | 🟡 40 | 🟡 56 | ⬜ 28 | 🟡 53 | ✅ 90 | 🟡 50 | ⬜ 21 | 🟡 50 | 🟡 50 |
-| [go](languages/go.md) | 🟡 70 | 🟡 73 | 🟡 72 | ✅ 95 | ⬜ 31 | ⬜ 17 | ⬜ 31 | ⬜ 0 | ⬜ 19 | 🟡 73 | ✅ 89 | 🟡 50 | ✅ 86 | 🟡 56 | ⬜ 25 | 🟡 50 | 🟡 52 |
-| [java](languages/java.md) | 🟡 65 | 🟡 67 | 🟡 82 | 🟡 68 | 🟡 42 | ✅ 89 | ⬜ 0 | ⬜ 0 | 🟡 36 | 🟡 61 | 🟡 77 | 🟡 81 | 🟡 62 | ✅ 85 | ⬜ 25 | 🟡 81 | 🟡 58 |
-| [kotlin](languages/kotlin.md) | 🟡 59 | 🟡 56 | 🟡 58 | 🟡 62 | 🟡 47 | 🟡 57 | 🟡 64 | ⬜ 0 | ⬜ 29 | 🟡 39 | 🟡 46 | 🟡 41 | 🟡 61 | 🟡 69 | ⬜ 0 | 🟡 55 | 🟡 46 |
-| [c](languages/c.md) | 🟡 75 | 🟡 64 | 🟡 57 | 🟡 62 | ⬜ 11 | ⬜ 0 | ⬜ 8 | 🟡 67 | 🟡 44 | ⬜ 23 | ⬜ 31 | 🟡 38 | ✅ 100 | 🟡 58 | ⬜ 25 | 🟡 41 | 🟡 44 |
-| [cpp](languages/cpp.md) | 🟡 70 | 🟡 60 | 🟡 68 | 🟡 50 | 🟡 46 | 🟡 61 | ⬜ 6 | 🟡 69 | 🟡 45 | ⬜ 25 | ⬜ 25 | 🟡 41 | 🟡 59 | 🟡 72 | ⬜ 17 | 🟡 41 | 🟡 47 |
-| [csharp](languages/csharp.md) | 🟡 67 | 🟡 47 | 🟡 59 | 🟡 71 | 🟡 43 | 🟡 77 | ⬜ 7 | ⬜ 33 | 🟡 57 | 🟡 66 | 🟡 68 | 🟡 74 | 🟡 67 | 🟡 70 | 🟡 36 | 🟡 61 | 🟡 56 |
-| [bash](languages/bash.md) | 🟡 45 | 🟡 50 | ⬜ 33 | ⬜ 20 | — | — | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 8 | ⬜ 19 | ⬜ 30 | ✅ 100 | 🟡 50 | ⬜ 0 | ⬜ 17 | ⬜ 27 |
-| [ruby](languages/ruby.md) | 🟡 59 | 🟡 50 | 🟡 56 | ⬜ 22 | ⬜ 14 | 🟡 50 | ⬜ 33 | ⬜ 0 | ⬜ 25 | 🟡 71 | 🟡 73 | ⬜ 33 | ✅ 92 | 🟡 56 | ⬜ 14 | ⬜ 32 | 🟡 42 |
-| [swift](languages/swift.md) | 🟡 46 | 🟡 47 | 🟡 42 | ⬜ 15 | ⬜ 25 | 🟡 47 | 🟡 64 | ⬜ 12 | ⬜ 25 | ⬜ 24 | 🟡 46 | ⬜ 21 | 🟡 56 | 🟡 50 | ⬜ 0 | ⬜ 30 | ⬜ 34 |
-| [lua](languages/lua.md) | 🟡 55 | 🟡 55 | 🟡 44 | 🟡 62 | ⬜ 0 | ⬜ 0 | 🟡 71 | ⬜ 0 | ⬜ 30 | ⬜ 12 | ⬜ 17 | ⬜ 18 | 🟡 70 | 🟡 58 | ⬜ 0 | ⬜ 32 | ⬜ 33 |
-| [php](languages/php.md) | 🟡 58 | 🟡 37 | 🟡 57 | 🟡 64 | ⬜ 32 | 🟡 41 | 🟡 75 | ⬜ 0 | ⬜ 30 | 🟡 56 | 🟡 58 | 🟡 41 | 🟡 68 | 🟡 62 | ⬜ 12 | 🟡 47 | 🟡 46 |
-| [dart](languages/dart.md) | 🟡 64 | 🟡 41 | 🟡 53 | ✅ 96 | ⬜ 27 | 🟡 62 | 🟡 57 | ⬜ 25 | 🟡 38 | ⬜ 8 | ⬜ 32 | ⬜ 19 | 🟡 70 | 🟡 81 | ⬜ 0 | 🟡 39 | 🟡 44 |
-| [scala](languages/scala.md) | 🟡 54 | 🟡 50 | 🟡 66 | 🟡 54 | 🟡 37 | 🟡 59 | 🟡 56 | ⬜ 8 | 🟡 40 | ⬜ 19 | ⬜ 31 | ⬜ 24 | 🟡 78 | 🟡 56 | ⬜ 0 | 🟡 39 | 🟡 42 |
-| [hcl](languages/hcl.md) | 🟡 44 | ⬜ 25 | 🟡 62 | ⬜ 0 | — | — | ⬜ 0 | ⬜ 25 | ⬜ 0 | ⬜ 0 | ⬜ 17 | ⬜ 20 | 🟡 83 | ⬜ 30 | ⬜ 0 | ⬜ 9 | ⬜ 22 |
-| [zig](languages/zig.md) | 🟡 50 | 🟡 39 | 🟡 62 | 🟡 82 | 🟡 69 | ⬜ 0 | 🟡 50 | ⬜ 25 | ⬜ 20 | ⬜ 17 | ⬜ 29 | ⬜ 19 | ✅ 86 | ✅ 88 | ⬜ 0 | 🟡 44 | 🟡 42 |
-| [objc](languages/objc.md) | ⬜ 32 | 🟡 42 | ⬜ 25 | 🟡 44 | ⬜ 0 | ⬜ 5 | ⬜ 0 | ⬜ 4 | 🟡 36 | ⬜ 27 | 🟡 36 | ⬜ 23 | 🟡 64 | 🟡 43 | ⬜ 0 | ⬜ 17 | ⬜ 25 |
-| [r](languages/r.md) | 🟡 46 | 🟡 36 | ⬜ 33 | ⬜ 12 | ⬜ 17 | ⬜ 0 | ⬜ 0 | ⬜ 25 | ⬜ 0 | ⬜ 28 | ⬜ 22 | ⬜ 25 | 🟡 58 | 🟡 50 | ⬜ 0 | ⬜ 11 | ⬜ 23 |
-| [groovy](languages/groovy.md) | 🟡 40 | 🟡 53 | 🟡 37 | ⬜ 25 | ⬜ 12 | 🟡 38 | ⬜ 0 | ⬜ 0 | 🟡 38 | ⬜ 27 | ⬜ 23 | ⬜ 31 | 🟡 61 | 🟡 56 | ⬜ 0 | ⬜ 21 | ⬜ 29 |
-| [julia](languages/julia.md) | 🟡 64 | 🟡 39 | ⬜ 27 | ⬜ 12 | ⬜ 0 | ⬜ 14 | ⬜ 7 | ⬜ 12 | ⬜ 25 | ⬜ 22 | ⬜ 25 | ⬜ 30 | 🟡 67 | 🟡 42 | ⬜ 0 | ⬜ 14 | ⬜ 25 |
-| [perl](languages/perl.md) | 🟡 40 | 🟡 38 | 🟡 68 | ⬜ 27 | ⬜ 25 | 🟡 50 | ⬜ 10 | ⬜ 0 | 🟡 38 | ⬜ 27 | ⬜ 12 | ⬜ 23 | 🟡 57 | 🟡 71 | ⬜ 0 | ⬜ 14 | ⬜ 31 |
-| [elixir](languages/elixir.md) | 🟡 65 | 🟡 46 | 🟡 68 | 🟡 62 | ⬜ 33 | ⬜ 29 | ⬜ 17 | 🟡 42 | 🟡 40 | 🟡 54 | ⬜ 28 | ⬜ 26 | 🟡 75 | 🟡 57 | ⬜ 0 | 🟡 45 | 🟡 43 |
-| [erlang](languages/erlang.md) | 🟡 46 | 🟡 36 | 🟡 50 | 🟡 55 | ✅ 100 | 🟡 38 | ⬜ 25 | ⬜ 19 | ⬜ 20 | 🟡 40 | 🟡 67 | ⬜ 27 | ✅ 100 | 🟡 64 | ⬜ 0 | ⬜ 32 | 🟡 45 |
-| [fortran](languages/fortran.md) | 🟡 39 | ⬜ 32 | ⬜ 8 | ⬜ 23 | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 4 | ⬜ 10 | ⬜ 20 | ⬜ 19 | ⬜ 8 | 🟡 62 | 🟡 50 | ⬜ 0 | ⬜ 7 | ⬜ 18 |
-| [clojure](languages/clojure.md) | 🟡 59 | 🟡 36 | 🟡 39 | 🟡 36 | ⬜ 0 | ⬜ 30 | ⬜ 0 | 🟡 42 | ⬜ 25 | ⬜ 27 | ⬜ 25 | ⬜ 15 | 🟡 50 | 🟡 50 | ⬜ 0 | ⬜ 24 | ⬜ 29 |
-| [haskell](languages/haskell.md) | 🟡 38 | 🟡 37 | ⬜ 8 | ⬜ 25 | — | ⬜ 12 | ⬜ 10 | ⬜ 8 | ⬜ 25 | ⬜ 20 | 🟡 56 | ⬜ 12 | 🟡 70 | 🟡 57 | ⬜ 0 | ⬜ 18 | ⬜ 26 |
-| [ocaml](languages/ocaml.md) | 🟡 38 | ⬜ 23 | ⬜ 12 | ⬜ 23 | ⬜ 0 | ⬜ 0 | 🟡 83 | ⬜ 0 | ⬜ 12 | ⬜ 10 | ⬜ 22 | ⬜ 30 | 🟡 75 | 🟡 58 | ⬜ 0 | ⬜ 13 | ⬜ 25 |
-| [powershell](languages/powershell.md) | 🟡 50 | 🟡 50 | 🟡 35 | ⬜ 14 | ⬜ 11 | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 32 | ⬜ 25 | ⬜ 20 | ⬜ 0 | 🟡 50 | ⬜ 0 | ⬜ 8 | ⬜ 18 |
-| [solidity](languages/solidity.md) | 🟡 61 | 🟡 68 | ⬜ 32 | ⬜ 15 | ⬜ 11 | ⬜ 25 | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 20 | ⬜ 17 | ⬜ 29 | ⬜ 0 | 🟡 44 | ⬜ 0 | ⬜ 25 | ⬜ 22 |
-| [fsharp](languages/fsharp.md) | 🟡 46 | ⬜ 32 | ⬜ 31 | ⬜ 14 | ⬜ 4 | ⬜ 14 | ⬜ 25 | ⬜ 25 | ⬜ 25 | ⬜ 16 | 🟡 46 | ⬜ 17 | ⬜ 0 | 🟡 44 | ⬜ 0 | ⬜ 12 | ⬜ 22 |
-| [starlark](languages/starlark.md) | 🟡 56 | ⬜ 28 | 🟡 43 | ⬜ 22 | — | — | ⬜ 0 | 🟡 50 | ⬜ 0 | ⬜ 33 | ⬜ 25 | ⬜ 18 | ⬜ 0 | 🟡 42 | ⬜ 0 | ⬜ 4 | ⬜ 23 |
-| [cmake](languages/cmake.md) | 🟡 56 | 🟡 40 | ⬜ 17 | ⬜ 25 | — | ⬜ 0 | ⬜ 0 | 🟡 36 | ⬜ 0 | ⬜ 33 | ⬜ 25 | ⬜ 31 | ⬜ 0 | 🟡 50 | ⬜ 0 | ⬜ 0 | ⬜ 21 |
-| [nix](languages/nix.md) | 🟡 71 | 🟡 43 | 🟡 50 | ⬜ 5 | — | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 0 | 🟡 50 | ⬜ 21 | 🟡 43 | ⬜ 0 | 🟡 50 | ⬜ 0 | ⬜ 11 | ⬜ 23 |
+| [rust](languages/rust.md) | 🟡 62 | 🟡 79 | 🟡 77 | 🟡 83 | 🟡 68 | ✅ 100 | 🟡 56 | 🟡 62 | 🟡 55 | 🟡 65 | ✅ 86 | ✅ 94 | 🟡 77 | ✅ 100 | 🟡 75 | 🟡 82 | 🟡 76 |
+| [python](languages/python.md) | 🟡 65 | 🟡 72 | 🟡 82 | 🟡 83 | 🟡 43 | 🟡 69 | 🟡 44 | ⬜ 0 | 🟡 50 | 🟡 82 | 🟡 73 | ✅ 94 | ✅ 95 | ✅ 88 | 🟡 38 | 🟡 75 | 🟡 66 |
+| [kivy](languages/kivy.md) | ✅ 88 | 🟡 62 | 🟡 50 | ⬜ 5 | 🟡 50 | ⬜ 0 | — | ⬜ 0 | ✅ 100 | 🟡 50 | — | 🟡 57 | ⬜ 20 | 🟡 50 | ⬜ 12 | 🟡 38 | 🟡 42 |
+| [javascript](languages/javascript.md) | 🟡 71 | 🟡 69 | 🟡 77 | 🟡 83 | 🟡 50 | ⬜ 33 | 🟡 64 | ⬜ 0 | 🟡 50 | 🟡 58 | 🟡 75 | 🟡 56 | ✅ 94 | 🟡 81 | ⬜ 21 | 🟡 72 | 🟡 60 |
+| [typescript](languages/typescript.md) | 🟡 73 | 🟡 69 | 🟡 80 | 🟡 83 | 🟡 53 | 🟡 58 | 🟡 50 | ⬜ 0 | 🟡 50 | 🟡 68 | 🟡 75 | 🟡 62 | ✅ 90 | 🟡 78 | ⬜ 21 | 🟡 69 | 🟡 61 |
+| [go](languages/go.md) | 🟡 70 | 🟡 77 | 🟡 83 | ✅ 95 | 🟡 46 | 🟡 75 | 🟡 62 | ⬜ 0 | ⬜ 31 | 🟡 75 | ✅ 94 | 🟡 59 | ✅ 86 | 🟡 67 | ⬜ 25 | 🟡 66 | 🟡 63 |
+| [java](languages/java.md) | 🟡 68 | 🟡 80 | 🟡 82 | 🟡 68 | 🟡 65 | ✅ 96 | ⬜ 0 | ⬜ 25 | 🟡 50 | 🟡 62 | 🟡 77 | 🟡 84 | 🟡 69 | ✅ 90 | 🟡 38 | 🟡 81 | 🟡 65 |
+| [kotlin](languages/kotlin.md) | 🟡 59 | 🟡 65 | 🟡 72 | 🟡 62 | 🟡 62 | 🟡 77 | 🟡 64 | ⬜ 25 | 🟡 43 | 🟡 50 | 🟡 68 | 🟡 53 | 🟡 61 | 🟡 81 | ⬜ 17 | 🟡 68 | 🟡 58 |
+| [c](languages/c.md) | 🟡 77 | 🟡 64 | 🟡 71 | 🟡 62 | ⬜ 11 | ⬜ 0 | 🟡 50 | 🟡 67 | 🟡 56 | ⬜ 32 | 🟡 55 | 🟡 44 | ✅ 100 | 🟡 75 | ⬜ 25 | 🟡 62 | 🟡 53 |
+| [cpp](languages/cpp.md) | 🟡 68 | 🟡 63 | 🟡 79 | 🟡 54 | 🟡 64 | 🟡 75 | ⬜ 28 | 🟡 69 | 🟡 55 | 🟡 35 | 🟡 62 | 🟡 53 | 🟡 64 | ✅ 89 | ⬜ 17 | 🟡 57 | 🟡 58 |
+| [csharp](languages/csharp.md) | 🟡 67 | 🟡 53 | 🟡 71 | 🟡 71 | 🟡 63 | ✅ 90 | 🟡 36 | ⬜ 33 | 🟡 57 | 🟡 70 | 🟡 68 | 🟡 74 | 🟡 67 | ✅ 90 | 🟡 43 | 🟡 76 | 🟡 64 |
+| [bash](languages/bash.md) | 🟡 70 | 🟡 58 | ⬜ 33 | 🟡 40 | — | — | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 25 | 🟡 79 | ⬜ 30 | ✅ 100 | 🟡 80 | ⬜ 0 | 🟡 42 | 🟡 40 |
+| [ruby](languages/ruby.md) | 🟡 73 | 🟡 50 | 🟡 75 | ⬜ 33 | ⬜ 21 | 🟡 60 | ⬜ 33 | ⬜ 0 | 🟡 42 | 🟡 73 | 🟡 73 | ⬜ 33 | ✅ 92 | 🟡 69 | ⬜ 21 | 🟡 45 | 🟡 50 |
+| [swift](languages/swift.md) | 🟡 46 | 🟡 50 | 🟡 58 | ⬜ 15 | 🟡 36 | 🟡 63 | 🟡 64 | ⬜ 12 | ⬜ 31 | 🟡 39 | 🟡 46 | ⬜ 32 | 🟡 56 | 🟡 78 | ⬜ 8 | 🟡 46 | 🟡 42 |
+| [lua](languages/lua.md) | 🟡 64 | 🟡 60 | 🟡 69 | 🟡 62 | ⬜ 12 | ⬜ 0 | 🟡 71 | ⬜ 0 | ⬜ 30 | 🟡 44 | 🟡 62 | ⬜ 25 | 🟡 70 | 🟡 58 | ⬜ 0 | 🟡 53 | 🟡 42 |
+| [php](languages/php.md) | 🟡 58 | 🟡 43 | 🟡 71 | 🟡 64 | 🟡 41 | 🟡 62 | 🟡 75 | ⬜ 0 | ⬜ 30 | 🟡 61 | 🟡 62 | 🟡 47 | 🟡 73 | 🟡 62 | ⬜ 12 | 🟡 63 | 🟡 52 |
+| [dart](languages/dart.md) | 🟡 64 | 🟡 41 | 🟡 59 | ✅ 96 | 🟡 50 | 🟡 69 | 🟡 57 | ⬜ 25 | 🟡 50 | ⬜ 18 | ⬜ 32 | ⬜ 31 | 🟡 70 | 🟡 81 | ⬜ 0 | 🟡 47 | 🟡 49 |
+| [scala](languages/scala.md) | 🟡 58 | 🟡 56 | 🟡 78 | 🟡 54 | 🟡 47 | 🟡 66 | 🟡 56 | ⬜ 12 | 🟡 50 | ⬜ 31 | ⬜ 31 | 🟡 35 | 🟡 78 | 🟡 62 | ⬜ 0 | 🟡 53 | 🟡 48 |
+| [hcl](languages/hcl.md) | 🟡 50 | ⬜ 25 | 🟡 62 | ⬜ 0 | — | — | ⬜ 0 | ⬜ 25 | ⬜ 0 | ⬜ 0 | ⬜ 33 | ⬜ 20 | 🟡 83 | ⬜ 30 | ⬜ 0 | ⬜ 9 | ⬜ 24 |
+| [zig](languages/zig.md) | 🟡 50 | 🟡 39 | 🟡 75 | 🟡 82 | 🟡 69 | ⬜ 0 | 🟡 50 | ⬜ 25 | ⬜ 20 | ⬜ 19 | 🟡 43 | ⬜ 27 | ✅ 86 | ✅ 88 | ⬜ 0 | 🟡 53 | 🟡 45 |
+| [objc](languages/objc.md) | 🟡 45 | 🟡 50 | 🟡 40 | 🟡 44 | ⬜ 12 | ⬜ 9 | ⬜ 0 | ⬜ 8 | 🟡 64 | ⬜ 31 | 🟡 45 | ⬜ 33 | 🟡 71 | 🟡 57 | ⬜ 7 | ⬜ 30 | ⬜ 34 |
+| [r](languages/r.md) | 🟡 62 | 🟡 36 | ⬜ 33 | ⬜ 21 | ⬜ 17 | ⬜ 0 | ⬜ 29 | ⬜ 25 | ⬜ 0 | ⬜ 25 | ⬜ 33 | ⬜ 25 | 🟡 75 | 🟡 58 | ⬜ 0 | ⬜ 17 | ⬜ 28 |
+| [groovy](languages/groovy.md) | 🟡 55 | 🟡 71 | 🟡 66 | ⬜ 25 | 🟡 35 | 🟡 53 | 🟡 40 | ⬜ 12 | 🟡 38 | ⬜ 28 | 🟡 65 | ⬜ 34 | 🟡 67 | 🟡 75 | ⬜ 0 | 🟡 50 | 🟡 45 |
+| [julia](languages/julia.md) | 🟡 64 | 🟡 43 | 🟡 38 | ⬜ 12 | ⬜ 0 | ⬜ 14 | 🟡 36 | ⬜ 12 | ⬜ 25 | 🟡 35 | 🟡 38 | 🟡 37 | 🟡 67 | 🟡 50 | ⬜ 0 | ⬜ 31 | ⬜ 31 |
+| [perl](languages/perl.md) | 🟡 55 | 🟡 38 | 🟡 68 | ⬜ 27 | ⬜ 25 | 🟡 50 | ⬜ 10 | ⬜ 0 | 🟡 38 | ⬜ 32 | ⬜ 19 | ⬜ 27 | 🟡 71 | 🟡 71 | ⬜ 7 | ⬜ 14 | ⬜ 34 |
+| [elixir](languages/elixir.md) | 🟡 70 | 🟡 46 | 🟡 68 | 🟡 62 | ⬜ 33 | ⬜ 29 | ⬜ 17 | 🟡 42 | 🟡 42 | 🟡 57 | ⬜ 28 | ⬜ 29 | 🟡 75 | 🟡 57 | ⬜ 0 | 🟡 45 | 🟡 44 |
+| [erlang](languages/erlang.md) | 🟡 46 | 🟡 36 | 🟡 70 | 🟡 55 | ✅ 100 | 🟡 38 | ⬜ 25 | ⬜ 19 | ⬜ 20 | 🟡 41 | 🟡 67 | ⬜ 33 | ✅ 100 | 🟡 64 | ⬜ 20 | 🟡 38 | 🟡 48 |
+| [fortran](languages/fortran.md) | 🟡 50 | 🟡 36 | ⬜ 14 | ⬜ 23 | ⬜ 0 | ⬜ 10 | ⬜ 33 | ⬜ 4 | ⬜ 20 | ⬜ 29 | ⬜ 19 | ⬜ 8 | 🟡 62 | 🟡 58 | ⬜ 0 | ⬜ 19 | ⬜ 24 |
+| [clojure](languages/clojure.md) | 🟡 59 | 🟡 50 | 🟡 50 | 🟡 45 | ⬜ 0 | 🟡 80 | 🟡 42 | 🟡 42 | 🟡 50 | ⬜ 33 | 🟡 38 | ⬜ 25 | 🟡 67 | 🟡 58 | ⬜ 0 | 🟡 39 | 🟡 42 |
+| [haskell](languages/haskell.md) | 🟡 42 | 🟡 37 | ⬜ 25 | ⬜ 25 | — | ⬜ 12 | 🟡 50 | ⬜ 8 | ⬜ 25 | ⬜ 27 | 🟡 69 | ⬜ 21 | 🟡 70 | 🟡 64 | ⬜ 0 | ⬜ 30 | ⬜ 34 |
+| [ocaml](languages/ocaml.md) | 🟡 38 | ⬜ 23 | ⬜ 25 | ⬜ 23 | ⬜ 0 | ⬜ 0 | ✅ 92 | ⬜ 0 | ⬜ 12 | ⬜ 12 | ⬜ 22 | 🟡 40 | 🟡 75 | 🟡 58 | ⬜ 0 | ⬜ 21 | ⬜ 28 |
+| [powershell](languages/powershell.md) | 🟡 67 | 🟡 50 | 🟡 42 | ⬜ 18 | ⬜ 11 | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 29 | 🟡 36 | ⬜ 20 | ⬜ 6 | 🟡 50 | ⬜ 0 | ⬜ 18 | ⬜ 22 |
+| [solidity](languages/solidity.md) | 🟡 67 | 🟡 73 | 🟡 36 | ⬜ 25 | ⬜ 17 | 🟡 53 | 🟡 50 | ⬜ 0 | ⬜ 0 | ⬜ 20 | ⬜ 28 | 🟡 36 | ⬜ 8 | 🟡 50 | ⬜ 0 | 🟡 44 | ⬜ 32 |
+| [fsharp](languages/fsharp.md) | 🟡 46 | 🟡 44 | 🟡 42 | 🟡 36 | ⬜ 8 | ⬜ 18 | 🟡 50 | ⬜ 25 | ⬜ 25 | ⬜ 30 | 🟡 46 | ⬜ 23 | ⬜ 0 | 🟡 56 | ⬜ 0 | 🟡 36 | ⬜ 30 |
+| [starlark](languages/starlark.md) | 🟡 69 | ⬜ 28 | 🟡 43 | ⬜ 28 | — | — | 🟡 36 | 🟡 50 | ⬜ 0 | ⬜ 33 | ⬜ 25 | ⬜ 18 | ⬜ 0 | 🟡 75 | ⬜ 0 | ⬜ 19 | ⬜ 30 |
+| [cmake](languages/cmake.md) | 🟡 69 | 🟡 40 | ⬜ 17 | 🟡 42 | — | ⬜ 0 | ⬜ 0 | 🟡 36 | ⬜ 0 | 🟡 50 | ⬜ 25 | ⬜ 31 | 🟡 75 | 🟡 58 | ⬜ 0 | ⬜ 23 | ⬜ 31 |
+| [nix](languages/nix.md) | 🟡 71 | 🟡 50 | 🟡 50 | ⬜ 5 | — | ⬜ 0 | 🟡 42 | ⬜ 0 | ⬜ 0 | 🟡 67 | 🟡 42 | 🟡 43 | ⬜ 0 | 🟡 58 | ⬜ 0 | ⬜ 32 | ⬜ 31 |
 | [verilog](languages/verilog.md) | 🟡 56 | ⬜ 25 | ⬜ 8 | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 25 | ⬜ 8 | ⬜ 0 | ⬜ 0 | ⬜ 21 | ⬜ 6 | ⬜ 0 | 🟡 80 | ⬜ 0 | ⬜ 14 | ⬜ 15 |
-| [vhdl](languages/vhdl.md) | 🟡 71 | 🟡 35 | ⬜ 0 | ⬜ 20 | — | ⬜ 0 | ⬜ 25 | ⬜ 0 | ⬜ 0 | ⬜ 33 | ⬜ 21 | ⬜ 7 | ⬜ 0 | 🟡 80 | ⬜ 0 | ⬜ 21 | ⬜ 21 |
-| [asm](languages/asm.md) | 🟡 50 | ⬜ 30 | ⬜ 12 | ⬜ 0 | — | — | ⬜ 0 | ⬜ 4 | 🟡 50 | ⬜ 0 | ✅ 100 | ⬜ 32 | ⬜ 0 | 🟡 80 | ⬜ 0 | ⬜ 25 | ⬜ 27 |
+| [vhdl](languages/vhdl.md) | 🟡 71 | 🟡 35 | ⬜ 0 | ⬜ 20 | — | ⬜ 0 | ⬜ 25 | ⬜ 0 | ⬜ 0 | 🟡 67 | 🟡 42 | ⬜ 7 | ⬜ 0 | 🟡 80 | ⬜ 0 | ⬜ 33 | ⬜ 25 |
+| [asm](languages/asm.md) | 🟡 50 | 🟡 60 | 🟡 50 | ⬜ 0 | — | — | ⬜ 0 | ⬜ 4 | 🟡 50 | ⬜ 25 | ✅ 100 | 🟡 46 | ⬜ 0 | 🟡 80 | ⬜ 0 | 🟡 50 | 🟡 37 |
 | [smithy](languages/smithy.md) | 🟡 62 | ⬜ 33 | 🟡 75 | ⬜ 6 | — | 🟡 50 | — | — | 🟡 50 | ⬜ 0 | ⬜ 33 | ⬜ 0 | 🟡 83 | 🟡 80 | — | ⬜ 31 | 🟡 42 |
 | [proto](languages/proto.md) | 🟡 64 | 🟡 67 | 🟡 75 | ⬜ 12 | — | ⬜ 0 | ⬜ 0 | 🟡 50 | 🟡 50 | ⬜ 0 | — | ⬜ 0 | ⬜ 0 | 🟡 80 | — | 🟡 36 | ⬜ 33 |
-| [graphql](languages/graphql.md) | 🟡 44 | 🟡 38 | ✅ 100 | ⬜ 17 | — | ⬜ 25 | — | ⬜ 0 | ⬜ 0 | ⬜ 0 | — | ⬜ 0 | 🟡 50 | 🟡 80 | — | ⬜ 21 | ⬜ 31 |
-| [openapi](languages/openapi.md) | 🟡 62 | 🟡 40 | 🟡 75 | ⬜ 6 | — | 🟡 50 | — | ⬜ 0 | ⬜ 0 | ⬜ 0 | — | ✅ 100 | — | 🟡 70 | ⬜ 0 | ⬜ 33 | 🟡 36 |
+| [graphql](languages/graphql.md) | 🟡 44 | 🟡 38 | ✅ 100 | ⬜ 17 | — | ⬜ 25 | — | ⬜ 0 | ⬜ 0 | ⬜ 0 | — | ⬜ 0 | 🟡 50 | 🟡 80 | — | ⬜ 29 | ⬜ 32 |
+| [openapi](languages/openapi.md) | 🟡 62 | 🟡 40 | 🟡 75 | ⬜ 6 | — | 🟡 50 | — | ⬜ 0 | 🟡 50 | ⬜ 0 | — | ✅ 100 | — | 🟡 70 | ✅ 100 | 🟡 42 | 🟡 50 |
 | [asyncapi](languages/asyncapi.md) | 🟡 62 | 🟡 40 | 🟡 50 | ⬜ 6 | — | ⬜ 25 | — | ⬜ 0 | ⬜ 0 | ⬜ 0 | — | ⬜ 0 | — | 🟡 70 | — | ⬜ 17 | ⬜ 25 |
-| [lean](languages/lean.md) | 🟡 50 | 🟡 53 | 🟡 45 | ⬜ 25 | ⬜ 5 | ⬜ 10 | 🟡 50 | ⬜ 0 | ⬜ 0 | ⬜ 0 | ⬜ 15 | ⬜ 25 | ⬜ 12 | 🟡 57 | ⬜ 0 | ⬜ 22 | ⬜ 23 |
-| **all languages** | **56** | **47** | **49** | **37** | **25** | **29** | **24** | **15** | **25** | **29** | **38** | **32** | **54** | **62** | **7** | **31** | |
+| [lean](languages/lean.md) | 🟡 50 | 🟡 53 | 🟡 45 | ⬜ 25 | ⬜ 9 | ⬜ 10 | 🟡 50 | ⬜ 0 | 🟡 50 | ⬜ 25 | ⬜ 15 | ⬜ 32 | ⬜ 12 | 🟡 64 | ⬜ 0 | ⬜ 33 | ⬜ 30 |
+| [apex](languages/apex.md) | 🟡 61 | 🟡 43 | 🟡 64 | 🟡 62 | ✅ 88 | ⬜ 25 | ⬜ 0 | ⬜ 0 | ✅ 100 | ✅ 85 | 🟡 70 | 🟡 40 | ⬜ 0 | 🟡 58 | ⬜ 0 | 🟡 62 | 🟡 47 |
+| [sql](languages/sql.md) | 🟡 57 | 🟡 75 | 🟡 67 | 🟡 62 | — | — | ⬜ 0 | ⬜ 0 | ✅ 100 | ⬜ 0 | ⬜ 25 | ⬜ 19 | ✅ 100 | 🟡 62 | ⬜ 33 | 🟡 75 | 🟡 48 |
+| **all languages** | **61** | **51** | **57** | **40** | **35** | **36** | **35** | **15** | **35** | **36** | **50** | **36** | **58** | **69** | **12** | **43** | |
 
 **What the matrix says.**
 
-- **Nobody is at parity.** Only 25 of the 736 language × category cells are ✅. 314 are 🟡, 363 are ⬜ and 34 are n/a. Rust (mean 73) and Python (64) are the only languages above 60. Java (58), C# (56), Go (52), JS and TS (50 each) follow. The 26 languages with a mean below 35 are mostly ⬜: in 25 of them, ⬜ is the most common mark.
-- **The weakest categories are cross-cutting.** These are 15 dynamic use (mean 7: the reflection screen covers 8 languages), 08 macros (15), 07 scoping (24: only 11 languages have a locals spec), 05 typing (25) and 09 FFI (25). These are also where most false `high` edges come from (gaps 1–3 and 10 below).
-- **Imports (04) are strong for the mainstream languages and near zero for the tail.** Go and Dart are ✅, and Rust, Python, JS and TS score 83. HCL, Verilog, asm and the descriptor languages score near zero.
-- **Bands.** The hardware, build and config languages (Verilog, VHDL, CMake, HCL, Starlark, Nix, PowerShell, Fortran) all have a mean of 23 or less. They are mostly ⬜ outside detection and confidence, which is consistent with their low corpus share. The parity work that pays off most is between peers: Kotlin against Java, C# against Java, Swift against Kotlin, and JS/TS against Python. The top gaps below are chosen for that reason.
+- **Nobody is at parity.** Only 37 of the 768 language × category cells are ✅. 398 are 🟡, 297 are ⬜ and 36 are n/a (at 0.11.0, over 46 languages: 25 ✅, 314 🟡, 363 ⬜, 34 n/a). Rust (mean 76) leads, followed by Python (66), Java (65), C# (64), Go (63), TS (61) and JS (60). Kotlin and C++ (58) follow. 20 languages have a mean below 35, against 26 at 0.11.0; in 14 of them ⬜ is the most common mark.
+- **The weakest categories are still cross-cutting.** These are 15 dynamic use (mean 12; 7 at 0.11.0), 08 macros (15), and 05 typing, 07 scoping and 09 FFI (35 each; 25, 24 and 25 at 0.11.0). Scoping gained most: 25 languages have locals at 0.15.1, against 11 with a locals spec at 0.11.0.
+- **Imports (04) are strong for the mainstream languages and near zero for the tail.** Go and Dart are ✅, and Rust, Python, JS and TS score 83. HCL, Verilog, asm, Nix and the descriptor languages score near zero.
+- **Bands.** The hardware, build and config languages (Verilog, VHDL, HCL, PowerShell, Fortran, Starlark, Nix, CMake) all have a mean of 31 or less. They are mostly ⬜ outside detection and confidence, which is consistent with their low corpus share. The parity work that pays off most is between peers: Kotlin against Java, C# against Java, Swift against Kotlin, and JS/TS against Python. The top gaps below were chosen for that reason at 0.11.0.
+- **Apex and SQL** (added in 0.15.0) score 47 and 48. Several of their cells are ❔ in the category files and are left out of those scores, so they will move once checked.
 
 ## 3. Top parity gaps
 
@@ -165,42 +168,42 @@ The "Evidence" column gives the category file and its gap number, as `05 #1` = [
 | 29 | **Overloading languages other than Java, Scala and C++ get no arity narrowing.** Every overload binds at medium. C# and Kotlin come first. The plugins must set `RefRecord::arity`, and `accepts_arity` must handle `params`/`vararg`/defaults/labels. Related: cross-file arity-narrowed Java and Scala overloads never reach `high` (14 #4, S). | 03, 06, 14, 16 | csharp, kotlin, swift, groovy, typescript, solidity, fsharp, julia, powershell | [06 #3](matrix/06-inheritance-dispatch-overloading.md#parity-gaps), [03 #6](matrix/03-call-site-forms.md#parity-gaps), [14 #4, #5](matrix/14-confidence-certainty.md#parity-gaps) | M |
 | 30 | **JS/TS have no working test harness.** `jest`, `vitest` and `playwright` are gap-only, there is no mocha or `node:test` rule, and `it(…)` callbacks are not callables. Helpers used only by tests stay dead findings. Java, Python, Go, Rust and C# all mint harness nodes. | 10, 11, 16 | javascript, typescript | [11 #1](matrix/11-test-harness-entries.md#parity-gaps), [10 #2](matrix/10-frameworks-entry-points.md#parity-gaps), [16 #10](matrix/16-known-gaps-limitations.md#parity-gaps) | M–L |
 
-**Status at 0.13.3 (re-checked 2026-11-25).** Every one of the 30 gaps above shipped as a fix in **0.11.1** (2026-10-23), the release that carried workstreams WS19–WS31 of [REMEDIATION_PLAN.md](REMEDIATION_PLAN.md). The ranks, scores and wording above are the 0.11.0 audit and are kept as history. The "CHANGELOG" column gives the line in `CHANGELOG.md` where the fix is described. Where a check column entry is empty, the status rests on the CHANGELOG text alone.
+**Status at 0.15.1 (re-checked 2026-12-04).** Every one of the 30 gaps above was addressed in **0.11.1** (2026-10-23), the release that carried the cross-language remediation workstreams WS19–WS31. 24 are closed; 7 and 9 are closed for every language where the harm applies; 20, 25, 27 and 29 remain open for some of the languages they name (see the last column). The ranks, scores and wording above are the 0.11.0 audit and are kept as history. The "CHANGELOG" column gives the line in `CHANGELOG.md` at 0.15.1 where the fix is described; every release moves these lines, so search for the opening words of the bullet if they have drifted. Where a check column entry is empty, the status rests on the CHANGELOG text alone.
 
-| Rank | Workstream | CHANGELOG | Checked at 0.13.3 |
+| Rank | Workstream | CHANGELOG | Status and check at 0.15.1 |
 | --: | --- | --: | --- |
-| 1 | WS19 | 940 | fixture: `service = mk(); service.run()` now binds `Service.run` at `medium` |
-| 2 | WS19 | 943 | — |
-| 3 | WS19 | 949 | — |
-| 4 | WS19 | 954 | — |
-| 5 | WS20 | 991 | — |
-| 6 | WS20 | 997 | fixture: async `_ahook` now caps at `medium` (`implements-external-contract`) |
-| 7 | WS22 | 1069 | — |
-| 8 | WS22 | 1083 | fixture: TS `handler = () => { this.go() }` is `C.handler` and binds `C.go` at `high` |
-| 9 | WS19 | 960 | — |
-| 10 | WS23 | 1114 | fixture: `func (s *Server) Zap() { s.zip() }` binds `Server.zip` at `high` |
-| 11 | WS20 | 1000 | — |
-| 12 | WS21 | 1034 | fixture: C# `new T()` binds `T.T` at `high` |
-| 13 | WS21 | 1046 | — |
-| 14 | WS24 | 1157 | `rules.rs`: 23 Kotlin twins and the five Kotlin Android rules enumerate (see `frameworks/`) |
-| 15 | WS20 | 1009 | — |
-| 16 | WS23 | 1143 | — |
-| 17 | WS25 | 1218 | — |
-| 18 | WS25 | 1231 | — |
-| 19 | WS25 | 1201 | fixture: `#!/usr/bin/env pwsh` is detected as PowerShell (`shebang:pwsh`) |
-| 20 | WS25 | 1212 | fixture: `CMakeLists.txt` is detected as CMake (`filename:CMakeLists.txt`) |
-| 21 | WS20 | 1012 | `rules.rs`: `gtest`, `gtest-fixture` and `libfuzzer` enumerate |
-| 22 | WS24 | 1176 | `rules.rs`: the Swift `aws-lambda` registrar is `Lambda.run` |
-| 23 | WS20 | 1020 | — |
-| 24 | WS22 | 1087 | — |
-| 25 | WS26 | 1237 | per language, JS/TS first; see the WS26 entries that follow |
-| 26 | WS23 | 1125 | — |
-| 27 | WS27 | 1484 | Go first; C#, C, C++ and others follow |
-| 28 | WS23 | 1137 | — |
-| 29 | WS28 | 1896 | also the cross-file `high` for an overload set narrowed to one (CHANGELOG line 1916) |
-| 30 | WS24 | 1183 | `rules.rs`: `jest`, `vitest`, `playwright`, `mocha`, `node-test` and `js-test-globals` enumerate |
+| 1 | WS19 | 1914 | closed. Fixture (0.13.3): `service = mk(); service.run()` now binds `Service.run` at `medium` |
+| 2 | WS19 | 1921 | closed |
+| 3 | WS19 | 1927 | closed |
+| 4 | WS19 | 1932 | closed |
+| 5 | WS20 | 1969 | closed |
+| 6 | WS20 | 1975 | closed. Fixture (0.13.3): async `_ahook` now caps at `medium` (`implements-external-contract`) |
+| 7 | WS22 | 2047 | closed where the harm applies. Elixir is not named in the fix; its `@callback` is still not a callable (fixture at 0.15.1), so there is no declaration to keep beside the implementations |
+| 8 | WS22 | 2061 | closed. Fixture (0.13.3): TS `handler = () => { this.go() }` is `C.handler` and binds `C.go` at `high` |
+| 9 | WS19 | 1938 | closed where the harm applies: fixed for the seven named languages and Lua. Perl leaves a call with two same-named copies unresolved (`candidates-in-other-files`); Nix binds both copies at `medium`, never `high`, but does not narrow to the imported file (fixtures at 0.15.1) |
+| 10 | WS23 | 2092 | closed. Fixture (0.13.3): `func (s *Server) Zap() { s.zip() }` binds `Server.zip` at `high` |
+| 11 | WS20 | 1978 | closed |
+| 12 | WS21 | 2012 | closed. Fixture (0.13.3): C# `new T()` binds `T.T` at `high` |
+| 13 | WS21 | 2024 | closed |
+| 14 | WS24 | 2135 | closed. `rules.rs`: 23 Kotlin twins and the five Kotlin Android rules enumerate (see `frameworks/`) |
+| 15 | WS20 | 1987 | closed |
+| 16 | WS23 | 2121 | closed |
+| 17 | WS25 | 2196 | closed |
+| 18 | WS25 | 2209 | closed |
+| 19 | WS25 | 2179 | closed. Fixture (0.13.3): `#!/usr/bin/env pwsh` is detected as PowerShell (`shebang:pwsh`) |
+| 20 | WS25 | 2190 | **partly closed.** `CMakeLists.txt` (`filename:CMakeLists.txt`), Bazel/Starlark and Ruby names are claimed, and Bash gained `PKGBUILD` (0.14.0). `Jenkinsfile` is still not claimed: `detect.rs` asserts it stays Unknown, so the Groovy part is open |
+| 21 | WS20 | 1990 | closed. `rules.rs`: `gtest`, `gtest-fixture` and `libfuzzer` enumerate |
+| 22 | WS24 | 2154 | closed. `rules.rs`: the Swift `aws-lambda` registrar is `Lambda.run` |
+| 23 | WS20 | 1998 | closed |
+| 24 | WS22 | 2065 | closed |
+| 25 | WS26 | 2215 | **partly closed.** Value references are recorded in JS/TS, Python, Java, C#, Kotlin, Go, C/C++, ObjC, Swift, Dart, Scala, Groovy, Ruby, PHP, Lua, Erlang, Elixir, Clojure, Zig, Julia, OCaml, Haskell, F#, Lean, Rust and asm. Perl and Fortran record function names only inside registrar arguments (Perl reads `\&f` as a direct call); Solidity, R, Bash, PowerShell, Nix, Starlark and CMake record none (grep of `value_ref` in each plugin; fixtures at 0.15.1 give no reference edge) |
+| 26 | WS23 | 2103 | closed |
+| 27 | WS27 | 2462 | **partly closed.** Go first, then C#, C, C++, Groovy, R, Julia, Haskell, Fortran, F#, Solidity, Starlark, Nix and Clojure (25 languages have locals at 0.15.1). Perl has no locals collector (`locals.rs` has no Perl arm) |
+| 28 | WS23 | 2115 | closed |
+| 29 | WS28 | 2876 | **partly closed.** `OVERLOAD_ARITY_LANGS` is Java, Scala, C++, C#, Groovy, Swift, Kotlin and TypeScript. Solidity, F#, Julia and PowerShell, also named by the gap, are not in it. The cross-file `high` for an overload set narrowed to one is at CHANGELOG line 2895 |
+| 30 | WS24 | 2161 | closed. `rules.rs`: `jest`, `vitest`, `playwright`, `mocha`, `node-test` and `js-test-globals` enumerate |
 
-The "Just below the line" and "Larger structural items" lists were not re-checked.
+The "Just below the line" and "Larger structural items" lists were re-checked only where marked with a 0.15.1 note.
 
 **Just below the line.** These are cheap fixes with smaller reach. They are good candidates to batch with a fix above that touches the same file:
 
@@ -209,20 +212,20 @@ The "Just below the line" and "Larger structural items" lists were not re-checke
 - napi/UniFFI snake→camel and gRPC descriptor `_`/case normalisation. [09 #1, #2](matrix/09-ffi-cross-language-links.md#parity-gaps). S.
 - wasm-bindgen and UniFFI phantom edges. [09 #6](matrix/09-ffi-cross-language-links.md#parity-gaps). S.
 - Descriptor fan-out cap hard-coded at 4, ignoring `--fanout-cap 0`. [16 #14](matrix/16-known-gaps-limitations.md#parity-gaps), [04 #13](matrix/04-imports-module-resolution.md#parity-gaps). S.
-- Blind-spot disclosure, which covers 5 of 46 languages. [12 #14](matrix/12-dead-code-analysis.md#parity-gaps), [15 #13](matrix/15-dynamic-use-reflection.md#parity-gaps). S.
-- Missing stdlib manifests for PowerShell, Solidity, F#, Starlark, CMake, Nix, Lean, Kivy, Verilog and asm. Kivy and Starlark can reuse `python.txt`. [13 #2](matrix/13-builtins-stdlib-tables.md#parity-gaps). S.
+- Blind-spot disclosure, which covered 5 of 46 languages at 0.11.0 (see matrix/12 and matrix/15 for 0.15.1). [12 #14](matrix/12-dead-code-analysis.md#parity-gaps), [15 #13](matrix/15-dynamic-use-reflection.md#parity-gaps). S.
+- Missing stdlib manifests for PowerShell, Solidity, F#, Starlark, Nix, Lean, Kivy, Verilog, asm and Apex (CMake has had `stdlib/cmake.txt` since 0.11.1). Kivy and Starlark can reuse `python.txt`. [13 #2](matrix/13-builtins-stdlib-tables.md#parity-gaps). S.
 - Type aliases followed only in C++, Rust and Zig. [05 #11](matrix/05-type-inference-receiver-typing.md#parity-gaps). S per plugin.
 - Groovy `packages` and external-module refusal (it joins the JVM arm). [04 #2, #11](matrix/04-imports-module-resolution.md#parity-gaps). S.
-- Build-output directories walked for Elixir, Erlang, Lean, SwiftPM, Haskell, OCaml, Zig, Perl and Dart, while `bin/` is denied. [01 #4](matrix/01-detection-parsing.md#parity-gaps). S.
-- OCaml module missing from the QN, and C# file-scoped namespaces. [02 #4](matrix/02-callables-extracted.md#parity-gaps). S. This unblocks [04 #4](matrix/04-imports-module-resolution.md#parity-gaps) and [14 #10](matrix/14-confidence-certainty.md#parity-gaps).
+- Build-output directories walked for Elixir, Erlang, Lean, SwiftPM, Haskell, OCaml, Zig, Perl and Dart, while `bin/` is denied (still open at 0.15.1; `--allow-dir bin` lifts the `bin/` deny). [01 #4](matrix/01-detection-parsing.md#parity-gaps). S.
+- OCaml module missing from the QN, and C# file-scoped namespaces (closed for C# class records at 0.15.1; callable QNs in matrix/02). [02 #4](matrix/02-callables-extracted.md#parity-gaps). S. This unblocks [04 #4](matrix/04-imports-module-resolution.md#parity-gaps) and [14 #10](matrix/14-confidence-certainty.md#parity-gaps).
 
 **Larger structural items** are not ranked, because their effort is L. They are the JVM, .NET and JS/TS language families (`lang_family.rs:32-34`), DSL-style test blocks in eleven languages, top-level code as a callable, interface → implementation dispatch for Go, Haskell, Elixir and Clojure, markup code-behind beyond C#, and native FFI for the scripting languages. See [04 #5](matrix/04-imports-module-resolution.md#parity-gaps), [11 #7](matrix/11-test-harness-entries.md#parity-gaps), [02 #16](matrix/02-callables-extracted.md#parity-gaps), [06 #14](matrix/06-inheritance-dispatch-overloading.md#parity-gaps), [09 #15, #19](matrix/09-ffi-cross-language-links.md#parity-gaps).
 
 ## 4. Coverage notes
 
-- **Language catalogues: complete.** There are 46 files under `languages/`, one for each `reg.register(…)` line in `crates/cgg-lang/src/plugins.rs` (46). Each has all sixteen sections, 01–16, plus a summary scorecard. Jupyter notebooks have no file of their own. They are covered under [python](languages/python.md) §01 and §15, because the notebook extractor feeds the Python plugin.
-- **Category matrices: complete.** There are 17 files under `matrix/`: the sixteen scored categories, each with a 46-row matrix and a ranked parity-gaps list, plus [17 external dependencies](matrix/17-external-dependencies.md) (added with `--externals` in 0.12.0), which is not scored in §2. No category is missing.
-- **Framework catalogue: complete for `rules.rs`.** The four `frameworks/rules-part-*.md` files cover all 475 `RuleSpec` entries of 0.11.0 by line range; the 32 specs added by 0.11.1 (23 Kotlin twins of Java rules, `gtest-fixture`, `libfuzzer` ×2, `mocha` ×2, `node-test` ×2, `js-test-globals` ×2) were added to those files on 2026-11-25. Frameworks that exist only as gap prose inside a rule's `gap` text are listed there, not as separate files.
-- **Unverified cells.** Some cells are marked ❔/? ("doc silent, no fixture run"): 37 in category 16, 26 in category 14, 14 in category 03, 3 in category 06 and 2 in category 05. They are excluded from the scores above. Those scores can rise or fall once the cells are checked.
+- **Language catalogues: complete.** There are 48 files under `languages/`, one for each `reg.register(…)` line in `crates/cgg-lang/src/plugins.rs` (48). `apex.md` and `sql.md`, for the two plugins added in 0.15.0, were written at 0.15.1. Each has all sixteen sections, 01–16, plus a summary scorecard. Jupyter notebooks have no file of their own. They are covered under [python](languages/python.md) §01 and §15, because the notebook extractor feeds the Python plugin.
+- **Category matrices: complete.** There are 17 files under `matrix/`: the sixteen scored categories, each with a 48-row matrix (Apex and SQL rows added at 0.15.1, some cells ❔) and a ranked parity-gaps list, plus [17 external dependencies](matrix/17-external-dependencies.md) (added with `--externals` in 0.12.0), which is not scored in §2. No category is missing.
+- **Framework catalogue: complete for `rules.rs`.** `frameworks/rules-part-1.md` to `rules-part-4.md` cover the 507 `RuleSpec` entries of 0.13.4, `rules-part-5.md` the rows added and changed in 0.14.0 (852), and `rules-part-6.md` those of 0.15.0 (869) and `main` since (900 at 0.15.1). Frameworks that exist only as gap prose inside a rule's `gap` text are listed there, not as separate files.
+- **Unverified cells.** Some cells are marked ❔/? ("doc silent, no fixture run"). At 0.11.0 there were 37 in category 16, 26 in category 14, 14 in category 03, 3 in category 06 and 2 in category 05; the 0.15.1 re-check resolved some and added others, mostly in the new Apex and SQL rows (each category file lists its own). They are excluded from the scores above. Those scores can rise or fall once the cells are checked.
 - **Gaps not backed by a fixture.** Gap 4 (the return-type map key) was found by code reading only, as category 05 notes. The external-module behaviour of Perl, Lua and Nix under gap 9 is marked "likely" in the source and was not run.
-- **Doc corrections.** Every category file ends with a **Doc corrections** section, which lists places where `CLAUDE.md` or README prose disagrees with the code. One example: CLAUDE.md says a guessed receiver type "is never `high`", and gap 1 shows that this holds cross-file only. These corrections have not been applied. This page does not edit `CLAUDE.md`.
+- **Doc corrections.** Every category file ends with a **Doc corrections** section, which lists places where `CLAUDE.md` or README prose disagrees with the code. (For example, CLAUDE.md said a guessed receiver type "is never `high`" when that held cross-file only; gap 1's fix made it true.) These corrections are not applied from here. This page does not edit `CLAUDE.md`.

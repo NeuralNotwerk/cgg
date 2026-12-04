@@ -1,6 +1,6 @@
 # erlang
 
-> Revised 2026-11-25 against cgg 0.13.3: function values (`fun f/N`, `fun m:f/N`, `{M,F,…}` tuples, MFA arguments of `spawn`/`apply`/…) are now value references (WS26), which also changes the dead-code signals; the other gaps listed were re-run and still hold. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): `?MODULE` value forms resolve to the file's module and `{M, F, [..]}` names `F` at any arity (0.14.0), `rpc:call`/`erpc` literal MFA targets are rooted, a `rebar3-provider` rule exists, and EUnit's arity blindness is now fixture-verified; the other gaps still hold. Revised 2026-11-25 against cgg 0.13.3: function values (`fun f/N`, `fun m:f/N`, `{M,F,…}` tuples, MFA arguments of `spawn`/`apply`/…) are now value references (WS26), which also changes the dead-code signals; the other gaps listed were re-run and still hold. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Erlang plugin (`ErlangPlugin`, `crates/cgg-lang/src/plugins/erlang.rs`, 613 lines including tests) is one small recursive walker over the `tree-sitter-erlang` 0.16 grammar, taken from crates.io (`Cargo.toml:108`, `crates/cgg-lang/Cargo.toml:48`). It is registered at `crates/cgg-lang/src/plugins.rs:150`. It records five things: `-module`, `-import`, `-include`/`-include_lib`, `-behaviour`/`-behavior`, every `function_clause` as a definition, and every `call` node as a reference with its arity. It has no `signals()` override, so all of `PluginSignals` is false (`crates/cgg-lang/src/lib.rs:304`, default). It reads no locals, visibility, exports, attributes or dynamic uses. Since WS26 (0.11.1) it records function values as `RefRecord::value_ref` sites when `ExtractCtx::reference_sites` is set (`--reference-edges` or `--dead-code`; §03). The `LanguagePlugin` trait has no `resolver_kind` method in this tree. Resolution is driven by language-id checks spread across the resolver:
 
@@ -46,7 +46,7 @@ Verification: the fixtures cited below are under `<scratch>/parity/erlang/` (f1�
 - **Bare local call `f(X)`.** Recorded as name `f` with an empty receiver and `arity = Some(named args)` (`erlang.rs:254-264`). Fixture f1: `local_helper(X)` → `alpha:local_helper`, `high`, `intra-file`.
 - **Remote call `m:f(X)`.** The grammar nests it as `remote(module, fun: call)`. The plugin rewrites the name to `m:f` with `receiver_hint = m` (`erlang.rs:227-252`). Test `a_remote_call_records_its_module_as_the_receiver` (`erlang.rs:302`). Fixture f2: `b:g(X, X)` → `b:g@3` (g/2) `high`, and `b:g(X)` → `b:g@4` (g/1) `high`.
 - **Own-module remote call `m:f()` inside module `m`.** Binds in-file by qualified name (`intra_file.rs:254`). Test `erlang_remote_call_binds_in_file_only_for_its_own_module`.
-- **`?MODULE:f(X)` / `?SERVER:f()`.** The module is a `macro_call_expr`, not an atom, so the site is recorded as a bare `f`. It binds the local `f` (fixture f1 L25, fixture f6 L32, both `high`). It is correct only when the local function exists.
+- **`?MODULE:f(X)` / `?SERVER:f()`.** The module is a `macro_call_expr`, not an atom, so the site is recorded as a bare `f`. It binds the local `f` (fixture f1 L25, fixture f6 L32, both `high`). It is correct only when the local function exists. The value forms are different: since 0.14.0 `fun ?MODULE:f/N`, `{?MODULE, f, Args}` and `{?MODULE, f}` resolve `?MODULE` to the file's `-module` (`module_name`).
 - **Variable-module call `Mod:f(X)` or `(expr):f(X)`.** Also recorded as a bare `f`. **Wrong binding:**
   - Fixture f10: `t(Mod) -> Mod:handle(1)` was bound to the file's own `a:handle@3` at **high**, although `Mod` is a runtime value.
   - Fixture f1 L36: `Mod:bfun(X)` was bound through `-import(beta, …)` to `beta:bfun/2` at medium.
@@ -54,9 +54,9 @@ Verification: the fixtures cited below are under `<scratch>/parity/erlang/` (f1�
 - **Arity is recorded on every call site**. It is used for clause narrowing (§06).
 - **Function values (WS26, since 0.11.1)**, recorded as `value_ref` sites only under `--reference-edges`/`--dead-code` (`erlang.rs:116-150`, `record_mfa_tuple`, `push_value_ref`):
   - `fun f/N` (`internal_fun`) and `fun m:f/N` (`external_fun`), with the arity;
-  - `{M, F, [..]}` and `{M, F, N}` atom tuples outside patterns, and a bare `{M, F}` only as a call argument, the right of `=`, a record field value or a clause value (never `high`: `weak_receiver_type`, commit 64380248);
+  - `{M, F, [..]}` and `{M, F, N}` tuples outside patterns (`M` an atom or `?MODULE`). A `{M, F, [..]}` names `F` at any arity, since registries append their own arguments (0.14.0; only `spawn(M, F, A)`-shaped calls keep the exact arity). A bare `{M, F}` only as a call argument, the right of `=`, a record field or map value (`#{handler => {?MODULE, f}}`, 0.14.0), or a clause value (never `high`: `weak_receiver_type`, commit 64380248);
   - the M/F/A arguments of the callees in `cgg_core::stdlib::ERLANG_MFA_CALLS` (`apply/3`, `spawn/3,4`, `spawn_link`, `spawn_monitor`, `spawn_opt`, `proc_lib:spawn`, `timer:apply_after`, …), `erlang:` dropped from a BIF.
-  - `value_refs::prune` keeps an Erlang value only when a clause of its arity exists, in its own file when bare, else an in-tree `m:f`.
+  - `value_refs::prune` keeps an Erlang value only when a clause of `f` exists (of its arity, when the value states one), in its own file when bare, else an in-tree `m:f`. Test `module_macro_tuples_and_map_values_name_functions`.
   - Fixture `lang-docs/erlang/a` (0.13.3, `--reference-edges`): `lists:map(fun c7/1, …)`, `spawn(m, c9, [])`, `timer:apply_after(1, m, c10, [])` → `ref` edges at high; `F = fun b:g/1` and `erlang:apply(b, g, [1])` → `ref` to `b:g` at high (`cross-file:imports`); `x({m, c11})` → `ref` to `c11` at medium.
 - **Guard BIFs (`when is_integer(N)`).** Recorded as ordinary calls and screened as stdlib (fixture f6: `<stdlib>::is_integer`).
 - **Calls inside `case`/`receive`/`after`/`try`/`catch`/list comprehensions/records/`begin…end`.** All recorded (fixture f6: `c0` … `c6`, `c10`, `c11` bound `high`).
@@ -154,6 +154,7 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
 - **`erlang-otp-lifecycle`** (`rules.rs:5794-5818`), kind `Lifecycle`. Detect: `gen_server`, `supervisor`, `supervisor_bridge`, `gen_statem`, `gen_event`, `gen_fsm`, `application`, `wx_object`. **Detect-only gap rule** (no methods; gap: `init`/`terminate`/`code_change`/`callback_mode`/`format_status` are too common to match). Fixture f1: listed under "seen, no rules" in 3 files.
 - **`erlang-application`** (`rules.rs:5820-5835`), kind `Lifecycle`, `node: true`. Detect: `application`. **Detect-only gap** (`start/2`, `stop/1` not enumerated; `.app.src` `{mod, …}` not read). Fixture f1: `gamma:stop` was reported dead. `gamma:start` is live only through the generic `LANG_ENTRY` `start` name (§12).
 - **`cowboy`** (`rules.rs:5837-5859`), kind `Network`, `node: true`. Detect: `cowboy`, `cowboy_req`, `cowboy_rest`, `cowboy_websocket`, `cowboy_handler`, `cowboy_router`. **Detect-only gap** (`cowboy_router:compile` dispatch tables are not decoded). Fixture f1 `web.erl` with `-behaviour(cowboy_handler)`: "seen, no rules".
+- **`rebar3-provider`** (`rules.rs:12463-12479` at 0.15.1, since 0.14.0), kind `Cli`, `node: false`, so root marks only. Detect: `provider` (a module with `-behaviour(provider)`). Methods: `do`, `format_error`. Fixture `fx-E/erlang` (0.15.1): `my_prov:do` and `my_prov:format_error` rooted as `rebar3-provider:base-type`.
 - **`common-test`** and **`eunit`** are kind `Test`; see §11.
 - **Rule tables not used by Erlang** (none of these match on `erlang`; verified by grep of `rules.rs`):
   - `member_sources_for`
@@ -162,7 +163,7 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
   - `markup_kinds_for` (`rules.rs:11812`)
   - `observer_types`
   - `handler_on_enclosing_owner`
-- **No multi-language rule includes Erlang.** Every `RuleSpec` has a single `language` field. `grep -n erlang rules.rs` finds only the six specs above.
+- **No multi-language rule includes Erlang.** Every `RuleSpec` has a single `language` field. `grep -n erlang rules.rs` finds only the seven specs in §10 and §11 (the six above plus `rebar3-provider`).
 - **OTP callbacks rooted outside the rule table** (dead-code only, no nodes):
   - `LANG_ENTRY` `("erlang", ["start","start_link","init"])` (`deadcode/roots.rs:26`)
   - `LIFECYCLE` `("erlang", ["handle_call","handle_cast","handle_info","terminate","code_change","handle_continue"])` (`roots.rs:96-107`)
@@ -176,7 +177,7 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
   - Methods: the naming patterns `*_test` and `*_test_`.
   - Fixture f1 (`alpha_tests.erl`): one node `<framework-entry>::test::eunit` with `entry` edges to `add_test` and `gen_test_`, at `low` confidence and `via: framework_entry`. `util` was not entered.
   - **The rule's `gap` text is stale.** It says cgg "has neither a suffix matcher nor a preprocessor, so no EUnit test is enumerable" (`rules.rs:5901`), but `*_test` patterns are supported and did enumerate tests in fixture f1.
-  - Arity is not checked: EUnit requires 0-arity, and cgg would also enter `foo_test/1` (unverified by fixture).
+  - Arity is not checked: EUnit requires 0-arity, but `arg_test/1` is entered too (fixture `fx-E/erlang` `test/alpha_tests.erl`, 0.15.1).
   - Test `harness_reach_does_not_lift_root_coverage` (`deadcode/roots.rs:1084`) uses an eunit harness node.
 - **`common-test`** (`rules.rs:5861-5886`), kind `Test`, `node: true`.
   - Detect: `ct_suite`, `common_test`, `ct_hooks`. Fixture f1: `-include_lib("common_test/include/ct.hrl")` matched.
@@ -189,7 +190,7 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
 
 ## 12. Dead-code analysis
 
-- **Capability row** (measured, fixture f6 dead-code JSON): `class: degraded`, visibility/attributes/value_references/dispatch/exports/test_tagging all `none`, **`max_confidence: medium`**. A degraded language with no visibility or attributes cannot produce `high` findings (`signals_complete`, `deadcode/caps.rs`). Every finding carries `language-lacks-attributes`, `language-lacks-dispatch-model` and `language-lacks-visibility`; since WS26 value references are observed, and fixture `lang-docs/erlang/a` (0.13.3) findings no longer carry `language-lacks-value-references`.
+- **Capability row** (measured, fixture f6 dead-code JSON): `class: degraded`, visibility/attributes/dispatch/exports/test_tagging `none`, value_references `full` when value references occur (fixture `fx-E/erlang`, 0.15.1), **`max_confidence: medium`**. A degraded language with no visibility or attributes cannot produce `high` findings (`signals_complete`, `deadcode/caps.rs`). Every finding carries `language-lacks-attributes`, `language-lacks-dispatch-model` and `language-lacks-visibility`; since WS26 value references are observed, and fixture `lang-docs/erlang/a` (0.13.3) findings no longer carry `language-lacks-value-references`.
 - **Roots that apply:**
   - Synthesized framework entry nodes (eunit, common-test).
   - Root marks for `erlang-gen-server`.
@@ -200,7 +201,7 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
   - User `--roots`.
 - **`-export([...])` is not read, so exported functions are not roots.** `facts.exports` is never filled by the plugin, and the `lang:export` rule (`roots.rs:900-925`) never fires. Fixture f1: exported `alpha:run/1`, `alpha:run/2`, `alpha:apply_it/1` and `gamma:stop/1` were all reported as `unreferenced`. Fixture f6: exported `m:go` was too. This is the largest dead-code false-positive source for library code. `-export_all`/`-compile(export_all)` is also not read.
 - **Non-first clauses are reported dead.** Each clause is a node and calls bind only to the first clause. Fixture f7: `k:f@5` (the `f(N) -> N` clause of an otherwise-called `f/1`) was reported `never-referenced` at medium. The same happens for the `-else` branch of an `-ifdef` (§07). It does not happen when a rule or lifecycle name roots every clause (fixture f1 `handle_call`).
-- **Function references** (`fun f/1`, `fun m:f/1`), literal MFA `spawn`/`apply` targets and `{M, F}` tuples are value references since WS26 (§03), so their targets are no longer reported dead (fixture `lang-docs/erlang/a --dead-code`: `c7`, `c9`, `c10`, `c11` absent from the findings). A value outside any callable credits only its own file's same-named callables (`FILE_SCOPED_VALUE_REF_LANGS`). `-on_load(boot/0)` is still invisible. CHANGELOG 0.11.1 "WS26 Erlang": 1,257 Erlang findings left the corpus report.
+- **Function references** (`fun f/1`, `fun m:f/1`), literal MFA `spawn`/`apply` targets and `{M, F}` tuples are value references since WS26 (§03), so their targets are no longer reported dead (fixture `lang-docs/erlang/a --dead-code`: `c7`, `c9`, `c10`, `c11` absent from the findings). Since 0.14.0 `fun ?MODULE:f/N`, `{?MODULE, f, Args}` and `{?MODULE, f}` credit the handler too, `{M, F, Args}` names `F` at any arity, and `{M, F}` as a map value is a value (fixture `fx-E/erlang`: `spawn(fun ?MODULE:worker/0)` → `reg -> worker` reference, high; `{?MODULE, cb}` → reference, medium). A value outside any callable credits only its own file's same-named callables (`FILE_SCOPED_VALUE_REF_LANGS`). `-on_load(boot/0)` is still invisible. CHANGELOG 0.11.1 "WS26 Erlang": 1,257 Erlang findings left the corpus report.
 - **Caps that never apply to Erlang:** `implements-external-contract`, `macro-generated` and `reflection` (no dynuse; §15). `only-used-by-tests` findings are withheld for Erlang ("1 withheld (signal not extracted)", fixture f1 report).
 - **Unresolved-doubt handling.** `no-unresolved-site-with-name` appears in the evidence. A same-named unresolved site would count as doubt by the generic rules; not separately verified for Erlang.
 
@@ -237,7 +238,7 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
 
 - **No dynuse coverage.** `crates/cgg-lang/src/plugins/dynuse.rs` `REFLECTIVE` lists no Erlang entry (it covers Python, Ruby, Java, C#, PHP and Go, plus JS/TS module loads), and the plugin sets `dyn_uses: false`.
 - **Not covered:**
-  - Reflective forms with variable arguments (`apply(M, F, A)`, `M:F(A)`, `list_to_atom` + call, `erlang:function_exported/3`, `rpc:call/4` — not in `ERLANG_MFA_CALLS`): no edge, no screen. Literal-atom MFA arguments of the `ERLANG_MFA_CALLS` callees are value references since WS26 (§03), not a dynuse screen.
+  - Reflective forms with variable arguments (`apply(M, F, A)`, `M:F(A)`, `list_to_atom` + call, `erlang:function_exported/3`): no edge, no screen. Literal-atom M/F arguments of the `ERLANG_MFA_CALLS` callees (`apply`, `erlang:apply`, `spawn*`, `proc_lib:*`, `timer:apply_*`, `rpc:call/cast`, `erpc:call/cast`; stdlib.rs:581-611) are value references (WS26, §03), not a dynuse screen. Fixture `fx-15/erl` (0.15.1): `rpc:call(node(), m, by_rpc, [])` and `erlang:apply(m, by_erlapply, [])` root their targets.
   - Module loads such as `code:load_file/1` (no `module-load` screen).
 - **Variable-module calls are mis-bound** rather than treated as dynamic (§03, f10).
 
@@ -254,11 +255,11 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
   2. `-import(M, [f/1])` drops the function list. Any bare call can bind into `M` by name, arity-blind, to the last clause's arity (f2 `h`, f3 `g/3`, f1 `bfun/2`).
   3. `Mod:f(…)` with a variable or macro module is recorded as a bare `f` and can bind the local `f` at high (f10).
   4. When the arity matches nothing, narrowing falls back to every arity. A single wrong-arity candidate becomes `high` (f2 `a:t(X,X)`).
-  5. ~~Function references `fun f/1` / `fun m:f/1` are not recorded~~ — fixed in WS26 (0.11.1): value references (§03).
+  5. ~~Function references `fun f/1` / `fun m:f/1` are not recorded~~ — fixed in WS26 (0.11.1): value references (§03); `?MODULE` forms and `{M, F, Args}` at any arity since 0.14.0.
   6. Each clause is a separate callable and only the first clause gets edges, so later clauses read as dead (f7) and `-else` branches are unreachable (f8).
   7. No macro expansion: `?M(...)` calls are dropped, macro-generated functions are missing, and calls in `-define` bodies become top-level roots (f6, f8).
   8. No locals: fun-variable calls show up as `<external>::F` noise (f1, f6).
-  9. No dynuse or reflection for variable `apply`/`spawn` MFA forms; literal MFA forms are value references since WS26.
+  9. No dynuse or reflection for variable `apply`/`spawn` MFA forms; literal MFA forms (including `rpc:call`/`erpc`) are value references since WS26.
   10. No NIF/port FFI linking (`ffi.rs`).
   11. `.app.src`, `rebar.config` and `.escript` (no shebang) are not analyzed (f8).
   12. A syntax error loses the affected clause, with no re-parse fallback (f8 broken.erl).
@@ -281,14 +282,14 @@ Detection uses the file's import records (`import`, `include_lib`, `behaviour` k
 | --- | --- | --- |
 | 01. Detection & parsing | partial | `.erl`/`.hrl` + `escript` shebang; no `.escript` ext, no `.app.src`/rebar, no reparse fallback |
 | 02. Callables extracted | partial | one node per function clause as `module:name`; no funs, specs, callbacks or macro-generated fns |
-| 03. Call-site forms | partial | bare + `m:f` with arity; `fun f/1`, `fun m:f/1`, `{M,F}` and literal MFA as value refs; `?MACRO()` not recorded; `Mod:f` mis-recorded as bare |
+| 03. Call-site forms | partial | bare + `m:f` with arity; `fun f/1`, `fun m:f/1`, `{M,F}`, `?MODULE` value forms and literal MFA as value refs; `?MACRO()` not recorded; `Mod:f` mis-recorded as bare |
 | 04. Imports & module resolution | partial | `m:f` exact module lookup and `-include` work; `-import` function list ignored (arity-blind, over-broad); no heads.rs vocab |
 | 05. Type inference & receiver typing | n/a | deliberately disabled for Erlang (`type_hints.rs:389`) |
 | 06. Inheritance, dispatch & overloading | partial | clause/arity narrowing to first clause; arity-mismatch fallback; behaviours not modelled as dispatch |
 | 07. Scoping & shadowing | minimal | no locals; all `-ifdef` branches merged as clauses |
 | 08. Macros, preprocessor & codegen | none | no `-define` expansion; macro calls dropped; macro bodies leak top-level roots |
 | 09. FFI & cross-language links | minimal | only Elixir `:mod.f` → Erlang; no NIF/port linking; Erlang → Elixir unresolved |
-| 10. Frameworks & entry points | partial | gen_server root marks; otp-lifecycle, application and cowboy are detect-only gaps |
+| 10. Frameworks & entry points | partial | gen_server and rebar3-provider root marks; otp-lifecycle, application and cowboy are detect-only gaps |
 | 11. Test harness entries | partial | eunit `*_test`/`*_test_` enumerated; common-test fixed callbacks only, no testcases; stale gap text |
 | 12. Dead-code analysis | minimal | degraded, max medium; `-export` not roots; non-first clauses reported dead; fun refs credited since WS26 |
 | 13. Builtins & stdlib tables | partial | 774-name `erlang.txt`, module-head classification; no `m:f` granularity |

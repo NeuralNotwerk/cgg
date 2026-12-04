@@ -1,5 +1,7 @@
 # typescript
 
+> Re-checked against 0.15.1 (2026-12-04): `this.<field>` receivers are typed from typed fields, parameter properties, `new T()` initializers and `inject(T)` (0.15.0), JSX elements naming a component are calls (0.15.0), Next.js, Koa, Socket.IO and tRPC enumerate and GraphQL resolver maps are entered, client/server channels link TS clients to servers, tsconfig `paths` targets are read, and the rule count is 86.
+>
 > Revised 2026-11-25 against cgg 0.13.3: calls now carry arity (overload narrowing), annotated and constructed locals type receivers, class fields holding functions are methods, `super(…)` and value references (including `bind` and JSX attributes) are recorded, `override` is an attribute, test callbacks enter through the JS/TS harness rules, unreachable regions are consumed, `ts-node` scripts are TypeScript, and the lowercase-name guess is medium. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The TypeScript plugin (`TypeScriptPlugin`, `crates/cgg-lang/src/plugins/typescript.rs`, 332 lines including tests) is a thin wrapper. It owns detection, grammar choice and the `signals()` manifest, and hands extraction to the JavaScript plugin's `JsWalker` (`plugins/javascript.rs`, 1,621 lines; typescript.rs:85-86). The walker ignores type annotations, so TypeScript extracts exactly what JavaScript extracts. A few node kinds exist only in TypeScript and the walker handles them: `interface_declaration`, `abstract_class_declaration`, `method_signature`/`abstract_method_signature`, `import_require_clause`, `export =` and `accessibility_modifier`.
@@ -92,7 +94,7 @@ All shapes below were confirmed by fixture f1 (`shapes.ts`) unless another fixtu
 - **Ambient declarations** (`declare function ambient(...)`, all of `.d.ts`), overload signatures and class method overload signatures (`method(): void;` in a class body) are not extracted (javascript.rs:212-221 accepts `method_signature` only inside `interface_body`).
 - **`enum`** produces nothing.
 - **Type aliases with method members** (`type T = { z(): void }`) are deliberately not extracted (test at typescript.rs:318-319).
-- **Class nodes.** cgg mints no node for a class, and does not record `FileFacts::classes` (`ClassDecl`) or `class_fields` for TypeScript. `grep local_types` across plugins finds no JS/TS hit (§05).
+- **Class nodes.** cgg mints no node for a class and writes no `ClassDecl`/`class_fields` for TypeScript; since 0.15.0 each class's typed fields are recorded as `this.<field>` local types of its methods (`record_this_fields`, §05).
 - **Nested qualified names** do not include the enclosing function, so same-named nested helpers in one file share a qn (fixture f10: `inner` twice).
 
 ## 03. Call-site forms
@@ -131,7 +133,7 @@ Calls are recorded by `record_call` (javascript.rs:1191-1260) for `call_expressi
 - **Element access calls** (`obj['run']()`), call-on-call (`fnReturningFn()()`'s outer call), `new (getCls())()` and dynamic `import('./m')` are not recorded as calls because the callee is not an identifier or member expression (fixtures f2 and f17). In fixture f8, `import('./lazy').then(m => m.lazyFn())` only gave `lazyFn` at `medium`, by name.
 - **`helper.call(null, 1)` / `.apply`** are recorded as a call to `call` on receiver `helper`. They never reach `helper` (fixture f2: external `call`). `.bind` in a value position is a reference (above).
 - **A local alias of a function** (`const al = helper; al(1)`) gives only a reference edge to `helper`, never a call edge (fixture f1, 0.13.3).
-- **JSX elements** (`<Inner />`) are not calls, so components read as dead. The `react-hooks` rule gap says the same (rules.rs:11478). JSX attribute values (`onClick={this.clicked}`) are references since WS26.
+- **JSX elements** (0.15.0) naming a component are calls of it (fixture: `<Inner />` → `Outer -> Inner` high). JSX attribute values (`onClick={this.clicked}`) are references since WS26. `.tsx` is parsed with the TSX grammar, so `<T>x` assertions are misread there.
 - **Paren-less calls**, call operators (`call_operator_names` has no JS/TS entry; cross_file.rs:394) and kwargs: not applicable or none.
 
 ## 04. Imports & module resolution
@@ -179,7 +181,7 @@ Calls are recorded by `record_call` (javascript.rs:1191-1260) for `call_expressi
 
 - **A missing member of an in-tree module.** Fixture f9: `import * as lib from './svc'; lib.missing()` landed only in the audit's `external_calls` bucket with `no-candidate-in-file`. No `not-in-imported-module` record appeared in the graph's unresolved list. The cause was not traced (unverified).
 - **Stale audit entries and phantom exit edges for aliased imports.** Fixtures f2 and f3: `aliasHelper()` and `h2()` (an `import { helper as h2 }`) are bound at `high`, yet also stay in the audit `external_calls` bucket. With `--include-external` they additionally get a spurious `<external>::aliasHelper` exit edge (fixture f2 `out2.json`).
-- **tsconfig `paths` targets are not read**, only the keys. Aliases are matched by path suffix (CHANGELOG.md:1324-1326).
+- **tsconfig `paths` targets** are read since 0.11.1 (0.15.1 fixture: `@app/core` binds `there` high through `paths`).
 - **Dynamic `import()`** creates no module binding (fixture f8).
 - **TypeScript `namespace`/`module` blocks and `declare module 'x'`** are not module scopes.
 
@@ -208,12 +210,13 @@ The JS walker records no `scoped_types`, `class_fields` or `classes`. Typing com
 
 - **Annotated and `new`-initialised locals are typed** (supported since WS23). Fixture (0.13.3) f1: `const s: Service = makeService(); s.run()` and `const s2 = new Service(); s2.run()` both bind `Service.run` at high.
 - **Return-type-initialised locals** (`const s3 = makeService()`) and chained calls (`makeService().run()`) still fan out (fixture f1, 0.13.3: `Service.run` + `Other.run` at medium). TypeScript is not in `CALL_RESULT_LANGS`.
-- **Class fields and parameter properties.**
-  - `private field: Service; this.field.run()` fans out (fixtures f9; f4 in 0.13.3).
-  - `constructor(private injected: Service)` followed by `this.injected.run()` fans out (fixtures f9; f4 in 0.13.3).
+- **Class fields and parameter properties** (typed since 0.15.0, `JsWalker::record_this_fields`):
+  - typed fields, constructor parameter properties, `new T()` field initializers and Angular `inject(T)` type `this.<field>` in each of the class's own methods (0.15.1 fixture: `this.zq.m()` and `this.zp.m()` → `A.m` high; `this.s.run()` with `s: Svc` imported → `Svc.run` high cross-file);
+  - `Partial<T>`/`Readonly<T>`/`Pick<T,…>`/… fields read as `T` (`TS_MEMBER_PRESERVING_TYPES`; fields only: a `p: Partial<A>` parameter stays untyped);
+  - exceptions: a class whose base chain leaves the tree (an imported or computed base) and that declares no member of the called name keeps the untyped reading (`TsClassIndex::field_call_typable`); module augmentation regressed (CHANGELOG 0.15.0 Known gaps).
 - **Typed closure parameters** inside calls (`[x].forEach((x: Other) => x.run())`) fan out, because the inline arrow is not a callable and TypeScript has no `scoped_types` / `closure_types.rs` support (fixture f16).
 - **Generic bounds.** `function g<T extends Service>(t: T) { t.run() }` gives receiver `T` and is left unresolved (`candidates-in-other-files`, fixture f16).
-- **Top types.** `any`, `unknown` and `object` are not in `TOP_TYPES` (stdlib.rs:151-156 lists only Scala, C# and Dart). Fixture f16 behaved as untyped (`a.run()` fans out), apart from the name heuristic above.
+- **Top types.** `any`, `unknown` and `object` are not in `TOP_TYPES` (TS has no `TOP_TYPES` row). Fixture f16 behaved as untyped (`a.run()` fans out), apart from the name heuristic above.
 - **Missing tables and passes.**
   - No `CALLBACK_TYPE_CONSTRUCTORS` entry, so `settle_closure_args` does not apply.
   - No `CAST_INTRINSICS` / `CONSTRUCTING_METHODS` entries (stdlib.rs:35-58).
@@ -258,7 +261,7 @@ The JS walker records no `scoped_types`, `class_fields` or `classes`. Typing com
 **Not supported / partial**
 
 - **A parameter does not shadow an imported name.**
-  - Fixture f10: `import { helper } from './a'; function p(helper: () => void) { helper(); }` produced `p -> helper` (the imported function) at **`high`**. This is a wrong edge that the shadowed-by-local rule should have prevented. Unverified why. CLAUDE.md states that locals and parameters shadow import names. Still reproduces in 0.13.3 (fixture f3: `p(other: () => void) { other(); }` → imported `other`, high).
+  - Fixture f10: `import { helper } from './a'; function p(helper: () => void) { helper(); }` produced `p -> helper` (the imported function) at **`high`**. This is a wrong edge that the shadowed-by-local rule should have prevented. Unverified why. CLAUDE.md states that locals and parameters shadow import names. Still reproduces in 0.13.3 (fixture f3: `p(other: () => void) { other(); }` → imported `other`, high) and in 0.15.1. A receiver through such a parameter (`there.run()` with `there: Svc2`) binds the parameter's type, not the import.
 - **Out-of-scope nested definitions.** Within one file, a lone nested function called from a function that does not enclose it is kept at `medium` (fixture f1, 0.13.3: `outer3 -> inner` medium). From another file it is never a bare-name candidate (`cross_file::nested_function_ids`, WS33). Lambda and arrow parameters are `LocalBinding::param` and shadow.
 - **No positional shadowing.** It is limited to OCaml, F# and Lua per CLAUDE.md.
 - **Block scoping inside one function is not modelled.** `blocks` covers statement blocks for locals only. Unverified for `let` redeclaration in sibling blocks.
@@ -280,12 +283,13 @@ The JS walker records no `scoped_types`, `class_fields` or `classes`. Typing com
 - **wasm-bindgen.** It is not language-restricted (`allowed_source_languages` returns `None`). Fixture f12: TS `wasm_fn` → `nat::wasm_fn`, `Via::Ffi("wasm-bindgen")`, `medium`. Test: `wasm_bindgen_links_rust_to_javascript` (ffi.rs:910).
 - **Descriptor links.** A Protobuf `rpc` links to a TS method whose owner names the service, matched case-insensitively. Fixture f13: `Greeter.SayHello -> GreeterService.sayHello`, `Via::Descriptor("grpc")`, `low`. The match is language-agnostic (descriptor.rs:24-37, 95-104).
 - **Not applicable to TypeScript:** PyO3, JNI, P/Invoke, `extern "C"` and asm.
-- **Markup code-behind: none.** `markup_kinds_for` has only C# entries (rules.rs ~11813-11818). Angular templates, JSX handlers, `.vue` and `.svelte` are not read.
+- **Markup code-behind: none.** `markup_kinds_for` has only C# entries (rules.rs ~11813-11818). Angular (2+) templates, `.vue` and `.svelte` are not read (0.15.1 fixture: `XComponent.onClick` is a medium finding). AngularJS 1.x templates are read: `ng-*` bindings are `ui` entries (`angularjs`, 0.15.0). JSX elements are calls (§03).
 - **`ffi-export` framework entries** mint nodes on the Rust side only (fixture f12).
+- **Client/server links** (0.15.1): tRPC (`x.a.b.useQuery()` → the procedure; fixture: `useGreet -> handler_at_4`, `dispatch:trpc`), GraphQL operations (`gql` documents → resolvers by coordinate), HTTP, SignalR, Electron IPC and Workers RPC clients link to their servers (`dispatch`, `low`, resolver `channel`).
 
 ## 10. Frameworks & entry points
 
-There are 44 built-in rules with `language: "typescript"`. Rule language is matched exactly (`frameworks/mod.rs:82-111`), so JavaScript rules do not apply to `.ts` files. Detection is by import specifier (`detect`). `node: true` mints a `<framework-entry>` node; `node: false` only marks roots. "Gap" means the rule detects the framework but enumerates no entries; its `gap` text is reported.
+At the 0.11.0 audit there were 44 built-in rules with `language: "typescript"`; at 0.15.1 there are **86** (rules.rs line numbers below date from 0.11.0). New TS-only rows: tsoa, routing-controllers, inversify-express-utils, tsed, midway, type-graphql, nestjs-graphql, sequelize-typescript, typeorm-listeners and typeorm-subscribers, plus the rows shared with JavaScript (`javascript.md` §10). Rule language is matched exactly (`frameworks/mod.rs:82-111`), so JavaScript rules do not apply to `.ts` files. Detection is by import specifier (`detect`). `node: true` mints a `<framework-entry>` node; `node: false` only marks roots. "Gap" means the rule detects the framework but enumerates no entries; its `gap` text is reported.
 
 **Enumerating rules**
 
@@ -314,7 +318,7 @@ There are 44 built-in rules with `language: "typescript"`. Rule language is matc
 | react | lifecycle (node:false) | methods `componentDidMount … UNSAFE_componentWillUpdate` (14 names; **no `render`**) | 11414 |
 | react-native | lifecycle | registrars `registerComponent registerHeadlessTask registerRunnable registerRootComponent` | 11534 |
 
-**Gap rules** (detected, no entries): `nextjs` (581), `koa` (1733), `hapi` (1767), `fastify` (1801), `remix` (1835), `sveltekit` (1869), `nuxt` (1903), `astro` (1943), `socket-io` (2043), `trpc` (2174), `adonisjs` (8407), `feathers` (8424), `graphql-yoga` (8475), `apollo-server` (8517), `oak` (8681), `bun-serve` (8698), `react-hooks` (11478), `vue` (11556) and `svelte` (11590). The test rules `vitest`, `jest` and `playwright` are covered in §11.
+**Gap rules** (detected, no entries): `hapi`, `fastify`, `remix`, `sveltekit`, `nuxt`, `astro`, `adonisjs`, `feathers`, `oak`, `bun-serve`, `react-hooks` (JSX calls are read, no entries), `vue` and `svelte`; `graphql-yoga`/`apollo-server` defer to `graphql-resolvers`. Since the 0.11.0 audit `nextjs` enumerates through `FILE_ROUTERS` (0.15.0), `koa` through registrars (0.15.1, #23), `socket-io` through `on`/`once`, and `trpc` through `frameworks::trpc` (0.15.1 fixture: `<framework-entry>::network::trpc::greet -> handler_at_4`). The test rules `vitest`, `jest` and `playwright` are covered in §11.
 
 **Evidence from fixtures**
 
@@ -332,7 +336,7 @@ There are 44 built-in rules with `language: "typescript"`. Rule language is matc
 - `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and `visibility_entries_for` have **no TypeScript entries** (rules.rs ~11680-11860).
 - `self_module_markers_for("worker-threads","typescript")` is the only TypeScript helper entry (rules.rs:11668).
 
-**Parity gaps against JavaScript.** These JavaScript rule ids have no TypeScript twin: `express-gateway`, `meteor`, `polka` and `sails` (compared by script over `SPECS`). TypeScript-only rules: `adonisjs`, `angular`, `angular-host`, `angular-router`, `aws-cdk`, `bun-serve`, `loopback`, `nestjs`, `nestjs-schedule`, `oak` and `trpc`.
+**Parity gaps against JavaScript.** These JavaScript rule ids have no TypeScript twin: `express-gateway`, `meteor`, `polka` and `sails` (compared by script over `SPECS`). TypeScript-only rules (0.15.1): `adonisjs`, `angular`, `angular-host`, `angular-router`, `aws-cdk`, `bun-serve`, `inversify-express-utils`, `loopback`, `midway`, `nestjs`, `nestjs-graphql`, `nestjs-schedule`, `oak`, `routing-controllers`, `sequelize-typescript`, `tsed`, `tsoa`, `type-graphql`, `typeorm-listeners` and `typeorm-subscribers` (`trpc` now has a JavaScript row too).
 
 ## 11. Test harness entries
 
@@ -388,7 +392,7 @@ dispatch: full, exports: none, test_tagging: none, max_confidence: medium
 - **`export` is not a root.** The `exports` signal is absent, so `export function exportedButUnused()` is reported (fixture f5, `risk: language-lacks-visibility, name-matches-unresolved-site`). The `lang:export` rule reads `FileFacts::exports`, which the JS walker never writes (roots.rs:890-915).
 - **`implements-external-contract`** applies: an `override` member whose base is outside the tree carries it. Fixture (0.13.3) f1: `class Ext extends ExternalBase { override foo() }` → `Ext.foo` medium with `implements-external-contract`.
 - **Missing roots and refs that produce false findings:**
-  - JSX element gaps: function components (`Card`, `Inner`) are reported.
+  - Function components rendered nowhere in the tree (only by a router or outside) are reported; a rendered component has its caller (0.15.1 fixture: `Card -> Inner` high).
   - React `render` is not in the `react` methods (fixture f5: `Old.render` is reported).
 - **Unreachable regions are consumed** under `--dead-code` (`cgg_resolve::unreachable`): an edge from a site after a terminator is capped at medium and keeps nothing alive. Fixture (0.13.3) f3: `return 1; other();` gave `q -> other` medium.
 - **Unresolved-doubt visibility filtering** is implemented only for Java and C# (deadcode/mod.rs:662-675). TypeScript `private` members get no such narrowing.
@@ -403,7 +407,8 @@ dispatch: full, exports: none, test_tagging: none, max_confidence: medium
 - **Type tables:**
   - `MAYBE_TYPE_WRAPPERS`: `NonNullable`, `Readonly` (stdlib.rs:120).
   - `NULL_TYPE_MEMBERS`: `null`, `undefined`, `void` (stdlib.rs:133).
-  - No TypeScript entry in `UNION_TYPE_CONSTRUCTORS`, `CALLBACK_TYPE_CONSTRUCTORS`, `TOP_TYPES`, `CAST_INTRINSICS` or `CONSTRUCTING_METHODS`. `Partial<T>`, `Required<T>` and `Promise<T>` are not unwrapped (unverified for `Promise`, whose awaited value is peeled only syntactically).
+  - No TypeScript entry in `UNION_TYPE_CONSTRUCTORS`, `CALLBACK_TYPE_CONSTRUCTORS`, `TOP_TYPES`, `CAST_INTRINSICS` or `CONSTRUCTING_METHODS`.
+  - `Partial<T>`, `Required<T>`, `Pick<T,…>`… are read as `T` for class fields (`TS_MEMBER_PRESERVING_TYPES`: `Partial`, `Readonly`, `Required`, `NonNullable`, `Pick`, `Omit`; 0.15.0); `Promise` is an `AWAITABLE_TYPES` entry, never a receiver type.
 - **Not applicable:** a `rust_types`-like wrapper table and implicit packages.
 - **`DYN_MODULE_LOADERS`** includes `require` (facts.rs:165).
 - **`--externals[=KINDS]`** (0.12.0) attributes every post-reconciliation stdlib/external site to a library and kind without changing any in-tree edge. Row: `crates/cgg/tests/externals.rs:132`.
@@ -414,7 +419,7 @@ dispatch: full, exports: none, test_tagging: none, max_confidence: medium
 
 - Intra-file single-candidate binds (fixtures f1, f5, f6, f10, f14).
 - Import-anchored calls: named, default, namespace, barrel, alias and `import =` imports (fixtures f2, f3, f8, f15).
-- Receivers typed by a parameter annotation, cast, assertion or `new` (fixtures f2, f16). This holds even when the type is imported rather than declared in the calling file (fixture f2 lines 11-13).
+- Receivers typed by a parameter annotation, cast, assertion, `new`, an annotated or constructed local in scope (WS23), or a typed `this.<field>` (0.15.0; fixture: `this.s.run()` → `Svc.run` high cross-file) (fixtures f2, f16). This holds even when the type is imported rather than declared in the calling file (fixture f2 lines 11-13).
 - Interface- and abstract-typed receivers binding to the declaration (fixture f4).
 - `super.m()` within one file (fixture f4, `Puppy.bark`).
 - The certainty rule for typed receivers in JS/TS is `in_caller_file` (cross_file.rs:4605-4606).
@@ -433,12 +438,12 @@ dispatch: full, exports: none, test_tagging: none, max_confidence: medium
 
 **What is wrongly `high`**
 
-- A parameter not shadowing an import (fixture f10: `p -> helper` `high`; still in 0.13.3, fixture f3).
+- A function-typed parameter not shadowing an imported function of its name in a bare call (fixture f10: `p -> helper` `high`; still at 0.15.1). A receiver through such a parameter (`function s(there: Svc2) { there.run() }`) binds the parameter's type correctly.
 - Fixed since 0.11.0: the lowercase-name heuristic is now `medium`, and unreachable-code edges are `medium` under `--dead-code`.
 
 **Mermaid.** Arrows with no `high` site get a leading `?` (fixture f9 mermaid output: `N4 -->|?2x| N0`).
 
-**Not applicable:** `weak_receiver_type`.
+`weak_receiver_type` marks heuristic and return-type receivers; they bind at `medium`.
 
 ## 15. Dynamic use & reflection
 
@@ -455,24 +460,24 @@ dispatch: full, exports: none, test_tagging: none, max_confidence: medium
 
 These were found while cataloguing. Each is cross-referenced to the section with its evidence.
 
-1. **Fields are not typed** (§05). Class fields, constructor parameter properties, return-type locals and chains, typed inline closures and generic bounds fall back to by-name fan-out (fixtures f2, f9, f16; f1/f4 in 0.13.3). Annotated and `new`-initialised locals are typed since WS23.
+1. **Return types are not applied** (§05). Return-type locals and chains (`const x = mk(); x.run(); mk().run()`), typed inline closures and generic bounds fall back to by-name fan-out (0.15.1 re-check). Class fields and constructor parameter properties are typed since 0.15.0, and annotated and `new`-initialised locals since WS23.
 2. **Object-literal arrow properties are not callables**, and namespace members lose their namespace qualifier, so `NS.f()` fails to resolve (fixture f8; f1 in 0.13.3). Class-field functions are methods since WS22.
-3. **JSX element names are not calls** (§03), so function components read as dead. Value positions (including JSX attributes) are references since WS26.
+3. ~~JSX element names are not calls~~: since 0.15.0 a JSX element naming a component is a call of it. Value positions (including JSX attributes) are references since WS26.
 4. **Two test callbacks on one line share a `handler_at_<line>` name** (§11, fixture f4).
 5. **Dead code is capped at `medium`, with no export roots** (§12). `export` is not a root and React `render` is not rooted.
-6. **Wrong `high` edge:** a parameter named like an import binds the import (fixture f10; f3 in 0.13.3). The lowercase type-name heuristic still overrides an `any` annotation, now at `medium`.
+6. **Wrong `high` edge (partly fixed):** a bare call through a function-typed parameter named like an imported function still binds the import at `high` (0.15.1 fixture: `function p(helper: () => void) { helper(); }` → `p -> helper`). A receiver through such a parameter binds the parameter's type (0.15.1). In the 0.15.1 re-check an `any`-annotated `svc.run()` fanned out by name at `medium`.
 7. **Missing call shapes** (§03): `obj['m']()`, `import()`, `f()()` and `.call`/`.apply` are not linked; a local function alias is a reference, not a call.
 8. **Detection** (§01): fixed in WS25; `ts-node` scripts are TypeScript.
-9. **Audit and exit-node inconsistency** (§04): calls bound through aliased imports (`import { a as b }` and barrel aliases) also remain in `external_calls`, and with `--include-external` gain a phantom `<external>::name` edge (fixtures f2, f3). A missing member of an in-tree namespace import (`lib.missing()`) surfaced as external `no-candidate-in-file` instead of `not-in-imported-module` (fixture f9; cause unverified).
+9. **Audit and exit-node inconsistency** (§04): calls bound through aliased imports (`import { a as b }` and barrel aliases) also remain in `external_calls`, and with `--include-external` gain a phantom `<external>::name` edge (fixtures f2, f3). A missing member of an in-tree namespace import (`lib.missing()`) surfaced as external `no-candidate-in-file` instead of `not-in-imported-module` (fixture f9; still at 0.15.1, `core.missing` → `<external>::core::missing`; cause unverified).
 10. **FFI** (§09): napi name-twin linking does not convert snake_case to camelCase.
-11. **Frameworks** (§10): 19 TypeScript rules (excluding the three test rules) are pure gaps, among them Next.js, Fastify, Koa, tRPC, GraphQL resolvers, Vue, Svelte and React function components. JavaScript-only rules (`express-gateway`, `meteor`, `polka`, `sails`) have no TypeScript twin.
+11. **Frameworks** (§10): Fastify, hapi, Remix, SvelteKit, Nuxt, Astro, AdonisJS, Feathers, Oak, `Bun.serve`, Vue and Svelte are pure gaps. Next.js file routes, tRPC procedures, GraphQL resolver maps (`graphql-resolvers`, also covering Yoga and Apollo maps) and Koa enumerate since 0.15.x, and React function components are reached as JSX calls. JavaScript-only rules (`express-gateway`, `meteor`, `polka`, `sails`) have no TypeScript twin.
 12. **JS/TS family.** It is not a language family (lang_family.rs:33 commented out). An un-imported bare call between `.ts` and `.js` files does not bind (fixture f15).
 13. **CHANGELOG follow-ups naming JS/TS:**
-    - "a JS/TS path alias is matched by path suffix, not read from `tsconfig` `paths` targets" (CHANGELOG.md:1324-1326).
-    - "a JS module that builds its exports at run time and an npm package the tree also has a directory named like … are refused as `not-in-imported-module` rather than external" (CHANGELOG.md:1321-1324).
+    - ~~"a JS/TS path alias is matched by path suffix, not read from `tsconfig` `paths` targets"~~ fixed in 0.11.1.
+    - "a JS module that builds its exports at run time and an npm package the tree also has a directory named like … are refused as `not-in-imported-module` rather than external" (CHANGELOG.md:1321-1324). The `next/headers` half is fixed (0.11.1); run-time-built exports remain.
     - "a JS/TS prop holding a bound action creator of the same name when the file does not import it" (CHANGELOG.md:1351-1352).
     - "TS `Log` matched by name" was reverted from `high` promotion (CHANGELOG.md:85).
-14. **No ignored tests.** `grep '#[ignore'` across `crates/` returns nothing.
+14. **Ignored tests**: none for TypeScript; the workspace's three `#[ignore]` tests are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`).
 
 ## Summary scorecard
 
@@ -482,15 +487,15 @@ These were found while cataloguing. Each is cross-referenced to the section with
 | 02 Callables extracted | partial | functions, methods, class-field functions, accessors, interface/abstract members, test callbacks; no namespace scoping, overload signatures or `declare` |
 | 03 Call-site forms | partial | bare/member/new/`super()`/casts/generics/optional chaining, arity, value refs, member-read aliases; no `obj['m']()`, `import()` |
 | 04 Imports & module resolution | full | ESM/CJS/`import =`, barrels, tsconfig/package/deno manifests, external refusal; audit residue for aliased imports |
-| 05 Type inference & receiver typing | partial | parameter annotations, casts, annotated and constructed locals; fields, return-typed locals and closures untyped |
+| 05 Type inference & receiver typing | partial | parameter annotations, casts, annotated and constructed locals, `this.` fields (0.15.0); return-typed locals and inline closures untyped |
 | 06 Inheritance, dispatch & overloading | partial | bases, super, interface dispatch, inheritance fan-out, `override` attribute, arity narrowing |
 | 07 Scoping & shadowing | partial | locals and lexical narrowing; a parameter does not shadow an import (wrong `high` edge) |
 | 08 Macros, preprocessor & codegen | n/a | no macros; decorators recorded as attributes and calls |
-| 09 FFI & cross-language links | partial | napi/wasm-bindgen name twins (no camelCase), protobuf rpc links; no markup |
-| 10 Frameworks & entry points | partial | 44 rules, 22 enumerate (Express, NestJS, Angular, cloud functions, …), 22 are gaps |
+| 09 FFI & cross-language links | partial | napi/wasm-bindgen name twins (no camelCase), protobuf rpc links, client/server channels (tRPC, GraphQL, HTTP, …; 0.15.1); no Angular 2+ markup |
+| 10 Frameworks & entry points | partial | 86 rules (0.15.1); most enumerate (Express, NestJS, Angular, Next.js, Koa, tRPC, GraphQL, cloud functions, …); 13 framework rows are gaps |
 | 11 Test harness entries | full | vitest/jest/mocha/node-test/playwright/js-test-globals harness nodes over `handler_at_*` callbacks |
 | 12 Dead-code analysis | partial | capped at `medium`; no export roots; override contract cap and unreachable regions work |
 | 13 Builtins & stdlib tables | partial | 594-name stdlib list plus null/maybe tables; no top types or cast tables |
-| 14 Confidence & certainty | partial | `high` for import-anchored and typed-receiver calls; one wrong-`high` class remains (parameter vs import) |
+| 14 Confidence & certainty | partial | `high` for import-anchored and typed-receiver calls (incl. `this.` fields); one wrong-`high` class remains (function-typed parameter vs import) |
 | 15 Dynamic use & reflection | minimal | only the `require` literal (module-load); no bracket/Reflect/import() screens |
 | 16 Known gaps & limitations | n/a | 14 items listed above |

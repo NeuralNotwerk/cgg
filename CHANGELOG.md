@@ -29,7 +29,7 @@ measured evidence and verified rules, by Vince Ovando (@cybersharkvin).
 
 ### Added
 
-- **Client-server links** (`dev_docs/client-server-links-2026-12.md`,
+- **Client-server links** (`dev_docs/frameworks/adding-detections.md`,
   `frameworks::channels`). Each protocol keys a client call and a server
   handler the same way, and a key matching more than five handlers links
   nothing.
@@ -139,7 +139,7 @@ in `clients_for`, precompiled gate regexes, allocation-free tree walks) are in
 ## [0.15.0] - 2026-12-03
 
 A coverage release that covers every item of the 2026-12-01 coverage work list
-(`dev_docs/coverage-work-items-2026-12-01.md`). It adds two languages,
+(test repos in `dev_docs/frameworks/regression-repos.md`). It adds two languages,
 **Salesforce Apex** and **procedural SQL**. It also reads view templates as code
 in their host language: JSP, Razor, HAML, ERB, EEx/HEEx/LEEx and Jinja/Django.
 It reads deployment and container configuration as entry points: SAM,

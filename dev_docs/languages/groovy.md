@@ -1,5 +1,7 @@
 # groovy
 
+> Re-checked against 0.15.1 (2026-12-04): properties get synthetic `getX`/`isX`/`setX` and common `groovy.transform` members are minted (0.15.0), `static {}`/instance `{}` blocks are `<clinit>`/`<instance-init>` callables, typed fields type their receivers (0.15.1), protobuf rpcs link to Groovy implementations, and `grails-quartz` and `hubitat` bring the rule count to 11.
+>
 > Revised 2026-11-30 for cgg 0.14.1: explicit type arguments, script fields after a modifier other than `final` and bodyless untyped methods now parse (vendored grammar refreshed to upstream PR #132). Revised 2026-11-25 against cgg 0.13.3: rewritten for the vendored dekobon grammar (constructors, traits, records, string-named methods, paren-less command calls, method pointers, arity, locals and call-result typing now work; Spock now enumerates). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Groovy plugin is `GroovyPlugin` in `crates/cgg-lang/src/plugins/groovy.rs` (954 lines, 13 inline tests), registered at `crates/cgg-lang/src/plugins.rs:150`. It parses `.groovy` and `.gradle` files (groovy.rs:35-37) with the dekobon/tree-sitter-groovy grammar vendored in `crates/cgg-lang/vendor/groovy` (issue #11; provenance, fork commit and refresh steps in `vendor/groovy/PROVENANCE.md`). `crates/cgg-lang/build.rs:55-64` compiles its `parser.c` and `scanner.c`, with the C symbols renamed `tree_sitter_groovy_dekobon*`; the plugin binds `tree_sitter_groovy_dekobon` through `LanguageFn` (groovy.rs:15-26). The old `tree-sitter-groovy` 0.1 crate and the `groovy_rewrite.rs` source-rewrite layer are gone. `crates/cgg-lang/src/plugins/groovy_next.rs` (test-only) pins the shapes the old crate rejected.
@@ -59,13 +61,15 @@ Supported shapes (fixture f1 unless stated):
 - **Annotations on a method**: recorded by `attrs::collect_with_preceding` (groovy.rs:295).
 - **Base types**: the enclosing type's `extends`/`implements` are copied onto every member's `DefRecord::base_types` (groovy.rs:162, 283).
 - **Overloads**: same-file definitions with one qualified name are separate records and one callee (§06).
+- **Initializer blocks** (0.15.0): a class's `static { }` and instance `{ }` blocks are callables `<clinit>` and `<instance-init>`, and lifecycle roots (fixture: `m.Person.<clinit> -> m.Person.boot` high).
+- **Properties** (0.15.0): a field with no access modifier gets synthetic `getX`/`isX`/`setX` callables (`derive:groovy.property`, `plugins/generated.rs`), and `groovy.transform` annotations their generated members (§08). Fixture: `U.u -> m.Person.getName` high.
 
 Not supported, or partial:
 
 - **Closures** are never callables. Calls inside a closure belong to the enclosing method (test `a_closure_body_still_yields_its_calls`). A closure-valued field `def lam = { x -> x * 2 }` is no node, but no longer swallows the members after it (f1: both constructors and `init` follow it and are extracted).
 - **Script top level and `.gradle` bodies** have no synthetic callable. Calls there are `no-enclosing-callable` (f1 line 71 `scriptFn(1)`; f5 line 6 `tasks.register("x") { doLast { helperFn() } }`).
 - **Anonymous class bodies**: `new Runnable() { void run() { init() } }` is named under the enclosing class (`com.ex.Circle.run` at f1 line 59, a second `run`). `object_creation_expression` pushes no scope.
-- **Properties and fields** are not callables, and no `class_fields` or `FileFacts::classes` (`ClassDecl`) records are written; the hierarchy comes only from members' `base_types`, so a type with no members contributes no bases.
+- **Fields** themselves are not callables, and no `FileFacts::classes` (`ClassDecl`) records are written; the hierarchy comes only from members' `base_types`, so a type with no members contributes no bases. Since 0.15.1 typed fields are recorded as `this.<field>` local types of the class's methods (`record_member_fields`, §05).
 - **Class-level annotations** are not recorded: there is no type DefRecord.
 
 ## 03. Call-site forms
@@ -127,7 +131,7 @@ Supported:
 Not supported, or partial:
 
 - **Typed and constructed locals** `Dog d1 = new Dog()`, `def d2 = new Dog()`, `var d3 = new Dog()`: not typed; `d1.speak()` fans out medium to `Dog.speak` and `Cat.speak` (f2 lines 13, 15, 17). With a single same-named method in the tree the site is refused as `candidates-in-other-files` instead (f3 line 5; Java does the same, f3j).
-- **Typed fields** (`Dog pet; pet.speak()`, `this.pet.speak()`): medium fan-out (f2 lines 21, 22).
+- **Typed fields** (0.15.1): `pet.speak()` and `this.pet.speak()` bind the field's class (high; audit fixture `fx/field/groovy`). At 0.14.1 they were a medium fan-out (f2 lines 21, 22).
 - **Typed closure parameters** `{ Dog d -> d.speak() }`: medium fan-out (f2 line 24); `closure_types.rs` has no groovy case.
 - **Implicit and delegate receivers** (`with {}`, `tap {}`, Gradle DSL, Spock blocks): none.
 
@@ -161,18 +165,20 @@ Not supported, or partial:
 ## 08. Macros, preprocessor & codegen
 
 - **Not applicable**: Groovy has no textual macros or preprocessor.
-- **AST transformations** are compile-time codegen, and none are modelled. No generated callables are minted, and no `macro:<name>` tag is used. Examples:
-  - `@Canonical`, `@TupleConstructor`, `@Builder`, `@Delegate`, `@Immutable`, `@Singleton`, `@Lazy`;
-  - Spock's feature-method rewriting;
-  - Grails GORM dynamic finders (`Book.findByTitle`).
-- **Calls to generated members** (`Book.builder()`, `findAllByX`) find no candidate, or bind by name. Not fixture-tested: unverified beyond the absence of any code path.
+- **AST transformations** are compile-time codegen. Since 0.15.0 `plugins/generated.rs` mints, as synthetic `derive:` callables:
+  - property accessors (`getX`/`isX`/`setX` for a field with no access modifier, `derive:groovy.property`);
+  - `@Canonical`/`@TupleConstructor`/`@Immutable`/`@MapConstructor` constructors;
+  - `@ToString`, `@EqualsAndHashCode` and `@Builder` members.
+  - Audit fixture `fx/m08/groovy`: `p.getName()`, `p.setName()` and `P.builder()` bind high.
+- **Not modelled**: `@Delegate`, `@Singleton`, `@Lazy`, Spock's feature-method rewriting and Grails GORM dynamic finders (`Book.findByTitle`). Calls to them find no candidate, or bind by name. No `macro:<name>` tag is used.
 - **`name_mentions`**: never written by groovy.rs.
 
 ## 09. FFI & cross-language links
 
 - **`ffi::link_ffi`**: no Groovy coverage (no `groovy` in crates/cgg-resolve/src/ffi.rs). JNI is Java-side only.
-- **JVM interop**: Groovy calling Java, Kotlin or Scala classes in the same tree is **not linked**. The family row is commented out (lang_family.rs:32), and qualified-name fallback across the JVM family is disabled.
-- **Descriptor links** (protobuf rpc → host): no `groovy` in descriptor.rs.
+- **JVM interop**: Groovy calling Java, Kotlin or Scala classes in the same tree is **not linked**. The family row is commented out (crates/cgg-core/src/lang_family.rs:31), and qualified-name fallback across the JVM family is disabled.
+- **Descriptor links** are host-agnostic: a proto rpc links to a Groovy method whose class or base names the service (low). Fixture (0.15.1): `Greeter.SayHello -> GreeterImpl.sayHello` (`descriptor:grpc`, resolver `descriptor-linker`).
+- **Client/server links**: Groovy has no HTTP, gRPC-stub or channel collectors.
 - **Markup code-behind**: not applicable. `markup.rs` is C#-only.
 
 ## 10. Frameworks & entry points
@@ -189,6 +195,8 @@ Framework rules match `rule.language == f.language` exactly (cgg-resolve/src/fra
 | `spock` | 6020 | test | detect `spock.lang` / `spock.util` / `spock.mock`; attribute `string-named`; `base_types` `Specification`; methods `setup`, `cleanup`, `setupSpec`, `cleanupSpec` | yes | enumerates (f6, 0.13.3): `<framework-entry>::test::spock` → `FooSpec.setup`, `FooSpec.it computes` |
 | `grails` | 6040 | network | detect `grails.artefact`, `grails.gorm`, `grails.web`, `grails.plugins`, `grails.boot`, `grails.converters`, `org.grails`; **no matchers** | yes | `seen_no_rules`; `BookController.index` reported dead (medium) |
 | `jenkins-pipeline` | 6065 | cli | detect `hudson`, `jenkins.model`, `jenkins.util`, `org.jenkinsci.plugins`, `com.cloudbees.groovy.cps`; **no matchers** | yes | not run; Jenkinsfile is not even detected (f5) |
+| `grails-quartz` | — | schedule | detect `org.quartz` / `grails.plugins.quartz`; method `execute` | yes | 0.14.0; fixture `<framework-entry>::schedule::grails-quartz::MyJob.execute` |
+| `hubitat` | — | lifecycle | no detect; methods `installed`, `updated`, `parse`, …; method-name/path gated | **no** (root mark) | 0.14.0 |
 | `gradle-task-annotations` | 10692 | lifecycle | detect `org.gradle`; attributes `TaskAction`, `Input`, `InputFile`, `InputFiles`, `InputDirectory`, `OutputFile`, `OutputFiles`, `OutputDirectory`, `OutputDirectories`, `Nested`, `Classpath`, `Mutate`, `Model`, `Defaults`, `Finalize`, `Validate` | **no** (root mark) | recognised; `MyTask.doIt` root `gradle-task-annotations:attribute` |
 
 Further evidence:
@@ -215,7 +223,7 @@ Visibility entries and registrar verbs: none. The plugin records no visibility a
 
 Not supported:
 
-- Grails controllers, interceptors, TagLibs and GORM hooks;
+- Grails controllers, interceptors, TagLibs and GORM hooks (Grails Quartz jobs are covered, `grails-quartz`);
 - Jenkins declarative and scripted pipelines and shared-library `vars/*.groovy` `call`;
 - Gradle closures (`doLast`, `doFirst`, `task x {}`, `tasks.register`);
 - Spring Boot (`@RestController`, `@Component`), Micronaut and Ratpack in Groovy files (no groovy rules);
@@ -254,6 +262,8 @@ Root kinds observed for Groovy:
 - `builtin:test-attr`: `@Test`.
 - `framework:test-harness` and `framework:entry-node`: Spock (f6).
 - `framework:rule`: `gradle-task-annotations:attribute`, `gradle-plugin:base-type`.
+- `builtin:lifecycle`: `<clinit>`/`<instance-init>` initializer blocks (0.15.0; `LIFECYCLE` row `("groovy", &["<clinit>", "<instance-init>"])`).
+- Groovy properties and `groovy.transform` members are synthetic `derive:` nodes, never findings (fixture: `MyJob.getTriggers`/`setTriggers`).
 - `toplevel:invocation`: a callee called from a site with no enclosing callable (script top level, `.gradle` bodies).
 - **Value references**: `def p = this.&reflected` keeps `App.reflected` live (f6). A method pointer outside any callable credits only its own file's same-named callables, and only through `this` (`FILE_SCOPED_VALUE_REF_LANGS`, deadcode/roots.rs:1369, 1388).
 
@@ -302,7 +312,7 @@ What forces **medium**:
 - `super.m()`: always (`super_owner_may_be_anonymous`, cross_file.rs:5225-5227);
 - weak call-result types for `def x = make()` and untyped fields (type_hints.rs:1066; f2 lines 19, 23);
 - overload sets where more than one overload survives;
-- by-name fan-out for typed locals, fields, closure parameters and bare inherited names (f2, f1 line 40);
+- by-name fan-out for typed locals, closure parameters and bare inherited names (f2, f1 line 40; fields are typed since 0.15.1);
 - calls under a wildcard import (f4).
 
 **Low**: inheritance dispatch edges and framework-entry edges.
@@ -324,15 +334,17 @@ What forces **medium**:
 
 1. **Closures are never callables**, and script, `.gradle`, Jenkinsfile bodies have no enclosing callable: their calls are `no-enclosing-callable` (f1, f5).
 2. **Imports**: `as` aliases are recorded but not read by the JVM import arm; wildcard `.*` imports are recorded without the `*`; default imports are not modelled; no `FileFacts::packages`; no `external-module` refusal, which produced a wrong medium edge to an unrelated workspace method (f1 line 48).
-3. **Typing**: parameters, constructions, casts (`(T)` and `as`), declared return types and call-result locals (weak) only. Typed locals (`Dog d = …`, `def d = new Dog()`), typed fields and closure parameters are untyped (f2). No delegate typing.
+3. **Typing**: parameters, constructions, casts (`(T)` and `as`), declared return types and call-result locals (weak) only. Typed locals (`Dog d = …`, `def d = new Dog()`) and closure parameters are untyped (f2; still at 0.15.1). Typed fields bind since 0.15.1. No delegate typing.
 4. **Bare calls ignore class scope**: they fan out to unrelated classes (f1 line 40), bind high to an unrelated same-file class's method (f7 line 8), and do not prefer the caller's own class (f7 line 9).
 5. **No `overrides_below`** for typed receivers, and `super` is always medium.
 6. **No JVM-family linking** (lang_family.rs:32 commented out).
-7. **Unmodelled constructs**: anonymous class methods are named under the enclosing class; trait composition, AST-transform codegen, GORM dynamic finders and `metaClass` are not modelled.
+7. **Unmodelled constructs**: anonymous class methods are named under the enclosing class; trait composition, GORM dynamic finders and `metaClass` are not modelled (properties and common `groovy.transform` members are synthetic callables since 0.15.0).
 8. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
 9. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
 10. **Construction of a class with no declared constructor** leaves an unresolved `no-candidate-in-file` record (f1 line 44 `new Lib()`, f2 lines 8, 12, 14, 16, f6 line 3); Java leaves none for the same shape (f10).
-11. **Stale rule prose**: the `gradle-task` and `grails` gap strings (rules.rs:5999, 6061) still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`.
+11. **Stale rule prose**: the `gradle-task` and `grails` gap strings (rules.rs:5999, 6061) still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`. The prose is more wrong than before: `gradle-task-annotations` and `gradle-plugin` now root what it calls invisible.
+
+Ignored tests: none for Groovy; the workspace's three `#[ignore]` tests are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`).
 
 The plugin's 13 inline tests (groovy.rs:594-954) cover method pointers, string-named methods, packages, every call form, continued chains, imports, closures, script functions, empty and malformed input, `abstract` tagging, constructors and call-result locals; `groovy_next.rs` pins the grammar's shapes.
 
@@ -342,17 +354,17 @@ The plugin's 13 inline tests (groovy.rs:594-954) cover method pointers, string-n
 |---|---|---|
 | 01 Detection & parsing | partial | `.groovy`/`.gradle` only; no shebang, `.gvy`/`.gsh` or Jenkinsfile; vendored dekobon grammar parses idiomatic Groovy, explicit type arguments included |
 | 02 Callables extracted | good | methods, constructors, traits, records, annotation types, string-named and script methods; no closures or script body; anonymous classes mis-scoped |
-| 03 Call-site forms | good | parenthesised and command calls, constructions, `this(…)`/`super(…)`, `?.`/`*.`, quoted names, method pointers, arity; no operators, closure-variable calls or type-argument calls |
+| 03 Call-site forms | good | parenthesised and command calls, constructions, `this(…)`/`super(…)`, `?.`/`*.`, quoted names, method pointers, arity, explicit type arguments; no operators or closure-variable calls |
 | 04 Imports & module resolution | partial | single and static imports work; `as` aliases and wildcards broken; no packages, external-module refusal or JVM family |
-| 05 Type inference & receiver typing | partial | parameters, `new`, `(T)`/`as` casts, declared return types, weak call-result locals; no typed locals, fields or closure parameters |
+| 05 Type inference & receiver typing | partial | parameters, `new`, `(T)`/`as` casts, declared return types, weak call-result locals, fields (0.15.1); no typed locals or closure parameters |
 | 06 Inheritance, dispatch & overloading | partial | bases recorded; arity narrowing; inheritance fan-out; `super` always medium; bare calls unscoped; no `overrides_below` |
 | 07 Scoping & shadowing | good | `locals::collect_groovy` parameters, closures, locals; `shadowed-by-local`; no class scoping of bare calls |
-| 08 Macros, preprocessor & codegen | n/a | no macros; AST transforms and GORM codegen not modelled |
-| 09 FFI & cross-language links | none | no FFI or descriptor links; Groovy↔Java family disabled |
-| 10 Frameworks & entry points | partial | 9 groovy rules; 6 enumerate (aws-lambda, azure-functions, gcp-functions, gradle-plugin, gradle-task-annotations, spock); grails, jenkins and gradle-task are detection only |
+| 08 Macros, preprocessor & codegen | partial | no macros; properties and common `groovy.transform` members synthesised (0.15.0); GORM codegen not modelled |
+| 09 FFI & cross-language links | minimal | proto rpc → Groovy impl only; no FFI; no HTTP/gRPC-stub/channel collectors; Groovy↔Java family disabled |
+| 10 Frameworks & entry points | partial | 11 groovy rules; 8 enumerate (aws-lambda, azure-functions, gcp-functions, gradle-plugin, gradle-task-annotations, spock, grails-quartz, hubitat); grails, jenkins and gradle-task are detection only |
 | 11 Test harness entries | partial | Spock features and fixtures enumerate; `@Test` via generic root only; no `testFoo` convention |
 | 12 Dead-code analysis | minimal | class degraded, max medium; value references and attributes full; no visibility or reflection screen |
 | 13 Builtins & stdlib tables | partial | `groovy.txt` with 339 names; `TOP_TYPES` `Object`; default imports not modelled |
 | 14 Confidence & certainty | partial | high for typed parameters, casts, `new`, imports, return types and arity; false highs for bare same-file names across classes |
 | 15 Dynamic use & reflection | none | no dynuse; `invokeMethod` and `methodMissing` invisible |
-| 16 Known gaps & limitations | n/a | 12 items above; biggest are closures/script bodies, import aliases/wildcards, typed locals and bare-call class scope |
+| 16 Known gaps & limitations | n/a | 11 items above; biggest are closures/script bodies, import aliases/wildcards, typed locals and bare-call class scope |

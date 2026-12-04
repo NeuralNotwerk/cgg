@@ -1,6 +1,6 @@
 # dart
 
-> Revised 2026-11-25 against cgg 0.13.3: tear-offs are value references (WS26), `@override` is recorded (WS20), body constructors bind cross-file, `var x = f()` locals take `f`'s declared return type (WS23), member-read aliases and `--property-edges` getters are new, and local functions are still not callables. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): typed fields type receivers (0.15.1), arrow-closure body calls are calls and mixin `on`/`with` clauses are bases (0.14.0), Flutter method channels, HTTP/gRPC/Socket.IO/STOMP clients and proto rpcs link across languages, and dart_frog, package:args, GetX, Riverpod and Equatable rules enumerate or root. Revised 2026-11-25 against cgg 0.13.3: tear-offs are value references (WS26), `@override` is recorded (WS20), body constructors bind cross-file, `var x = f()` locals take `f`'s declared return type (WS23), member-read aliases and `--property-edges` getters are new, and local functions are still not callables. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Dart plugin is `DartPlugin` in `crates/cgg-lang/src/plugins/dart.rs` (1,060 lines including inline tests). It parses `.dart` files with the crates.io grammar `tree-sitter-dart` 0.2 (`Cargo.toml:100`, `crates/cgg-lang/Cargo.toml:38`; `tree_sitter_dart::LANGUAGE`, dart.rs:21-23). Nothing is vendored. It is registered at `crates/cgg-lang/src/plugins.rs:140`.
 
@@ -47,7 +47,7 @@ Fixtures cited below live under `<scratch>/parity/dart/` (f1 … f12). Each was 
   - The generic rule still applies: locals are not collected when a line exceeds 2,000 bytes (`MINIFIED_LINE_BYTES`, cgg/src/lib.rs:159).
   - The walker's minified-file heuristic covers only js/mjs/cjs/css (`cgg-walk/src/lib.rs` `MINIFIABLE_EXTS`).
 - **Built-in directory deny list hits Dart conventions**:
-  - **`bin/` is in `BUILTIN_DENY_DIRS`** (`cgg-walk/src/lib.rs:57`), so Dart's conventional executable directory (`bin/main.dart`) is never analyzed.
+  - **`bin/` is in `BUILTIN_DENY_DIRS`** (`cgg-walk/src/lib.rs:57`), so Dart's conventional executable directory (`bin/main.dart`) is not analyzed unless the run passes `--allow-dir bin` (0.13.0).
     - Fixture f2 audit: `file_skipped ./bin/main.dart {'kind': 'builtin', 'detail': 'bin'}`.
     - The same file copied to `cli/` was analyzed.
   - `build/` is denied too (lib.rs:56); that is correct for Flutter build output.
@@ -59,7 +59,7 @@ Fixtures cited below live under `<scratch>/parity/dart/` (f1 … f12). Each was 
 
 ## 02. Callables extracted
 
-Qualified names are `<Class>::<name>`, joined with `::` (dart.rs:70-76). Only `class_declaration` and `mixin_declaration` push scope (dart.rs:82-99). Library names and file paths are **not** part of the qualified name. Every definition records `base_types` from the innermost enclosing class (dart.rs:268), `signature_hint` (dart.rs:265), and empty `visibility` and `attributes` (dart.rs:266-267).
+Qualified names are `<Class>::<name>`, joined with `::` (dart.rs:70-76). Only `class_declaration` and `mixin_declaration` push scope (dart.rs:82-99). Library names and file paths are **not** part of the qualified name. Every definition records `base_types` from the innermost enclosing class (dart.rs:268), `signature_hint` (dart.rs:265), empty `visibility`, and `attributes` holding only `abstract`/`@override` (dart.rs:266-267; see below).
 
 Supported shapes:
 
@@ -121,6 +121,7 @@ Supported shapes:
 - **Cast receiver** `(s as Square).shout()`. `type_cast_expression` is peeled (receiver.rs:185-189). f1 L59 → `Loud::shout` high (inherited via mixin).
 - **`await` receiver** `(await f).m()` is peeled through the unary/await wrapper (receiver.rs:86-100). Unverified by fixture.
 - **Expression-bodied closure** `xs.forEach((x) => x.run())`. The grammar reads it as `((x) => x).run()`; `closure_body_receiver` (dart.rs:519-533) makes the receiver `x`. Test `a_call_in_an_expression_bodied_closure_is_on_the_body_value`.
+- **Arrow-closure body call** `onPressed: () => _save()`, which the grammar reads as `(() => _save)()`, is a call of `_save` (`closure_body_receiver`; test `an_arrow_closure_body_call_is_a_call`; 0.14.0). Fixture 0.15.1: `var cb = () => save();` gives `use → save` high.
 - **Unnamed constructor call** `Square(2)`, `K(1)`. It is recorded as a bare call named `Square`.
   - It binds only when a `K::K` body-constructor exists **in the same file**: f3 L18 `makeK → K::K` high (intra-file).
   - Cross-file, a body constructor now binds too: on 0.13.3, `final k = K(1);` in `b.dart` importing `a.dart` (which declares `K(int x) { … }`) gives `W::a → K::K` high, `cross-file:imports` (`<scratch>/lang-docs/dart/f2`). `constructor_names` still has no Dart entry (cross_file.rs:389-399).
@@ -210,14 +211,17 @@ Not supported (fixture f10, every case fanned out at medium over `Foo::go` + `Ba
 
 - **Annotated locals** `Foo typed = Foo(); typed.go();` (L9).
 - **`var`/`final` locals from a construction** `var inferred = Foo(); inferred.go();` (L11).
-- **Fields** `Foo field = Foo(); … field.go();` (L14), and `late Bar other; other.go();` (L15).
-- **Nullable locals** `Bar? nb; nb?.go();` (L19).
+- **Nullable locals** `Bar? nb; nb?.go();` (L19). (A nullable *field* `Foo? maybe; maybe?.m()` is typed since 0.15.1.)
 - **Method return types in chains** `p.self().go()` (L17). Re-checked on 0.13.3: still medium over `Foo::go` + `Bar::go`.
-- Evidence: the Dart plugin writes no `class_fields`, and the only `local_types` it writes are bare-call results (below). Re-checked on 0.13.3 (`<scratch>/lang-docs/dart/f1`): `Foo typed = Foo()`, `var inferred = Foo()`, the field `field` and `Foo? nb` all still fan out at medium.
+- Evidence: the only `local_types` the Dart plugin writes for locals are bare-call results (below). Re-checked on 0.15.1: `Foo typed = Foo()`, `var inferred = Foo()` and `Foo? nb` all still fan out at medium over `Foo::go` + `Bar::go`. Fields are typed since 0.15.1 (below).
+
+Supported since 0.15.1:
+
+- **Fields**: a typed field types `field.go()` and `this.field.go()` in its class's own methods (`plugins::record_member_fields`, prefix `this.`; `bare_name_reaches_field`, so a bare `field.go()` reads the field when no local or parameter binds the name). `late` and nullable fields included. Fixture 0.15.1: `zq.m()` and `this.zq.m()` → `A::m` high; `final Svc s = Svc();` field, `s.run()` → `Svc.run` high.
 
 Supported since 0.11.1 (WS23):
 
-- **Locals from a bare call's declared return type** `final fromFn = mk(); fromFn.go();`. The plugin records `fromFn` as `mk()` (dart.rs:136-160); Dart is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4006), so the type in front of `mk`'s name types the local, when every definition of `mk` agrees and `mk` is not imported. `void`, `Object`, `Future<T>`/`FutureOr<T>`/`Stream<T>` (`AWAITABLE_TYPES`, stdlib.rs:654) and one-letter types type nothing (test `ret("dart", "Future<Tool> load() async") == None`, type_hints.rs:4535). 0.13.3 fixture f1: `Holder::use → Foo::go` high. The same declared type types a bare-call receiver (`mk().go()`).
+- **Locals from a bare call's declared return type** `final fromFn = mk(); fromFn.go();`. The plugin records `fromFn` as `mk()` (dart.rs:136-160); Dart is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4006), so the type in front of `mk`'s name types the local, when every definition of `mk` agrees and `mk` is not imported. `void`, `Object`, `Future<T>`/`FutureOr<T>`/`Stream<T>` (`AWAITABLE_TYPES`, stdlib.rs:887) and one-letter types type nothing (test `ret("dart", "Future<Tool> load() async") == None`, type_hints.rs:4535). 0.13.3 fixture f1: `Holder::use → Foo::go` high. The same declared type types a bare-call receiver (`mk().go()`).
 - **Implicit receivers**: not applicable. `settle_implicit_receivers` is Kotlin-only (type_hints.rs:1388).
 - **Weak receiver types** (`RefRecord::weak_receiver_type`): never set by Dart (dart.rs:508-515).
 
@@ -226,6 +230,7 @@ Supported since 0.11.1 (WS23):
 Supported:
 
 - **Base records**: `extends A with M implements I` puts all three on each member's `base_types` (dart.rs:89, 268; `attrs::base_types`, `split_type_list` splits on ` with `, attrs.rs:283-285). Test `abstract_members_are_declarations_and_supertypes_are_bases` asserts `["Shape", "M", "I"]`.
+  - Since 0.14.0 `mixin M on Base`, `with`-only and multi-line `with` clauses record bases too (commit `4c3e0748`).
 - **Inherited member through a typed receiver**: `(s as Square).shout()` → `Loud::shout` high, via the mixin (f1 L59).
 - **Bare call to an inherited member** `inherited()` in `class Child extends Base` → `Base::inherited` high, cross-file (f2 L15).
   - `bare_call_reaches` for Dart: a bare call reaches top-level functions or members of the caller's class and its ancestors only (cross_file.rs:4141-4153).
@@ -241,7 +246,6 @@ Not supported, or partial:
 - **Extension methods** `extension SquareExt on Square { void ext() {} }`: there is no extension index (unlike C# step 4d or Kotlin step 0b). The extension's `on` type is not recorded, and its members have no owner (§02). On 0.11.0 `made.ext()` bound by name at medium (f1 L64); on 0.13.3 a call through a `Square`-typed parameter is refused instead (`candidates-in-other-files`, although the candidate is in the same file; `<scratch>/lang-docs/dart/f1`).
 - **Overloads and arity**: not applicable; Dart has no overloading. `OVERLOAD_ARITY_LANGS` excludes Dart (type_hints.rs:2357).
 - **`member_of_calling_class` / `overrides_below`**: these are the Java/C# paths. Dart uses `bare_call_reaches` instead. No override-below handling was found for Dart (unverified beyond grep).
-- **Mixin `on` constraints** (`mixin M on Base`): unverified whether `on` types become bases.
 - **Interface `implements` of an external type** (`implements Comparable<Square>`) gives no contract evidence (§12).
 - **Inheritance edges for mixin/enum/extension members**: enum and extension members have no owner, so they cannot take part.
 
@@ -270,13 +274,15 @@ Not supported, or partial:
 
 ## 09. FFI & cross-language links
 
-- **`ffi::link_ffi`**: no Dart coverage. grep finds no `dart` in `crates/cgg-resolve/src/ffi.rs`. `dart:ffi` (`DynamicLibrary.lookupFunction`, `@Native`) and Flutter platform channels (`MethodChannel.invokeMethod`) produce no cross-language edges.
-- **Descriptor links**: there is no Protobuf → Dart host link. grep finds no `dart` in `descriptor.rs`. Generated `*.pb.dart` / `*.pbgrpc.dart` are analyzed as plain Dart.
+- **`ffi::link_ffi`**: no Dart coverage. grep finds no `dart` in `crates/cgg-resolve/src/ffi.rs`. `dart:ffi` (`DynamicLibrary.lookupFunction`, `@Native`) produces no edges (fixture 0.15.1: `lookupFunction('native_add')` no edge).
+- **Flutter method channels** (0.15.1, `cgg_lang::bridges::flutter`, Dart/Kotlin/Java/Swift/ObjC/C++): `MethodChannel.invokeMethod` links both ways, keyed `channel#method` (`dispatch`, `low`; test `flutter_method_channels_link_both_directions_across_platforms`). Fixture 0.15.1: `P::level -> x.MainActivity.configure` (`flutter-method-channel`, low) plus the entry `<framework-entry>::ffi::flutter-method-channel::samples/battery#getBatteryLevel`. Observed: a class-field channel linked, while a top-level `const platform = MethodChannel(…)` did not in one fixture (another audit fixture linked it), so the condition is unsettled.
+- **Other client→server links** (0.15.1, `dispatch`, `low`, resolver `channel`): Dart HTTP clients (`package:http`, `dio`) reach `network` routes in any language by method and path (fixture: `fetchUsers -> s.Ctl.users`, `http`); gRPC stubs, the Socket.IO client and `stomp_dart_client` sends are keyed likewise.
+- **Descriptor links**: the proto linker is host-agnostic: a proto rpc links to a Dart method whose class or base names the service (`low`; fixture: `Greeter.SayHello -> GreeterService::sayHello`). Generated `*.pb*.dart` files are never targets (`GRPC_GENERATED_FILE_MARKERS`).
 - **Markup code-behind**: none. `markup.rs` serves C# only.
 
 ## 10. Frameworks & entry points
 
-Every rule whose `language` is `"dart"` lives in `crates/cgg-core/src/frameworks/rules.rs:5724-5820`. None names Dart in a multi-language list. **None enumerates entries**: all have empty `attributes`, `registrars`, `base_types` and `methods`, and each carries a `gap` string shown in the coverage table under "seen, no rules".
+Ten rules have `language: "dart"` (`crates/cgg-core/src/frameworks/rules.rs:11796-12034` at 0.15.1). None names Dart in a multi-language list. The first five are detection-only: empty `attributes`, `registrars`, `base_types` and `methods`, and a `gap` string shown in the coverage table under "seen, no rules". The five added in 0.14.0 enumerate or root by base type and method name.
 
 | rule id | kind | detect (import prefix) | node | what it does |
 |---|---|---|---|---|
@@ -285,12 +291,17 @@ Every rule whose `language` is `"dart"` lives in `crates/cgg-core/src/frameworks
 | `dart-main` | Cli | `dart`, `package:flutter`, `package:flame` | false | Detection only. Any `dart:` import triggers it; f1 shows "dart-main — found in 1 file(s), entries NOT enumerated" (rules.rs:5436-5452). |
 | `flutter-test` | Test | `package:flutter_test`, `package:test`, `package:test_api`, `package:flame_test`, `package:integration_test` | true | No entries. The gap says the plugin records no value or closure arguments; since WS26 it records tear-offs under `--reference-edges`/`--dead-code`, but there are still no registrar verbs, so the rule enumerates nothing. |
 | `shelf` | Network | `package:shelf`, `package:shelf_router`, `package:shelf_static`, `package:shelf_io` | true | No entries. The gap says handler values are invisible; they are now value references under `--dead-code`, so a handler passed by name is no longer unreferenced, but no route entry is minted. |
+| `equatable` | Lifecycle | `package:equatable` | false | Root marks: `props`, `stringify` on `Equatable`/`EquatableMixin` subclasses. |
+| `getx` | Lifecycle | `package:get` | false | Root marks: `onInit`, `onReady`, `onClose`, `dependencies`, the middleware hooks and the app-lifecycle callbacks on `GetxController`/`GetxService`/`Bindings`/`GetMiddleware`/… subclasses. Fixture 0.15.1: `Ctl::onInit` rooted `getx:base-type`. |
+| `riverpod` | Lifecycle | `package:riverpod`, `package:flutter_riverpod`, `package:hooks_riverpod`, `package:riverpod_annotation` | false | Root marks: `build`, `createState`, `initState`, `dispose`, … and the `ProviderObserver` hooks on `Notifier`/`AsyncNotifier`/`ConsumerWidget`/`ConsumerState`/… subclasses. |
+| `dart-frog` | Network | `package:dart_frog` | true | Entries for `onRequest`/`middleware`, routed by the file's path under `routes/` (`path_route_dir`, rules.rs:28106). Fixture 0.15.1: `<framework-entry>::network::dart-frog::/ -> onRequest`. |
+| `dart-args` | Cli | `package:args` | true | Entries for `run` on `Command` subclasses. Fixture 0.15.1: `<framework-entry>::cli::dart-args::Cmd::run`. |
 
-- Fixture f2 coverage output: `recognised (none)`; `seen, no rules: dart-main, flutter, flutter-test`.
-- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and `visibility_entries_for` have no Dart entries (grep in rules.rs finds `dart` only at 5404-5478).
+- Fixture f2 coverage output: `recognised (none)`; `seen, no rules: dart-main, flutter, flutter-test`. A 0.15.1 fixture using the newer packages reports `recognised: dart-args, dart-frog, getx`.
+- `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and `visibility_entries_for` have no Dart entries. The one Dart helper-table row is `path_route_dir("dart-frog", "dart") = "routes"` (rules.rs:28106).
 - **Registrar verbs**: none; the plugin reads only `ExtractCtx::reference_sites`.
-- **Framework-entry nodes**: none are ever minted for Dart (f2 has no `<framework-entry>` callables).
-- Benchmark corpus: `dart-flame` (scripts/benchmark.sh:77), and `APPS` entries `app-dartpad-shelf`, `dart-flame` and `dart-flutter` (benchmark.sh:301, 360-361). The README benchmark row reads `flame | dart | 1,591 | 9 | 0%` (README.md:1329). The 9 edges predate the method-span fix (CHANGELOG lines 819-820), so the row is stale per the user's memory note on README staleness; unverified against a fresh run.
+- **Framework-entry nodes**: `dart-frog` and `dart-args` mint them (0.14.0); the other rules mint none (f2 has no `<framework-entry>` callables).
+- Benchmark corpus: `dart-flame` (scripts/benchmark.sh:77), and `APPS` entries `app-dartpad-shelf`, `dart-flame` and `dart-flutter` (benchmark.sh:301, 360-361). The README benchmark row now reads `| flame | dart | 2,480 | 1,793 | 56% | 100ms |` (README.md:2191 at 0.15.1); benchmark.sh lines 79, 303, 405-406.
 
 ## 11. Test harness entries
 
@@ -311,7 +322,7 @@ Every rule whose `language` is `"dart"` lives in `crates/cgg-core/src/frameworks
 - **Roots**:
   - `builtin:main` program entry for every `main` (f1, f2), including test files' `main`.
   - `builtin:lifecycle` from `CONVENTIONAL_METHODS` (`initialize`, `to_s`, `toString`, `equals`, `hashCode`, `Dispose`, `describe`; roots.rs:101-111), which applies to every language. f1 rooted `Shape::describe`.
-  - Dart has **no `LIFECYCLE` entry** (roots.rs:96-150), so Flutter `build`/`initState`/`dispose` and Flame `onLoad`/`update` are not roots. f2: `MyWidget::build` was reported `never-referenced` (medium).
+  - Dart has **no `LIFECYCLE` entry** (roots.rs:96-150), so plain Flutter `build`/`initState`/`dispose` and Flame `onLoad`/`update` are not roots. f2: `MyWidget::build` was reported `never-referenced` (medium; re-confirmed at 0.15.1). Since 0.14.0 the `riverpod` rule roots `build`/`initState`/`dispose`/… on `ConsumerWidget`/`ConsumerState`/`Notifier` subclasses, and `getx` roots `onInit`/`onClose`/… (§10).
 - **Override markers**: `OVERRIDE_MARKERS` includes Dart's `@override`, and since WS20 the plugin records it (§02). On 0.13.3, `MyWidget::build` (`@override` of the external `StatelessWidget`) carries `implements-external-contract` and stays medium (`<scratch>/lang-docs/dart/f2`). Capabilities still report `attributes: none` when no `abstract` tag exists, so findings also carry `language-lacks-attributes`.
 - **Evidence kinds** seen on Dart findings: `language-lacks-dispatch-model`, `language-lacks-value-references` (0.11.0 only), `language-lacks-visibility`, `language-lacks-attributes`, `no-incoming-edges`, `name-matches-unresolved-site` (f1 `compareTo` → low), `implemented-trait-surface` (f2 `Base::over`), `incoming-only-from-dead-code`.
 - **Public API**: none. Dart has no visibility signal (`_private` naming is not read), and `export` directives are not turned into `FileFacts::exports`. Library code under `lib/` that nothing in the tree calls is reported (f2 `secret`, `neverCalled`).
@@ -327,7 +338,7 @@ Every rule whose `language` is `"dart"` lives in `crates/cgg-core/src/frameworks
 - **`TOP_TYPES`**: `("dart", &["Object", "Dynamic"])` (stdlib.rs:154).
 - **`CAST_INTRINSICS`, `CONSTRUCTING_METHODS`, `MAYBE_TYPE_WRAPPERS`, `UNION_TYPE_CONSTRUCTORS`, `NULL_TYPE_MEMBERS`**: no Dart entries (stdlib.rs:35-139). Nullability comes from the generic `?` suffix in `declared_type`.
 - **Implicit packages**: `dart:core` is treated as an implicit import in `libscope.rs:629-634`; it is not a table.
-- **No `rust_types`-like wrapper tables** exist for Dart (`Future<T>`, `FutureOr<T>` and `Stream<T>` are not unwrapped; unverified beyond grep).
+- **No `rust_types`-like wrapper tables** exist for Dart. `Future`/`FutureOr`/`Stream` are `AWAITABLE_TYPES` (stdlib.rs:887): a return type of one says nothing certain about a receiver; they are not unwrapped.
 - **`--include-stdlib`**: f5 minted `<stdlib>::print` (low, `stdlib exit-node`). **`--include-external`**: `<external>::f` (f5).
 
 ## 14. Confidence & certainty
@@ -340,13 +351,13 @@ Every rule whose `language` is `"dart"` lives in `crates/cgg-core/src/frameworks
 - construction and cast receivers (f1 L59-62);
 - typed closure parameters (f1 L76, f7);
 - `super`/`this` and inherited bare calls (f1 L35-37, f2 L15-17);
-- static or qualified class calls (f2 `Util.tool`).
+- static or qualified class calls (f2 `Util.tool`);
+- field receivers whose declared type is an in-tree class (0.15.1; `final Svc s = Svc();` field, `s.run()` → `Svc.run` high).
 
 `medium` is produced by:
 
-- by-name fan-out on untyped receivers (every local or field receiver; f10);
+- by-name fan-out on untyped receivers (local receivers, even annotated ones; f10; a typed local `final Svc t = Svc(); t.run()` still fans out at medium on 0.15.1);
 - several namespaces providing a name (libscope.rs:639-642, 690-693: `certain: false`);
-- field receivers (f1 L55-57);
 - extension calls (f1 L64).
 
 `low` appears only on dynamic-dispatch edges (f1 `--dynamic-dispatch`) and exit nodes.
@@ -361,19 +372,19 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 
 ## 16. Known gaps & limitations
 
-- **`bin/` is skipped wholesale** (`BUILTIN_DENY_DIRS`, cgg-walk/src/lib.rs:57). Every Dart CLI entry point is invisible (f2).
+- **`bin/` is skipped by default** (`BUILTIN_DENY_DIRS`, cgg-walk/src/lib.rs:60); every Dart CLI entry point is invisible unless the run passes `--allow-dir bin` (0.13.0; f2).
 - **No constructor callables for bodiless constructors** (f1, f3; re-checked on 0.13.3). A body constructor does bind cross-file now (§03).
-- **Most local variable and field types are not inferred**: `Foo x = …`, `var x = Foo()`, nullable locals and fields all fan out by name at medium (f10; re-checked on 0.13.3). Parameters, casts, constructions, closure parameters and (since WS23) `final x = f()` through `f`'s declared return type are typed.
+- **Most local variable types are not inferred**: `Foo x = …`, `var x = Foo()` and nullable locals fan out by name at medium (f10; re-checked on 0.15.1). Parameters, casts, constructions, closure parameters, typed fields (0.15.1) and (since WS23) `final x = f()` through `f`'s declared return type are typed.
 - **Cascades (`..m()`), `new`/`const` constructions, operators, call-operator objects and getters/setters are not call sites** (f1, f5).
-- **No registrar verbs**: tear-offs are value references since WS26, but test closures and shelf routes are still not enumerated; the `flutter-test` and `shelf` gap text (rules.rs:5793, 5815) still says the plugin records no value arguments, which is now stale.
+- **No registrar verbs**: tear-offs are value references since WS26, but test closures and shelf routes are still not enumerated (registrar arguments are a 0.14.0 known gap); the `flutter-test` and `shelf` gap text (rules.rs:11847, 11870) still says the plugin records no value arguments, which is now stale.
 - **Enum, extension and extension-type members have no owner**; top-level getters/setters, abstract getters and local functions are not callables (f1, f3).
-- **No Flutter/Flame lifecycle roots** exist, and Dart findings are capped at medium (§12). `@override` is recorded since WS20, so overrides of external bases carry `implements-external-contract`.
-- **Framework rules are detection-only**: `flutter`, `flame`, `dart-main`, `flutter-test` and `shelf` each carry a `gap_for` text (rules.rs:5415, 5432, 5449, 5472, 5494; `gap_for`, rules.rs:11876).
+- **No plain Flutter/Flame lifecycle roots** exist (GetX and Riverpod subclasses are rooted by their rules since 0.14.0), and Dart findings are capped at medium (§12). `@override` is recorded since WS20, so overrides of external bases carry `implements-external-contract`.
+- **Framework rules `flutter`, `flame`, `dart-main`, `flutter-test` and `shelf` are detection-only**, each with a `gap_for` text (rules.rs:11796-11870). Their texts still say Dart "carries no base type cgg can constrain them with", which is stale: Dart records bases and the newer `equatable`, `getx`, `riverpod`, `dart-frog` and `dart-args` rules match by base type and enumerate or root (0.14.0).
 - **Single-letter type names** defeat the callback closure typing (f9).
 - **External-module labelling** for `show`/`hide`-filtered names cites an unrelated import (f2 `dart:io`).
 - **`.dart_tool/` is not denied** (f6).
 - **No ignored tests** mention Dart (grep `#[ignore` with dart finds nothing).
-- **Stale README benchmark row** for flame (README.md:1329, 9 edges); unverified.
+- ~~**Stale README benchmark row** for flame~~: the row now reads 2,480 callables, 1,793 edges, 56% (README.md:2191 at 0.15.1).
 
 ## Summary scorecard
 
@@ -383,15 +394,15 @@ Mermaid marks a medium edge with a leading `?` (f3: `N13 -->|?2x| N2`, `N13 -->|
 | 02 Callables extracted | partial | methods/getters/operators/body-ctors ok; bodiless ctors, enum/extension owners, top-level accessors, local fns missing |
 | 03 Call-site forms | partial | bare/member/`?.`/`!`/generic/static ok; tear-offs as value refs, member aliases, getters under `--property-edges`; cascades, `new`/`const`, operators, call operator missing |
 | 04 Imports & module resolution | full | library scope with parts, exports, show/hide, prefixes, `package:` via pubspec; minor external-label quirk |
-| 05 Type inference & receiver typing | partial | params, casts, constructions, closure params, bare-call result locals; no annotated-local/field/chained-return typing |
-| 06 Inheritance, dispatch & overloading | partial | bases incl. mixins, super, inherited bare calls, INHERITANCE_LANGS; no extension-method index |
+| 05 Type inference & receiver typing | partial | params, casts, constructions, closure params, bare-call result locals, field typing (0.15.1); no annotated-local or chained-return typing |
+| 06 Inheritance, dispatch & overloading | partial | bases incl. mixins and `on` clauses, super, inherited bare calls, INHERITANCE_LANGS; no extension-method index |
 | 07 Scoping & shadowing | partial | DART_SPEC locals and shadowed-by-local; local fns/closure vars go external |
 | 08 Macros, preprocessor & codegen | n/a | no macros; `.g.dart` parts resolve but are untagged |
-| 09 FFI & cross-language links | none | no dart:ffi, platform channels or protobuf→Dart links |
-| 10 Frameworks & entry points | minimal | 5 rules (flutter, flame, dart-main, flutter-test, shelf), all detection-only gaps |
+| 09 FFI & cross-language links | partial | Flutter method channels, HTTP/gRPC/Socket.IO/STOMP client links, proto → Dart impl (0.15.1); no dart:ffi |
+| 10 Frameworks & entry points | partial | 10 rules; dart_frog, package:args, GetX, Riverpod, Equatable enumerate or root; flutter, flame, dart-main, flutter-test, shelf detection-only |
 | 11 Test harness entries | minimal | flutter-test detected, no entries; closures folded into `main` |
-| 12 Dead-code analysis | minimal | degraded class, max medium, no lifecycle roots; value references full, `@override` caps external overrides |
+| 12 Dead-code analysis | minimal | degraded class, max medium, no builtin lifecycle roots (GetX/Riverpod/Equatable rule roots); value references full, `@override` caps external overrides |
 | 13 Builtins & stdlib tables | partial | dart.txt 394 names, Function callback, TOP_TYPES; no wrapper tables |
-| 14 Confidence & certainty | partial | high via libscope/params/casts; most local receivers stuck at medium |
+| 14 Confidence & certainty | partial | high via libscope/params/casts/typed fields; local receivers stuck at medium |
 | 15 Dynamic use & reflection | none | no dynuse, mirrors or noSuchMethod handling |
 | 16 Known gaps & limitations | n/a | see list: bin/ skip, ctors, locals typing, cascades, value refs |

@@ -1,64 +1,64 @@
 # asm
 
-> Revised 2026-11-25 against cgg 0.13.3: `asm.rs` is unchanged since this audit; re-running a fixture (`lang-docs/asm/f1`) confirmed the cross-file, `.L`-target, register, FFI-duplicate and underscore-asymmetry claims, and §09 now notes that the C → asm pass also skips `super` receivers (C++ member initializers). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): `asm.rs` was rewritten in 0.14.0 (local and data labels are no longer callables, `.globl` sets visibility, conditional branches across x86/ARM/AArch64/RISC-V/MIPS and address/data-table value references are recorded, registers are never symbols), and the `cmsis-vectors` rule and `Reset_Handler` entry were added; §02, §03, §10, §12 and §16 are rewritten accordingly. Revised 2026-11-25 against cgg 0.13.3: `asm.rs` was unchanged at that audit; re-running a fixture (`lang-docs/asm/f1`) confirmed the cross-file, `.L`-target, register, FFI-duplicate and underscore-asymmetry claims, and §09 now notes that the C → asm pass also skips `super` receivers (C++ member initializers). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Assembly plugin (`AsmPlugin`, id `"asm"`, `crates/cgg-lang/src/plugins/asm.rs`, 275 lines) parses source with the crates.io grammar `tree-sitter-asm = "0.24"` (`Cargo.toml:122`, `crates/cgg-lang/Cargo.toml:61`; `tree_sitter_asm::LANGUAGE`, asm.rs:25). Nothing is vendored. The grammar produces a flat list of `meta` / `label` / `const` / `instruction` items (`~/.cargo/registry/src/*/tree-sitter-asm-0.24.0/grammar.js:16-48`). The plugin treats each `label:` as a callable and each instruction whose mnemonic is on a hard-coded list of call/jump opcodes (asm.rs:70-87) as a bare call site. There is no plugin-specific resolver kind: the `LanguagePlugin` trait has no `resolver_kind` method in this tree, and asm runs through the generic intra-file and cross-file steps. Its one asm-specific resolution path is the asm↔C/C++ bridge in `ffi::link_ffi` (Pass A, `crates/cgg-resolve/src/ffi.rs:36-169`). Registration is `reg.register(Box::new(asm::AsmPlugin))` (`crates/cgg-lang/src/plugins.rs:163`). The plugin ignores `ExtractCtx` (`_ctx`, asm.rs:30) and does not override `signals()`, so every `PluginSignals` bit is false (`crates/cgg-lang/src/lib.rs:304-306`, default).
+The Assembly plugin (`AsmPlugin`, id `"asm"`, `crates/cgg-lang/src/plugins/asm.rs`, 855 lines since the 0.14.0 rewrite) parses source with the crates.io grammar `tree-sitter-asm = "0.24"` (`Cargo.toml:122`, `crates/cgg-lang/Cargo.toml:61`; `tree_sitter_asm::LANGUAGE`, asm.rs:25). Nothing is vendored. The grammar produces a flat list of `meta` / `label` / `const` / `instruction` items (`~/.cargo/registry/src/*/tree-sitter-asm-0.24.0/grammar.js:16-48`). The plugin treats each function label as a callable, each instruction whose mnemonic is on a hard-coded list of call/jump/branch opcodes (`is_call_mnemonic`, asm.rs:107-135) as a bare call site, and address operands and data-table entries as value references. There is no plugin-specific resolver kind: the `LanguagePlugin` trait has no `resolver_kind` method in this tree, and asm runs through the generic intra-file and cross-file steps. Its one asm-specific resolution path is the asm↔C/C++ bridge in `ffi::link_ffi` (Pass A, `crates/cgg-resolve/src/ffi.rs:36-169`). Registration is `reg.register(Box::new(asm::AsmPlugin))` (`crates/cgg-lang/src/plugins.rs:163`). The plugin ignores `ExtractCtx` (`_ctx`, asm.rs:30) and does not override `signals()`, so every `PluginSignals` bit is false (`crates/cgg-lang/src/lib.rs:304-306`, default).
 
 Fixtures used below live under `<scratch>/parity/asm/{f1,f2,f3}`. They were run with `target/release/cgg` 0.11.0.
 
 ## 01. Detection & parsing
 
-- **Extensions `.s`, `.S`, `.asm`** (asm.rs:21-23). Detection matches the extension case-sensitively first and then lowercased (`crates/cgg-lang/src/detect.rs:101-125`), so `.ASM` falls back to `.asm`. Fixture f1: `a.s` → `extension:.s`, `b.asm` → `extension:.asm`, `d.S` → `extension:.S` (audit `detected_via`). No other plugin claims `.s`/`.S`/`.asm` (grep over `crates/**/*.rs` for those literals finds only asm.rs).
+- **Extensions `.s`, `.S`, `.asm`** (asm.rs:28-30). Detection matches the extension case-sensitively first and then lowercased (`crates/cgg-lang/src/detect.rs:101-125`), so `.ASM` falls back to `.asm`. Fixture f1: `a.s` → `extension:.s`, `b.asm` → `extension:.asm`, `d.S` → `extension:.S` (audit `detected_via`). No other plugin claims `.s`/`.S`/`.asm` (grep over `crates/**/*.rs` for those literals finds only asm.rs).
 - **Shebangs:** none (the trait default `&[]`, lib.rs `fn shebangs`).
 - **Content detection:** none. The `.h` heuristic and the YAML/JSON sniff do not involve asm (detect.rs:78-125).
 - **Grammar:** a single grammar, with no dialect switch (`ts_language_for` is not overridden). The one grammar covers GAS/AT&T, Intel/NASM-ish, ARM and RISC-V forms only loosely.
 - **Preprocessed `.S`:** a `#` starts a line comment in the grammar (`grammar.js` `line_comment: seq('#', token.immediate(/.*/))`). So `#define` / `#include` in `.S` files are silently treated as comments. C-preprocessor macros such as `ENTRY(sym)` / `END(sym)` produce parse errors. Fixture f1 `d.S` has `parse_status: "error"`, and only `s_label` is extracted; `ENTRY(s_func)` yields no callable.
 - **Re-parse / fallback:** none. A file that fails to parse is still walked, and labels that survive error recovery are kept (f1 `a.s` has `parse_status: "error"` but all 13 labels were extracted).
 - **Skip conditions:** only the generic ones. `max_line_bytes` is not overridden (lib.rs default `None`). The generic depth guard `MAX_TREE_DEPTH = 4000` applies (`crates/cgg/src/lib.rs:155,451`), but a flat grammar never gets close to it. The minified-file rule only concerns `FileFacts::locals`, which asm never fills.
-- **Not supported:** `.inc`, `.nasm`, `.x86` and similar extensions are not detected (they are absent from asm.rs:22). No test covers asm detection: `detect.rs::each_v1_extension_detects` (detect.rs:674-690) lists no asm case.
+- **Not supported:** `.inc`, `.nasm`, `.x86` and similar extensions are not detected (they are absent from asm.rs:28-30). No test covers asm detection: `detect.rs::each_v1_extension_detects` (detect.rs:674-690) lists no asm case.
 
 ## 02. Callables extracted
 
-- **Plain label** `foo:` → `DefRecord` with `simple_name = qualified_name = "foo"`, `DefVariant::FreeFunction` (kind `function`), `attributes: ["label"]`, `visibility: ""`, and `signature_hint` = the label text (asm.rs:122-148). Test: `labels_are_callables` (asm.rs:232-243).
-- **Body span fix-up:** the grammar gives a `label` node only the `name:` token. `extract` stretches each def's range up to one byte before the next label, or to EOF (asm.rs:42-63). Every label is therefore a "function" running to the next label, whatever the label's role is.
-- **Local labels** `.Lloop:` (the grammar's `_ident` aliased as `ident`) **are callables**. They split the enclosing routine in two: in fixture f1, `_start` ends at line 7 and `.Lloop` (lines 7-19) takes ownership of every call after it. There is no fall-through edge from `_start` to `.Lloop`.
-- **Numeric local labels** `1:` are callables named `"1"` (fixture f1, callable `('1', 38, 40)`).
-- **Qualified names / owners:** none. The qualified name equals the simple name. There is no section, file or `.globl` qualification, and no owner.
+- **Plain label** `foo:` → `DefRecord` with `simple_name = qualified_name = "foo"`, `DefVariant::FreeFunction` (kind `function`), `attributes: ["label"]`, `signature_hint` = the label text, and `visibility` from the export directives: `global` for a `.globl`/`.global`/`.weak`/NASM `global`/MASM `PUBLIC` symbol, `local` otherwise (asm.rs:82-93, 205-208; test `export_directives_set_visibility`). Test: `labels_are_callables`. Fixture (0.15.1): `_start` (`.globl`) is `global`/public; `foo`, `bar`, `baz` are `local`/private.
+- **Body span fix-up:** the grammar gives a `label` node only the `name:` token. `extract` stretches each def's range up to the next function label (local and data labels do not end it), or to EOF.
+- **Local labels** (`.Lloop:`, NASM `.x:` such as `.loop:`, numeric `1:`) are not callables (`is_local_label`, asm.rs:249-255). They are branch targets inside the enclosing routine, whose span continues past them, so their calls belong to the preceding function label. Fixture (0.15.1): no `.Lloop` callable; the call after it stays in `_start` (`_start → bar`); `.loop:` + `call bar` gives `foo → bar` high. (At 0.11.0 they were callables that split the routine.)
+- **Data labels** (a label holding only data directives, e.g. `tbl:` before `.quad baz`) are not callables (0.14.0; test `local_and_data_labels_are_not_callables`).
+- **Qualified names / owners:** none. The qualified name equals the simple name. There is no section or file qualification, and no owner.
 - **Not supported:**
-  - Labels that match the grammar's `meta_ident` regex `/\.[a-z_]+/` (e.g. `.loop:` all lowercase). `record_label` only looks for an `ident` child (asm.rs:123-127), and these labels have a `meta_ident` child. Fixture f3: `.loop:` gives no callable, and its `call target_b` is unattributed (`no-enclosing-callable`).
   - The keyword form `label kw_label`: the grammar's field is `word`, not `ident`. Fixture f3 shows no callable.
-  - `ENTRY(x)`, `SYM_FUNC_START(x)`, `PROC`/`ENDP`, `.macro` definitions, and `.type foo,@function` / `.size` (the latter are `meta` items and are ignored, asm.rs:99-120). Fixtures f1 `d.S` and f2.
+  - `ENTRY(x)`, `SYM_FUNC_START(x)`, `PROC`/`ENDP`, `.macro` definitions, and `.type foo,@function` / `.size` (the latter are `meta` items and are ignored). Fixtures f1 `d.S` and f2; re-confirmed at 0.15.1 (`ENTRY(mac)` yields no callable).
   - `const NAME value` items are not callables.
   - Nested defs, methods, constructors, closures, properties, operators, overloads and abstract members are not applicable to assembly.
   - **Duplicate labels in one file** become two callables with the same name. A call to that name is refused as `ambiguous-in-file` (fixture f3: `call dup` → `U dup 18 ambiguous-in-file`).
 
 ## 03. Call-site forms
 
-- **Bare call/jump to a label**, e.g. `call foo` / `jmp foo` / `bl foo` / `jal foo`. When the first child is a `word` mnemonic on the list (asm.rs:150-165), the first operand is taken as the target: the first `ident` operand whose leaf `word` text does not start with `%`/`$` (asm.rs:167-181). The site is recorded as `RefRecord { name, receiver_hint: "" }` (asm.rs:183-189). Tests: `call_and_jmp_captured`, `arm_bl_captured`, `registers_are_not_calls` (asm.rs:245-274).
-- **Mnemonic list** (asm.rs:71-86), matched case-insensitively (fixture f3: `BL target_a` and `CALL target_b` both bound):
-  - x86: `call callq calll callw jmp jmpq jmpl je jne jz jnz jg jge jl jle ja jae jb jbe jo jno js jns jc jnc jp jnp loop`
-  - ARM: `bl blx bx b b.eq b.ne b.lt b.gt b.le b.ge`
-  - RISC-V: `jal jalr`
-  - MIPS/PPC: `bal bgez bgezal bltz bltzal jr`
+- **Bare call/jump/branch to a label**, e.g. `call foo` / `jmp foo` / `bl foo` / `jal foo` / `beq a0, a1, foo`. When the mnemonic is on the list, the operand naming a symbol is taken as the target (`operand_symbol`, asm.rs:351-354: registers, immediates and local-label targets are never symbols). The site is recorded as `RefRecord { name, receiver_hint: "" }`. Tests at asm.rs:757-790 (`arm_and_x86_branch_forms`, `riscv_jumps_and_branches_reach_their_target`, …).
+- **Mnemonic list** (`is_call_mnemonic`, asm.rs:107-135), matched case-insensitively (fixture f3: `BL target_a` and `CALL target_b` both bound):
+  - x86: `call`/`callq`/…, `jmp`, every `jcc` incl. `jcxz`/`jecxz`/`jrcxz`, `loop`/`loope`/`loopne`/`loopz`/`loopnz`;
+  - ARM/AArch64: `bl blx bx b`, the `beq…ble` condition forms, `cbz/cbnz/tbz/tbnz`, any `b.<cond>` (the grammar splits `b.eq`; `record_dotted_branch` reads it back);
+  - RISC-V: `jal jalr j tail`, `bltu bgeu beqz bnez blez bgez bltz bgtz bgtu bleu` and kin;
+  - MIPS: `bal bgezal bltzal jr`.
+
+  Fixture (0.15.1): `b.eq bar` → `_start → bar` high; `cbz x0, foo` → `bar → foo` high; `jecxz done` → `start → done`.
 - **PLT suffix** `call printf@PLT` → name `printf` (fixture f1 external record `printf`).
+- **Memory and offset operands** `call [rel x]`, `call qword ptr [x]` and `call x+4` name `x` (verified 0.15.1, scratch fixture: `start → tgt1`, `tgt2`, `tgt3`, all high).
+- **Value references** (0.14.0): address loads (`la`, `lla`, `adr`, `adrp`, `adrl`, `lea*`, `ldr =sym`, `$sym` immediates), data-table entries (`.word`/`.long`/`.quad`/`.dword`/`.xword`/`.int`/`.4byte`/`.8byte`, NASM `dd`/`dq`) and `.set a, sym` operands are `value_ref` sites (`is_address_mnemonic`, `is_data_directive`, asm.rs:137-160, 576; test `address_taking_tables_and_aliases_are_value_references`). Fixture (0.15.1): `lea foo(%rip), %rax` → `bar → foo` `reference` high. A table under a data label has no enclosing callable, so its entries root their targets (§12).
+- **Jumps to local labels** (`jmp .Lloop`, `jmp 1b`) are internal control flow and record nothing (by design).
+- **Indirect calls** `call *%rax`, `call *(%rbx)`, `jmp *%rax` record nothing (registers are never symbols; `is_register`, asm.rs:257+). The bogus `rax` site of 0.11.0 is gone.
 - **Every site is an unqualified bare name.** There are no receivers, paths, chains, constructors, generics, operators, paren-less marks or arity (`RefRecord::arity` is never set).
-- **Not supported or wrong:**
-  - **Dot-prefixed targets** (`jmp .Lloop`): the operand is an `_ident` leaf with no `word` inside, so `find_word_leaf` returns `None` (asm.rs:192-209) and nothing is recorded. Fixture f2 shows no `foo → .Lloop` edge.
-  - **ARM conditional suffix branches** `b.eq`, `b.ne` and width suffixes such as `bl.w`: the grammar's `word` is `/[a-zA-Z0-9_]+/`, so the mnemonic is never the string `b.eq`, and the `b.eq` … arms in the list can never match. Fixture f2: `b.eq cond_fn` gives no edge. Fixture f3: `bl.w target_a` gives no edge.
-  - **Unlisted branch opcodes**: RISC-V `beq/bne/blt/bge`, `tail`, `call` pseudo with `j`; AArch64 `cbz/cbnz/tbz/tbnz/br/blr`; x86 `jecxz`, `jrcxz`, `loope/loopne`, `syscall`; MIPS `beq/bne/j/jalr`; PPC `bctr/bcl`. Fixture f1: `beq a0, a1, rv_branch`, `cbz x0, cbz_target` and `tail tail_target` produced no edges.
-  - **Indirect calls** `call *%rax`: the leaf `word` is `rax`, without the `%`, so the register check at asm.rs:175 does not fire. A bogus site named `rax` is recorded (fixture f1: external record `rax`; with `--include-external`, an `<external>::rax` node). The `$` check is likewise unreachable for `word` leaves. `call *(%rbx)` records nothing.
-  - **Offset / pointer operands** `call target_a+4`, `call qword ptr [x]`, `call [rel x]` are not recorded (fixture f3: no edge or record at lines 9-11).
-  - **Numeric local refs** `jmp 1b` / `1f` are recorded as the literal name `1b` and never bind to label `1` (fixture f1: external `1b`).
-  - **Value references** are never recorded: address-taking (`ldr x0, =fn`, `adr x1, fn`, `lea fn(%rip)`) and data tables (`.quad fn`, `.long fn`, `dd fn`). Fixture f3 shows no record. The plugin never sets `RefRecord::value_ref`.
+- **Not supported:**
+  - **Width-suffixed branches** `bl.w`, `b.w`: the mnemonic is not on the list, so no edge (fixture f3; re-confirmed 0.15.1).
+  - **Unlisted:** PPC `bctr`/`bcl`, and register-indirect `br`/`blr`/`jalr reg` (no label to name).
   - **Macro invocations** (`MYMAC` from `.macro`): not expanded or recorded. A `call` inside a `.macro` body is attributed to whichever label precedes it, or is unattributed (fixture f1 `d.S`: `helper` at line 4 has `src: None`).
   - Registrar-argument capture: not applicable / none.
 
 ## 04. Imports & module resolution
 
 - **None.** The plugin writes no `ImportRecord`s. `.include "file.s"` is a `meta` item and is ignored (fixture f3 `.include "other.s"` produced no import).
-- **Cross-file asm → asm calls never resolve.** The only by-name cross-file path for an import-less language is step 1d, and it is gated on `has_imports` (`crates/cgg-resolve/src/cross_file.rs:6015-6021`). An asm file has no imports, so a call to a label in another `.s` file is recorded as `candidates-in-other-files` and gets no edge. Fixture f2: `x.s local_l: call bar` → `U bar … candidates-in-other-files {candidates: 1}`, and `y.s bar: call baz` → same; the graph has 1 edge, 0 cross-file. CHANGELOG.md:5470-5476 also lists Assembly among the languages that "genuinely yield none" cross-file, and the README table has `—` in the cross-file column (README.md:524).
+- **Cross-file asm → asm calls never resolve.** The only by-name cross-file path for an import-less language is step 1d, and it is gated on `has_imports` (`crates/cgg-resolve/src/cross_file.rs`, step 1d, ~6956). An asm file has no imports, so a call to a label in another `.s` file is recorded as `candidates-in-other-files` and gets no edge. Fixture f2: `x.s local_l: call bar` → `U bar … candidates-in-other-files {candidates: 1}`, and `y.s bar: call baz` → same; the graph has 1 edge, 0 cross-file. CHANGELOG.md:5470-5476 also lists Assembly among the languages that "genuinely yield none" cross-file, and the README table has `—` in the cross-file column (README.md:524).
 - **Cross-language only:** asm ↔ C/C++/ObjC through `ffi::link_ffi` (see §09).
-- `FileFacts::packages`, manifests, `heads.rs` external-module refusal, `modules.rs` and `not-in-imported-module` do not apply (no import table). Names that no callable carries are filed as external with `name_screen_applied: "external"` (fixture f1 `rax`, `printf`, `1b`, `_c_under`).
+- `FileFacts::packages`, manifests, `heads.rs` external-module refusal, `modules.rs` and `not-in-imported-module` do not apply (no import table). Names that no callable carries are filed as external with `name_screen_applied: "external"` (fixture f1 `printf`, `_c_under`; the 0.11.0 `rax` and `1b` records are gone since 0.14.0).
 - The C-family include resolver treats `<asm/…>` and `<asm-generic/…>` as platform headers (`cross_file.rs:3207-3214`, `is_platform_header`). That is about Linux C headers, not the asm language.
 
 ## 05. Type inference & receiver typing
@@ -84,16 +84,16 @@ Fixtures used below live under `<scratch>/parity/asm/{f1,f2,f3}`. They were run 
 
 - **asm → C/C++/ObjC** (Pass A, `ffi.rs:93-125`). For every asm reference, the linker looks up C-family callables with that simple name. Only when none exists does it retry with **one** leading `_` stripped (the Mach-O / 32-bit Windows prefix, `ffi.rs:58-80`; CHANGELOG.md:222-224). It then emits `Via::Ffi("asm-c")` at **medium** from the enclosing label (`enclosing_callable`, ffi.rs:606-622). Tests: `an_asm_call_strips_at_most_one_underscore_and_only_when_needed` (ffi.rs:961-995). Fixture f1: `nasm_entry → c_func` and `→ c_under` (from `call _c_under`), shown as `?ffi`.
   - **Gap:** Pass A does not check whether the site already resolved intra-file. `call helper`, with `helper:` in the same `.s` and an `extern void helper(void);` prototype in a `.c` file, produces both the intra-file edge to the asm label and an `asm-c` FFI edge to the C prototype (fixture f1: `_start --> N3` and `_start -->|?ffi| N17`). The module comment says "that doesn't resolve intra-file" (ffi.rs:39-40), but the code has no such check.
-- **C/C++/ObjC → asm** (ffi.rs:126-168). For C refs that are not value or string references and whose receiver is not `super` (a C++ member initializer; ffi.rs:133-139; test `a_value_reference_to_an_asm_label_is_not_an_ffi_call`, ffi.rs:928-958), the linker matches asm labels named either as written or with **all** leading underscores trimmed (`trim_start_matches('_')`, ffi.rs:136). It emits `Via::Ffi("c-asm")` at medium. Fixture f1: `cmain → helper`, `→ other` (from `_other()`) and `→ unused` (asm). Value references are recorded far more widely since WS26 (`c_values.rs`), and all of them are skipped here.
+- **C/C++/ObjC → asm** (ffi.rs:126-168). For C refs that are not value or string references and whose receiver is not `super` (a C++ member initializer; ffi.rs:133-139; test `a_value_reference_to_an_asm_label_is_not_an_ffi_call`, ffi.rs:928-958), the linker matches asm labels named either as written or with **all** leading underscores trimmed (`trim_start_matches('_')`, ffi.rs:142). It emits `Via::Ffi("c-asm")` at medium. Fixture f1: `cmain → helper`, `→ other` (from `_other()`) and `→ unused` (asm). Value references are recorded far more widely since WS26 (`c_values.rs`), and all of them are skipped here.
   - **Asymmetry gap:** the direction that adds a prefix is missing. C `macho_fn()` never reaches the asm label `_macho_fn` (fixture f3: only the intra-file edge to the C prototype). The C→asm direction also strips every leading `_`, while asm→C strips at most one.
 - Language family: `language_family("c")` = `c`, `cpp`, `objc` (`crates/cgg-core/src/lang_family.rs:26-37`). Rust `extern "C"`, Zig, Go and other callers are never linked to asm labels.
 - PyO3, wasm-bindgen, napi, JNI, P/Invoke, descriptor links and markup code-behind: not applicable.
 
 ## 10. Frameworks & entry points
 
-- **No framework rules apply to asm.** A grep for `asm` in `crates/cgg-core/src/frameworks/rules.rs` hits only `wasm_bindgen` (line 1457) and `regasm` prose (line 9376). No `RuleSpec` names the language, and there are no member_sources, signature_methods, container_attributes, markup_kinds or registrar verbs.
-- Framework coverage reports asm under `no_markers` (fixture f1 audit: `"no_markers": [{"language": "asm", "files": 3}]`).
-- `crates/cgg/tests/detect_prefixes.rs:92` has an asm `import_form` (`.global _start\n_start:\n  call {prefix}`), but with no asm rules it exercises nothing.
+- **One rule: `cmsis-vectors`** (`language: "asm"`, rules.rs:14732, 0.14.0; Lifecycle, root marks only, `node: false`), matching CMSIS exception and IRQ handler names (`NMI_Handler`, `HardFault_Handler`, …, `SysTick_Handler`, `*_IRQHandler`) in any asm file. Fixture (0.15.1): `NMI_Handler` rooted `cmsis-vectors:base-type`; audit `recognised: [{"id":"cmsis-vectors","language":"asm","kind":"lifecycle"}]`. There are no member_sources, signature_methods, container_attributes, markup_kinds or registrar verbs.
+- An asm-only tree with no handler names gives `no_markers: []` at 0.15.1 (the 0.11.0 `no_markers` asm row was not reproduced).
+- `crates/cgg/tests/detect_prefixes.rs:92` has an asm `import_form` (`.global _start\n_start:\n  call {prefix}`) (not re-read at 0.15.1).
 
 ## 11. Test harness entries
 
@@ -101,23 +101,18 @@ Fixtures used below live under `<scratch>/parity/asm/{f1,f2,f3}`. They were run 
 
 ## 12. Dead-code analysis
 
-- **Roots:** `main` (`UNIVERSAL_ENTRY`, `crates/cgg-resolve/src/deadcode/roots.rs:19`) and `_start` (`LANG_ENTRY ("asm", &["_start"])`, roots.rs:30). Fixture f1: roots `_start` and `main`, both `program-entry`, rule `builtin:main`.
-- **`.globl` / `.global` / `global` exports are not roots.** The plugin leaves `visibility` empty (asm.rs:144). Fixture f2: `.globl foo` gives `roots: []`, and `foo` is reported `never-referenced`.
-- **Capabilities** (fixture f2 `.deadcode.json`): `class: degraded`, `visibility: none`, `attributes: full` (only because every def carries the `"label"` attribute, observed in `caps.rs:132-133`), `value_references: none`, `dispatch: none`, `exports: none`, `test_tagging: none`, `max_confidence: medium`. The class is `Degraded` because the visibility signal is absent (`caps.rs:165-172`). asm is in neither `SCRIPT_DRIVEN` nor `DESCRIPTOR` (caps.rs:27-41), and has no `BLIND_SPOTS` entry (caps.rs:44-67).
-- **Findings cap at medium**, with evidence `language-lacks-dispatch-model`, `language-lacks-value-references`, `language-lacks-visibility`, `no-incoming-edges` (fixture f2). The default `--dead-code` report shows 0 high findings for asm, and the rest are withheld (f1: "0 … high … 9 withheld"; f2: 7 withheld).
-- **Structural false positives:**
-  - Local labels (`.Lloop`) and numeric labels (`1`) are separate callables.
-  - Fall-through into the next label is no edge.
-  - `jmp .Lxxx` is not captured.
-  - Labels reached only by address (jump tables, `.quad fn`, `ldr =fn`) have no value refs.
-  - Every one of these appears unreferenced (fixture f2: `.Lloop`, `cond_fn` and `wide` are all findings).
+- **Roots:** `main`, `_start` and `Reset_Handler` (`builtin:main`; `LANG_ENTRY ("asm", &["_start", "Reset_Handler"])`, roots.rs:34); CMSIS handler names (`cmsis-vectors`, §10); and every label or C/C++ function a top-level table or address reference names (`toplevel:invocation`, through `ASM_LINKED_LANGS`). Fixture (0.15.1): `Reset_Handler` and `c_isr@c.c` are rooted "called from module top level at ./a.S:25/27" by `.word Reset_Handler` / `.word c_isr`.
+- **`.globl` / `.weak` / `global` / `PUBLIC` set visibility (`public`), other labels are `local`; an exported label is still not a root.** Fixture (0.15.1): an unreferenced `.globl foo` is a medium finding with `public-visibility` evidence.
+- **Capabilities** (fixture (0.15.1)): `class: analyzable`, `visibility: full`, `attributes: full` (every def carries `"label"`), `value_references: none` with no address references and `full` with `lea`/`.word`, `dispatch: none`, `max_confidence: high`. The class is `analyzable` because visibility is observed from `.globl`/local labels. asm is in neither `SCRIPT_DRIVEN` nor `DESCRIPTOR`, and has no `BLIND_SPOTS` entry.
+- **Findings are still medium in practice**: `language-lacks-dispatch-model` caps them although the capability max is high. Evidence seen: `language-lacks-dispatch-model`, `language-signals-complete`, `public-visibility`/`private-visibility`, `no-incoming-edges` (0.15.1 fixture `bar`). `language-lacks-visibility` is gone.
+- **Structural false positives:** fall-through into the next label is no edge (fixture (0.15.1): `a:` falling into `b:` gives no `a → b`); that is the only one left. Since 0.14.0 local, numeric and data labels are not callables, and conditional branches and address/table references keep their targets live (fixture (0.15.1): no `.Lloop`, `1` or `vectors` callable; `jne cond_fn` is an edge; `lea wide(%rip)` keeps `wide` live; `.word c_isr` roots `c_isr`).
 - No unreachable-code or reflection doubt for asm (all signals off).
 
 ## 13. Builtins & stdlib tables
 
-- **No `stdlib/asm.txt`.** `crates/cgg-core/src/stdlib/` has 30 tables and none is for asm. `stdlib_names` (`crates/cgg-core/src/stdlib.rs:221-250`) has no `"asm"` arm, so `stdlib_names("asm")` is `None`.
+- **No `stdlib/asm.txt`.** `crates/cgg-core/src/stdlib/` has 32 manifests and none is for asm. `stdlib_names` (`crates/cgg-core/src/stdlib.rs`) has no `"asm"` arm, so `stdlib_names("asm")` is `None`.
 - There is no rust_types-like table, and asm has no entries in `CAST_INTRINSICS` / `CONSTRUCTING_METHODS` (not applicable).
-- `--include-stdlib` mints nothing for asm (fixture f1: `0 stdlib`). `--include-external` mints `<external>::<name>` for every unbound target, including the bogus register `rax` and `1b` (fixture f1: `<external>::rax`, `<external>::printf`, `<external>::1b`).
+- `--include-stdlib` mints nothing for asm (fixture f1: `0 stdlib`). `--include-external` mints `<external>::<name>` for every unbound target (fixture f1: `<external>::printf`; the bogus `<external>::rax` and `<external>::1b` of 0.11.0 are gone since 0.14.0).
 
 ## 14. Confidence & certainty
 
@@ -128,23 +123,23 @@ Fixtures used below live under `<scratch>/parity/asm/{f1,f2,f3}`. They were run 
 
 ## 15. Dynamic use & reflection
 
-- None. asm is not covered by `dynuse` (Python, JS, Java, C#, Ruby and PHP only, per CLAUDE.md). The plugin sets no dyn-use signals.
-- Register-indirect calls (`call *%rax`, `blr x8`, `jalr t0`) are unmodelled: the `%`-prefixed form becomes a bogus site named after the register (§03), and the others are unrecorded or unlisted.
-- Jump tables and computed `jmp *table(,%rax,8)` produce no edges.
+- None. asm is not covered by `dynuse` (Python, Java, C#, Ruby, PHP and Go, plus JS/TS module loads, per CLAUDE.md). The plugin sets no dyn-use signals.
+- Register-indirect calls (`call *%rax`, `blr x8`, `jalr t0`) are unmodelled: they record nothing (§03).
+- Computed `jmp *table(,%rax,8)` produces no edge; the table's entries are value references that keep their targets live (§03, §12).
 
 ## 16. Known gaps & limitations
 
-- **No asm → asm cross-file resolution.** Step 1d requires imports (`cross_file.rs:6015-6021`), and asm never records any, not even `.include`. Fixture f2 shows every inter-file call as `candidates-in-other-files`. CHANGELOG.md:5470-5476 and README.md:524 (`—`) state this too.
-- **Dot-prefixed jump targets are dropped** (`jmp .Lloop`). `find_word_leaf` requires a `word` leaf (asm.rs:173,192-209). Fixture f2.
-- **The ARM `b.cond` arms are dead code.** The grammar's `word` cannot contain `.` (asm.rs:81 vs `grammar.js word: /[a-zA-Z0-9_]+/`). Width suffixes such as `bl.w` fail the same way. Fixtures f2 and f3.
-- **The opcode list misses common branches:** AArch64 `cbz/cbnz/tbz/tbnz/br/blr`, RISC-V `beq/bne/blt/bge/j/tail`, MIPS `beq/bne/j`, x86 `jecxz/loope/loopne` and others (asm.rs:71-86). Fixture f1.
-- **The register filter is ineffective.** `%`/`$` are not part of the `word` leaf (asm.rs:175), so `call *%rax` records `rax` (fixture f1).
-- **Labels do not equal functions.** Local `.L`/numeric labels split routines (no fall-through edge), lowercase `.name:` labels (`meta_ident`) and `label name` labels are dropped, and `ENTRY()`/`.macro`/`.type @function` are ignored (§02).
+- **No asm → asm cross-file resolution.** Step 1d requires imports (`cross_file.rs`, ~6956), and asm never records any, not even `.include`. Fixture f2 shows every inter-file call as `candidates-in-other-files`. CHANGELOG.md:5470-5476 and README.md:524 (`—`) state this too.
+- ~~**Dot-prefixed jump targets are dropped**~~: closed by design in 0.14.0. Local labels (`.L*`, `1:`, NASM `.x`) are branch targets inside the enclosing label, not callables, so a jump to one is not a call (`is_local_label`, `operand_symbol`).
+- **Width-suffixed branches are dropped.** AArch64 `b.<cond>` branches are read since 0.14.0 (the grammar splits them, `record_dotted_branch`); width-suffixed mnemonics such as `bl.w` still produce no edge (0.15.1 fixture).
+- ~~**The opcode list misses common branches**~~: fixed in 0.14.0. Calls, jumps and conditional branches across x86 (`jcc`, `jecxz`, `loop*`), ARM/AArch64 (`bl`, `b.<cond>`, `cbz`/`tbz`), RISC-V (`j`, `tail`, `b*`) and MIPS are recorded. `br`/`blr` take a register, so they have no label target.
+- ~~**The register filter is ineffective**~~: fixed in 0.14.0 (`is_register`, `operand_symbol`); `call *%rax` leaves no site.
+- **Labels do not all equal functions.** Local (`.L*`, numeric) and data labels are not callables since 0.14.0, so routines are no longer split at them. `label name` labels are dropped, `ENTRY()`/`.macro` definitions are still ignored and `.type @function` is not read (§02).
 - **`.S` preprocessing:** `#…` lines are comments, and C macros cause parse errors (fixture f1 `d.S`).
-- **No visibility from `.globl`**, so exported symbols are dead-code candidates and the language is `Degraded` with a medium cap (§12).
-- **FFI asymmetries:** asm→C does not skip sites that already bound intra-file (duplicate edge to a C prototype, fixture f1). C→asm never adds the `_` prefix (`foo()` → `_foo:` is missed, fixture f3) and strips every leading `_` (ffi.rs:136).
+- ~~**No visibility from `.globl`**~~: fixed in 0.14.0. `.globl`/`.weak`/`global`/`PUBLIC` set visibility, so asm is `analyzable` in the dead-code report; an exported label is still not a root, and findings stay medium (no dispatch model, §12).
+- **FFI asymmetries:** asm→C does not skip sites that already bound intra-file (duplicate edge to a C prototype, fixture f1). C→asm never adds the `_` prefix (`foo()` → `_foo:` is missed, fixture f3) and strips every leading `_` (ffi.rs:142).
 - **Duplicate labels in one file** refuse every call to that name (`ambiguous-in-file`).
-- **Test coverage is thin:** 4 unit tests in asm.rs (`labels_are_callables`, `call_and_jmp_captured`, `registers_are_not_calls`, `arm_bl_captured`) and 2 asm FFI tests in ffi.rs. There is no integration fixture and no detection test. Benchmark entries are `asm-xv6` and `asm-xv6-mixed` (`scripts/benchmark.sh:99-100`); README.md:1351 reports xv6 asm-only at 22 callables, 4 edges, 0% cross-file.
+- **Test coverage is thin:** 9 unit tests in asm.rs (labels, local/data labels, value refs, exports, branch forms, RISC-V) and 2 asm FFI tests in ffi.rs (`a_value_reference_to_an_asm_label_is_not_an_ffi_call`, `an_asm_call_strips_at_most_one_underscore_and_only_when_needed`). There is no integration fixture and no detection test. Benchmark entries are `asm-xv6` and `asm-xv6-mixed` (`scripts/benchmark.sh`); README.md:2205 reports xv6 asm-only at 17 callables, 5 edges, 0% cross-file.
 - No `#[ignore]` tests for asm were found (grep in asm.rs and in ffi.rs's asm tests).
 
 ## Summary scorecard
@@ -152,18 +147,18 @@ Fixtures used below live under `<scratch>/parity/asm/{f1,f2,f3}`. They were run 
 | section | support | note |
 | --- | --- | --- |
 | 01 Detection & parsing | partial | `.s`/`.S`/`.asm` by extension; one loose grammar; `#` is a comment, so `.S` preprocessing is lost |
-| 02 Callables extracted | partial | every `ident` label is a function to the next label; `.lower:`, `label x`, ENTRY()/macros missed |
-| 03 Call-site forms | partial | listed call/jump mnemonics with a word operand only; `.L` targets, `b.cond`, many branches, indirect and value refs missed |
+| 02 Callables extracted | partial | every global `ident` label is a function to the next function label; local (`.L`, `1:`) and data labels are not callables; `.globl` visibility; `label x`, ENTRY()/macros missed |
+| 03 Call-site forms | partial | call/jump/branch mnemonics across x86/ARM/AArch64/RISC-V/MIPS incl. `jcc`, `b.<cond>`, `cbz`, `tail`; address and data-table value refs; `bl.w`, register-indirect and macros missed |
 | 04 Imports & module resolution | none | no imports; asm→asm cross-file never resolves (`candidates-in-other-files`) |
 | 05 Type inference & receiver typing | n/a | untyped language; no receivers |
 | 06 Inheritance, dispatch & overloading | n/a | no classes, overloads or dispatch |
 | 07 Scoping & shadowing | none | no locals; duplicate same-file labels give `ambiguous-in-file` |
 | 08 Macros, preprocessor & codegen | none | `.macro`, `%macro`, `#define`, `ENTRY()` not expanded |
 | 09 FFI & cross-language links | partial | asm↔C/C++/ObjC by name at medium; underscore-prefix asymmetry; duplicate edge to C prototypes |
-| 10 Frameworks & entry points | none | no rules mention asm |
+| 10 Frameworks & entry points | minimal | `cmsis-vectors` handler names; `Reset_Handler` program entry |
 | 11 Test harness entries | none | no test rules |
-| 12 Dead-code analysis | minimal | roots `main`/`_start` only; Degraded, medium cap; `.globl` ignored; label-splitting false positives |
-| 13 Builtins & stdlib tables | none | no `stdlib/asm.txt`; externals include bogus register names |
+| 12 Dead-code analysis | partial | roots `main`/`_start`/`Reset_Handler`, CMSIS handlers, table/address references (also rooting C functions); class analyzable but findings medium (no dispatch); `.globl` sets visibility but is not a root; fall-through not modelled |
+| 13 Builtins & stdlib tables | none | no `stdlib/asm.txt` |
 | 14 Confidence & certainty | partial | intra-file `high`; all FFI `medium` (`?ffi`); nothing cross-file |
-| 15 Dynamic use & reflection | none | indirect and computed jumps unmodelled |
-| 16 Known gaps & limitations | n/a | see list above (cross-file, `.L` targets, `b.cond`, `.globl`, macros) |
+| 15 Dynamic use & reflection | none | indirect and computed jumps unmodelled; table entries are value refs |
+| 16 Known gaps & limitations | n/a | see list above (cross-file, `bl.w`, macros, `.S` preprocessing, FFI asymmetries; `.L` targets, branches, registers and `.globl` fixed in 0.14.0) |

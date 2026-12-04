@@ -1,6 +1,6 @@
 # haskell
 
-> Revised 2026-11-25 against cgg 0.13.3: definitions are now named only from the node's `name` field (no type-variable or `do`-bind phantoms), parameters and local bindings shadow through a locals table, and function values are reference sites, so those gaps, fixture results and the scorecard were corrected; qualified calls are still not recorded. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
+> Re-checked against 0.15.1 (2026-12-04): `yesod` now enumerates its `get*R` handlers and `quickcheck`, `hedgehog` and `ihp` rules exist (0.14.0); the plugin and resolver paths are unchanged, and the `hiding`, `Q.foo` and CPP gaps were re-confirmed by fixture. Revised 2026-11-25 against cgg 0.13.3: definitions are now named only from the node's `name` field (no type-variable or `do`-bind phantoms), parameters and local bindings shadow through a locals table, and function values are reference sites, so those gaps, fixture results and the scorecard were corrected; qualified calls are still not recorded. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Haskell plugin is `HaskellPlugin` in `crates/cgg-lang/src/plugins/haskell.rs` (505 lines including tests at 0.13.3). It is registered at `crates/cgg-lang/src/plugins.rs:153`. It is one small recursive walker over the `tree-sitter-haskell` 0.23 grammar from crates.io (`Cargo.toml:107`, `crates/cgg-lang/Cargo.toml:50`), so nothing is vendored. The walker reacts to only four node kinds (`haskell.rs:66-90`):
 
@@ -168,7 +168,7 @@ Verification: the fixtures cited below are under `<scratch>/parity/haskell/` (f1
 
 - **CPP:** no handling. The first branch is kept and `#else` is lost (fixture f5, §01). No `macro:<name>` tagging.
 - **Template Haskell splices** (`makeLenses ''Rec`, `$(deriveJSON defaultOptions ''Wrap)`) are recorded as ordinary calls to `makeLenses`/`deriveJSON` and classed external (fixture f2: `external_calls 56 makeLenses`, `58 deriveJSON`). Generated definitions (lenses, instances) do not exist in the graph.
-- **Quasi-quotes** (`[r|hello|]`, Yesod's `[parseRoutes| … |]`) are opaque. Fixture f2 `quasi`: no sites. The `yesod` rule's gap names this (`rules.rs:5935`).
+- **Quasi-quotes** (`[r|hello|]`, Yesod's `[parseRoutes| … |]`) are opaque. Fixture f2 `quasi`: no sites. Since 0.14.0 the `yesod` rule no longer needs the route file: it enumerates handlers by their `get*R`-style names (§10).
 - **`name_mentions`: never populated** by the Haskell plugin (no assignment in `haskell.rs`).
 - **Not applicable:** `macro_rules!` and `#define` expansion (Rust/C only).
 
@@ -181,21 +181,24 @@ Verification: the fixtures cited below are under `<scratch>/parity/haskell/` (f1
 
 ## 10. Frameworks & entry points
 
-Every rule whose `language` is `haskell` (`crates/cgg-core/src/frameworks/rules.rs:6230-6350` at 0.13.3; the per-row citations below are from 0.11.0). Detection uses `detect` module prefixes matched against the file's imports (fixture f6 detected `servant`, `yesod`, `scotty` and `wai` from `import` lines). No multi-language rule lists Haskell (grep for `haskell` in rules.rs gives only these seven).
+Every rule whose `language` is `haskell` (`crates/cgg-core/src/frameworks/rules.rs:12480-12676` at 0.15.1; the per-row citations below are from 0.11.0 unless marked). Detection uses `detect` module prefixes matched against the file's imports (fixture f6 detected `servant`, `yesod`, `scotty` and `wai` from `import` lines). No multi-language rule lists Haskell (grep for `haskell` in rules.rs gives only these ten rows).
 
 | rule id | kind | trigger | enumerates? |
 | --- | --- | --- | --- |
 | `servant` | Network | import `Servant` | no — `methods`/`attributes`/`registrars` empty; gap: handlers are positional in a `:<\|>`chain (`rules.rs:5905-5920`) |
-| `yesod` | Network | import `Yesod` | no — gap: TH-generated `get<Route>R` names (`rules.rs:5922-5937`). The gap says "no glob". CLAUDE.md now documents `prefix*`/`*suffix` patterns, but `get*R` needs both, so it remains unenumerable |
+| `yesod` | Network | import `Yesod`, methods `get*R`, `post*R`, `put*R`, `delete*R`, `patch*R`, `head*R`, `options*R`, `handle*R` (infix patterns, 0.14.0) | yes — one entry per handler (`rules.rs:12500`); fixture `fx-E/haskell`: `<framework-entry>::network::yesod::App.getHomeR` and `::App.postItemR` |
 | `scotty` | Network | import `Web.Scotty` | no — gap: no registrar capture (`rules.rs:5939-5954`); the gap text's "no value refs" claim predates WS26b |
 | `wai` | Network | import `Network.Wai` | no — gap: `Application` is an untyped binding (`rules.rs:5956-5971`) |
 | `tasty` | Test | import `Test.Tasty`, method name `tests` | yes — `<framework-entry>::test::tasty` (§11) (`rules.rs:5973-5988`) |
 | `hspec` | Test | import `Test.Hspec`, method name `spec` | yes — `<framework-entry>::test::hspec` (§11) (`rules.rs:5990-6005`) |
+| `quickcheck` | Test | import `Test.QuickCheck`, methods `prop_*` | yes — `<framework-entry>::test::quickcheck` (§11) (`rules.rs:12596`, 0.14.0) |
+| `hedgehog` | Test | import `Hedgehog`, methods `prop_*`, `hprop_*` | yes — `<framework-entry>::test::hedgehog` (§11) (`rules.rs:12614`, 0.14.0) |
+| `ihp` | Network | import `IHP`, methods `action beforeAction html perform controllers initContext workers` | yes (`rules.rs:12635`, 0.14.0) |
 | `haskell-main` | Cli | import `System.Environment`, `System.Exit`, `Options.Applicative` or `System.Console.GetOpt` | no — gap: `main` too common (`rules.rs:6007-6026`); reported under "seen, no rules" (fixture f1, f3) |
 
 - **member_sources / signature_methods / container_attributes / markup_kinds / registrar verbs:** none for Haskell. The plugin records no attributes, containers or markup, and no rule declares registrars.
 - **Visibility-based entries:** none (no visibility signal).
-- **Framework coverage output** lists the four web frameworks under "seen, no rules" with their gap text (fixture f6).
+- **Framework coverage output** lists servant, scotty and wai under "seen, no rules" with their gap text; yesod is "recognised" (fixture `fx-E/haskell`, 0.15.1).
 - **`main`:** not a framework entry. It is a dead-code program-entry root (§12).
 
 ## 11. Test harness entries
@@ -203,9 +206,10 @@ Every rule whose `language` is `haskell` (`crates/cgg-core/src/frameworks/rules.
 - **`hspec`.** A definition named `spec` in a file importing `Test.Hspec` gets one harness node `<framework-entry>::test::hspec` with an `entry` edge (confidence `low`, `via framework_entry`). Fixture f3: `test/Spec.hs` gives `<framework-entry>::test::hspec → Main.spec`, with attribute "`spec` satisfies an implicitly-implemented hspec interface".
 - **`tasty`.** A definition named `tests` gives `<framework-entry>::test::tasty → TastyMain.tests` (fixture f3).
 - **Gating.** These are name-only test rules, so they apply only in a test file or a file importing the harness. Since 0.11.1 a Haskell file named `*Spec.hs`, `*Test.hs` or `*Tests.hs` is a test file (cgg-core/src/testfile.rs:144). Fixture f6 `src/NotTest.hs` defines `spec` and `tests` without the imports, and got no entry.
-- **Trigger type:** naming only, an exact name. No annotations exist in Haskell.
+- **`quickcheck` / `hedgehog`** (0.14.0). A `prop_*` definition (Hedgehog also `hprop_*`) in a file importing the harness gets a harness node. Fixture `fx-E/haskell` `test/Props.hs`: `<framework-entry>::test::quickcheck → Props.prop_rev` and `::test::hedgehog → Props.prop_rev, Props.hprop_x`.
+- **Trigger type:** naming only, an exact name or a `prefix*` pattern. No annotations exist in Haskell.
 - **NOT covered:**
-  - HUnit `TestCase`/`TestList`, QuickCheck `prop_*` properties (no rule; `prop_*` would need a `prop_*` pattern), doctest, `tasty-discover` / `hspec-discover` auto-discovery of `*Spec.hs` modules.
+  - HUnit `TestCase`/`TestList`, doctest, `tasty-discover` / `hspec-discover` auto-discovery of `*Spec.hs` modules.
   - Spec trees: individual `it`/`describe` blocks are not nodes. Their calls are attributed to `spec` (fixture f3 `Main.spec → Lib.one`).
   - Criterion/gauge benchmarks.
   - Haskell is not in `TEST_CLASS_MEMBERS_ARE_ROOTS` (Python/PHP/Ruby only, per CLAUDE.md), and the concept does not apply.
@@ -276,9 +280,9 @@ Every rule whose `language` is `haskell` (`crates/cgg-core/src/frameworks/rules.
 12. FFI: `foreign import`/`foreign export` are not linked or rooted (f2).
 13. Data constructors, record fields, pattern synonyms, class-method declarations without defaults, and lambdas are not callables. `where`/`let` locals are qualified at module level, with no owner (f1/f2/f3).
 14. No arity is recorded. The clause logic hardcodes 0 (`intra_file.rs:897-900`).
-15. Frameworks: `servant`, `yesod`, `scotty`, `wai` and `haskell-main` are detection-only, with gap text (`rules.rs:5905-6026`). No QuickCheck or HUnit rule exists.
+15. Frameworks: `servant`, `scotty`, `wai` and `haskell-main` are detection-only, with gap text (`rules.rs:12481-12680`). `yesod` enumerates, and `tasty`, `hspec`, `quickcheck` (`prop_*`), `hedgehog` and `ihp` rows exist (`yesod`, `quickcheck`, `hedgehog`, `ihp` since 0.14.0). No HUnit rule exists.
 16. No ignored tests mention Haskell. The plugin's inline tests at 0.13.3 are `definitions_are_qualified_by_their_module`, `plugin_loads`, `free_functions_and_call`, `import_is_recorded`, `function_values_are_reference_sites`, `patterns_and_types_are_not_values` and `do_binds_are_not_definitions`.
-17. README describes Haskell as "import | — | Top-level bindings" (`README.md:514`). The README benchmark row shows pandoc at 48% (`README.md:1340`).
+17. README describes Haskell as "import | — | Top-level bindings" (`README.md:545`). The README benchmark row shows pandoc at 45% (`README.md:2194`).
 
 ## Summary scorecard
 
@@ -293,8 +297,8 @@ Every rule whose `language` is `haskell` (`crates/cgg-core/src/frameworks/rules.
 | 07. Scoping & shadowing | good | locals table (patterns, where/let, do, lambdas, case); lexical narrowing of where/let defs |
 | 08. Macros, preprocessor & codegen | none | CPP, Template Haskell, quasi-quotes unhandled; no name_mentions |
 | 09. FFI & cross-language links | none | `foreign import`/`export` ignored |
-| 10. Frameworks & entry points | minimal | 7 rules; only 2 test rules enumerate; servant/yesod/scotty/wai/haskell-main detection-only |
-| 11. Test harness entries | partial | hspec `spec`, tasty `tests` by exact name, import-gated; no QuickCheck, HUnit or discover |
+| 10. Frameworks & entry points | partial | 10 rules; yesod (`get*R`…), ihp and four test rules (hspec, tasty, quickcheck, hedgehog) enumerate; servant/scotty/wai/haskell-main detection-only |
+| 11. Test harness entries | partial | hspec `spec`, tasty `tests`, QuickCheck/Hedgehog `prop_*`/`hprop_*`, import-gated; no HUnit or discover |
 | 12. Dead-code analysis | minimal | `main` + test roots; degraded class caps at medium; value refs credited; exports not roots; qualified-call false positives |
 | 13. Builtins & stdlib tables | full | 365-name haskell.txt; workspace beats screen; include-stdlib/external work |
 | 14. Confidence & certainty | partial | intra-file and single-module cross-file high; observed false highs (hiding, instances) |
