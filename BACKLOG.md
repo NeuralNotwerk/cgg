@@ -208,6 +208,14 @@ first touch.
 
 ## Engine and cross-cutting
 
+- **Partly recognised frameworks in the coverage table (downstream report,
+  2026-12-04).** A framework whose routes are recognised shows no gap even
+  when a second shape of the same framework (middleware, guards, filters)
+  has no rule, so a machine consumer reading `seen, no rules` sees none.
+  Give a rule family a list of the shapes it does not read, and report a
+  framework as `recognised (partial: …)` while any is unread. NestJS's
+  request pipeline (the case reported) now has a rule.
+
 - **`base_types` never match in Go.** Key Go methods by receiver type through
   `ClassDecl` embeds so base rows match; unblocks beego, revel, iris MVC,
   grpc-go/connect-go `Unimplemented*` embeds, photoview.
@@ -1779,6 +1787,15 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
   elixir-grpc (`use GRPC.Server`), and Swift grpc-swift server rows.
 - **smithy-rs operation -> handler edge.** Link `ns#Op` to its Rust handler in
   the descriptor linker (handlers are already live by value ref).
+- **Smithy `@http` operations as entries (downstream request, 2026-12-04).**
+  An operation carrying `@http(method: "GET", uri: "/x/{id}")` is a
+  `network` entry routed `GET /x/{id}`, reached by HTTP clients through the
+  existing `frameworks::http` matcher, and linked to the generated
+  server-SDK handler of the operation in every language Smithy generates
+  servers for (smithy-rs, smithy-typescript `*Handler`/`Operation`
+  implementations, smithy-java, smithy-kotlin). The smithy-rs edge above
+  is one case of it. Routes declared in an IDL rather than in code are
+  otherwise invisible.
 
 ### Assembly, HCL, Kivy, Lean and Verilog
 

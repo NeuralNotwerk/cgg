@@ -245,7 +245,76 @@ pub struct CallableNode {
     /// string it also emits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub framework_entry: Option<crate::frameworks::TrustKind>,
+
+    /// What a `synthetic` node is, set by [`Graph::settle_synthetic_kinds`]
+    /// once the graph is built. `synthetic` alone says only "cgg minted
+    /// this node"; this says whether the node is code in the tree
+    /// ([`SyntheticKind::is_source`]: a closure, a generated member, a
+    /// module or top-level scope, with a real file and span) or stands for
+    /// something outside it (an entry, an exit leaf or a rollup group,
+    /// whose span is `0`). `None` on every node that is not synthetic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthetic_kind: Option<SyntheticKind>,
 }
+
+/// The two sorts of node `synthetic` marks, told apart
+/// ([`CallableNode::synthetic_kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyntheticKind {
+    /// A closure handed to a registrar or test block, minted with a
+    /// position name (`handler_at_<line>`). Real code, real span.
+    Closure,
+    /// A member a compiler or code generator writes (`derive:` tags:
+    /// Lombok, records, data classes). Stands at its declaring source;
+    /// its span may be empty.
+    Generated,
+    /// The per-file `<module>` caller of `--module-scope-calls`.
+    Module,
+    /// The per-file `<toplevel>::<path>` caller of the externals graph.
+    Toplevel,
+    /// A `<framework-entry>` node: the outside world calling in.
+    Entry,
+    /// An exit leaf: an external, stdlib, system or native callee
+    /// (`--include-external`, `--include-stdlib`, `--externals`).
+    Exit,
+    /// A group of nodes folded by `--rollup`.
+    Rollup,
+}
+
+impl SyntheticKind {
+    /// The name the JSON document and the Python and Node modules use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SyntheticKind::Closure => "closure",
+            SyntheticKind::Generated => "generated",
+            SyntheticKind::Module => "module",
+            SyntheticKind::Toplevel => "toplevel",
+            SyntheticKind::Entry => "entry",
+            SyntheticKind::Exit => "exit",
+            SyntheticKind::Rollup => "rollup",
+        }
+    }
+
+    /// Whether a node of this kind is code in the analysed tree, with a
+    /// real file and span, rather than a stand-in for something outside it.
+    pub fn is_source(self) -> bool {
+        matches!(
+            self,
+            SyntheticKind::Closure
+                | SyntheticKind::Generated
+                | SyntheticKind::Module
+                | SyntheticKind::Toplevel
+        )
+    }
+}
+
+/// `parse_status` of the stand-in file record that sentinel nodes
+/// (`<external>`, `<stdlib>`, `<framework-entry>` …) belong to.
+pub const SENTINEL_PARSE_STATUS: &str = "synthetic";
+
+/// Attribute on the externals graph's per-file `<toplevel>::<path>` caller.
+pub const TOPLEVEL_ATTR: &str = "toplevel";
 
 /// A directed call edge.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -350,6 +419,43 @@ impl Graph {
         let prev = self.callables.insert(id, node);
         assert!(prev.is_none(), "duplicate callable id {id}");
         id
+    }
+
+    /// Set [`CallableNode::synthetic_kind`] on every synthetic node that
+    /// has none yet, read from what minted it. Idempotent; run once the
+    /// graph's nodes are all in place.
+    pub fn settle_synthetic_kinds(&mut self) {
+        let sentinel_files: std::collections::HashSet<FileId> = self
+            .files
+            .values()
+            .filter(|f| f.parse_status == SENTINEL_PARSE_STATUS)
+            .map(|f| f.id)
+            .collect();
+        for c in self.callables.values_mut() {
+            if !c.synthetic || c.synthetic_kind.is_some() {
+                continue;
+            }
+            let has = |a: &str| c.attributes.iter().any(|x| x == a);
+            c.synthetic_kind = Some(if c.rollup.is_some() {
+                SyntheticKind::Rollup
+            } else if c.framework_entry.is_some() {
+                SyntheticKind::Entry
+            } else if has(crate::facts::MODULE_SCOPE_ATTR) {
+                SyntheticKind::Module
+            } else if has(TOPLEVEL_ATTR) {
+                SyntheticKind::Toplevel
+            } else if c.attributes.iter().any(|a| a.starts_with("derive:")) {
+                SyntheticKind::Generated
+            } else if c.kind == CallableKind::Closure && has("synthetic") {
+                SyntheticKind::Closure
+            } else if sentinel_files.contains(&c.file)
+                || c.qualified_name.starts_with('<')
+            {
+                SyntheticKind::Exit
+            } else {
+                SyntheticKind::Generated
+            });
+        }
     }
 
     /// Insert a file record, returning its id. Panics on duplicate id.

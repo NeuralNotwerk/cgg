@@ -576,7 +576,7 @@ pub fn apply(
                     size_bytes: 0,
                     lines: 0,
                     parse_ms: 0.0,
-                    parse_status: "synthetic".into(),
+                    parse_status: cgg_core::SENTINEL_PARSE_STATUS.into(),
                     test_role: None,
                     ..Default::default()
                 });
@@ -641,6 +641,7 @@ pub fn apply(
                 internal_calls: internal[g],
                 unreferenced_members: unref.len() as u32,
             })),
+            synthetic_kind: Some(cgg_core::SyntheticKind::Rollup),
             ..Default::default()
         });
         group_ids.push(id);

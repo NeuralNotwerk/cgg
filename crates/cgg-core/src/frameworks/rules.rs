@@ -3327,6 +3327,34 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // The request pipeline Nest runs around every route: middleware
+    // (`NestMiddleware.use`, or a function handed to `consumer.apply(…)`
+    // in a module's `configure`), guards, interceptors, pipes and
+    // exception filters. Registered by `forRoutes`, `@UseGuards(…)` and
+    // `APP_*` providers, none of which is a call cgg can follow.
+    RuleSpec {
+        id: "nestjs-middleware",
+        language: "typescript",
+        kind: TrustKind::Network,
+        detect: &["@nestjs/common", "@nestjs/core"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["consumer.apply"],
+        base_types: &[
+            "NestMiddleware",
+            "CanActivate",
+            "NestInterceptor",
+            "PipeTransform",
+            "ExceptionFilter",
+        ],
+        methods: &["use", "canActivate", "intercept", "transform", "catch"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "nestjs-schedule",
         language: "typescript",

@@ -9,6 +9,30 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+Both changes below come from a downstream consumer's report against
+0.15.1.
+
+### Added
+
+- **`synthetic_kind` on every synthetic node** (`-t json`, and
+  `synthetic_kind` / `syntheticKind` in the Python and Node modules).
+  `synthetic: true` marks every node cgg minted, which covers two unlike
+  things: code in the tree with a real file and span (`closure`, the
+  `handler_at_<line>` callbacks handed to registrars and test blocks;
+  `generated`, derive, record and Lombok members; `module`; `toplevel`)
+  and stand-ins for something outside it (`entry`, `exit`, `rollup`,
+  `start_line` 0). A consumer filtering on `synthetic` to drop sentinels
+  also dropped every test and route closure. The field is additive and
+  absent on ordinary nodes.
+- **NestJS request pipeline entries** (rule `nestjs-middleware`,
+  TypeScript). Middleware (`NestMiddleware.use`), guards (`canActivate`),
+  interceptors (`intercept`), pipes (`transform`) and exception filters
+  (`catch`) are `network` entries, and so is a function handed to
+  `consumer.apply(…)` in a module's `configure`. They are registered by
+  `forRoutes`, `@UseGuards` and `APP_*` providers, none of which is a
+  call cgg can follow, so every one had no caller, and the coverage
+  table showed no gap because the routes were recognised.
+
 ## [0.15.1] - 2026-12-04
 
 Client and server code now link across libraries and languages. A call that

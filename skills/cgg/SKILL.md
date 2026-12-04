@@ -211,7 +211,11 @@ writing a jq expression:
   value has `qualified_name`, `simple_name`, `kind`, `language`, `file`
   (the owning file's **id** — look it up as a key of `files`, which is
   also an object keyed by id; it is not an array offset),
-  `start_line`/`end_line`, `signature_hint`, `vis`.
+  `start_line`/`end_line`, `signature_hint`, `vis`. A node cgg minted
+  carries `synthetic: true` and a `synthetic_kind`: `closure`,
+  `generated`, `module` and `toplevel` are code in the tree with a real
+  span; `entry`, `exit` and `rollup` stand for something outside it and
+  have `start_line` 0.
 - **Edges use `src`/`dst`, not `from`/`to`**, and carry `site_line`,
   `site_byte`, `confidence`, `via`, `resolver`.
 

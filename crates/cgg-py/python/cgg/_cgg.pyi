@@ -57,6 +57,12 @@ class Callable:
     @property
     def synthetic(self) -> bool: ...
     @property
+    def synthetic_kind(self) -> str | None:
+        """What a synthetic node is: ``"closure"``, ``"generated"``,
+        ``"module"`` or ``"toplevel"`` (code in the tree, real span), or
+        ``"entry"``, ``"exit"`` or ``"rollup"`` (a stand-in, span 0).
+        ``None`` when the node is not synthetic."""
+    @property
     def unreferenced(self) -> Confidence | None:
         """Set if cgg found no caller. BEST EFFORT — a hypothesis, not a proof."""
 

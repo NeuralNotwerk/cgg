@@ -289,7 +289,7 @@ The JS walker records no `scoped_types`, `class_fields` or `classes`. Typing com
 
 ## 10. Frameworks & entry points
 
-At the 0.11.0 audit there were 44 built-in rules with `language: "typescript"`; at 0.15.1 there are **86** (rules.rs line numbers below date from 0.11.0). New TS-only rows: tsoa, routing-controllers, inversify-express-utils, tsed, midway, type-graphql, nestjs-graphql, sequelize-typescript, typeorm-listeners and typeorm-subscribers, plus the rows shared with JavaScript (`javascript.md` §10). Rule language is matched exactly (`frameworks/mod.rs:82-111`), so JavaScript rules do not apply to `.ts` files. Detection is by import specifier (`detect`). `node: true` mints a `<framework-entry>` node; `node: false` only marks roots. "Gap" means the rule detects the framework but enumerates no entries; its `gap` text is reported.
+At the 0.11.0 audit there were 44 built-in rules with `language: "typescript"`; at 0.15.1 there are **86**, 87 with the unreleased `nestjs-middleware` (rules.rs line numbers below date from 0.11.0). New TS-only rows: tsoa, routing-controllers, inversify-express-utils, tsed, midway, type-graphql, nestjs-graphql, sequelize-typescript, typeorm-listeners and typeorm-subscribers, plus the rows shared with JavaScript (`javascript.md` §10). Rule language is matched exactly (`frameworks/mod.rs:82-111`), so JavaScript rules do not apply to `.ts` files. Detection is by import specifier (`detect`). `node: true` mints a `<framework-entry>` node; `node: false` only marks roots. "Gap" means the rule detects the framework but enumerates no entries; its `gap` text is reported.
 
 **Enumerating rules**
 
@@ -297,6 +297,7 @@ At the 0.11.0 audit there were 44 built-in rules with `language: "typescript"`; 
 | --- | --- | --- | --- |
 | express | network | registrars `get post put delete patch head options all use route` | 426 |
 | nestjs | network | method decorators `Get Post Put Delete Patch Head Options All MessagePattern EventPattern Sse SubscribeMessage` | 446 |
+| nestjs-middleware | network | base types `NestMiddleware CanActivate NestInterceptor PipeTransform ExceptionFilter` (methods `use canActivate intercept transform catch`); registrar `consumer.apply` (unreleased, after 0.15.1) | — |
 | nestjs-schedule | schedule | decorators `Cron Interval Timeout` | 476 |
 | bullmq | queue | registrars `Worker process on` | 510 |
 | worker-threads | queue | registrars `Worker Piscina`, plus self-module markers `parentPort`/`workerData` (rules.rs:11668) | 547 |

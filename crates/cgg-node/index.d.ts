@@ -243,6 +243,13 @@ export interface Callable {
   visibility: string
   synthetic: boolean
   /**
+   * What a synthetic node is, `undefined` otherwise. `"closure"`,
+   * `"generated"`, `"module"` and `"toplevel"` are code in the tree
+   * with a real file and span; `"entry"`, `"exit"` and `"rollup"`
+   * stand for something outside it and have span `0`.
+   */
+  syntheticKind?: string
+  /**
    * Set when cgg found no caller. **Best effort** — a hypothesis, not
    * a proof.
    */

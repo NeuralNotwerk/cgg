@@ -72,9 +72,15 @@ pub struct Callable {
     #[pyo3(get)]
     attributes: Vec<String>,
     /// True for nodes cgg minted rather than found in source: framework
-    /// entries, external/stdlib exit nodes, derives.
+    /// entries, external/stdlib exit nodes, derives, minted closures.
     #[pyo3(get)]
     synthetic: bool,
+    /// What a synthetic node is, `None` otherwise. `"closure"`,
+    /// `"generated"`, `"module"` and `"toplevel"` are code in the tree
+    /// with a real file and span; `"entry"`, `"exit"` and `"rollup"`
+    /// stand for something outside it and have span `0`.
+    #[pyo3(get)]
+    synthetic_kind: Option<&'static str>,
     /// Confidence band if cgg found no caller, else `None`.
     ///
     /// BEST EFFORT: a hypothesis, not a proof. It means cgg could not find
@@ -152,6 +158,7 @@ impl Callable {
             test_role: _,
             framework_entry: _,
             rollup,
+            synthetic_kind,
         } = n;
         Self {
             id: id.as_u64(),
@@ -166,6 +173,7 @@ impl Callable {
             visibility: visibility.clone(),
             attributes: attributes.clone(),
             synthetic: *synthetic,
+            synthetic_kind: synthetic_kind.map(|k| k.as_str()),
             unreferenced: unreferenced.map(confidence_str),
             rollup: rollup.as_ref().map(|r| RollupInfo {
                 level: r.level.clone(),

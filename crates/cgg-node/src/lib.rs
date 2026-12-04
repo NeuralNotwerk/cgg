@@ -138,6 +138,11 @@ pub struct Callable {
     pub signature_hint: String,
     pub visibility: String,
     pub synthetic: bool,
+    /// What a synthetic node is, `undefined` otherwise. `"closure"`,
+    /// `"generated"`, `"module"` and `"toplevel"` are code in the tree
+    /// with a real file and span; `"entry"`, `"exit"` and `"rollup"`
+    /// stand for something outside it and have span `0`.
+    pub synthetic_kind: Option<String>,
     /// Set when cgg found no caller. **Best effort** — a hypothesis, not
     /// a proof.
     pub unreferenced: Option<String>,
@@ -422,6 +427,7 @@ impl Graph {
                     vis: _,
                     test_role: _,
                     framework_entry: _,
+                    synthetic_kind,
                 } = c;
                 Callable {
                     id: id.as_u64() as i64,
@@ -436,6 +442,7 @@ impl Graph {
                     // Already a String; `format!("{:?}")` would quote it.
                     visibility: visibility.clone(),
                     synthetic: *synthetic,
+                    synthetic_kind: synthetic_kind.map(|k| k.as_str().to_string()),
                     unreferenced: unreferenced.map(|u| confidence_str(u).to_string()),
                     rollup: rollup.as_ref().map(|r| RollupInfo {
                         level: r.level.clone(),

@@ -3141,3 +3141,146 @@ fn macaron_handlers_are_entries_and_factories_are_not() {
     assert!(!e.iter().any(|(_, b)| b == "routes.handler_at_23"), "{e:?}");
     assert!(!e.iter().any(|(_, b)| b == "other.Run2"), "{e:?}");
 }
+
+/// Edges into each callable of a `-t json` graph: `qualified name -> callers`.
+fn json_callers(
+    dir: &Path,
+) -> (
+    serde_json::Value,
+    std::collections::BTreeMap<String, Vec<String>>,
+) {
+    let out = dir.join("g.json");
+    cgg()
+        .args(["--jobs", "1", "-q", "-t", "json", "-o"])
+        .arg(&out)
+        .arg(dir)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| -> String {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut callers: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for e in g["edges"].as_array().unwrap() {
+        callers
+            .entry(qn(&e["dst"]))
+            .or_default()
+            .push(qn(&e["src"]));
+    }
+    (g, callers)
+}
+
+// NestJS runs middleware, guards, interceptors, pipes and filters around
+// every route, registered by `forRoutes`, `@UseGuards` and `APP_*`
+// providers. Each is an entry; a plain function handed to
+// `consumer.apply(…)` too.
+#[test]
+fn nestjs_request_pipeline_members_are_entries() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/app.module.ts",
+        "import { Module, NestModule, MiddlewareConsumer, RequestMethod } from \"@nestjs/common\";\n\
+         import { AuthMiddleware } from \"./auth.middleware\";\n\
+         import { corsValidate } from \"./cors.middleware\";\n\
+         @Module({})\n\
+         export class AppModule implements NestModule {\n\
+           configure(consumer: MiddlewareConsumer): void {\n\
+             consumer.apply(AuthMiddleware).forRoutes({ path: \"*\", method: RequestMethod.ALL });\n\
+             consumer.apply(corsValidate).forRoutes({ path: \"*\", method: RequestMethod.GET });\n\
+           }\n\
+         }\n",
+    );
+    write(
+        tmp.path(),
+        "src/auth.middleware.ts",
+        "import { Injectable, NestMiddleware, CanActivate, ExecutionContext } from \"@nestjs/common\";\n\
+         @Injectable()\n\
+         export class AuthMiddleware implements NestMiddleware {\n\
+           use(req: any, res: any, next: () => void) { next(); }\n\
+         }\n\
+         @Injectable()\n\
+         export class RolesGuard implements CanActivate {\n\
+           canActivate(ctx: ExecutionContext): boolean { return true; }\n\
+         }\n",
+    );
+    write(
+        tmp.path(),
+        "src/cors.middleware.ts",
+        "export function corsValidate(req: any, res: any, next: () => void) { next(); }\n",
+    );
+    // A function's own `.apply(this, args)` is not a registration.
+    write(
+        tmp.path(),
+        "src/util.ts",
+        "import { Injectable } from \"@nestjs/common\";\n\
+         export function inner(a: number) { return a; }\n\
+         export function wrap(xs: number[]) { return inner.apply(null, xs); }\n",
+    );
+    let (_, callers) = json_callers(tmp.path());
+    let entered = |qn: &str| {
+        callers
+            .get(qn)
+            .is_some_and(|c| c.iter().any(|s| s.contains("network::nestjs-middleware")))
+    };
+    assert!(entered("AuthMiddleware.use"), "{callers:#?}");
+    assert!(entered("RolesGuard.canActivate"), "{callers:#?}");
+    assert!(entered("corsValidate"), "{callers:#?}");
+    assert!(!entered("inner"), "{callers:#?}");
+}
+
+// `synthetic` marks every node cgg minted; `synthetic_kind` tells a
+// minted closure (real code, real span) from a sentinel standing for
+// something outside the tree (span 0).
+#[test]
+fn synthetic_kind_tells_minted_code_from_sentinels() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "svc.ts",
+        "export class Service {\n  load(id: string): string { return id; }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "svc.test.ts",
+        "import { Service } from \"./svc\";\n\
+         describe(\"Service\", () => {\n\
+           test(\"loads\", () => {\n\
+             new Service().load(\"id\");\n\
+             JSON.stringify({});\n\
+           });\n\
+         });\n",
+    );
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["--jobs", "1", "-q", "-t", "json", "--include-stdlib", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let mut kinds = std::collections::BTreeSet::new();
+    for c in g["callables"].as_object().unwrap().values() {
+        let synthetic = c["synthetic"].as_bool().unwrap_or(false);
+        let kind = c["synthetic_kind"].as_str();
+        assert_eq!(synthetic, kind.is_some(), "{c}");
+        let Some(kind) = kind else { continue };
+        kinds.insert(kind.to_string());
+        let qn = c["qualified_name"].as_str().unwrap();
+        let line = c["start_line"].as_u64().unwrap();
+        match kind {
+            "closure" => assert!(qn.contains("handler_at_") && line > 0, "{c}"),
+            "entry" | "exit" => assert!(qn.starts_with('<') && line == 0, "{c}"),
+            other => panic!("unexpected kind {other}: {c}"),
+        }
+    }
+    assert!(
+        kinds.contains("closure") && kinds.contains("entry"),
+        "{kinds:?}"
+    );
+}

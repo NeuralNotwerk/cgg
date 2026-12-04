@@ -71,7 +71,8 @@ pub use frameworks::{
     SeenFramework, TrustKind, UncoveredLanguage,
 };
 pub use graph::{
-    CallEdge, CallableKind, CallableNode, Confidence, FileRecord, Graph, Via,
+    CallEdge, CallableKind, CallableNode, Confidence, FileRecord, Graph,
+    SENTINEL_PARSE_STATUS, SyntheticKind, TOPLEVEL_ATTR, Via,
 };
 pub use ids::{CallableId, FileId, ResolverId};
 pub use lang_family::{language_family, same_family};

@@ -2244,6 +2244,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // formatter renders it. The detailed report goes to a sidecar,
     // following the same convention the audit already uses.
     let mut graph = graph;
+    graph.settle_synthetic_kinds();
     // `--report-unreferenced` replaces the graph, like `--why-live`.
     // Deliberately *not* part of the dead-code pipeline: it asks a
     // strictly weaker question — "does anything point at this?" — and
@@ -2382,6 +2383,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let mut report = inv.report;
         cgg_resolve::externals::fill_branches(&mut report, &graph);
         graph = externals_graph(graph, &inv.leaves, &mut stable_ids);
+        graph.settle_synthetic_kinds();
         externals_report = Some(report);
     }
 
@@ -3400,7 +3402,7 @@ fn sentinel_file(id: FileId, path: &str, lang: &str) -> GraphFileRecord {
         size_bytes: 0,
         lines: 0,
         parse_ms: 0.0,
-        parse_status: "synthetic".to_string(),
+        parse_status: cgg_core::SENTINEL_PARSE_STATUS.to_string(),
         test_role: None,
         ..Default::default()
     }
@@ -3567,7 +3569,7 @@ fn externals_graph(
                     kind: CallableKind::Function,
                     language: lang.clone(),
                     file: leaf.file,
-                    attributes: vec!["toplevel".to_string()],
+                    attributes: vec![cgg_core::TOPLEVEL_ATTR.to_string()],
                     synthetic: true,
                     ..Default::default()
                 });
