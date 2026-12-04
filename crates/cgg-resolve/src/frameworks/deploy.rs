@@ -155,6 +155,25 @@ pub fn entries(
                     site_line: c.start_line,
                     node: true,
                 });
+                // The name an `Invoke` reaches it by, when the template
+                // deploys it under another: a root mark, no second node.
+                if !h.deployed_name.is_empty() && h.deployed_name != h.function {
+                    out.push(FrameworkEntry {
+                        framework: h.source.to_string(),
+                        kind,
+                        shape: EntryShape::StringTarget,
+                        route: h.deployed_name.clone(),
+                        target: id,
+                        target_name: c.qualified_name.clone(),
+                        evidence: format!(
+                            "{}:{} FunctionName: {}",
+                            t.path, h.line, h.deployed_name
+                        ),
+                        file: c.file,
+                        site_line: c.start_line,
+                        node: false,
+                    });
+                }
             }
         }
     }

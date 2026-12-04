@@ -33,6 +33,10 @@ pub struct DeployHandler {
     pub source: &'static str,
     /// The function's logical name (resource id or `functions:` key).
     pub function: String,
+    /// The name it is deployed under when the template states one
+    /// (Serverless `name:`, CloudFormation `FunctionName:`), else empty:
+    /// what an `Invoke` names it by.
+    pub deployed_name: String,
     /// The handler as written: `handler.endpoint`, `src/app.lambda_handler`,
     /// `com.example.Order::handleRequest`.
     pub handler: String,
@@ -146,9 +150,11 @@ fn serverless(top: Node, src: &[u8], out: &mut Vec<DeployHandler>) {
                 }
             }
         }
+        let deployed_name = text(get(f, &["name"], src), src);
         out.push(DeployHandler {
             source: "serverless",
             function: name,
+            deployed_name,
             handler,
             runtime,
             code_dir: String::new(),
@@ -238,9 +244,17 @@ fn cloudformation(top: Node, src: &[u8], out: &mut Vec<DeployHandler>) {
                 .filter(|(f, _)| *f == id)
                 .map(|(_, k)| k.clone()),
         );
+        // A literal `FunctionName` only (`!Sub`/`!Ref` build it).
+        let deployed_name = text(prop("FunctionName"), src);
+        let deployed_name = if deployed_name.contains(['$', '!', '{']) {
+            String::new()
+        } else {
+            deployed_name
+        };
         out.push(DeployHandler {
             source,
             function: id,
+            deployed_name,
             handler,
             runtime,
             code_dir: code_dir

@@ -149,6 +149,12 @@ pub enum NameKey {
     /// The class declaring it, as qualified (`Mailers::WelcomeJob`),
     /// matched by `::` suffix.
     Owner,
+    /// The declaring class's own name and the handler's: `Paddle.Hit` of
+    /// `Game.Paddle.Hit` (a Godot `[Rpc]` method, a Workers RPC method).
+    OwnerMember,
+    /// Each base its class declares, with the handler's name: `GreetingService.greet`
+    /// of a `GreetingServiceImpl implements GreetingService` method (GWT RPC).
+    BaseMember,
 }
 
 /// How a client key matches a server's route key.
@@ -164,6 +170,12 @@ pub enum KeyMatch {
     /// `DeliveryWorker` written inside `module Webhooks` names
     /// `Webhooks::DeliveryWorker`.
     ScopeSuffix,
+    /// `qualifier#name` or `qualifier.name` (split at the last `#`, else
+    /// the last `.`), either qualifier `*` when its side could not read it
+    /// (a Flutter channel built at run time): names equal, qualifiers
+    /// equal or one of them `*`. A key some server serves exactly keeps
+    /// only the exact matches.
+    Wildcard,
 }
 
 pub const CHANNEL_SERVERS: &[ChannelServer] = &[
@@ -224,6 +236,12 @@ pub const CHANNEL_SERVERS: &[ChannelServer] = &[
             ("socket.io", "server"),
             ("flask_socketio", "server"),
             ("socketio", "server"),
+            // socket.io-client-java, Socket.IO-Client-Swift, socket_io_client
+            // (Dart) are clients; netty-socketio is a Java server.
+            ("io.socket.client", "client"),
+            ("SocketIO", "client"),
+            ("package:socket_io_client", "client"),
+            ("com.corundumstudio.socketio", "server"),
         ],
         name_key: None,
         key_match: KeyMatch::Exact,
@@ -261,6 +279,72 @@ pub const CHANNEL_SERVERS: &[ChannelServer] = &[
         name_key: Some(("job", NameKey::Owner)),
         key_match: KeyMatch::Exact,
     },
+    // A Godot `[Rpc]` method is invoked on the same node of the remote
+    // peers: `Rpc(MethodName.Hit)` in `Paddle` is `Paddle.Hit`.
+    ChannelServer {
+        protocol: "godot-rpc",
+        rules: &["godot-rpc"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("rpc", NameKey::OwnerMember)),
+        key_match: KeyMatch::Wildcard,
+    },
+    // A GWT `RemoteServiceServlet` implements the service interfaces the
+    // client's generated `…Async` proxies call: `GreetingService.greet`.
+    ChannelServer {
+        protocol: "gwt-rpc",
+        rules: &["gwt-rpc"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("service", NameKey::BaseMember)),
+        key_match: KeyMatch::Exact,
+    },
+    // Cloudflare Workers RPC: a service binding or Durable Object stub
+    // calls a public method of the class the wrangler config binds it to.
+    ChannelServer {
+        protocol: "workers-rpc",
+        rules: &["cloudflare-workers-rpc", "cloudflare-agents"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("rpc", NameKey::OwnerMember)),
+        key_match: KeyMatch::Exact,
+    },
+    // Azure Durable Functions: an orchestrator calls an activity or
+    // sub-orchestrator by its function name (`[Function("Name")]`, the
+    // Python function's own name, `df.app.activity("Name", …)`).
+    ChannelServer {
+        protocol: "durable-functions",
+        rules: &["azure-functions"],
+        verb_prefixes: &[],
+        key_from_name: true,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+    // AWS Lambda `Invoke`: a function a deployment template declares,
+    // by its logical name or the deployed `FunctionName`.
+    ChannelServer {
+        protocol: "aws-lambda",
+        rules: &["aws-sam", "aws-cloudformation", "serverless"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: None,
+        key_match: KeyMatch::Exact,
+    },
+];
+
+/// Server markers whose argument names a parameter, not the key: an
+/// entry they make is keyed by its handler's own name (Python Durable
+/// Functions' `@app.activity_trigger(input_name="city") def hello` is the
+/// activity `hello`).
+pub const CHANNEL_KEY_BY_NAME_VERBS: &[&str] = &[
+    "activity_trigger",
+    "orchestration_trigger",
+    "entity_trigger",
 ];
 
 /// Where a client call carries its key.
@@ -280,6 +364,21 @@ pub enum ChannelKeyArg {
     /// `Mailers::WelcomeJob.set(wait: 1).perform_later`); calls along the
     /// path are skipped.
     Receiver,
+    /// The string a named field holds, wherever the call's statement
+    /// writes it: a keyword, option key, labelled argument, initializer
+    /// or builder call (`FunctionName="x"`, `{ FunctionName: "x" }`,
+    /// `.functionName("x")`, `function_name: "x"`), else the one such
+    /// value the calling function writes before the call (a request
+    /// built in a variable). The name is compared lowercased with `_`
+    /// and a `with` prefix dropped: `functionname`. An ARN names its
+    /// function (`arn:…:function:x[:alias]` is `x`).
+    Field(&'static str),
+    /// `Class.method` of a call naming a method of a class: the first
+    /// string, `nameof(m)` or member path argument (`MethodName.Hit`,
+    /// `Paddle.MethodName.Hit`) names the method; the class is the one
+    /// the path names before `MethodName`, else the calling class when
+    /// the call has no receiver (or `this`), else `*`.
+    OwnerMember,
 }
 
 /// A protocol's client calls in one language.
@@ -547,6 +646,211 @@ pub const CHANNEL_CLIENTS: &[ChannelClient] = &[
         calls: MCP_SNAKE_CALLS,
         key: ChannelKeyArg::NameOrFirstString,
     },
+    // Socket.IO clients of other languages emit to the server's handlers;
+    // netty-socketio (a Java server) sends to clients. Dart's
+    // socket_io_client is read by `cgg_lang::bridges` (the Dart grammar
+    // has no call node).
+    ChannelClient {
+        protocol: "socket.io",
+        language: "java",
+        detect: &["io.socket.client"],
+        calls: &[("emit", "server")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "socket.io",
+        language: "kotlin",
+        detect: &["io.socket.client"],
+        calls: &[("emit", "server")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "socket.io",
+        language: "swift",
+        detect: &["SocketIO"],
+        calls: &[("emit", "server"), ("emitWithAck", "server")],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "socket.io",
+        language: "java",
+        detect: &["com.corundumstudio.socketio"],
+        calls: &[("sendEvent", "client")],
+        key: ChannelKeyArg::FirstString,
+    },
+    // A SignalR .NET client's `connection.On("ev", …)` handlers are
+    // reached by a hub's `SendAsync("ev")` (the client space above).
+    // Azure Durable Functions orchestrators and clients: the activity,
+    // sub-orchestrator or orchestration by function name. The C# verbs
+    // are the SDK's own and the files often import only through global
+    // usings, so they need no import.
+    ChannelClient {
+        protocol: "durable-functions",
+        language: "csharp",
+        detect: &[],
+        calls: DURABLE_CSHARP_CALLS,
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "durable-functions",
+        language: "python",
+        detect: &["azure.durable_functions"],
+        calls: &[
+            ("call_activity", "function"),
+            ("call_activity_with_retry", "function"),
+            ("call_sub_orchestrator", "function"),
+            ("call_sub_orchestrator_with_retry", "function"),
+            ("start_new", "function"),
+        ],
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "durable-functions",
+        language: "javascript",
+        detect: &["durable-functions"],
+        calls: DURABLE_JS_CALLS,
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "durable-functions",
+        language: "typescript",
+        detect: &["durable-functions"],
+        calls: DURABLE_JS_CALLS,
+        key: ChannelKeyArg::FirstString,
+    },
+    ChannelClient {
+        protocol: "durable-functions",
+        language: "java",
+        detect: &["com.microsoft.durabletask"],
+        calls: &[
+            ("callActivity", "function"),
+            ("callSubOrchestrator", "function"),
+            ("scheduleNewOrchestrationInstance", "function"),
+        ],
+        key: ChannelKeyArg::FirstString,
+    },
+    // AWS Lambda `Invoke` through every SDK: the `FunctionName` the
+    // request names (a construction verb is written `new X`).
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "python",
+        detect: &["boto3", "botocore", "aioboto3", "aiobotocore"],
+        calls: &[("invoke", "function"), ("invoke_async", "function")],
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "javascript",
+        detect: AWS_LAMBDA_JS_IMPORTS,
+        calls: AWS_LAMBDA_JS_CALLS,
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "typescript",
+        detect: AWS_LAMBDA_JS_IMPORTS,
+        calls: AWS_LAMBDA_JS_CALLS,
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "java",
+        detect: AWS_LAMBDA_JVM_IMPORTS,
+        calls: &[("invoke", "function"), ("invokeAsync", "function")],
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "kotlin",
+        detect: AWS_LAMBDA_JVM_IMPORTS,
+        calls: &[("invoke", "function"), ("invokeAsync", "function")],
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "go",
+        detect: &[
+            "github.com/aws/aws-sdk-go/service/lambda",
+            "github.com/aws/aws-sdk-go-v2/service/lambda",
+        ],
+        calls: &[
+            ("Invoke", "function"),
+            ("InvokeWithContext", "function"),
+            ("InvokeAsync", "function"),
+        ],
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "csharp",
+        detect: &["Amazon.Lambda"],
+        calls: &[("InvokeAsync", "function"), ("Invoke", "function")],
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "ruby",
+        detect: &["aws-sdk-lambda", "aws-sdk"],
+        calls: &[("invoke", "function"), ("invoke_async", "function")],
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "php",
+        detect: &["Aws\\Lambda"],
+        calls: &[("invoke", "function"), ("invokeAsync", "function")],
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    ChannelClient {
+        protocol: "aws-lambda",
+        language: "rust",
+        detect: &["aws_sdk_lambda"],
+        calls: &[("invoke", "function")],
+        key: ChannelKeyArg::Field("functionname"),
+    },
+    // Godot (C#) RPCs: `Rpc(MethodName.Hit)`, `RpcId(peer, "Hit")`.
+    ChannelClient {
+        protocol: "godot-rpc",
+        language: "csharp",
+        detect: &["Godot"],
+        calls: &[
+            ("Rpc", "rpc"),
+            ("RpcId", "rpc"),
+            ("RpcUnreliable", "rpc"),
+            ("RpcUnreliableId", "rpc"),
+        ],
+        key: ChannelKeyArg::OwnerMember,
+    },
+];
+
+const DURABLE_CSHARP_CALLS: &[(&str, &str)] = &[
+    ("CallActivityAsync", "function"),
+    ("CallActivityWithRetryAsync", "function"),
+    ("CallSubOrchestratorAsync", "function"),
+    ("CallSubOrchestratorWithRetryAsync", "function"),
+    ("ScheduleNewOrchestrationInstanceAsync", "function"),
+    ("StartNewAsync", "function"),
+];
+
+const DURABLE_JS_CALLS: &[(&str, &str)] = &[
+    ("callActivity", "function"),
+    ("callActivityWithRetry", "function"),
+    ("callSubOrchestrator", "function"),
+    ("callSubOrchestratorWithRetry", "function"),
+    ("startNew", "function"),
+];
+
+const AWS_LAMBDA_JS_IMPORTS: &[&str] = &["aws-sdk", "@aws-sdk/client-lambda"];
+const AWS_LAMBDA_JS_CALLS: &[(&str, &str)] = &[
+    ("invoke", "function"),
+    ("invokeAsync", "function"),
+    ("new InvokeCommand", "function"),
+    ("new InvokeWithResponseStreamCommand", "function"),
+];
+const AWS_LAMBDA_JVM_IMPORTS: &[&str] = &[
+    "software.amazon.awssdk.services.lambda",
+    "com.amazonaws.services.lambda",
+    "aws.sdk.kotlin.services.lambda",
 ];
 
 /// The key space a protocol's server marker serves, from the marker's
@@ -616,14 +920,22 @@ pub fn channel_space(protocol: &str, head: &str) -> Option<&'static str> {
         // `#[tauri::command]` / `#[command]`.
         "tauri" => (verb.eq_ignore_ascii_case("command")).then_some("command"),
         // The side comes from the entry's file (`space_by_import`).
-        "socket.io" => matches!(verb, "on" | "once" | "event").then_some("server"),
+        "socket.io" => matches!(
+            verb,
+            "on" | "once" | "event" | "OnEvent" | "addEventListener"
+        )
+        .then_some("server"),
         // A `Hub` subclass's methods, or a client's `connection.on`; the
         // side comes from the entry's file (`space_by_import`).
         "signalr" => {
             let base = verb.split('<').next().unwrap_or(verb);
-            matches!(base, "Hub" | "DynamicHub" | "HubWithPresence" | "on")
+            matches!(base, "Hub" | "DynamicHub" | "HubWithPresence" | "on" | "On")
                 .then_some("hub")
         }
+        // An activity, orchestrator or entity function, by name.
+        "durable-functions" => Some("function"),
+        // A deployed function, by logical or deployed name.
+        "aws-lambda" => Some("function"),
         // `@app.task(name="x")` / `@shared_task`: the route is the name.
         "celery" => {
             matches!(verb, "task" | "shared_task" | "periodic_task").then_some("task")
@@ -4620,6 +4932,43 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Socket.IO in java: a client's `socket.on("event", …)` handlers and a netty-socketio server
+    // (`@OnEvent("event")`, `server.addEventListener("event", T.class, …)`);
+    // only in files importing the library (`registrars_need_file_evidence`).
+    RuleSpec {
+        id: "socket-io",
+        language: "java",
+        kind: TrustKind::Network,
+        detect: &["io.socket.client", "com.corundumstudio.socketio"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["OnEvent"],
+        registrars: &["on", "once", "addEventListener"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "socket-io",
+        language: "swift",
+        kind: TrustKind::Network,
+        detect: &["SocketIO"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["on", "once"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "socket-io",
         language: "javascript",
@@ -7840,7 +8189,7 @@ pub const SPECS: &[RuleSpec] = &[
         id: "azure-functions",
         language: "python",
         kind: TrustKind::Network,
-        detect: &["azure.functions"],
+        detect: &["azure.functions", "azure.durable_functions"],
         detect_paths: NONE,
         detect_calls: NONE,
         // The v2 programming model decorates handlers on a FunctionApp.
@@ -7859,6 +8208,11 @@ pub const SPECS: &[RuleSpec] = &[
             "event_grid_trigger",
             "cosmos_db_trigger",
             "schedule",
+            // Durable Functions (`df.DFApp`): activities, orchestrators
+            // and entities, called by name from orchestrators.
+            "activity_trigger",
+            "orchestration_trigger",
+            "entity_trigger",
         ],
         registrars: NONE,
         base_types: NONE,
@@ -7873,14 +8227,18 @@ pub const SPECS: &[RuleSpec] = &[
         id: "azure-functions",
         language: "javascript",
         kind: TrustKind::Network,
-        detect: &["@azure/functions"],
+        detect: &["@azure/functions", "durable-functions"],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
         // v4: `app.http("name", { handler })` — the handler is a
         // property of an options object, which is why registrar
-        // capture had to learn to descend into one.
+        // capture had to learn to descend into one. Durable Functions'
+        // `df.app.activity("name", { handler })` likewise.
         registrars: &[
+            "activity",
+            "orchestration",
+            "entity",
             "http",
             "timer",
             "storageBlob",
@@ -7903,11 +8261,14 @@ pub const SPECS: &[RuleSpec] = &[
         id: "azure-functions",
         language: "typescript",
         kind: TrustKind::Network,
-        detect: &["@azure/functions"],
+        detect: &["@azure/functions", "durable-functions"],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
         registrars: &[
+            "activity",
+            "orchestration",
+            "entity",
             "http",
             "timer",
             "storageBlob",
@@ -9317,6 +9678,44 @@ pub const SPECS: &[RuleSpec] = &[
         string_targets: false,
         node: false,
         gap: "Under `--dead-code` and `--reference-edges` cgg records `@selector(name:…)` and `NSSelectorFromString(@\"name:\")` with a literal as references to every class's method of that selector (`addTarget:action:`, `addObserver:selector:`, `performSelector:`, `NSTimer … selector:`). It cannot see a selector built at run time (`NSSelectorFromString(variable)`, `NSInvocation`) or an `IBAction` wired only in a .xib/.storyboard: grep for `IBAction` and for non-literal selector construction and treat each method named there as a root.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // A React Native native module (java): JavaScript calls its
+    // `@ReactMethod` methods through `NativeModules.<getName()>`.
+    RuleSpec {
+        id: "react-native",
+        language: "java",
+        kind: TrustKind::Ffi,
+        detect: &["com.facebook.react"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["ReactMethod"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // A React Native native module (kotlin): JavaScript calls its
+    // `@ReactMethod` methods through `NativeModules.<getName()>`.
+    RuleSpec {
+        id: "react-native",
+        language: "kotlin",
+        kind: TrustKind::Ffi,
+        detect: &["com.facebook.react"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["ReactMethod"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -21675,6 +22074,26 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // A .NET SignalR client's `connection.On<T>("Event", handler)`: what a
+    // hub sends to clients, counted only in files importing the client
+    // (`registrars_need_file_evidence`).
+    RuleSpec {
+        id: "signalr-client",
+        language: "csharp",
+        kind: TrustKind::Network,
+        detect: &["Microsoft.AspNetCore.SignalR.Client"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["On"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "signalr-client",
         language: "javascript",
@@ -25712,6 +26131,8 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             // `x.on("event", …)` is every emitter's verb: a Socket.IO or
             // SignalR handler only in a file importing the library.
             | ("socket-io" | "signalr-client", "javascript" | "typescript")
+            | ("socket-io", "java" | "swift")
+            | ("signalr-client", "csharp")
     )
 }
 

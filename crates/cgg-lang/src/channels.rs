@@ -25,6 +25,16 @@ use crate::plugins::registrar;
 /// `ViewRef::kind` of a client call.
 pub const CALL_KIND: &str = "channel-call";
 
+/// `ViewRef::kind` of a server key a collector read off the source (a
+/// React Native module's `Module.method`, a Flutter handler's
+/// `channel#method`) rather than a framework entry's route: `name` is the
+/// key, `detail` its `protocol=` and `space=`, and the handler is the
+/// innermost callable holding `site_byte`, or, with `target=`, the
+/// callable whose qualified name ends in that path (`lang=` its
+/// language). With `framework=` (and `kind=`, a trust-kind slug) the
+/// linker also makes the handler an entry of that framework.
+pub const SERVE_KIND: &str = "channel-serve";
+
 /// The protocols' client tables that apply to a file of `language`
 /// carrying `imports`, with source `src`: one of the table's import
 /// prefixes, or — for a table with none, whose every call names its
@@ -105,9 +115,12 @@ pub fn collect(
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        if is_call(node)
-            && let Some(verb) = verb_of(node, src)
-        {
+        let verb = if is_call(node) {
+            verb_of(node, src).map(str::to_string)
+        } else {
+            construction_verb(node, src)
+        };
+        if let Some(verb) = verb.as_deref() {
             for c in clients {
                 if let Some((_, space)) = c.calls.iter().find(|(v, _)| {
                     match v.rsplit_once('.') {
@@ -126,12 +139,19 @@ pub fn collect(
                     }
                 }) {
                     let key = match c.key {
-                        ChannelKeyArg::FirstString => registrar::string_arg_of(node, src)
+                        ChannelKeyArg::FirstString => first_arg_nameof(node, src)
+                            .or_else(|| registrar::string_arg_of(node, src))
                             .or_else(|| constant_key(node, src))
                             .unwrap_or_default(),
                         ChannelKeyArg::NameOrFirstString => key_of(node, src),
                         ChannelKeyArg::Receiver => {
                             receiver_key(node, src, verb).unwrap_or_default()
+                        }
+                        ChannelKeyArg::Field(field) => {
+                            field_key(node, src, field).unwrap_or_default()
+                        }
+                        ChannelKeyArg::OwnerMember => {
+                            owner_member_key(node, src, verb).unwrap_or_default()
                         }
                     };
                     if valid_key(&key) {
@@ -155,6 +175,20 @@ pub fn collect(
         stack.extend(kids.into_iter().rev());
     }
     facts.view_refs.extend(out);
+}
+
+/// `new X` of a construction (`new InvokeCommand({…})`), matched by
+/// client tables writing the verb that way.
+fn construction_verb(node: Node, src: &[u8]) -> Option<String> {
+    let ty = match node.kind() {
+        "new_expression" => node.child_by_field_name("constructor")?,
+        "object_creation_expression" => node.child_by_field_name("type")?,
+        _ => return None,
+    };
+    let t = std::str::from_utf8(&src[ty.byte_range()]).ok()?;
+    let t = t.split('<').next().unwrap_or(t).trim();
+    let last = t.rsplit(['.', ':']).next()?;
+    (!last.is_empty()).then(|| format!("new {last}"))
 }
 
 pub(crate) fn is_call(node: Node) -> bool {
@@ -283,6 +317,9 @@ fn constant_key(call: Node, src: &[u8]) -> Option<String> {
         first = first.named_child(0)?;
     }
     let text = std::str::from_utf8(&src[first.byte_range()]).ok()?.trim();
+    if let Some(name) = nameof_target(text) {
+        return Some(name.to_string());
+    }
     if text.is_empty()
         || !text
             .chars()
@@ -295,9 +332,223 @@ fn constant_key(call: Node, src: &[u8]) -> Option<String> {
     string_constant(std::str::from_utf8(src).ok()?, name)
 }
 
+/// The method a first argument `nameof(m)` names (C#'s
+/// `CallActivityAsync(nameof(SayHello), "x")`), ahead of any string
+/// argument after it.
+fn first_arg_nameof(call: Node, src: &[u8]) -> Option<String> {
+    let args = registrar::arguments_of(call)?;
+    let mut cursor = args.walk();
+    let first = args.named_children(&mut cursor).next()?;
+    let t = std::str::from_utf8(&src[first.byte_range()]).ok()?.trim();
+    nameof_target(t).map(str::to_string)
+}
+
+/// `m` of a C# `nameof(m)` / `nameof(T.m)`.
+fn nameof_target(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix("nameof")?.trim_start();
+    let inner = inner.strip_prefix('(')?.strip_suffix(')')?.trim();
+    let last = inner.rsplit('.').next()?.trim();
+    (!last.is_empty() && last.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then_some(last)
+}
+
+/// The statement holding `call`: the outermost expression around it
+/// below the enclosing block.
+fn statement_of(call: Node) -> Node {
+    let mut cur = call;
+    for _ in 0..10 {
+        let Some(p) = cur.parent() else { break };
+        let k = p.kind();
+        if k.contains("block")
+            || k.contains("body")
+            || matches!(
+                k,
+                "program" | "module" | "source_file" | "compilation_unit" | "statements"
+            )
+        {
+            break;
+        }
+        cur = p;
+        if k.ends_with("statement") || k.ends_with("declaration") {
+            break;
+        }
+    }
+    cur
+}
+
+/// The function, method or closure holding `node`.
+fn function_of(node: Node) -> Option<Node> {
+    let mut scope = node.parent()?;
+    while !(scope.kind().contains("function")
+        || scope.kind().contains("method")
+        || scope.kind() == "func_literal"
+        || scope.kind() == "lambda")
+    {
+        scope = scope.parent()?;
+    }
+    Some(scope)
+}
+
+/// The values `text` gives the field `field` (see `ChannelKeyArg::Field`),
+/// in order: `Field: "x"`, `field="x"`, `'Field' => 'x'`, `.field("x")`,
+/// `withField("x")`, `Field: aws.String("x")`, `Field = CONST`.
+fn field_values(text: &str, field: &str, file: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !word(bytes[i]) || (i > 0 && word(bytes[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && word(bytes[i]) {
+            i += 1;
+        }
+        let ident = &text[start..i];
+        let norm: String = ident
+            .chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect();
+        let norm = norm.strip_prefix("with").unwrap_or(&norm);
+        if norm != field {
+            continue;
+        }
+        let rest = text[i..].trim_start_matches(['"', '\'']).trim_start();
+        let Some(r) = ["=>", ":", "=", "("]
+            .iter()
+            .find_map(|sep| rest.strip_prefix(sep))
+        else {
+            continue;
+        };
+        if r.starts_with(['=', ':']) {
+            continue;
+        }
+        let mut r = r.trim_start();
+        for wrap in ["aws.String(", "String(", "Some(", "&"] {
+            if let Some(x) = r.strip_prefix(wrap) {
+                r = x.trim_start();
+            }
+        }
+        if let Some(v) = quoted(r) {
+            if !v.contains(['$', '{', '}', '%']) {
+                out.push(v);
+            }
+            continue;
+        }
+        let id: String = r
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+            .collect();
+        let id = id.rsplit('.').next().unwrap_or("");
+        if !id.is_empty()
+            && !id.starts_with(|c: char| c.is_ascii_digit())
+            && let Some(v) = string_constant(file, id)
+        {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// The function an ARN or qualified name names: `x` of
+/// `arn:aws:lambda:us-east-1:1:function:x:live` or `x:live`.
+fn lambda_name(v: &str) -> String {
+    let v = v.trim();
+    let v = match v.find(":function:") {
+        Some(i) => &v[i + ":function:".len()..],
+        None => v,
+    };
+    v.split(':').next().unwrap_or(v).to_string()
+}
+
+/// The key of a `ChannelKeyArg::Field` call.
+fn field_key(call: Node, src: &[u8], field: &str) -> Option<String> {
+    let file = std::str::from_utf8(src).ok()?;
+    let stmt = statement_of(call);
+    let here = &file[stmt.byte_range()];
+    if let Some(v) = field_values(here, field, file).into_iter().next() {
+        return Some(lambda_name(&v));
+    }
+    let scope = function_of(call)?;
+    let before = file.get(scope.start_byte()..stmt.start_byte())?;
+    let mut vals = field_values(before, field, file);
+    vals.sort();
+    vals.dedup();
+    (vals.len() == 1).then(|| lambda_name(&vals[0]))
+}
+
+/// The name of the class declaring `node`, innermost first.
+pub(crate) fn enclosing_class(node: Node, src: &[u8]) -> Option<String> {
+    let mut cur = node.parent()?;
+    loop {
+        let k = cur.kind();
+        if (k.contains("class") || k.contains("struct") || k == "object_declaration")
+            && !k.contains("body")
+            && let Some(n) = cur.child_by_field_name("name")
+        {
+            return Some(std::str::from_utf8(&src[n.byte_range()]).ok()?.to_string());
+        }
+        cur = cur.parent()?;
+    }
+}
+
+/// The key of a `ChannelKeyArg::OwnerMember` call.
+fn owner_member_key(call: Node, src: &[u8], verb: &str) -> Option<String> {
+    let args = registrar::arguments_of(call)?;
+    let mut cursor = args.walk();
+    let mut found: Option<(Option<String>, String)> = None;
+    for arg in args.named_children(&mut cursor) {
+        let a = if arg.kind() == "argument" && arg.named_child_count() == 1 {
+            arg.named_child(0)?
+        } else {
+            arg
+        };
+        let t = std::str::from_utf8(&src[a.byte_range()]).ok()?.trim();
+        if t.starts_with(['"', '\'', '@', '$'])
+            && let Some(s) = registrar::string_within(a, src)
+        {
+            found = Some((None, s));
+            break;
+        }
+        if let Some(n) = nameof_target(t) {
+            found = Some((None, n.to_string()));
+            break;
+        }
+        let segs: Vec<&str> = t.split('.').map(str::trim).collect();
+        if segs.len() >= 2
+            && let Some(i) = segs.iter().position(|s| *s == "MethodName")
+            && i + 2 == segs.len()
+        {
+            let owner = (i > 0).then(|| segs[i - 1].to_string());
+            found = Some((owner, segs[i + 1].to_string()));
+            break;
+        }
+    }
+    let (owner, name) = found?;
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let owner = match owner {
+        Some(o) => o,
+        None => {
+            let path = callee_path(call, src).unwrap_or_default();
+            let recv = path.strip_suffix(verb).unwrap_or("").trim_end_matches('.');
+            if recv.is_empty() || recv == "this" || recv == "self" {
+                enclosing_class(call, src).unwrap_or_else(|| "*".into())
+            } else {
+                "*".into()
+            }
+        }
+    };
+    Some(format!("{owner}.{name}"))
+}
+
 /// The string every `name = "…"` / `name: T = "…"` declaration in `text`
 /// assigns, if they agree.
-fn string_constant(text: &str, name: &str) -> Option<String> {
+pub(crate) fn string_constant(text: &str, name: &str) -> Option<String> {
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut found: Option<String> = None;
     let mut from = 0;

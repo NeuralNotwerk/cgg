@@ -630,6 +630,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 );
                             }
                         }
+                        // Bridges whose keys no entry route carries (React
+                        // Native, Flutter channels, GWT RPC, Wails, Workers
+                        // RPC, typed SignalR hubs; `cgg_lang::bridges`).
+                        if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                            cgg_lang::bridges::collect(lang, &bytes, &mut f);
+                        }
                         // gRPC stub calls (`cgg_lang::grpc`), joined to the
                         // tree's `.proto` rpcs by the same linker.
                         if cgg_lang::grpc::applies(lang, &f.imports, &bytes)
@@ -891,6 +897,28 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             }
         }
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
+    }
+
+    // Cloudflare Workers RPC: a binding names the class its worker's
+    // wrangler config binds it to (`cgg_lang::bridges::workers`).
+    {
+        let mut js_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && matches!(fr.lang.as_str(), "javascript" | "typescript")
+                && let Some(facts) = fr.facts.as_mut()
+                && facts.view_refs.iter().any(|v| {
+                    v.kind == cgg_lang::channels::CALL_KIND
+                        && v.detail.contains("protocol=workers-rpc")
+                })
+            {
+                js_facts.push(facts);
+            }
+        }
+        if !js_facts.is_empty() {
+            let (configs, defaults) = wrangler_configs(&outcome.candidates);
+            cgg_lang::bridges::workers::settle(&mut js_facts, &configs, &defaults);
+        }
     }
 
     // --- Sequential merge: assign IDs and build graph ---------------------
@@ -2910,6 +2938,53 @@ fn count_lines(bytes: &[u8]) -> u32 {
 /// among the walked files, in walk order, with the Lambda handlers each
 /// names. A file is read only when its name or extension could be one,
 /// and then only its first 8 KiB until that head names a Lambda function.
+/// The tree's wrangler configs, and each worker's default-export class
+/// by worker name (read from its `main` module).
+fn wrangler_configs(
+    candidates: &[cgg_walk::FileCandidate],
+) -> (
+    Vec<cgg_lang::bridges::workers::WranglerConfig>,
+    std::collections::BTreeMap<String, String>,
+) {
+    use cgg_lang::bridges::workers;
+    let mut configs = Vec::new();
+    for cand in candidates {
+        let Some(name) = cand.path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !workers::is_config(name) {
+            continue;
+        }
+        let Ok(bytes) = read_file(&cand.path) else {
+            continue;
+        };
+        let dir = cand
+            .path
+            .parent()
+            .map(|d| d.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if let Some(c) =
+            workers::read_config(&dir, name, &String::from_utf8_lossy(&bytes))
+        {
+            configs.push(c);
+        }
+    }
+    let mut defaults = std::collections::BTreeMap::new();
+    for c in &configs {
+        if c.name.is_empty() || c.main.is_empty() {
+            continue;
+        }
+        let main = std::path::Path::new(&c.dir).join(c.main.trim_start_matches("./"));
+        if let Ok(bytes) = read_file(&main)
+            && let Some(class) =
+                workers::default_export_class(&String::from_utf8_lossy(&bytes))
+        {
+            defaults.insert(c.name.clone(), class);
+        }
+    }
+    (configs, defaults)
+}
+
 fn deploy_templates(
     candidates: &[cgg_walk::FileCandidate],
 ) -> Vec<cgg_resolve::frameworks::deploy::DeployTemplate> {

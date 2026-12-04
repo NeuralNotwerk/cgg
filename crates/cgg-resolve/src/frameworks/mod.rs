@@ -246,6 +246,9 @@ pub fn detect_with_templates(
     // Servlets, filters, listeners, beans and interceptors named in XML.
     entries.extend(spring::xml_entries(graph, facts, spring_cfg));
     entries.extend(csharp_di::entries(graph, facts));
+    // Handlers keyed by `channel-serve` refs no rule enters (Flutter
+    // method-call handlers, Wails bound methods).
+    entries.extend(channels::serve_entries(graph, facts));
 
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);
