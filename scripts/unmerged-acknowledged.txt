@@ -10,3 +10,5 @@ origin/remediation-state — remediation progress snapshots (target/remediation 
 origin/wip/local-state — 2026-10-15 working-tree backup whose tree is identical to its parent 1aba790, already on main (empty commit)
 TheWolfAround/cgg fix/module-scope-calls — landed on main for 0.13.0: cherry-picked with original authorship onto integrate/wolf, extended to every applicable language, merged 2026-11-23 (20af1c3d); the branch itself still carries the fork version bumps (0.11.2-fork.N) and must not be merged as is
 origin/wip/coverage-2026-12 — 2026-12 crash-backup snapshot (16fe7a78, "unvalidated") of the Lombok/JSP work; superseded by 48dab967 on main, never to be merged
+cybersharkvin/cgg feature/spring-di — PR #27 for issue #18; superseded by the spring-di rows on main (Java and Kotlin, 0.15.1), which cover every annotation the PR matches
+cybersharkvin/cgg feature/flask-appbuilder — PR #28 for issue #17; superseded by the flask-appbuilder row on main (0.15.1: expose, expose_api, action), a superset of the PR's rule

@@ -3633,3 +3633,20 @@ The maintainer ranked the whole set P1 on receipt. Status per item:
   failed to parse carry no owner, so a field-typed call of one keeps the untyped
   reading (`field_type_known`); owner-less extension members could be indexed
   under the extended type.
+
+## Client/server collector cost (0.15.1, 2026-12-04)
+
+0.15.1 is +8.0% total wall over the corpus (median +5.0%). The new per-file
+collectors cost ~28% of instructions on a TypeScript subtree of
+app-superset-fab (full repo 30.8 s → 41.8 s). Output-preserving fixes:
+
+- `channels::clients_for` scans the file byte-window by byte-window once per
+  client table with no import evidence (0.83 G instructions on 439 files): use
+  one fast substring search.
+- `graphql_ops::applies`/`graphql_minded` run nine case-insensitive window
+  scans: use one precompiled `(?i-u)` regex each.
+- `http`, `channels`, `graphql_ops`, `queues`, `trpc` and `grpc` walks
+  collect each node's children into a fresh `Vec` (graphql also makes a new
+  cursor per node): push in place and reverse the tail.
+- Larger: share one tree walk between the collectors, and gate TypeScript
+  `http::collect` on decorators or client imports instead of always.
