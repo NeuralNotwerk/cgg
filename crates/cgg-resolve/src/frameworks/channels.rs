@@ -24,12 +24,13 @@ use cgg_core::FileFacts;
 use cgg_core::frameworks::FrameworkEntry;
 use cgg_core::frameworks::rules::{
     CHANNEL_IN_PROCESS, CHANNEL_RECEIVER_SCOPED, CHANNEL_SERVERS, EMITTER_HOST_EVENTS,
-    KeyMatch, NameKey, STOMP_PREFIX_SPACE, channel_space,
+    KeyMatch, NameKey, STOMP_PREFIX_SPACE, channel_space, queue_key_match, queue_space,
 };
 use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 use cgg_lang::angularjs::field;
 use cgg_lang::channels::CALL_KIND;
+use cgg_lang::queues::SERVE_KIND;
 
 /// One key a handler serves.
 struct Serve<'a> {
@@ -132,12 +133,55 @@ fn key_matches(
         KeyMatch::ScopeSuffix => server
             .strip_suffix(client)
             .is_some_and(|head| head.ends_with("::")),
+        // `api.post.byId` names `post.byId` through one root object.
+        KeyMatch::PathSuffix => client
+            .strip_suffix(server)
+            .and_then(|head| head.strip_suffix('.'))
+            .is_some_and(|head| head.split('.').filter(|s| *s != "this").count() == 1),
+        KeyMatch::FieldName => {
+            let norm = |s: &str| -> String {
+                s.chars()
+                    .filter(|c| *c != '_')
+                    .flat_map(char::to_lowercase)
+                    .collect()
+            };
+            match (server.split_once('.'), client.split_once('.')) {
+                (Some((st, sf)), Some((ct, cf))) => st == ct && norm(sf) == norm(cf),
+                _ => false,
+            }
+        }
         KeyMatch::Exact => {
             space == "resource"
                 && server.contains('{')
                 && template_matches(server, client)
         }
+        KeyMatch::SubjectWildcard => subject_matches(server, client),
     }
+}
+
+/// A NATS subscription subject against a published one: `*` takes one
+/// token, a final `>` one or more.
+fn subject_matches(server: &str, client: &str) -> bool {
+    if !server.contains(['*', '>']) || client.contains(['*', '>']) {
+        return false;
+    }
+    let mut c = client.split('.');
+    for tok in server.split('.') {
+        match tok {
+            ">" => return c.next().is_some_and(|t| !t.is_empty()),
+            "*" => {
+                if c.next().is_none_or(str::is_empty) {
+                    return false;
+                }
+            }
+            t => {
+                if c.next() != Some(t) {
+                    return false;
+                }
+            }
+        }
+    }
+    c.next().is_none()
 }
 
 /// The class declaring a handler, last segment: `Mailers::WelcomeJob`
@@ -177,6 +221,20 @@ fn name_keys(
         .map_or(sig, |i| &sig[i..]);
     match name_key {
         NameKey::Function => vec![(own.to_string(), KeyMatch::Exact)],
+        // `GreetingWorkflow.run`: a member is also started through its
+        // class.
+        NameKey::FunctionAndOwner => {
+            let mut keys = vec![(own.to_string(), KeyMatch::Exact)];
+            if !own.is_empty()
+                && let Some(o) = owner
+                    .rsplit(['.', ':', '#'])
+                    .next()
+                    .filter(|o| o.starts_with(|c: char| c.is_ascii_uppercase()))
+            {
+                keys.push((format!("{o}.{own}"), KeyMatch::Exact));
+            }
+            keys
+        }
         NameKey::Owner => vec![(owner.to_string(), KeyMatch::ScopeSuffix)],
         NameKey::OwnerFunction if !owner.is_empty() && !own.is_empty() => {
             vec![(format!("{owner}#{own}"), KeyMatch::ScopeSuffix)]
@@ -469,6 +527,23 @@ pub fn edges(
             });
     }
     let rpcs = grpc_served(graph, facts, entries);
+
+    let mut spans: BTreeMap<FileId, Vec<(u32, u32, CallableId)>> = BTreeMap::new();
+    for c in graph.callables.values() {
+        spans
+            .entry(c.file)
+            .or_default()
+            .push((c.start_byte, c.end_byte, c.id));
+    }
+    let innermost = |file: FileId, at: u32| -> Option<CallableId> {
+        spans
+            .get(&file)?
+            .iter()
+            .filter(|(s, e, _)| *s <= at && at < *e)
+            .min_by_key(|(s, e, _)| e - s)
+            .map(|(_, _, id)| *id)
+    };
+    queue_served(graph, facts, &by_file, &spans, &mut served);
     if served.is_empty() && rpcs.is_empty() {
         return Vec::new();
     }
@@ -494,22 +569,6 @@ pub fn edges(
     // For receiver-scoped protocols: the in-tree files each file
     // imports by relative path.
     let mut file_imports: Option<BTreeMap<FileId, BTreeSet<FileId>>> = None;
-
-    let mut spans: BTreeMap<FileId, Vec<(u32, u32, CallableId)>> = BTreeMap::new();
-    for c in graph.callables.values() {
-        spans
-            .entry(c.file)
-            .or_default()
-            .push((c.start_byte, c.end_byte, c.id));
-    }
-    let innermost = |file: FileId, at: u32| -> Option<CallableId> {
-        spans
-            .get(&file)?
-            .iter()
-            .filter(|(s, e, _)| *s <= at && at < *e)
-            .min_by_key(|(s, e, _)| e - s)
-            .map(|(_, _, id)| *id)
-    };
 
     let resolver = ResolverId::new("channel");
     let mut seen: BTreeSet<(CallableId, CallableId, u32)> = BTreeSet::new();
@@ -589,22 +648,30 @@ pub fn edges(
                 }
                 imports()
             };
-            handlers.extend(
-                served
-                    .get(&(protocol, space))
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| key_matches(space, s.how, &s.key, &v.name, &prefixes))
-                    .filter(|s| !scoped || same_emitter(s))
-                    // A listener a test registers listens during that test:
-                    // only its own file reaches it.
-                    .filter(|s| {
-                        !CHANNEL_IN_PROCESS.contains(&protocol)
-                            || s.file == f.file
-                            || !is_test(s.file)
-                    })
-                    .map(|s| s.id),
-            );
+            // The key, then (a queue producer's) the constant it was
+            // read through (`alt=$TOPIC`).
+            let alts = v.detail.lines().filter_map(|l| l.strip_prefix("alt="));
+            for key in std::iter::once(v.name.as_str()).chain(alts) {
+                handlers.extend(
+                    served
+                        .get(&(protocol, space))
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| key_matches(space, s.how, &s.key, key, &prefixes))
+                        .filter(|s| !scoped || same_emitter(s))
+                        // A listener a test registers listens during that
+                        // test: only its own file reaches it.
+                        .filter(|s| {
+                            !CHANNEL_IN_PROCESS.contains(&protocol)
+                                || s.file == f.file
+                                || !is_test(s.file)
+                        })
+                        .map(|s| s.id),
+                );
+                if !handlers.is_empty() {
+                    break;
+                }
+            }
             if handlers.is_empty() {
                 let star = format!("*{space}");
                 handlers = served
@@ -612,6 +679,35 @@ pub fn edges(
                     .into_iter()
                     .flatten()
                     .map(|s| s.id)
+                    .collect();
+            }
+            // Go names a function of its own package bare and another
+            // package's through the package: an activity or workflow is
+            // the function of that name in the caller's directory, or in
+            // the directory the qualifier names (`acts.Greet` through a
+            // variable is a method of the caller's package).
+            if space == "function" && f.language == "go" {
+                let dir_of = |file: FileId| {
+                    let p = by_file
+                        .get(&file)
+                        .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    p.rsplit_once('/')
+                        .map_or(String::new(), |(d, _)| d.to_string())
+                };
+                let mine = dir_of(f.file);
+                let qual = field(&v.detail, "qual");
+                handlers = graph
+                    .callables
+                    .values()
+                    .filter(|c| {
+                        c.language == "go" && !c.synthetic && c.simple_name == v.name
+                    })
+                    .filter(|c| {
+                        let d = dir_of(c.file);
+                        d == mine || qual.is_some_and(|q| d.rsplit('/').next() == Some(q))
+                    })
+                    .map(|c| c.id)
                     .collect();
             }
             handlers.sort();
@@ -791,7 +887,12 @@ pub fn edges(
                         sv.protocol == protocol
                             && sv.name_key.is_some_and(|(n, k)| {
                                 n == space
-                                    && matches!(k, NameKey::Function | NameKey::Owner)
+                                    && matches!(
+                                        k,
+                                        NameKey::Function
+                                            | NameKey::Owner
+                                            | NameKey::FunctionAndOwner
+                                    )
                             })
                     }))
             {
@@ -802,11 +903,15 @@ pub fn edges(
                         .unwrap_or_default()
                 };
                 let here = path_of(f.file);
+                // The caller's own file first (`self.job` in a test class).
                 let near = |id: &CallableId| {
-                    graph
-                        .callables
-                        .get(id)
-                        .map_or(0, |c| shared_dirs(&here, &path_of(c.file)))
+                    graph.callables.get(id).map_or(0, |c| {
+                        if c.file == f.file {
+                            usize::MAX
+                        } else {
+                            shared_dirs(&here, &path_of(c.file))
+                        }
+                    })
                 };
                 let best = handlers.iter().map(near).max().unwrap_or(0);
                 handlers.retain(|id| near(id) == best);
@@ -887,6 +992,116 @@ fn relative_imports(facts: &[FileFacts]) -> BTreeMap<FileId, BTreeSet<FileId>> {
         }
     }
     out
+}
+
+/// Message-queue consumers (`channel-serve` view refs,
+/// `cgg_lang::queues`): each key they serve, in their protocol's space,
+/// bound to the handler they name: a function of that name (the file's
+/// own, else the copies nearest the consumer), the outermost callable
+/// inside a handler span (a closure, the annotated method), else the
+/// callable holding the consumer call.
+fn queue_served<'a>(
+    graph: &Graph,
+    facts: &'a [FileFacts],
+    by_file: &BTreeMap<FileId, &FileFacts>,
+    spans: &BTreeMap<FileId, Vec<(u32, u32, CallableId)>>,
+    served: &mut Served<'a>,
+) {
+    let innermost = |file: FileId, at: u32| -> Option<CallableId> {
+        spans
+            .get(&file)?
+            .iter()
+            .filter(|(s, e, _)| *s <= at && at < *e)
+            .min_by_key(|(s, e, _)| e - s)
+            .map(|(_, _, id)| *id)
+    };
+    let path_of = |file: FileId| {
+        by_file
+            .get(&file)
+            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default()
+    };
+    let mut by_name: BTreeMap<(&str, &str), Vec<CallableId>> = BTreeMap::new();
+    for f in facts {
+        for v in f.view_refs.iter().filter(|v| v.kind == SERVE_KIND) {
+            let Some(protocol) = field(&v.detail, "protocol") else {
+                continue;
+            };
+            let mut handlers: Vec<CallableId> = Vec::new();
+            if let Some(name) = field(&v.detail, "handler") {
+                if by_name.is_empty() {
+                    for c in graph.callables.values().filter(|c| !c.synthetic) {
+                        by_name
+                            .entry((c.language.as_str(), c.simple_name.as_str()))
+                            .or_default()
+                            .push(c.id);
+                    }
+                }
+                let all = by_name
+                    .get(&(f.language.as_str(), name))
+                    .cloned()
+                    .unwrap_or_default();
+                let in_file = |id: &CallableId| {
+                    graph.callables.get(id).is_some_and(|c| c.file == f.file)
+                };
+                if all.iter().any(in_file) {
+                    handlers = all.into_iter().filter(in_file).collect();
+                } else {
+                    let me = path_of(f.file);
+                    let near = |id: &CallableId| {
+                        graph
+                            .callables
+                            .get(id)
+                            .map_or(0, |c| shared_dirs(&me, &path_of(c.file)))
+                    };
+                    let best = all.iter().map(near).max().unwrap_or(0);
+                    handlers = all.into_iter().filter(|id| near(id) == best).collect();
+                }
+            } else if let Some((s, e)) = field(&v.detail, "handler_span")
+                .and_then(|r| r.split_once(':'))
+                .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)))
+            {
+                handlers.extend(
+                    spans
+                        .get(&f.file)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(cs, ce, _)| *cs >= s && *ce <= e)
+                        .max_by_key(|(cs, ce, _)| (ce - cs, std::cmp::Reverse(*cs)))
+                        .map(|(_, _, id)| *id),
+                );
+                // A closure no rule minted: the callable holding it.
+                if handlers.is_empty() {
+                    handlers.extend(innermost(f.file, s));
+                }
+            } else {
+                handlers.extend(innermost(f.file, v.site_byte));
+            }
+            if handlers.is_empty() || handlers.len() > CAP {
+                continue;
+            }
+            // The table's own `&'static` protocol name.
+            let Some(protocol) = cgg_core::frameworks::rules::QUEUE_APIS
+                .iter()
+                .map(|a| a.protocol)
+                .find(|p| *p == protocol)
+            else {
+                continue;
+            };
+            let list = served.entry((protocol, queue_space(protocol))).or_default();
+            for key in v.detail.lines().filter_map(|l| l.strip_prefix("key=")) {
+                for h in &handlers {
+                    list.push(Serve {
+                        key: Cow::Borrowed(key),
+                        id: *h,
+                        how: queue_key_match(protocol),
+                        file: graph.callables.get(h).map_or(f.file, |c| c.file),
+                        recv: "",
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// The gRPC rule ids whose entries are service implementations, read
@@ -1015,6 +1230,22 @@ mod tests {
 
     fn km(space: &str, how: KeyMatch, server: &str, client: &str) -> bool {
         key_matches(space, how, server, client, &[])
+    }
+
+    #[test]
+    fn nats_subjects() {
+        assert!(subject_matches("orders.*", "orders.created"));
+        assert!(!subject_matches("orders.*", "orders.created.late"));
+        assert!(!subject_matches("orders.*", "orders"));
+        assert!(subject_matches("billing.>", "billing.invoice.paid"));
+        assert!(!subject_matches("billing.>", "billing"));
+        assert!(!subject_matches("orders.created", "orders.created"));
+        assert!(km(
+            "subject",
+            KeyMatch::SubjectWildcard,
+            "orders.created",
+            "orders.created"
+        ));
     }
 
     #[test]

@@ -786,7 +786,7 @@ fn constant_key(call: Node, src: &[u8]) -> Option<String> {
 
 /// The string every `name = "…"` / `name: T = "…"` declaration in `text`
 /// assigns, if they agree.
-fn string_constant(text: &str, name: &str) -> Option<String> {
+pub(crate) fn string_constant(text: &str, name: &str) -> Option<String> {
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut found: Option<String> = None;
     let mut from = 0;

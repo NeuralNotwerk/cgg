@@ -367,6 +367,9 @@ impl FrameworkRule {
                 .iter()
                 .any(|r| r.id == self.id && r.languages.contains(&self.language.as_str()))
             || !self.observer_types.is_empty()
+            || rules::STRUCTURAL_ENTRY_RULES
+                .iter()
+                .any(|(id, langs)| *id == self.id && langs.contains(&self.language.as_str()))
     }
 }
 

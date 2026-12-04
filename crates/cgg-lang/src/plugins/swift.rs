@@ -63,6 +63,45 @@ impl<'a> SwiftWalker<'a> {
         }
     }
 
+    /// `let realm: Svc`, `var realm: Svc?` in the body of the type
+    /// `node`: each typed stored or computed property, as a `self.<name>`
+    /// local type of each of the type's own methods (see
+    /// `super::record_member_fields`). A bare `realm` in a method reaches
+    /// the property where no local or parameter of the name is in scope.
+    fn record_member_fields(&mut self, node: Node, first_def: usize) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let header =
+            std::str::from_utf8(&self.source[node.start_byte()..body.start_byte()])
+                .unwrap_or("");
+        let params = super::header_type_params(header);
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut c = body.walk();
+        for prop in body
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "property_declaration")
+        {
+            let mut pc = prop.walk();
+            let Some(ty) = prop
+                .named_children(&mut pc)
+                .find(|n| n.kind() == "type_annotation")
+                .and_then(|a| a.child_by_field_name("name"))
+                .and_then(|t| super::field_type("swift", self.text(t), &params))
+            else {
+                continue;
+            };
+            let mut nc = prop.walk();
+            for pat in prop.children_by_field_name("name", &mut nc) {
+                if let Some(id) = pat.child_by_field_name("bound_identifier") {
+                    fields.push((self.text(id).to_string(), ty.clone()));
+                }
+            }
+        }
+        let owner = self.scope.join(".");
+        super::record_member_fields(self.facts, first_def, &owner, ".", "self.", &fields);
+    }
+
     fn walk(&mut self, node: Node) {
         if self.ctx.reference_sites {
             self.capture_value_positions(node);
@@ -79,7 +118,9 @@ impl<'a> SwiftWalker<'a> {
                 self.bases.push(swift_bases(node, self.source));
                 if !name.is_empty() {
                     self.scope.push(name);
+                    let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    self.record_member_fields(node, first_def);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
