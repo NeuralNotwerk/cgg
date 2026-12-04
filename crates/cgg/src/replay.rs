@@ -86,6 +86,17 @@ fn unsupported(opts: &RunOptions) -> Vec<(&'static str, &'static str)> {
              analysis with it on",
         ));
     }
+    if !opts.taint_source.is_empty()
+        || !opts.taint_sink.is_empty()
+        || !opts.taint_sanitizer.is_empty()
+        || opts.taint_rules.is_some()
+    {
+        out.push((
+            "--taint-source / --taint-sink / --taint-sanitizer / --taint-rules",
+            "needs source expressions and argument values, which are not part \
+             of a saved call-graph document; re-run against source",
+        ));
+    }
     if opts.dynamic_dispatch || opts.reference_edges || opts.guess_unique_names {
         out.push((
             "--dynamic-dispatch / --reference-edges / --guess-unique-names",
@@ -214,6 +225,7 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
         framework_coverage: Default::default(),
         dead_code: None,
         externals: None,
+        taint: None,
         dead_code_marked: 0,
         dead_code_threshold: opts.dead_code_confidence,
         cross_file_edges: 0,

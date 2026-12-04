@@ -440,6 +440,12 @@ fn cli_analysis_flags_all_reach_run_options() {
         "--include-tests",
         "--why-live",
         "target",
+        "--taint-source",
+        "request@get",
+        "--taint-sink",
+        "execute@#0",
+        "--taint-sanitizer",
+        "escape",
         "--since",
         "HEAD~2",
         "--locations",
@@ -470,6 +476,9 @@ fn cli_analysis_flags_all_reach_run_options() {
     assert!(o.include_tests);
     assert_eq!(o.why_live, ["target"]);
     assert_eq!(o.since.as_deref(), Some("HEAD~2"));
+    assert_eq!(o.taint_source, ["request@get"]);
+    assert_eq!(o.taint_sink, ["execute@#0"]);
+    assert_eq!(o.taint_sanitizer, ["escape"]);
     assert!(o.locations);
 
     // `--why-live` and `--dead-code` both imply dead-code mode.

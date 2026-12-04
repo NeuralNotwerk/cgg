@@ -343,6 +343,59 @@ pub struct Cli {
     #[arg(long = "externals-report", value_name = "FILE")]
     pub externals_report: Option<PathBuf>,
 
+    /// Model a Python callable, call, or global access as a taint source.
+    ///
+    /// SELECTOR is a regex matched against the written call and any resolved
+    /// qualified target. Append `@return` (the default), `@#N`, `@self`, or
+    /// `@parameter` to select a callable port. Prefix with `global:` to match a
+    /// Python access path, or `literal:` to match string literals. Repeatable.
+    /// Requires `--taint-sink`.
+    #[arg(long = "taint-source", value_name = "SELECTOR")]
+    pub taint_source: Vec<String>,
+
+    /// Model a Python callable, call, or global access as a taint sink.
+    ///
+    /// SELECTOR uses the same matching rules as `--taint-source`. Append
+    /// `@*` (the default), `@return`, `@#N`, `@self`, or `@parameter` to
+    /// select a consumed port. A `global:` selector matches writes; a
+    /// `literal:` selector matches values formatted into a string whose
+    /// literal text matches. Repeatable.
+    /// Analysis is opt-in and graph-sliced, so an ordinary cgg run pays no
+    /// taint-analysis cost.
+    #[arg(long = "taint-sink", value_name = "SELECTOR")]
+    pub taint_sink: Vec<String>,
+
+    /// Callable regex whose selected port removes taint. The default port is
+    /// `@return`; `@*`, `@#N`, and `@parameter` sanitize arguments. Repeatable.
+    #[arg(long = "taint-sanitizer", value_name = "SELECTOR")]
+    pub taint_sanitizer: Vec<String>,
+
+    /// JSON file of named taint rules analyzed together in one pass:
+    /// `{"rules":[{"id","sources","sinks","sanitizers","transforms",
+    /// "partner"}],"transforms":[...],"tito":[...]}`. Selectors use the
+    /// `--taint-source`/`--taint-sink` syntax; a sanitizer is a selector or
+    /// `{"selector","role":"all|source|sink"}`; `transforms` are callable
+    /// regexes a flow must pass in order; `partner` holds the second
+    /// `sources`/`sinks` pair that must reach the same call through a
+    /// different argument. Top-level `transforms` name transforms no rule
+    /// expects; `tito` entries `{"selector":"REGEX@port","to":"return|#N|
+    /// name|self"}` declare taint-in-taint-out for opaque callables.
+    /// Findings carry the rule id. Combines with the single-rule flags,
+    /// which form a rule named `default`.
+    #[arg(long = "taint-rules", value_name = "FILE")]
+    pub taint_rules: Option<PathBuf>,
+
+    /// Shape of the taint report. `text` is the default; `json` is the
+    /// stable `cgg.taint.v1` document.
+    #[arg(long = "taint-format", value_enum, default_value_t = DeadCodeFormatArg::Text)]
+    pub taint_format: DeadCodeFormatArg,
+
+    /// Write the taint report to FILE. Defaults to a sidecar beside `-o`;
+    /// with no `-o`, text goes to stderr and JSON requires this flag or
+    /// `--no-graph`.
+    #[arg(long = "taint-report", value_name = "FILE")]
+    pub taint_report: Option<PathBuf>,
+
     /// Emit interface/trait dynamic-dispatch fan-out edges (declaration
     /// → each implementation), tagged `dynamic`/low-confidence. Also
     /// fans class overrides out from inherited methods of the same name

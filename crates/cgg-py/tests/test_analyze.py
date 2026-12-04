@@ -610,3 +610,39 @@ def test_externals_inventory_matches_the_cli(tree: Path) -> None:
     assert cgg.analyze(tree, externals=False).externals is None
     with pytest.raises(ValueError):
         cgg.analyze(tree, externals="thirdparty")
+
+
+def test_taint_report_matches_the_cli(tmp_path: Path) -> None:
+    """`taint_source=`/`taint_sink=` return the `cgg.taint.v1` document the
+    CLI writes, and a flow through a helper is found."""
+    (tmp_path / "app.py").write_text(
+        "def source():\n    return 'unsafe'\n\n"
+        "def sink(value):\n    pass\n\n"
+        "def relay(v):\n    return v\n\n"
+        "def handler():\n    sink(relay(source()))\n"
+    )
+    g = cgg.analyze(tmp_path, taint_source=["source$"], taint_sink=["sink$@#0"])
+    doc = g.taint
+    assert doc is not None and doc["schema"] == "cgg.taint.v1"
+    assert [f["callable"].endswith("handler") for f in doc["findings"]] == [True]
+    assert g.taint_text().startswith("cgg taint report: 1 finding(s)")
+    out = subprocess.run(
+        [
+            str(_cli()),
+            str(tmp_path),
+            "--taint-source",
+            "source$",
+            "--taint-sink",
+            "sink$@#0",
+            "--taint-format",
+            "json",
+            "--no-graph",
+            "-q",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert json.loads(out) == doc
+    assert cgg.analyze(tmp_path).taint is None
+    with pytest.raises(cgg.CggError):
+        cgg.analyze(tmp_path, taint_sanitizer=["clean$"])

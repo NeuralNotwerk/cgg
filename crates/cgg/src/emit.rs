@@ -303,6 +303,46 @@ fn externals_report(cli: &Cli, report: &cgg_core::ExternalsReport) -> Result<()>
     Ok(())
 }
 
+fn taint_report(cli: &Cli, report: &crate::taint::TaintReport) -> Result<()> {
+    let ext = match cli.taint_format {
+        DeadCodeFormatArg::Text => ".taint.txt",
+        DeadCodeFormatArg::Json => ".taint.json",
+    };
+    match sidecar(cli, cli.taint_report.as_deref(), ext) {
+        Some(path) => {
+            let mut sink = open_sink(&path)?;
+            match cli.taint_format {
+                DeadCodeFormatArg::Text => crate::taint::render_text(report, &mut sink)?,
+                DeadCodeFormatArg::Json => {
+                    serde_json::to_writer_pretty(&mut sink, report)?
+                }
+            }
+            sink.flush()?;
+        }
+        None => match cli.taint_format {
+            DeadCodeFormatArg::Text if !cli.quiet => {
+                let mut err = io::stderr();
+                crate::taint::render_text(report, &mut err)?;
+                err.flush()?;
+            }
+            DeadCodeFormatArg::Json if cli.no_graph => {
+                let mut sink = io::stdout();
+                serde_json::to_writer_pretty(&mut sink, report)?;
+                writeln!(sink)?;
+            }
+            DeadCodeFormatArg::Json => {
+                anyhow::bail!(
+                    "--taint-format json has nowhere to go: stdout is carrying \
+                     the graph. Pass `-o FILE`, `--taint-report FILE`, or \
+                     `--no-graph` to send the report to stdout."
+                );
+            }
+            _ => {}
+        },
+    }
+    Ok(())
+}
+
 /// Write everything a `cgg` invocation writes, in the order it writes it.
 ///
 /// [`RunOutcome::transcript`] already *is* that order, so this makes no
@@ -343,6 +383,11 @@ pub fn all(cli: &Cli, outcome: &RunOutcome) -> Result<()> {
             Emission::ExternalsReport => {
                 if let Some(report) = &outcome.externals {
                     externals_report(cli, report)?;
+                }
+            }
+            Emission::TaintReport => {
+                if let Some(report) = &outcome.taint {
+                    taint_report(cli, report)?;
                 }
             }
             Emission::Audit => audit(cli, &outcome.events)?,

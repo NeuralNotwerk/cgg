@@ -37,11 +37,13 @@ mod query;
 mod replay;
 mod since;
 mod stable_ids;
+pub mod taint;
 
 use stable_ids::StableIds;
 
 pub use options::RunOptions;
 pub use outcome::{Emission, RunOutcome};
+pub use taint::{TaintFinding, TaintReport, TaintStats, TaintStep, TaintTruncation};
 
 /// Everything needed to call this crate, re-exported.
 ///
@@ -216,6 +218,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             "--externals replaces --include-external / --include-stdlib: it mints \
              the same leaves, attributed to their library; pass only --externals \
              (use --externals=all to include stdlib calls)"
+        ));
+    }
+    if opts.taint_source.is_empty() != opts.taint_sink.is_empty() {
+        return Err(anyhow::anyhow!(
+            "taint analysis requires at least one --taint-source and one --taint-sink"
+        ));
+    }
+    if !opts.taint_sanitizer.is_empty() && opts.taint_source.is_empty() {
+        return Err(anyhow::anyhow!(
+            "--taint-sanitizer requires --taint-source and --taint-sink"
         ));
     }
 
@@ -2042,6 +2054,25 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         dedup_edges(&mut graph);
     }
 
+    // Opt-in only: ordinary graph generation does not parse again, allocate
+    // flow facts, or run the fixed point. Taint sees the complete graph,
+    // before user queries and exclusions prune control-flow evidence.
+    let taint = if opts.taint_source.is_empty() && opts.taint_rules.is_none() {
+        None
+    } else {
+        let _s = cgg_core::profile::span("post::taint");
+        let report = taint::analyze(
+            &graph,
+            &opts.taint_source,
+            &opts.taint_sink,
+            &opts.taint_sanitizer,
+            opts.taint_rules.as_deref(),
+        )
+        .context("running taint analysis")?;
+        transcript.push(Emission::TaintReport);
+        Some(report)
+    };
+
     // `--since` augments `--filter` with the qualified names of every
     // callable whose body overlaps a changed line range from the diff.
     let mut effective_filters = opts.filter.clone();
@@ -2147,6 +2178,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             dead_code_marked: 0,
             dead_code_threshold: opts.dead_code_confidence,
             cross_file_edges: cross_file,
+            taint,
             jobs,
         });
     }
@@ -2182,6 +2214,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 dead_code_marked: 0,
                 dead_code_threshold: opts.dead_code_confidence,
                 cross_file_edges: cross_file,
+                taint,
                 jobs,
             });
         }
@@ -2218,6 +2251,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 dead_code_marked,
                 dead_code_threshold: opts.dead_code_confidence,
                 cross_file_edges: cross_file,
+                taint,
                 jobs,
             });
         }
@@ -2399,6 +2433,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         dead_code_marked,
         dead_code_threshold: opts.dead_code_confidence,
         cross_file_edges: cross_file,
+        taint,
         jobs,
     })
 }

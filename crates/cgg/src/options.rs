@@ -200,6 +200,21 @@ pub struct RunOptions {
     /// the graph into the branches that end in them. `None` = off.
     pub externals: Option<cgg_core::ExternalsSpec>,
 
+    /// Python callable, call, global (`global:`), or string-literal
+    /// (`literal:`) selectors that introduce taint. Regex with an optional
+    /// `@return` (default), `@#N`, `@self`, or `@parameter` port.
+    pub taint_source: Vec<String>,
+    /// Python selectors that consume taint, with the source syntax and an
+    /// optional `@*` (default), `@return`, `@#N`, `@self`, or `@parameter`
+    /// port.
+    pub taint_sink: Vec<String>,
+    /// Callable regexes whose selected port removes taint: `@return`
+    /// (default) cleans the result, `@*`, `@#N`, or `@parameter` the
+    /// arguments. Belong to the single rule formed by the source/sink flags.
+    pub taint_sanitizer: Vec<String>,
+    /// JSON rule file analyzed in the same pass as the single-rule flags.
+    pub taint_rules: Option<PathBuf>,
+
     /// Collect per-phase timings. `cgg_core::profile`'s registry is
     /// process-global and accumulates, so a long-lived process would
     /// report the sum of every run so far.
@@ -252,6 +267,10 @@ impl Default for RunOptions {
             why_live: Vec::new(),
             include_tests: false,
             externals: None,
+            taint_source: Vec::new(),
+            taint_sink: Vec::new(),
+            taint_sanitizer: Vec::new(),
+            taint_rules: None,
             profile: false,
         }
     }
@@ -336,6 +355,10 @@ impl From<&crate::cli::Cli> for RunOptions {
             why_live,
             profile,
             externals,
+            taint_source,
+            taint_sink,
+            taint_sanitizer,
+            taint_rules,
 
             // Read below as `node_ids` — presentation, except that the
             // `--rollup` budget is measured against the rendering.
@@ -353,6 +376,8 @@ impl From<&crate::cli::Cli> for RunOptions {
             dead_code_report: _,
             externals_format: _,
             externals_report: _,
+            taint_format: _,
+            taint_report: _,
             fail_on_dead: _,
             quiet: _,
             verbose: _,
@@ -404,6 +429,10 @@ impl From<&crate::cli::Cli> for RunOptions {
             why_live: why_live.clone(),
             include_tests: *include_tests,
             externals: externals.clone(),
+            taint_source: taint_source.clone(),
+            taint_sink: taint_sink.clone(),
+            taint_sanitizer: taint_sanitizer.clone(),
+            taint_rules: taint_rules.clone(),
             profile: *profile,
         }
     }

@@ -9,6 +9,51 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+### Added
+
+- **Opt-in taint analysis for Python.** The new `--taint-source`,
+  `--taint-sink`, `--taint-sanitizer`, `--taint-rules`, `--taint-format` and
+  `--taint-report` flags follow values from selected sources to selected
+  sinks. The same analysis is in the Rust library (`cgg::taint`,
+  `RunOptions.taint_*`) and in Python (`cgg.analyze(..., taint_source=…)`,
+  `Graph.taint`). It runs on per-callable summaries over the call graph.
+  Reports use the `cgg.taint.v1` format, whose `stats.complete`,
+  `stats.converged` and `stats.truncations` say where the analysis gave up
+  facts.
+  - The analysis is unsound and Python-only; README *Limitations* lists what
+    it misses.
+  - Against pyre-check's own integration fixtures (140 fixtures, 796
+    expected issues), it matches 717 expected issues by line at any trace
+    site. The rules for each fixture come from that fixture's expectations,
+    and precision is unmeasured.
+  - It is off by default: without a taint flag, the graph and `--dead-code`
+    output are byte-identical to 0.15.0 on the Pysa fixture tree and on
+    cgg's own `crates/`.
+
+### Performance
+
+`scripts/perf-compare.sh d66e380 3` (median of 3, paired, warm-up first) on
+a local 488-repository corpus. The run used macOS arm64 with load averages
+of 5.9–9.7. The 2,700 s budget covered the first 403 repositories in
+alphabetical order, and none timed out. Taint is off by default, so this is
+like-for-like.
+
+| | 0.15.0 | this change | Δ |
+| --- | --- | --- | --- |
+| Total wall, 403 repos | 277.4 s | 277.2 s | −0.1% (flat) |
+| Median per-repo delta | | | +0.0% (p25 −1.7%, p75 +1.4%) |
+| Repos faster / slower / equal | | | 184 / 163 / 56 |
+
+Thirteen repositories with a baseline over 150 ms moved by more than +5%. In
+a paired re-timing with 7 alternating samples, none reproduced (range −2.3%
+to +1.7%, total −0.6%). They were noise on a loaded machine. With taint
+off, the change adds two option checks and one branch.
+
+With taint on, the 132 Pysa fixtures the corpus adapter can express take
+1.38 s in sequence (median of 5); there is no baseline for a new feature.
+Test suite: the `cargo test --workspace` test binaries run in 13.1 s summed
+(compile excluded).
+
 ## [0.15.0] - 2026-12-03
 
 A coverage release that covers every item of the 2026-12-01 coverage work list

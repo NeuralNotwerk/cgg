@@ -68,10 +68,12 @@ evidence that no entry exists.";
 pub const REACHABILITY_NOT_TAINT: &str = "\
 cgg shows call REACHABILITY, not data flow. \"Reachable from a network \
 entry node\" means control can get there. It does not mean \
-attacker-controlled data does: there is no taint tracking, no sanitizer \
-awareness, no branch-condition analysis, and no notion of which \
-parameter carries the payload. Use it to bound where to look, never to \
-conclude something is exploitable.";
+attacker-controlled data does: the call graph carries no taint, no \
+sanitizer awareness, no branch-condition analysis, and no notion of which \
+parameter carries the payload. For Python, the opt-in --taint-source / \
+--taint-sink analysis follows values from selected sources to selected \
+sinks, as bounded hypotheses rather than proof. Use reachability to bound \
+where to look, never to conclude something is exploitable.";
 
 /// What kind of trust boundary control crosses at an entry point.
 ///
@@ -639,7 +641,7 @@ enumerated:\n                 {}{}\n                 \
         if self.network_entries() > 0 {
             s.push_str(
                 "  Reachability from a `network` entry is not proof of attacker-controlled\n  \
-                 data flow — cgg does no taint tracking.\n",
+                 data flow — the graph follows calls; values need the opt-in --taint-* flags.\n",
             );
         }
         if self.tool_entries() > 0 {

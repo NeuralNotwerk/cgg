@@ -53,6 +53,8 @@ pub enum Emission {
     /// The `--externals` inventory; the data is on
     /// [`RunOutcome::externals`].
     ExternalsReport,
+    /// The opt-in Python taint report; data is on [`RunOutcome::taint`].
+    TaintReport,
     /// The audit sidecar.
     ///
     /// Explicit rather than a side effect of writing the primary artifact.
@@ -119,6 +121,9 @@ pub struct RunOutcome {
 
     /// The `--externals` inventory, when the run asked for one.
     pub externals: Option<cgg_core::ExternalsReport>,
+
+    /// Source-to-sink value-flow findings when taint selectors were supplied.
+    pub taint: Option<crate::taint::TaintReport>,
 
     /// Findings at or above the threshold, and so marked on the graph.
     /// Drives `--fail-on-dead`; `dead_code.findings.len()` counts all

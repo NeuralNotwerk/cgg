@@ -423,6 +423,9 @@ pub struct Graph {
     /// The `externals=` inventory, kept as the Rust value; converted on
     /// access.
     externals: Option<Arc<cgg_core::ExternalsReport>>,
+    /// The taint report when `taint_source`/`taint_sink` or `taint_rules`
+    /// were given, kept as the Rust value; converted on access.
+    taint: Option<Arc<cgg::TaintReport>>,
 
     callables_cache: OnceLock<Py<PyTuple>>,
     edges_cache: OnceLock<Py<PyTuple>>,
@@ -467,6 +470,7 @@ impl Graph {
         let notices = o.notices().map(str::to_string).collect();
         Self {
             externals: o.externals.map(Arc::new),
+            taint: o.taint.map(Arc::new),
             inner: Arc::new(o.graph),
             metrics,
             notices,
@@ -625,6 +629,27 @@ impl Graph {
         let r = self.externals.as_ref()?;
         let mut buf = Vec::new();
         cgg::externals_report::render_text(r, &mut buf).ok()?;
+        String::from_utf8(buf).ok()
+    }
+
+    /// The taint report as a dict (the `cgg.taint.v1` document), or `None`
+    /// when the analysis was given no taint selectors.
+    #[getter]
+    fn taint<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(r) = &self.taint else {
+            return Ok(None);
+        };
+        let s = serde_json::to_string(r.as_ref())
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(Some(py.import("json")?.call_method1("loads", (s,))?))
+    }
+
+    /// The taint report as the text the CLI prints, or `None` when the
+    /// analysis was given no taint selectors.
+    fn taint_text(&self) -> Option<String> {
+        let r = self.taint.as_ref()?;
+        let mut buf = Vec::new();
+        cgg::taint::render_text(r, &mut buf).ok()?;
         String::from_utf8(buf).ok()
     }
 
@@ -884,6 +909,10 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
     locations = false,
     from_graph = None,
     externals = None,
+    taint_source = None,
+    taint_sink = None,
+    taint_sanitizer = None,
+    taint_rules = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn analyze(
@@ -926,6 +955,10 @@ fn analyze(
     locations: bool,
     from_graph: Option<PathBuf>,
     externals: Option<&Bound<'_, PyAny>>,
+    taint_source: Option<Vec<String>>,
+    taint_sink: Option<Vec<String>>,
+    taint_sanitizer: Option<Vec<String>>,
+    taint_rules: Option<PathBuf>,
 ) -> PyResult<Graph> {
     // `True`, `"all"`, `"process,native"` or `["process", "native"]`;
     // `None`/`False` leaves the feature off.
@@ -1009,6 +1042,10 @@ fn analyze(
         locations,
         from_graph,
         externals,
+        taint_source: taint_source.unwrap_or_default(),
+        taint_sink: taint_sink.unwrap_or_default(),
+        taint_sanitizer: taint_sanitizer.unwrap_or_default(),
+        taint_rules,
     };
 
     // Pure Rust, touching no Python object: without releasing the GIL a

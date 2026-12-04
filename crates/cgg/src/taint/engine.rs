@@ -1,0 +1,8452 @@
+//! Summary-based, multi-rule Python taint engine.
+//!
+//! Every analysed unit (a function or a module body) runs once with symbolic
+//! `Param` labels on its parameters. The resulting summary records which
+//! parameters reach the return value, mutate other parameters, or reach a
+//! sink. Callers substitute their own argument values into a summary, so an
+//! issue is reported at the call site that supplies the source and distinct
+//! call sites stay distinct. All rules of a run share one parse, one call
+//! graph and one set of summaries: real labels carry their rule id, and a
+//! witness DAG materializes a trace only for reported findings.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::ops::Bound;
+use std::path::Path;
+use std::rc::Rc;
+
+use anyhow::{Context, Result, bail};
+use cgg_core::graph::Graph;
+use cgg_core::ids::{CallableId, FileId};
+use regex::Regex;
+use serde::Deserialize;
+use tree_sitter::Node;
+
+use super::{
+    Decorator, Function, MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec,
+    ParsedFile, Port, SanitizerSelector, Selector, TaintFinding, TaintStep, access_key,
+    access_root_and_suffix, call_targets, exact_node, first_named, param_specs,
+    reference_targets, signature_specs,
+};
+
+const MAX_LABELS: usize = 96;
+const MAX_FIELDS: usize = 48;
+const MAX_CALLABLES: usize = 8;
+const MAX_TYPES: usize = 4;
+const MAX_OPS: usize = 6;
+const MAX_INLINE_DEPTH: usize = 3;
+const MAX_HITS: usize = 1024;
+const MAX_MUTATIONS: usize = 256;
+const MAX_PATH_SEGMENTS: usize = 3;
+const MAX_UNIT_PASSES: usize = 12;
+const MAX_OVERRIDES: usize = 16;
+const MAX_INDEXED: usize = 16;
+const RECEIVER: usize = usize::MAX;
+/// Position of a `**mapping` argument, whose keys are not known statically.
+const DSPLAT: usize = usize::MAX - 2;
+const KEYWORD_BASE: usize = 1 << 20;
+
+/// A point where a bounded abstraction gives up facts (`lossy`: flows may be
+/// missed) or merges them under a coarser key (widening: findings may be
+/// spurious). Every such event is counted so a report that looks clean can
+/// say that it is not complete.
+#[derive(Clone, Copy)]
+pub(super) enum Cap {
+    Labels,
+    Types,
+    Callables,
+    Hits,
+    Mutations,
+    Ops,
+    Overrides,
+    InlineDepth,
+    DynamicTargets,
+    LoopPasses,
+    Fields,
+    Indexed,
+    PathDepth,
+}
+
+/// How a path left a statement before its end.
+#[derive(Clone)]
+enum ExitKind {
+    Return,
+    /// The raised exception value, for `except ... as name`.
+    Raise(Value),
+    Break,
+    Continue,
+}
+
+/// An abrupt exit waiting for the loop, `try` or `finally` that resumes it.
+struct Exit {
+    kind: ExitKind,
+    env: Env,
+}
+
+/// Name and lossiness of each `Cap`, in declaration order.
+pub(super) const CAPS: [(&str, bool); CAP_COUNT] = [
+    ("labels", true),
+    ("types", true),
+    ("callables", true),
+    ("hits", true),
+    ("mutations", true),
+    ("transform_ops", true),
+    ("overrides", true),
+    ("inline_depth", true),
+    ("dynamic_targets", true),
+    ("loop_passes", true),
+    ("fields", false),
+    ("indexed_positions", false),
+    ("path_depth", false),
+];
+
+const CAP_COUNT: usize = 13;
+
+thread_local! {
+    // The engine is single-threaded; one run owns its thread from reset to take.
+    static CAP_EVENTS: Cell<[u64; CAP_COUNT]> = const { Cell::new([0; CAP_COUNT]) };
+}
+
+pub(super) fn note(cap: Cap) {
+    CAP_EVENTS.with(|events| {
+        let mut counts = events.get();
+        counts[cap as usize] += 1;
+        events.set(counts);
+    });
+}
+
+/// Returns the counts recorded since the previous call and resets them.
+pub(super) fn take_cap_events() -> [u64; CAP_COUNT] {
+    CAP_EVENTS.with(|events| events.replace([0; CAP_COUNT]))
+}
+
+// ---------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleFile {
+    rules: Vec<RuleSpec>,
+    /// Transforms that exist in the analysed code even when no rule expects
+    /// them: a label of a rule that does not expect a transform dies there.
+    #[serde(default)]
+    transforms: Vec<String>,
+    /// Taint-in-taint-out models applied at matching call sites.
+    #[serde(default)]
+    tito: Vec<TitoSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TitoSpec {
+    selector: String,
+    to: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleSpec {
+    id: String,
+    #[serde(default)]
+    sources: Vec<String>,
+    #[serde(default)]
+    sinks: Vec<String>,
+    #[serde(default)]
+    sanitizers: Vec<SanitizerSpec>,
+    #[serde(default)]
+    transforms: Vec<String>,
+    #[serde(default)]
+    partner: Option<PartnerSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SanitizerSpec {
+    Plain(String),
+    Scoped {
+        selector: String,
+        #[serde(default)]
+        role: Role,
+    },
+}
+
+/// Which side of a rule a sanitizer cuts. `source` sanitizers only apply to
+/// labels that have not passed any transform yet; `sink` sanitizers only to
+/// labels that completed every transform of their rule.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Role {
+    #[default]
+    All,
+    Source,
+    Sink,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartnerSpec {
+    sources: Vec<String>,
+    sinks: Vec<String>,
+}
+
+pub(super) struct SelectorUse {
+    pub(super) selector: Selector,
+    uses: Vec<(u16, bool)>,
+}
+
+struct SanitizerUse {
+    selector: SanitizerSelector,
+    uses: Vec<(u16, Role)>,
+}
+
+struct Rule {
+    id: String,
+    transforms: Vec<u16>,
+    combined: bool,
+}
+
+/// Every selector of every rule, deduplicated by its raw text so a selector
+/// shared by many rules is matched once per call site.
+pub(super) struct RuleSet {
+    rules: Vec<Rule>,
+    pub(super) sources: Vec<SelectorUse>,
+    pub(super) sinks: Vec<SelectorUse>,
+    sanitizers: Vec<SanitizerUse>,
+    transforms: Vec<Regex>,
+    /// Declared taint-in-taint-out models: taint at the selector's port
+    /// reaches the `to` port (the return value or an updated argument).
+    tito: Vec<(Selector, Port)>,
+}
+
+impl RuleSet {
+    pub(super) fn load(
+        sources: &[String],
+        sinks: &[String],
+        sanitizers: &[String],
+        rules: Option<&Path>,
+    ) -> Result<Self> {
+        let mut specs = Vec::new();
+        let mut extra_transforms = Vec::new();
+        let mut tito_specs = Vec::new();
+        // `analyze_in_pool` already rejected half-specified single rules.
+        if !sources.is_empty() {
+            specs.push(RuleSpec {
+                id: "default".into(),
+                sources: sources.to_vec(),
+                sinks: sinks.to_vec(),
+                sanitizers: sanitizers
+                    .iter()
+                    .cloned()
+                    .map(SanitizerSpec::Plain)
+                    .collect(),
+                transforms: Vec::new(),
+                partner: None,
+            });
+        }
+        if let Some(path) = rules {
+            let text = std::fs::read_to_string(path)
+                .with_context(|| format!("reading taint rules {}", path.display()))?;
+            let file: RuleFile = serde_json::from_str(&text)
+                .with_context(|| format!("parsing taint rules {}", path.display()))?;
+            specs.extend(file.rules);
+            extra_transforms = file.transforms;
+            tito_specs = file.tito;
+        }
+        if specs.is_empty() {
+            bail!("taint analysis was invoked without selectors");
+        }
+        if specs.len() > usize::from(u16::MAX) {
+            bail!("at most {} taint rules are supported", u16::MAX);
+        }
+
+        let mut set = Self {
+            rules: Vec::new(),
+            sources: Vec::new(),
+            sinks: Vec::new(),
+            sanitizers: Vec::new(),
+            transforms: Vec::new(),
+            tito: Vec::new(),
+        };
+        for spec in tito_specs {
+            let Some(to) = super::parse_port(&spec.to, false) else {
+                bail!("invalid taint-in-taint-out port {:?}", spec.to);
+            };
+            set.tito.push((Selector::parse(&spec.selector, false)?, to));
+        }
+        let mut source_index = HashMap::new();
+        let mut sink_index = HashMap::new();
+        let mut sanitizer_index: HashMap<String, usize> = HashMap::new();
+        let mut transform_index: HashMap<String, u16> = HashMap::new();
+        let mut ids = HashSet::new();
+        for (index, spec) in specs.into_iter().enumerate() {
+            let rule = index as u16;
+            if !ids.insert(spec.id.clone()) {
+                bail!("duplicate taint rule id {:?}", spec.id);
+            }
+            if spec.sources.is_empty() || spec.sinks.is_empty() {
+                bail!(
+                    "taint rule {:?} needs at least one source and one sink",
+                    spec.id
+                );
+            }
+            for raw in &spec.sources {
+                add_use(
+                    &mut set.sources,
+                    &mut source_index,
+                    raw,
+                    true,
+                    (rule, false),
+                )?;
+            }
+            for raw in &spec.sinks {
+                add_use(&mut set.sinks, &mut sink_index, raw, false, (rule, false))?;
+            }
+            if let Some(partner) = &spec.partner {
+                if partner.sources.is_empty() || partner.sinks.is_empty() {
+                    bail!(
+                        "taint rule {:?} partner needs at least one source and one sink",
+                        spec.id
+                    );
+                }
+                for raw in &partner.sources {
+                    add_use(
+                        &mut set.sources,
+                        &mut source_index,
+                        raw,
+                        true,
+                        (rule, true),
+                    )?;
+                }
+                for raw in &partner.sinks {
+                    add_use(&mut set.sinks, &mut sink_index, raw, false, (rule, true))?;
+                }
+            }
+            for sanitizer in &spec.sanitizers {
+                let (raw, role) = match sanitizer {
+                    SanitizerSpec::Plain(raw) => (raw, Role::All),
+                    SanitizerSpec::Scoped { selector, role } => (selector, *role),
+                };
+                let slot = match sanitizer_index.get(raw) {
+                    Some(slot) => *slot,
+                    None => {
+                        set.sanitizers.push(SanitizerUse {
+                            selector: SanitizerSelector::parse(raw)?,
+                            uses: Vec::new(),
+                        });
+                        sanitizer_index.insert(raw.clone(), set.sanitizers.len() - 1);
+                        set.sanitizers.len() - 1
+                    }
+                };
+                if !set.sanitizers[slot].uses.contains(&(rule, role)) {
+                    set.sanitizers[slot].uses.push((rule, role));
+                }
+            }
+            let mut transforms = Vec::new();
+            for raw in &spec.transforms {
+                let id = match transform_index.get(raw) {
+                    Some(id) => *id,
+                    None => {
+                        let id = set.transforms.len() as u16;
+                        set.transforms.push(Regex::new(raw).with_context(|| {
+                            format!("invalid taint transform regex {raw:?}")
+                        })?);
+                        transform_index.insert(raw.clone(), id);
+                        id
+                    }
+                };
+                transforms.push(id);
+            }
+            if transforms.len() >= usize::from(u8::MAX) {
+                bail!("taint rule {:?} has too many transforms", spec.id);
+            }
+            set.rules.push(Rule {
+                id: spec.id,
+                transforms,
+                combined: spec.partner.is_some(),
+            });
+        }
+        for raw in extra_transforms {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                transform_index.entry(raw)
+            {
+                let regex = Regex::new(slot.key()).with_context(|| {
+                    format!("invalid taint transform regex {:?}", slot.key())
+                })?;
+                set.transforms.push(regex);
+                slot.insert((set.transforms.len() - 1) as u16);
+            }
+        }
+        let limit = usize::from(u16::MAX);
+        if set.sources.len() > limit
+            || set.sinks.len() > limit
+            || set.sanitizers.len() > limit
+            || set.transforms.len() > limit
+        {
+            bail!("too many distinct taint selectors");
+        }
+        Ok(set)
+    }
+
+    pub(super) fn is_sink_callable(&self, name: &str) -> bool {
+        self.sinks
+            .iter()
+            .any(|sink| sink.selector.matches_callable(name))
+    }
+}
+
+fn add_use(
+    table: &mut Vec<SelectorUse>,
+    index: &mut HashMap<String, usize>,
+    raw: &str,
+    source: bool,
+    entry: (u16, bool),
+) -> Result<()> {
+    let slot = match index.get(raw) {
+        Some(slot) => *slot,
+        None => {
+            table.push(SelectorUse {
+                selector: Selector::parse(raw, source)?,
+                uses: Vec::new(),
+            });
+            index.insert(raw.to_string(), table.len() - 1);
+            table.len() - 1
+        }
+    };
+    if !table[slot].uses.contains(&entry) {
+        table[slot].uses.push(entry);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Labels, witnesses and abstract values
+// ---------------------------------------------------------------------------
+
+/// A real label is a source fact of one rule; a `Param` label stands for
+/// "whatever the caller passes in parameter `index`, at `path`, after the
+/// pending operations `ops`".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Label {
+    Real {
+        rule: u16,
+        source: u16,
+        state: u8,
+        partner: bool,
+    },
+    Param {
+        index: u16,
+        path: u32,
+        ops: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Op {
+    Transform(u16),
+    Sanitize(u16),
+}
+
+struct StepData {
+    callable: Rc<str>,
+    path: Rc<str>,
+    line: u32,
+    operation: String,
+}
+
+enum WitnessNode {
+    Step(Witness, Rc<StepData>),
+    Concat(Witness, Witness),
+}
+
+type Witness = Option<Rc<WitnessNode>>;
+
+fn witness_step(witness: &Witness, step: &Rc<StepData>) -> Witness {
+    Some(Rc::new(WitnessNode::Step(witness.clone(), step.clone())))
+}
+
+fn witness_concat(prefix: &Witness, suffix: &Witness) -> Witness {
+    match (prefix, suffix) {
+        (None, other) | (other, None) => other.clone(),
+        _ => Some(Rc::new(WitnessNode::Concat(prefix.clone(), suffix.clone()))),
+    }
+}
+
+fn witness_root(witness: &Witness) -> Option<(Rc<str>, u32)> {
+    let mut current = witness.clone();
+    let mut fallback = None;
+    let mut budget = 4096;
+    while let Some(node) = current {
+        budget -= 1;
+        if budget == 0 {
+            break;
+        }
+        match &*node {
+            WitnessNode::Step(parent, step) => {
+                if parent.is_none() {
+                    return Some((step.callable.clone(), step.line));
+                }
+                fallback = Some((step.callable.clone(), step.line));
+                current = parent.clone();
+            }
+            WitnessNode::Concat(prefix, suffix) => {
+                current = if prefix.is_some() {
+                    prefix.clone()
+                } else {
+                    suffix.clone()
+                };
+            }
+        }
+    }
+    fallback
+}
+
+fn materialize(witness: &Witness) -> Vec<TaintStep> {
+    enum Item<'w> {
+        Visit(&'w WitnessNode),
+        Emit(&'w StepData),
+    }
+    let mut steps: Vec<TaintStep> = Vec::new();
+    let mut stack: Vec<Item<'_>> =
+        witness.as_deref().map(Item::Visit).into_iter().collect();
+    let mut budget = 16_384usize;
+    while let Some(item) = stack.pop() {
+        match item {
+            Item::Emit(step) => {
+                let duplicate = steps.last().is_some_and(|last| {
+                    last.line == step.line
+                        && last.operation == step.operation
+                        && last.callable == *step.callable
+                });
+                if !duplicate {
+                    steps.push(TaintStep {
+                        callable: step.callable.to_string(),
+                        path: step.path.to_string(),
+                        line: step.line,
+                        operation: step.operation.clone(),
+                    });
+                }
+            }
+            Item::Visit(node) => {
+                if budget == 0 {
+                    continue;
+                }
+                budget -= 1;
+                match node {
+                    WitnessNode::Step(parent, step) => {
+                        stack.push(Item::Emit(step));
+                        if let Some(parent) = parent.as_deref() {
+                            stack.push(Item::Visit(parent));
+                        }
+                    }
+                    WitnessNode::Concat(prefix, suffix) => {
+                        if let Some(suffix) = suffix.as_deref() {
+                            stack.push(Item::Visit(suffix));
+                        }
+                        if let Some(prefix) = prefix.as_deref() {
+                            stack.push(Item::Visit(prefix));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if steps.len() > MAX_TRACE_STEPS {
+        let last = steps.pop();
+        steps.truncate(MAX_TRACE_STEPS - 1);
+        steps.extend(last);
+    }
+    steps
+}
+
+/// Sorted label set; each label keeps the first witness that produced it.
+#[derive(Clone, Default)]
+struct Taint(Vec<(Label, Witness)>);
+
+impl Taint {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn insert(&mut self, label: Label, witness: Witness) -> bool {
+        match self
+            .0
+            .binary_search_by(|(existing, _)| existing.cmp(&label))
+        {
+            Ok(_) => false,
+            Err(_) if self.0.len() >= MAX_LABELS => {
+                note(Cap::Labels);
+                false
+            }
+            Err(index) => {
+                self.0.insert(index, (label, witness));
+                true
+            }
+        }
+    }
+
+    fn union(&mut self, other: &Taint) -> bool {
+        if self.0.is_empty() {
+            if other.0.is_empty() {
+                return false;
+            }
+            if other.0.len() > MAX_LABELS {
+                note(Cap::Labels);
+            }
+            self.0 = other.0.iter().take(MAX_LABELS).cloned().collect();
+            return true;
+        }
+        let mut changed = false;
+        for (label, witness) in &other.0 {
+            changed |= self.insert(*label, witness.clone());
+        }
+        changed
+    }
+
+    fn same_labels(&self, other: &Taint) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|((left, _), (right, _))| left == right)
+    }
+
+    fn with_step(&self, step: &Rc<StepData>) -> Taint {
+        Taint(
+            self.0
+                .iter()
+                .map(|(label, witness)| (*label, witness_step(witness, step)))
+                .collect(),
+        )
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Function(CallableId),
+    Lambda {
+        file: FileId,
+        start: usize,
+        end: usize,
+    },
+    /// A callable cgg has no body for, known only by its qualified name so
+    /// selectors can still match it when it is called through a value.
+    External(Rc<str>),
+}
+
+/// Class evidence carried in `Value::types`: `Name` is an instance of exactly
+/// that class (a constructor result), `Name+` an instance of it or of any
+/// subclass (an annotation or a receiver), `class:Name` the class object.
+fn class_name(kind: &str) -> &str {
+    kind.strip_prefix("class:")
+        .unwrap_or(kind)
+        .trim_end_matches('+')
+}
+
+fn is_declared(kind: &str) -> bool {
+    kind.ends_with('+')
+}
+
+fn is_class_object(kind: &str) -> bool {
+    kind.starts_with("class:")
+}
+
+/// A callable value: a function reference, a bound method, a partial
+/// application, a closure with the environment it captured, or a call an
+/// `async def` has not run yet.
+#[derive(Clone)]
+struct Callee {
+    target: Target,
+    receiver: Option<Rc<ArgVal>>,
+    bound: Rc<Vec<ArgVal>>,
+    bound_keywords: Rc<Vec<(String, ArgVal)>>,
+    /// A deferred call's `**mapping` argument.
+    bound_dsplat: Option<Rc<ArgVal>>,
+    /// A deferred call's first unknown-length `*args` position in `bound`.
+    bound_splat: Option<usize>,
+    /// Default argument values evaluated at the definition, by parameter.
+    defaults: Rc<Vec<(usize, ArgVal)>>,
+    captured: Option<Rc<Env>>,
+    raw: bool,
+    /// Set on the call an `async def` returned instead of running: the
+    /// coroutine (or async generator) runs it when awaited (or iterated).
+    deferred: Option<Deferred>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Deferred {
+    Coroutine,
+    AsyncGenerator,
+}
+
+impl Callee {
+    fn function(id: CallableId) -> Self {
+        Self::with_target(Target::Function(id))
+    }
+
+    fn with_target(target: Target) -> Self {
+        Self {
+            target,
+            receiver: None,
+            bound: Rc::new(Vec::new()),
+            bound_keywords: Rc::new(Vec::new()),
+            bound_dsplat: None,
+            bound_splat: None,
+            defaults: Rc::new(Vec::new()),
+            captured: None,
+            raw: false,
+            deferred: None,
+        }
+    }
+}
+
+/// Hidden names for the objects a definition or a pending call holds on
+/// to: a default argument's object, an argument of a coroutine not yet
+/// awaited. They alias the object, so later mutations reach them and
+/// rebinding the name that denoted it does not. Never an access path or an
+/// alias key.
+const CELL_PREFIX: &str = "\u{2}cell:";
+
+/// An abstract Python value: taint of the value itself, taint of bounded
+/// access-path fields, class evidence for dispatch, and callable values.
+#[derive(Clone, Default)]
+struct Value {
+    taint: Taint,
+    fields: Vec<(String, Taint)>,
+    types: Vec<Rc<str>>,
+    callables: Vec<Callee>,
+}
+
+impl Value {
+    fn from_taint(taint: Taint) -> Self {
+        Self {
+            taint,
+            ..Self::default()
+        }
+    }
+
+    fn is_clean(&self) -> bool {
+        self.taint.is_empty() && self.fields.iter().all(|(_, taint)| taint.is_empty())
+    }
+
+    /// Every label the value carries, except what a coroutine only yields
+    /// once awaited (the coroutine object itself holds no data) and the
+    /// exceptions an exception chains (`str(error)` is its own message).
+    fn all(&self) -> Taint {
+        let mut out = self.taint.clone();
+        for (field, taint) in &self.fields {
+            if ![AWAIT, ".__cause__", ".__context__"]
+                .iter()
+                .any(|detached| field.starts_with(detached))
+            {
+                out.union(taint);
+            }
+        }
+        out
+    }
+
+    /// `all` plus what awaiting the value would produce, for callees that
+    /// may await an argument.
+    fn all_with_pending(&self) -> Taint {
+        let mut out = self.taint.clone();
+        for (_, taint) in &self.fields {
+            out.union(taint);
+        }
+        out
+    }
+
+    /// Drops `path` and every field below it.
+    fn clear_field(&mut self, path: &str) {
+        self.fields.retain(|(field, _)| {
+            !(field == path
+                || (field.starts_with(path) && is_boundary(field, path.len())))
+        });
+    }
+
+    fn field_mut(&mut self, path: &str) -> &mut Taint {
+        match self
+            .fields
+            .binary_search_by(|(field, _)| field.as_str().cmp(path))
+        {
+            Ok(index) => &mut self.fields[index].1,
+            Err(_) if self.fields.len() >= MAX_FIELDS => {
+                note(Cap::Fields);
+                &mut self.taint
+            }
+            Err(index) => {
+                self.fields
+                    .insert(index, (path.to_string(), Taint::default()));
+                &mut self.fields[index].1
+            }
+        }
+    }
+
+    fn add_type(&mut self, kind: Rc<str>) -> bool {
+        add_type(&mut self.types, kind)
+    }
+
+    fn add_callable(&mut self, callee: Callee) -> bool {
+        add_callable(&mut self.callables, callee)
+    }
+
+    fn join(&mut self, other: &Value) -> bool {
+        let mut changed = self.taint.union(&other.taint);
+        for (field, taint) in &other.fields {
+            changed |= self.field_mut(field).union(taint);
+        }
+        for kind in &other.types {
+            changed |= self.add_type(kind.clone());
+        }
+        for callee in &other.callables {
+            changed |= self.add_callable(callee.clone());
+        }
+        changed
+    }
+
+    fn with_step(&self, step: &Rc<StepData>) -> Value {
+        Value {
+            taint: self.taint.with_step(step),
+            fields: self
+                .fields
+                .iter()
+                .map(|(field, taint)| (field.clone(), taint.with_step(step)))
+                .collect(),
+            types: self.types.clone(),
+            callables: self.callables.clone(),
+        }
+    }
+
+    fn same_shape(&self, other: &Value) -> bool {
+        self.taint.same_labels(&other.taint)
+            && self.fields.len() == other.fields.len()
+            && self
+                .fields
+                .iter()
+                .zip(&other.fields)
+                .all(|((a, x), (b, y))| a == b && x.same_labels(y))
+            && self.types == other.types
+            && self.callables.len() == other.callables.len()
+    }
+}
+
+/// Field under which a coroutine object keeps the value `await` produces.
+const AWAIT: &str = ".__await__";
+
+/// The coroutine an `async def` call returns: awaiting it yields `value`.
+fn awaitable(value: Value) -> Value {
+    let mut out = Value::default();
+    out.field_mut(AWAIT).union(&value.taint);
+    for (field, taint) in &value.fields {
+        out.field_mut(&format!("{AWAIT}{field}")).union(taint);
+    }
+    out
+}
+
+/// What `await value` produces: a coroutine's result, or the value itself
+/// for an awaitable cgg did not build.
+fn awaited(value: &Value) -> Value {
+    if !value
+        .fields
+        .iter()
+        .any(|(field, _)| field.starts_with(AWAIT))
+    {
+        return value.clone();
+    }
+    let mut out = Value::from_taint(value.taint.clone());
+    for (field, taint) in &value.fields {
+        match field.strip_prefix(AWAIT) {
+            Some("") => {
+                out.taint.union(taint);
+            }
+            Some(rest) => {
+                out.field_mut(rest).union(taint);
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+/// Whether `value` may be a list or tuple: `*` repeats it.
+fn is_sequence(value: &Value) -> bool {
+    if value.types.iter().any(|kind| &**kind == "dict") {
+        return false;
+    }
+    value
+        .types
+        .iter()
+        .any(|kind| matches!(&**kind, "list" | "tuple"))
+        || value.fields.iter().any(|(field, _)| field.starts_with('['))
+}
+
+/// `xs * times`: with a literal count over known positions the elements are
+/// copied to their new indices; otherwise each may sit at any index.
+fn repeated(value: &Value, times: Option<usize>) -> Value {
+    let mut out = Value {
+        taint: value.taint.clone(),
+        fields: Vec::new(),
+        types: value.types.clone(),
+        callables: value.callables.clone(),
+    };
+    let index_of = |field: &str| -> Option<(usize, usize)> {
+        let first = path_segments(field).first().copied()?;
+        let index = first.strip_prefix('[')?.strip_suffix(']')?.parse().ok()?;
+        Some((index, first.len()))
+    };
+    let indexed: Option<Vec<(usize, usize)>> = value
+        .fields
+        .iter()
+        .filter(|(field, _)| field.starts_with('[') && !field.starts_with("[**keys]"))
+        .map(|(field, _)| index_of(field))
+        .collect();
+    let length = indexed
+        .as_ref()
+        .and_then(|indexed| indexed.iter().map(|(index, _)| index + 1).max());
+    let exact = match (times, length) {
+        (Some(times), Some(length))
+            if length
+                .checked_mul(times)
+                .is_some_and(|total| total <= MAX_INDEXED) =>
+        {
+            Some((length, times))
+        }
+        _ => None,
+    };
+    for (field, taint) in &value.fields {
+        if !field.starts_with('[') || field.starts_with("[**keys]") {
+            out.field_mut(field).union(taint);
+            continue;
+        }
+        match (exact, index_of(field)) {
+            (Some((length, times)), Some((index, first))) => {
+                for copy in 0..times {
+                    let moved = format!("[{}]{}", index + copy * length, &field[first..]);
+                    out.field_mut(&moved).union(taint);
+                }
+            }
+            _ => {
+                let first = path_segments(field).first().copied().unwrap_or(field);
+                out.field_mut(&format!("[*]{}", &field[first.len()..]))
+                    .union(taint);
+            }
+        }
+    }
+    out
+}
+
+/// The field for a sequence element at a known position.
+fn indexed_field(position: usize) -> String {
+    if position < MAX_INDEXED {
+        format!("[{position}]")
+    } else {
+        note(Cap::Indexed);
+        "[*]".to_string()
+    }
+}
+
+fn add_type(types: &mut Vec<Rc<str>>, kind: Rc<str>) -> bool {
+    if types.contains(&kind) {
+        return false;
+    }
+    if types.len() >= MAX_TYPES {
+        note(Cap::Types);
+        return false;
+    }
+    types.push(kind);
+    true
+}
+
+fn add_callable(callables: &mut Vec<Callee>, callee: Callee) -> bool {
+    if let Some(existing) = callables
+        .iter_mut()
+        .find(|existing| existing.target == callee.target)
+    {
+        // Two pending calls of the same function may hold different
+        // arguments: awaiting the joined value may run either.
+        return existing.deferred.is_some()
+            && existing.deferred == callee.deferred
+            && join_deferred(existing, &callee);
+    }
+    if callables.len() >= MAX_CALLABLES {
+        note(Cap::Callables);
+        return false;
+    }
+    callables.push(callee);
+    true
+}
+
+/// Joins the arguments of another pending call of the same function into
+/// `into`; an argument whose holding name differs keeps none.
+fn join_deferred(into: &mut Callee, from: &Callee) -> bool {
+    fn join_arg(into: &mut ArgVal, from: &ArgVal) -> bool {
+        let mut changed = into.value.join(&from.value);
+        if into.key.is_some() && into.key != from.key {
+            into.key = None;
+            changed = true;
+        }
+        changed
+    }
+    let mut changed = false;
+    match (&mut into.receiver, &from.receiver) {
+        (Some(mine), Some(theirs)) => changed |= join_arg(Rc::make_mut(mine), theirs),
+        (None, Some(theirs)) => {
+            into.receiver = Some(theirs.clone());
+            changed = true;
+        }
+        _ => {}
+    }
+    let bound = Rc::make_mut(&mut into.bound);
+    for (index, theirs) in from.bound.iter().enumerate() {
+        match bound.get_mut(index) {
+            Some(mine) => changed |= join_arg(mine, theirs),
+            None => {
+                bound.push(theirs.clone());
+                changed = true;
+            }
+        }
+    }
+    let keywords = Rc::make_mut(&mut into.bound_keywords);
+    for (name, theirs) in from.bound_keywords.iter() {
+        match keywords.iter_mut().find(|(mine, _)| mine == name) {
+            Some((_, mine)) => changed |= join_arg(mine, theirs),
+            None => {
+                keywords.push((name.clone(), theirs.clone()));
+                changed = true;
+            }
+        }
+    }
+    match (&mut into.bound_dsplat, &from.bound_dsplat) {
+        (Some(mine), Some(theirs)) => changed |= join_arg(Rc::make_mut(mine), theirs),
+        (None, Some(theirs)) => {
+            into.bound_dsplat = Some(theirs.clone());
+            changed = true;
+        }
+        _ => {}
+    }
+    let splat = match (into.bound_splat, from.bound_splat) {
+        (Some(mine), Some(theirs)) => Some(mine.min(theirs)),
+        (mine, theirs) => mine.or(theirs),
+    };
+    changed |= splat != into.bound_splat;
+    into.bound_splat = splat;
+    changed
+}
+
+#[derive(Clone, Default)]
+struct Slot {
+    taint: Taint,
+    types: Vec<Rc<str>>,
+    callables: Vec<Callee>,
+}
+
+impl Slot {
+    fn add_type(&mut self, kind: Rc<str>) -> bool {
+        add_type(&mut self.types, kind)
+    }
+
+    fn add_callable(&mut self, callee: Callee) -> bool {
+        add_callable(&mut self.callables, callee)
+    }
+}
+
+type Env = BTreeMap<String, Slot>;
+
+/// Env keys recording which other names' objects a name may denote: `b = a`
+/// stores `a` as a type of `\u{1}alias:b`. With one target and no slots of
+/// its own, `b` must be `a`, and every access goes to `a`'s slots. Where
+/// paths that disagree join, `b` may be any of several targets, or also its
+/// own object (slots under `b`): reads join them all, and writes update each
+/// weakly. Keys sort before identifiers and never collide with an access
+/// path.
+const ALIAS_PREFIX: &str = "\u{1}alias:";
+
+fn alias_key(name: &str) -> String {
+    format!("{ALIAS_PREFIX}{name}")
+}
+
+fn alias_targets(env: &Env, name: &str) -> Vec<Rc<str>> {
+    env.get(&alias_key(name))
+        .map(|slot| slot.types.clone())
+        .unwrap_or_default()
+}
+
+fn alias_names(env: &Env) -> Vec<String> {
+    env.range::<str, _>((Bound::Included(ALIAS_PREFIX), Bound::Unbounded))
+        .take_while(|(key, _)| key.starts_with(ALIAS_PREFIX))
+        .map(|(key, _)| key[ALIAS_PREFIX.len()..].to_string())
+        .collect()
+}
+
+/// Slots strictly below `key` (`key.…`, `key[…]`), found by two bounded
+/// ranges so that sibling names sharing the prefix (`a1`, `a10`) are never
+/// visited.
+fn below<'e>(
+    env: &'e Env,
+    key: &str,
+) -> impl Iterator<Item = (&'e String, &'e Slot)> + 'e {
+    env.range::<String, _>(format!("{key}.")..format!("{key}/"))
+        .chain(env.range::<String, _>(format!("{key}[")..format!("{key}\\")))
+}
+
+/// The slots of `root` itself and of every access path below it.
+fn root_keys(env: &Env, root: &str) -> Vec<String> {
+    env.get_key_value(root)
+        .into_iter()
+        .chain(below(env, root))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// The one object `name` must denote, when it is a must-alias.
+fn must_target(env: &Env, name: &str) -> Option<Rc<str>> {
+    let targets = alias_targets(env, name);
+    (targets.len() == 1 && root_keys(env, name).is_empty()).then(|| targets[0].clone())
+}
+
+fn env_has_root(env: &Env, root: &str) -> bool {
+    env.contains_key(root)
+        || env.contains_key(&alias_key(root))
+        || below(env, root).next().is_some()
+}
+
+/// Replaces what `env` holds at `key` (through a must-alias of its root)
+/// with `value`.
+fn put_value(env: &mut Env, key: &str, value: &Value) {
+    let (root, suffix) = access_root_and_suffix(key);
+    let key = match must_target(env, root) {
+        Some(target) => format!("{target}{suffix}"),
+        None => key.to_string(),
+    };
+    for stale in root_keys(env, &key) {
+        env.remove(&stale);
+    }
+    env.insert(
+        key.clone(),
+        Slot {
+            taint: value.taint.clone(),
+            types: value.types.clone(),
+            callables: value.callables.clone(),
+        },
+    );
+    for (field, taint) in &value.fields {
+        env.entry(bound_path(&format!("{key}{field}")))
+            .or_default()
+            .taint
+            .union(taint);
+    }
+}
+
+fn join_slot(into: &mut Slot, from: &Slot) {
+    into.taint.union(&from.taint);
+    for kind in &from.types {
+        into.add_type(kind.clone());
+    }
+    for callee in &from.callables {
+        into.add_callable(callee.clone());
+    }
+}
+
+/// Stops `name` from denoting `target`'s object: `name` keeps a copy of
+/// what that object holds now, joined into its own slots, and may still
+/// denote whatever `target` itself may alias (`inherited`).
+fn detach_alias(env: &mut Env, name: &str, target: &str, inherited: &[Rc<str>]) {
+    let mut targets = alias_targets(env, name);
+    targets.retain(|candidate| &**candidate != target);
+    for candidate in inherited {
+        if &**candidate != name && !targets.contains(candidate) {
+            targets.push(candidate.clone());
+        }
+    }
+    let copies: Vec<(String, Slot)> = root_keys(env, target)
+        .into_iter()
+        .map(|key| (format!("{name}{}", &key[target.len()..]), env[&key].clone()))
+        .collect();
+    for (key, slot) in copies {
+        join_slot(env.entry(key).or_default(), &slot);
+    }
+    if targets.is_empty() {
+        env.remove(&alias_key(name));
+    } else if let Some(slot) = env.get_mut(&alias_key(name)) {
+        slot.types = targets;
+    }
+}
+
+/// `root` is about to name another object: it stops being an alias, and the
+/// names that may denote it keep the object it named until now. That object
+/// stays one object: the first such name takes it over, and the others
+/// alias that name. Returns the name that took it over.
+fn detach_root(env: &mut Env, root: &str) -> Option<String> {
+    let inherited = alias_targets(env, root);
+    let aliases: Vec<String> = env
+        .range::<str, _>((Bound::Included(ALIAS_PREFIX), Bound::Unbounded))
+        .take_while(|(key, _)| key.starts_with(ALIAS_PREFIX))
+        .filter(|(_, slot)| slot.types.iter().any(|target| &**target == root))
+        .map(|(key, _)| key[ALIAS_PREFIX.len()..].to_string())
+        .collect();
+    env.remove(&alias_key(root));
+    let (heir, rest) = aliases.split_first()?;
+    detach_alias(env, heir, root, &inherited);
+    let heir_name: Rc<str> = Rc::from(heir.as_str());
+    for name in rest {
+        if let Some(slot) = env.get_mut(&alias_key(name)) {
+            slot.types.retain(|target| &**target != root);
+            if !slot.types.contains(&heir_name) {
+                slot.types.push(heir_name.clone());
+            }
+        }
+    }
+    Some(heir.clone())
+}
+
+/// Names whose alias targets differ between two environments about to be
+/// joined.
+fn diverging_aliases(left: &Env, right: &Env) -> Vec<String> {
+    let same = |name: &str| {
+        let (mut a, mut b) = (alias_targets(left, name), alias_targets(right, name));
+        a.sort();
+        b.sort();
+        a == b
+    };
+    let mut out: Vec<String> = alias_names(left)
+        .into_iter()
+        .chain(alias_names(right))
+        .filter(|name| !same(name))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether two environments hold the same labels, types and callables.
+fn same_env(left: &Env, right: &Env) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|((a, x), (b, y))| {
+            a == b
+                && x.taint.same_labels(&y.taint)
+                && x.types == y.types
+                && x.callables.len() == y.callables.len()
+        })
+}
+
+#[derive(Clone, Default)]
+struct ArgVal {
+    value: Value,
+    key: Option<String>,
+    index: Option<String>,
+}
+
+#[derive(Clone, Default)]
+struct CallArgs {
+    receiver: Option<ArgVal>,
+    positional: Vec<ArgVal>,
+    keywords: Vec<(String, ArgVal)>,
+    dsplat: Option<ArgVal>,
+    /// Index of the positional argument standing for a `*iterable` of
+    /// unknown length: it fills every later position too.
+    splat: Option<usize>,
+}
+
+impl CallArgs {
+    fn at(&self, position: usize) -> Option<&ArgVal> {
+        if position == RECEIVER {
+            self.receiver.as_ref()
+        } else if position == DSPLAT {
+            self.dsplat.as_ref()
+        } else if position >= KEYWORD_BASE {
+            self.keywords
+                .get(position - KEYWORD_BASE)
+                .map(|(_, arg)| arg)
+        } else {
+            self.positional.get(position)
+        }
+    }
+
+    fn at_mut(&mut self, position: usize) -> Option<&mut ArgVal> {
+        if position == RECEIVER {
+            self.receiver.as_mut()
+        } else if position == DSPLAT {
+            self.dsplat.as_mut()
+        } else if position >= KEYWORD_BASE {
+            self.keywords
+                .get_mut(position - KEYWORD_BASE)
+                .map(|(_, arg)| arg)
+        } else {
+            self.positional.get_mut(position)
+        }
+    }
+
+    fn dsplat_value(&self) -> Option<&Value> {
+        self.dsplat.as_ref().map(|arg| &arg.value)
+    }
+
+    fn all_taint(&self) -> Taint {
+        let mut out = Taint::default();
+        if let Some(receiver) = &self.receiver {
+            out.union(&receiver.value.all());
+        }
+        for arg in &self.positional {
+            out.union(&arg.value.all());
+        }
+        for (_, arg) in &self.keywords {
+            out.union(&arg.value.all());
+        }
+        if let Some(dsplat) = &self.dsplat {
+            out.union(&dsplat.value.all());
+        }
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Mode {
+    Full,
+    Partial(u32),
+    Triggered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct HitKey {
+    param: u16,
+    path: u32,
+    ops: u32,
+    rule: u16,
+    sink: u16,
+    partner: bool,
+    mode: Mode,
+}
+
+#[derive(Clone)]
+struct Hit {
+    key: HitKey,
+    witness: Witness,
+}
+
+/// What a callee does with its parameters, in terms of `Param` labels.
+#[derive(Clone, Default)]
+struct Summary {
+    ret: Value,
+    mutations: Vec<(u16, String, Taint)>,
+    hits: Vec<Hit>,
+}
+
+impl Summary {
+    fn add_hit(&mut self, hit: Hit) -> bool {
+        match self
+            .hits
+            .binary_search_by(|existing| existing.key.cmp(&hit.key))
+        {
+            Ok(_) => false,
+            Err(_) if self.hits.len() >= MAX_HITS => {
+                note(Cap::Hits);
+                false
+            }
+            Err(index) => {
+                self.hits.insert(index, hit);
+                true
+            }
+        }
+    }
+
+    fn add_mutation(&mut self, param: u16, suffix: &str, taint: &Taint) -> bool {
+        if taint.is_empty() {
+            return false;
+        }
+        if let Some((_, _, existing)) = self
+            .mutations
+            .iter_mut()
+            .find(|(index, path, _)| *index == param && path == suffix)
+        {
+            return existing.union(taint);
+        }
+        if self.mutations.len() >= MAX_MUTATIONS {
+            note(Cap::Mutations);
+            return false;
+        }
+        self.mutations
+            .push((param, suffix.to_string(), taint.clone()));
+        true
+    }
+
+    fn absorb(&mut self, other: &Summary) -> bool {
+        let before = self.ret.clone();
+        self.ret.join(&other.ret);
+        let mut changed = !before.same_shape(&self.ret);
+        for (param, suffix, taint) in &other.mutations {
+            changed |= self.add_mutation(*param, suffix, taint);
+        }
+        for hit in &other.hits {
+            changed |= self.add_hit(hit.clone());
+        }
+        changed
+    }
+}
+
+#[derive(Default)]
+struct Interner {
+    paths: Vec<Rc<str>>,
+    path_ids: HashMap<Rc<str>, u32>,
+    ops: Vec<Rc<[Op]>>,
+    op_ids: HashMap<Rc<[Op]>, u32>,
+}
+
+impl Interner {
+    fn new() -> Self {
+        let mut interner = Self::default();
+        interner.path("");
+        interner.ops_id(&[]);
+        interner
+    }
+
+    fn path(&mut self, path: &str) -> u32 {
+        if let Some(id) = self.path_ids.get(path) {
+            return *id;
+        }
+        let id = self.paths.len() as u32;
+        let shared: Rc<str> = Rc::from(path);
+        self.paths.push(shared.clone());
+        self.path_ids.insert(shared, id);
+        id
+    }
+
+    fn path_str(&self, id: u32) -> Rc<str> {
+        self.paths[id as usize].clone()
+    }
+
+    fn join(&mut self, base: u32, suffix: &str) -> u32 {
+        if suffix.is_empty() {
+            return base;
+        }
+        let joined = bound_path(&format!("{}{suffix}", self.paths[base as usize]));
+        self.path(&joined)
+    }
+
+    fn ops_id(&mut self, ops: &[Op]) -> u32 {
+        if let Some(id) = self.op_ids.get(ops) {
+            return *id;
+        }
+        let id = self.ops.len() as u32;
+        let shared: Rc<[Op]> = Rc::from(ops);
+        self.ops.push(shared.clone());
+        self.op_ids.insert(shared, id);
+        id
+    }
+
+    fn ops(&self, id: u32) -> Rc<[Op]> {
+        self.ops[id as usize].clone()
+    }
+
+    fn concat(&mut self, first: u32, second: u32) -> u32 {
+        if second == 0 {
+            return first;
+        }
+        if first == 0 {
+            return second;
+        }
+        let mut ops = self.ops[first as usize].to_vec();
+        ops.extend_from_slice(&self.ops[second as usize]);
+        if ops.len() > MAX_OPS {
+            note(Cap::Ops);
+            ops.truncate(MAX_OPS);
+        }
+        self.ops_id(&ops)
+    }
+
+    fn push(&mut self, base: u32, op: Op) -> u32 {
+        let mut ops = self.ops[base as usize].to_vec();
+        if ops.len() >= MAX_OPS {
+            note(Cap::Ops);
+            return base;
+        }
+        ops.push(op);
+        self.ops_id(&ops)
+    }
+}
+
+/// Splits an access path into `.name` and `[index]` segments.
+fn path_segments(path: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0;
+    let mut in_index = false;
+    for (offset, character) in path.char_indices() {
+        match character {
+            ']' if in_index => in_index = false,
+            _ if in_index => {}
+            '.' | '[' => {
+                if offset > start {
+                    segments.push(&path[start..offset]);
+                }
+                start = offset;
+                in_index = character == '[';
+            }
+            _ => {}
+        }
+    }
+    if start < path.len() {
+        segments.push(&path[start..]);
+    }
+    segments
+}
+
+/// Bounds a key or suffix to `MAX_PATH_SEGMENTS` segments after its root.
+fn bound_path(path: &str) -> String {
+    let (root, suffix) = access_root_and_suffix(path);
+    let segments = path_segments(suffix);
+    if segments.len() <= MAX_PATH_SEGMENTS {
+        return path.to_string();
+    }
+    note(Cap::PathDepth);
+    format!("{root}{}", segments[..MAX_PATH_SEGMENTS].concat())
+}
+
+/// Strict ancestors of `key` at segment boundaries, longest first.
+fn ancestors(key: &str) -> Vec<&str> {
+    let (root, suffix) = access_root_and_suffix(key);
+    let mut out = Vec::new();
+    let mut end = root.len();
+    let mut boundaries = vec![end];
+    for segment in path_segments(suffix) {
+        end += segment.len();
+        boundaries.push(end);
+    }
+    boundaries.pop();
+    for boundary in boundaries.into_iter().rev() {
+        if boundary > 0 {
+            out.push(&key[..boundary]);
+        }
+    }
+    out
+}
+
+fn is_boundary(text: &str, at: usize) -> bool {
+    matches!(text.as_bytes().get(at), Some(b'.') | Some(b'['))
+}
+
+fn children(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|child| child.kind() != "comment")
+        .collect()
+}
+
+fn line_of(node: Node<'_>) -> u32 {
+    node.start_position().row as u32 + 1
+}
+
+fn is_super_call(node: Node<'_>, source: &[u8]) -> bool {
+    node.kind() == "call"
+        && node
+            .child_by_field_name("function")
+            .and_then(|function| function.utf8_text(source).ok())
+            == Some("super")
+}
+
+fn string_literal(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if node.kind() != "string" {
+        return None;
+    }
+    let mut text = String::new();
+    for child in children(node) {
+        match child.kind() {
+            "interpolation" => return None,
+            "string_content" | "escape_sequence" => {
+                text.push_str(child.utf8_text(source).ok()?);
+            }
+            _ => {}
+        }
+    }
+    Some(text)
+}
+
+fn literal_index(node: Node<'_>, source: &[u8]) -> Option<String> {
+    match node.kind() {
+        "string" => string_literal(node, source).map(|text| format!("[\"{text}\"]")),
+        "integer" => node.utf8_text(source).ok().map(|text| format!("[{text}]")),
+        _ => None,
+    }
+}
+
+/// Builtin container and string method names. A same-named method found only
+/// by name is no evidence that an untyped receiver is an instance of its class.
+fn is_container_method(name: &str) -> bool {
+    matches!(
+        name,
+        "get"
+            | "update"
+            | "append"
+            | "appendleft"
+            | "extend"
+            | "add"
+            | "insert"
+            | "pop"
+            | "popleft"
+            | "setdefault"
+            | "keys"
+            | "values"
+            | "items"
+            | "copy"
+            | "remove"
+            | "discard"
+            | "clear"
+            | "index"
+            | "count"
+            | "sort"
+            | "format"
+            | "join"
+            | "split"
+            | "strip"
+            | "lower"
+            | "upper"
+            | "replace"
+    )
+}
+
+fn dunder_for(operator: &str) -> Option<&'static str> {
+    Some(match operator {
+        "+" => "__add__",
+        "-" => "__sub__",
+        "*" => "__mul__",
+        "/" => "__truediv__",
+        "//" => "__floordiv__",
+        "%" => "__mod__",
+        "**" => "__pow__",
+        "@" => "__matmul__",
+        "<<" => "__lshift__",
+        ">>" => "__rshift__",
+        "&" => "__and__",
+        "|" => "__or__",
+        "^" => "__xor__",
+        _ => return None,
+    })
+}
+
+fn mangle(key: &str, class: &str) -> String {
+    let (root, suffix) = access_root_and_suffix(key);
+    let class = class.trim_start_matches('_');
+    let mut out = root.to_string();
+    for segment in path_segments(suffix) {
+        match segment.strip_prefix(".__") {
+            Some(name) if !name.ends_with("__") && !class.is_empty() => {
+                out.push_str(&format!("._{class}__{name}"));
+            }
+            _ => out.push_str(segment),
+        }
+    }
+    out
+}
+
+fn is_static(function: &Function) -> bool {
+    function
+        .decorators
+        .iter()
+        .any(|decorator| decorator.text == "staticmethod")
+}
+
+fn is_classmethod(function: &Function) -> bool {
+    function
+        .decorators
+        .iter()
+        .any(|decorator| decorator.text == "classmethod")
+}
+
+fn is_property(function: &Function) -> bool {
+    function
+        .decorators
+        .iter()
+        .any(|decorator| decorator.text.ends_with("property"))
+}
+
+fn is_method(function: &Function) -> bool {
+    function.class.is_some() && !is_static(function) && !function.specs.is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// Class and module indexes
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct ClassInfo {
+    bases: Vec<String>,
+    methods: HashMap<String, CallableId>,
+    setters: HashMap<String, CallableId>,
+    fields: Vec<String>,
+    synthesized: bool,
+    /// A `TypedDict`: its synthesized constructor fills keys, not attributes.
+    typed_dict: bool,
+}
+
+#[derive(Default)]
+struct Classes {
+    classes: HashMap<String, ClassInfo>,
+    derived: HashMap<String, Vec<String>>,
+    properties: HashMap<String, Vec<CallableId>>,
+}
+
+impl Classes {
+    fn build(
+        graph: &Graph,
+        files: &HashMap<FileId, ParsedFile>,
+        functions: &HashMap<CallableId, Function>,
+    ) -> Self {
+        let mut classes = Self::default();
+        let mut file_ids: Vec<_> = files.keys().copied().collect();
+        file_ids.sort_unstable();
+        for id in file_ids {
+            let file = &files[&id];
+            collect_classes(file.tree.root_node(), &file.source, &mut classes.classes);
+        }
+        let mut sorted: Vec<&Function> = functions.values().collect();
+        sorted.sort_by_key(|function| (function.file, function.start));
+        for function in sorted {
+            let Some(class) = &function.class else {
+                continue;
+            };
+            let Some(info) = classes.classes.get_mut(class) else {
+                continue;
+            };
+            let name = graph.callables[&function.id].simple_name.clone();
+            if function
+                .decorators
+                .iter()
+                .any(|decorator| decorator.text.ends_with(".setter"))
+            {
+                info.setters.entry(name).or_insert(function.id);
+            } else if !function
+                .decorators
+                .iter()
+                .any(|decorator| decorator.text.ends_with(".deleter"))
+            {
+                if is_property(function) {
+                    classes
+                        .properties
+                        .entry(name.clone())
+                        .or_default()
+                        .push(function.id);
+                }
+                let Some(info) = classes.classes.get_mut(class) else {
+                    continue;
+                };
+                info.methods.entry(name).or_insert(function.id);
+            }
+        }
+        let mut derived: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, info) in &classes.classes {
+            for base in &info.bases {
+                derived.entry(base.clone()).or_default().push(name.clone());
+            }
+        }
+        for list in derived.values_mut() {
+            list.sort();
+            list.dedup();
+        }
+        classes.derived = derived;
+        classes
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.classes.contains_key(class_name(name))
+    }
+
+    fn mro(&self, class: &str) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        let mut stack = vec![class_name(class)];
+        while let Some(name) = stack.pop() {
+            if out.contains(&name) || out.len() >= 32 {
+                continue;
+            }
+            let Some((key, info)) = self.classes.get_key_value(name) else {
+                continue;
+            };
+            out.push(key.as_str());
+            for base in info.bases.iter().rev() {
+                stack.push(base.as_str());
+            }
+        }
+        out
+    }
+
+    fn resolve(&self, class: &str, method: &str) -> Option<CallableId> {
+        self.mro(class)
+            .into_iter()
+            .find_map(|name| self.classes[name].methods.get(method).copied())
+    }
+
+    fn resolve_setter(&self, class: &str, attribute: &str) -> Option<CallableId> {
+        self.mro(class)
+            .into_iter()
+            .find_map(|name| self.classes[name].setters.get(attribute).copied())
+    }
+
+    /// Methods a call on a value of `kind` may reach: the MRO resolution,
+    /// plus subclass overrides when the class evidence is only declared.
+    fn dispatch(&self, kind: &str, method: &str, setter: bool) -> Vec<CallableId> {
+        let resolved = if setter {
+            self.resolve_setter(kind, method)
+        } else {
+            self.resolve(kind, method)
+        };
+        let mut out: Vec<CallableId> = resolved.into_iter().collect();
+        if is_declared(kind) {
+            for id in self.overrides(class_name(kind), method, setter) {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+        out
+    }
+
+    fn overrides(&self, class: &str, method: &str, setter: bool) -> Vec<CallableId> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut queue: VecDeque<&str> = VecDeque::from([class]);
+        while let Some(name) = queue.pop_front() {
+            for child in self.derived.get(name).into_iter().flatten() {
+                if !seen.insert(child.as_str()) {
+                    continue;
+                }
+                let info = &self.classes[child.as_str()];
+                let table = if setter { &info.setters } else { &info.methods };
+                if let Some(id) = table.get(method)
+                    && !out.contains(id)
+                {
+                    out.push(*id);
+                }
+                queue.push_back(child.as_str());
+            }
+        }
+        if out.len() > MAX_OVERRIDES {
+            note(Cap::Overrides);
+        }
+        out.truncate(MAX_OVERRIDES);
+        out
+    }
+}
+
+fn collect_classes(node: Node<'_>, source: &[u8], out: &mut HashMap<String, ClassInfo>) {
+    if node.kind() == "class_definition"
+        && let Some(name) = node
+            .child_by_field_name("name")
+            .and_then(|name| name.utf8_text(source).ok())
+    {
+        let mut info = ClassInfo::default();
+        if let Some(superclasses) = node.child_by_field_name("superclasses") {
+            for base in children(superclasses) {
+                let text = match base.kind() {
+                    "identifier" => base.utf8_text(source).ok(),
+                    "attribute" => base
+                        .child_by_field_name("attribute")
+                        .and_then(|attribute| attribute.utf8_text(source).ok()),
+                    "subscript" => base
+                        .child_by_field_name("value")
+                        .and_then(|value| value.utf8_text(source).ok())
+                        .and_then(|value| value.rsplit('.').next()),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    info.bases.push(text.to_string());
+                }
+            }
+        }
+        let dataclass = node
+            .parent()
+            .filter(|parent| parent.kind() == "decorated_definition")
+            .is_some_and(|parent| {
+                children(parent).into_iter().any(|decorator| {
+                    decorator.kind() == "decorator"
+                        && decorator
+                            .utf8_text(source)
+                            .is_ok_and(|text| text.contains("dataclass"))
+                })
+            });
+        if let Some(body) = node.child_by_field_name("body") {
+            for statement in children(body) {
+                if statement.kind() == "expression_statement"
+                    && let Some(assignment) = first_named(statement)
+                    && assignment.kind() == "assignment"
+                    && assignment.child_by_field_name("type").is_some()
+                    && let Some(left) = assignment.child_by_field_name("left")
+                    && left.kind() == "identifier"
+                    && let Ok(field) = left.utf8_text(source)
+                {
+                    info.fields.push(field.to_string());
+                }
+            }
+        }
+        info.typed_dict = info.bases.iter().any(|base| base == "TypedDict");
+        info.synthesized = dataclass
+            || info.typed_dict
+            || info.bases.iter().any(|base| base == "NamedTuple");
+        out.entry(name.to_string()).or_insert(info);
+    }
+    for child in children(node) {
+        collect_classes(child, source, out);
+    }
+}
+
+struct Module {
+    name: Rc<str>,
+    globals: HashSet<String>,
+    functions: HashMap<String, CallableId>,
+    imports: HashMap<String, String>,
+}
+
+fn build_module(
+    graph: &Graph,
+    file_id: FileId,
+    file: &ParsedFile,
+    by_start: &HashMap<(FileId, usize), CallableId>,
+) -> Module {
+    let source = &file.source;
+    let mut globals = HashSet::new();
+    let mut functions = HashMap::new();
+    let mut imports = HashMap::new();
+    fn targets(node: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
+        match node.kind() {
+            "identifier" => {
+                if let Ok(name) = node.utf8_text(source) {
+                    out.insert(name.to_string());
+                }
+            }
+            "pattern_list" | "tuple_pattern" | "list_pattern" | "tuple" | "list" => {
+                for child in children(node) {
+                    targets(child, source, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn assignment(node: Node<'_>, source: &[u8], out: &mut HashSet<String>) {
+        if let Some(left) = node.child_by_field_name("left") {
+            targets(left, source, out);
+        }
+        if let Some(right) = node.child_by_field_name("right")
+            && right.kind() == "assignment"
+        {
+            assignment(right, source, out);
+        }
+    }
+    for child in children(file.tree.root_node()) {
+        match child.kind() {
+            "expression_statement" => {
+                for inner in children(child) {
+                    if matches!(inner.kind(), "assignment" | "augmented_assignment") {
+                        assignment(inner, source, &mut globals);
+                    }
+                }
+            }
+            "function_definition" | "decorated_definition" => {
+                let definition = if child.kind() == "decorated_definition" {
+                    child.child_by_field_name("definition")
+                } else {
+                    Some(child)
+                };
+                if let Some(definition) = definition
+                    && definition.kind() == "function_definition"
+                    && let Some(name) = definition
+                        .child_by_field_name("name")
+                        .and_then(|name| name.utf8_text(source).ok())
+                    && let Some(id) = by_start.get(&(file_id, definition.start_byte()))
+                {
+                    functions.insert(name.to_string(), *id);
+                }
+            }
+            "import_from_statement" => {
+                let module = child
+                    .child_by_field_name("module_name")
+                    .and_then(|module| module.utf8_text(source).ok())
+                    .unwrap_or("")
+                    .trim_start_matches('.');
+                let mut cursor = child.walk();
+                for name in child.children_by_field_name("name", &mut cursor) {
+                    let (imported, alias) = if name.kind() == "aliased_import" {
+                        (
+                            name.child_by_field_name("name")
+                                .and_then(|n| n.utf8_text(source).ok()),
+                            name.child_by_field_name("alias")
+                                .and_then(|n| n.utf8_text(source).ok()),
+                        )
+                    } else {
+                        let text = name.utf8_text(source).ok();
+                        (text, text.and_then(|text| text.rsplit('.').next()))
+                    };
+                    if let (Some(imported), Some(alias)) = (imported, alias) {
+                        let dotted = if module.is_empty() {
+                            imported.to_string()
+                        } else {
+                            format!("{module}.{imported}")
+                        };
+                        imports.insert(alias.to_string(), dotted);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let name = functions
+        .values()
+        .filter_map(|id| graph.callables.get(id))
+        .min_by_key(|callable| callable.start_byte)
+        .and_then(|callable| {
+            callable
+                .qualified_name
+                .strip_suffix(&format!(".{}", callable.simple_name))
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| {
+            Path::new(&file.path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("module")
+                .to_string()
+        });
+    Module {
+        name: Rc::from(name),
+        globals,
+        functions,
+        imports,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Unit {
+    Function(CallableId),
+    Module(FileId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Dep {
+    Summary(CallableId),
+    Global(FileId, String),
+}
+
+type FindingKey = (u16, u16, u16, String, u32, Option<(Rc<str>, u32)>);
+type ReferenceCache = HashMap<(FileId, String), Rc<[CallableId]>>;
+
+struct Engine<'a> {
+    graph: &'a Graph,
+    files: &'a HashMap<FileId, ParsedFile>,
+    functions: &'a HashMap<CallableId, Function>,
+    edges: &'a HashMap<CallableId, Vec<(u32, CallableId)>>,
+    rules: &'a RuleSet,
+    classes: Classes,
+    modules: HashMap<FileId, Module>,
+    by_start: HashMap<(FileId, usize), CallableId>,
+    call_sources: Vec<u16>,
+    global_sources: Vec<u16>,
+    literal_sources: Vec<u16>,
+    call_sinks: Vec<u16>,
+    global_sinks: Vec<u16>,
+    literal_sinks: Vec<u16>,
+    param_sources: HashMap<CallableId, Vec<(usize, u16)>>,
+    return_sinks: HashMap<CallableId, Vec<u16>>,
+    reference_cache: RefCell<ReferenceCache>,
+    interner: RefCell<Interner>,
+    summaries: RefCell<HashMap<CallableId, Rc<Summary>>>,
+    globals: RefCell<HashMap<(FileId, String), Value>>,
+    changed_globals: RefCell<Vec<(FileId, String)>>,
+    deps: RefCell<HashMap<Dep, BTreeSet<Unit>>>,
+    groups: RefCell<HashMap<(Unit, u32, u32), u32>>,
+    findings: RefCell<Vec<TaintFinding>>,
+    finding_keys: RefCell<HashSet<FindingKey>>,
+    temp: Cell<u32>,
+    /// Whether an `async def` returns a coroutine (it has no `yield`).
+    coroutines: RefCell<HashMap<CallableId, Option<Deferred>>>,
+}
+
+pub(super) struct Outcome {
+    pub(super) findings: Vec<TaintFinding>,
+    pub(super) sliced_callables: usize,
+    pub(super) iterations: usize,
+    /// False when the pass budget ran out before every summary settled.
+    pub(super) converged: bool,
+}
+
+pub(super) fn run(
+    graph: &Graph,
+    files: &HashMap<FileId, ParsedFile>,
+    functions: &HashMap<CallableId, Function>,
+    edges: &HashMap<CallableId, Vec<(u32, CallableId)>>,
+    rules: &RuleSet,
+) -> Outcome {
+    let engine = Engine::new(graph, files, functions, edges, rules);
+    let units = engine.active_units();
+    let active: HashSet<Unit> = units.iter().copied().collect();
+    let sliced_callables = units
+        .iter()
+        .filter(|unit| matches!(unit, Unit::Function(_)))
+        .count();
+    let mut queue: VecDeque<Unit> = engine.bottom_up(&units).into();
+    let mut queued: HashSet<Unit> = queue.iter().copied().collect();
+    let budget = units
+        .len()
+        .saturating_mul(MAX_UNIT_PASSES)
+        .saturating_add(16);
+    let mut iterations = 0;
+    let mut converged = true;
+    while let Some(unit) = queue.pop_front() {
+        queued.remove(&unit);
+        if iterations >= budget {
+            converged = false;
+            break;
+        }
+        iterations += 1;
+        let summary = engine.analyze_unit(unit);
+        let mut dirty = Vec::new();
+        if let Unit::Function(id) = unit {
+            let mut summaries = engine.summaries.borrow_mut();
+            let changed = match summaries.get_mut(&id) {
+                Some(existing) => Rc::make_mut(existing).absorb(&summary),
+                None => {
+                    let changed = !summary.ret.is_clean()
+                        || !summary.ret.callables.is_empty()
+                        || !summary.ret.types.is_empty()
+                        || !summary.mutations.is_empty()
+                        || !summary.hits.is_empty();
+                    summaries.insert(id, Rc::new(summary));
+                    changed
+                }
+            };
+            if changed {
+                dirty.push(Dep::Summary(id));
+            }
+        }
+        dirty.extend(
+            engine
+                .changed_globals
+                .borrow_mut()
+                .drain(..)
+                .map(|(file, name)| Dep::Global(file, name)),
+        );
+        let deps = engine.deps.borrow();
+        for dep in dirty {
+            for dependent in deps.get(&dep).into_iter().flatten() {
+                if active.contains(dependent) && queued.insert(*dependent) {
+                    queue.push_back(*dependent);
+                }
+            }
+        }
+    }
+    let mut findings = engine.findings.into_inner();
+    findings.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.rule.cmp(&b.rule))
+            .then_with(|| a.sink.cmp(&b.sink))
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| a.callable.cmp(&b.callable))
+    });
+    Outcome {
+        findings,
+        sliced_callables,
+        iterations,
+        converged,
+    }
+}
+
+struct UnionFind(Vec<usize>);
+
+impl UnionFind {
+    fn find(&mut self, mut index: usize) -> usize {
+        while self.0[index] != index {
+            self.0[index] = self.0[self.0[index]];
+            index = self.0[index];
+        }
+        index
+    }
+
+    fn union(&mut self, left: usize, right: usize) {
+        let (left, right) = (self.find(left), self.find(right));
+        if left != right {
+            self.0[left.max(right)] = left.min(right);
+        }
+    }
+}
+
+impl<'a> Engine<'a> {
+    fn new(
+        graph: &'a Graph,
+        files: &'a HashMap<FileId, ParsedFile>,
+        functions: &'a HashMap<CallableId, Function>,
+        edges: &'a HashMap<CallableId, Vec<(u32, CallableId)>>,
+        rules: &'a RuleSet,
+    ) -> Self {
+        let by_start: HashMap<(FileId, usize), CallableId> = functions
+            .values()
+            .map(|function| ((function.file, function.start), function.id))
+            .collect();
+        let modules = files
+            .iter()
+            .map(|(id, file)| (*id, build_module(graph, *id, file, &by_start)))
+            .collect();
+        let mut call_sources = Vec::new();
+        let mut global_sources = Vec::new();
+        let mut literal_sources = Vec::new();
+        for (index, source) in rules.sources.iter().enumerate() {
+            let index = index as u16;
+            if source.selector.global {
+                global_sources.push(index);
+            } else if source.selector.literal {
+                literal_sources.push(index);
+            } else {
+                call_sources.push(index);
+            }
+        }
+        let mut call_sinks = Vec::new();
+        let mut global_sinks = Vec::new();
+        let mut literal_sinks = Vec::new();
+        for (index, sink) in rules.sinks.iter().enumerate() {
+            let index = index as u16;
+            if sink.selector.global {
+                global_sinks.push(index);
+            } else if sink.selector.literal {
+                literal_sinks.push(index);
+            } else {
+                call_sinks.push(index);
+            }
+        }
+        let mut param_sources: HashMap<CallableId, Vec<(usize, u16)>> = HashMap::new();
+        let mut return_sinks: HashMap<CallableId, Vec<u16>> = HashMap::new();
+        for function in functions.values() {
+            let name = &graph.callables[&function.id].qualified_name;
+            for &index in &call_sources {
+                let selector = &rules.sources[usize::from(index)].selector;
+                if !selector.matches_callable(name) {
+                    continue;
+                }
+                let param = match &selector.port {
+                    Port::Index(param) => Some(*param),
+                    Port::Name(param) => {
+                        function.specs.iter().position(|spec| spec.name == *param)
+                    }
+                    _ => None,
+                };
+                if let Some(param) = param.filter(|param| *param < function.specs.len()) {
+                    param_sources
+                        .entry(function.id)
+                        .or_default()
+                        .push((param, index));
+                }
+            }
+            for &index in &call_sinks {
+                let selector = &rules.sinks[usize::from(index)].selector;
+                if selector.port == Port::Return && selector.matches_callable(name) {
+                    return_sinks.entry(function.id).or_default().push(index);
+                }
+            }
+        }
+        Self {
+            graph,
+            files,
+            functions,
+            edges,
+            rules,
+            classes: Classes::build(graph, files, functions),
+            modules,
+            by_start,
+            call_sources,
+            global_sources,
+            literal_sources,
+            call_sinks,
+            global_sinks,
+            literal_sinks,
+            param_sources,
+            return_sinks,
+            reference_cache: RefCell::new(HashMap::new()),
+            coroutines: RefCell::new(HashMap::new()),
+            interner: RefCell::new(Interner::new()),
+            summaries: RefCell::new(HashMap::new()),
+            globals: RefCell::new(HashMap::new()),
+            changed_globals: RefCell::new(Vec::new()),
+            deps: RefCell::new(HashMap::new()),
+            groups: RefCell::new(HashMap::new()),
+            findings: RefCell::new(Vec::new()),
+            finding_keys: RefCell::new(HashSet::new()),
+            temp: Cell::new(0),
+        }
+    }
+
+    fn qualified(&self, id: CallableId) -> &'a str {
+        self.graph
+            .callables
+            .get(&id)
+            .map(|callable| callable.qualified_name.as_str())
+            .unwrap_or("<unknown>")
+    }
+
+    /// Name a frame reports under: property setters share their getter's
+    /// qualified name, so they carry an `@setter` suffix.
+    fn frame_name(&self, id: CallableId) -> Rc<str> {
+        let name = self.qualified(id);
+        let setter = self.functions.get(&id).is_some_and(|function| {
+            function
+                .decorators
+                .iter()
+                .any(|decorator| decorator.text.ends_with(".setter"))
+        });
+        if setter {
+            Rc::from(format!("{name}@setter"))
+        } else {
+            Rc::from(name)
+        }
+    }
+
+    fn depend(&self, unit: Unit, dep: Dep) {
+        self.deps.borrow_mut().entry(dep).or_default().insert(unit);
+    }
+
+    fn group(&self, unit: Unit, line: u32, group: u32) -> u32 {
+        let mut groups = self.groups.borrow_mut();
+        let next = groups.len() as u32 + 1;
+        *groups.entry((unit, line, group)).or_insert(next)
+    }
+
+    fn complete(&self, label: Label) -> bool {
+        match label {
+            Label::Real { rule, state, .. } => {
+                usize::from(state) == self.rules.rules[usize::from(rule)].transforms.len()
+            }
+            Label::Param { .. } => false,
+        }
+    }
+
+    fn apply_op(&self, label: Label, op: Op) -> Option<Label> {
+        let Label::Real {
+            rule,
+            source,
+            state,
+            partner,
+        } = label
+        else {
+            return Some(label);
+        };
+        let transforms = &self.rules.rules[usize::from(rule)].transforms;
+        match op {
+            Op::Transform(transform) => (transforms.get(usize::from(state))
+                == Some(&transform))
+            .then_some(Label::Real {
+                rule,
+                source,
+                state: state + 1,
+                partner,
+            }),
+            Op::Sanitize(sanitizer) => {
+                let cut = self.rules.sanitizers[usize::from(sanitizer)]
+                    .uses
+                    .iter()
+                    .any(|(used_by, role)| {
+                        *used_by == rule
+                            && match role {
+                                Role::All => true,
+                                Role::Source => state == 0,
+                                Role::Sink => usize::from(state) == transforms.len(),
+                            }
+                    });
+                (!cut).then_some(label)
+            }
+        }
+    }
+
+    fn apply_ops(&self, label: Label, ops: u32) -> Option<Label> {
+        if ops == 0 {
+            return Some(label);
+        }
+        let sequence = self.interner.borrow().ops(ops);
+        let mut label = label;
+        for op in sequence.iter() {
+            label = self.apply_op(label, *op)?;
+        }
+        Some(label)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report(
+        &self,
+        rule: u16,
+        label: Label,
+        sink: u16,
+        callable: &Rc<str>,
+        path: &Rc<str>,
+        line: u32,
+        witness: &Witness,
+    ) {
+        let Label::Real { source, .. } = label else {
+            return;
+        };
+        let key = (
+            rule,
+            source,
+            sink,
+            callable.to_string(),
+            line,
+            witness_root(witness),
+        );
+        if !self.finding_keys.borrow_mut().insert(key) {
+            return;
+        }
+        self.findings.borrow_mut().push(TaintFinding {
+            rule: self.rules.rules[usize::from(rule)].id.clone(),
+            source: self.rules.sources[usize::from(source)].selector.raw.clone(),
+            sink: self.rules.sinks[usize::from(sink)].selector.raw.clone(),
+            callable: callable.to_string(),
+            path: path.to_string(),
+            line,
+            trace: materialize(witness),
+        });
+    }
+
+    /// Module-level functions, imported names and dotted references that a
+    /// name in `file` can denote.
+    fn resolve_reference(&self, file: FileId, reference: &str) -> Rc<[CallableId]> {
+        let key = (file, reference.to_string());
+        if let Some(cached) = self.reference_cache.borrow().get(&key) {
+            return cached.clone();
+        }
+        let mut targets = Vec::new();
+        if let Some(module) = self.modules.get(&file) {
+            if let Some(id) = module.functions.get(reference) {
+                targets.push(*id);
+            } else if let Some(dotted) = module.imports.get(reference) {
+                targets.extend(
+                    reference_targets(self.graph, dotted)
+                        .into_iter()
+                        .filter(|id| self.functions.contains_key(id)),
+                );
+            } else if reference.contains('.') {
+                let (head, rest) = reference.split_once('.').unwrap_or((reference, ""));
+                let dotted = module
+                    .imports
+                    .get(head)
+                    .map(|module| format!("{module}.{rest}"))
+                    .unwrap_or_else(|| reference.to_string());
+                targets.extend(
+                    reference_targets(self.graph, &dotted)
+                        .into_iter()
+                        .filter(|id| self.functions.contains_key(id)),
+                );
+            }
+        }
+        if targets.len() > MAX_CALLABLES {
+            note(Cap::Callables);
+            targets.truncate(MAX_CALLABLES);
+        }
+        let shared: Rc<[CallableId]> = Rc::from(targets);
+        self.reference_cache
+            .borrow_mut()
+            .insert(key, shared.clone());
+        shared
+    }
+
+    /// Records the class and callable evidence of a module-global write. Like
+    /// Pysa, taint does not flow between functions through module state; a
+    /// global write only matters to `global:` sinks at the writing site.
+    fn write_global(&self, file: FileId, key: &str, value: &Value) {
+        let (root, suffix) = access_root_and_suffix(key);
+        if !suffix.is_empty() || (value.types.is_empty() && value.callables.is_empty()) {
+            return;
+        }
+        let mut globals = self.globals.borrow_mut();
+        let slot = globals.entry((file, root.to_string())).or_default();
+        let mut changed = false;
+        for kind in &value.types {
+            changed |= slot.add_type(kind.clone());
+        }
+        for callee in &value.callables {
+            if callee.captured.is_none() {
+                changed |= slot.add_callable(callee.clone());
+            }
+        }
+        if changed {
+            self.changed_globals
+                .borrow_mut()
+                .push((file, root.to_string()));
+        }
+    }
+
+    fn bottom_up(&self, units: &[Unit]) -> Vec<Unit> {
+        let active: HashSet<Unit> = units.iter().copied().collect();
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        for unit in units {
+            let Unit::Function(root) = unit else {
+                continue;
+            };
+            if !seen.insert(*root) {
+                continue;
+            }
+            let mut stack = vec![(*root, 0usize)];
+            while let Some((id, next)) = stack.pop() {
+                let outgoing = self.edges.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+                if let Some((_, callee)) = outgoing.get(next) {
+                    stack.push((id, next + 1));
+                    if active.contains(&Unit::Function(*callee)) && seen.insert(*callee) {
+                        stack.push((*callee, 0));
+                    }
+                } else {
+                    order.push(Unit::Function(id));
+                }
+            }
+        }
+        order.extend(units.iter().filter(|unit| matches!(unit, Unit::Module(_))));
+        order
+    }
+
+    /// Units in call-graph components that hold both a source and a sink.
+    fn active_units(&self) -> Vec<Unit> {
+        let mut units: Vec<Unit> = self
+            .functions
+            .keys()
+            .map(|id| Unit::Function(*id))
+            .collect();
+        units.extend(self.files.keys().map(|id| Unit::Module(*id)));
+        units.sort_unstable();
+        let index: HashMap<Unit, usize> = units
+            .iter()
+            .enumerate()
+            .map(|(position, unit)| (*unit, position))
+            .collect();
+        let mut sets = UnionFind((0..units.len()).collect());
+        let mut source = vec![false; units.len()];
+        let mut sink = vec![false; units.len()];
+
+        for (caller, outgoing) in self.edges {
+            let Some(&left) = index.get(&Unit::Function(*caller)) else {
+                continue;
+            };
+            for (_, callee) in outgoing {
+                if let Some(&right) = index.get(&Unit::Function(*callee)) {
+                    sets.union(left, right);
+                }
+            }
+        }
+        for function in self.functions.values() {
+            let left = index[&Unit::Function(function.id)];
+            if let Some(parent) = function.parent
+                && let Some(&right) = index.get(&Unit::Function(parent))
+            {
+                sets.union(left, right);
+            }
+            if let Some(class) = &function.class {
+                for name in self.classes.mro(class) {
+                    for method in self.classes.classes[name]
+                        .methods
+                        .values()
+                        .chain(self.classes.classes[name].setters.values())
+                    {
+                        if let Some(&right) = index.get(&Unit::Function(*method)) {
+                            sets.union(left, right);
+                        }
+                    }
+                }
+            }
+            for decorator in &function.decorators {
+                let head = decorator.text.split('(').next().unwrap_or("").trim();
+                for target in self.resolve_reference(function.file, head).iter() {
+                    if let Some(&right) = index.get(&Unit::Function(*target)) {
+                        sets.union(left, right);
+                    }
+                }
+            }
+            let name = &self.graph.callables[&function.id].qualified_name;
+            if self
+                .rules
+                .sources
+                .iter()
+                .any(|use_| use_.selector.matches_callable(name))
+            {
+                source[left] = true;
+            }
+            if self
+                .rules
+                .sinks
+                .iter()
+                .any(|use_| use_.selector.matches_callable(name))
+            {
+                sink[left] = true;
+            }
+        }
+
+        for (position, unit) in units.iter().enumerate() {
+            let (file_id, node, edges) = match unit {
+                Unit::Function(id) => {
+                    let function = &self.functions[id];
+                    let Some(file) = self.files.get(&function.file) else {
+                        continue;
+                    };
+                    let Some(node) = exact_node(&file.tree, function.start, function.end)
+                    else {
+                        continue;
+                    };
+                    (
+                        function.file,
+                        node,
+                        self.edges.get(id).map(Vec::as_slice).unwrap_or(&[]),
+                    )
+                }
+                Unit::Module(file_id) => {
+                    (*file_id, self.files[file_id].tree.root_node(), &[][..])
+                }
+            };
+            let file = &self.files[&file_id];
+            let module = &self.modules[&file_id];
+            let class = match unit {
+                Unit::Function(id) => self.functions[id].class.as_deref(),
+                Unit::Module(_) => None,
+            };
+            let is_module = matches!(unit, Unit::Module(_));
+            let mut links = Vec::new();
+            let mut is_source = false;
+            let mut is_sink = false;
+            scan_unit(node, is_module, &mut |candidate| match candidate.kind() {
+                "call" => {
+                    let Some(callee) = candidate.child_by_field_name("function") else {
+                        return;
+                    };
+                    let written = callee
+                        .utf8_text(&file.source)
+                        .unwrap_or("")
+                        .replace(char::is_whitespace, "");
+                    let mut names = vec![written.clone()];
+                    let targets: Vec<CallableId> = if is_module {
+                        let mut targets =
+                            self.resolve_reference(file_id, &written).to_vec();
+                        let leaf = written.rsplit('.').next().unwrap_or(&written);
+                        if let Some(init) = self.classes.resolve(leaf, "__init__") {
+                            targets.push(init);
+                        }
+                        targets
+                    } else {
+                        call_targets(candidate, edges)
+                    };
+                    for target in &targets {
+                        names.push(self.qualified(*target).to_string());
+                        links.push(Unit::Function(*target));
+                    }
+                    let names = || names.iter().map(String::as_str);
+                    if self.call_sources.iter().any(|s| {
+                        self.rules.sources[usize::from(*s)]
+                            .selector
+                            .matches(names())
+                    }) {
+                        is_source = true;
+                    }
+                    if self.call_sinks.iter().any(|s| {
+                        self.rules.sinks[usize::from(*s)].selector.matches(names())
+                    }) {
+                        is_sink = true;
+                    }
+                }
+                "identifier" | "attribute" | "subscript" => {
+                    if candidate.kind() == "identifier"
+                        && let Ok(name) = candidate.utf8_text(&file.source)
+                    {
+                        if !is_module && module.globals.contains(name) {
+                            links.push(Unit::Module(file_id));
+                        }
+                        for target in self.resolve_reference(file_id, name).iter() {
+                            links.push(Unit::Function(*target));
+                        }
+                        // An imported source or sink passed as a value.
+                        if let Some(dotted) = module.imports.get(name) {
+                            let names = [dotted.as_str()];
+                            if self.call_sources.iter().any(|s| {
+                                self.rules.sources[usize::from(*s)]
+                                    .selector
+                                    .matches(names)
+                            }) {
+                                is_source = true;
+                            }
+                            if self.call_sinks.iter().any(|s| {
+                                self.rules.sinks[usize::from(*s)].selector.matches(names)
+                            }) {
+                                is_sink = true;
+                            }
+                        }
+                        if let Some(info) = self.classes.classes.get(name) {
+                            links.extend(
+                                info.methods
+                                    .values()
+                                    .chain(info.setters.values())
+                                    .map(|id| Unit::Function(*id)),
+                            );
+                        }
+                    }
+                    if candidate.kind() == "attribute"
+                        && let Some(attribute) =
+                            candidate.child_by_field_name("attribute")
+                        && let Ok(name) = attribute.utf8_text(&file.source)
+                        && let Some(ids) = self.classes.properties.get(name)
+                    {
+                        if ids.len() <= MAX_OVERRIDES {
+                            links.extend(ids.iter().map(|id| Unit::Function(*id)));
+                        } else {
+                            // Too many properties share the name to depend on
+                            // them all: their changes may not re-run this unit.
+                            note(Cap::Overrides);
+                        }
+                    }
+                    if (self.global_sources.is_empty() && self.global_sinks.is_empty())
+                        || candidate.parent().is_some_and(|parent| {
+                            matches!(parent.kind(), "attribute" | "subscript")
+                        })
+                    {
+                        return;
+                    }
+                    let Some(raw) = access_key(candidate, &file.source) else {
+                        return;
+                    };
+                    let key = match class {
+                        Some(class) if raw.contains(".__") => mangle(&raw, class),
+                        _ => raw.clone(),
+                    };
+                    let mut candidates = ancestors(&key);
+                    candidates.push(&key);
+                    candidates.push(&raw);
+                    if self.global_sources.iter().any(|s| {
+                        candidates.iter().any(|candidate| {
+                            self.rules.sources[usize::from(*s)]
+                                .selector
+                                .pattern
+                                .is_match(candidate)
+                        })
+                    }) {
+                        is_source = true;
+                    }
+                    if self.global_sinks.iter().any(|s| {
+                        candidates.iter().any(|candidate| {
+                            self.rules.sinks[usize::from(*s)]
+                                .selector
+                                .pattern
+                                .is_match(candidate)
+                        })
+                    }) {
+                        is_sink = true;
+                    }
+                }
+                "string" => {
+                    if !self.literal_sinks.is_empty() {
+                        is_sink = true;
+                    }
+                    if !self.literal_sources.is_empty()
+                        && let Ok(text) = candidate.utf8_text(&file.source)
+                        && self.literal_sources.iter().any(|s| {
+                            self.rules.sources[usize::from(*s)]
+                                .selector
+                                .pattern
+                                .is_match(text)
+                        })
+                    {
+                        is_source = true;
+                    }
+                }
+                _ => {}
+            });
+            source[position] |= is_source;
+            sink[position] |= is_sink;
+            for link in links {
+                if let Some(&right) = index.get(&link) {
+                    sets.union(position, right);
+                }
+            }
+        }
+
+        let mut has_source = vec![false; units.len()];
+        let mut has_sink = vec![false; units.len()];
+        for position in 0..units.len() {
+            let root = sets.find(position);
+            has_source[root] |= source[position];
+            has_sink[root] |= sink[position];
+        }
+        units
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| {
+                let root = sets.find(*position);
+                has_source[root] && has_sink[root]
+            })
+            .map(|(_, unit)| *unit)
+            .collect()
+    }
+
+    fn analyze_unit(&self, unit: Unit) -> Summary {
+        match unit {
+            Unit::Function(id) => {
+                let Some(function) = self.functions.get(&id) else {
+                    return Summary::default();
+                };
+                let Some(file) = self.files.get(&function.file) else {
+                    return Summary::default();
+                };
+                let Some(node) = exact_node(&file.tree, function.start, function.end)
+                else {
+                    return Summary::default();
+                };
+                let name = self.frame_name(id);
+                let mut frame = Frame::new(self, unit, function.file, name, Some(id), 0);
+                frame.owner = true;
+                frame.stack.push(id);
+                frame.seed_params(function, node);
+                frame.run_body(node);
+                Summary {
+                    ret: frame.returns,
+                    mutations: frame.out.mutations,
+                    hits: frame.out.hits,
+                }
+            }
+            Unit::Module(file_id) => {
+                let Some(module) = self.modules.get(&file_id) else {
+                    return Summary::default();
+                };
+                let name: Rc<str> = Rc::from(format!("{}.$toplevel", module.name));
+                let mut frame = Frame::new(self, unit, file_id, name, None, 0);
+                for child in children(self.files[&file_id].tree.root_node()) {
+                    if !matches!(
+                        child.kind(),
+                        "function_definition"
+                            | "class_definition"
+                            | "decorated_definition"
+                    ) {
+                        frame.exec(child);
+                    }
+                }
+                Summary::default()
+            }
+        }
+    }
+}
+
+/// Visits nodes of one unit, skipping nested definitions (they are separate
+/// units) but entering lambdas, which may have no callable of their own.
+fn scan_unit(node: Node<'_>, module: bool, visit: &mut dyn FnMut(Node<'_>)) {
+    fn walk(node: Node<'_>, visit: &mut dyn FnMut(Node<'_>), root: bool, module: bool) {
+        if !root && matches!(node.kind(), "function_definition" | "class_definition") {
+            return;
+        }
+        if module && !root && node.kind() == "decorated_definition" {
+            return;
+        }
+        visit(node);
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            walk(child, visit, false, module);
+        }
+    }
+    walk(node, visit, true, module);
+}
+
+// ---------------------------------------------------------------------------
+// Frames: abstract interpretation of one function body
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Bind {
+    Plain,
+    Receiver,
+    Constructor(Rc<str>),
+}
+
+struct Plan {
+    callee: Callee,
+    bind: Bind,
+}
+
+struct Entry {
+    rule: u16,
+    partner: bool,
+    sink: u16,
+    position: usize,
+    taint: Taint,
+    ops: u32,
+    mode: Mode,
+    witness: Witness,
+}
+
+struct Side {
+    position: usize,
+    sink: u16,
+    real: Option<(Label, Witness)>,
+    pseudo: Vec<(u16, u32, u32, Witness)>,
+}
+
+enum Part {
+    Text(String),
+    Value(Value),
+}
+
+/// The literal text of a format string's parts.
+fn template_text(parts: &[Part]) -> String {
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text(text) => Some(text.as_str()),
+            Part::Value(_) => None,
+        })
+        .collect()
+}
+
+struct Frame<'e, 'a> {
+    e: &'e Engine<'a>,
+    unit: Unit,
+    file_id: FileId,
+    file: &'a ParsedFile,
+    name: Rc<str>,
+    path: Rc<str>,
+    function: Option<CallableId>,
+    edges: &'a [(u32, CallableId)],
+    class: Option<Rc<str>>,
+    owner: bool,
+    owner_params: Vec<String>,
+    env: Env,
+    out: Summary,
+    returns: Value,
+    depth: usize,
+    stack: Vec<CallableId>,
+    declared_globals: HashSet<String>,
+    nonlocals: HashSet<String>,
+    assigned: HashSet<String>,
+    written: BTreeSet<String>,
+    module_level: bool,
+    loop_depth: usize,
+    /// False once the current path has left by return, raise, break or
+    /// continue: the statements that follow it do not run.
+    live: bool,
+    /// Depth of enclosing comprehensions, and the names `:=` bound inside
+    /// them, which belong to the enclosing function scope.
+    comprehension_depth: usize,
+    walrus: Vec<String>,
+    /// Abrupt exits still pending for an enclosing loop, `try` handler or
+    /// `finally`, each with the environment it left with.
+    exits: Vec<Exit>,
+    /// Enclosing `try` statements whose handlers or `finally` are still to
+    /// run (raises are recorded for them), and those with a `finally`
+    /// (returns are recorded for it).
+    try_depth: usize,
+    finally_depth: usize,
+    /// Exceptions being handled, innermost last: what a bare `raise`
+    /// re-raises and what a new raise chains as `__context__`.
+    active: Vec<Value>,
+    /// For an inlined callee: the outermost call site, where a finding whose
+    /// source entered from the caller is reported.
+    site: Option<(Rc<str>, Rc<str>, u32)>,
+    /// For an inlined callee: each parameter bound to a caller's local name,
+    /// with that name.
+    origins: Vec<(String, String)>,
+}
+
+impl<'e, 'a> Frame<'e, 'a> {
+    fn new(
+        e: &'e Engine<'a>,
+        unit: Unit,
+        file_id: FileId,
+        name: Rc<str>,
+        function: Option<CallableId>,
+        depth: usize,
+    ) -> Self {
+        let file = &e.files[&file_id];
+        let edges = function
+            .and_then(|id| e.edges.get(&id))
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let class = function
+            .and_then(|id| e.functions.get(&id))
+            .and_then(|function| function.class.as_deref())
+            .map(Rc::from);
+        Self {
+            e,
+            unit,
+            file_id,
+            file,
+            name,
+            path: Rc::from(file.path.as_str()),
+            function,
+            edges,
+            class,
+            owner: false,
+            owner_params: Vec::new(),
+            env: Env::new(),
+            out: Summary::default(),
+            returns: Value::default(),
+            depth,
+            stack: Vec::new(),
+            declared_globals: HashSet::new(),
+            nonlocals: HashSet::new(),
+            assigned: HashSet::new(),
+            written: BTreeSet::new(),
+            module_level: function.is_none(),
+            loop_depth: 0,
+            live: true,
+            exits: Vec::new(),
+            try_depth: 0,
+            finally_depth: 0,
+            active: Vec::new(),
+            comprehension_depth: 0,
+            walrus: Vec::new(),
+            site: None,
+            origins: Vec::new(),
+        }
+    }
+
+    fn text(&self, node: Node<'a>) -> &'a str {
+        let file: &'a ParsedFile = self.file;
+        node.utf8_text(&file.source).unwrap_or("")
+    }
+
+    fn step(&self, line: u32, operation: String) -> Rc<StepData> {
+        Rc::new(StepData {
+            callable: self.name.clone(),
+            path: self.path.clone(),
+            line,
+            operation,
+        })
+    }
+
+    fn current_function(&self) -> Option<&'a Function> {
+        let functions: &'a HashMap<CallableId, Function> = self.e.functions;
+        self.function.and_then(|id| functions.get(&id))
+    }
+
+    /// Declared class evidence from an annotation: subclasses are possible.
+    fn annotation_types(&self, annotation: &str) -> Vec<Rc<str>> {
+        let mut types: Vec<Rc<str>> = annotation
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .filter_map(|word| word.rsplit('.').next())
+            .filter(|word| self.e.classes.contains(word))
+            .map(|word| Rc::from(format!("{word}+")))
+            .collect();
+        if types.len() > MAX_TYPES {
+            note(Cap::Types);
+            types.truncate(MAX_TYPES);
+        }
+        types
+    }
+
+    fn node_at(&self, file: FileId, start: usize, end: usize) -> Option<Node<'a>> {
+        let files: &'a HashMap<FileId, ParsedFile> = self.e.files;
+        let node = files
+            .get(&file)?
+            .tree
+            .root_node()
+            .descendant_for_byte_range(start, end)?;
+        let mut current = node;
+        while current.start_byte() == start && current.end_byte() == end {
+            match current.parent() {
+                Some(parent)
+                    if parent.start_byte() == start && parent.end_byte() == end =>
+                {
+                    current = parent
+                }
+                _ => break,
+            }
+        }
+        Some(current)
+    }
+
+    fn seed_params(&mut self, function: &'a Function, node: Node<'a>) {
+        let line = line_of(node);
+        let sources = self.e.param_sources.get(&function.id);
+        self.owner_params = function
+            .specs
+            .iter()
+            .map(|spec| spec.name.clone())
+            .collect();
+        for (index, spec) in function.specs.iter().enumerate() {
+            let mut slot = Slot::default();
+            if index <= usize::from(u16::MAX) {
+                slot.taint.insert(
+                    Label::Param {
+                        index: index as u16,
+                        path: 0,
+                        ops: 0,
+                    },
+                    None,
+                );
+            }
+            for (param, source) in sources.into_iter().flatten() {
+                if *param != index {
+                    continue;
+                }
+                let step =
+                    self.step(line, format!("modeled source parameter {}", spec.name));
+                for (rule, partner) in &self.e.rules.sources[usize::from(*source)].uses {
+                    slot.taint.insert(
+                        Label::Real {
+                            rule: *rule,
+                            source: *source,
+                            state: 0,
+                            partner: *partner,
+                        },
+                        witness_step(&None, &step),
+                    );
+                }
+            }
+            if let Some(annotation) = &spec.annotation {
+                slot.types = self.annotation_types(annotation);
+            }
+            if index == 0
+                && let Some(class) = &function.class
+                && is_method(function)
+            {
+                let kind = if is_classmethod(function) {
+                    format!("class:{class}+")
+                } else {
+                    format!("{class}+")
+                };
+                slot.types = vec![Rc::from(kind)];
+            }
+            self.env.insert(spec.name.clone(), slot);
+        }
+        self.seed_defaults(function, &vec![false; function.specs.len()]);
+    }
+
+    fn seed_defaults(&mut self, function: &'a Function, supplied: &[bool]) {
+        for (index, spec) in function.specs.iter().enumerate() {
+            if supplied.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some((start, end)) = spec.default else {
+                continue;
+            };
+            let Some(node) = self.node_at(function.file, start, end) else {
+                continue;
+            };
+            let value = self.eval(node);
+            let slot = self.env.entry(spec.name.clone()).or_default();
+            slot.taint.union(&value.taint);
+            for callee in value.callables {
+                slot.add_callable(callee);
+            }
+        }
+    }
+
+    fn run_body(&mut self, node: Node<'a>) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        if node.kind() == "lambda" {
+            let value = self.eval(body);
+            self.on_return(value, line_of(body));
+        } else {
+            self.exec(body);
+        }
+    }
+
+    // -- environment -------------------------------------------------------
+
+    fn extend_pseudo(&self, taint: &Taint, suffix: &str) -> Taint {
+        if suffix.is_empty() {
+            return taint.clone();
+        }
+        let mut out = Taint::default();
+        let mut interner = self.e.interner.borrow_mut();
+        for (label, witness) in &taint.0 {
+            let label = match *label {
+                Label::Param { index, path, ops } if ops == 0 => Label::Param {
+                    index,
+                    path: interner.join(path, suffix),
+                    ops,
+                },
+                other => other,
+            };
+            out.insert(label, witness.clone());
+        }
+        out
+    }
+
+    fn env_has_root(&self, root: &str) -> bool {
+        env_has_root(&self.env, root)
+    }
+
+    /// A closure's captured environment as it runs in this frame: the caller
+    /// objects this callee holds as parameters are the ones the closure's
+    /// free variables denote, so they read as the callee has left them.
+    fn sync_capture(&self, env: &Env) -> Env {
+        let mut env = env.clone();
+        for (param, key) in &self.origins {
+            if env_has_root(&env, key)
+                && let Some(value) = self.lookup(param)
+            {
+                put_value(&mut env, key, &value);
+            }
+        }
+        env
+    }
+
+    /// `key` with its root replaced by the object it must alias, if it does.
+    fn canonical(&self, key: &str) -> Option<String> {
+        let (root, suffix) = access_root_and_suffix(key);
+        must_target(&self.env, root).map(|target| format!("{target}{suffix}"))
+    }
+
+    /// Makes `name` another name for the object `other` names.
+    fn alias(&mut self, name: &str, other: &str) {
+        if name == "_"
+            || self.declared_globals.contains(name)
+            || self.nonlocals.contains(name)
+        {
+            return;
+        }
+        let target = must_target(&self.env, other).unwrap_or_else(|| Rc::from(other));
+        if &*target == name || !self.env_has_root(other) {
+            return;
+        }
+        for key in root_keys(&self.env, name) {
+            self.env.remove(&key);
+        }
+        self.env.insert(
+            alias_key(name),
+            Slot {
+                types: vec![target],
+                ..Slot::default()
+            },
+        );
+    }
+
+    /// The value at `key`, through every object its root may alias.
+    fn lookup(&self, key: &str) -> Option<Value> {
+        self.lookup_via(key, &mut Vec::new())
+    }
+
+    /// `lookup`, with the alias roots already followed, so joins that made
+    /// two names alias each other cannot recurse forever.
+    fn lookup_via(&self, key: &str, seen: &mut Vec<String>) -> Option<Value> {
+        let (root, suffix) = access_root_and_suffix(key);
+        let targets = alias_targets(&self.env, root);
+        if targets.is_empty() || seen.iter().any(|done| done == root) {
+            return self.lookup_own(key);
+        }
+        seen.push(root.to_string());
+        // The name's own object, when it may still denote one.
+        let mut out = self.lookup_own(key);
+        for target in targets {
+            if let Some(value) = self.lookup_via(&format!("{target}{suffix}"), seen) {
+                match &mut out {
+                    Some(joined) => {
+                        joined.join(&value);
+                    }
+                    None => out = Some(value),
+                }
+            }
+        }
+        out
+    }
+
+    /// The value at `key` in its own slots: its own slot, every ancestor's
+    /// taint (which covers all paths below it), weak `[*]` writes of
+    /// enclosing containers, and the fields stored below `key`.
+    fn lookup_own(&self, key: &str) -> Option<Value> {
+        let mut value = Value::default();
+        let mut found = false;
+        if let Some(slot) = self.env.get(key) {
+            found = true;
+            value.taint = slot.taint.clone();
+            value.types = slot.types.clone();
+            value.callables = slot.callables.clone();
+        }
+        for ancestor in ancestors(key) {
+            let remainder = &key[ancestor.len()..];
+            if let Some(slot) = self.env.get(ancestor) {
+                found = true;
+                value
+                    .taint
+                    .union(&self.extend_pseudo(&slot.taint, remainder));
+            }
+            if let Some(next) = path_segments(remainder).first()
+                && next.starts_with('[')
+                && *next != "[*]"
+                && let Some(slot) = self.env.get(&format!("{ancestor}[*]"))
+            {
+                found = true;
+                value.taint.union(&slot.taint);
+            }
+        }
+        value.fields = below(&self.env, key)
+            .map(|(candidate, slot)| {
+                (candidate[key.len()..].to_string(), slot.taint.clone())
+            })
+            .collect();
+        (found || !value.fields.is_empty()).then_some(value)
+    }
+
+    fn ancestor_taint(&self, env: &Env, key: &str) -> Option<Taint> {
+        for ancestor in ancestors(key) {
+            if let Some(slot) = env.get(ancestor) {
+                return Some(self.extend_pseudo(&slot.taint, &key[ancestor.len()..]));
+            }
+        }
+        None
+    }
+
+    fn join_env(&self, left: &Env, right: &Env) -> Env {
+        let diverging = diverging_aliases(left, right);
+        if diverging.is_empty() {
+            return self.join_plain(left, right);
+        }
+        // A name that denotes different objects on the two paths may denote
+        // any of them afterwards; a path where it had its own object keeps
+        // those slots, which the plain join merges.
+        let (mut left, mut right) = (left.clone(), right.clone());
+        let mut merged = Vec::new();
+        for name in diverging {
+            let mut targets = alias_targets(&left, &name);
+            for target in alias_targets(&right, &name) {
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+            left.remove(&alias_key(&name));
+            right.remove(&alias_key(&name));
+            merged.push((name, targets));
+        }
+        let mut out = self.join_plain(&left, &right);
+        for (name, targets) in merged {
+            out.insert(
+                alias_key(&name),
+                Slot {
+                    types: targets,
+                    ..Slot::default()
+                },
+            );
+        }
+        out
+    }
+
+    fn join_plain(&self, left: &Env, right: &Env) -> Env {
+        let mut out = left.clone();
+        for (key, slot) in right {
+            match out.get_mut(key) {
+                Some(existing) => {
+                    existing.taint.union(&slot.taint);
+                    for kind in &slot.types {
+                        existing.add_type(kind.clone());
+                    }
+                    for callee in &slot.callables {
+                        existing.add_callable(callee.clone());
+                    }
+                }
+                None => {
+                    let mut slot = slot.clone();
+                    if let Some(taint) = self.ancestor_taint(left, key) {
+                        slot.taint.union(&taint);
+                    }
+                    if let Some(fallback) = self.class_fallback(left, key) {
+                        join_slot(&mut slot, &fallback);
+                    }
+                    out.insert(key.clone(), slot);
+                }
+            }
+        }
+        for (key, slot) in out.iter_mut() {
+            if !right.contains_key(key) && left.contains_key(key) {
+                if let Some(taint) = self.ancestor_taint(right, key) {
+                    slot.taint.union(&taint);
+                }
+                if let Some(fallback) = self.class_fallback(right, key) {
+                    join_slot(slot, &fallback);
+                }
+            }
+        }
+        out
+    }
+
+    /// What reading the instance attribute `key` gives in `env`, where the
+    /// instance has no such attribute of its own: its class's attribute.
+    fn class_fallback(&self, env: &Env, key: &str) -> Option<Slot> {
+        let (root, suffix) = access_root_and_suffix(key);
+        let attribute = suffix.strip_prefix('.')?;
+        if attribute.contains(['.', '[']) {
+            return None;
+        }
+        let mut out: Option<Slot> = None;
+        for kind in &env.get(root)?.types {
+            for class in self.e.classes.mro(kind) {
+                if let Some(stored) = env.get(&format!("{class}.{attribute}")) {
+                    join_slot(out.get_or_insert_with(Slot::default), stored);
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn key_of(&self, node: Node<'a>) -> Option<String> {
+        let key = access_key(node, &self.file.source)?;
+        Some(match &self.class {
+            Some(class) if key.contains(".__") => mangle(&key, class),
+            _ => key,
+        })
+    }
+
+    fn is_self_name(&self, name: &str) -> bool {
+        self.current_function().is_some_and(|function| {
+            is_method(function)
+                && function.specs.first().is_some_and(|spec| spec.name == name)
+        })
+    }
+
+    fn static_types(&self, node: Node<'a>) -> Vec<Rc<str>> {
+        if let Some(key) = self.key_of(node)
+            && let Some(slot) = self.env.get(&self.canonical(&key).unwrap_or(key))
+            && !slot.types.is_empty()
+        {
+            return slot.types.clone();
+        }
+        if node.kind() == "identifier" && self.is_self_name(self.text(node)) {
+            return self
+                .class
+                .iter()
+                .map(|class| Rc::from(format!("{class}+")))
+                .collect();
+        }
+        Vec::new()
+    }
+
+    fn is_module_global(&self, root: &str, plain: bool) -> bool {
+        let Some(module) = self.e.modules.get(&self.file_id) else {
+            return false;
+        };
+        if !module.globals.contains(root) {
+            return false;
+        }
+        if self.module_level || self.declared_globals.contains(root) {
+            return true;
+        }
+        !plain && !self.env_has_root(root) && !self.assigned.contains(root)
+    }
+
+    fn read_global(&mut self, name: &str) -> Option<Value> {
+        if !self.is_module_global(name, false) {
+            return None;
+        }
+        self.e
+            .depend(self.unit, Dep::Global(self.file_id, name.to_string()));
+        self.e
+            .globals
+            .borrow()
+            .get(&(self.file_id, name.to_string()))
+            .cloned()
+    }
+
+    /// Access paths a `global:` selector may match for `key`: the key, its
+    /// ancestors, the same paths rooted at the receiver's class name, and the
+    /// unmangled spelling of a private attribute.
+    fn global_candidates(&self, key: &str) -> Vec<String> {
+        let mut keys = vec![key.to_string()];
+        if let Some(class) = &self.class {
+            let mangled = format!("._{}__", class.trim_start_matches('_'));
+            if key.contains(&mangled) {
+                keys.push(key.replace(&mangled, ".__"));
+            }
+        }
+        let (root, _) = access_root_and_suffix(key);
+        let root_types: Vec<Rc<str>> = match self
+            .env
+            .get(&self.canonical(root).unwrap_or_else(|| root.to_string()))
+        {
+            Some(slot) if !slot.types.is_empty() => slot.types.clone(),
+            _ if self.is_self_name(root) => self.class.iter().cloned().collect(),
+            _ => Vec::new(),
+        };
+        let mut candidates = Vec::new();
+        for key in &keys {
+            candidates.extend(ancestors(key).into_iter().map(str::to_string));
+            candidates.push(key.clone());
+        }
+        let plain = candidates.clone();
+        for kind in root_types {
+            for candidate in &plain {
+                let suffix = &candidate[root.len()..];
+                if !suffix.is_empty() {
+                    candidates.push(format!("{}{suffix}", class_name(&kind)));
+                }
+            }
+        }
+        candidates
+    }
+
+    fn add_global_sources(&mut self, value: &mut Value, key: &str, line: u32) {
+        if self.e.global_sources.is_empty() {
+            return;
+        }
+        let candidates = self.global_candidates(key);
+        for &index in &self.e.global_sources {
+            let selector = &self.e.rules.sources[usize::from(index)];
+            if !candidates
+                .iter()
+                .any(|candidate| selector.selector.pattern.is_match(candidate))
+            {
+                continue;
+            }
+            let step = self.step(
+                line,
+                format!("modeled global source {}", selector.selector.raw),
+            );
+            for (rule, partner) in &selector.uses {
+                value.taint.insert(
+                    Label::Real {
+                        rule: *rule,
+                        source: index,
+                        state: 0,
+                        partner: *partner,
+                    },
+                    witness_step(&None, &step),
+                );
+            }
+        }
+    }
+
+    fn global_sink(&mut self, key: &str, value: &Value, line: u32) {
+        let candidates = self.global_candidates(key);
+        let mut entries = Vec::new();
+        let taint = value.all();
+        for &index in &self.e.global_sinks {
+            let selector = &self.e.rules.sinks[usize::from(index)];
+            if !candidates
+                .iter()
+                .any(|candidate| selector.selector.pattern.is_match(candidate))
+            {
+                continue;
+            }
+            let step = self.step(
+                line,
+                format!("reached global sink {}", selector.selector.raw),
+            );
+            for (rule, partner) in &selector.uses {
+                entries.push(Entry {
+                    rule: *rule,
+                    partner: *partner,
+                    sink: index,
+                    position: 0,
+                    taint: taint.clone(),
+                    ops: 0,
+                    mode: self.direct_mode(*rule),
+                    witness: witness_step(&None, &step),
+                });
+            }
+        }
+        self.resolve_entries(line, entries);
+    }
+
+    fn bind_key(&mut self, key: &str, value: Value, line: u32, strong: bool) {
+        self.bind_key_via(key, value, line, strong, &mut Vec::new());
+    }
+
+    /// `bind_key`, with the alias roots already written through.
+    fn bind_key_via(
+        &mut self,
+        key: &str,
+        value: Value,
+        line: u32,
+        mut strong: bool,
+        seen: &mut Vec<String>,
+    ) {
+        let key = bound_path(key);
+        let (root, suffix) = access_root_and_suffix(&key);
+        if suffix.is_empty() && strong {
+            // Rebinding a name: it no longer aliases, and the names that may
+            // denote it keep the old object.
+            let root = root.to_string();
+            detach_root(&mut self.env, &root);
+        } else if suffix.is_empty() {
+            // A weak rebinding (a `nonlocal` write-back, a `:=` that may not
+            // run): the names aliasing it keep the old object for certain,
+            // and the name may denote either that object or the new value.
+            let root = root.to_string();
+            let targets = alias_targets(&self.env, &root);
+            let types = match detach_root(&mut self.env, &root) {
+                Some(heir) => {
+                    for key in root_keys(&self.env, &root) {
+                        self.env.remove(&key);
+                    }
+                    vec![Rc::from(heir)]
+                }
+                None => targets,
+            };
+            if !types.is_empty() {
+                self.env.insert(
+                    alias_key(&root),
+                    Slot {
+                        types,
+                        ..Slot::default()
+                    },
+                );
+            }
+        } else if !seen.iter().any(|done| done == root) {
+            let targets = alias_targets(&self.env, root);
+            if !targets.is_empty() {
+                let own = !root_keys(&self.env, root).is_empty();
+                seen.push(root.to_string());
+                if targets.len() == 1 && !own {
+                    // A must-alias writes its target exactly.
+                    let target = format!("{}{suffix}", targets[0]);
+                    self.bind_key_via(&target, value, line, strong, seen);
+                    return;
+                }
+                // A may-alias may write any of its objects: each weakly.
+                for target in targets {
+                    self.bind_key_via(
+                        &format!("{target}{suffix}"),
+                        value.clone(),
+                        line,
+                        false,
+                        seen,
+                    );
+                }
+                if !own {
+                    return;
+                }
+                strong = false;
+            }
+        }
+        // A weak rebinding of an alias (a `nonlocal` write-back, a `:=` that
+        // may not run) leaves the alias in place and adds the new value as
+        // the name's own possible object.
+        let (root, suffix) = access_root_and_suffix(&key);
+        let (root, suffix) = (root.to_string(), suffix.to_string());
+        if !self.e.global_sinks.is_empty()
+            && !value.is_clean()
+            && !root.starts_with(CELL_PREFIX)
+        {
+            self.global_sink(&key, &value, line);
+        }
+        if self.is_module_global(&root, suffix.is_empty()) {
+            self.e.write_global(self.file_id, &key, &value);
+        }
+        if self.owner
+            && (!suffix.is_empty() || !strong)
+            && !self.assigned.contains(&root)
+            && let Some(index) = self.owner_params.iter().position(|param| *param == root)
+            && index <= usize::from(u16::MAX)
+        {
+            self.out.add_mutation(index as u16, &suffix, &value.taint);
+            for (field, taint) in &value.fields {
+                self.out.add_mutation(
+                    index as u16,
+                    &bound_path(&format!("{suffix}{field}"))[..],
+                    taint,
+                );
+            }
+        }
+        if suffix.is_empty() && strong {
+            self.assigned.insert(root.clone());
+        }
+        if strong {
+            let doomed: Vec<String> = below(&self.env, &key)
+                .map(|(candidate, _)| candidate.clone())
+                .collect();
+            for candidate in doomed {
+                self.env.remove(&candidate);
+            }
+            self.env.insert(
+                key.clone(),
+                Slot {
+                    taint: value.taint,
+                    types: value.types,
+                    callables: value.callables,
+                },
+            );
+        } else {
+            let slot = self.env.entry(key.clone()).or_default();
+            slot.taint.union(&value.taint);
+            for kind in value.types {
+                slot.add_type(kind);
+            }
+            for callee in value.callables {
+                slot.add_callable(callee);
+            }
+        }
+        for (field, taint) in value.fields {
+            let field_key = bound_path(&format!("{key}{field}"));
+            self.env.entry(field_key).or_default().taint.union(&taint);
+        }
+        self.written.insert(key);
+    }
+
+    fn bind(&mut self, target: Node<'a>, value: Value, line: u32) {
+        match target.kind() {
+            "identifier" => {
+                let name = self.text(target);
+                if name != "_" {
+                    self.bind_key(name, value, line, true);
+                }
+            }
+            "attribute" => {
+                if let Some(object) = target.child_by_field_name("object")
+                    && let Some(attribute) = target.child_by_field_name("attribute")
+                {
+                    let attribute = self.text(attribute);
+                    let types = self.static_types(object);
+                    let mut setters: Vec<CallableId> = Vec::new();
+                    let mut plain = types.is_empty();
+                    for kind in &types {
+                        let found = self.e.classes.dispatch(kind, attribute, true);
+                        plain |= found.is_empty();
+                        for id in found {
+                            if !setters.contains(&id) {
+                                setters.push(id);
+                            }
+                        }
+                    }
+                    if !setters.is_empty() {
+                        let receiver = ArgVal {
+                            value: self.eval(object),
+                            key: self.key_of(object),
+                            index: None,
+                        };
+                        let args = CallArgs {
+                            positional: vec![ArgVal {
+                                value: value.clone(),
+                                key: None,
+                                index: None,
+                            }],
+                            ..CallArgs::default()
+                        };
+                        let mut entries = Vec::new();
+                        for setter in setters {
+                            if self.e.functions.get(&setter).is_some_and(|f| f.stub) {
+                                // An obscure setter may store its argument anywhere
+                                // on the receiver.
+                                if let Some(key) = &receiver.key {
+                                    self.bind_key(
+                                        key,
+                                        Value::from_taint(value.all()),
+                                        line,
+                                        false,
+                                    );
+                                }
+                                continue;
+                            }
+                            self.invoke(
+                                &Callee::function(setter),
+                                Some(receiver.clone()),
+                                &args,
+                                line,
+                                &mut entries,
+                            );
+                        }
+                        self.resolve_entries(line, entries);
+                        if plain && let Some(key) = self.key_of(target) {
+                            self.bind_key(&key, value, line, false);
+                        }
+                        return;
+                    }
+                }
+                if let Some(key) = self.key_of(target) {
+                    self.bind_key(&key, value, line, true);
+                }
+            }
+            "subscript" => {
+                let container = target.child_by_field_name("value");
+                let index = target.child_by_field_name("subscript");
+                let index_value = index.map(|index| self.eval(index)).unwrap_or_default();
+                if let Some(container) = container {
+                    let types = self.static_types(container);
+                    if let Some(method) = types
+                        .iter()
+                        .find_map(|kind| self.e.classes.resolve(kind, "__setitem__"))
+                    {
+                        let receiver = ArgVal {
+                            value: self.eval(container),
+                            key: self.key_of(container),
+                            index: None,
+                        };
+                        let args = CallArgs {
+                            positional: vec![
+                                ArgVal {
+                                    value: index_value,
+                                    key: None,
+                                    index: None,
+                                },
+                                ArgVal {
+                                    value,
+                                    key: None,
+                                    index: None,
+                                },
+                            ],
+                            ..CallArgs::default()
+                        };
+                        let mut entries = Vec::new();
+                        self.invoke(
+                            &Callee::function(method),
+                            Some(receiver),
+                            &args,
+                            line,
+                            &mut entries,
+                        );
+                        self.resolve_entries(line, entries);
+                        return;
+                    }
+                }
+                let Some(key) = self.key_of(target) else {
+                    return;
+                };
+                if key.ends_with("[*]") {
+                    let container_key = &key[..key.len() - 3];
+                    if !index_value.is_clean() {
+                        self.bind_key(
+                            &format!("{container_key}[**keys]"),
+                            Value::from_taint(index_value.all()),
+                            line,
+                            false,
+                        );
+                    }
+                    self.bind_key(&key, value, line, false);
+                } else {
+                    self.bind_key(&key, value, line, true);
+                }
+            }
+            "pattern_list" | "tuple_pattern" | "list_pattern" | "tuple" | "list"
+            | "expression_list" => {
+                let parts = children(target);
+                for (position, part) in parts.into_iter().enumerate() {
+                    if matches!(part.kind(), "list_splat_pattern" | "list_splat") {
+                        let element = self.element(&value);
+                        if let Some(inner) = first_named(part) {
+                            self.bind(inner, element, line);
+                        }
+                    } else {
+                        let item = self.index_value(&value, position);
+                        self.bind(part, item, line);
+                    }
+                }
+            }
+            "parenthesized_expression" => {
+                if let Some(inner) = first_named(target) {
+                    self.bind(inner, value, line);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn index_value(&self, value: &Value, position: usize) -> Value {
+        let field = format!("[{position}]");
+        if value.fields.iter().any(|(candidate, _)| {
+            candidate == &field
+                || candidate.starts_with(&format!("{field}."))
+                || candidate.starts_with(&format!("{field}["))
+        }) {
+            self.project_value(value, &field)
+        } else if value
+            .fields
+            .iter()
+            .any(|(candidate, _)| candidate.starts_with('['))
+        {
+            self.element(value)
+        } else {
+            Value::from_taint(self.extend_pseudo(&value.taint, &field))
+        }
+    }
+
+    fn project_value(&self, value: &Value, suffix: &str) -> Value {
+        let mut out = Value::from_taint(self.extend_pseudo(&value.taint, suffix));
+        for (field, taint) in &value.fields {
+            // A read at an unknown index `[*]` sees every indexed element.
+            let normalized;
+            let field: &str = if suffix.starts_with("[*]")
+                && field.starts_with('[')
+                && !field.starts_with("[**keys]")
+            {
+                let first = path_segments(field).first().copied().unwrap_or(field);
+                normalized = format!("[*]{}", &field[first.len()..]);
+                &normalized
+            } else {
+                field
+            };
+            if field == suffix || (field == "[*]" && suffix.starts_with('[')) {
+                out.taint.union(taint);
+            } else if let Some(rest) = field.strip_prefix(suffix)
+                && rest.starts_with(['.', '['])
+            {
+                out.field_mut(rest).union(taint);
+            } else if let Some(rest) = suffix.strip_prefix(field)
+                && rest.starts_with(['.', '['])
+            {
+                out.taint.union(&self.extend_pseudo(taint, rest));
+            }
+        }
+        out
+    }
+
+    fn project(&self, value: &Value, path: u32) -> Taint {
+        if path == 0 {
+            return value.all();
+        }
+        let suffix = self.e.interner.borrow().path_str(path);
+        self.project_value(value, &suffix).all()
+    }
+
+    fn element(&self, value: &Value) -> Value {
+        let dict = value.types.iter().any(|kind| &**kind == "dict");
+        let mut out = Value::from_taint(self.extend_pseudo(&value.taint, "[*]"));
+        for (field, taint) in &value.fields {
+            if let Some(rest) = field.strip_prefix("[*]")
+                && !rest.is_empty()
+            {
+                out.field_mut(rest).union(taint);
+                continue;
+            }
+            let keys = field.starts_with("[**keys]");
+            if (dict && keys) || (!dict && field.starts_with('[') && !keys) {
+                out.taint.union(taint);
+            }
+        }
+        out
+    }
+
+    /// The value read at an unknown index or key: every indexed field.
+    fn any_index(&self, value: &Value) -> Value {
+        let mut out = Value::from_taint(self.extend_pseudo(&value.taint, "[*]"));
+        for (field, taint) in &value.fields {
+            if !field.starts_with('[') || field.starts_with("[**keys]") {
+                continue;
+            }
+            match field.strip_prefix("[*]").filter(|rest| !rest.is_empty()) {
+                Some(rest) => {
+                    out.field_mut(rest).union(taint);
+                }
+                None => {
+                    out.taint.union(taint);
+                }
+            }
+        }
+        out
+    }
+
+    // -- statements --------------------------------------------------------
+
+    fn exec(&mut self, node: Node<'a>) {
+        if !self.live {
+            return;
+        }
+        match node.kind() {
+            "class_definition" => {}
+            "decorated_definition" => {
+                if let Some(definition) = node.child_by_field_name("definition") {
+                    self.exec(definition);
+                }
+            }
+            "function_definition" => self.define_nested(node),
+            "block"
+            | "module"
+            | "elif_clause"
+            | "else_clause"
+            | "except_clause"
+            | "except_group_clause"
+            | "finally_clause"
+            | "expression_statement" => {
+                for child in children(node) {
+                    self.exec(child);
+                }
+            }
+            "assignment" => {
+                self.assign(node);
+            }
+            "augmented_assignment" => self.exec_augmented(node),
+            "return_statement" => {
+                let value = first_named(node)
+                    .map(|value| self.eval(value))
+                    .unwrap_or_default();
+                self.on_return(value, line_of(node));
+                self.leave(ExitKind::Return);
+            }
+            "raise_statement" => {
+                let cause = node.child_by_field_name("cause");
+                let mut exception = Value::default();
+                let mut explicit = false;
+                for child in children(node) {
+                    let value = self.eval(child);
+                    if Some(child) == cause {
+                        exception.field_mut(".__cause__").union(&value.all());
+                    } else {
+                        explicit = true;
+                        exception.join(&value);
+                    }
+                }
+                if let Some(active) = self.active.last().cloned() {
+                    if explicit {
+                        // Raised while handling: chained as the context.
+                        exception.field_mut(".__context__").union(&active.all());
+                    } else {
+                        // A bare `raise` re-raises the exception being handled.
+                        exception.join(&active);
+                    }
+                }
+                self.leave(ExitKind::Raise(exception));
+            }
+            "break_statement" => self.leave(ExitKind::Break),
+            "continue_statement" => self.leave(ExitKind::Continue),
+            "global_statement" | "nonlocal_statement" => {
+                for child in children(node) {
+                    let name = self.text(child).to_string();
+                    if node.kind() == "global_statement" {
+                        self.declared_globals.insert(name);
+                    } else {
+                        self.nonlocals.insert(name);
+                    }
+                }
+            }
+            "delete_statement" => {
+                for target in children(node) {
+                    let targets = if target.kind() == "expression_list" {
+                        children(target)
+                    } else {
+                        vec![target]
+                    };
+                    for target in targets {
+                        if let Some(key) = self.key_of(target)
+                            && !key.ends_with("[*]")
+                        {
+                            if access_root_and_suffix(&key).1.is_empty() {
+                                self.bind_key(
+                                    &key,
+                                    Value::default(),
+                                    line_of(target),
+                                    true,
+                                );
+                            } else {
+                                // The attribute or item is gone, so a class
+                                // attribute of the same name shows again.
+                                let key = self.canonical(&key).unwrap_or(key);
+                                for slot in root_keys(&self.env, &key) {
+                                    self.env.remove(&slot);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "for_statement" => self.exec_for(node),
+            "while_statement" => self.exec_while(node),
+            "if_statement" => self.exec_if(node),
+            "try_statement" => self.exec_try(node),
+            "with_statement" => self.exec_with(node),
+            "match_statement" => self.exec_match(node),
+            "pass_statement"
+            | "import_statement"
+            | "import_from_statement"
+            | "future_import_statement" => {}
+            _ => {
+                if node.is_named() {
+                    self.eval(node);
+                }
+            }
+        }
+    }
+
+    fn define_nested(&mut self, node: Node<'a>) {
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
+        };
+        let name = self.text(name);
+        if let Some(id) = self.e.by_start.get(&(self.file_id, node.start_byte())) {
+            let mut callee = Callee::function(*id);
+            if let Some(function) = self.e.functions.get(id) {
+                callee.defaults =
+                    self.definition_defaults(function.file, &function.specs);
+            }
+            let mut value = Value::default();
+            value.add_callable(callee);
+            self.bind_key(name, value, line_of(node), true);
+        }
+    }
+
+    /// Default argument values, evaluated where the function is defined, as
+    /// Python does.
+    fn definition_defaults(
+        &mut self,
+        file: FileId,
+        specs: &[ParamSpec],
+    ) -> Rc<Vec<(usize, ArgVal)>> {
+        let mut defaults = Vec::new();
+        for (index, spec) in specs.iter().enumerate() {
+            let Some((start, end)) = spec.default else {
+                continue;
+            };
+            let Some(node) = self.node_at(file, start, end) else {
+                continue;
+            };
+            let value = self.eval(node);
+            let key = self.hold(format!("{CELL_PREFIX}{start}"), node, &value);
+            defaults.push((
+                index,
+                ArgVal {
+                    value,
+                    key,
+                    index: None,
+                },
+            ));
+        }
+        Rc::new(defaults)
+    }
+
+    /// Ties `value`, just evaluated from `node`, to the hidden name `cell`
+    /// so that it keeps its object's identity: an alias of the local object
+    /// `node` names, or its own object when `node` builds a mutable
+    /// container. `None` (no identity to keep) for anything else.
+    fn hold(&mut self, cell: String, node: Node<'a>, value: &Value) -> Option<String> {
+        match node.kind() {
+            "identifier" => self.hold_name(cell, self.text(node)),
+            "list"
+            | "dictionary"
+            | "set"
+            | "list_comprehension"
+            | "dictionary_comprehension"
+            | "set_comprehension" => {
+                self.bind_key(&cell, value.clone(), line_of(node), true);
+                Some(cell)
+            }
+            _ => None,
+        }
+    }
+
+    /// Makes the hidden name `cell` alias the object the local `name`
+    /// denotes; `None` when `name` is not a local in this frame.
+    fn hold_name(&mut self, cell: String, name: &str) -> Option<String> {
+        if name.contains(['.', '['])
+            || !self.env_has_root(name)
+            || self.declared_globals.contains(name)
+        {
+            return None;
+        }
+        detach_root(&mut self.env, &cell);
+        self.alias(&cell, name);
+        self.env.contains_key(&alias_key(&cell)).then_some(cell)
+    }
+
+    /// `arg` as it is now: an argument tied to a hidden name re-reads the
+    /// object it holds, or keeps its snapshot outside the frame that holds
+    /// it.
+    fn held(&self, arg: &ArgVal) -> ArgVal {
+        let mut arg = arg.clone();
+        if let Some(key) = &arg.key
+            && key.starts_with(CELL_PREFIX)
+        {
+            match self.env_has_root(key).then(|| self.lookup(key)).flatten() {
+                Some(value) => arg.value = value,
+                None => arg.key = None,
+            }
+        }
+        arg
+    }
+
+    /// Fills the parameters a call left unbound from definition-time
+    /// defaults.
+    fn fill_defaults(&self, bound: &mut [Option<ArgVal>], defaults: &[(usize, ArgVal)]) {
+        for (index, value) in defaults {
+            if let Some(slot @ None) = bound.get_mut(*index) {
+                *slot = Some(self.held(value));
+            }
+        }
+    }
+
+    fn assign(&mut self, node: Node<'a>) -> Value {
+        let line = line_of(node);
+        let Some(right) = node.child_by_field_name("right") else {
+            return Value::default();
+        };
+        let mut value = if right.kind() == "assignment" {
+            self.assign(right)
+        } else {
+            self.eval(right)
+        };
+        if let Some(annotation) = node.child_by_field_name("type") {
+            for kind in self.annotation_types(self.text(annotation)) {
+                value.add_type(kind);
+            }
+        }
+        if let Some(left) = node.child_by_field_name("left") {
+            self.bind(left, value.clone(), line);
+            if left.kind() == "identifier" && right.kind() == "identifier" {
+                self.alias(self.text(left), self.text(right));
+            }
+        }
+        value
+    }
+
+    fn exec_augmented(&mut self, node: Node<'a>) {
+        let line = line_of(node);
+        let (Some(left), Some(right)) = (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        let current = self.eval(left);
+        let operand = self.eval(right);
+        let operator = node
+            .child_by_field_name("operator")
+            .map(|operator| self.text(operator).trim_end_matches('='))
+            .unwrap_or("+");
+        let result = match self
+            .dispatch_operator(&current, left, operator, &operand, line, true)
+        {
+            Some(result) => result,
+            None => {
+                if operator == "*" && is_sequence(&current) {
+                    // `xs *= n` repeats the elements; `n` is only a count.
+                    let times = (right.kind() == "integer")
+                        .then(|| self.text(right).parse().ok())
+                        .flatten();
+                    let mut result = repeated(&current, times);
+                    result.callables.clear();
+                    result
+                } else {
+                    let mut result = current;
+                    result.join(&operand);
+                    result.types.clear();
+                    result.callables.clear();
+                    result
+                }
+            }
+        };
+        self.bind(left, result, line);
+    }
+
+    /// Whether a callable value was defined in this frame's function body,
+    /// where its free variables are this frame's current bindings.
+    fn defined_here(&self, target: &Target) -> bool {
+        match target {
+            Target::Function(id) => self.e.functions.get(id).is_some_and(|function| {
+                function.parent.is_some() && function.parent == self.function
+            }),
+            Target::Lambda { file, start, end } => {
+                if *file != self.file_id {
+                    return false;
+                }
+                let mut node = self.node_at(*file, *start, *end).and_then(|n| n.parent());
+                while let Some(current) = node {
+                    if current.kind() == "function_definition" {
+                        return self.e.by_start.get(&(*file, current.start_byte()))
+                            == self.function.as_ref();
+                    }
+                    node = current.parent();
+                }
+                self.function.is_none()
+            }
+            Target::External(_) => false,
+        }
+    }
+
+    fn on_return(&mut self, mut value: Value, line: u32) {
+        // A closure reads its free variables when it runs, so one leaving its
+        // defining frame captures the environment at the return, not at its
+        // definition.
+        if value
+            .callables
+            .iter()
+            .any(|callee| self.defined_here(&callee.target))
+        {
+            let snapshot = Rc::new(self.env.clone());
+            for callee in &mut value.callables {
+                if self.defined_here(&callee.target) {
+                    callee.captured = Some(snapshot.clone());
+                }
+            }
+        }
+        let sinks = self
+            .function
+            .and_then(|id| self.e.return_sinks.get(&id))
+            .cloned()
+            .unwrap_or_default();
+        if !sinks.is_empty() && !value.is_clean() {
+            let taint = value.all();
+            let mut entries = Vec::new();
+            for sink in sinks {
+                let selector = &self.e.rules.sinks[usize::from(sink)];
+                let step = self
+                    .step(line, format!("returned to sink {}", selector.selector.raw));
+                for (rule, partner) in &selector.uses {
+                    entries.push(Entry {
+                        rule: *rule,
+                        partner: *partner,
+                        sink,
+                        position: 0,
+                        taint: taint.clone(),
+                        ops: 0,
+                        mode: self.direct_mode(*rule),
+                        witness: witness_step(&None, &step),
+                    });
+                }
+            }
+            self.resolve_entries(line, entries);
+        }
+        if value.is_clean() {
+            self.returns.join(&value);
+        } else {
+            let step = self.step(line, "returned tainted value".into());
+            self.returns.join(&value.with_step(&step));
+        }
+    }
+
+    /// Whether an enclosing construct still needs an exit of this kind.
+    fn wanted(&self, kind: &ExitKind) -> bool {
+        match kind {
+            ExitKind::Break | ExitKind::Continue => self.loop_depth > 0,
+            ExitKind::Raise(_) => self.try_depth > 0,
+            ExitKind::Return => self.finally_depth > 0,
+        }
+    }
+
+    /// Leaves the current path abruptly, recording the exit for the
+    /// enclosing construct that will resume it.
+    fn leave(&mut self, kind: ExitKind) {
+        if self.wanted(&kind) {
+            self.exits.push(Exit {
+                kind,
+                env: self.env.clone(),
+            });
+        }
+        self.live = false;
+    }
+
+    /// Removes and returns the exits recorded since `mark` that `wanted`
+    /// selects, keeping the others pending in order.
+    fn take_exits(
+        &mut self,
+        mark: usize,
+        wanted: impl Fn(&ExitKind) -> bool,
+    ) -> Vec<Exit> {
+        let (taken, kept): (Vec<Exit>, Vec<Exit>) = self
+            .exits
+            .split_off(mark)
+            .into_iter()
+            .partition(|exit| wanted(&exit.kind));
+        self.exits.extend(kept);
+        taken
+    }
+
+    fn join_opt(&self, joined: Option<Env>, env: Env) -> Option<Env> {
+        Some(match joined {
+            None => env,
+            Some(previous) => self.join_env(&previous, &env),
+        })
+    }
+
+    /// Runs each branch from the current environment and keeps the join of
+    /// those that fall through; with no such branch the path is dead.
+    fn exec_branches(&mut self, branches: &[Node<'a>], include_base: bool) {
+        let base = self.env.clone();
+        let mut joined: Option<Env> = include_base.then(|| base.clone());
+        for branch in branches {
+            self.env = base.clone();
+            self.live = true;
+            self.exec(*branch);
+            if self.live {
+                let env = std::mem::take(&mut self.env);
+                joined = self.join_opt(joined, env);
+            }
+        }
+        self.live = joined.is_some();
+        self.env = joined.unwrap_or(base);
+    }
+
+    fn exec_if(&mut self, node: Node<'a>) {
+        let mut branches = Vec::new();
+        let mut has_else = false;
+        for child in children(node) {
+            match child.kind() {
+                "block" | "elif_clause" => branches.push(child),
+                "else_clause" => {
+                    has_else = true;
+                    branches.push(child);
+                }
+                _ => {
+                    self.eval(child);
+                }
+            }
+        }
+        self.exec_branches(&branches, !has_else);
+    }
+
+    /// Runs a loop body until the loop-head environment stops changing; a
+    /// loop still changing when its pass budget runs out is counted as
+    /// truncated. Leaves the environment the loop exits with in `self.env`
+    /// and returns whether the head can exit normally, plus the join of
+    /// every `break`. `may_skip`: the body may run zero times.
+    fn exec_loop(
+        &mut self,
+        may_skip: bool,
+        mut iteration: impl FnMut(&mut Self),
+    ) -> (bool, Option<Env>) {
+        let mark = self.exits.len();
+        let passes = match self.loop_depth {
+            0 => 8,
+            1 => 4,
+            _ => 2,
+        };
+        self.loop_depth += 1;
+        let mut head = self.env.clone();
+        // The join of every iteration's end: the exit when the body runs at
+        // least once.
+        let mut ends: Option<Env> = None;
+        let mut stable = false;
+        for _ in 0..passes {
+            self.env = head.clone();
+            self.live = true;
+            iteration(self);
+            let mut end = self.live.then(|| std::mem::take(&mut self.env));
+            for exit in self.take_exits(mark, |kind| matches!(kind, ExitKind::Continue)) {
+                end = self.join_opt(end, exit.env);
+            }
+            let Some(end) = end else {
+                // No iteration falls through, so the head never changes.
+                stable = true;
+                break;
+            };
+            ends = self.join_opt(ends, end.clone());
+            let next = self.join_env(&head, &end);
+            if same_env(&next, &head) {
+                stable = true;
+                break;
+            }
+            head = next;
+        }
+        if !stable {
+            note(Cap::LoopPasses);
+        }
+        self.loop_depth -= 1;
+        let mut broken = None;
+        for exit in self.take_exits(mark, |kind| matches!(kind, ExitKind::Break)) {
+            broken = self.join_opt(broken, exit.env);
+        }
+        let exits_normally = may_skip || ends.is_some();
+        self.env = if may_skip { head } else { ends.unwrap_or(head) };
+        (exits_normally, broken)
+    }
+
+    /// After a loop: the `else` clause runs when the head exits normally,
+    /// then `break` paths rejoin.
+    fn finish_loop(&mut self, node: Node<'a>, broken: Option<Env>, head_exits: bool) {
+        self.live = head_exits;
+        if let Some(alternative) = node.child_by_field_name("alternative") {
+            self.exec(alternative);
+        }
+        if let Some(broken) = broken {
+            self.env = if self.live {
+                self.join_env(&self.env, &broken)
+            } else {
+                broken
+            };
+            self.live = true;
+        }
+    }
+
+    fn exec_for(&mut self, node: Node<'a>) {
+        let line = line_of(node);
+        let iterable = node
+            .child_by_field_name("right")
+            .map(|right| self.eval(right))
+            .unwrap_or_default();
+        let element = self.iterate(&iterable, line);
+        let left = node.child_by_field_name("left");
+        let body = node.child_by_field_name("body");
+        let may_skip = node
+            .child_by_field_name("right")
+            .is_none_or(|right| !self.iterates_at_least_once(right));
+        let (head_exits, broken) = self.exec_loop(may_skip, |frame| {
+            if let Some(left) = left {
+                frame.bind(left, element.clone(), line);
+            }
+            if let Some(body) = body {
+                frame.exec(body);
+            }
+        });
+        self.finish_loop(node, broken, head_exits);
+    }
+
+    /// A non-empty literal or `range(N)` with a positive literal `N`.
+    fn iterates_at_least_once(&self, iterable: Node<'a>) -> bool {
+        match iterable.kind() {
+            "list" | "tuple" | "set" => !children(iterable).is_empty(),
+            "call" => {
+                iterable
+                    .child_by_field_name("function")
+                    .is_some_and(|function| self.text(function) == "range")
+                    && iterable
+                        .child_by_field_name("arguments")
+                        .map(children)
+                        .is_some_and(|args| {
+                            args.len() == 1
+                                && args[0].kind() == "integer"
+                                && self.text(args[0]).parse::<u64>().is_ok_and(|n| n > 0)
+                        })
+            }
+            _ => false,
+        }
+    }
+
+    fn iterate(&mut self, iterable: &Value, line: u32) -> Value {
+        // Iterating an async generator runs its body; what it yields are the
+        // elements.
+        if let Some(yielded) = self.run_deferred(iterable, Deferred::AsyncGenerator, line)
+        {
+            return yielded;
+        }
+        for kind in iterable.types.clone() {
+            if let Some(method) = self.e.classes.resolve(&kind, "__iter__") {
+                let receiver = ArgVal {
+                    value: iterable.clone(),
+                    key: None,
+                    index: None,
+                };
+                let mut entries = Vec::new();
+                let iterator = self.invoke(
+                    &Callee::function(method),
+                    Some(receiver),
+                    &CallArgs::default(),
+                    line,
+                    &mut entries,
+                );
+                self.resolve_entries(line, entries);
+                let mut element = self.element(&iterator);
+                element.join(&Value::from_taint(iterator.taint.clone()));
+                return element;
+            }
+        }
+        self.element(iterable)
+    }
+
+    fn exec_while(&mut self, node: Node<'a>) {
+        let condition = node.child_by_field_name("condition");
+        let body = node.child_by_field_name("body");
+        // `while True:` runs its body at least once and leaves only through
+        // `break`.
+        let forever = condition.is_some_and(|condition| condition.kind() == "true");
+        let (head_exits, broken) = self.exec_loop(!forever, |frame| {
+            if let Some(condition) = condition {
+                frame.eval(condition);
+            }
+            if let Some(body) = body {
+                frame.exec(body);
+            }
+        });
+        self.finish_loop(node, broken, head_exits && !forever);
+    }
+
+    fn exec_try(&mut self, node: Node<'a>) {
+        let base = self.env.clone();
+        let mut body = None;
+        let mut handlers = Vec::new();
+        let mut else_clause = None;
+        let mut finally = None;
+        for child in children(node) {
+            match child.kind() {
+                "block" if body.is_none() => body = Some(child),
+                "except_clause" | "except_group_clause" => handlers.push(child),
+                "else_clause" => else_clause = Some(child),
+                "finally_clause" => finally = Some(child),
+                _ => {}
+            }
+        }
+        let mark = self.exits.len();
+        let catching = !handlers.is_empty() || finally.is_some();
+        if catching {
+            self.try_depth += 1;
+        }
+        if finally.is_some() {
+            self.finally_depth += 1;
+        }
+        let outer_returns = finally.map(|_| std::mem::take(&mut self.returns));
+        if let Some(body) = body {
+            self.exec(body);
+        }
+        // An exception may leave the body anywhere: handlers start from the
+        // join of its entry, its end, and every `raise` inside it.
+        let mut handler_base = if self.live {
+            self.join_env(&base, &self.env)
+        } else {
+            base.clone()
+        };
+        let mut exception = Value::default();
+        if !handlers.is_empty() {
+            for exit in self.take_exits(mark, |kind| matches!(kind, ExitKind::Raise(_))) {
+                handler_base = self.join_env(&handler_base, &exit.env);
+                if let ExitKind::Raise(value) = exit.kind {
+                    exception.join(&value);
+                }
+            }
+        }
+        if catching && finally.is_none() {
+            // Raises in the handlers leave this `try` for an enclosing one.
+            self.try_depth -= 1;
+        }
+        if let Some(else_clause) = else_clause {
+            self.exec(else_clause);
+        }
+        let mut normal = self.live.then(|| std::mem::take(&mut self.env));
+        for handler in handlers {
+            self.env = handler_base.clone();
+            self.live = true;
+            self.exec_handler(handler, &exception);
+            if self.live {
+                let env = std::mem::take(&mut self.env);
+                normal = self.join_opt(normal, env);
+            }
+        }
+        let (Some(finally), Some(mut returns)) = (finally, outer_returns) else {
+            self.live = normal.is_some();
+            self.env = normal.unwrap_or(base);
+            return;
+        };
+        // `finally` runs on the normal exit and on every abrupt one.
+        self.try_depth -= 1;
+        self.finally_depth -= 1;
+        let pending = std::mem::take(&mut self.returns);
+        let falls_through = normal.is_some();
+        let abrupt = self.exits.split_off(mark);
+        let mut entry = normal;
+        for exit in &abrupt {
+            entry = self.join_opt(entry, exit.env.clone());
+        }
+        self.env = entry.unwrap_or(base);
+        self.live = true;
+        // A `finally` left by a raise runs with that exception active: a
+        // bare `raise` in it re-raises it.
+        let mut raised: Option<Value> = None;
+        for exit in &abrupt {
+            if let ExitKind::Raise(value) = &exit.kind {
+                raised.get_or_insert_with(Value::default).join(value);
+            }
+        }
+        let activated = raised.is_some();
+        self.active.extend(raised);
+        self.exec(finally);
+        if activated {
+            self.active.pop();
+        }
+        if self.live {
+            // Each pending exit resumes after `finally`, with its effects; a
+            // closure being returned reads its free variables as `finally`
+            // left them.
+            let mut pending = pending;
+            if pending.callables.iter().any(|callee| {
+                callee.captured.is_some() && self.defined_here(&callee.target)
+            }) {
+                let snapshot = Rc::new(self.env.clone());
+                for callee in &mut pending.callables {
+                    if callee.captured.is_some() && self.defined_here(&callee.target) {
+                        callee.captured = Some(snapshot.clone());
+                    }
+                }
+            }
+            returns.join(&pending);
+            for exit in abrupt {
+                if self.wanted(&exit.kind) {
+                    self.exits.push(Exit {
+                        kind: exit.kind,
+                        env: self.env.clone(),
+                    });
+                }
+            }
+        }
+        // Otherwise `finally` returned or raised itself, which replaces the
+        // pending exits and the result the `try` was about to return.
+        returns.join(&std::mem::take(&mut self.returns));
+        self.returns = returns;
+        self.live &= falls_through;
+    }
+
+    /// Runs one `except` clause, binding `as name` to what the `try` raised.
+    fn exec_handler(&mut self, handler: Node<'a>, exception: &Value) {
+        self.active.push(exception.clone());
+        self.exec_handler_clauses(handler, exception);
+        self.active.pop();
+    }
+
+    fn exec_handler_clauses(&mut self, handler: Node<'a>, exception: &Value) {
+        let line = line_of(handler);
+        let alias = handler.child_by_field_name("alias");
+        for child in children(handler) {
+            if Some(child) == alias {
+                self.bind(child, exception.clone(), line);
+            } else if child.kind() == "as_pattern" {
+                if let Some(kind) = first_named(child) {
+                    self.eval(kind);
+                }
+                if let Some(target) = child.child_by_field_name("alias") {
+                    let target = first_named(target).unwrap_or(target);
+                    self.bind(target, exception.clone(), line);
+                }
+            } else if child.kind() == "block" {
+                self.exec(child);
+            } else {
+                self.eval(child);
+            }
+        }
+    }
+
+    fn exec_with(&mut self, node: Node<'a>) {
+        let is_async = node.child(0).is_some_and(|first| first.kind() == "async");
+        let mark = self.exits.len();
+        let mut managers = Vec::new();
+        for child in children(node) {
+            match child.kind() {
+                "with_clause" => {
+                    for item in children(child) {
+                        if item.kind() == "with_item" {
+                            managers.extend(self.exec_with_item(item, is_async));
+                        }
+                    }
+                }
+                "with_item" => managers.extend(self.exec_with_item(child, is_async)),
+                "block" => self.exec(child),
+                _ => {}
+            }
+        }
+        // Leaving the block, normally or by `break`, `continue`, `return` or
+        // a raise, runs each manager's `__exit__` (`__aexit__`), innermost
+        // first.
+        let line = line_of(node);
+        let method_name = if is_async { "__aexit__" } else { "__exit__" };
+        let abrupt = self.exits.split_off(mark);
+        let live = self.live;
+        let normal = std::mem::take(&mut self.env);
+        let mut resumed = Vec::with_capacity(abrupt.len());
+        for mut exit in abrupt {
+            self.env = exit.env;
+            self.live = true;
+            for manager in managers.iter().rev() {
+                self.call_manager(manager.clone(), method_name, is_async, line);
+            }
+            exit.env = std::mem::take(&mut self.env);
+            resumed.push(exit);
+        }
+        self.env = normal;
+        self.live = live;
+        if live {
+            for manager in managers.into_iter().rev() {
+                self.call_manager(manager, method_name, is_async, line);
+            }
+        }
+        self.exits.extend(resumed);
+    }
+
+    /// Enters one `with` item and returns its manager for the exit.
+    fn exec_with_item(&mut self, item: Node<'a>, is_async: bool) -> Option<ArgVal> {
+        let line = line_of(item);
+        let value = item.child_by_field_name("value")?;
+        let (expression, alias) = if value.kind() == "as_pattern" {
+            (first_named(value)?, value.child_by_field_name("alias"))
+        } else {
+            (value, None)
+        };
+        let manager = ArgVal {
+            value: self.eval(expression),
+            key: self.key_of(expression),
+            index: None,
+        };
+        let method_name = if is_async { "__aenter__" } else { "__enter__" };
+        let entered = self
+            .call_manager(manager.clone(), method_name, is_async, line)
+            .unwrap_or_else(|| manager.value.clone());
+        if let Some(alias) = alias {
+            let target = first_named(alias).unwrap_or(alias);
+            self.bind(target, entered, line);
+        }
+        Some(manager)
+    }
+
+    /// Calls a context-manager method on `manager`, awaiting it for
+    /// `async with`; `None` when no class of the manager defines it.
+    fn call_manager(
+        &mut self,
+        manager: ArgVal,
+        method_name: &str,
+        is_async: bool,
+        line: u32,
+    ) -> Option<Value> {
+        let method = manager
+            .value
+            .types
+            .iter()
+            .find_map(|kind| self.e.classes.resolve(kind, method_name))?;
+        let mut entries = Vec::new();
+        let result = self.invoke(
+            &Callee::function(method),
+            Some(manager),
+            &CallArgs::default(),
+            line,
+            &mut entries,
+        );
+        self.resolve_entries(line, entries);
+        Some(if is_async {
+            self.await_value(&result, line)
+        } else {
+            result
+        })
+    }
+
+    /// A class attribute read through an instance or a subclass: the
+    /// nearest class in the MRO that holds it.
+    fn class_attribute(&self, kinds: &[Rc<str>], attribute: &str) -> Option<Value> {
+        let mut out: Option<Value> = None;
+        for kind in kinds {
+            for class in self.e.classes.mro(kind) {
+                if let Some(stored) = self.lookup(&format!("{class}.{attribute}")) {
+                    match &mut out {
+                        Some(joined) => {
+                            joined.join(&stored);
+                        }
+                        None => out = Some(stored),
+                    }
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn exec_match(&mut self, node: Node<'a>) {
+        let subject = node
+            .child_by_field_name("subject")
+            .or_else(|| first_named(node))
+            .map(|subject| self.eval(subject))
+            .unwrap_or_default();
+        let mut cases = Vec::new();
+        for child in children(node) {
+            if child.kind() == "case_clause" {
+                cases.push(child);
+            } else if child.kind() == "block" {
+                cases.extend(
+                    children(child)
+                        .into_iter()
+                        .filter(|case| case.kind() == "case_clause"),
+                );
+            }
+        }
+        let base = self.env.clone();
+        let mut joined = base.clone();
+        for case in cases {
+            self.env = base.clone();
+            self.live = true;
+            let pattern = case
+                .child_by_field_name("pattern")
+                .or_else(|| first_named(case));
+            let consequence = case.child_by_field_name("consequence").or_else(|| {
+                children(case)
+                    .into_iter()
+                    .find(|child| child.kind() == "block")
+            });
+            if let Some(pattern) = pattern {
+                self.bind_pattern(pattern, subject.clone(), line_of(pattern));
+            }
+            for child in children(case) {
+                if Some(child) != pattern && Some(child) != consequence {
+                    self.eval(child);
+                }
+            }
+            if let Some(consequence) = consequence {
+                self.exec(consequence);
+            }
+            if self.live {
+                let env = std::mem::take(&mut self.env);
+                joined = self.join_env(&joined, &env);
+            }
+        }
+        // No case may match, so the base path always falls through.
+        self.live = true;
+        self.env = joined;
+    }
+
+    fn bind_pattern(&mut self, node: Node<'a>, value: Value, line: u32) {
+        match node.kind() {
+            "identifier" => {
+                if self.text(node) != "_" {
+                    self.bind(node, value, line);
+                }
+            }
+            "attribute" | "string" | "integer" | "float" | "true" | "false" | "none" => {}
+            "dotted_name" => {
+                let parts = children(node);
+                if parts.len() == 1 {
+                    self.bind_pattern(parts[0], value, line);
+                }
+            }
+            "keyword_pattern" => {
+                let parts = children(node);
+                if let (Some(key), Some(pattern)) = (parts.first(), parts.get(1)) {
+                    let field = format!(".{}", self.text(*key));
+                    let projected = self.project_value(&value, &field);
+                    self.bind_pattern(*pattern, projected, line);
+                }
+            }
+            "class_pattern" => {
+                for child in children(node).into_iter().skip(1) {
+                    self.bind_pattern(child, value.clone(), line);
+                }
+            }
+            "as_pattern" => {
+                let parts = children(node);
+                if let Some(pattern) = parts.first() {
+                    self.bind_pattern(*pattern, value.clone(), line);
+                }
+                if let Some(alias) = node
+                    .child_by_field_name("alias")
+                    .or_else(|| parts.last().copied())
+                {
+                    let target = first_named(alias).unwrap_or(alias);
+                    if target.kind() == "identifier" {
+                        self.bind(target, value, line);
+                    }
+                }
+            }
+            "list_pattern" | "tuple_pattern" => {
+                for (position, child) in children(node).into_iter().enumerate() {
+                    let item = self.index_value(&value, position);
+                    self.bind_pattern(child, item, line);
+                }
+            }
+            "dict_pattern" => {
+                let parts = children(node);
+                let mut position = 0;
+                while position < parts.len() {
+                    let part = parts[position];
+                    if part.kind() == "splat_pattern" || position + 1 >= parts.len() {
+                        self.bind_pattern(part, value.clone(), line);
+                        position += 1;
+                        continue;
+                    }
+                    let projected = match literal_index(part, &self.file.source) {
+                        Some(index) => self.project_value(&value, &index),
+                        None => self.element(&value),
+                    };
+                    self.bind_pattern(parts[position + 1], projected, line);
+                    position += 2;
+                }
+            }
+            _ => {
+                for child in children(node) {
+                    self.bind_pattern(child, value.clone(), line);
+                }
+            }
+        }
+    }
+
+    // -- expressions -------------------------------------------------------
+
+    fn eval(&mut self, node: Node<'a>) -> Value {
+        match node.kind() {
+            "identifier" => self.eval_name(node),
+            "attribute" => self.eval_attribute(node),
+            "subscript" => self.eval_subscript(node),
+            "call" => self.eval_call(node),
+            "string" | "concatenated_string" => {
+                let mut parts = Vec::new();
+                self.string_parts(node, &mut parts, true);
+                self.eval_parts(parts, line_of(node))
+            }
+            "binary_operator" => self.eval_binary(node),
+            "lambda" => self.lambda_value(node),
+            "list" | "tuple" | "expression_list" | "pattern_list" => {
+                let tag = if node.kind() == "list" {
+                    "list"
+                } else {
+                    "tuple"
+                };
+                self.eval_sequence(node, tag)
+            }
+            "set" => self.eval_sequence(node, "set"),
+            "dictionary" => self.eval_dict(node),
+            "list_comprehension"
+            | "set_comprehension"
+            | "generator_expression"
+            | "dictionary_comprehension" => self.eval_comprehension(node),
+            "named_expression" => {
+                let value = node
+                    .child_by_field_name("value")
+                    .map(|value| self.eval(value))
+                    .unwrap_or_default();
+                if let Some(name) = node.child_by_field_name("name") {
+                    self.bind(name, value.clone(), line_of(node));
+                    if self.comprehension_depth > 0 && name.kind() == "identifier" {
+                        self.walrus.push(self.text(name).to_string());
+                    }
+                }
+                value
+            }
+            "assignment" => self.assign(node),
+            "yield" => {
+                let value = first_named(node)
+                    .map(|value| self.eval(value))
+                    .unwrap_or_default();
+                let line = line_of(node);
+                if !value.is_clean() || !value.callables.is_empty() {
+                    let step = self.step(line, "yielded tainted value".into());
+                    self.returns.join(&value.with_step(&step));
+                }
+                // `yield from g` evaluates to what `g` returns (a call of a
+                // generator function carries its yields and its return);
+                // a plain `yield` to whatever the consumer sends.
+                let delegated = node
+                    .children(&mut node.walk())
+                    .any(|child| child.kind() == "from");
+                if delegated { value } else { Value::default() }
+            }
+            "await" => {
+                let mut out = Value::default();
+                for child in children(node) {
+                    let value = self.eval(child);
+                    out.join(&self.await_value(&value, line_of(node)));
+                }
+                out
+            }
+            "parenthesized_expression" | "keyword_argument" => {
+                let mut out = Value::default();
+                for child in children(node) {
+                    let value = self.eval(child);
+                    out.join(&value);
+                }
+                out
+            }
+            "function_definition"
+            | "class_definition"
+            | "integer"
+            | "float"
+            | "true"
+            | "false"
+            | "none"
+            | "ellipsis" => Value::default(),
+            _ => {
+                let mut out = Value::default();
+                for child in children(node) {
+                    let value = self.eval(child);
+                    out.taint.union(&value.all());
+                }
+                out
+            }
+        }
+    }
+
+    fn eval_name(&mut self, node: Node<'a>) -> Value {
+        let name = self.text(node);
+        let line = line_of(node);
+        let mut value = if let Some(value) = self.lookup(name) {
+            value
+        } else if let Some(value) = self.read_global(name) {
+            value
+        } else {
+            self.name_value(name)
+        };
+        self.add_global_sources(&mut value, name, line);
+        value
+    }
+
+    /// A name that is not a local or a module global: a function value, a
+    /// class object, or an imported callable known only by name.
+    fn name_value(&self, name: &str) -> Value {
+        let mut value = Value::default();
+        let targets = self.e.resolve_reference(self.file_id, name);
+        for id in targets.iter() {
+            value.add_callable(Callee::function(*id));
+        }
+        if !targets.is_empty() {
+            return value;
+        }
+        if self.e.classes.contains(name) {
+            value.add_type(Rc::from(format!("class:{name}")));
+        } else if let Some(dotted) = self
+            .e
+            .modules
+            .get(&self.file_id)
+            .and_then(|module| module.imports.get(name))
+        {
+            value.add_callable(Callee::with_target(Target::External(Rc::from(
+                dotted.as_str(),
+            ))));
+        }
+        value
+    }
+
+    fn eval_attribute(&mut self, node: Node<'a>) -> Value {
+        let line = line_of(node);
+        let (Some(object), Some(attribute)) = (
+            node.child_by_field_name("object"),
+            node.child_by_field_name("attribute"),
+        ) else {
+            return Value::default();
+        };
+        let attribute = self.text(attribute);
+        let key = self.key_of(node);
+        let types = self.static_types(object);
+        if !types.is_empty() && key.as_ref().is_none_or(|key| !self.env.contains_key(key))
+        {
+            let mut getters: Vec<CallableId> = Vec::new();
+            let mut plain = false;
+            for kind in &types {
+                let found: Vec<CallableId> = self
+                    .e
+                    .classes
+                    .dispatch(kind, attribute, false)
+                    .into_iter()
+                    .filter(|id| self.e.functions.get(id).is_some_and(is_property))
+                    .collect();
+                plain |= found.is_empty();
+                for id in found {
+                    if !getters.contains(&id) {
+                        getters.push(id);
+                    }
+                }
+            }
+            if !getters.is_empty() {
+                let receiver = ArgVal {
+                    value: self.eval(object),
+                    key: self.key_of(object),
+                    index: None,
+                };
+                let mut entries = Vec::new();
+                let mut value = Value::default();
+                for getter in getters {
+                    let returned = self.invoke(
+                        &Callee::function(getter),
+                        Some(receiver.clone()),
+                        &CallArgs::default(),
+                        line,
+                        &mut entries,
+                    );
+                    value.join(&returned);
+                }
+                self.resolve_entries(line, entries);
+                if plain {
+                    let stored = match key.as_deref().and_then(|key| self.lookup(key)) {
+                        Some(stored) => stored,
+                        None => {
+                            self.project_value(&receiver.value, &format!(".{attribute}"))
+                        }
+                    };
+                    value.join(&stored);
+                }
+                if let Some(key) = &key {
+                    self.add_global_sources(&mut value, key, line);
+                }
+                return value;
+            }
+        }
+        let mut value = match key.as_deref().and_then(|key| self.lookup(key)) {
+            Some(value) => value,
+            None => {
+                if attribute == "__dict__" {
+                    let object_value = self.eval(object);
+                    let mut value = Value::from_taint(object_value.taint.clone());
+                    for (field, taint) in &object_value.fields {
+                        if let Some(name) = field.strip_prefix('.') {
+                            let name =
+                                path_segments(name).first().copied().unwrap_or(name);
+                            value.field_mut(&format!("[\"{name}\"]")).union(taint);
+                        }
+                    }
+                    return value;
+                }
+                let object_value = self.eval(object);
+                let mut value =
+                    self.project_value(&object_value, &format!(".{attribute}"));
+                // A class attribute is read through instances and subclasses.
+                if let Some(stored) = self.class_attribute(&object_value.types, attribute)
+                {
+                    value.join(&stored);
+                }
+                for kind in &object_value.types {
+                    if let Some(method) = self.e.classes.resolve(kind, attribute) {
+                        let mut callee = Callee::function(method);
+                        callee.receiver = Some(Rc::new(ArgVal {
+                            value: object_value.clone(),
+                            key: self.key_of(object),
+                            index: None,
+                        }));
+                        value.add_callable(callee);
+                    }
+                }
+                value
+            }
+        };
+        // An attribute the instance does not hold itself is read from its
+        // class, nearest in the MRO first.
+        let own = key.as_deref().is_some_and(|key| {
+            let key = self.canonical(key).unwrap_or_else(|| key.to_string());
+            self.env.contains_key(&key)
+        });
+        if !own && let Some(stored) = self.class_attribute(&types, attribute) {
+            value.join(&stored);
+        }
+        if value.callables.is_empty() {
+            for kind in &types {
+                if let Some(method) = self.e.classes.resolve(kind, attribute)
+                    && self
+                        .e
+                        .functions
+                        .get(&method)
+                        .is_some_and(|f| !is_property(f))
+                {
+                    let receiver = self
+                        .key_of(object)
+                        .and_then(|key| self.lookup(&key))
+                        .unwrap_or_default();
+                    let mut callee = Callee::function(method);
+                    callee.receiver = Some(Rc::new(ArgVal {
+                        value: receiver,
+                        key: self.key_of(object),
+                        index: None,
+                    }));
+                    value.add_callable(callee);
+                }
+            }
+        }
+        if let Some(key) = key {
+            self.add_global_sources(&mut value, &key, line);
+        }
+        value
+    }
+
+    fn eval_subscript(&mut self, node: Node<'a>) -> Value {
+        let line = line_of(node);
+        let container = node.child_by_field_name("value");
+        let index = node
+            .child_by_field_name("subscript")
+            .map(|index| self.eval(index))
+            .unwrap_or_default();
+        let Some(container) = container else {
+            return index;
+        };
+        let types = self.static_types(container);
+        if let Some(method) = types
+            .iter()
+            .find_map(|kind| self.e.classes.resolve(kind, "__getitem__"))
+        {
+            let receiver = ArgVal {
+                value: self.eval(container),
+                key: self.key_of(container),
+                index: None,
+            };
+            let args = CallArgs {
+                positional: vec![ArgVal {
+                    value: index,
+                    key: None,
+                    index: None,
+                }],
+                ..CallArgs::default()
+            };
+            let mut entries = Vec::new();
+            let value = self.invoke(
+                &Callee::function(method),
+                Some(receiver),
+                &args,
+                line,
+                &mut entries,
+            );
+            self.resolve_entries(line, entries);
+            return value;
+        }
+        let key = self.key_of(node);
+        let mut value = match key.as_deref() {
+            Some(key) if !key.ends_with("[*]") => match self.lookup(key) {
+                Some(value) => value,
+                None => {
+                    let container_value = self.eval(container);
+                    let suffix = &key[access_root_and_suffix(key).0.len()..];
+                    let last = path_segments(suffix).last().copied().unwrap_or("[*]");
+                    self.project_value(&container_value, last)
+                }
+            },
+            _ => {
+                let container_value = self.eval(container);
+                self.any_index(&container_value)
+            }
+        };
+        if let Some(key) = key {
+            self.add_global_sources(&mut value, &key, line);
+        }
+        value
+    }
+
+    fn lambda_value(&mut self, node: Node<'a>) -> Value {
+        let target = match self.e.by_start.get(&(self.file_id, node.start_byte())) {
+            Some(id) => Target::Function(*id),
+            None => Target::Lambda {
+                file: self.file_id,
+                start: node.start_byte(),
+                end: node.end_byte(),
+            },
+        };
+        let specs = node
+            .child_by_field_name("parameters")
+            .map(|parameters| param_specs(parameters, &self.file.source))
+            .unwrap_or_default();
+        let mut callee = Callee::with_target(target);
+        callee.defaults = self.definition_defaults(self.file_id, &specs);
+        callee.captured = Some(Rc::new(self.env.clone()));
+        let mut value = Value::default();
+        value.add_callable(callee);
+        value
+    }
+
+    fn eval_sequence(&mut self, node: Node<'a>, tag: &str) -> Value {
+        let mut out = Value::default();
+        out.add_type(Rc::from(tag));
+        // Index of the next element while every earlier one has a known
+        // position; a `*splat` of unknown length ends that.
+        let mut next = (tag != "set").then_some(0usize);
+        for child in children(node) {
+            if child.kind() == "list_splat" {
+                let inner = first_named(child)
+                    .map(|inner| self.eval(inner))
+                    .unwrap_or_default();
+                let indexed: Option<Vec<(usize, &Taint)>> = inner
+                    .fields
+                    .iter()
+                    .map(|(field, taint)| {
+                        let index = field.strip_prefix('[')?.strip_suffix(']')?;
+                        Some((index.parse::<usize>().ok()?, taint))
+                    })
+                    .collect();
+                match (next, indexed) {
+                    (Some(start), Some(indexed))
+                        if inner.taint.is_empty() && !indexed.is_empty() =>
+                    {
+                        let count = indexed.iter().map(|(index, _)| index + 1).max();
+                        for (index, taint) in indexed {
+                            let field = indexed_field(start + index);
+                            out.field_mut(&field).union(taint);
+                        }
+                        next = count.map(|count| start + count);
+                    }
+                    _ => {
+                        let element = self.element(&inner);
+                        out.field_mut("[*]").union(&element.all());
+                        next = None;
+                    }
+                }
+                continue;
+            }
+            let value = self.eval(child);
+            let field = match next {
+                Some(position) => indexed_field(position),
+                None => "[*]".to_string(),
+            };
+            next = next.map(|position| position + 1);
+            out.field_mut(&field).union(&value.taint);
+            for (sub, taint) in &value.fields {
+                out.field_mut(&bound_path(&format!("x{field}{sub}"))[1..])
+                    .union(taint);
+            }
+        }
+        out
+    }
+
+    fn eval_dict(&mut self, node: Node<'a>) -> Value {
+        let mut out = Value::default();
+        out.add_type(Rc::from("dict"));
+        for child in children(node) {
+            match child.kind() {
+                "pair" => {
+                    let key_node = child.child_by_field_name("key");
+                    let key = key_node.map(|key| self.eval(key)).unwrap_or_default();
+                    let value = child
+                        .child_by_field_name("value")
+                        .map(|value| self.eval(value))
+                        .unwrap_or_default();
+                    let field = key_node
+                        .and_then(|key| literal_index(key, &self.file.source))
+                        .unwrap_or_else(|| "[*]".to_string());
+                    if field != "[*]" {
+                        // A later literal key replaces what an earlier entry
+                        // or `**mapping` stored under it.
+                        out.clear_field(&field);
+                    }
+                    out.field_mut(&field).union(&value.taint);
+                    for (sub, taint) in &value.fields {
+                        out.field_mut(&bound_path(&format!("x{field}{sub}"))[1..])
+                            .union(taint);
+                    }
+                    if !key.is_clean() {
+                        out.field_mut("[**keys]").union(&key.all());
+                    }
+                }
+                "dictionary_splat" => {
+                    let inner = first_named(child)
+                        .map(|inner| self.eval(inner))
+                        .unwrap_or_default();
+                    out.taint.union(&inner.taint);
+                    for (field, taint) in &inner.fields {
+                        out.field_mut(field).union(taint);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn eval_comprehension(&mut self, node: Node<'a>) -> Value {
+        let saved = self.env.clone();
+        let walrus = self.walrus.len();
+        self.comprehension_depth += 1;
+        let line = line_of(node);
+        let body = node.child_by_field_name("body");
+        // Whether every `for` clause runs at least once and no `if` filters:
+        // then a `:=` in the body certainly runs.
+        let mut runs = true;
+        for child in children(node) {
+            if Some(child) == body {
+                continue;
+            }
+            runs &= child.kind() == "for_in_clause"
+                && child
+                    .child_by_field_name("right")
+                    .is_some_and(|right| self.iterates_at_least_once(right));
+            match child.kind() {
+                "for_in_clause" => {
+                    let iterable = child
+                        .child_by_field_name("right")
+                        .map(|right| self.eval(right))
+                        .unwrap_or_default();
+                    let element = self.iterate(&iterable, line);
+                    if let Some(left) = child.child_by_field_name("left") {
+                        self.bind(left, element, line);
+                    }
+                }
+                "if_clause" => {
+                    self.eval(child);
+                }
+                _ => {}
+            }
+        }
+        let mut out = Value::default();
+        match body {
+            Some(body) if body.kind() == "pair" => {
+                out.add_type(Rc::from("dict"));
+                let key = body
+                    .child_by_field_name("key")
+                    .map(|key| self.eval(key))
+                    .unwrap_or_default();
+                let value = body
+                    .child_by_field_name("value")
+                    .map(|value| self.eval(value))
+                    .unwrap_or_default();
+                out.field_mut("[**keys]").union(&key.all());
+                out.field_mut("[*]").union(&value.all());
+            }
+            Some(body) => {
+                let value = self.eval(body);
+                out.field_mut("[*]").union(&value.all());
+            }
+            None => {}
+        }
+        self.comprehension_depth -= 1;
+        // `:=` inside a comprehension binds in the enclosing scope; unless
+        // the comprehension certainly runs, the update is weak.
+        let leaked: Vec<(String, Value)> = self
+            .walrus
+            .split_off(walrus)
+            .into_iter()
+            .filter_map(|name| self.lookup(&name).map(|value| (name, value)))
+            .collect();
+        self.env = saved;
+        for (name, value) in leaked {
+            if self.comprehension_depth > 0 {
+                self.walrus.push(name.clone());
+            }
+            self.bind_key(&name, value, line, runs);
+        }
+        out
+    }
+
+    fn string_parts(&mut self, node: Node<'a>, parts: &mut Vec<Part>, format: bool) {
+        match node.kind() {
+            "string" => {
+                for child in children(node) {
+                    match child.kind() {
+                        "string_content" | "escape_sequence" => {
+                            parts.push(Part::Text(self.text(child).to_string()))
+                        }
+                        "interpolation" => {
+                            let parts_of = children(child);
+                            let mut value = parts_of
+                                .first()
+                                .map(|expression| self.eval(*expression))
+                                .unwrap_or_default();
+                            // A format specifier's expressions shape the text too.
+                            for rest in parts_of.iter().skip(1) {
+                                let spec = self.eval(*rest);
+                                value.taint.union(&spec.all());
+                            }
+                            let line = line_of(child);
+                            let value = if format {
+                                self.stringify(
+                                    value,
+                                    &["__format__", "__str__", "__repr__"],
+                                    line,
+                                )
+                            } else {
+                                value
+                            };
+                            parts.push(Part::Value(value));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "concatenated_string" => {
+                for child in children(node) {
+                    self.string_parts(child, parts, format);
+                }
+            }
+            _ => {
+                let value = self.eval(node);
+                parts.push(Part::Value(value));
+            }
+        }
+    }
+
+    fn literal_labels(&self, text: &str, line: u32) -> Taint {
+        let mut taint = Taint::default();
+        for &index in &self.e.literal_sources {
+            let selector = &self.e.rules.sources[usize::from(index)];
+            if !selector.selector.pattern.is_match(text) {
+                continue;
+            }
+            let step = self.step(
+                line,
+                format!("modeled literal source {}", selector.selector.raw),
+            );
+            for (rule, partner) in &selector.uses {
+                taint.insert(
+                    Label::Real {
+                        rule: *rule,
+                        source: index,
+                        state: 0,
+                        partner: *partner,
+                    },
+                    witness_step(&None, &step),
+                );
+            }
+        }
+        taint
+    }
+
+    fn eval_parts(&mut self, parts: Vec<Part>, line: u32) -> Value {
+        self.eval_template(parts, line, None)
+    }
+
+    /// Evaluates a string built from literal and value parts. `template` is
+    /// the literal format string when the values fill its placeholders
+    /// (`str.format`, `%`), so string sinks match the literal itself.
+    fn eval_template(
+        &mut self,
+        parts: Vec<Part>,
+        line: u32,
+        template: Option<String>,
+    ) -> Value {
+        let has_values = parts.iter().any(|part| matches!(part, Part::Value(_)));
+        if !has_values {
+            let text: String = parts
+                .iter()
+                .map(|part| match part {
+                    Part::Text(text) => text.as_str(),
+                    Part::Value(_) => "",
+                })
+                .collect();
+            return Value::from_taint(self.literal_labels(&text, line));
+        }
+        let mut text = String::new();
+        let mut operands = Vec::with_capacity(parts.len());
+        for part in &parts {
+            match part {
+                Part::Text(literal) => {
+                    text.push_str(literal);
+                    operands.push(self.literal_labels(literal, line));
+                }
+                Part::Value(value) => {
+                    text.push_str("{}");
+                    operands.push(value.all());
+                }
+            }
+        }
+        if let Some(template) = template {
+            text = template;
+        }
+        let mut result = Taint::default();
+        for operand in &operands {
+            result.union(operand);
+        }
+        if !self.e.literal_sinks.is_empty() && !result.is_empty() {
+            let mut entries = Vec::new();
+            for &index in &self.e.literal_sinks {
+                let selector = &self.e.rules.sinks[usize::from(index)];
+                if !selector.selector.pattern.is_match(&text) {
+                    continue;
+                }
+                let step = self.step(
+                    line,
+                    format!("reached string sink {}", selector.selector.raw),
+                );
+                for (position, operand) in operands.iter().enumerate() {
+                    if operand.is_empty() {
+                        continue;
+                    }
+                    for (rule, partner) in &selector.uses {
+                        entries.push(Entry {
+                            rule: *rule,
+                            partner: *partner,
+                            sink: index,
+                            position,
+                            taint: operand.clone(),
+                            ops: 0,
+                            mode: self.direct_mode(*rule),
+                            witness: witness_step(&None, &step),
+                        });
+                    }
+                }
+            }
+            self.resolve_entries(line, entries);
+        }
+        Value::from_taint(result)
+    }
+
+    fn is_stringish(&self, node: Node<'a>) -> bool {
+        match node.kind() {
+            "string" | "concatenated_string" => true,
+            "binary_operator" => {
+                node.child_by_field_name("operator")
+                    .is_some_and(|operator| self.text(operator) == "+")
+                    && (node
+                        .child_by_field_name("left")
+                        .is_some_and(|left| self.is_stringish(left))
+                        || node
+                            .child_by_field_name("right")
+                            .is_some_and(|right| self.is_stringish(right)))
+            }
+            "parenthesized_expression" => {
+                first_named(node).is_some_and(|inner| self.is_stringish(inner))
+            }
+            _ => false,
+        }
+    }
+
+    fn concat_parts(&mut self, node: Node<'a>, parts: &mut Vec<Part>) {
+        match node.kind() {
+            "binary_operator"
+                if node
+                    .child_by_field_name("operator")
+                    .is_some_and(|operator| self.text(operator) == "+") =>
+            {
+                if let Some(left) = node.child_by_field_name("left") {
+                    self.concat_parts(left, parts);
+                }
+                if let Some(right) = node.child_by_field_name("right") {
+                    self.concat_parts(right, parts);
+                }
+            }
+            "string" | "concatenated_string" => self.string_parts(node, parts, true),
+            "parenthesized_expression"
+                if first_named(node).is_some_and(|inner| self.is_stringish(inner)) =>
+            {
+                if let Some(inner) = first_named(node) {
+                    self.concat_parts(inner, parts);
+                }
+            }
+            _ => {
+                let value = self.eval(node);
+                let value = self.stringify(value, &["__add__"], line_of(node));
+                parts.push(Part::Value(value));
+            }
+        }
+    }
+
+    fn stringify(&mut self, value: Value, methods: &[&str], line: u32) -> Value {
+        for kind in value.types.clone() {
+            for method in methods {
+                if let Some(id) = self.e.classes.resolve(&kind, method) {
+                    let receiver = ArgVal {
+                        value: value.clone(),
+                        key: None,
+                        index: None,
+                    };
+                    let mut entries = Vec::new();
+                    let result = self.invoke(
+                        &Callee::function(id),
+                        Some(receiver),
+                        &CallArgs::default(),
+                        line,
+                        &mut entries,
+                    );
+                    self.resolve_entries(line, entries);
+                    return result;
+                }
+            }
+        }
+        value
+    }
+
+    fn eval_binary(&mut self, node: Node<'a>) -> Value {
+        let line = line_of(node);
+        let operator = node
+            .child_by_field_name("operator")
+            .map(|operator| self.text(operator))
+            .unwrap_or("");
+        let (Some(left), Some(right)) = (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        ) else {
+            return Value::default();
+        };
+        let literal_rules =
+            !self.e.literal_sinks.is_empty() || !self.e.literal_sources.is_empty();
+        if literal_rules && operator == "+" && self.is_stringish(node) {
+            let mut parts = Vec::new();
+            self.concat_parts(node, &mut parts);
+            return self.eval_parts(parts, line);
+        }
+        if literal_rules
+            && operator == "%"
+            && matches!(left.kind(), "string" | "concatenated_string")
+        {
+            let mut parts = Vec::new();
+            self.string_parts(left, &mut parts, true);
+            let template = template_text(&parts);
+            if right.kind() == "tuple" {
+                for item in children(right) {
+                    let value = self.eval(item);
+                    parts.push(Part::Value(value));
+                }
+            } else {
+                let value = self.eval(right);
+                parts.push(Part::Value(value));
+            }
+            return self.eval_template(parts, line, Some(template));
+        }
+        let left_value = self.eval(left);
+        let right_value = self.eval(right);
+        if let Some(result) =
+            self.dispatch_operator(&left_value, left, operator, &right_value, line, false)
+        {
+            return result;
+        }
+        if literal_rules && matches!(operator, "+" | "%") {
+            // Without class evidence `+` and `%` may build a string, so their
+            // operands meet string sinks like those of a literal format.
+            return self.eval_parts(
+                vec![Part::Value(left_value), Part::Value(right_value)],
+                line,
+            );
+        }
+        if operator == "*" {
+            // `xs * n` (or `n * xs`) repeats the elements; `n` is a count.
+            let count = |node: Node<'a>, frame: &Self| -> Option<usize> {
+                (node.kind() == "integer")
+                    .then(|| frame.text(node).parse().ok())
+                    .flatten()
+            };
+            if is_sequence(&left_value) {
+                let mut out = repeated(&left_value, count(right, self));
+                out.callables.clear();
+                return out;
+            }
+            if is_sequence(&right_value) {
+                let mut out = repeated(&right_value, count(left, self));
+                out.callables.clear();
+                return out;
+            }
+        }
+        let mut out = Value::from_taint(left_value.all());
+        out.taint.union(&right_value.all());
+        out
+    }
+
+    fn dispatch_operator(
+        &mut self,
+        left: &Value,
+        left_node: Node<'a>,
+        operator: &str,
+        right: &Value,
+        line: u32,
+        in_place: bool,
+    ) -> Option<Value> {
+        let dunder = dunder_for(operator)?;
+        let in_place_name = format!("__i{}", &dunder[2..]);
+        let method = left.types.iter().find_map(|kind| {
+            in_place
+                .then(|| self.e.classes.resolve(kind, &in_place_name))
+                .flatten()
+                .or_else(|| self.e.classes.resolve(kind, dunder))
+        })?;
+        let receiver = ArgVal {
+            value: left.clone(),
+            key: self.key_of(left_node),
+            index: None,
+        };
+        let args = CallArgs {
+            positional: vec![ArgVal {
+                value: right.clone(),
+                key: None,
+                index: None,
+            }],
+            ..CallArgs::default()
+        };
+        let mut entries = Vec::new();
+        let result = self.invoke(
+            &Callee::function(method),
+            Some(receiver),
+            &args,
+            line,
+            &mut entries,
+        );
+        self.resolve_entries(line, entries);
+        Some(result)
+    }
+
+    // -- calls -------------------------------------------------------------
+
+    fn eval_args(&mut self, call: Node<'a>) -> CallArgs {
+        let mut args = CallArgs::default();
+        let Some(arguments) = call.child_by_field_name("arguments") else {
+            return args;
+        };
+        let source = &self.file.source;
+        if arguments.kind() == "generator_expression" {
+            let value = self.eval(arguments);
+            args.positional.push(ArgVal {
+                value,
+                key: None,
+                index: None,
+            });
+            return args;
+        }
+        for argument in children(arguments) {
+            match argument.kind() {
+                "keyword_argument" => {
+                    let name = argument
+                        .child_by_field_name("name")
+                        .map(|name| self.text(name).to_string())
+                        .unwrap_or_default();
+                    let Some(value_node) = argument.child_by_field_name("value") else {
+                        continue;
+                    };
+                    let value = self.eval(value_node);
+                    args.keywords.push((
+                        name,
+                        ArgVal {
+                            value,
+                            key: self.key_of(value_node),
+                            index: literal_index(value_node, source),
+                        },
+                    ));
+                }
+                "list_splat" => {
+                    let value = first_named(argument)
+                        .map(|inner| self.eval(inner))
+                        .unwrap_or_default();
+                    // Known positions are spread exactly; elements of unknown
+                    // position, a mapping (whose keys unpack) and a sequence
+                    // too long to index follow as one unknown-length splat.
+                    let dict = value.types.iter().any(|kind| &**kind == "dict");
+                    let mut count = 0;
+                    let mut unknown = dict;
+                    for (field, _) in &value.fields {
+                        let Some(first) = path_segments(field).first().copied() else {
+                            continue;
+                        };
+                        match first
+                            .strip_prefix('[')
+                            .and_then(|rest| rest.strip_suffix(']'))
+                            .map(str::parse::<usize>)
+                        {
+                            Some(Ok(index)) => count = count.max(index.saturating_add(1)),
+                            Some(Err(_)) => unknown = true,
+                            None => {}
+                        }
+                    }
+                    if dict {
+                        count = 0;
+                    } else if count > MAX_INDEXED {
+                        note(Cap::Indexed);
+                        count = 0;
+                        unknown = true;
+                    }
+                    for index in 0..count {
+                        args.positional.push(ArgVal {
+                            value: self.project_value(&value, &format!("[{index}]")),
+                            key: None,
+                            index: None,
+                        });
+                    }
+                    if unknown || count == 0 {
+                        let element = self.element(&value);
+                        args.splat.get_or_insert(args.positional.len());
+                        args.positional.push(ArgVal {
+                            value: element,
+                            key: None,
+                            index: None,
+                        });
+                    }
+                }
+                "dictionary_splat" => {
+                    let value = first_named(argument)
+                        .map(|inner| self.eval(inner))
+                        .unwrap_or_default();
+                    for (field, taint) in &value.fields {
+                        if let Some(name) = field
+                            .strip_prefix("[\"")
+                            .and_then(|rest| rest.strip_suffix("\"]"))
+                        {
+                            let mut item = Value::from_taint(value.taint.clone());
+                            item.taint.union(taint);
+                            args.keywords.push((
+                                name.to_string(),
+                                ArgVal {
+                                    value: item,
+                                    key: None,
+                                    index: None,
+                                },
+                            ));
+                        }
+                    }
+                    match &mut args.dsplat {
+                        Some(existing) => {
+                            existing.value.join(&value);
+                            existing.key = None;
+                        }
+                        None => {
+                            args.dsplat = Some(ArgVal {
+                                value,
+                                key: first_named(argument)
+                                    .and_then(|inner| self.key_of(inner)),
+                                index: None,
+                            })
+                        }
+                    }
+                }
+                _ => {
+                    let value = self.eval(argument);
+                    args.positional.push(ArgVal {
+                        value,
+                        key: self.key_of(argument),
+                        index: literal_index(argument, source),
+                    });
+                }
+            }
+        }
+        // A closure passed from this frame runs with this frame's bindings
+        // as they are at the call.
+        let mut snapshot = None;
+        for arg in args
+            .positional
+            .iter_mut()
+            .chain(args.keywords.iter_mut().map(|(_, arg)| arg))
+            .chain(args.dsplat.iter_mut())
+        {
+            self.capture_here(&mut arg.value, &mut snapshot);
+        }
+        args
+    }
+
+    /// Gives every closure in `value` that was defined in this frame the
+    /// current bindings (shared through `snapshot`).
+    fn capture_here(&self, value: &mut Value, snapshot: &mut Option<Rc<Env>>) {
+        for callee in &mut value.callables {
+            if self.defined_here(&callee.target) {
+                let env = snapshot.get_or_insert_with(|| Rc::new(self.env.clone()));
+                callee.captured = Some(env.clone());
+            }
+        }
+    }
+
+    fn direct_mode(&self, rule: u16) -> Mode {
+        if self.e.rules.rules[usize::from(rule)].combined {
+            Mode::Partial(0)
+        } else {
+            Mode::Full
+        }
+    }
+
+    fn super_receiver(&self) -> Option<ArgVal> {
+        let function = self.current_function()?;
+        let name = &function.specs.first()?.name;
+        Some(ArgVal {
+            value: self.lookup(name).unwrap_or_default(),
+            key: Some(name.clone()),
+            index: None,
+        })
+    }
+
+    fn eval_call(&mut self, call: Node<'a>) -> Value {
+        let line = line_of(call);
+        let Some(function) = call.child_by_field_name("function") else {
+            let mut out = Value::default();
+            for child in children(call) {
+                let value = self.eval(child);
+                out.taint.union(&value.all());
+            }
+            return out;
+        };
+        let source = &self.file.source;
+        let written = self.text(function).replace(char::is_whitespace, "");
+        let mut method: Option<&'a str> = None;
+        let mut receiver_node = None;
+        let mut receiver = None;
+        let mut callee_value = Value::default();
+        let mut is_super = false;
+        if function.kind() == "attribute" {
+            method = function
+                .child_by_field_name("attribute")
+                .map(|attribute| self.text(attribute));
+            if let Some(object) = function.child_by_field_name("object") {
+                receiver_node = Some(object);
+                if is_super_call(object, source) {
+                    is_super = true;
+                    receiver = self.super_receiver();
+                } else {
+                    let value = self.eval(object);
+                    receiver = Some(ArgVal {
+                        value,
+                        key: self.key_of(object),
+                        index: None,
+                    });
+                }
+            }
+        } else {
+            callee_value = self.eval(function);
+        }
+        let mut args = self.eval_args(call);
+        args.receiver = receiver;
+        let mut graph_targets: Vec<CallableId> = if self.function.is_some() {
+            call_targets(call, self.edges)
+        } else {
+            self.e.resolve_reference(self.file_id, &written).to_vec()
+        };
+        let untyped_receiver = method.is_some()
+            && args.receiver.as_ref().is_some_and(|receiver| {
+                !receiver
+                    .value
+                    .types
+                    .iter()
+                    .any(|kind| self.e.classes.contains(kind))
+            });
+        if untyped_receiver && method.is_some_and(is_container_method) {
+            // A builtin container method name is no evidence that an untyped
+            // receiver is an instance of a class defining that method.
+            graph_targets.retain(|target| {
+                !self
+                    .e
+                    .functions
+                    .get(target)
+                    .is_some_and(|function| function.class.is_some())
+            });
+        }
+
+        let mut entries = Vec::new();
+        if let Some(value) = self.special_call(
+            &written,
+            method,
+            receiver_node,
+            &args,
+            &graph_targets,
+            line,
+            &mut entries,
+        ) {
+            self.resolve_entries(line, entries);
+            return value;
+        }
+
+        let mut plans = self.plans(
+            &written,
+            method,
+            receiver_node,
+            is_super,
+            &args,
+            &callee_value,
+            graph_targets,
+        );
+        if let [plan] = plans.as_mut_slice()
+            && (!plan.callee.bound.is_empty() || !plan.callee.bound_keywords.is_empty())
+        {
+            // A partial application's bound arguments are ordinary arguments
+            // for port selection at this call site.
+            let mut positional: Vec<ArgVal> = plan.callee.bound.iter().cloned().collect();
+            positional.append(&mut args.positional);
+            args.positional = positional;
+            let mut keywords: Vec<(String, ArgVal)> =
+                plan.callee.bound_keywords.iter().cloned().collect();
+            keywords.append(&mut args.keywords);
+            args.keywords = keywords;
+            plan.callee.bound = Rc::new(Vec::new());
+            plan.callee.bound_keywords = Rc::new(Vec::new());
+        }
+        let mut names = vec![written.clone()];
+        for plan in &plans {
+            let name = match &plan.callee.target {
+                Target::Function(id) => self.e.qualified(*id).to_string(),
+                Target::External(name) => name.to_string(),
+                Target::Lambda { .. } => continue,
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let name_refs = || names.iter().map(String::as_str);
+
+        let mut return_sanitizers = Vec::new();
+        for (index, sanitizer) in self.e.rules.sanitizers.iter().enumerate() {
+            if !sanitizer.selector.matches(name_refs()) {
+                continue;
+            }
+            if sanitizer.selector.port == Port::Return {
+                return_sanitizers.push(index as u16);
+                continue;
+            }
+            for position in self.port_positions(&sanitizer.selector.port, &args, &plans) {
+                if let Some(arg) = args.at_mut(position) {
+                    let sanitized =
+                        self.apply_value_op(&arg.value, Op::Sanitize(index as u16));
+                    arg.value = sanitized;
+                }
+            }
+        }
+
+        let mut return_sinks = Vec::new();
+        for &sink in &self.e.call_sinks {
+            let selector = &self.e.rules.sinks[usize::from(sink)];
+            if !selector.selector.matches(name_refs()) {
+                continue;
+            }
+            if selector.selector.port == Port::Return {
+                return_sinks.push(sink);
+                continue;
+            }
+            let step = self.step(line, format!("reached sink {}", selector.selector.raw));
+            let witness = witness_step(&None, &step);
+            for position in self.port_positions(&selector.selector.port, &args, &plans) {
+                let Some(arg) = args.at(position) else {
+                    continue;
+                };
+                let taint = arg.value.all();
+                if taint.is_empty() {
+                    continue;
+                }
+                for (rule, partner) in &selector.uses {
+                    entries.push(Entry {
+                        rule: *rule,
+                        partner: *partner,
+                        sink,
+                        position,
+                        taint: taint.clone(),
+                        ops: 0,
+                        mode: self.direct_mode(*rule),
+                        witness: witness.clone(),
+                    });
+                }
+            }
+        }
+
+        let transform = self
+            .e
+            .rules
+            .transforms
+            .iter()
+            .position(|pattern| names.iter().any(|name| pattern.is_match(name)));
+        let modeled = self
+            .e
+            .rules
+            .tito
+            .iter()
+            .any(|(selector, _)| selector.matches(name_refs()));
+        let mut result = if let Some(transform) = transform {
+            let mut value = Value::from_taint(args.all_taint());
+            value.taint.union(&callee_value.all());
+            self.apply_value_op(&value, Op::Transform(transform as u16))
+        } else if plans.is_empty() && modeled {
+            Value::default()
+        } else if plans.is_empty() {
+            self.unknown_call(&written, method, &args, &callee_value, line, &mut entries)
+        } else {
+            let mut result = Value::default();
+            for plan in &plans {
+                let value = self.apply_plan(plan, &args, line, &mut entries);
+                result.join(&value);
+            }
+            result
+        };
+        if untyped_receiver
+            && transform.is_none()
+            && !plans.is_empty()
+            && plans.iter().all(|plan| matches!(plan.bind, Bind::Receiver))
+        {
+            // A method resolved without class evidence for its receiver is a
+            // guess, so the obscure argument-to-return flow is kept as well.
+            result.taint.union(&args.all_taint());
+        }
+        if modeled {
+            self.apply_tito_models(&names, &args, &plans, &mut result, line);
+        }
+
+        for &index in &self.e.call_sources {
+            let selector = &self.e.rules.sources[usize::from(index)];
+            if selector.selector.port != Port::Return
+                || !selector.selector.matches(name_refs())
+            {
+                continue;
+            }
+            let step = self.step(line, format!("source call {}", selector.selector.raw));
+            for (rule, partner) in &selector.uses {
+                result.taint.insert(
+                    Label::Real {
+                        rule: *rule,
+                        source: index,
+                        state: 0,
+                        partner: *partner,
+                    },
+                    witness_step(&None, &step),
+                );
+            }
+        }
+        for sanitizer in return_sanitizers {
+            result = self.apply_value_op(&result, Op::Sanitize(sanitizer));
+        }
+        if !return_sinks.is_empty() && !result.is_clean() {
+            let taint = result.all();
+            for sink in return_sinks {
+                let selector = &self.e.rules.sinks[usize::from(sink)];
+                let step = self.step(
+                    line,
+                    format!("reached result sink {}", selector.selector.raw),
+                );
+                for (rule, partner) in &selector.uses {
+                    entries.push(Entry {
+                        rule: *rule,
+                        partner: *partner,
+                        sink,
+                        position: RECEIVER - 1,
+                        taint: taint.clone(),
+                        ops: 0,
+                        mode: self.direct_mode(*rule),
+                        witness: witness_step(&None, &step),
+                    });
+                }
+            }
+        }
+        self.resolve_entries(line, entries);
+        result
+    }
+
+    fn apply_value_op(&self, value: &Value, op: Op) -> Value {
+        let apply = |taint: &Taint| {
+            let mut out = Taint::default();
+            for (label, witness) in &taint.0 {
+                let label = match *label {
+                    Label::Param { index, path, ops } => Some(Label::Param {
+                        index,
+                        path,
+                        ops: self.e.interner.borrow_mut().push(ops, op),
+                    }),
+                    real => self.e.apply_op(real, op),
+                };
+                if let Some(label) = label {
+                    out.insert(label, witness.clone());
+                }
+            }
+            out
+        };
+        Value {
+            taint: apply(&value.taint),
+            fields: value
+                .fields
+                .iter()
+                .map(|(field, taint)| (field.clone(), apply(taint)))
+                .collect(),
+            types: value.types.clone(),
+            callables: value.callables.clone(),
+        }
+    }
+
+    /// Applies declared taint-in-taint-out models that match this call.
+    fn apply_tito_models(
+        &mut self,
+        names: &[String],
+        args: &CallArgs,
+        plans: &[Plan],
+        result: &mut Value,
+        line: u32,
+    ) {
+        for (selector, to) in &self.e.rules.tito {
+            if !selector.matches(names.iter().map(String::as_str)) {
+                continue;
+            }
+            let mut taint = Taint::default();
+            for position in self.port_positions(&selector.port, args, plans) {
+                if let Some(arg) = args.at(position) {
+                    taint.union(&arg.value.all());
+                }
+            }
+            if taint.is_empty() {
+                continue;
+            }
+            if *to == Port::Return {
+                result.taint.union(&taint);
+                continue;
+            }
+            if matches!(to, Port::Name(name) if name == "self")
+                && plans
+                    .iter()
+                    .any(|plan| matches!(plan.bind, Bind::Constructor(_)))
+            {
+                // Updating a constructor's receiver updates the new object.
+                result.taint.union(&taint);
+                continue;
+            }
+            for position in self.port_positions(to, args, plans) {
+                if let Some(key) = args.at(position).and_then(|arg| arg.key.clone()) {
+                    self.bind_key(&key, Value::from_taint(taint.clone()), line, false);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plans(
+        &mut self,
+        written: &str,
+        method: Option<&'a str>,
+        receiver_node: Option<Node<'a>>,
+        is_super: bool,
+        args: &CallArgs,
+        callee_value: &Value,
+        mut targets: Vec<CallableId>,
+    ) -> Vec<Plan> {
+        let mut plans: Vec<Plan> = callee_value
+            .callables
+            .iter()
+            .map(|callee| Plan {
+                callee: callee.clone(),
+                bind: Bind::Plain,
+            })
+            .collect();
+        let receiver_types = args
+            .receiver
+            .as_ref()
+            .map(|receiver| receiver.value.types.clone())
+            .unwrap_or_default();
+        let receiver_is_class = receiver_node.is_some_and(|node| {
+            node.kind() == "identifier"
+                && self.e.classes.contains(self.text(node))
+                && !self.env_has_root(self.text(node))
+        }) || (!receiver_types.is_empty()
+            && receiver_types.iter().all(|kind| is_class_object(kind)));
+        if let Some(method) = method {
+            let mut typed: Vec<CallableId> = Vec::new();
+            for kind in &receiver_types {
+                if !self.e.classes.contains(kind) {
+                    continue;
+                }
+                for id in self.e.classes.dispatch(kind, method, false) {
+                    if !typed.contains(&id) {
+                        typed.push(id);
+                    }
+                }
+            }
+            if is_super {
+                if targets.is_empty()
+                    && let Some(class) = &self.class
+                    && let Some(info) = self.e.classes.classes.get(&**class)
+                {
+                    targets.extend(
+                        info.bases
+                            .iter()
+                            .find_map(|base| self.e.classes.resolve(base, method)),
+                    );
+                }
+            } else if !typed.is_empty() {
+                // Class evidence replaces name-based method resolution.
+                targets.retain(|target| {
+                    !self
+                        .e
+                        .functions
+                        .get(target)
+                        .is_some_and(|function| function.class.is_some())
+                });
+                targets.extend(typed);
+            } else if receiver_is_class {
+                if targets.is_empty()
+                    && let Some(id) = receiver_node
+                        .and_then(|node| self.e.classes.resolve(self.text(node), method))
+                {
+                    targets.push(id);
+                }
+            } else {
+                let mut extra = Vec::new();
+                for target in &targets {
+                    if let Some(function) = self.e.functions.get(target)
+                        && let Some(class) = &function.class
+                    {
+                        extra.extend(self.e.classes.overrides(class, method, false));
+                    }
+                }
+                targets.extend(extra);
+            }
+        } else if targets.is_empty() && callee_value.callables.is_empty() {
+            // A class name or a class object called as a constructor.
+            let leaf = written.rsplit('.').next().unwrap_or(written);
+            let mut classes: Vec<&str> = Vec::new();
+            if self.e.classes.contains(leaf) {
+                classes.push(leaf);
+            }
+            classes.extend(
+                callee_value
+                    .types
+                    .iter()
+                    .filter(|kind| is_class_object(kind))
+                    .map(|kind| class_name(kind)),
+            );
+            for class in classes {
+                if let Some(init) = self.e.classes.resolve(class, "__init__")
+                    && !targets.contains(&init)
+                {
+                    targets.push(init);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        targets.retain(|target| seen.insert(*target));
+        if targets.len() > MAX_DYNAMIC_TARGETS {
+            note(Cap::DynamicTargets);
+            targets.truncate(MAX_DYNAMIC_TARGETS);
+        }
+        let leaf = written.rsplit('.').next().unwrap_or(written);
+        for target in targets {
+            if plans
+                .iter()
+                .any(|plan| plan.callee.target == Target::Function(target))
+            {
+                continue;
+            }
+            let bind = self.classify(target, leaf, method, receiver_is_class);
+            plans.push(Plan {
+                callee: Callee::function(target),
+                bind,
+            });
+        }
+        plans
+    }
+
+    fn classify(
+        &self,
+        target: CallableId,
+        leaf: &str,
+        method: Option<&str>,
+        receiver_is_class: bool,
+    ) -> Bind {
+        let Some(callable) = self.e.graph.callables.get(&target) else {
+            return Bind::Plain;
+        };
+        let function = self.e.functions.get(&target);
+        if callable.simple_name == "__init__" && method != Some("__init__") {
+            let class = if self.e.classes.contains(leaf) {
+                leaf.to_string()
+            } else {
+                function
+                    .and_then(|function| function.class.clone())
+                    .unwrap_or_else(|| leaf.to_string())
+            };
+            return Bind::Constructor(Rc::from(class));
+        }
+        let Some(function) = function else {
+            return if method.is_some()
+                && callable.kind == cgg_core::graph::CallableKind::Method
+                && !receiver_is_class
+            {
+                Bind::Receiver
+            } else {
+                Bind::Plain
+            };
+        };
+        if !is_method(function) || method.is_none() {
+            return Bind::Plain;
+        }
+        if receiver_is_class && !is_classmethod(function) {
+            return Bind::Plain;
+        }
+        Bind::Receiver
+    }
+
+    fn plan_specs(&self, plan: &Plan) -> Option<(Vec<ParamSpec>, usize)> {
+        let Target::Function(id) = plan.callee.target else {
+            return None;
+        };
+        let offset =
+            usize::from(matches!(plan.bind, Bind::Receiver | Bind::Constructor(_)));
+        match self.e.functions.get(&id) {
+            Some(function) => Some((function.specs.clone(), offset)),
+            None => {
+                let callable = self.e.graph.callables.get(&id)?;
+                let specs = signature_specs(callable);
+                let offset =
+                    offset.min(usize::from(specs.first().is_some_and(|spec| {
+                        matches!(spec.name.as_str(), "self" | "cls")
+                    })));
+                Some((specs, offset))
+            }
+        }
+    }
+
+    /// Argument positions a port selects. Beyond the explicit arguments, a
+    /// `*iterable` of unknown length fills any later index and a `**mapping`
+    /// may supply any parameter.
+    fn port_positions(&self, port: &Port, args: &CallArgs, plans: &[Plan]) -> Vec<usize> {
+        let mut out = self.explicit_port_positions(port, args, plans);
+        match port {
+            Port::Return => {}
+            Port::Any => out.extend(args.dsplat.as_ref().map(|_| DSPLAT)),
+            Port::Index(index) if out.is_empty() => match args.splat {
+                Some(splat) if *index >= splat => out.push(splat),
+                _ => out.extend(args.dsplat.as_ref().map(|_| DSPLAT)),
+            },
+            Port::Name(_) if out.is_empty() => {
+                out.extend(args.dsplat.as_ref().map(|_| DSPLAT));
+            }
+            Port::Index(_) | Port::Name(_) => {}
+        }
+        out
+    }
+
+    fn explicit_port_positions(
+        &self,
+        port: &Port,
+        args: &CallArgs,
+        plans: &[Plan],
+    ) -> Vec<usize> {
+        let keyword_positions =
+            || (0..args.keywords.len()).map(|index| KEYWORD_BASE + index);
+        match port {
+            Port::Return => Vec::new(),
+            Port::Any => (0..args.positional.len())
+                .chain(keyword_positions())
+                .collect(),
+            Port::Index(index) => {
+                let mut out = Vec::new();
+                for plan in plans {
+                    let Some((specs, offset)) = self.plan_specs(plan) else {
+                        continue;
+                    };
+                    let Some(spec) = specs.get(index + offset) else {
+                        continue;
+                    };
+                    if spec.kind == ParamKind::VarArgs {
+                        out.extend(*index..args.positional.len());
+                    }
+                    if let Some(keyword) = args
+                        .keywords
+                        .iter()
+                        .position(|(name, _)| *name == spec.name)
+                    {
+                        out.push(KEYWORD_BASE + keyword);
+                    }
+                    break;
+                }
+                if *index < args.positional.len() && !out.contains(index) {
+                    out.push(*index);
+                }
+                out
+            }
+            Port::Name(name) => {
+                if let Some(keyword) = args
+                    .keywords
+                    .iter()
+                    .position(|(keyword, _)| keyword == name)
+                {
+                    return vec![KEYWORD_BASE + keyword];
+                }
+                for plan in plans {
+                    let Some((specs, offset)) = self.plan_specs(plan) else {
+                        continue;
+                    };
+                    let Some(position) = specs.iter().position(|spec| spec.name == *name)
+                    else {
+                        continue;
+                    };
+                    return match specs[position].kind {
+                        ParamKind::VarArgs => (position.saturating_sub(offset)
+                            ..args.positional.len())
+                            .collect(),
+                        ParamKind::KwArgs => args
+                            .keywords
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, (keyword, _))| {
+                                !specs.iter().any(|spec| spec.name == *keyword)
+                            })
+                            .map(|(index, _)| KEYWORD_BASE + index)
+                            .collect(),
+                        ParamKind::Normal => match position.checked_sub(offset) {
+                            Some(argument) if argument < args.positional.len() => {
+                                vec![argument]
+                            }
+                            Some(_) => Vec::new(),
+                            None if args.receiver.is_some() => vec![RECEIVER],
+                            None => Vec::new(),
+                        },
+                    };
+                }
+                if name == "self" && args.receiver.is_some() {
+                    vec![RECEIVER]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    fn apply_plan(
+        &mut self,
+        plan: &Plan,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Value {
+        match &plan.bind {
+            Bind::Constructor(class) => {
+                let temp = self.e.temp.get();
+                self.e.temp.set(temp + 1);
+                let key = format!("$new{temp}");
+                let mut fresh = Value::default();
+                if let Some(new) = self.e.classes.resolve(class, "__new__") {
+                    // `__new__` builds the object `__init__` then receives.
+                    let mut class_object = Value::default();
+                    class_object.add_type(Rc::from(format!("class:{class}")));
+                    let receiver = ArgVal {
+                        value: class_object,
+                        key: None,
+                        index: None,
+                    };
+                    let plain = CallArgs {
+                        receiver: None,
+                        ..args.clone()
+                    };
+                    fresh = self.invoke(
+                        &Callee::function(new),
+                        Some(receiver),
+                        &plain,
+                        line,
+                        entries,
+                    );
+                    fresh.types.clear();
+                    fresh.callables.clear();
+                }
+                fresh.add_type(class.clone());
+                self.bind_key(&key, fresh.clone(), line, true);
+                let receiver = ArgVal {
+                    value: fresh,
+                    key: Some(key.clone()),
+                    index: None,
+                };
+                let plain = CallArgs {
+                    receiver: None,
+                    ..args.clone()
+                };
+                self.invoke(&plan.callee, Some(receiver), &plain, line, entries);
+                let mut object = self.lookup(&key).unwrap_or_default();
+                let doomed = root_keys(&self.env, &key);
+                for candidate in doomed {
+                    self.env.remove(&candidate);
+                    self.written.remove(&candidate);
+                }
+                object.add_type(class.clone());
+                if let Target::Function(id) = plan.callee.target {
+                    // A source modeled on `__init__`'s receiver taints the object.
+                    for (param, source) in
+                        self.e.param_sources.get(&id).into_iter().flatten()
+                    {
+                        if *param != 0 {
+                            continue;
+                        }
+                        let step = self.step(line, "modeled constructor source".into());
+                        for (rule, partner) in
+                            &self.e.rules.sources[usize::from(*source)].uses
+                        {
+                            object.taint.insert(
+                                Label::Real {
+                                    rule: *rule,
+                                    source: *source,
+                                    state: 0,
+                                    partner: *partner,
+                                },
+                                witness_step(&None, &step),
+                            );
+                        }
+                    }
+                }
+                object
+            }
+            Bind::Receiver => {
+                let receiver = args.receiver.clone();
+                let plain = CallArgs {
+                    receiver: None,
+                    ..args.clone()
+                };
+                self.invoke(&plan.callee, receiver, &plain, line, entries)
+            }
+            Bind::Plain => {
+                let plain = CallArgs {
+                    receiver: None,
+                    ..args.clone()
+                };
+                self.invoke(&plan.callee, None, &plain, line, entries)
+            }
+        }
+    }
+
+    /// The result of a call cgg cannot see into: every argument's taint, and
+    /// under `AWAIT` what the coroutines among the arguments would produce,
+    /// since such a callee may await them.
+    fn obscure(
+        &mut self,
+        receiver: Option<&ArgVal>,
+        positional: &[ArgVal],
+        args: &CallArgs,
+        line: u32,
+    ) -> Value {
+        let mut taint = Taint::default();
+        let values: Vec<&ArgVal> = args
+            .receiver
+            .iter()
+            .chain(receiver)
+            .chain(positional)
+            .chain(&args.positional)
+            .chain(args.keywords.iter().map(|(_, arg)| arg))
+            .chain(&args.dsplat)
+            .collect();
+        for arg in &values {
+            taint.union(&arg.value.all_with_pending());
+        }
+        let pending: Vec<Value> = values.iter().map(|arg| arg.value.clone()).collect();
+        let mut result = Value::from_taint(taint);
+        if let Some(awaiting) = self.awaiting(&pending, line) {
+            result.join(&awaiting);
+        }
+        result
+    }
+
+    /// What a callee that may await or iterate `values` returns: awaiting
+    /// it yields what they produce, and runs the coroutines among them again
+    /// for their full value (types and callables too).
+    fn awaiting(&mut self, values: &[Value], line: u32) -> Option<Value> {
+        let produced = self.pending_of(values, line)?;
+        let mut out = awaitable(produced);
+        for value in values {
+            for callee in &value.callables {
+                if callee.deferred == Some(Deferred::Coroutine) {
+                    out.add_callable(callee.clone());
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// What awaiting or iterating the coroutines and async generators among
+    /// `values` would produce.
+    fn pending_of(&mut self, values: &[Value], line: u32) -> Option<Value> {
+        let mut out: Option<Value> = None;
+        for value in values {
+            for kind in [Deferred::Coroutine, Deferred::AsyncGenerator] {
+                if let Some(produced) = self.run_deferred(value, kind, line) {
+                    match &mut out {
+                        Some(joined) => {
+                            joined.join(&produced);
+                        }
+                        None => out = Some(produced),
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Runs the deferred calls of `value` of `kind`: a coroutine's body when
+    /// it is awaited, an async generator's when it is iterated.
+    fn run_deferred(
+        &mut self,
+        value: &Value,
+        kind: Deferred,
+        line: u32,
+    ) -> Option<Value> {
+        let callees: Vec<Callee> = value
+            .callables
+            .iter()
+            .filter(|callee| callee.deferred == Some(kind))
+            .cloned()
+            .collect();
+        if callees.is_empty() {
+            return None;
+        }
+        let mut out = Value::default();
+        let mut entries = Vec::new();
+        for callee in callees {
+            let mut callee = callee.clone();
+            callee.receiver = callee
+                .receiver
+                .as_deref()
+                .map(|arg| Rc::new(self.held(arg)));
+            callee.bound =
+                Rc::new(callee.bound.iter().map(|arg| self.held(arg)).collect());
+            callee.bound_keywords = Rc::new(
+                callee
+                    .bound_keywords
+                    .iter()
+                    .map(|(name, arg)| (name.clone(), self.held(arg)))
+                    .collect(),
+            );
+            let args = CallArgs {
+                dsplat: callee.bound_dsplat.as_deref().map(|arg| self.held(arg)),
+                ..CallArgs::default()
+            };
+            let produced = self.invoke(&callee, None, &args, line, &mut entries);
+            out.join(&produced);
+        }
+        self.resolve_entries(line, entries);
+        Some(out)
+    }
+
+    /// What `await value` produces.
+    fn await_value(&mut self, value: &Value, line: u32) -> Value {
+        match self.run_deferred(value, Deferred::Coroutine, line) {
+            Some(mut result) => {
+                if value
+                    .fields
+                    .iter()
+                    .any(|(field, _)| field.starts_with(AWAIT))
+                {
+                    result.join(&awaited(value));
+                }
+                result
+            }
+            None => awaited(value),
+        }
+    }
+
+    fn invoke(
+        &mut self,
+        callee: &Callee,
+        receiver: Option<ArgVal>,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Value {
+        let receiver = callee.receiver.as_deref().cloned().or(receiver);
+        let mut positional: Vec<ArgVal> = callee.bound.iter().cloned().collect();
+        positional.extend(args.positional.iter().cloned());
+        let mut keywords: Vec<(String, ArgVal)> =
+            callee.bound_keywords.iter().cloned().collect();
+        keywords.extend(args.keywords.iter().cloned());
+        // The first unknown-length `*args` position in `positional`; a
+        // deferred call keeps the one it was made with.
+        let splat = args
+            .splat
+            .map(|splat| splat + callee.bound.len())
+            .or(callee.bound_splat);
+        match &callee.target {
+            Target::External(_) => {
+                self.obscure(receiver.as_ref(), &positional, args, line)
+            }
+            Target::Lambda { file, start, end } => {
+                if self.depth >= MAX_INLINE_DEPTH {
+                    note(Cap::InlineDepth);
+                    return self.obscure(receiver.as_ref(), &positional, args, line);
+                }
+                let Some(node) = self.node_at(*file, *start, *end) else {
+                    return Value::default();
+                };
+                let specs = node
+                    .child_by_field_name("parameters")
+                    .map(|parameters| param_specs(parameters, &self.e.files[file].source))
+                    .unwrap_or_default();
+                let mut bound = bind_args(
+                    &specs,
+                    receiver,
+                    &positional,
+                    &keywords,
+                    args.dsplat_value(),
+                    splat,
+                );
+                self.fill_defaults(&mut bound, &callee.defaults);
+                let name: Rc<str> = Rc::from(format!("{}.<lambda>", self.name));
+                self.inline_code(
+                    *file,
+                    node,
+                    None,
+                    &specs,
+                    name,
+                    bound,
+                    callee.captured.clone(),
+                    self.defined_here(&callee.target),
+                    line,
+                )
+            }
+            Target::Function(id) => {
+                let functions: &'a HashMap<CallableId, Function> = self.e.functions;
+                let Some(function) = functions.get(id) else {
+                    return self.obscure(receiver.as_ref(), &positional, args, line);
+                };
+                if !callee.raw
+                    && !function.decorators.is_empty()
+                    && self.depth >= MAX_INLINE_DEPTH
+                {
+                    // The call goes to the undecorated body: whatever the
+                    // decorators add is lost.
+                    note(Cap::InlineDepth);
+                }
+                if !callee.raw
+                    && !function.decorators.is_empty()
+                    && self.depth < MAX_INLINE_DEPTH
+                    && let Some(value) = self.invoke_decorated(
+                        function,
+                        receiver.clone(),
+                        &positional,
+                        &keywords,
+                        args,
+                        line,
+                        entries,
+                    )
+                {
+                    return value;
+                }
+                if function.stub {
+                    let value = self.obscure(receiver.as_ref(), &positional, args, line);
+                    if self
+                        .e
+                        .graph
+                        .callables
+                        .get(id)
+                        .is_some_and(|c| c.simple_name == "__init__")
+                        && let Some(key) =
+                            receiver.as_ref().and_then(|receiver| receiver.key.clone())
+                    {
+                        // An obscure constructor may store any argument on the object.
+                        let mut stored = Taint::default();
+                        for arg in &positional {
+                            stored.union(&arg.value.all());
+                        }
+                        for (_, arg) in &keywords {
+                            stored.union(&arg.value.all());
+                        }
+                        if !stored.is_empty() {
+                            self.bind_key(&key, Value::from_taint(stored), line, false);
+                        }
+                    }
+                    return value;
+                }
+                if callee.deferred.is_none()
+                    && let Some(kind) = self.async_kind(function)
+                {
+                    // Calling an `async def` only builds a coroutine (or an
+                    // async generator): its body, with every sink and
+                    // mutation in it, runs when it is awaited (or iterated).
+                    let mut deferred = callee.clone();
+                    deferred.deferred = Some(kind);
+                    // The coroutine holds its argument objects, not their
+                    // names: rebinding a name later does not change them.
+                    let mut held = 0;
+                    let mut hold = |frame: &mut Self, arg: &mut ArgVal| {
+                        if let Some(key) = arg.key.clone() {
+                            let cell = format!("{CELL_PREFIX}{line}:{held}");
+                            held += 1;
+                            if let Some(cell) = frame.hold_name(cell, &key) {
+                                arg.key = Some(cell);
+                            }
+                        }
+                    };
+                    let mut receiver = receiver;
+                    if let Some(arg) = &mut receiver {
+                        hold(self, arg);
+                    }
+                    for arg in &mut positional {
+                        hold(self, arg);
+                    }
+                    for (_, arg) in &mut keywords {
+                        hold(self, arg);
+                    }
+                    let mut dsplat = args.dsplat.clone();
+                    if let Some(arg) = &mut dsplat {
+                        hold(self, arg);
+                    }
+                    deferred.receiver = receiver.map(Rc::new);
+                    deferred.bound = Rc::new(positional);
+                    deferred.bound_keywords = Rc::new(keywords);
+                    deferred.bound_dsplat = dsplat.map(Rc::new);
+                    deferred.bound_splat = splat;
+                    let mut value = Value::default();
+                    value.add_type(Rc::from(match kind {
+                        Deferred::Coroutine => "coroutine",
+                        Deferred::AsyncGenerator => "async_generator",
+                    }));
+                    value.add_callable(deferred);
+                    return value;
+                }
+                let mut bound = bind_args(
+                    &function.specs,
+                    receiver,
+                    &positional,
+                    &keywords,
+                    args.dsplat_value(),
+                    splat,
+                );
+                self.fill_defaults(&mut bound, &callee.defaults);
+                let nested_here =
+                    function.parent.is_some() && function.parent == self.function;
+                let higher_order = bound
+                    .iter()
+                    .flatten()
+                    .any(|arg| !arg.value.callables.is_empty());
+                let recursive = self.stack.contains(id);
+                let inlined = callee.captured.is_some() || nested_here || higher_order;
+                if inlined && !recursive && self.depth >= MAX_INLINE_DEPTH {
+                    // The summary stands in for an inlining that would have
+                    // seen the caller's bindings and callable arguments.
+                    note(Cap::InlineDepth);
+                }
+                if !inlined || recursive || self.depth >= MAX_INLINE_DEPTH {
+                    return self.apply_summary(*id, &bound, line, entries);
+                }
+                let Some(node) = exact_node(
+                    &self.e.files[&function.file].tree,
+                    function.start,
+                    function.end,
+                ) else {
+                    return Value::default();
+                };
+                // In its defining frame a closure sees the current values.
+                let live = nested_here;
+                let name = self.e.frame_name(*id);
+                self.inline_code(
+                    function.file,
+                    node,
+                    Some(function),
+                    &function.specs,
+                    name,
+                    bound,
+                    callee.captured.clone(),
+                    live,
+                    line,
+                )
+            }
+        }
+    }
+
+    /// `Some` for an `async def`: a coroutine, or an async generator when its
+    /// body yields.
+    fn async_kind(&self, function: &Function) -> Option<Deferred> {
+        if let Some(known) = self.e.coroutines.borrow().get(&function.id) {
+            return *known;
+        }
+        let known = exact_node(
+            &self.e.files[&function.file].tree,
+            function.start,
+            function.end,
+        )
+        .filter(|node| {
+            node.kind() == "function_definition"
+                && node.child(0).is_some_and(|first| first.kind() == "async")
+        })
+        .map(|node| {
+            let mut generator = false;
+            scan_unit(node, false, &mut |inner| {
+                generator |= inner.kind() == "yield";
+            });
+            if generator {
+                Deferred::AsyncGenerator
+            } else {
+                Deferred::Coroutine
+            }
+        });
+        self.e.coroutines.borrow_mut().insert(function.id, known);
+        known
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invoke_decorated(
+        &mut self,
+        function: &'a Function,
+        receiver: Option<ArgVal>,
+        positional: &[ArgVal],
+        keywords: &[(String, ArgVal)],
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Option<Value> {
+        let mut wrapped = Value::default();
+        let mut raw = Callee::function(function.id);
+        raw.raw = true;
+        wrapped.add_callable(raw);
+        let mut applied = false;
+        for decorator in function.decorators.iter().rev() {
+            let Some(decorator_value) = self.decorator_value(function.file, decorator)
+            else {
+                continue;
+            };
+            if decorator_value.callables.is_empty() {
+                continue;
+            }
+            let call_args = CallArgs {
+                positional: vec![ArgVal {
+                    value: wrapped.clone(),
+                    key: None,
+                    index: None,
+                }],
+                ..CallArgs::default()
+            };
+            let result = self.call_value(&decorator_value, &call_args, line, entries);
+            if !result.callables.is_empty() {
+                wrapped = result;
+                applied = true;
+            }
+        }
+        if !applied {
+            return None;
+        }
+        let mut all_positional = Vec::with_capacity(positional.len() + 1);
+        all_positional.extend(receiver);
+        all_positional.extend(positional.iter().cloned());
+        // The call's own positional arguments end `all_positional`.
+        let offset = all_positional.len() - args.positional.len();
+        let call_args = CallArgs {
+            receiver: None,
+            positional: all_positional,
+            keywords: keywords.to_vec(),
+            dsplat: args.dsplat.clone(),
+            splat: args.splat.map(|splat| splat + offset),
+        };
+        Some(self.call_value(&wrapped, &call_args, line, entries))
+    }
+
+    fn decorator_value(&mut self, file: FileId, decorator: &Decorator) -> Option<Value> {
+        let head = decorator.text.split('(').next().unwrap_or("").trim();
+        let targets = self.e.resolve_reference(file, head);
+        if targets.is_empty() {
+            return None;
+        }
+        if !decorator.text.contains('(') {
+            let mut value = Value::default();
+            for id in targets.iter() {
+                value.add_callable(Callee::function(*id));
+            }
+            return Some(value);
+        }
+        let node = self.node_at(file, decorator.start, decorator.end)?;
+        let module = self.e.modules.get(&file)?;
+        let name: Rc<str> = Rc::from(format!("{}.$toplevel", module.name));
+        let mut frame = Frame::new(self.e, self.unit, file, name, None, self.depth + 1);
+        frame.stack = self.stack.clone();
+        let value = frame.eval(node);
+        for hit in frame.out.hits {
+            self.out.add_hit(hit);
+        }
+        Some(value)
+    }
+
+    fn call_value(
+        &mut self,
+        value: &Value,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Value {
+        let mut result = Value::default();
+        for callee in value.callables.clone() {
+            let returned = self.invoke(&callee, None, args, line, entries);
+            result.join(&returned);
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn inline_code(
+        &mut self,
+        file: FileId,
+        node: Node<'a>,
+        function: Option<&'a Function>,
+        specs: &[ParamSpec],
+        name: Rc<str>,
+        bound: Vec<Option<ArgVal>>,
+        captured: Option<Rc<Env>>,
+        live: bool,
+        line: u32,
+    ) -> Value {
+        let mut child = Frame::new(
+            self.e,
+            self.unit,
+            file,
+            name.clone(),
+            function.map(|function| function.id),
+            self.depth + 1,
+        );
+        if function.is_none() {
+            child.class = self.class.clone();
+            child.function = self.function;
+            child.edges = self.edges;
+        }
+        child.stack = self.stack.clone();
+        child.site = Some(
+            self.site
+                .clone()
+                .unwrap_or_else(|| (self.name.clone(), self.path.clone(), line)),
+        );
+        if let Some(function) = function {
+            child.stack.push(function.id);
+        }
+        child.env = if live {
+            self.env.clone()
+        } else if let Some(env) = &captured {
+            self.sync_capture(env)
+        } else {
+            Env::new()
+        };
+        let mut supplied = vec![false; specs.len()];
+        for (index, spec) in specs.iter().enumerate() {
+            detach_root(&mut child.env, &spec.name);
+            child.env.remove(&spec.name);
+            let doomed: Vec<String> = below(&child.env, &spec.name)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in doomed {
+                child.env.remove(&key);
+            }
+            if let Some(Some(arg)) = bound.get(index) {
+                supplied[index] = true;
+                let step =
+                    self.step(line, format!("passed to {name} parameter #{index}"));
+                let mut value = arg.value.with_step(&step);
+                if let Some(annotation) = &spec.annotation {
+                    for kind in child.annotation_types(annotation) {
+                        value.add_type(kind);
+                    }
+                }
+                child.bind_key(&spec.name, value, line, true);
+            } else {
+                child.env.insert(spec.name.clone(), Slot::default());
+            }
+        }
+        // Which caller objects the parameters hold: a closure from the caller
+        // that runs in this callee sees the callee's view of them.
+        child.origins = specs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, spec)| {
+                let key = bound.get(index)?.as_ref()?.key.as_ref()?;
+                (!key.contains(['.', '['])).then(|| (spec.name.clone(), key.clone()))
+            })
+            .collect();
+        if let Some(function) = function {
+            child.seed_defaults(function, &supplied);
+        }
+        child.written.clear();
+        child.assigned.clear();
+        child.run_body(node);
+
+        for hit in std::mem::take(&mut child.out.hits) {
+            self.out.add_hit(hit);
+        }
+        let written: Vec<String> = child.written.iter().cloned().collect();
+        for (index, spec) in specs.iter().enumerate() {
+            let Some(Some(arg)) = bound.get(index) else {
+                continue;
+            };
+            let Some(key) = &arg.key else {
+                continue;
+            };
+            for candidate in &written {
+                let (root, suffix) = access_root_and_suffix(candidate);
+                if root != spec.name || suffix.is_empty() {
+                    continue;
+                }
+                if let Some(value) = child.lookup(candidate) {
+                    self.bind_key(&format!("{key}{suffix}"), value, line, false);
+                }
+            }
+        }
+        if live {
+            for candidate in &written {
+                let (root, suffix) = access_root_and_suffix(candidate);
+                let parameter = specs.iter().any(|spec| spec.name == root);
+                let write_back = child.nonlocals.contains(root)
+                    || (!suffix.is_empty()
+                        && !parameter
+                        && !child.assigned.contains(root)
+                        && self.env_has_root(root));
+                if write_back && let Some(value) = child.lookup(candidate) {
+                    self.bind_key(
+                        candidate,
+                        value,
+                        line,
+                        !suffix.is_empty() && child.nonlocals.contains(root),
+                    );
+                }
+            }
+        }
+        if !live && let Some(original) = &captured {
+            // A closure from another frame shares its cells with every
+            // closure captured alongside it: what it rebinds `nonlocal` or
+            // mutates through a free variable, they see next.
+            let mut updated: Option<Env> = None;
+            for candidate in &written {
+                let (root, suffix) = access_root_and_suffix(candidate);
+                let parameter = specs.iter().any(|spec| spec.name == root);
+                let shared = child.nonlocals.contains(root)
+                    || (!suffix.is_empty()
+                        && !parameter
+                        && !child.assigned.contains(root)
+                        && env_has_root(original, root));
+                if !shared {
+                    continue;
+                }
+                let Some(value) = child.lookup(candidate) else {
+                    continue;
+                };
+                put_value(
+                    updated.get_or_insert_with(|| (**original).clone()),
+                    candidate,
+                    &value,
+                );
+                if !suffix.is_empty() {
+                    for (param, key) in self.origins.clone() {
+                        if key == root {
+                            self.bind_key(
+                                &format!("{param}{suffix}"),
+                                value.clone(),
+                                line,
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(env) = updated {
+                let env = Rc::new(env);
+                for slot in self.env.values_mut() {
+                    for callee in &mut slot.callables {
+                        if callee
+                            .captured
+                            .as_ref()
+                            .is_some_and(|held| Rc::ptr_eq(held, original))
+                        {
+                            callee.captured = Some(env.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let returns = std::mem::take(&mut child.returns);
+        if returns.is_clean() {
+            returns
+        } else {
+            let step = self.step(line, format!("received return from {name}"));
+            returns.with_step(&step)
+        }
+    }
+
+    fn apply_summary(
+        &mut self,
+        id: CallableId,
+        bound: &[Option<ArgVal>],
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Value {
+        self.e.depend(self.unit, Dep::Summary(id));
+        let Some(summary) = self.e.summaries.borrow().get(&id).cloned() else {
+            return Value::default();
+        };
+        let name = self.e.qualified(id);
+        let mut steps_in: Vec<Option<Rc<StepData>>> = vec![None; bound.len()];
+        let mut step_in = |frame: &Frame<'e, 'a>, index: usize| -> Rc<StepData> {
+            steps_in[index]
+                .get_or_insert_with(|| {
+                    frame.step(line, format!("passed to {name} parameter #{index}"))
+                })
+                .clone()
+        };
+        let step_out = self.step(line, format!("received return from {name}"));
+
+        let mut result = Value::default();
+        let ret_taint = summary.ret.taint.clone();
+        let substituted = self.substitute(
+            &ret_taint,
+            bound,
+            &mut |frame, index| step_in(frame, index),
+            &step_out,
+            true,
+        );
+        result.join(&substituted);
+        for (field, taint) in &summary.ret.fields {
+            let substituted = self.substitute(
+                taint,
+                bound,
+                &mut |frame, index| step_in(frame, index),
+                &step_out,
+                false,
+            );
+            result.field_mut(field).union(&substituted.all());
+        }
+        for kind in &summary.ret.types {
+            result.add_type(kind.clone());
+        }
+        for callee in &summary.ret.callables {
+            let callee = self.substitute_callee(
+                callee,
+                bound,
+                &mut |frame, index| step_in(frame, index),
+                &step_out,
+            );
+            result.add_callable(callee);
+        }
+
+        let receiver_method = self.e.functions.get(&id).is_some_and(is_method);
+        let mutation_step = |frame: &Self, param: u16| {
+            let target = if param == 0 && receiver_method {
+                "receiver"
+            } else {
+                "argument"
+            };
+            frame.step(line, format!("mutated {target} through {name}"))
+        };
+        for (param, suffix, taint) in &summary.mutations {
+            let Some(Some(arg)) = bound.get(usize::from(*param)) else {
+                continue;
+            };
+            let Some(key) = arg.key.clone() else {
+                continue;
+            };
+            let step = mutation_step(self, *param);
+            let value = self.substitute(
+                taint,
+                bound,
+                &mut |frame, index| step_in(frame, index),
+                &step,
+                false,
+            );
+            if !value.is_clean() {
+                self.bind_key(
+                    &format!("{key}{suffix}"),
+                    Value::from_taint(value.all()),
+                    line,
+                    false,
+                );
+            }
+        }
+
+        for hit in &summary.hits {
+            let index = usize::from(hit.key.param);
+            let Some(Some(arg)) = bound.get(index) else {
+                continue;
+            };
+            let taint = self.project(&arg.value, hit.key.path);
+            if taint.is_empty() {
+                continue;
+            }
+            let step = step_in(self, index);
+            let mode = match hit.key.mode {
+                Mode::Partial(group) => {
+                    Mode::Partial(self.e.group(Unit::Function(id), 0, group))
+                }
+                other => other,
+            };
+            entries.push(Entry {
+                rule: hit.key.rule,
+                partner: hit.key.partner,
+                sink: hit.key.sink,
+                position: index,
+                taint: taint.with_step(&step),
+                ops: hit.key.ops,
+                mode,
+                witness: hit.witness.clone(),
+            });
+        }
+        result
+    }
+
+    fn substitute(
+        &mut self,
+        taint: &Taint,
+        bound: &[Option<ArgVal>],
+        step_in: &mut dyn FnMut(&Frame<'e, 'a>, usize) -> Rc<StepData>,
+        step_out: &Rc<StepData>,
+        whole: bool,
+    ) -> Value {
+        let mut out = Value::default();
+        for (label, witness) in &taint.0 {
+            match *label {
+                Label::Real { .. } => {
+                    out.taint.insert(*label, witness_step(witness, step_out));
+                }
+                Label::Param { index, path, ops } => {
+                    let Some(Some(arg)) = bound.get(usize::from(index)) else {
+                        continue;
+                    };
+                    let step = step_in(self, usize::from(index));
+                    let suffix = witness_step(&witness_concat(&None, witness), step_out);
+                    let prefix_step =
+                        |w: &Witness| witness_concat(&witness_step(w, &step), &suffix);
+                    if path == 0 && ops == 0 && whole {
+                        for (inner, inner_witness) in &arg.value.taint.0 {
+                            out.taint.insert(*inner, prefix_step(inner_witness));
+                        }
+                        for (field, field_taint) in &arg.value.fields {
+                            let target = out.field_mut(field);
+                            for (inner, inner_witness) in &field_taint.0 {
+                                target.insert(*inner, prefix_step(inner_witness));
+                            }
+                        }
+                        for kind in &arg.value.types {
+                            out.add_type(kind.clone());
+                        }
+                        for callee in &arg.value.callables {
+                            out.add_callable(callee.clone());
+                        }
+                        continue;
+                    }
+                    let projected = self.project(&arg.value, path);
+                    for (inner, inner_witness) in &projected.0 {
+                        let composed = match *inner {
+                            Label::Param {
+                                index: inner_index,
+                                path: inner_path,
+                                ops: inner_ops,
+                            } => Some(Label::Param {
+                                index: inner_index,
+                                path: inner_path,
+                                ops: self.e.interner.borrow_mut().concat(inner_ops, ops),
+                            }),
+                            real => self.e.apply_ops(real, ops),
+                        };
+                        if let Some(composed) = composed {
+                            out.taint.insert(composed, prefix_step(inner_witness));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn substitute_callee(
+        &mut self,
+        callee: &Callee,
+        bound: &[Option<ArgVal>],
+        step_in: &mut dyn FnMut(&Frame<'e, 'a>, usize) -> Rc<StepData>,
+        step_out: &Rc<StepData>,
+    ) -> Callee {
+        let mut out = callee.clone();
+        if let Some(env) = &callee.captured {
+            let mut substituted = Env::new();
+            for (key, slot) in env.iter() {
+                let value = self.substitute(&slot.taint, bound, step_in, step_out, true);
+                let mut slot = slot.clone();
+                slot.taint = value.taint;
+                for callee in value.callables {
+                    slot.add_callable(callee);
+                }
+                substituted.insert(key.clone(), slot);
+                for (field, taint) in value.fields {
+                    substituted
+                        .entry(bound_path(&format!("{key}{field}")))
+                        .or_default()
+                        .taint
+                        .union(&taint);
+                }
+            }
+            out.captured = Some(Rc::new(substituted));
+        }
+        if let Some(receiver) = &callee.receiver {
+            let receiver = self.substitute_arg(receiver, bound, step_in, step_out);
+            out.receiver = Some(Rc::new(receiver));
+        }
+        if !callee.bound.is_empty() {
+            let values: Vec<ArgVal> = callee
+                .bound
+                .iter()
+                .map(|arg| self.substitute_arg(arg, bound, step_in, step_out))
+                .collect();
+            out.bound = Rc::new(values);
+        }
+        if !callee.bound_keywords.is_empty() {
+            let keywords: Vec<(String, ArgVal)> = callee
+                .bound_keywords
+                .iter()
+                .map(|(name, arg)| {
+                    (
+                        name.clone(),
+                        self.substitute_arg(arg, bound, step_in, step_out),
+                    )
+                })
+                .collect();
+            out.bound_keywords = Rc::new(keywords);
+        }
+        if let Some(dsplat) = &callee.bound_dsplat {
+            let dsplat = self.substitute_arg(dsplat, bound, step_in, step_out);
+            out.bound_dsplat = Some(Rc::new(dsplat));
+        }
+        if !callee.defaults.is_empty() {
+            let defaults: Vec<(usize, ArgVal)> = callee
+                .defaults
+                .iter()
+                .map(|(index, arg)| {
+                    (*index, self.substitute_arg(arg, bound, step_in, step_out))
+                })
+                .collect();
+            out.defaults = Rc::new(defaults);
+        }
+        out
+    }
+
+    /// An argument a callable value holds, in the caller's terms. Hidden
+    /// cell names belong to the callee's frame and are dropped.
+    fn substitute_arg(
+        &mut self,
+        arg: &ArgVal,
+        bound: &[Option<ArgVal>],
+        step_in: &mut dyn FnMut(&Frame<'e, 'a>, usize) -> Rc<StepData>,
+        step_out: &Rc<StepData>,
+    ) -> ArgVal {
+        let mut value = self.substitute(&arg.value.taint, bound, step_in, step_out, true);
+        for (field, taint) in &arg.value.fields {
+            let substituted = self.substitute(taint, bound, step_in, step_out, false);
+            value.field_mut(field).union(&substituted.all());
+        }
+        for kind in &arg.value.types {
+            value.add_type(kind.clone());
+        }
+        for callee in &arg.value.callables {
+            let callee = self.substitute_callee(callee, bound, step_in, step_out);
+            value.add_callable(callee);
+        }
+        ArgVal {
+            value,
+            key: None,
+            index: arg.index.clone(),
+        }
+    }
+
+    fn unknown_call(
+        &mut self,
+        written: &str,
+        method: Option<&'a str>,
+        args: &CallArgs,
+        callee_value: &Value,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Value {
+        let leaf = written.rsplit('.').next().unwrap_or(written);
+        let class = if self.e.classes.contains(leaf) {
+            Some(leaf)
+        } else {
+            callee_value
+                .types
+                .iter()
+                .find(|kind| is_class_object(kind))
+                .map(|kind| class_name(kind))
+        };
+        if method.is_none()
+            && callee_value.callables.is_empty()
+            && let Some(class) = class
+            && self.e.classes.contains(class)
+            && let Some(info) = self
+                .e
+                .classes
+                .mro(class)
+                .into_iter()
+                .map(|name| &self.e.classes.classes[name])
+                .find(|info| info.synthesized)
+                .or_else(|| self.e.classes.classes.get(class))
+        {
+            let mut object = Value::default();
+            object.add_type(Rc::from(class));
+            if info.typed_dict {
+                object.add_type(Rc::from("dict"));
+                for (name, arg) in &args.keywords {
+                    let field = format!("[\"{name}\"]");
+                    object.field_mut(&field).union(&arg.value.taint);
+                    for (sub, taint) in &arg.value.fields {
+                        object
+                            .field_mut(&bound_path(&format!("x{field}{sub}"))[1..])
+                            .union(taint);
+                    }
+                }
+                for arg in &args.positional {
+                    object.taint.union(&arg.value.taint);
+                    for (field, taint) in &arg.value.fields {
+                        object.field_mut(field).union(taint);
+                    }
+                }
+            } else if info.synthesized {
+                for (index, field) in info.fields.iter().enumerate() {
+                    let arg = args.positional.get(index).or_else(|| {
+                        args.keywords
+                            .iter()
+                            .find(|(name, _)| name == field)
+                            .map(|(_, arg)| arg)
+                    });
+                    if let Some(arg) = arg {
+                        let taint = arg.value.all();
+                        object.field_mut(&format!(".{field}")).union(&taint);
+                        // Named tuples alias each field to its index.
+                        object.field_mut(&indexed_field(index)).union(&taint);
+                        if !self.e.global_sinks.is_empty() && !taint.is_empty() {
+                            self.global_sink(
+                                &format!("{class}.{field}"),
+                                &arg.value,
+                                line,
+                            );
+                        }
+                    }
+                }
+            } else {
+                object.taint = args.all_taint();
+            }
+            return object;
+        }
+        if let (Some(method), Some(receiver)) = (method, args.receiver.as_ref())
+            && let Some(value) = self.container_call(method, receiver, args, line)
+        {
+            return value;
+        }
+        let mut result = Value::from_taint(args.all_taint());
+        result.taint.union(&callee_value.all());
+        let arg_values: Vec<Value> = args
+            .positional
+            .iter()
+            .chain(args.keywords.iter().map(|(_, arg)| arg))
+            .chain(&args.dsplat)
+            .map(|arg| arg.value.clone())
+            .collect();
+        if let Some(awaiting) = self.awaiting(&arg_values, line) {
+            // Such a callee may await or iterate them: `await gather(...)`.
+            result.join(&awaiting);
+        }
+        let mut callables: Vec<Callee> = args
+            .positional
+            .iter()
+            .chain(args.keywords.iter().map(|(_, arg)| arg))
+            .flat_map(|arg| arg.value.callables.iter().cloned())
+            .filter(|callee| callee.deferred.is_none())
+            .collect();
+        if callables.len() > 4 {
+            note(Cap::Callables);
+            callables.truncate(4);
+        }
+        if !callables.is_empty() && self.depth >= MAX_INLINE_DEPTH {
+            // The callbacks would run inside the unknown callee, too deep to
+            // inline: what they return is lost.
+            note(Cap::InlineDepth);
+        } else if !callables.is_empty() {
+            let mut element = Value::default();
+            for arg in &args.positional {
+                if arg.value.callables.is_empty() {
+                    let item = self.element(&arg.value);
+                    element.join(&item);
+                    element.taint.union(&arg.value.taint);
+                }
+            }
+            let call_args = CallArgs {
+                positional: vec![ArgVal {
+                    value: element,
+                    key: None,
+                    index: None,
+                }],
+                ..CallArgs::default()
+            };
+            for callee in callables {
+                let returned = self.invoke(&callee, None, &call_args, line, entries);
+                result.field_mut("[*]").union(&returned.all());
+            }
+        }
+        result
+    }
+
+    fn container_call(
+        &mut self,
+        method: &str,
+        receiver: &ArgVal,
+        args: &CallArgs,
+        line: u32,
+    ) -> Option<Value> {
+        let first = args.positional.first();
+        let first_index = first.and_then(|arg| arg.index.clone());
+        match method {
+            "append" | "add" | "appendleft" | "insert" | "push" | "put" => {
+                let key = receiver.key.as_ref()?;
+                let value = args.positional.last()?;
+                self.bind_key(
+                    &format!("{key}[*]"),
+                    Value::from_taint(value.value.all()),
+                    line,
+                    false,
+                );
+                Some(Value::default())
+            }
+            "extend" => {
+                let key = receiver.key.as_ref()?;
+                let value = first?;
+                let element = self.element(&value.value);
+                self.bind_key(
+                    &format!("{key}[*]"),
+                    Value::from_taint(element.all()),
+                    line,
+                    false,
+                );
+                Some(Value::default())
+            }
+            "update" => {
+                // Like `dict.update`'s model: a mapping literal updates its keys;
+                // any other argument taints the whole receiver.
+                let key = receiver.key.as_ref()?;
+                if let Some(value) = first {
+                    if value.value.types.iter().any(|kind| &**kind == "dict") {
+                        for (field, taint) in &value.value.fields {
+                            self.bind_key(
+                                &format!("{key}{field}"),
+                                Value::from_taint(taint.clone()),
+                                line,
+                                false,
+                            );
+                        }
+                        if !value.value.taint.is_empty() {
+                            self.bind_key(
+                                &format!("{key}[*]"),
+                                Value::from_taint(value.value.taint.clone()),
+                                line,
+                                false,
+                            );
+                        }
+                    } else if !value.value.is_clean() {
+                        self.bind_key(
+                            key,
+                            Value::from_taint(value.value.all()),
+                            line,
+                            false,
+                        );
+                    }
+                }
+                for (name, value) in &args.keywords {
+                    self.bind_key(
+                        &format!("{key}[\"{name}\"]"),
+                        value.value.clone(),
+                        line,
+                        false,
+                    );
+                    if !value.value.is_clean() {
+                        self.bind_key(
+                            key,
+                            Value::from_taint(value.value.all()),
+                            line,
+                            false,
+                        );
+                    }
+                }
+                Some(Value::default())
+            }
+            "setdefault" => {
+                let key = receiver.key.as_ref()?;
+                let field = first_index.unwrap_or_else(|| "[*]".to_string());
+                if let Some(value) = args.positional.get(1) {
+                    self.bind_key(
+                        &format!("{key}{field}"),
+                        Value::from_taint(value.value.all()),
+                        line,
+                        false,
+                    );
+                }
+                let current = self.project_value(&receiver.value, &field);
+                Some(current)
+            }
+            "get" | "pop" => {
+                let mut value = match &first_index {
+                    Some(field) => self.project_value(&receiver.value, field),
+                    None => self.any_index(&receiver.value),
+                };
+                if let Some(default) = args.positional.get(1) {
+                    value.join(&default.value);
+                }
+                if method == "pop"
+                    && let (Some(key), Some(field)) = (&receiver.key, &first_index)
+                {
+                    self.bind_key(&format!("{key}{field}"), Value::default(), line, true);
+                }
+                Some(value)
+            }
+            "keys" => {
+                let mut value = Value::default();
+                let mut keys = receiver.value.taint.clone();
+                for (field, taint) in &receiver.value.fields {
+                    if field.starts_with("[**keys]") {
+                        keys.union(taint);
+                    }
+                }
+                value.field_mut("[*]").union(&keys);
+                Some(value)
+            }
+            "values" => {
+                let element = self.element(&Value {
+                    types: Vec::new(),
+                    ..receiver.value.clone()
+                });
+                let mut value = Value::default();
+                value.field_mut("[*]").union(&element.all());
+                Some(value)
+            }
+            "items" => {
+                let mut keys = receiver.value.taint.clone();
+                let mut values = receiver.value.taint.clone();
+                for (field, taint) in &receiver.value.fields {
+                    if field.starts_with("[**keys]") {
+                        keys.union(taint);
+                    } else if field.starts_with('[') {
+                        values.union(taint);
+                    }
+                }
+                let mut value = Value::default();
+                value.field_mut("[*][0]").union(&keys);
+                value.field_mut("[*][1]").union(&values);
+                Some(value)
+            }
+            "copy" => Some(receiver.value.clone()),
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn special_call(
+        &mut self,
+        written: &str,
+        method: Option<&'a str>,
+        receiver_node: Option<Node<'a>>,
+        args: &CallArgs,
+        graph_targets: &[CallableId],
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) -> Option<Value> {
+        let literal_rules =
+            !self.e.literal_sinks.is_empty() || !self.e.literal_sources.is_empty();
+        if method == Some("format")
+            && literal_rules
+            && let Some(receiver) = receiver_node
+            && matches!(receiver.kind(), "string" | "concatenated_string")
+        {
+            let mut parts = Vec::new();
+            self.string_parts(receiver, &mut parts, true);
+            let template = template_text(&parts);
+            for arg in &args.positional {
+                parts.push(Part::Value(arg.value.clone()));
+            }
+            for (_, arg) in &args.keywords {
+                parts.push(Part::Value(arg.value.clone()));
+            }
+            return Some(self.eval_template(parts, line, Some(template)));
+        }
+        if !graph_targets.is_empty() {
+            return None;
+        }
+        if method == Some("format")
+            && literal_rules
+            && let Some(receiver) = &args.receiver
+            && !receiver
+                .value
+                .types
+                .iter()
+                .any(|kind| self.e.classes.contains(kind))
+        {
+            // `str.format` on a string held in a variable.
+            let mut parts = vec![Part::Value(receiver.value.clone())];
+            let literal = |arg: &ArgVal| {
+                arg.index
+                    .as_deref()
+                    .and_then(|index| index.strip_prefix("[\"")?.strip_suffix("\"]"))
+                    .map(str::to_string)
+            };
+            for arg in args
+                .positional
+                .iter()
+                .chain(args.keywords.iter().map(|(_, arg)| arg))
+            {
+                parts.push(match literal(arg) {
+                    Some(text) => Part::Text(text),
+                    None => Part::Value(arg.value.clone()),
+                });
+            }
+            return Some(self.eval_parts(parts, line));
+        }
+        let leaf = written.rsplit('.').next().unwrap_or(written);
+        match written {
+            "partial" | "functools.partial" => {
+                let first = args.positional.first()?;
+                let mut value = Value::default();
+                for callee in &first.value.callables {
+                    let mut partial = callee.clone();
+                    let mut bound: Vec<ArgVal> = partial.bound.iter().cloned().collect();
+                    bound.extend(args.positional.iter().skip(1).cloned());
+                    let mut keywords: Vec<(String, ArgVal)> =
+                        partial.bound_keywords.iter().cloned().collect();
+                    keywords.extend(args.keywords.iter().cloned());
+                    partial.bound = Rc::new(bound);
+                    partial.bound_keywords = Rc::new(keywords);
+                    value.add_callable(partial);
+                }
+                if value.callables.is_empty() {
+                    value.taint = args.all_taint();
+                }
+                return Some(value);
+            }
+            "getattr" => {
+                let object = args.positional.first()?;
+                let name = args.positional.get(1)?.index.as_ref()?;
+                let name = name.strip_prefix("[\"")?.strip_suffix("\"]")?;
+                let mut value = match &object.key {
+                    Some(key) => {
+                        self.lookup(&format!("{key}.{name}")).unwrap_or_else(|| {
+                            self.project_value(&object.value, &format!(".{name}"))
+                        })
+                    }
+                    None => self.project_value(&object.value, &format!(".{name}")),
+                };
+                let mut getters = Vec::new();
+                for kind in &object.value.types {
+                    for method in self.e.classes.dispatch(kind, name, false) {
+                        if self.e.functions.get(&method).is_some_and(is_property) {
+                            if !getters.contains(&method) {
+                                getters.push(method);
+                            }
+                        } else {
+                            let mut callee = Callee::function(method);
+                            callee.receiver = Some(Rc::new(object.clone()));
+                            value.add_callable(callee);
+                        }
+                    }
+                }
+                for getter in getters {
+                    let returned = self.invoke(
+                        &Callee::function(getter),
+                        Some(object.clone()),
+                        &CallArgs::default(),
+                        line,
+                        entries,
+                    );
+                    value.join(&returned);
+                }
+                if let Some(default) = args.positional.get(2) {
+                    value.join(&default.value);
+                }
+                return Some(value);
+            }
+            "setattr" => {
+                let object = args.positional.first()?;
+                let name = args.positional.get(1)?.index.as_ref()?;
+                let name = name.strip_prefix("[\"")?.strip_suffix("\"]")?;
+                let value = args.positional.get(2)?;
+                if let Some(key) = &object.key {
+                    self.bind_key(
+                        &format!("{key}.{name}"),
+                        value.value.clone(),
+                        line,
+                        true,
+                    );
+                }
+                return Some(Value::default());
+            }
+            "type" if args.positional.len() == 1 => {
+                let mut value = Value::default();
+                for kind in &args.positional[0].value.types {
+                    if self.e.classes.contains(kind) {
+                        value.add_type(Rc::from(format!("class:{}", class_name(kind))));
+                    }
+                }
+                return Some(value);
+            }
+            "locals" | "vars" if args.positional.is_empty() => {
+                let mut value = Value::default();
+                value.add_type(Rc::from("dict"));
+                let roots: BTreeSet<String> = self
+                    .env
+                    .keys()
+                    .map(|key| access_root_and_suffix(key).0.to_string())
+                    .filter(|root| !root.starts_with('$'))
+                    .collect();
+                for root in roots {
+                    if let Some(local) = self.lookup(&root) {
+                        let taint = local.all();
+                        if !taint.is_empty() {
+                            value.field_mut(&format!("[\"{root}\"]")).union(&taint);
+                        }
+                    }
+                }
+                return Some(value);
+            }
+            "str" | "repr" | "format" | "ascii" => {
+                let first = args.positional.first()?;
+                if first.value.types.is_empty() {
+                    return None;
+                }
+                let methods: &[&str] = match written {
+                    "repr" | "ascii" => &["__repr__"],
+                    "format" => &["__format__", "__str__", "__repr__"],
+                    _ => &["__str__", "__repr__"],
+                };
+                return Some(self.stringify(first.value.clone(), methods, line));
+            }
+            _ => {}
+        }
+        if matches!(leaf, "Process" | "Thread")
+            && let Some((_, target)) =
+                args.keywords.iter().find(|(name, _)| name == "target")
+            && !target.value.callables.is_empty()
+        {
+            let mut call_args = CallArgs::default();
+            if let Some((_, tuple)) =
+                args.keywords.iter().find(|(name, _)| name == "args")
+            {
+                let mut index = 0;
+                while index < MAX_INDEXED {
+                    let field = format!("[{index}]");
+                    if !tuple
+                        .value
+                        .fields
+                        .iter()
+                        .any(|(candidate, _)| *candidate == field)
+                    {
+                        break;
+                    }
+                    let item = self.project_value(&tuple.value, &field);
+                    call_args.positional.push(ArgVal {
+                        value: item,
+                        key: None,
+                        index: None,
+                    });
+                    index += 1;
+                }
+                let covered = index;
+                if index == 0
+                    || tuple.value.fields.iter().any(|(field, _)| {
+                        let first = path_segments(field).first().copied().unwrap_or("");
+                        first.starts_with('[')
+                            && !first
+                                .strip_prefix('[')
+                                .and_then(|rest| rest.strip_suffix(']'))
+                                .and_then(|index| index.parse::<usize>().ok())
+                                .is_some_and(|index| index < covered)
+                    })
+                {
+                    // Arguments past the indexed ones (or all of them, when
+                    // none is indexed) arrive with unknown positions.
+                    let element = self.element(&tuple.value);
+                    call_args.splat = Some(call_args.positional.len());
+                    call_args.positional.push(ArgVal {
+                        value: element,
+                        key: None,
+                        index: None,
+                    });
+                }
+            }
+            if let Some((_, kwargs)) =
+                args.keywords.iter().find(|(name, _)| name == "kwargs")
+            {
+                call_args.dsplat = Some(ArgVal {
+                    value: kwargs.value.clone(),
+                    key: None,
+                    index: None,
+                });
+            }
+            let target = target.value.clone();
+            self.call_value(&target, &call_args, line, entries);
+            return Some(Value::default());
+        }
+        None
+    }
+
+    // -- sinks -------------------------------------------------------------
+
+    /// Reports a finding here, or at the outermost inlining call site when
+    /// the source entered this inlined body from its caller.
+    fn report(&self, rule: u16, label: Label, sink: u16, line: u32, witness: &Witness) {
+        if let Some((name, path, site_line)) = &self.site
+            && witness_root(witness).is_none_or(|(callable, _)| callable != self.name)
+        {
+            self.e
+                .report(rule, label, sink, name, path, *site_line, witness);
+        } else {
+            self.e
+                .report(rule, label, sink, &self.name, &self.path, line, witness);
+        }
+    }
+
+    fn resolve_entries(&mut self, line: u32, entries: Vec<Entry>) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut groups: BTreeMap<(u16, u32), [Vec<Side>; 2]> = BTreeMap::new();
+        for entry in entries {
+            let mut side = Side {
+                position: entry.position,
+                sink: entry.sink,
+                real: None,
+                pseudo: Vec::new(),
+            };
+            for (label, witness) in &entry.taint.0 {
+                match *label {
+                    Label::Real { rule, partner, .. } => {
+                        if rule != entry.rule || partner != entry.partner {
+                            continue;
+                        }
+                        let Some(label) = self.e.apply_ops(*label, entry.ops) else {
+                            continue;
+                        };
+                        if !self.e.complete(label) {
+                            continue;
+                        }
+                        let witness = witness_concat(witness, &entry.witness);
+                        match entry.mode {
+                            Mode::Full | Mode::Triggered => {
+                                self.report(rule, label, entry.sink, line, &witness)
+                            }
+                            Mode::Partial(_) => {
+                                if side.real.is_none() {
+                                    side.real = Some((label, witness));
+                                }
+                            }
+                        }
+                    }
+                    Label::Param { index, path, ops } => {
+                        let ops = self.e.interner.borrow_mut().concat(ops, entry.ops);
+                        let witness = witness_concat(witness, &entry.witness);
+                        match entry.mode {
+                            Mode::Full | Mode::Triggered => {
+                                self.out.add_hit(Hit {
+                                    key: HitKey {
+                                        param: index,
+                                        path,
+                                        ops,
+                                        rule: entry.rule,
+                                        sink: entry.sink,
+                                        partner: entry.partner,
+                                        mode: entry.mode,
+                                    },
+                                    witness,
+                                });
+                            }
+                            Mode::Partial(_) => {
+                                side.pseudo.push((index, path, ops, witness))
+                            }
+                        }
+                    }
+                }
+            }
+            if let Mode::Partial(group) = entry.mode
+                && (side.real.is_some() || !side.pseudo.is_empty())
+            {
+                groups.entry((entry.rule, group)).or_default()
+                    [usize::from(entry.partner)]
+                .push(side);
+            }
+        }
+        for ((rule, group), sides) in groups {
+            let [primary, partner] = &sides;
+            let mut reported = false;
+            'pairs: for left in primary {
+                let Some((label, left_witness)) = &left.real else {
+                    continue;
+                };
+                for right in partner {
+                    if right.position == left.position {
+                        continue;
+                    }
+                    if let Some((_, right_witness)) = &right.real {
+                        let witness = witness_concat(right_witness, left_witness);
+                        self.report(rule, *label, left.sink, line, &witness);
+                        reported = true;
+                        break 'pairs;
+                    }
+                }
+            }
+            if reported {
+                continue;
+            }
+            for (real_sides, pseudo_sides, pseudo_partner) in
+                [(primary, partner, true), (partner, primary, false)]
+            {
+                for left in real_sides {
+                    let Some((_, left_witness)) = &left.real else {
+                        continue;
+                    };
+                    for right in pseudo_sides {
+                        if right.position == left.position {
+                            continue;
+                        }
+                        for (index, path, ops, witness) in &right.pseudo {
+                            self.out.add_hit(Hit {
+                                key: HitKey {
+                                    param: *index,
+                                    path: *path,
+                                    ops: *ops,
+                                    rule,
+                                    sink: right.sink,
+                                    partner: pseudo_partner,
+                                    mode: Mode::Triggered,
+                                },
+                                witness: witness_concat(left_witness, witness),
+                            });
+                        }
+                    }
+                }
+            }
+            if primary.iter().any(|side| !side.pseudo.is_empty())
+                && partner.iter().any(|side| !side.pseudo.is_empty())
+            {
+                let fresh = self.e.group(self.unit, line, group);
+                for (position, sides) in [primary, partner].into_iter().enumerate() {
+                    for side in sides {
+                        for (index, path, ops, witness) in &side.pseudo {
+                            self.out.add_hit(Hit {
+                                key: HitKey {
+                                    param: *index,
+                                    path: *path,
+                                    ops: *ops,
+                                    rule,
+                                    sink: side.sink,
+                                    partner: position == 1,
+                                    mode: Mode::Partial(fresh),
+                                },
+                                witness: witness.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn bind_args(
+    specs: &[ParamSpec],
+    receiver: Option<ArgVal>,
+    positional: &[ArgVal],
+    keywords: &[(String, ArgVal)],
+    dsplat: Option<&Value>,
+    splat: Option<usize>,
+) -> Vec<Option<ArgVal>> {
+    let mut out: Vec<Option<ArgVal>> = vec![None; specs.len()];
+    let mut next = 0;
+    if let Some(receiver) = receiver {
+        if !specs.is_empty() {
+            out[0] = Some(receiver);
+        }
+        next = 1;
+    }
+    let first_free = next;
+    let mut extra = Vec::new();
+    let mut slot_of = Vec::with_capacity(positional.len());
+    for arg in positional {
+        match specs.get(next) {
+            Some(spec) if spec.kind == ParamKind::Normal => {
+                out[next] = Some(arg.clone());
+                slot_of.push(Some(next));
+                next += 1;
+            }
+            _ => {
+                extra.push(arg);
+                slot_of.push(None);
+            }
+        }
+    }
+    // Parameters a `*iterable` of unknown length only may fill: a keyword or
+    // `**mapping` argument may still supply them.
+    let mut maybe_splat = vec![false; specs.len()];
+    if let Some(splat) = splat
+        && let Some(element) = positional.get(splat)
+    {
+        // The splat may fill any later parameter, and the arguments written
+        // after it may land later than they appear.
+        for slot in slot_of.iter().skip(splat + 1).flatten() {
+            if let Some(arg) = out[*slot].as_mut() {
+                arg.value.join(&element.value);
+                arg.key = None;
+            }
+        }
+        for (index, spec) in specs.iter().enumerate().skip(next) {
+            if spec.kind == ParamKind::Normal && out[index].is_none() {
+                out[index] = Some(element.clone());
+                maybe_splat[index] = true;
+            }
+        }
+    }
+    if let Some(variadic) = specs
+        .iter()
+        .position(|spec| spec.kind == ParamKind::VarArgs)
+        && !extra.is_empty()
+    {
+        let mut value = Value::default();
+        value.add_type(Rc::from("tuple"));
+        for (index, arg) in extra.iter().enumerate() {
+            let field = if index < MAX_INDEXED {
+                format!("[{index}]")
+            } else {
+                note(Cap::Indexed);
+                "[*]".to_string()
+            };
+            value.field_mut(&field).union(&arg.value.all());
+        }
+        out[variadic] = Some(ArgVal {
+            value,
+            key: None,
+            index: None,
+        });
+    }
+    let mut rest = Value::default();
+    for (name, arg) in keywords {
+        match specs
+            .iter()
+            .position(|spec| spec.kind == ParamKind::Normal && spec.name == *name)
+        {
+            Some(index) => out[index] = Some(arg.clone()),
+            None => {
+                rest.field_mut(&format!("[\"{name}\"]"))
+                    .union(&arg.value.all());
+            }
+        }
+    }
+    if let Some(dsplat) = dsplat {
+        for (index, spec) in specs.iter().enumerate().skip(first_free) {
+            if spec.kind != ParamKind::Normal
+                || (out[index].is_some() && !maybe_splat[index])
+            {
+                continue;
+            }
+            let field = format!("[\"{}\"]", spec.name);
+            let mut taint = dsplat.taint.clone();
+            if let Some((_, field_taint)) = dsplat
+                .fields
+                .iter()
+                .find(|(candidate, _)| *candidate == field)
+            {
+                taint.union(field_taint);
+            }
+            if !taint.is_empty() {
+                let mut value = Value::from_taint(taint);
+                if let Some(splatted) = out[index].take() {
+                    value.join(&splatted.value);
+                }
+                out[index] = Some(ArgVal {
+                    value,
+                    key: None,
+                    index: None,
+                });
+            }
+        }
+        rest.join(dsplat);
+    }
+    if let Some(kwargs) = specs.iter().position(|spec| spec.kind == ParamKind::KwArgs)
+        && (!rest.is_clean() || !rest.fields.is_empty())
+    {
+        rest.add_type(Rc::from("dict"));
+        out[kwargs] = Some(ArgVal {
+            value: rest,
+            key: None,
+            index: None,
+        });
+    }
+    out
+}
