@@ -25,6 +25,18 @@ use crate::plugins::registrar;
 /// `ViewRef::kind` of a client call.
 pub const CALL_KIND: &str = "channel-call";
 
+/// `ViewRef::kind` of a server key a collector read off the source (a
+/// React Native module's `Module.method`, a Flutter handler's
+/// `channel#method`) rather than a framework entry's route: `name` is the
+/// key, `detail` its `protocol=` and `space=`, and the handler is the
+/// innermost callable holding `site_byte`, or, with `target=`, the
+/// callable whose qualified name ends in that path (`lang=` its
+/// language). With `framework=` (and `kind=`, a trust-kind slug) the
+/// linker also makes the handler an entry of that framework. Distinct
+/// from a queue consumer's `cgg_lang::queues::SERVE_KIND`, whose detail
+/// names its handler differently.
+pub const BRIDGE_SERVE_KIND: &str = "channel-bridge-serve";
+
 /// The protocols' client tables that apply to a file of `language`
 /// carrying `imports`, with source `src`: one of the table's import
 /// prefixes, or — for a table with none, whose every call names its
@@ -105,9 +117,12 @@ pub fn collect(
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        if is_call(node)
-            && let Some(verb) = verb_of(node, src)
-        {
+        let verb = if is_call(node) {
+            verb_of(node, src).map(str::to_string)
+        } else {
+            construction_verb(node, src)
+        };
+        if let Some(verb) = verb.as_deref() {
             for c in clients {
                 if let Some((_, space)) = c.calls.iter().find(|(v, _)| {
                     match v.rsplit_once('.') {
@@ -125,14 +140,45 @@ pub fn collect(
                         None => *v == verb,
                     }
                 }) {
+                    // The receiver path the verb is called through
+                    // (`this.bus` of `this.bus.emit`), empty when bare.
+                    let recv = callee_path(node, src)
+                        .and_then(|p| {
+                            p.strip_suffix(verb)
+                                .and_then(|h| h.strip_suffix('.'))
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_default();
+                    // An emitter's `emit` is a method: never a bare
+                    // function, nor Vue's `this.$emit`.
+                    if c.protocol == "event-emitter"
+                        && (recv.is_empty()
+                            || recv.ends_with('$')
+                            || recv.contains(['(', ')', '[', '"', '\'', '`']))
+                    {
+                        break;
+                    }
                     let key = match c.key {
-                        ChannelKeyArg::FirstString => registrar::string_arg_of(node, src)
+                        ChannelKeyArg::FirstString => first_arg_nameof(node, src)
+                            .or_else(|| registrar::string_arg_of(node, src))
                             .or_else(|| constant_key(node, src))
                             .unwrap_or_default(),
                         ChannelKeyArg::NameOrFirstString => key_of(node, src),
                         ChannelKeyArg::Receiver => {
                             receiver_key(node, src, verb).unwrap_or_default()
                         }
+                        ChannelKeyArg::Field(field) => {
+                            field_key(node, src, field).unwrap_or_default()
+                        }
+                        ChannelKeyArg::OwnerMember => {
+                            owner_member_key(node, src, verb).unwrap_or_default()
+                        }
+                        ChannelKeyArg::Keyed(k) => registrar::arguments_of(node)
+                            .and_then(|a| registrar::keyed_in(a, src, 0, &[k]))
+                            .or_else(|| registrar::string_arg_of(node, src))
+                            .or_else(|| constant_key(node, src))
+                            .unwrap_or_default(),
+                        ChannelKeyArg::ArgType => arg_type(node, src).unwrap_or_default(),
                     };
                     if valid_key(&key) {
                         out.push(ViewRef {
@@ -141,7 +187,7 @@ pub fn collect(
                             site_line: node.start_position().row as u32 + 1,
                             site_byte: node.start_byte() as u32,
                             detail: format!(
-                                "protocol={}\nspace={space}\ncall={verb}",
+                                "protocol={}\nspace={space}\ncall={verb}\nrecv={recv}",
                                 c.protocol
                             ),
                         });
@@ -155,6 +201,388 @@ pub fn collect(
         stack.extend(kids.into_iter().rev());
     }
     facts.view_refs.extend(out);
+}
+
+/// `new X` of a construction (`new InvokeCommand({…})`), matched by
+/// client tables writing the verb that way.
+fn construction_verb(node: Node, src: &[u8]) -> Option<String> {
+    let ty = match node.kind() {
+        "new_expression" => node.child_by_field_name("constructor")?,
+        "object_creation_expression" => node.child_by_field_name("type")?,
+        _ => return None,
+    };
+    let t = std::str::from_utf8(&src[ty.byte_range()]).ok()?;
+    let t = t.split('<').next().unwrap_or(t).trim();
+    let last = t.rsplit(['.', ':']).next()?;
+    (!last.is_empty()).then(|| format!("new {last}"))
+}
+
+/// `ViewRef::kind` of a Phoenix socket's topic route (`channel
+/// "room:*", AppWeb.RoomChannel`): the pattern, `module=` in the detail.
+pub const TOPIC_KIND: &str = "channel-topic";
+
+/// Whether a JS/TS file may hold a subscription-scoped client call
+/// ([`collect_realtime`]).
+pub fn realtime_applies(src: &[u8]) -> bool {
+    let has = |n: &[u8]| src.windows(n.len()).any(|w| w == n);
+    has(b"subscriptions.create")
+        || has(b".perform(")
+        || has(b".channel(")
+        || has(b"pushEvent")
+}
+
+/// A subscription a JS client opens: an ActionCable
+/// `consumer.subscriptions.create({ channel: "ChatChannel" }, …)` or a
+/// Phoenix `socket.channel("room:lobby", …)`.
+struct Subscription {
+    range: std::ops::Range<usize>,
+    /// The channel class (ActionCable) or topic (Phoenix).
+    name: String,
+    /// The variable or field it is stored in, last segment.
+    bound: Option<String>,
+}
+
+/// Client calls that name their server only through a subscription the
+/// same file opens, recorded as `channel-call` view refs:
+///
+/// - ActionCable: `subscription.perform("speak")` is key
+///   `ChatChannel#speak`, the channel being the subscription whose
+///   `create` call holds the `perform`, or that is stored in the
+///   receiver's name, or the file's only one; else (a subscription
+///   handed in from elsewhere) `#speak`.
+/// - Phoenix channels: `channel.push("new_msg")` on a variable bound to a
+///   `socket.channel("room:lobby")` of the file is key `#new_msg` with
+///   `topic=room:lobby` in the detail. Any other `push` is not read.
+/// - LiveView hooks: `this.pushEvent("inc")` / `pushEventTo(el, "inc")`
+///   is key `#inc`.
+pub fn collect_realtime(tree: &tree_sitter::Tree, src: &[u8], facts: &mut FileFacts) {
+    let mut calls = Vec::new();
+    let mut cursor = tree.root_node().walk();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if is_call(node) {
+            calls.push(node);
+        }
+        cursor.reset(node);
+        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
+        stack.extend(kids.into_iter().rev());
+    }
+    let mut cables = Vec::new();
+    let mut topics = Vec::new();
+    for &c in &calls {
+        let Some(path) = callee_path(c, src) else {
+            continue;
+        };
+        if path.ends_with("subscriptions.create") {
+            let name = registrar::arguments_of(c)
+                .and_then(|a| registrar::keyed_in(a, src, 0, &["channel"]))
+                .or_else(|| registrar::string_arg_of(c, src));
+            if let Some(name) = name.filter(|n| valid_key(n)) {
+                cables.push(Subscription {
+                    range: c.byte_range(),
+                    name,
+                    bound: bound_name(c, src),
+                });
+            }
+        } else if path.ends_with(".channel")
+            && let Some(topic) = registrar::string_arg_of(c, src).filter(|t| valid_key(t))
+        {
+            topics.push(Subscription {
+                range: c.byte_range(),
+                name: topic,
+                bound: bound_name(c, src),
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for &c in &calls {
+        let Some(verb) = verb_of(c, src) else {
+            continue;
+        };
+        let path = callee_path(c, src).unwrap_or_default();
+        let recv = path
+            .strip_suffix(verb)
+            .and_then(|h| h.strip_suffix('.'))
+            .unwrap_or("");
+        let recv_last = recv.rsplit('.').next().unwrap_or("");
+        let (protocol, key, topic) = match verb {
+            "perform" if !recv.is_empty() => {
+                let Some(action) = registrar::string_arg_of(c, src) else {
+                    continue;
+                };
+                let at = c.start_byte();
+                let channel = cables
+                    .iter()
+                    .filter(|s| s.range.start <= at && at < s.range.end)
+                    .min_by_key(|s| s.range.len())
+                    .or_else(|| {
+                        let named: Vec<_> = cables
+                            .iter()
+                            .filter(|s| s.bound.as_deref() == Some(recv_last))
+                            .collect();
+                        (named.len() == 1).then(|| named[0])
+                    })
+                    .or_else(|| (cables.len() == 1).then(|| &cables[0]))
+                    .map_or("", |s| s.name.as_str());
+                ("actioncable", format!("{channel}#{action}"), None)
+            }
+            // `subscription.send(data)` reaches the channel's `receive`.
+            "send" if !recv.is_empty() => {
+                let at = c.start_byte();
+                let Some(sub) = cables
+                    .iter()
+                    .find(|s| s.bound.as_deref() == Some(recv_last))
+                    .or_else(|| {
+                        cables
+                            .iter()
+                            .filter(|s| {
+                                recv == "this" && s.range.start <= at && at < s.range.end
+                            })
+                            .min_by_key(|s| s.range.len())
+                    })
+                else {
+                    continue;
+                };
+                ("actioncable", format!("{}#receive", sub.name), None)
+            }
+            "push" if !recv.is_empty() => {
+                let Some(sub) = topics
+                    .iter()
+                    .find(|s| s.bound.as_deref() == Some(recv_last))
+                else {
+                    continue;
+                };
+                let Some(event) = registrar::string_arg_of(c, src) else {
+                    continue;
+                };
+                (
+                    "phoenix-channel",
+                    format!("#{event}"),
+                    Some(sub.name.as_str()),
+                )
+            }
+            "pushEvent" | "pushEventTo" => {
+                let nth = usize::from(verb == "pushEventTo");
+                let Some(event) = nth_string_arg(c, src, nth) else {
+                    continue;
+                };
+                ("liveview", format!("#{event}"), None)
+            }
+            _ => continue,
+        };
+        if key.len() < 2 || !valid_key(&key) {
+            continue;
+        }
+        let mut detail = format!("protocol={protocol}\nspace=event\ncall={verb}");
+        if protocol == "actioncable" {
+            detail = format!("protocol={protocol}\nspace=action\ncall={verb}");
+        }
+        if let Some(t) = topic {
+            detail.push_str(&format!("\ntopic={t}"));
+        }
+        out.push(ViewRef {
+            kind: CALL_KIND.into(),
+            name: key,
+            site_line: c.start_position().row as u32 + 1,
+            site_byte: c.start_byte() as u32,
+            detail,
+        });
+    }
+    facts.view_refs.extend(out);
+}
+
+/// The `n`th string-literal argument of `call` (0-based), counting
+/// arguments, not only strings.
+fn nth_string_arg(call: Node, src: &[u8], n: usize) -> Option<String> {
+    let args = registrar::arguments_of(call)?;
+    let mut cursor = args.walk();
+    let arg = args.named_children(&mut cursor).nth(n)?;
+    registrar::string_within(arg, src)
+}
+
+/// The variable or field a call's value is stored in, last segment:
+/// `const chat = …`, `this.channel = …`, `{ chat: … }`.
+fn bound_name(call: Node, src: &[u8]) -> Option<String> {
+    let mut n = call;
+    // `await x`, `(x)`.
+    while let Some(p) = n.parent() {
+        if matches!(p.kind(), "await_expression" | "parenthesized_expression") {
+            n = p;
+        } else {
+            break;
+        }
+    }
+    let p = n.parent()?;
+    let target = match p.kind() {
+        "variable_declarator" => p.child_by_field_name("name")?,
+        "assignment_expression" => p.child_by_field_name("left")?,
+        "pair"
+        | "public_field_definition"
+        | "field_definition"
+        | "property_signature" => p
+            .child_by_field_name("key")
+            .or_else(|| p.child_by_field_name("name"))?,
+        _ => return None,
+    };
+    let text = target.utf8_text(src).ok()?;
+    let last = text.rsplit('.').next()?.trim();
+    (!last.is_empty()
+        && last
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
+    .then(|| last.to_string())
+}
+
+/// `phx-*` attributes whose value names a LiveView event.
+const PHX_EVENT_ATTRS: &[&str] = &[
+    "click",
+    "click-away",
+    "capture-click",
+    "submit",
+    "change",
+    "blur",
+    "focus",
+    "keydown",
+    "keyup",
+    "window-keydown",
+    "window-keyup",
+    "window-blur",
+    "window-focus",
+    "viewport-top",
+    "viewport-bottom",
+    "auto-recover",
+];
+
+/// Whether an Elixir file or template may hold LiveView bindings.
+pub fn phx_bindings_apply(src: &[u8]) -> bool {
+    let has = |n: &[u8]| src.windows(n.len()).any(|w| w == n);
+    has(b"phx-") || has(b"JS.push(")
+}
+
+/// LiveView events a template sends (`phx-click="inc"`, `phx-submit`,
+/// …, `JS.push("inc")`), read from the template's own text `raw` (a
+/// `.heex` file, or the `~H` sigils of an `.ex` file), recorded as
+/// `channel-call` view refs keyed `#inc` at the matching line of
+/// `converted`, the text the grammar parsed (line for line).
+pub fn collect_phx_bindings(raw: &[u8], converted: &[u8], facts: &mut FileFacts) {
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return;
+    };
+    let same = raw.len() == converted.len();
+    let mut line_starts = vec![0usize];
+    line_starts.extend(
+        converted
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .map(|(i, _)| i + 1),
+    );
+    let mut out = Vec::new();
+    let mut push = |at: usize, event: &str, how: &str| {
+        if !valid_key(event)
+            || !event
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.' | '/'))
+        {
+            return;
+        }
+        let line = text[..at].matches('\n').count();
+        let byte = if same {
+            at
+        } else {
+            line_starts.get(line).copied().unwrap_or(0)
+        };
+        out.push(ViewRef {
+            kind: CALL_KIND.into(),
+            name: format!("#{event}"),
+            site_line: line as u32 + 1,
+            site_byte: byte as u32,
+            detail: format!("protocol=liveview\nspace=event\ncall={how}\nscope=template"),
+        });
+    };
+    let mut from = 0;
+    while let Some(i) = text[from..].find("phx-").map(|i| i + from) {
+        from = i + 4;
+        if text[..i]
+            .chars()
+            .next_back()
+            // `[phx-click="x"]` is a test's CSS selector, not a binding.
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '['))
+        {
+            continue;
+        }
+        let rest = &text[from..];
+        let name_len = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(rest.len());
+        let attr = &rest[..name_len];
+        if !PHX_EVENT_ATTRS.contains(&attr) {
+            continue;
+        }
+        let after = rest[name_len..].trim_start();
+        let Some(v) = after.strip_prefix('=').map(str::trim_start) else {
+            continue;
+        };
+        let Some(q) = v.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            continue;
+        };
+        let Some(end) = v[1..].find(q) else { continue };
+        push(i, &v[1..1 + end], &format!("phx-{attr}"));
+    }
+    let mut from = 0;
+    while let Some(i) = text[from..].find("JS.push(").map(|i| i + from) {
+        from = i + 8;
+        let v = text[from..].trim_start();
+        let Some(q) = v.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            continue;
+        };
+        let Some(end) = v[1..].find(q) else { continue };
+        push(i, &v[1..1 + end], "JS.push");
+    }
+    facts.view_refs.extend(out);
+}
+
+/// A Phoenix socket's topic routes, `channel "room:*", AppWeb.RoomChannel`,
+/// recorded as [`TOPIC_KIND`] view refs.
+pub fn collect_phoenix_topics(src: &[u8], facts: &mut FileFacts) {
+    let Ok(text) = std::str::from_utf8(src) else {
+        return;
+    };
+    if !text.contains("Phoenix.Socket") {
+        return;
+    }
+    let mut at = 0;
+    for (n, line) in text.split('\n').enumerate() {
+        let start = at;
+        at += line.len() + 1;
+        let Some(rest) = line.trim_start().strip_prefix("channel") else {
+            continue;
+        };
+        let rest = rest.trim_start_matches(['(', ' ']);
+        let Some(r) = rest.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end) = r.find('"') else { continue };
+        let pattern = &r[..end];
+        let Some(m) = r[end + 1..].trim_start().strip_prefix(',') else {
+            continue;
+        };
+        let module: String = m
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+            .collect();
+        if pattern.is_empty() || !module.starts_with(|c: char| c.is_ascii_uppercase()) {
+            continue;
+        }
+        facts.view_refs.push(ViewRef {
+            kind: TOPIC_KIND.into(),
+            name: pattern.to_string(),
+            site_line: n as u32 + 1,
+            site_byte: start as u32,
+            detail: format!("protocol=phoenix-channel\nmodule={module}"),
+        });
+    }
 }
 
 pub(crate) fn is_call(node: Node) -> bool {
@@ -232,6 +660,103 @@ fn receiver_key(call: Node, src: &[u8], verb: &str) -> Option<String> {
     .then(|| seg.to_string())
 }
 
+/// The type of `call`'s first argument, last segment: a construction
+/// (`new Shipped(…)`, `new Shipped { … }`, Kotlin `Shipped(…)`), or a
+/// variable declared with a type (`Shipped e`, `e: Shipped`) or assigned
+/// a construction earlier in the function (`var e = new Shipped(…)`).
+fn arg_type(call: Node, src: &[u8]) -> Option<String> {
+    let args = registrar::arguments_of(call)?;
+    let mut cursor = args.walk();
+    let mut first = args.named_children(&mut cursor).next()?;
+    // C#'s `argument`, Kotlin's `value_argument` wrap the expression.
+    while matches!(first.kind(), "argument" | "value_argument")
+        && first.named_child_count() >= 1
+    {
+        first = first.named_child(first.named_child_count() as u32 - 1)?;
+    }
+    let text = std::str::from_utf8(&src[first.byte_range()]).ok()?.trim();
+    if let Some(t) = constructed_type(text) {
+        return Some(t);
+    }
+    let var = text;
+    if var.is_empty() || !var.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let mut scope = call.parent()?;
+    while !(scope.kind().contains("function")
+        || scope.kind().contains("method")
+        || scope.kind().contains("constructor")
+        || scope.kind() == "lambda")
+    {
+        scope = scope.parent()?;
+    }
+    let body = std::str::from_utf8(&src[scope.start_byte()..call.start_byte()]).ok()?;
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = None;
+    let mut from = 0;
+    while let Some(i) = body[from..].find(var).map(|i| i + from) {
+        from = i + var.len();
+        if body[..i].chars().next_back().is_some_and(word)
+            || body[from..].chars().next().is_some_and(word)
+        {
+            continue;
+        }
+        let before = body[..i].trim_end();
+        let after = body[from..].trim_start();
+        // `var e = new Shipped(…)` / `val e = Shipped(…)`.
+        if let Some(rhs) = after.strip_prefix('=').filter(|r| !r.starts_with('='))
+            && let Some(t) = constructed_type(rhs.split([';', '\n']).next().unwrap_or(""))
+        {
+            found = Some(t);
+            continue;
+        }
+        // Kotlin `e: Shipped`.
+        if let Some(rest) = after.strip_prefix(':') {
+            let t: String = rest.trim_start().chars().take_while(|c| word(*c)).collect();
+            if t.starts_with(|c: char| c.is_ascii_uppercase()) {
+                found = Some(t);
+            }
+            continue;
+        }
+        // Java / C# `Shipped e`.
+        if after.starts_with(['=', ';', ',', ')']) {
+            let t: String = before
+                .chars()
+                .rev()
+                .take_while(|c| word(*c) || *c == '.')
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let t = t.rsplit('.').next().unwrap_or("");
+            if t.starts_with(|c: char| c.is_ascii_uppercase()) && t != "var" {
+                found = Some(t.to_string());
+            }
+        }
+    }
+    found
+}
+
+/// `new a.Shipped<T>(…)` / `new Shipped { … }` / `Shipped(…)` →
+/// `Shipped`: a capitalized type, generics dropped.
+fn constructed_type(text: &str) -> Option<String> {
+    let t = text.trim();
+    let t = t.strip_prefix("new ").map(str::trim_start).unwrap_or(t);
+    let end = t.find(['(', '{', '<']).unwrap_or(t.len());
+    let path = t[..end].trim();
+    if end == t.len()
+        || path.is_empty()
+        || !path
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    {
+        return None;
+    }
+    let last = path.rsplit('.').next()?;
+    last.starts_with(|c: char| c.is_ascii_uppercase())
+        .then(|| last.to_string())
+}
+
 fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 256 && !key.contains('\n')
 }
@@ -283,6 +808,9 @@ fn constant_key(call: Node, src: &[u8]) -> Option<String> {
         first = first.named_child(0)?;
     }
     let text = std::str::from_utf8(&src[first.byte_range()]).ok()?.trim();
+    if let Some(name) = nameof_target(text) {
+        return Some(name.to_string());
+    }
     if text.is_empty()
         || !text
             .chars()
@@ -295,9 +823,223 @@ fn constant_key(call: Node, src: &[u8]) -> Option<String> {
     string_constant(std::str::from_utf8(src).ok()?, name)
 }
 
+/// The method a first argument `nameof(m)` names (C#'s
+/// `CallActivityAsync(nameof(SayHello), "x")`), ahead of any string
+/// argument after it.
+fn first_arg_nameof(call: Node, src: &[u8]) -> Option<String> {
+    let args = registrar::arguments_of(call)?;
+    let mut cursor = args.walk();
+    let first = args.named_children(&mut cursor).next()?;
+    let t = std::str::from_utf8(&src[first.byte_range()]).ok()?.trim();
+    nameof_target(t).map(str::to_string)
+}
+
+/// `m` of a C# `nameof(m)` / `nameof(T.m)`.
+fn nameof_target(text: &str) -> Option<&str> {
+    let inner = text.strip_prefix("nameof")?.trim_start();
+    let inner = inner.strip_prefix('(')?.strip_suffix(')')?.trim();
+    let last = inner.rsplit('.').next()?.trim();
+    (!last.is_empty() && last.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then_some(last)
+}
+
+/// The statement holding `call`: the outermost expression around it
+/// below the enclosing block.
+fn statement_of(call: Node) -> Node {
+    let mut cur = call;
+    for _ in 0..10 {
+        let Some(p) = cur.parent() else { break };
+        let k = p.kind();
+        if k.contains("block")
+            || k.contains("body")
+            || matches!(
+                k,
+                "program" | "module" | "source_file" | "compilation_unit" | "statements"
+            )
+        {
+            break;
+        }
+        cur = p;
+        if k.ends_with("statement") || k.ends_with("declaration") {
+            break;
+        }
+    }
+    cur
+}
+
+/// The function, method or closure holding `node`.
+fn function_of(node: Node) -> Option<Node> {
+    let mut scope = node.parent()?;
+    while !(scope.kind().contains("function")
+        || scope.kind().contains("method")
+        || scope.kind() == "func_literal"
+        || scope.kind() == "lambda")
+    {
+        scope = scope.parent()?;
+    }
+    Some(scope)
+}
+
+/// The values `text` gives the field `field` (see `ChannelKeyArg::Field`),
+/// in order: `Field: "x"`, `field="x"`, `'Field' => 'x'`, `.field("x")`,
+/// `withField("x")`, `Field: aws.String("x")`, `Field = CONST`.
+fn field_values(text: &str, field: &str, file: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !word(bytes[i]) || (i > 0 && word(bytes[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && word(bytes[i]) {
+            i += 1;
+        }
+        let ident = &text[start..i];
+        let norm: String = ident
+            .chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect();
+        let norm = norm.strip_prefix("with").unwrap_or(&norm);
+        if norm != field {
+            continue;
+        }
+        let rest = text[i..].trim_start_matches(['"', '\'']).trim_start();
+        let Some(r) = ["=>", ":", "=", "("]
+            .iter()
+            .find_map(|sep| rest.strip_prefix(sep))
+        else {
+            continue;
+        };
+        if r.starts_with(['=', ':']) {
+            continue;
+        }
+        let mut r = r.trim_start();
+        for wrap in ["aws.String(", "String(", "Some(", "&"] {
+            if let Some(x) = r.strip_prefix(wrap) {
+                r = x.trim_start();
+            }
+        }
+        if let Some(v) = quoted(r) {
+            if !v.contains(['$', '{', '}', '%']) {
+                out.push(v);
+            }
+            continue;
+        }
+        let id: String = r
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+            .collect();
+        let id = id.rsplit('.').next().unwrap_or("");
+        if !id.is_empty()
+            && !id.starts_with(|c: char| c.is_ascii_digit())
+            && let Some(v) = string_constant(file, id)
+        {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// The function an ARN or qualified name names: `x` of
+/// `arn:aws:lambda:us-east-1:1:function:x:live` or `x:live`.
+fn lambda_name(v: &str) -> String {
+    let v = v.trim();
+    let v = match v.find(":function:") {
+        Some(i) => &v[i + ":function:".len()..],
+        None => v,
+    };
+    v.split(':').next().unwrap_or(v).to_string()
+}
+
+/// The key of a `ChannelKeyArg::Field` call.
+fn field_key(call: Node, src: &[u8], field: &str) -> Option<String> {
+    let file = std::str::from_utf8(src).ok()?;
+    let stmt = statement_of(call);
+    let here = &file[stmt.byte_range()];
+    if let Some(v) = field_values(here, field, file).into_iter().next() {
+        return Some(lambda_name(&v));
+    }
+    let scope = function_of(call)?;
+    let before = file.get(scope.start_byte()..stmt.start_byte())?;
+    let mut vals = field_values(before, field, file);
+    vals.sort();
+    vals.dedup();
+    (vals.len() == 1).then(|| lambda_name(&vals[0]))
+}
+
+/// The name of the class declaring `node`, innermost first.
+pub(crate) fn enclosing_class(node: Node, src: &[u8]) -> Option<String> {
+    let mut cur = node.parent()?;
+    loop {
+        let k = cur.kind();
+        if (k.contains("class") || k.contains("struct") || k == "object_declaration")
+            && !k.contains("body")
+            && let Some(n) = cur.child_by_field_name("name")
+        {
+            return Some(std::str::from_utf8(&src[n.byte_range()]).ok()?.to_string());
+        }
+        cur = cur.parent()?;
+    }
+}
+
+/// The key of a `ChannelKeyArg::OwnerMember` call.
+fn owner_member_key(call: Node, src: &[u8], verb: &str) -> Option<String> {
+    let args = registrar::arguments_of(call)?;
+    let mut cursor = args.walk();
+    let mut found: Option<(Option<String>, String)> = None;
+    for arg in args.named_children(&mut cursor) {
+        let a = if arg.kind() == "argument" && arg.named_child_count() == 1 {
+            arg.named_child(0)?
+        } else {
+            arg
+        };
+        let t = std::str::from_utf8(&src[a.byte_range()]).ok()?.trim();
+        if t.starts_with(['"', '\'', '@', '$'])
+            && let Some(s) = registrar::string_within(a, src)
+        {
+            found = Some((None, s));
+            break;
+        }
+        if let Some(n) = nameof_target(t) {
+            found = Some((None, n.to_string()));
+            break;
+        }
+        let segs: Vec<&str> = t.split('.').map(str::trim).collect();
+        if segs.len() >= 2
+            && let Some(i) = segs.iter().position(|s| *s == "MethodName")
+            && i + 2 == segs.len()
+        {
+            let owner = (i > 0).then(|| segs[i - 1].to_string());
+            found = Some((owner, segs[i + 1].to_string()));
+            break;
+        }
+    }
+    let (owner, name) = found?;
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let owner = match owner {
+        Some(o) => o,
+        None => {
+            let path = callee_path(call, src).unwrap_or_default();
+            let recv = path.strip_suffix(verb).unwrap_or("").trim_end_matches('.');
+            if recv.is_empty() || recv == "this" || recv == "self" {
+                enclosing_class(call, src).unwrap_or_else(|| "*".into())
+            } else {
+                "*".into()
+            }
+        }
+    };
+    Some(format!("{owner}.{name}"))
+}
+
 /// The string every `name = "…"` / `name: T = "…"` declaration in `text`
 /// assigns, if they agree.
-fn string_constant(text: &str, name: &str) -> Option<String> {
+pub(crate) fn string_constant(text: &str, name: &str) -> Option<String> {
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut found: Option<String> = None;
     let mut from = 0;

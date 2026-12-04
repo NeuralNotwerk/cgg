@@ -335,3 +335,31 @@ fn a_client_without_a_matching_server_links_nothing() {
     let e = http_edges(&[("web/api.ts", TS_CLIENT)]);
     assert!(e.is_empty(), "{e:?}");
 }
+
+#[test]
+fn a_test_files_own_app_serves_that_file_only() {
+    let stub = r#"from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+def _make_app():
+    app = FastAPI()
+
+    @app.get("/api/models")
+    def models_get():
+        return []
+
+    return app
+
+def test_stub():
+    client = TestClient(_make_app())
+    client.get("/api/models")
+"#;
+    let other = r#"from fastapi.testclient import TestClient
+
+def test_other(client):
+    client.get("/api/models")
+"#;
+    let e = http_edges(&[("tests/test_stub.py", stub), ("tests/test_other.py", other)]);
+    assert!(has(&e, "test_stub", "models_get"), "{e:?}");
+    assert!(!has(&e, "test_other", "models_get"), "{e:?}");
+}

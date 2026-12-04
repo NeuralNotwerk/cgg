@@ -508,6 +508,7 @@ pub fn handlers(src: &[u8]) -> Vec<crate::deploy::DeployHandler> {
         .iter()
         .filter(|s| !s.function.is_empty())
         .map(|s| crate::deploy::DeployHandler {
+            deployed_name: String::new(),
             source: "aws-ssm",
             function: s.name.clone(),
             handler: format!("{}#{}", s.include.as_deref().unwrap_or(""), s.function),

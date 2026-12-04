@@ -116,7 +116,9 @@ impl<'a> DartWalker<'a> {
                 self.bases.push(bases);
                 if !name.is_empty() {
                     self.scope.push(name);
+                    let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    self.record_fields(node, first_def);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
@@ -455,6 +457,62 @@ impl<'a> DartWalker<'a> {
         } else {
             Vec::new()
         }
+    }
+
+    /// `final Svc realm;`, `late Svc? realm;`, `static Svc realm = …;` in
+    /// the body of the class (or mixin) `class`: each typed field, as a
+    /// `this.<field>` local type of each of the class's own methods (see
+    /// `super::record_member_fields`). A bare `realm` in a method reaches
+    /// the field where no local or parameter of the name is in scope.
+    fn record_fields(&mut self, class: Node, first_def: usize) {
+        let Some(body) = class.child_by_field_name("body") else {
+            return;
+        };
+        let header =
+            std::str::from_utf8(&self.source[class.start_byte()..body.start_byte()])
+                .unwrap_or("");
+        let params = super::header_type_params(header);
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut c = body.walk();
+        for member in body.named_children(&mut c) {
+            let mut mc = member.walk();
+            for decl in member.named_children(&mut mc) {
+                if decl.kind() != "declaration" {
+                    continue;
+                }
+                let mut dc = decl.walk();
+                let children: Vec<Node> = decl.named_children(&mut dc).collect();
+                let Some(ty) = children
+                    .iter()
+                    .find(|n| n.kind() == "type")
+                    .and_then(|t| super::field_type("dart", self.text(*t), &params))
+                else {
+                    continue;
+                };
+                for list in &children {
+                    if !matches!(
+                        list.kind(),
+                        "initialized_identifier_list" | "static_final_declaration_list"
+                    ) {
+                        continue;
+                    }
+                    let mut lc = list.walk();
+                    for item in list.named_children(&mut lc) {
+                        let name = item.child_by_field_name("name").or_else(|| {
+                            item.named_children(&mut item.walk())
+                                .find(|n| n.kind() == "identifier")
+                        });
+                        if let Some(n) = name {
+                            fields.push((self.text(n).to_string(), ty.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        let owner = self.scope.join("::");
+        super::record_member_fields(
+            self.facts, first_def, &owner, "::", "this.", &fields,
+        );
     }
 
     fn record_def(&mut self, name: &str, node: Node, variant: DefVariant) {

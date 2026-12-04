@@ -466,6 +466,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             };
             // A Jinja template's own text, for its include tags.
             let raw_jinja = if jinja { raw_bytes.clone() } else { Vec::new() };
+            // An EEx/HEEx template's own text, for its LiveView bindings
+            // (`phx-click="inc"`), which the Elixir rewrite blanks.
+            let raw_eex = if lang == "elixir"
+                && cgg_lang::eex::is_eex(&cand.path)
+                && cgg_lang::channels::phx_bindings_apply(&raw_bytes)
+            {
+                raw_bytes.clone()
+            } else {
+                Vec::new()
+            };
             // A HAML or ERB view's unescaped-output lines (`!=`, `<%==`,
             // `raw`).
             let haml_unencoded = if lang == "ruby" && cgg_lang::haml::is_haml(&cand.path)
@@ -607,6 +617,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::angularjs::collect(&out.tree, &bytes, &mut f);
                         }
+                        // Serverless CLI plugin hook maps
+                        // (`cgg_lang::serverless_plugins`), a side channel.
+                        if matches!(lang, "javascript" | "typescript")
+                            && cgg_lang::serverless_plugins::applies(&bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::serverless_plugins::collect(
+                                &out.tree, &bytes, &mut f,
+                            );
+                        }
                         // InversifyJS bindings and injections
                         // (`cgg_lang::inversify`), a side channel.
                         if matches!(lang, "javascript" | "typescript")
@@ -630,6 +650,51 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 );
                             }
                         }
+                        // Subscription-scoped clients (ActionCable
+                        // `perform`, Phoenix `channel.push`, LiveView
+                        // `pushEvent`), template bindings (`phx-click`)
+                        // and Phoenix socket topic routes.
+                        if matches!(lang, "javascript" | "typescript")
+                            && cgg_lang::channels::realtime_applies(&bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::channels::collect_realtime(
+                                &out.tree, &bytes, &mut f,
+                            );
+                        }
+                        if lang == "elixir" {
+                            if !raw_eex.is_empty() {
+                                cgg_lang::channels::collect_phx_bindings(
+                                    &raw_eex, &bytes, &mut f,
+                                );
+                            } else if !cgg_lang::eex::is_eex(&cand.path)
+                                && cgg_lang::channels::phx_bindings_apply(&bytes)
+                            {
+                                cgg_lang::channels::collect_phx_bindings(
+                                    &bytes, &bytes, &mut f,
+                                );
+                            }
+                            cgg_lang::channels::collect_phoenix_topics(&bytes, &mut f);
+                        }
+                        // Message-queue producers and consumers
+                        // (`cgg_lang::queues`), joined by the same linker.
+                        {
+                            let apis = cgg_lang::queues::apis_for(lang, &f.imports);
+                            if !apis.is_empty()
+                                && cgg_lang::longest_line_bytes(&bytes)
+                                    <= MINIFIED_LINE_BYTES
+                            {
+                                cgg_lang::queues::collect(
+                                    &out.tree, &bytes, &apis, &mut f,
+                                );
+                            }
+                        }
+                        // Bridges whose keys no entry route carries (React
+                        // Native, Flutter channels, GWT RPC, Wails, Workers
+                        // RPC, typed SignalR hubs; `cgg_lang::bridges`).
+                        if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                            cgg_lang::bridges::collect(lang, &bytes, &mut f);
+                        }
                         // gRPC stub calls (`cgg_lang::grpc`), joined to the
                         // tree's `.proto` rpcs by the same linker.
                         if cgg_lang::grpc::applies(lang, &f.imports, &bytes)
@@ -643,6 +708,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
                         {
                             cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
+                        }
+                        // tRPC routers and proxy calls (`cgg_lang::trpc`).
+                        if cgg_lang::trpc::applies(lang, &bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::trpc::collect(&out.tree, &bytes, &mut f);
+                        }
+                        // GraphQL operation documents and resolver maps
+                        // (`cgg_lang::graphql_ops`).
+                        if cgg_lang::graphql_ops::applies(lang, &bytes)
+                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                        {
+                            cgg_lang::graphql_ops::collect(
+                                lang, &out.tree, &bytes, &mut f,
+                            );
                         }
                         // Store writers and readers (`--shared-state-edges`).
                         if opts.shared_state_edges
@@ -900,6 +980,41 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_lang::plugins::r::expand_source_dirs(&mut r_facts);
     }
 
+    // Cloudflare Workers RPC: a binding names the class its worker's
+    // wrangler config binds it to (`cgg_lang::bridges::workers`).
+    {
+        let mut js_facts: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && matches!(fr.lang.as_str(), "javascript" | "typescript")
+                && let Some(facts) = fr.facts.as_mut()
+                && facts.view_refs.iter().any(|v| {
+                    v.kind == cgg_lang::channels::CALL_KIND
+                        && v.detail.contains("protocol=workers-rpc")
+                })
+            {
+                js_facts.push(facts);
+            }
+        }
+        if !js_facts.is_empty() {
+            let (configs, defaults) = wrangler_configs(&outcome.candidates);
+            cgg_lang::bridges::workers::settle(&mut js_facts, &configs, &defaults);
+        }
+    }
+    // GraphQL: a document used by name (`useQuery(GET_USERS)`,
+    // `GetUsersQuery()`) may be declared in any file.
+    {
+        let mut all: Vec<&mut FileFacts> = Vec::new();
+        for result in &mut results {
+            if let FileOutcome::Analyzed(fr) = result
+                && let Some(facts) = fr.facts.as_mut()
+            {
+                all.push(facts);
+            }
+        }
+        cgg_lang::graphql_ops::settle_uses(&mut all);
+    }
+
     // --- Sequential merge: assign IDs and build graph ---------------------
     let _phase_merge_graph_build = cgg_core::profile::span("merge::graph-build");
     for result in results {
@@ -1101,7 +1216,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let return_types = cgg_resolve::type_hints::ReturnTypeIndex::build(&return_types)
         .with_go_results(cgg_resolve::type_hints::go_result_functions(&all_facts))
         .with_kotlin_scoped(cgg_resolve::type_hints::kotlin_scoped_counts(&all_facts))
-        .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts));
+        .with_ts_classes(cgg_resolve::type_hints::ts_class_index(&all_facts))
+        .with_member_owners(cgg_resolve::type_hints::member_owner_index(&all_facts));
     // Owned copies: the parallel rewrite borrows each file mutably and
     // cannot also borrow the field declarations out of those files.
     let field_types = cgg_resolve::type_hints::field_index(&all_facts);
@@ -1545,6 +1661,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     ffi_out
         .edges
         .extend(cgg_resolve::frameworks::jinja::edges(&graph, &all_facts));
+    // Serverless CLI plugins: a constructor to the methods its hook map
+    // names.
+    ffi_out
+        .edges
+        .extend(cgg_resolve::frameworks::serverless_plugins::hook_edges(
+            &graph, &all_facts,
+        ));
     // InversifyJS: calls through injected members to the bound classes.
     ffi_out
         .edges
@@ -1861,6 +1984,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         cgg_resolve::frameworks::FrameworkOutcome::default()
     } else {
         let templates = deploy_templates(&outcome.candidates);
+        let sls_manifests = serverless_plugin_manifests(&outcome.candidates);
         cgg_resolve::frameworks::detect_with_templates(
             &graph,
             &all_facts,
@@ -1869,6 +1993,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &sf_markup,
             &ng_templates,
             &spring_cfg,
+            &sls_manifests,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but
@@ -1908,8 +2033,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     }
     // Client ↔ server links (`frameworks::channels`): a client call of a
     // protocol reaches the server handler serving the same key, across
-    // libraries and languages. Needs the entries, so it lives here.
-    if !framework_out.entries.is_empty() {
+    // libraries and languages. Needs the entries, so it lives here
+    // (message-queue consumers name their own handlers, so it runs even
+    // when no entry was found).
+    if !opts.no_entry_nodes {
         let _s = cgg_core::profile::span("post::channels");
         for e in cgg_resolve::frameworks::channels::edges(
             &graph,
@@ -2929,6 +3056,53 @@ fn count_lines(bytes: &[u8]) -> u32 {
 /// among the walked files, in walk order, with the Lambda handlers each
 /// names. A file is read only when its name or extension could be one,
 /// and then only its first 8 KiB until that head names a Lambda function.
+/// The tree's wrangler configs, and each worker's default-export class
+/// by worker name (read from its `main` module).
+fn wrangler_configs(
+    candidates: &[cgg_walk::FileCandidate],
+) -> (
+    Vec<cgg_lang::bridges::workers::WranglerConfig>,
+    std::collections::BTreeMap<String, String>,
+) {
+    use cgg_lang::bridges::workers;
+    let mut configs = Vec::new();
+    for cand in candidates {
+        let Some(name) = cand.path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !workers::is_config(name) {
+            continue;
+        }
+        let Ok(bytes) = read_file(&cand.path) else {
+            continue;
+        };
+        let dir = cand
+            .path
+            .parent()
+            .map(|d| d.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if let Some(c) =
+            workers::read_config(&dir, name, &String::from_utf8_lossy(&bytes))
+        {
+            configs.push(c);
+        }
+    }
+    let mut defaults = std::collections::BTreeMap::new();
+    for c in &configs {
+        if c.name.is_empty() || c.main.is_empty() {
+            continue;
+        }
+        let main = std::path::Path::new(&c.dir).join(c.main.trim_start_matches("./"));
+        if let Ok(bytes) = read_file(&main)
+            && let Some(class) =
+                workers::default_export_class(&String::from_utf8_lossy(&bytes))
+        {
+            defaults.insert(c.name.clone(), class);
+        }
+    }
+    (configs, defaults)
+}
+
 fn deploy_templates(
     candidates: &[cgg_walk::FileCandidate],
 ) -> Vec<cgg_resolve::frameworks::deploy::DeployTemplate> {
@@ -2967,6 +3141,28 @@ fn deploy_templates(
                     handlers,
                 }
             })
+        })
+        .collect()
+}
+
+/// Serverless CLI plugin manifests among the walked files
+/// (`cgg_lang::serverless_plugins`): `Plugins.json` and `serverless.yml`.
+fn serverless_plugin_manifests(
+    candidates: &[cgg_walk::FileCandidate],
+) -> Vec<cgg_resolve::frameworks::serverless_plugins::Manifest> {
+    let _s = cgg_core::profile::span("frameworks::serverless-plugin-manifests");
+    candidates
+        .iter()
+        .filter_map(|cand| {
+            let path = cand.path.to_string_lossy().replace('\\', "/");
+            if !cgg_lang::serverless_plugins::is_manifest(&path) {
+                return None;
+            }
+            let bytes = read_file(&cand.path).ok()?;
+            let modules = cgg_lang::serverless_plugins::manifest_modules(&path, &bytes);
+            (!modules.is_empty()).then_some(
+                cgg_resolve::frameworks::serverless_plugins::Manifest { path, modules },
+            )
         })
         .collect()
 }

@@ -49,22 +49,24 @@ struct Route {
     method: Option<&'static str>,
     segs: Vec<String>,
     target: CallableId,
-    /// For a handler in a test or mock file (a test's own app, a mock
-    /// server): the only directory whose clients it serves.
+    /// For a handler in a test file, the only file whose clients it
+    /// serves; in a mock directory, the only directory.
     local_dir: Option<String>,
 }
 
-/// The directory of `path` when the file is test or mock code.
+/// Where a route registered in `path` is reachable from: the file itself
+/// for test code, the directory for a mock server's.
 fn test_dir(path: &str, language: &str) -> Option<String> {
     let mock = path
         .split('/')
         .any(|seg| cgg_core::frameworks::rules::HTTP_MOCK_DIRS.contains(&seg));
-    if !mock
-        && cgg_core::testfile::classify_test_file(Path::new(path), language).is_none()
-    {
-        return None;
+    if mock {
+        return Some(path.rsplit_once('/').map_or("", |(d, _)| d).to_string());
     }
-    Some(path.rsplit_once('/').map_or("", |(d, _)| d).to_string())
+    // A test's own app serves that test file only: sibling tests build
+    // their own stubs of the same routes.
+    cgg_core::testfile::classify_test_file(Path::new(path), language)
+        .map(|_| path.to_string())
 }
 
 /// The method a server route verb names: `get`, `GetMapping`, `HttpPost`,
@@ -384,6 +386,7 @@ pub fn edges(
                 let r = &routes[i];
                 if let Some(d) = &r.local_dir
                     && *d != here_dir
+                    && *d != here
                 {
                     continue;
                 }

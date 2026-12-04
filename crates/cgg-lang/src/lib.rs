@@ -14,6 +14,7 @@
 #![allow(clippy::needless_update)]
 
 pub mod angularjs;
+pub mod bridges;
 pub mod channels;
 pub mod closure_types;
 pub mod csharp_di;
@@ -23,6 +24,7 @@ pub mod eex;
 pub mod embedded_sql;
 pub mod erb;
 pub mod externals;
+pub mod graphql_ops;
 pub mod grpc;
 pub mod haml;
 pub mod html_sinks;
@@ -37,12 +39,15 @@ pub mod notebook;
 pub mod parser;
 pub mod plugins;
 pub mod property_reads;
+pub mod queues;
 pub mod razor;
 pub mod receiver;
 pub mod salesforce;
+pub mod serverless_plugins;
 pub mod shared_state;
 pub mod spring;
 pub mod ssm;
+pub mod trpc;
 
 use std::fmt;
 use std::path::Path;
