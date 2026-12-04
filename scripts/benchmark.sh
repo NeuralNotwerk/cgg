@@ -138,6 +138,7 @@ APPS=(
     "app-fastapi-dispatch|https://github.com/Netflix/dispatch.git|click,fastapi,py-signal,pydantic,slack-bolt,~py-context-manager,~py-threading,~py-unittest,~react,starlette"
     "app-django-netbox|https://github.com/netbox-community/netbox.git|django,django-admin,django-hooks,django-lifecycle,drf-serializers,py-unittest,rq,strawberry,~py-argparse,~py-context-manager,~py-threading"
     "app-flaskbb-flask|https://github.com/flaskbb/flaskbb.git|celery,click,flask,~py-context-manager,sqlalchemy-events"
+    "app-superset-flaskappbuilder|https://github.com/apache/superset.git|celery,click,flask,flask-appbuilder,py-context-manager,py-signal,sqlalchemy-events,~django,~py-threading"
     "app-saleor-celery|https://github.com/saleor/saleor.git|celery,django,django-admin,django-hooks,django-lifecycle,graphene,py-context-manager,pydantic,~py-threading,~py-unittest"
     "app-black-click|https://github.com/psf/black.git|click,py-signal,py-unittest,~py-argparse,~py-context-manager,~py-threading"
     "app-torch-ultralytics|https://github.com/ultralytics/ultralytics.git|flask,py-context-manager,py-threading,rust-std-traits,torch,~py-argparse,~py-signal,~py-unittest"

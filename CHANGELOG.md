@@ -9,6 +9,10 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+### Added
+
+- Flask-AppBuilder `@expose` methods are inferred network entries.
+
 ## [0.15.0] - 2026-12-03
 
 A coverage release that covers every item of the 2026-12-01 coverage work list

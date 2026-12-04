@@ -756,6 +756,26 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // Flask-AppBuilder installs view methods decorated with `@expose`.
+        // The decorator path identifies an HTTP entry; class registration is
+        // inferred rather than resolved.
+        id: "flask-appbuilder",
+        language: "python",
+        kind: TrustKind::Network,
+        detect: &["flask_appbuilder"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["expose"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "Decorator matching is syntactic and file-scoped: in a file that imports flask_appbuilder, an unrelated @other.expose is conservatively inferred too. cgg does not resolve view registration, inherited dependency handlers, route_base, HTTP methods or final installed paths.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "django",
         language: "python",
         kind: TrustKind::Network,

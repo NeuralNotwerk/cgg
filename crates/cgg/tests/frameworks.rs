@@ -69,6 +69,152 @@ fn shape_a_python_flask_route_is_a_network_entry() {
 }
 
 #[test]
+fn flask_appbuilder_expose_handlers_are_network_entries() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "views.py",
+        "import flask_appbuilder\n\
+         from flask_appbuilder import BaseView, expose\n\n\
+         class MyView(BaseView):\n\
+         \x20 @expose(\"/method1/<string:param1>\")\n\
+         \x20 @expose(\"/method1/\")\n\
+         \x20 def method1(self, param1=None):\n\
+         \x20     return self._render(param1)\n\
+         \x20 def _render(self, value):\n\
+         \x20     return value\n\
+         \x20 def unused(self):\n\
+         \x20     return \"unused\"\n\n\
+         class SamePathView(BaseView):\n\
+         \x20 @expose(\"/method1/\")\n\
+         \x20 def method1(self):\n\
+         \x20     return self._same_path()\n\
+         \x20 def _same_path(self):\n\
+         \x20     return \"same\"\n\n\
+         class UnregisteredView(BaseView):\n\
+         \x20 @expose(\"/unregistered\")\n\
+         \x20 def handler(self):\n\
+         \x20     return self._inferred()\n\
+         \x20 def _inferred(self):\n\
+         \x20     return \"inferred\"\n\n\
+         class QualifiedView(flask_appbuilder.BaseView):\n\
+         \x20 @flask_appbuilder.expose(\"/qualified\")\n\
+         \x20 def handler(self):\n\
+         \x20     return self._qualified()\n\
+         \x20 def _qualified(self):\n\
+         \x20     return \"qualified\"\n\n\
+         class LocalBaseView(BaseView):\n\
+         \x20 @expose(\"/inherited\")\n\
+         \x20 def inherited(self):\n\
+         \x20     return self._inherited()\n\
+         \x20 def _inherited(self):\n\
+         \x20     return \"inherited\"\n\
+         class LocalChildView(LocalBaseView):\n\
+         \x20 pass\n",
+    );
+    // No FAB evidence in this file: the terminal decorator name alone is not
+    // enough to claim a framework entry.
+    write(
+        tmp.path(),
+        "lookalike.py",
+        "class Other:\n\
+         \x20 def expose(self, path):\n\
+         \x20     return lambda fn: fn\n\
+         other = Other()\n\
+         @other.expose(\"/fake\")\n\
+         def fake():\n\
+         \x20 return \"fake\"\n",
+    );
+    // Known precision boundary: matching is syntactic and file-scoped. An
+    // unrelated terminal-name decorator in a FAB-importing file is inferred;
+    // the rule's gap text discloses that this is not origin resolution.
+    write(
+        tmp.path(),
+        "collision.py",
+        "from flask_appbuilder import BaseView\n\
+         class Other:\n\
+         \x20 def expose(self, path):\n\
+         \x20     return lambda fn: fn\n\
+         other = Other()\n\
+         @other.expose(\"/collision\")\n\
+         def collision_fake():\n\
+         \x20 return \"collision\"\n",
+    );
+
+    let (json, err) = run(tmp.path(), &["-t", "json"]);
+    assert!(
+        err.contains("flask-appbuilder (network, 7 entries)"),
+        "{err}"
+    );
+    let graph: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let qn = |id: &serde_json::Value| {
+        graph["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let entries: Vec<(String, String)> = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| qn(&edge["src"]).contains("::flask-appbuilder::"))
+        .map(|edge| (qn(&edge["src"]), qn(&edge["dst"])))
+        .collect();
+    assert_eq!(entries.len(), 7, "{entries:#?}");
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|(_, target)| target.ends_with("MyView.method1"))
+            .count(),
+        2,
+        "two aliases must produce two edges to one handler: {entries:#?}"
+    );
+    let my_alias_sources: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter(|(_, target)| target.ends_with("MyView.method1"))
+        .map(|(source, _)| source.as_str())
+        .collect();
+    let same_path_sources: std::collections::HashSet<&str> = entries
+        .iter()
+        .filter(|(_, target)| target.ends_with("SamePathView.method1"))
+        .map(|(source, _)| source.as_str())
+        .collect();
+    assert_eq!(
+        my_alias_sources.intersection(&same_path_sources).count(),
+        1,
+        "identical paths currently share one synthesized node: {entries:#?}"
+    );
+    for target in [
+        "QualifiedView.handler",
+        "LocalBaseView.inherited",
+        "UnregisteredView.handler",
+        "collision.collision_fake",
+    ] {
+        assert!(
+            entries.iter().any(|(_, got)| got.ends_with(target)),
+            "{target}: {entries:#?}"
+        );
+    }
+
+    let dead = dead_findings(tmp.path(), &[]);
+    for live in [
+        "MyView._render",
+        "SamePathView._same_path",
+        "UnregisteredView._inferred",
+        "QualifiedView._qualified",
+        "LocalBaseView._inherited",
+    ] {
+        assert!(!dead.iter().any(|n| n.ends_with(live)), "{live}: {dead:?}");
+    }
+    for expected in ["MyView.unused", "lookalike.fake"] {
+        assert!(
+            dead.iter().any(|n| n.ends_with(expected)),
+            "{expected}: {dead:?}"
+        );
+    }
+}
+
+#[test]
 fn shape_a_java_spring_mapping_keeps_its_route() {
     let tmp = TempDir::new().unwrap();
     write(
