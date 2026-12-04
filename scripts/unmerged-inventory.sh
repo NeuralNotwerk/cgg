@@ -19,7 +19,8 @@ REPO="${CGG_GITHUB_REPO:-$(gh repo view --json nameWithOwner --jq .nameWithOwner
 git fetch -q origin 2>/dev/null
 found=0
 ACK="scripts/unmerged-acknowledged.txt"
-acked() { [ -f "$ACK" ] && grep -v '^#' "$ACK" | grep -qF -- "$1 — "; }
+# Comments are `# ` lines; a `#<pr>` acknowledgement starts with `#` too.
+acked() { [ -f "$ACK" ] && grep -v '^# ' "$ACK" | grep -qF -- "$1 — "; }
 say() {
     local key="$1"; shift
     if acked "$key"; then echo "  $key $* (acknowledged: $(grep -F -- "$key — " "$ACK" | head -1 | sed 's/.* — //'))"

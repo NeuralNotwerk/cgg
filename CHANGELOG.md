@@ -9,6 +9,16 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-04
+
+A new tool beside cgg: `cgg-taint-trace` traces Python values from
+sources to sinks over a graph cgg wrote, as JSON or mermaid. It is a
+library with a binary, like cgg, and it is also in the Python and Node
+modules. The release also marks what each synthetic node is
+(`synthetic_kind`) and adds NestJS request-pipeline entries. Both came
+from a downstream consumer's report. It is a minor release because the
+new crate, binary and binding functions are new surface.
+
 ### Added
 
 - **`cgg-taint-trace`, Python taint tracing over a saved graph.** A new
@@ -48,6 +58,49 @@ The two changes below come from a downstream consumer's report against
   `forRoutes`, `@UseGuards` and `APP_*` providers, none of which is a
   call cgg can follow, so every one had no caller, and the coverage
   table showed no gap because the routes were recognised.
+
+### Changed
+
+- `cgg_format::mermaid::mermaid_escape` is public, so a reader of cgg's
+  mermaid can match labels exactly.
+- `scripts/unmerged-inventory.sh` reads `#<pr>` acknowledgements. It
+  skipped every line starting with `#` as a comment, so a pull request
+  could never be acknowledged; a comment line now starts with `#` and a
+  space.
+
+### Compatibility
+
+- **The default graph gains edges.** On NestJS applications, each
+  middleware, guard, interceptor, pipe and exception filter now has a
+  `network` entry. An A/B over the 144 corpus repositories holding
+  TypeScript changed 5, dropped no edge and added 74, every one a real
+  request-pipeline member.
+- `-t json` nodes with `synthetic: true` gain a `synthetic_kind` field.
+  It is additive, and no other field changes.
+
+### Performance
+
+Paired corpus comparison against v0.15.1 (`scripts/compare-release.py`,
+`--jobs 1`, 495 repositories, none excluded by the time budget). The
+machine was loaded (load average about 59), and both binaries ran paired
+under the same load.
+
+| | v0.15.1 | 0.16.0 | Delta |
+| --- | --- | --- | --- |
+| Total wall time | 536.9 s | 537.1 s | +0.0% |
+| Median per-repo delta | | | +0.0% |
+| Repos faster | | | 237 of 495 |
+| Repos with an unchanged graph (490) | | | +0.0% |
+| Callables | 5,498,973 | 5,499,045 | +72 |
+| Edges | 13,085,506 | 13,085,580 | +74 |
+
+No repository is outside the runway of max(10%, 1 s). The like-for-like
+comparison is the 490 repositories whose graph did not change. The five
+that changed are the NestJS applications whose middleware, guards,
+interceptors, pipes and filters became entries (`app-calcom-nextjs`,
+`app-cromwell-typegraphql`, `app-ghostfolio-nestjs`, `app-immich-nestjs`,
+`app-refly-langchain`); their timings are within noise. `cgg-taint-trace`
+is a separate binary and adds nothing to a cgg run.
 
 ## [0.15.1] - 2026-12-04
 
