@@ -146,7 +146,7 @@ APPS=(
     "app-immich-nestjs|https://github.com/immich-app/immich.git|android-activity,android-application,android-broadcastreceiver,android-worker,bullmq,cocoa-delegate,compose,express,fastapi,nestjs,node-event-emitter,playwright,py-context-manager,torch,uikit-appdelegate,vitest,~java-closeable,~nestjs-schedule,~py-argparse,~py-signal,~py-threading,~py-unittest,~pydantic,~react,~uikit-lifecycle"
     "app-calcom-nextjs|https://github.com/calcom/cal.com.git|bullmq,express,nestjs,node-event-emitter,playwright,react,vitest,wordpress,worker-threads"
     "app-spring-mall|https://github.com/macrozheng/mall.git|junit,servlet,spring,spring-jobs,spring-messaging,~java-closeable,~java-concurrent"
-    "app-thingsboard-concurrent|https://github.com/thingsboard/thingsboard.git|angular,angular-host,angular-router,express,hibernate-listeners,java-closeable,java-concurrent,junit,servlet,spring,spring-jobs,~aws-lambda,~jpa-lifecycle,jsr250-lifecycle,spring-context,testng,jackson,netty,spring-websocket,grpc-java"
+    "app-thingsboard-concurrent|https://github.com/thingsboard/thingsboard.git|angular,angular-host,angular-router,express,grpc-java,hibernate-listeners,jackson,java-closeable,java-concurrent,jsr250-lifecycle,junit,netty,servlet,spring,spring-context,spring-di,spring-jobs,spring-websocket,testng,~aws-lambda,~jpa-lifecycle"
     "app-akka-samples|https://github.com/akka/akka-samples.git|akka,junit,~java-closeable,~java-concurrent"
     "app-druid-jaxrs|https://github.com/apache/druid.git|jakarta-rs,java-closeable,java-concurrent,junit,react,servlet,~py-argparse,guice,jackson,junit-sources,grpc-java"
     "app-micronaut-graalapp|https://github.com/micronaut-guides/micronaut-creating-first-graal-app.git|junit,micronaut,~java-closeable"
@@ -277,7 +277,7 @@ APPS=(
     "app-yapi-koa|https://github.com/YMFE/yapi.git|koa,react"
     "app-circuitbreaker-kong|https://github.com/dream11/kong-circuit-breaker.git|busted,kong"
     "app-moon-kratos|https://github.com/aide-family/moon.git|go-encoding,~gorilla-mux,~net-http,~robfig-cron,~kratos"
-    "app-kotlinconf-ktor|https://github.com/JetBrains/kotlinconf-app.git|android-broadcastreceiver,compose,junit,android-activity,android-application,~android-fragment,~ktor"
+    "app-kotlinconf-ktor|https://github.com/JetBrains/kotlinconf-app.git|android-broadcastreceiver,compose,junit,android-activity,android-application,~android-fragment,ktor"
     "app-kori-ktorclient|https://github.com/YangDai2003/Kori.git|compose,junit,uikit-appdelegate,android-activity,android-application,~android-broadcastreceiver,~android-contentprovider,~cocoa-delegate,~uikit-lifecycle,~ktor-client"
     "app-ferry-machinery|https://github.com/lanyulei/ferry.git|gin,go-encoding,~net-http,~machinery"
     "app-elasticsuite-magento|https://github.com/Smile-SA/elasticsuite.git|phpunit,~magento"
@@ -619,14 +619,14 @@ APPS=(
     # itself declares `aws_lambda_powertools` in-tree, so it no longer detects
     # aws-lambda; this app carries that claim.
     "app-instancescheduler-lambda|https://github.com/aws-solutions/instance-scheduler-on-aws.git|aws-lambda,aws-lambda-powertools,jest,py-argparse,py-context-manager,py-threading,pytest,~aws-cdk,~py-unittest,~pydantic"
-    "app-hertzbeat-springai|https://github.com/apache/hertzbeat.git|axum,cargo-test,grpc-java,jackson,java-closeable,java-concurrent,jsr250-lifecycle,junit,junit-sources,netty,node-test,playwright,py-unittest,react,rmcp,servlet,spring,spring-ai,spring-ai-hooks,spring-context,spring-jobs,vitest"
+    "app-hertzbeat-springai|https://github.com/apache/hertzbeat.git|axum,cargo-test,grpc-java,jackson,java-closeable,java-concurrent,jsr250-lifecycle,junit,junit-sources,netty,node-test,playwright,py-unittest,react,rmcp,servlet,spring,spring-ai,spring-ai-hooks,spring-context,spring-di,spring-jobs,vitest"
     "app-ruoyiai-langchain4j|https://github.com/ageerle/ruoyi-ai.git|jackson,java-closeable,jsr250-lifecycle,junit,langchain4j,langchain4j-agentic,langchain4j-hooks,py-unittest,servlet,spring,spring-context,spring-jobs,spring-websocket"
     "app-eddi-quarkus|https://github.com/labsai/EDDI.git|jackson,jakarta-rs,java-closeable,java-concurrent,jsr250-lifecycle,jsr330-inject,junit,junit-sources,langchain4j,langchain4j-hooks,node-test,playwright,py-argparse,py-threading,react,vitest"
     "app-kestra-langchain4j|https://github.com/kestra-io/kestra.git|grpc-java,jackson,java-closeable,java-concurrent,jmh,jsr250-lifecycle,jsr330-inject,junit,junit-sources,langchain4j,langchain4j-hooks,micronaut,playwright"
     "app-askimo-langchain4j|https://github.com/askimo-ai/askimo.git|compose,java-closeable,junit,junit-sources,kotlinx-serialization,langchain4j,langchain4j-agentic,langchain4j-hooks,swing"
     "app-klibsio-springai|https://github.com/JetBrains/klibs-io.git|compose,gradle-task,jsr250-lifecycle,junit,junit-sources,kotlinx-serialization,playwright,servlet,spring,spring-ai,spring-context,spring-jobs,vitest"
-    "app-trailblaze-koog|https://github.com/block/trailblaze.git|android-activity,android-broadcastreceiver,android-contentprovider,android-fragment,android-service,appkit,cocoa-delegate,compose,electron,gradle-task,java-closeable,java-concurrent,js-test-globals,junit,koog,kotlin-js-export,kotlinx-serialization,playwright,swing,uikit-appdelegate"
-    "app-mobiletester-koog|https://github.com/maikotrindade/mobile-tester-agent.git|junit,koog,vitest"
+    "app-trailblaze-koog|https://github.com/block/trailblaze.git|android-activity,android-broadcastreceiver,android-contentprovider,android-fragment,android-service,appkit,cocoa-delegate,compose,electron,gradle-task,java-closeable,java-concurrent,js-test-globals,junit,koog,kotlin-js-export,kotlinx-serialization,ktor,playwright,swing,uikit-appdelegate"
+    "app-mobiletester-koog|https://github.com/maikotrindade/mobile-tester-agent.git|junit,koog,ktor,vitest"
     # 0.14.0 agent audit: JS/TS and Swift AI agent and tool-calling rows
     # (measured claims).
     "app-context7-mcp|https://github.com/upstash/context7.git|express,hono,mcp-handler,mcp-sdk,node-event-emitter,vercel-ai,vitest,~js-test-globals,~react,~react-hooks,~vercel-ai-hooks"
@@ -652,6 +652,8 @@ APPS=(
     "app-terraformmcp-mcpgo|https://github.com/hashicorp/terraform-mcp-server.git|go-testing,mcp-go-hooks,mcp-go-sdk,net-http,~cobra,~go-encoding,~go-runtime,~go-signal,~mcp-go,~mcp-go-sdk-middleware"
     "app-mayfly-eino|https://github.com/dromara/mayfly-go.git|eino,go-encoding,go-testing,gorm,net-http,vitest,~cobra,~eino-graph,~eino-hooks,~gin,~go-runtime,~go-signal,~gorilla-mux,~grpc-go,~mcp-go,~mcp-go-hooks,~robfig-cron,~vue"
     "app-cozestudio-eino|https://github.com/coze-dev/coze-studio.git|eino,eino-graph,eino-hooks,go-encoding,go-testing,gorm,hertz,nats,node-event-emitter,react,sarama,testify-suite,vitest,~go-runtime,~go-signal,~net-http,~react-hooks"
+    "app-superset-fab|https://github.com/apache/superset.git|celery,click,flask,flask-appbuilder,mcp-python,pytest,sqlalchemy-events"
+    "app-quokka-flaskadmin|https://github.com/quokkaproject/quokka.git|click,flask,flask-admin"
 )
 
 # Framework rules with NO application in the APPS manifest above.

@@ -404,6 +404,61 @@ impl<'a> ExtractCtx<'a> {
             })
     }
 
+    /// Whether a file with these imports may hold a bare registrar call
+    /// of a rule whose verbs are bare-only (Ktor's `get("/x") { … }`):
+    /// true when the language has no such rule, else only in a file
+    /// importing one of their `detect` prefixes. Bare `on { … }`
+    /// (mockito-kotlin) or `post { … }` (Android `View.post`) elsewhere
+    /// is no registration, and minting its closure would move its calls
+    /// off their caller.
+    pub fn bare_registrars_allowed(&self, imports: &[cgg_core::ImportRecord]) -> bool {
+        let mut any_rule = false;
+        for spec in cgg_core::frameworks::rules::SPECS {
+            if spec.language != self.language
+                || !cgg_core::frameworks::rules::registrars_bare_only(
+                    spec.id,
+                    spec.language,
+                )
+            {
+                continue;
+            }
+            any_rule = true;
+            if imports
+                .iter()
+                .any(|i| spec.detect.iter().any(|d| i.path.starts_with(d)))
+            {
+                return true;
+            }
+        }
+        !any_rule
+    }
+
+    /// Whether `context`, a call written through a receiver, matches a
+    /// receiver-qualified registrar some rule of the language writes
+    /// (`app.get`, `Lambda.run`), never a bare verb alone.
+    pub fn is_registrar_path(&self, context: &str) -> bool {
+        if self.template || !self.is_registrar_context(context) {
+            return false;
+        }
+        let lower = context.to_ascii_lowercase();
+        let verb = context
+            .rsplit(['.', ':'])
+            .next()
+            .unwrap_or(context)
+            .to_ascii_lowercase();
+        if self.extra_verbs.contains(&verb) {
+            return true;
+        }
+        builtin_registrar_paths_for(self.language).is_some_and(|(paths, _)| {
+            paths.iter().any(|p| {
+                lower == *p
+                    || lower
+                        .strip_suffix(p.as_str())
+                        .is_some_and(|head| head.ends_with(['.', ':']))
+            })
+        })
+    }
+
     /// An ordinary run: no dead-code signals, no user rules.
     ///
     /// What the plugin tests use, and the default for anyone calling

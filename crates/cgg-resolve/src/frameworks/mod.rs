@@ -3474,6 +3474,12 @@ fn match_registrars(
             {
                 continue;
             }
+            // A DSL whose verbs are only ever called on an implicit
+            // receiver (Ktor's `get("/x") { … }` inside `routing`): a call
+            // through a receiver (`client.get`, `bus.on`) is something else.
+            if !receiverless && rules::registrars_bare_only(&rule.id, &rule.language) {
+                continue;
+            }
             // Some rules share their receiver-qualified verbs with a
             // sibling library: those count only in a file importing the
             // rule's own (`rules::registrars_need_file_evidence`).

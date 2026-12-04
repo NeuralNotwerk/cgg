@@ -38,6 +38,7 @@ impl LanguagePlugin for KotlinPlugin {
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "kotlin");
         let mut w = KtWalker {
+            ctx,
             reference_sites: ctx.reference_sites,
             bases: Vec::new(),
             source,
@@ -53,7 +54,9 @@ impl LanguagePlugin for KotlinPlugin {
     }
 }
 
-struct KtWalker<'a> {
+struct KtWalker<'a, 'c> {
+    /// Per-run extraction switches: registrar verbs, test-file gating.
+    ctx: &'a crate::ExtractCtx<'c>,
     /// Record callable references (`::f`, `T::m`, `x::m`) as value
     /// references; see `crate::ExtractCtx::reference_sites`.
     reference_sites: bool,
@@ -74,7 +77,7 @@ struct KtWalker<'a> {
     implicit: Vec<String>,
 }
 
-impl<'a> KtWalker<'a> {
+impl<'a> KtWalker<'a, '_> {
     fn text(&self, n: Node) -> &str {
         n.utf8_text(self.source).unwrap_or("")
     }
@@ -202,7 +205,7 @@ impl<'a> KtWalker<'a> {
                         end_byte: node.end_byte() as u32,
                         signature_hint: super::extract_signature(self.text(node)),
                         visibility: String::new(),
-                        attributes: super::attrs::collect(node, self.source),
+                        attributes: constructor_attributes(node, self.source),
                         ..Default::default()
                     });
                     self.scope.push(name);
@@ -584,6 +587,12 @@ impl<'a> KtWalker<'a> {
             Some(x) if recv.is_empty() && !dot_call && !x.is_empty() => (x.clone(), true),
             _ => (recv, false),
         };
+        let bare_call = recv.is_empty() || implicit_receiver;
+        let context = if bare_call {
+            name.clone()
+        } else {
+            format!("{recv}.{name}")
+        };
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: recv,
@@ -595,6 +604,57 @@ impl<'a> KtWalker<'a> {
             arity: call_arity(node),
             ..Default::default()
         });
+        // A registration call (Ktor's `get("/x") { … }`, `onCallReceive
+        // { … }`): each closure it is handed is minted as a
+        // `handler_at_<line>` callable a rule can enter. Only the
+        // closures: argument capture would re-record a call written as
+        // an argument (`put("k", f.rel())` in `buildJsonObject`) at the
+        // call's own byte. A verb called through an explicit receiver
+        // counts only where a rule writes that receiver
+        // (`ExpectDeprecationExtension.intercept { … }` is not Ktor's).
+        if (bare_call && self.ctx.bare_registrars_allowed(&self.facts.imports))
+            || self.ctx.is_registrar_path(&context)
+        {
+            self.record_inline_handlers(node, &context);
+        }
+    }
+
+    /// As Swift's: only for a call some rule names (with its receiver,
+    /// when the rule writes one), so `list.forEach { … }` mints nothing.
+    fn record_inline_handlers(&mut self, node: Node, context: &str) {
+        if !self.ctx.is_registrar_context(context) {
+            return;
+        }
+        let route = super::registrar::route_of(node, self.source);
+        for closure in super::registrar::inline_closures(node) {
+            let line = (closure.start_position().row as u32) + 1;
+            let simple = format!("handler_at_{line}");
+            let qualified_name = self.qn(&simple);
+            self.facts.definitions.push(cgg_core::DefRecord {
+                simple_name: simple.clone(),
+                qualified_name,
+                variant: cgg_core::DefVariant::NamedClosure,
+                start_line: line,
+                end_line: (closure.end_position().row as u32) + 1,
+                start_byte: closure.start_byte() as u32,
+                end_byte: closure.end_byte() as u32,
+                signature_hint: super::extract_signature(self.text(closure)),
+                visibility: String::new(),
+                attributes: vec!["synthetic".to_string()],
+                ..Default::default()
+            });
+            self.facts.references.push(RefRecord {
+                name: simple,
+                receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                site_line: line,
+                site_byte: closure.start_byte() as u32,
+                context: context.to_string(),
+                route: route.clone(),
+                name_arg: super::registrar::name_arg_of(node, self.source),
+                slot: super::registrar::handler_slot(closure, node, self.source),
+                ..Default::default()
+            });
+        }
     }
 
     /// A callable reference names a function without calling it, wherever
@@ -714,6 +774,36 @@ impl<'a> KtWalker<'a> {
             _ => collapse_ws(self.text(n)),
         }
     }
+}
+
+/// The class's own annotations plus those written on its constructors:
+/// the class is the one constructor callable, so `class P @Inject
+/// constructor(…)` and a secondary `@Autowired constructor(…)` mark it.
+fn constructor_attributes(class: Node, source: &[u8]) -> Vec<String> {
+    let mut out = super::attrs::collect(class, source);
+    let mut add = |n: Node| {
+        for a in super::attrs::collect(n, source) {
+            if !out.contains(&a) {
+                out.push(a);
+            }
+        }
+    };
+    let mut cursor = class.walk();
+    for child in class.named_children(&mut cursor) {
+        match child.kind() {
+            "primary_constructor" => add(child),
+            "class_body" => {
+                let mut inner = child.walk();
+                for m in child.named_children(&mut inner) {
+                    if m.kind() == "secondary_constructor" {
+                        add(m);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Supertypes of a class or object declaration, in declaration order.

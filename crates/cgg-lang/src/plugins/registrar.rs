@@ -374,11 +374,20 @@ pub(crate) fn inline_closures<'t>(call: Node<'t>) -> Vec<Node<'t>> {
         .filter(|n| n.kind() == "call_suffix")
     {
         let mut sc = suffix.walk();
-        out.extend(
-            suffix
-                .named_children(&mut sc)
-                .filter(|n| n.kind() == "lambda_literal"),
-        );
+        for n in suffix.named_children(&mut sc) {
+            match n.kind() {
+                "lambda_literal" => out.push(n),
+                // Kotlin wraps a trailing lambda (and any label on it).
+                "annotated_lambda" => {
+                    let mut lc = n.walk();
+                    out.extend(
+                        n.named_children(&mut lc)
+                            .filter(|l| l.kind() == "lambda_literal"),
+                    );
+                }
+                _ => {}
+            }
+        }
     }
     out
 }

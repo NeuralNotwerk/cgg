@@ -642,6 +642,36 @@ const CASES: &[Case] = &[
         coverage: "koog (tool, 2 entries)",
         node: "tool::koog::currentTemperature",
     },
+    // ---- Spring DI (issue #18): `@Autowired` constructors and setters ----
+    Case {
+        name: "spring-di/java",
+        files: &[(
+            "Provider.java",
+            "package demo;\nimport org.springframework.beans.factory.annotation.Autowired;\nimport org.springframework.stereotype.Component;\n@Component\npublic class Provider {\n  @Autowired\n  public Provider(Repo r) { setup(); }\n  private void setup() {}\n  @Autowired\n  public void setClock(Clock c) {}\n  public void process() {}\n}\nclass Repo {}\nclass Clock {}\n",
+        )],
+        coverage: "spring-di (lifecycle, 2 entries)",
+        node: "",
+    },
+    // Kotlin's constructor is the class: annotations written on
+    // `constructor(…)`, primary or secondary, mark it.
+    Case {
+        name: "spring-di/kotlin",
+        files: &[(
+            "Provider.kt",
+            "package demo\nimport org.springframework.beans.factory.annotation.Autowired\nclass Provider @Autowired constructor(private val repo: Repo) {\n  init { setup() }\n  private fun setup() {}\n  @Autowired fun setClock(c: Clock) {}\n  fun process() {}\n}\nclass Secondary {\n  @Autowired\n  constructor(r: Repo) { go() }\n  private fun go() {}\n}\nclass Repo\nclass Clock\n",
+        )],
+        coverage: "spring-di (lifecycle, 3 entries)",
+        node: "",
+    },
+    Case {
+        name: "jsr330-inject/kotlin-constructor",
+        files: &[(
+            "Repository.kt",
+            "package demo\nimport javax.inject.Inject\nclass Repository @Inject constructor(private val api: Api) {\n  fun load() = api.hashCode()\n}\nclass Api\n",
+        )],
+        coverage: "jsr330-inject (lifecycle, 1 entry)",
+        node: "",
+    },
     // ---- Log4j2 plugins (issue #21): built reflectively, no node ----
     Case {
         name: "log4j-plugins/java",
@@ -710,6 +740,12 @@ fn the_rows_need_their_framework() {
         "Mine.kt",
         "package demo\nannotation class Tool\nabstract class SimpleTool { abstract fun doExecute() }\nclass Mine : SimpleTool() {\n  @Tool fun run() {}\n  override fun doExecute() {}\n}\n",
     );
+    // An in-house `@Autowired`: no Spring.
+    write(
+        tmp.path(),
+        "Wired.java",
+        "package demo;\n@interface Autowired {}\nclass Wired {\n  @Autowired Wired() {}\n}\n",
+    );
     // An in-house `StrLookup` with no Log4j import.
     write(
         tmp.path(),
@@ -734,6 +770,7 @@ fn the_rows_need_their_framework() {
         "langchain4j",
         "koog",
         "log4j-plugins",
+        "spring-di",
     ] {
         assert!(
             !err.contains(&format!("{id} (")),

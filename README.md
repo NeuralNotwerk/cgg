@@ -562,7 +562,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(6373 callables, 20773 edges, 5852 cross-file, 670ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(6383 callables, 20814 edges, 5866 cross-file, 760ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -1087,31 +1087,34 @@ flowchart LR
   N90["cgg_lang::ExtractCtx<'a>::lombok"]
   N91["cgg_lang::ExtractCtx<'a>::for_template"]
   N92["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
-  N93["cgg_lang::ExtractCtx<'a>::plain"]
-  N94["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
-  N95["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
-  N96["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
-  N97["cgg_lang::longest_line_bytes"]
-  N98["cgg_lang::LanguagePlugin::id"]
-  N99["cgg_lang::LanguagePlugin::extensions"]
-  N100["cgg_lang::LanguagePlugin::shebangs"]
-  N101["cgg_lang::LanguagePlugin::filenames"]
-  N102["cgg_lang::LanguagePlugin::signals"]
-  N103["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N104["cgg_lang::LanguagePlugin::parse_source"]
-  N105["cgg_lang::LanguagePlugin::ts_language"]
-  N106["cgg_lang::LanguagePlugin::ts_language_for"]
-  N107["cgg_lang::LanguagePlugin::extract"]
-  N108["cgg_lang::PluginRegistry::new"]
-  N109["cgg_lang::PluginRegistry::register"]
-  N110["cgg_lang::PluginRegistry::all"]
-  N111["cgg_lang::PluginRegistry::by_id"]
-  N112["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N119["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
+  N93["cgg_lang::ExtractCtx<'a>::bare_registrars_allowed"]
+  N94["cgg_lang::ExtractCtx<'a>::is_registrar_path"]
+  N95["cgg_lang::ExtractCtx<'a>::plain"]
+  N96["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
+  N97["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
+  N98["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
+  N99["cgg_lang::longest_line_bytes"]
+  N100["cgg_lang::LanguagePlugin::id"]
+  N101["cgg_lang::LanguagePlugin::extensions"]
+  N102["cgg_lang::LanguagePlugin::shebangs"]
+  N103["cgg_lang::LanguagePlugin::filenames"]
+  N104["cgg_lang::LanguagePlugin::signals"]
+  N105["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N106["cgg_lang::LanguagePlugin::parse_source"]
+  N107["cgg_lang::LanguagePlugin::ts_language"]
+  N108["cgg_lang::LanguagePlugin::ts_language_for"]
+  N109["cgg_lang::LanguagePlugin::extract"]
+  N110["cgg_lang::PluginRegistry::new"]
+  N111["cgg_lang::PluginRegistry::register"]
+  N112["cgg_lang::PluginRegistry::all"]
+  N113["cgg_lang::PluginRegistry::by_id"]
+  N114["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N121["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
   N1 --> N10
-  N1 -->|?| N100
-  N1 -->|?| N101
-  N1 -->|2x| N110
+  N1 -->|?2x| N100
+  N1 -->|?| N102
+  N1 -->|?| N103
+  N1 -->|2x| N112
   N1 --> N12
   N1 -->|2x| N13
   N1 -->|2x| N2
@@ -1121,15 +1124,14 @@ flowchart LR
   N1 --> N6
   N1 --> N8
   N1 --> N9
-  N1 -->|?2x| N98
   N10 -->|4x| N11
-  N106 --> N105
-  N107 --> N98
-  N111 -->|?| N98
-  N112 --> N108
-  N119 -->|entry| N73
-  N119 -->|entry| N74
-  N119 -->|entry| N75
+  N108 --> N107
+  N109 --> N100
+  N113 -->|?| N100
+  N114 --> N110
+  N121 -->|entry| N73
+  N121 -->|entry| N74
+  N121 -->|entry| N75
   N13 --> N14
   N14 --> N16
   N14 --> N17
@@ -1140,20 +1142,20 @@ flowchart LR
   N14 --> N23
   N16 --> N15
   N18 --> N21
-  N2 --> N110
-  N2 -->|?| N98
-  N2 -->|?| N99
+  N2 -->|?| N100
+  N2 -->|?| N101
+  N2 --> N112
   N21 -->|2x| N22
   N64 --> N65
-  N65 -->|?| N105
-  N65 -->|?| N106
-  N65 --> N111
+  N65 -->|?| N107
+  N65 -->|?| N108
+  N65 --> N113
   N65 --> N64
   N65 --> N67
-  N66 --> N111
+  N66 --> N113
   N7 --> N6
   N7 --> N8
-  N72 --> N112
+  N72 --> N114
   N72 --> N63
   N72 -->|?| N64
   N73 --> N68
@@ -1170,14 +1172,16 @@ flowchart LR
   N81 --> N79
   N92 --> N80
   N92 --> N81
-  N92 --> N94
-  N93 --> N82
-  N94 --> N77
-  N94 --> N78
-  N94 -->|2x| N96
-  N95 --> N78
-  N95 --> N96
-  N96 --> N80
+  N92 --> N96
+  N94 --> N81
+  N94 --> N92
+  N95 --> N82
+  N96 --> N77
+  N96 --> N78
+  N96 -->|2x| N98
+  N97 --> N78
+  N97 --> N98
+  N98 --> N80
 ```
 <!-- cgg:end:lang -->
 

@@ -533,6 +533,136 @@ fn hocuspocus_extension_hooks_split_network_from_lifecycle() {
 }
 
 #[test]
+fn flask_appbuilder_expose_methods_are_network_entries() {
+    // Issue #17.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app/views.py",
+        "import flask_appbuilder\nfrom flask_appbuilder import BaseView, expose, has_access\n\
+         from flask_appbuilder.actions import action\n\n\
+         class Superset(BaseView):\n\
+         \x20   @expose(\"/slice_json/<int:slice_id>\")\n\
+         \x20   @expose(\"/slice/<int:slice_id>\")\n\
+         \x20   @has_access\n\
+         \x20   def slice_json(self, slice_id):\n\
+         \x20       return self._load(slice_id)\n\n\
+         \x20   def _load(self, slice_id):\n\
+         \x20       return slice_id\n\n\
+         \x20   @flask_appbuilder.expose(\"/list/\")\n\
+         \x20   def list(self):\n\
+         \x20       return 1\n\n\
+         \x20   @action(\"muldelete\", \"Delete\", \"Really?\", \"fa-trash\")\n\
+         \x20   def muldelete(self, items):\n\
+         \x20       return items\n\n\
+         class Other(BaseView):\n\
+         \x20   @expose(\"/list/\")\n\
+         \x20   def list(self):\n\
+         \x20       return 2\n\n\
+         def unused():\n    return 0\n",
+    );
+    // `expose` from elsewhere: not Flask-AppBuilder.
+    write(
+        tmp.path(),
+        "app/plain.py",
+        "from mylib import expose\n\nclass V:\n    @expose(\"/x\")\n    def x(self):\n        return 0\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(err.contains("flask-appbuilder (network"), "{err}");
+    let entries = |route: &str| {
+        g.lines()
+            .filter(|l| {
+                l.contains("[\"")
+                    && l.contains("::flask-appbuilder::")
+                    && l.contains(route)
+            })
+            .count()
+    };
+    // Two aliases: two entry nodes on the one handler.
+    assert_eq!(entries("/slice_json/"), 1, "{g}");
+    assert_eq!(entries("'/slice/&lt;int"), 1, "{g}");
+    assert!(g.contains("flask-appbuilder::action('muldelete')"), "{g}");
+    // One path on two classes is one node with two edges: a route
+    // inventory, not an installed-route list.
+    assert_eq!(entries("'/list/'"), 1, "{g}");
+    // Entry edges: two aliases, `/list/` on two classes, one action.
+    assert_eq!(g.matches("-->|entry|").count(), 5, "{g}");
+    assert!(!g.contains("flask-appbuilder::expose('/x')"), "{g}");
+
+    let (why, _) = run(tmp.path(), &["--why-live", "Superset\\._load$"]);
+    assert!(
+        why.contains("flask-appbuilder") && why.contains("Superset.slice_json"),
+        "{why}"
+    );
+    let (why, _) = run(tmp.path(), &["--why-live", "Other\\.list$"]);
+    assert!(why.contains("[FrameworkCallback]"), "{why}");
+    let (why, _) = run(tmp.path(), &["--why-live", "views\\.unused$"]);
+    assert!(why.contains("NOT REACHED"), "{why}");
+}
+
+#[test]
+fn flask_admin_expose_methods_are_network_entries() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "admin.py",
+        "from flask_admin import BaseView, expose\nfrom flask_admin.actions import action\n\n\
+         class Analytics(BaseView):\n\
+         \x20   @expose(\"/\")\n\
+         \x20   def index(self):\n\
+         \x20       return self.render(\"a.html\")\n\n\
+         \x20   @action(\"approve\", \"Approve\")\n\
+         \x20   def approve(self, ids):\n\
+         \x20       return ids\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(err.contains("flask-admin (network, 2 entries)"), "{err}");
+    assert!(g.contains("::flask-admin::expose("), "{g}");
+}
+
+#[test]
+fn ktor_route_and_hook_closures_are_entries() {
+    // Issue #26: the closure is the entry, not `routing`/`route` or the
+    // plugin builder; helpers are reached through it.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "App.kt",
+        "package demo\n\nimport io.ktor.server.application.*\nimport io.ktor.server.routing.*\nimport io.ktor.server.response.*\n\nfun Application.module() {\n    routing {\n        get(\"/hello\") {\n            call.respondText(greet())\n        }\n        route(\"/api\") {\n            post(\"/items\") { save() }\n        }\n    }\n}\n\nval MyPlugin = createRouteScopedPlugin(\"MyPlugin\") {\n    onCallReceive { call -> convertBody() }\n    on(CallSetup) { call -> forwarded() }\n}\n\nfun greet() = \"hi\"\nfun save() {}\nfun convertBody() {}\nfun forwarded() {}\nfun unused() {}\n",
+    );
+    // A test client's `client.get("/hello") { … }` is a request, not a route.
+    write(
+        tmp.path(),
+        "AppTest.kt",
+        "package demo\n\nimport io.ktor.server.testing.*\nimport io.ktor.client.request.*\n\nfun testHello() = testApplication {\n    val r = client.get(\"/hello\") { header(\"X\", \"1\"); helperT() }\n}\nfun helperT() {}\n",
+    );
+    // No Ktor: `bus.on`, a local `get` and `forEach` are nobody's entries.
+    write(
+        tmp.path(),
+        "other/Plain.kt",
+        "package other\n\nfun setup(bus: Bus) {\n    bus.on(\"evt\") { work() }\n    get(\"/x\") { work2() }\n    listOf(1).forEach { work3() }\n}\nfun get(p: String, f: () -> Unit) = f()\nfun work() {}\nfun work2() {}\nfun work3() {}\nclass Bus { fun on(e: String, f: () -> Unit) = f() }\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(err.contains("ktor (network, 4 entries)"), "{err}");
+    assert!(g.contains("network::ktor::get('/hello')"), "{g}");
+    assert!(g.contains("network::ktor::post('/items')"), "{g}");
+    assert!(!g.contains("ktor::on('evt')"), "{g}");
+    assert!(!g.contains("ktor::get('/x')"), "{g}");
+    for (helper, via) in [
+        ("greet", "handler_at_9"),
+        ("convertBody", "handler_at_19"),
+        ("forwarded", "handler_at_20"),
+    ] {
+        let (why, _) = run(tmp.path(), &["--why-live", &format!("demo\\.{helper}$")]);
+        assert!(why.contains(via), "{helper}: {why}");
+    }
+    let (why, _) = run(tmp.path(), &["--why-live", "demo\\.unused$"]);
+    assert!(why.contains("NOT REACHED"), "{why}");
+    let (why, _) = run(tmp.path(), &["--why-live", "demo\\.helperT$"]);
+    assert!(!why.contains("ktor"), "{why}");
+}
+
+#[test]
 fn swift_nio_handler_callbacks_are_lifecycle_roots() {
     // Issue #22: a pipeline calls handlers through protocol existentials.
     let tmp = TempDir::new().unwrap();

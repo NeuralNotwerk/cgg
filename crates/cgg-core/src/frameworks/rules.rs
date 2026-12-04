@@ -756,6 +756,45 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // Flask-AppBuilder (issue #17): `@expose("/path")` methods of a view or
+        // API class, and `@action(...)` bulk actions, are served once the class
+        // is added with `appbuilder.add_view(...)`. The route is the path.
+        id: "flask-appbuilder",
+        language: "python",
+        kind: TrustKind::Network,
+        detect: &["flask_appbuilder"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["expose", "expose_api", "action"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Flask-Admin: the same `@expose("/path")` and `@action(...)` idiom on
+        // `BaseView`/`ModelView` subclasses.
+        id: "flask-admin",
+        language: "python",
+        kind: TrustKind::Network,
+        detect: &["flask_admin"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["expose", "action"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "django",
         language: "python",
         kind: TrustKind::Network,
@@ -5088,12 +5127,33 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        // Route handlers and per-request plugin hooks (issue #26): each
+        // trailing lambda is minted `handler_at_<line>` and entered, never
+        // the `routing`/`route` builders or `createRouteScopedPlugin`, which
+        // run once at startup.
+        registrars: &[
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "head",
+            "options",
+            "webSocket",
+            "webSocketRaw",
+            "sse",
+            "handle",
+            "onCall",
+            "onCallReceive",
+            "onCallRespond",
+            "on",
+            "intercept",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Ktor. Routes are trailing lambdas inside a `routing { get(\"/x\") { ... } }` DSL block, so there is no named callable for a route to attach to. Inspect the Application.module() extension functions named in application.conf (or passed to embeddedServer(...)) and walk every routing / route / get / post / put / delete / webSocket / install block reachable from them; each lambda body is an entry point. Detect covers Ktor 1.x (io.ktor.routing, io.ktor.application) and 2.x/3.x (io.ktor.server.application, io.ktor.server.routing, io.ktor.server.engine), and deliberately excludes io.ktor.client so client-only usage does not trip it.",
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -13446,6 +13506,44 @@ pub const SPECS: &[RuleSpec] = &[
             "Multibinds",
             "ContributesAndroidInjector",
         ],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Spring DI (issue #18): the container calls an `@Autowired`
+        // constructor or setter. Inferred: whether component scanning or a
+        // profile actually registers the class is not read.
+        id: "spring-di",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &["org.springframework.beans.factory.annotation"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Autowired"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Kotlin: the same JVM annotations and contracts as the Java row.
+        id: "spring-di",
+        language: "kotlin",
+        kind: TrustKind::Lifecycle,
+        detect: &["org.springframework.beans.factory.annotation"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["Autowired"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -25595,6 +25693,12 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
         ("express", "javascript" | "typescript") => &["koa", "koa-router", "@koa/router"],
         _ => &[],
     }
+}
+
+/// Rules whose registrar verbs are DSL calls on an implicit receiver:
+/// a call written through a receiver is never one of them.
+pub fn registrars_bare_only(id: &str, language: &str) -> bool {
+    matches!((id, language), ("ktor", "kotlin"))
 }
 
 pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
