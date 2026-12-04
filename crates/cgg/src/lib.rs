@@ -630,6 +630,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 );
                             }
                         }
+                        // Message-queue producers and consumers
+                        // (`cgg_lang::queues`), joined by the same linker.
+                        {
+                            let apis = cgg_lang::queues::apis_for(lang, &f.imports);
+                            if !apis.is_empty()
+                                && cgg_lang::longest_line_bytes(&bytes)
+                                    <= MINIFIED_LINE_BYTES
+                            {
+                                cgg_lang::queues::collect(
+                                    &out.tree, &bytes, &apis, &mut f,
+                                );
+                            }
+                        }
                         // gRPC stub calls (`cgg_lang::grpc`), joined to the
                         // tree's `.proto` rpcs by the same linker.
                         if cgg_lang::grpc::applies(lang, &f.imports, &bytes)
@@ -1901,8 +1914,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     }
     // Client ↔ server links (`frameworks::channels`): a client call of a
     // protocol reaches the server handler serving the same key, across
-    // libraries and languages. Needs the entries, so it lives here.
-    if !framework_out.entries.is_empty() {
+    // libraries and languages. Needs the entries, so it lives here
+    // (message-queue consumers name their own handlers, so it runs even
+    // when no entry was found).
+    if !opts.no_entry_nodes {
         let _s = cgg_core::profile::span("post::channels");
         for e in cgg_resolve::frameworks::channels::edges(
             &graph,

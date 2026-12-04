@@ -36,6 +36,7 @@ pub mod notebook;
 pub mod parser;
 pub mod plugins;
 pub mod property_reads;
+pub mod queues;
 pub mod razor;
 pub mod receiver;
 pub mod salesforce;
