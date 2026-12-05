@@ -940,11 +940,11 @@ impl<'a> Walker<'a> {
                     self.facts.definitions.push(rec);
                 }
                 self.infer_let_type(node);
-                if let (Some(p), Some(v)) = (
-                    node.child_by_field_name("pattern"),
-                    node.child_by_field_name("value"),
-                ) {
-                    self.bind_unwrapped(p, v);
+                if let Some(p) = node.child_by_field_name("pattern") {
+                    self.bind_std_variant(p);
+                    if let Some(v) = node.child_by_field_name("value") {
+                        self.bind_unwrapped(p, v);
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -952,11 +952,19 @@ impl<'a> Walker<'a> {
             // `if let Some(m) = meter`, `while let Ok(x) = r`,
             // `if let (Some(m), false) = (meter, done)`.
             "let_condition" => {
-                if let (Some(p), Some(v)) = (
-                    node.child_by_field_name("pattern"),
-                    node.child_by_field_name("value"),
-                ) {
-                    self.bind_unwrapped(p, v);
+                if let Some(p) = node.child_by_field_name("pattern") {
+                    self.bind_std_variant(p);
+                    if let Some(v) = node.child_by_field_name("value") {
+                        self.bind_unwrapped(p, v);
+                    }
+                }
+                self.walk_children(node);
+                return;
+            }
+            // `match c { Component::Prefix(p) => p.kind(), .. }`.
+            "match_pattern" => {
+                if let Some(p) = node.named_child(0) {
+                    self.bind_std_variant(p);
                 }
                 self.walk_children(node);
                 return;
@@ -1575,6 +1583,117 @@ impl<'a> Walker<'a> {
             scope_byte: bound.start_byte() as u32,
             type_module: String::new(),
         });
+    }
+
+    /// `Component::Prefix(p)`, `IpAddr::V4(a)`, `Entry::Occupied(e)`: a
+    /// variant of a standard-library enum whose payload is one fixed std
+    /// type ([`STD_VARIANT_PAYLOADS`]) binds its single identifier to that
+    /// type. Without it `p.kind()` had no receiver type and fanned out by
+    /// name to every project method called `kind`. The enum must be
+    /// written through a std path or imported from one; a bare variant
+    /// (`use Component::*`) could be a project enum's and is left alone.
+    fn bind_std_variant(&mut self, pattern: Node) {
+        if matches!(pattern.kind(), "or_pattern" | "tuple_pattern") {
+            let mut c = pattern.walk();
+            let parts: Vec<Node> = pattern.named_children(&mut c).collect();
+            for part in parts {
+                self.bind_std_variant(part);
+            }
+            return;
+        }
+        if pattern.kind() != "tuple_struct_pattern" {
+            return;
+        }
+        let Some(ctor) = pattern.child_by_field_name("type") else {
+            return;
+        };
+        let written: String = self.text(ctor).split_whitespace().collect();
+        let Some((enum_path, variant)) = written.rsplit_once("::") else {
+            return;
+        };
+        let Some(canonical) = self.std_path_of(enum_path) else {
+            return;
+        };
+        let Some(&(_, _, payload)) = STD_VARIANT_PAYLOADS
+            .iter()
+            .find(|(e, v, _)| *e == canonical && *v == variant)
+        else {
+            return;
+        };
+        let mut c = pattern.walk();
+        let inner: Vec<Node> = pattern
+            .named_children(&mut c)
+            .filter(|n| n.id() != ctor.id() && n.kind() != "mutable_specifier")
+            .collect();
+        let [bound] = inner.as_slice() else {
+            return;
+        };
+        // `mut`, `ref` and `ref mut` wrap the identifier; grammar order is
+        // `ref` then `mut`, and either may nest.
+        let mut bound = *bound;
+        while matches!(bound.kind(), "mut_pattern" | "ref_pattern") {
+            let mut w = bound.walk();
+            let Some(next) = bound
+                .named_children(&mut w)
+                .find(|n| n.kind() != "mutable_specifier")
+            else {
+                return;
+            };
+            bound = next;
+        }
+        if bound.kind() != "identifier" {
+            return;
+        }
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name: self.text(bound).to_string(),
+            type_name: payload.to_string(),
+            scope_byte: bound.start_byte() as u32,
+            type_module: String::new(),
+        });
+    }
+
+    /// The `std::` path a written type path names, through this file's
+    /// `use` declarations for its first segment (`Component` after `use
+    /// std::path::Component`, `path::Component` after `use std::path`).
+    /// `core::` and `alloc::` read as `std::`. `None` when the path does
+    /// not lead into the standard library, or when the imports that name
+    /// its head disagree (`use proj::Component` at one place and `use
+    /// std::path::Component` at another): a flat import list carries no
+    /// scope, so only an unambiguous head is typed.
+    fn std_path_of(&self, written: &str) -> Option<String> {
+        let written = written.trim_start_matches("::");
+        let (head, rest) = match written.split_once("::") {
+            Some((head, rest)) => (head, Some(rest)),
+            None => (written, None),
+        };
+        let full = if matches!(head, "std" | "core" | "alloc") {
+            written.to_string()
+        } else {
+            let mut paths: Vec<&str> = self
+                .facts
+                .imports
+                .iter()
+                .filter_map(|imp| {
+                    let local = if imp.alias.is_empty() {
+                        imp.path.rsplit("::").next().unwrap_or(&imp.path)
+                    } else {
+                        imp.alias.as_str()
+                    };
+                    (local == head).then_some(imp.path.trim_start_matches("::"))
+                })
+                .collect();
+            paths.sort_unstable();
+            paths.dedup();
+            let [imported] = paths.as_slice() else {
+                return None;
+            };
+            match rest {
+                Some(rest) => format!("{imported}::{rest}"),
+                None => (*imported).to_string(),
+            }
+        };
+        let (root, tail) = full.split_once("::")?;
+        matches!(root, "std" | "core" | "alloc").then(|| format!("std::{tail}"))
     }
 
     fn known_local_type(&self, name: &str, site: Node) -> Option<String> {
@@ -3296,6 +3415,52 @@ fn collect_attributes(node: Node, source: &[u8]) -> Vec<String> {
     out.reverse();
     out
 }
+
+/// `(enum, variant, payload type)` for standard-library enum variants
+/// that carry exactly one value of one fixed std type, read by
+/// [`Walker::bind_std_variant`]. Generic payloads (`Some`, `Ok`, `Cow`,
+/// `Bound`) are absent: their value may be a project type. Primitive
+/// payloads are absent too: a method on one is never a project method.
+const STD_VARIANT_PAYLOADS: &[(&str, &str, &str)] = &[
+    (
+        "std::path::Component",
+        "Prefix",
+        "std::path::PrefixComponent",
+    ),
+    ("std::path::Component", "Normal", "std::ffi::OsStr"),
+    ("std::path::Prefix", "Verbatim", "std::ffi::OsStr"),
+    ("std::path::Prefix", "DeviceNS", "std::ffi::OsStr"),
+    ("std::net::IpAddr", "V4", "std::net::Ipv4Addr"),
+    ("std::net::IpAddr", "V6", "std::net::Ipv6Addr"),
+    ("std::net::SocketAddr", "V4", "std::net::SocketAddrV4"),
+    ("std::net::SocketAddr", "V6", "std::net::SocketAddrV6"),
+    ("std::env::VarError", "NotUnicode", "std::ffi::OsString"),
+    (
+        "std::collections::hash_map::Entry",
+        "Occupied",
+        "std::collections::hash_map::OccupiedEntry",
+    ),
+    (
+        "std::collections::hash_map::Entry",
+        "Vacant",
+        "std::collections::hash_map::VacantEntry",
+    ),
+    (
+        "std::collections::btree_map::Entry",
+        "Occupied",
+        "std::collections::btree_map::OccupiedEntry",
+    ),
+    (
+        "std::collections::btree_map::Entry",
+        "Vacant",
+        "std::collections::btree_map::VacantEntry",
+    ),
+    (
+        "std::sync::TryLockError",
+        "Poisoned",
+        "std::sync::PoisonError",
+    ),
+];
 
 /// Expand a `use_declaration` payload into `(path, alias)` pairs.
 ///

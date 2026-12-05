@@ -478,8 +478,24 @@ pub fn apply(
     let mut index: HashMap<String, usize> = HashMap::new();
     let mut members: Vec<Vec<CallableId>> = Vec::new();
 
+    // A nested function or closure belongs where the callable holding it
+    // does: its qualified name (`graph.top.inner`) reads like a member of
+    // a type or module named after its container, so keying it by name
+    // split one module into a group per function. At module level a method
+    // maps too (its owner is the type, so one more segment comes off);
+    // at type level a method already keys by its own type and breaks the
+    // chain.
+    let holders = if matches!(level, RollupLevel::Type | RollupLevel::Module) {
+        nesting_holders(graph, level)
+    } else {
+        HashMap::new()
+    };
     for (id, node) in &graph.callables {
-        let key = group_key(graph, node, level, roots, &mut pkg);
+        let keyed = holders
+            .get(id)
+            .and_then(|holder| graph.callables.get(holder))
+            .unwrap_or(node);
+        let key = group_key(graph, keyed, level, roots, &mut pkg);
         let g = *index.entry(key.clone()).or_insert_with(|| {
             order.push(key.clone());
             members.push(Vec::new());
@@ -689,6 +705,71 @@ fn ensure_file(out: &mut Graph, src: &Graph, id: FileId) -> FileId {
         out.files.insert(id, rec.clone());
     }
     id
+}
+
+/// Each nested function or closure mapped to the callable whose group it
+/// joins: the outermost function, method or closure enclosing it through
+/// a chain of nested functions and closures. A method breaks the chain (a
+/// class declared inside a function keeps its methods' own type), and at
+/// module level a method maps to the module holding its type. A holder
+/// must also be the callable's real qualified-name parent: spans alone
+/// would fold a function inside an inline `mod` into the enclosing
+/// function, though its parent is the module.
+fn nesting_holders(graph: &Graph, level: RollupLevel) -> HashMap<CallableId, CallableId> {
+    use cgg_core::graph::CallableKind as K;
+    let mut by_file: HashMap<FileId, Vec<&CallableNode>> = HashMap::new();
+    for c in graph.callables.values() {
+        if c.start_byte < c.end_byte
+            && c.rollup.is_none()
+            && matches!(c.kind, K::Function | K::Method | K::Closure)
+        {
+            by_file.entry(c.file).or_default().push(c);
+        }
+    }
+    let mut out = HashMap::new();
+    for nodes in by_file.values_mut() {
+        nodes.sort_by_key(|c| (c.start_byte, std::cmp::Reverse(c.end_byte)));
+        // Open containers, outermost first, each with the callable its
+        // members join.
+        let mut open: Vec<(&CallableNode, CallableId)> = Vec::new();
+        for c in nodes.iter() {
+            while open.last().is_some_and(|(p, _)| {
+                !(p.start_byte <= c.start_byte
+                    && c.end_byte <= p.end_byte
+                    && (p.start_byte, p.end_byte) != (c.start_byte, c.end_byte))
+            }) {
+                open.pop();
+            }
+            let maps = |k: K| {
+                matches!(k, K::Function | K::Closure)
+                    || (level == RollupLevel::Module && matches!(k, K::Method))
+            };
+            let holder = match open.last() {
+                Some((p, holder))
+                    if maps(c.kind)
+                        && nesting_module_of(c) == Some(p.qualified_name.as_str()) =>
+                {
+                    out.insert(c.id, *holder);
+                    *holder
+                }
+                _ => c.id,
+            };
+            open.push((c, holder));
+        }
+    }
+    out
+}
+
+/// The module a callable's owner sits in: a method's owner is its type,
+/// so one more segment comes off. `None` for a name with no owner.
+fn nesting_module_of(c: &CallableNode) -> Option<&str> {
+    use cgg_core::graph::CallableKind as K;
+    let (parent, _) = cgg_resolve::names::split_last_segment(&c.qualified_name)?;
+    if c.kind == K::Method {
+        cgg_resolve::names::split_last_segment(parent).map(|(p, _)| p)
+    } else {
+        Some(parent)
+    }
 }
 
 /// The group key for one callable.

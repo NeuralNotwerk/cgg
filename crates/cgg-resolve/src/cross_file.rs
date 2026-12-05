@@ -3911,16 +3911,20 @@ fn collect_include_defs(
     // made the `#include` closure — and therefore the emitted edge set
     // — vary between runs whenever more than one file matched the
     // suffix. That is routine in C/C++, where many directories hold
-    // their own `common.h`. Prefer the exactly-resolved path, then the
-    // lowest FileId: a total order over the candidates.
-    // An exact path match is unique, so it can short-circuit; only the
-    // ambiguous suffix case needs the full scan to find the lowest
-    // FileId. Scanning unconditionally costs ~6% on include-heavy C/C++
-    // trees, and the exact match is the common case.
-    // Exact first, exactly as before. Then the suffix fallback, over the
-    // few files sharing the include's last segment rather than all of
-    // them — pre-sorted by FileId, so `find` yields the same lowest-id
-    // winner the old scan did.
+    // their own `common.h`. An exact path match is unique, so it
+    // short-circuits, and it is the common case: scanning unconditionally
+    // cost ~6% on include-heavy C/C++ trees. The suffix fallback scans
+    // only the few files sharing the include's last segment.
+    //
+    // The C family picks one suffix match the way a compiler's include
+    // path would: the include root nearest the includer (CodeQL's
+    // build-free C/C++ extractor ranks roots the same way,
+    // `infer_include_path`). Two roots equally near make the pick a
+    // guess, marked uncertain; a root an earlier include of this
+    // translation unit resolved under breaks the tie. Learned roots only
+    // break ties: cgg evaluates no `#if`, so an include inside `#ifdef
+    // _WIN32` would otherwise steer every later include of the unit to
+    // the Windows copy of a header.
     //
     // Outside the C family (WS19) a suffix several files share is not
     // resolved to one of them: the include could name any, so each is
@@ -3961,7 +3965,21 @@ fn collect_include_defs(
             // fallback) names none of them in particular: the lowest-id one
             // is expanded, as before, but still uncertain.
             if c_family {
-                matching.into_iter().take(1).collect()
+                let Some((root, file, tied)) = nearest_include_root(
+                    includer_dir,
+                    suffix,
+                    &matching,
+                    &closure.learned_dirs,
+                ) else {
+                    return;
+                };
+                if tied {
+                    closure.uncertain.insert(file.file);
+                }
+                if !closure.learned_dirs.iter().any(|d| d == root) {
+                    closure.learned_dirs.push(root.to_path_buf());
+                }
+                vec![file]
             } else if matching.len() > DEFAULT_FANOUT_CAP {
                 closure.uncertain.extend(matching.first().map(|f| f.file));
                 matching.into_iter().take(1).collect()
@@ -3992,11 +4010,60 @@ fn collect_include_defs(
 struct IncludeClosure {
     /// File → the best remaining depth it was expanded at.
     visited: HashMap<FileId, u8>,
-    /// Files reached only through a path suffix several files share.
+    /// Files reached only through a path suffix several files share
+    /// (outside the C family), or, in it, through a suffix that two
+    /// include roots equally near the includer both hold.
     uncertain: std::collections::HashSet<FileId>,
+    /// C family: the include roots a suffix match resolved under, in the
+    /// order they were learned. Between two roots equally near a later
+    /// include, the learned one is picked, as under a compiler's `-I`.
+    learned_dirs: Vec<std::path::PathBuf>,
     /// Only the files are wanted ([`c_include_closures`]): no definition
     /// is collected.
     files_only: bool,
+}
+
+/// Of the files a C-family `#include` suffix matched, the one under the
+/// include root nearest `includer_dir`, with that root and whether
+/// another root was as near. A root is the match's path with the suffix
+/// taken off (`lib/include` for `foo/a.h` at `lib/include/foo/a.h`);
+/// nearness is the (directories climbed, directories descended) pair from
+/// the includer's directory. Among equally near roots one in `learned`
+/// wins, then the lowest path. `None` when nothing matched.
+fn nearest_include_root<'f>(
+    includer_dir: &std::path::Path,
+    suffix: &std::path::Path,
+    matching: &[&'f FileFacts],
+    learned: &[std::path::PathBuf],
+) -> Option<(&'f std::path::Path, &'f FileFacts, bool)> {
+    let depth = suffix.components().count();
+    let distance = |root: &std::path::Path| {
+        let common = includer_dir
+            .components()
+            .zip(root.components())
+            .take_while(|(a, b)| a == b)
+            .count();
+        (
+            includer_dir.components().count() - common,
+            root.components().count() - common,
+        )
+    };
+    let mut ranked: Vec<((usize, usize), bool, &std::path::Path, &FileFacts)> = matching
+        .iter()
+        .filter_map(|f| {
+            let root = f.path.ancestors().nth(depth)?;
+            let unlearned = !learned.iter().any(|d| d == root);
+            Some((distance(root), unlearned, root, *f))
+        })
+        .collect();
+    ranked.sort_unstable_by(|a, b| {
+        (a.0, a.1)
+            .cmp(&(b.0, b.1))
+            .then_with(|| a.3.path.cmp(&b.3.path))
+    });
+    let (best, _, root, file) = *ranked.first()?;
+    let tied = ranked.get(1).is_some_and(|next| next.0 == best);
+    Some((root, file, tied))
 }
 
 /// Per C-family file (C, C++, Objective-C) that `want` selects: the files
@@ -7310,6 +7377,29 @@ fn try_resolve_ref(
                 )) && !cids.is_empty()
                 {
                     return Some(cids.clone());
+                }
+                // A trait impl on a foreign type is written `impl Trait
+                // for Ipv4Addr`, so the index holds the *bare* owner even
+                // when the receiver is spelled `std::net::Ipv4Addr`. Only
+                // a trait impl can exist for a std type, so the bare-owner
+                // bucket is sound here and the full-path miss is ours.
+                let bare = rh.rsplit("::").next().unwrap_or(rh);
+                let impls: Vec<CallableId> = by_owner_method
+                    .get(&(lang.to_string(), bare.to_string(), r.name.clone()))
+                    .map(|v| {
+                        v.iter()
+                            .copied()
+                            .filter(|c| {
+                                graph.callables.get(c).is_some_and(|n| {
+                                    n.trait_impl_target.is_some()
+                                        || n.qualified_name.contains(" as ")
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !impls.is_empty() {
+                    return Some(impls);
                 }
             } else if let Some(path) = imported_external_type {
                 // A type the file imports from another crate is not a
