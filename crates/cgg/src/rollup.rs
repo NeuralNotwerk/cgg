@@ -530,7 +530,7 @@ pub fn apply(
         let first = &graph.callables[&ms[0]];
 
         // A group that folded exactly one node, and folded nothing about
-        // it — a framework-entry node, which is never grouped — passes
+        // it — a framework-entry node alone in its group — passes
         // through as itself. Wrapping it in a group node would rename a
         // real node after its own key and drop the `framework_entry`
         // marker that makes it legible.

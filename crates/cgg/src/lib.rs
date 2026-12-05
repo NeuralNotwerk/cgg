@@ -2245,6 +2245,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // following the same convention the audit already uses.
     let mut graph = graph;
     graph.settle_synthetic_kinds();
+    debug_check_graph(&graph, "after the resolvers");
     // `--report-unreferenced` replaces the graph, like `--why-live`.
     // Deliberately *not* part of the dead-code pipeline: it asks a
     // strictly weaker question — "does anything point at this?" — and
@@ -2419,6 +2420,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // them, and it must not run before dead-code marking or the
     // `unreferenced` marks it aggregates would not exist yet.
     let graph = apply_rollup(graph, opts, &id_roots, &mut transcript, &mut events)?;
+    debug_check_graph(&graph, "after the query and rollup");
 
     // Here, before the run summary: without `-o` the graph goes to stdout
     // and the summary to stderr, so the position is visible to anyone piping
@@ -3781,6 +3783,28 @@ fn trait_impl_target_from_qn(qn: &str) -> Option<String> {
     let trait_path = trait_part.split('<').next().unwrap_or(trait_part).trim();
     let name = trait_path.rsplit("::").next().unwrap_or(trait_path);
     (!name.is_empty()).then(|| name.to_string())
+}
+
+/// In a debug build, panic if `graph` breaks a structural invariant
+/// ([`Graph::invariant_violations`]). Every test that analyzes a fixture
+/// runs it; a release build compiles it away.
+fn debug_check_graph(graph: &Graph, stage: &str) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let violations = graph.invariant_violations();
+    if !violations.is_empty() {
+        panic!(
+            "graph invariants broken {stage} ({} violation(s)):\n  {}",
+            violations.len(),
+            violations
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n  ")
+        );
+    }
 }
 
 /// Deduplicate edges: keep only one edge per (src, dst, site_byte)
