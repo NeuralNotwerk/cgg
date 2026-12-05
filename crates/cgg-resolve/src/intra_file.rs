@@ -21,7 +21,7 @@
 use cgg_core::{
     DefRecord, DefVariant, FileFacts, RefRecord,
     audit::{AuditUnresolvedCall, UnresolvedReason},
-    graph::{CallEdge, CallableKind, Confidence, Via},
+    graph::{CallEdge, CallableKind, Confidence, Uncertainty, Via},
     ids::{CallableId, FileId, ResolverId},
 };
 
@@ -316,6 +316,7 @@ pub fn link_file_with_cap(
                         via: Via::Reference,
                         resolver: resolver_id.clone(),
                         weight: 1,
+                        uncertain: None,
                     });
                 }
             }
@@ -848,6 +849,13 @@ pub fn link_file_with_cap(
                     via: Via::Direct,
                     resolver: resolver_id.clone(),
                     weight: 1,
+                    uncertain: if rref.weak_receiver_type {
+                        Some(Uncertainty::GuessedType)
+                    } else if lexically_hidden {
+                        Some(Uncertainty::OutOfScope)
+                    } else {
+                        None
+                    },
                 });
             }
             // Every candidate carries one qualified name: an overload set
@@ -901,9 +909,18 @@ pub fn link_file_with_cap(
                 }
                 // The set is reached through a receiver whose type was
                 // guessed: which overload is known, the method is not.
-                if rref.weak_receiver_type {
+                let uncertain = if rref.weak_receiver_type {
                     confidence = Confidence::Medium;
-                }
+                    Some(Uncertainty::GuessedType)
+                } else if confidence == Confidence::High {
+                    None
+                } else if is_clause_language(&facts.language) {
+                    // A clause language's set is several arities: distinct
+                    // functions, not one function's overloads.
+                    Some(Uncertainty::Candidates)
+                } else {
+                    Some(Uncertainty::Overloads)
+                };
                 let src_id = src.or(module_src).expect("guarded above");
                 for cand_idx in targets {
                     out.edges.push(CallEdge {
@@ -915,6 +932,7 @@ pub fn link_file_with_cap(
                         via: Via::Direct,
                         resolver: resolver_id.clone(),
                         weight: 1,
+                        uncertain,
                     });
                 }
             }
@@ -960,6 +978,7 @@ pub fn link_file_with_cap(
                         via: Via::Direct,
                         resolver: resolver_id.clone(),
                         weight: 1,
+                        uncertain: Some(Uncertainty::Preprocessor),
                     });
                 }
             }
@@ -1007,6 +1026,7 @@ pub fn link_file_with_cap(
             via: Via::Reference,
             resolver: resolver_id.clone(),
             weight: 1,
+            uncertain: None,
         });
     }
 

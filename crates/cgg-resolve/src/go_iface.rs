@@ -405,6 +405,7 @@ pub fn go_interface_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> 
                 via: Via::Dynamic,
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: None,
             }
         })
         .collect()
@@ -518,6 +519,7 @@ pub fn go_interface_site_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEd
             via: Via::Dynamic,
             resolver: resolver.clone(),
             weight: 1,
+            uncertain: None,
         })
         .collect()
 }

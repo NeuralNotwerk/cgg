@@ -1,0 +1,2 @@
+def main():
+    Service.run()

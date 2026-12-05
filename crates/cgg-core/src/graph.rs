@@ -57,6 +57,54 @@ pub enum Confidence {
     Low,
 }
 
+/// Why an edge below `high` is not certain, when the resolver that made
+/// it knows (CodeQL's JavaScript call graph grades its targets the same
+/// way). `None` on a `high` edge, on a hand-off whose [`Via`] already
+/// says how it was inferred (dispatch, framework entry, reference,
+/// descriptor, interface fan-out), and from the resolvers that record no
+/// cause.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Uncertainty {
+    /// The receiver's type was inferred rather than declared (a factory's
+    /// return, a field written once, a C++ receiver as written).
+    GuessedType,
+    /// One of several callables the call could reach by its name.
+    Candidates,
+    /// One of an overload set the call's argument count does not narrow.
+    Overloads,
+    /// One of a function's `#if` alternatives; which one is compiled is a
+    /// matter of configuration.
+    Preprocessor,
+    /// Bound by its name alone: no import, include or receiver ties the
+    /// call to the callable's file.
+    NameOnly,
+    /// Through an include several files could satisfy (a path suffix they
+    /// share, or include roots equally near).
+    SharedInclude,
+    /// A function nested in another, called from outside it.
+    OutOfScope,
+    /// The call site is in code that never runs (after a `return`, a
+    /// `raise` or a `panic!` in the same block).
+    Unreachable,
+}
+
+impl Uncertainty {
+    /// The name the JSON document and the Python and Node modules use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Uncertainty::GuessedType => "guessed-type",
+            Uncertainty::Candidates => "candidates",
+            Uncertainty::Overloads => "overloads",
+            Uncertainty::Preprocessor => "preprocessor",
+            Uncertainty::NameOnly => "name-only",
+            Uncertainty::SharedInclude => "shared-include",
+            Uncertainty::OutOfScope => "out-of-scope",
+            Uncertainty::Unreachable => "unreachable",
+        }
+    }
+}
+
 /// Classification of how a call got into the graph.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "family")]
@@ -347,6 +395,11 @@ pub struct CallEdge {
     /// byte-for-byte as it did before this field existed.
     #[serde(default = "unit_weight", skip_serializing_if = "is_unit_weight")]
     pub weight: u32,
+
+    /// Why the edge is below `high`, when its resolver knows. Absent from
+    /// JSON when `None`, so a graph with none serializes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<Uncertainty>,
 }
 
 /// The weight of an edge that stands for exactly one call site.
@@ -374,6 +427,7 @@ impl Default for CallEdge {
             via: Via::Direct,
             resolver: ResolverId::new(""),
             weight: 1,
+            uncertain: None,
         }
     }
 }
@@ -497,7 +551,8 @@ impl Graph {
     ///   sites by design, and entry, exit, rollup and generated nodes
     ///   have no span to hold one;
     /// - a `FrameworkEntry` edge starts at an entry node, and an
-    ///   `External` / `Stdlib` edge ends at a synthetic node.
+    ///   `External` / `Stdlib` edge ends at a synthetic node;
+    /// - a `high` edge records no cause of uncertainty.
     pub fn invariant_violations(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (key, f) in &self.files {
@@ -574,6 +629,15 @@ impl Graph {
                 }
                 _ => {}
             }
+            if e.confidence == Confidence::High
+                && let Some(cause) = e.uncertain
+            {
+                out.push(format!(
+                    "{}: high, yet uncertain ({})",
+                    arrow(),
+                    cause.as_str()
+                ));
+            }
         }
         out
     }
@@ -640,6 +704,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         assert_eq!(g.size(), (2, 1));
         assert_eq!(g.files.len(), 1);
@@ -660,9 +725,14 @@ mod tests {
             via,
             resolver: ResolverId::new("t"),
             weight: 1,
+            uncertain: None,
         };
         g.add_edge(edge(a, b, Via::Direct));
         assert!(g.invariant_violations().is_empty());
+        // A high edge carrying a cause is itself a violation.
+        g.edges[0].uncertain = Some(Uncertainty::Candidates);
+        assert!(g.invariant_violations()[0].contains("high, yet uncertain"));
+        g.edges[0].uncertain = None;
 
         // A callable keyed under an id that is not its own.
         g.files.insert(FileId::new(9), mk_file(0, "a.rs"));
@@ -747,6 +817,55 @@ mod tests {
         let r = g.add_callable(rolled);
         g.add_edge(edge(r, b, Via::Direct));
         assert_eq!(g.invariant_violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_variant_serialises_as_its_as_str_name() {
+        for v in [
+            Uncertainty::GuessedType,
+            Uncertainty::Candidates,
+            Uncertainty::Overloads,
+            Uncertainty::Preprocessor,
+            Uncertainty::NameOnly,
+            Uncertainty::SharedInclude,
+            Uncertainty::OutOfScope,
+            Uncertainty::Unreachable,
+        ] {
+            assert_eq!(
+                serde_json::to_value(v).unwrap(),
+                serde_json::Value::String(v.as_str().into())
+            );
+        }
+    }
+
+    #[test]
+    fn uncertain_round_trips_and_is_absent_on_a_high_edge() {
+        let mut g = Graph::new();
+        let fid = g.add_file(mk_file(0, "a.rs"));
+        let a = g.add_callable(mk_callable(0, "crate::a", fid));
+        let b = g.add_callable(mk_callable(1, "crate::b", fid));
+        g.add_edge(CallEdge {
+            src: a,
+            dst: b,
+            site_line: 2,
+            site_byte: 16,
+            confidence: Confidence::Medium,
+            via: Via::Direct,
+            resolver: ResolverId::new("intra-file"),
+            weight: 1,
+            uncertain: Some(Uncertainty::GuessedType),
+        });
+        let s = serde_json::to_string(&g).unwrap();
+        assert!(s.contains("\"uncertain\":\"guessed-type\""), "{s}");
+        let g2: Graph = serde_json::from_str(&s).unwrap();
+        assert_eq!(g2.edges[0].uncertain, Some(Uncertainty::GuessedType));
+
+        g.edges[0].confidence = Confidence::High;
+        g.edges[0].uncertain = None;
+        let s = serde_json::to_string(&g).unwrap();
+        assert!(!s.contains("uncertain"), "{s}");
+        let g2: Graph = serde_json::from_str(&s).unwrap();
+        assert_eq!(g2.edges[0].uncertain, None);
     }
 
     #[test]

@@ -131,6 +131,7 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     via: Via::Reference,
                     resolver: resolver.clone(),
                     weight: 1,
+                    uncertain: None,
                 });
             }
         }

@@ -444,6 +444,7 @@ pub fn edges(
                         via: Via::Dispatch(PROTOCOL.to_string()),
                         resolver: resolver.clone(),
                         weight: 1,
+                        uncertain: None,
                     });
                 }
             }

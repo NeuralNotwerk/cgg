@@ -14,6 +14,7 @@ struct Edge {
     dst: String,
     dst_file: String,
     confidence: String,
+    uncertain: Option<String>,
 }
 
 fn graph(files: &[(&str, &str)]) -> Vec<Edge> {
@@ -67,6 +68,7 @@ fn edges_of(dir: &Path) -> Vec<Edge> {
                 dst,
                 dst_file,
                 confidence: e["confidence"].as_str().unwrap().to_string(),
+                uncertain: e["uncertain"].as_str().map(str::to_string),
             }
         })
         .collect()
@@ -87,6 +89,138 @@ fn high() -> Vec<String> {
 
 fn medium() -> Vec<String> {
     vec!["medium".to_string()]
+}
+
+/// Every edge below `high` says why when its resolver knows, and a
+/// `high` edge never carries a cause.
+#[test]
+fn uncertain_edges_name_their_cause() {
+    let causes = |edges: &[Edge], src: &str, dst: &str| -> Vec<Option<String>> {
+        edges
+            .iter()
+            .filter(|e| e.src == src && e.dst == dst)
+            .map(|e| e.uncertain.clone())
+            .collect()
+    };
+    let some = |cause: &str| vec![Some(cause.to_string())];
+    // A receiver typed only by its spelling: the type was guessed.
+    let edges = graph(&[(
+        "a.py",
+        "class Service:\n    def run(self):\n        pass\n\ndef main(service):\n    service.run()\n",
+    )]);
+    assert_eq!(
+        causes(&edges, "a.main", "a.Service.run"),
+        some("guessed-type")
+    );
+    // Two equally near headers both end in `util.h`.
+    let edges = graph(&[
+        ("a/util.h", "int twice(int x) { return x + x; }\n"),
+        ("b/util.h", "int twice(int x) { return 2 * x; }\n"),
+        (
+            "src/main.c",
+            "#include \"util.h\"\nint run(void) { return twice(3); }\n",
+        ),
+    ]);
+    assert_eq!(causes(&edges, "run", "twice"), some("shared-include"));
+    // One function per `#ifdef` branch: which is compiled is configuration.
+    let edges = graph(&[(
+        "p.c",
+        "#ifdef _WIN32\nint open_it(void) { return 1; }\n#else\nint open_it(void) { return 2; }\n#endif\n\
+         int run(void) { return open_it(); }\n",
+    )]);
+    assert_eq!(
+        causes(&edges, "run", "open_it"),
+        [some("preprocessor"), some("preprocessor")].concat()
+    );
+    // Two same-named methods the call could reach: candidates.
+    let edges = graph(&[
+        ("a.py", "class Service:\n    def run(self):\n        pass\n"),
+        ("b.py", "class Service:\n    def run(self):\n        pass\n"),
+        ("c.py", "def main():\n    Service.run()\n"),
+    ]);
+    let got: Vec<_> = edges
+        .iter()
+        .filter(|e| e.src == "c.main" && e.dst.ends_with("Service.run"))
+        .map(|e| e.uncertain.clone())
+        .collect();
+    assert_eq!(got, [some("candidates"), some("candidates")].concat());
+    // The same function's overload set, narrowed by nothing: overloads.
+    let edges = graph(&[
+        (
+            "a/A.java",
+            "public class A {\n  public void m(int x) {}\n  public void m(String x) {}\n}\n",
+        ),
+        (
+            "b/B.java",
+            "public class B {\n  public void go(A a) { a.m(1); }\n}\n",
+        ),
+    ]);
+    let overloads: Vec<_> = edges
+        .iter()
+        .filter(|e| e.src == "B.go" && e.dst_file == "a/A.java")
+        .map(|e| e.uncertain.clone())
+        .collect();
+    assert_eq!(overloads, [some("overloads"), some("overloads")].concat());
+    // A nested function called from a sibling: out of scope.
+    let edges = graph(&[(
+        "d.py",
+        "def outer():\n    def inner():\n        pass\n    inner()\n\ndef sibling():\n    inner()\n",
+    )]);
+    assert_eq!(causes(&edges, "d.sibling", "d.outer.inner"), some("out-of-scope"));
+    // A plain same-file call is certain and says nothing.
+    let edges = graph(&[("c.py", "def g():\n    pass\n\ndef f():\n    g()\n")]);
+    assert_eq!(conf(&edges, "c.f", "c.g"), high());
+    assert_eq!(causes(&edges, "c.f", "c.g"), vec![None]);
+}
+
+/// A call after an unconditional `return` never runs: the site is capped
+/// and says so. Regions only exist under `--dead-code`.
+#[test]
+fn an_unreachable_site_names_its_cause() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("e.py"),
+        "def g():\n    pass\n\ndef f():\n    return\n    g()\n",
+    )
+    .unwrap();
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args([
+            "-t",
+            "json",
+            "--no-entry-nodes",
+            "--dead-code",
+            "--dead-code-confidence",
+            "low",
+            "--dead-code-format",
+            "json",
+            "--dead-code-report",
+        ])
+        .arg(tmp.path().join("dead.json"))
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let hit: Vec<_> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| qn(&e["src"]) == "e.f" && qn(&e["dst"]) == "e.g")
+        .map(|e| {
+            (
+                e["confidence"].as_str().unwrap().to_string(),
+                e["uncertain"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(hit, vec![("medium".to_string(), "unreachable".to_string())]);
 }
 
 /// Gap 1: a receiver typed only by a heuristic (`service` spelled like a

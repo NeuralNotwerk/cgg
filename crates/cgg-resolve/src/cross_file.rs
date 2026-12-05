@@ -35,11 +35,22 @@ use rayon::prelude::*;
 use cgg_core::{
     FileFacts,
     audit::{AuditUnresolvedCall, UnresolvedReason},
-    graph::{CallEdge, CallableKind, Confidence, Graph, Via},
+    graph::{CallEdge, CallableKind, Confidence, Graph, Uncertainty, Via},
     ids::{CallableId, FileId, ResolverId},
 };
 
 use crate::names::owner_from_qn;
+
+/// The cause of a resolution that scored `confidence` with `targets`
+/// callables, when nothing more specific is known: `None` at `high`, one
+/// of several candidates, else bound by name alone.
+pub(crate) fn cause_of(confidence: Confidence, targets: usize) -> Option<Uncertainty> {
+    match confidence {
+        Confidence::High => None,
+        _ if targets > 1 => Some(Uncertainty::Candidates),
+        _ => Some(Uncertainty::NameOnly),
+    }
+}
 
 /// Std/core types whose bare name MUST NOT be captured by a local trait
 /// impl in `by_owner_method` (c13, `ab2/SPECS.md`). `impl From<Foo> for
@@ -2579,6 +2590,7 @@ pub fn resolve(
                             via: Via::Reference,
                             resolver: resolver_id.clone(),
                             weight: 1,
+                            uncertain: None,
                         });
                     }
                     continue;
@@ -2641,6 +2653,8 @@ pub fn resolve(
                                     via: Via::Direct,
                                     resolver: resolver_id.clone(),
                                     weight: 1,
+                                    // The local's type was inferred.
+                                    uncertain: Some(Uncertainty::GuessedType),
                                 });
                             }
                         }
@@ -2660,6 +2674,7 @@ pub fn resolve(
                         enclosing,
                     ) {
                         let (cids, confidence) = cids_conf;
+                        let uncertain = cause_of(confidence, cids.len());
                         if let Some(src) = enclosing {
                             for cid in cids {
                                 if cid != src
@@ -2674,6 +2689,7 @@ pub fn resolve(
                                         via: Via::Direct,
                                         resolver: resolver_id.clone(),
                                         weight: 1,
+                                        uncertain,
                                     });
                                 }
                             }
@@ -3087,6 +3103,39 @@ pub fn resolve(
                     }
                     _ => Confidence::Medium,
                 };
+                // Why it is not `high`, in the order the match above weighs
+                // the evidence.
+                let uncertain = match &resolved {
+                    _ if confidence == Confidence::High => None,
+                    _ if guessed => Some(Uncertainty::NameOnly),
+                    _ if untyped_fallback => Some(Uncertainty::GuessedType),
+                    Some(cids)
+                        if cids.len() > 1
+                            && cids.first().is_some_and(|first| {
+                                graph.callables.get(first).is_some_and(|f| {
+                                    cids.iter().all(|c| {
+                                        graph.callables.get(c).is_some_and(|n| {
+                                            n.qualified_name == f.qualified_name
+                                                && n.file == f.file
+                                        })
+                                    })
+                                })
+                            }) =>
+                    {
+                        Some(Uncertainty::Overloads)
+                    }
+                    Some(cids) if cids.len() > 1 => Some(Uncertainty::Candidates),
+                    _ if r.weak_receiver_type => Some(Uncertainty::GuessedType),
+                    Some(cids)
+                        if graph
+                            .callables
+                            .get(&cids[0])
+                            .is_some_and(|n| file_mods.uncertain_includes.contains(&n.file)) =>
+                    {
+                        Some(Uncertainty::SharedInclude)
+                    }
+                    _ => Some(Uncertainty::NameOnly),
+                };
                 // Ruby records bases and receiver types by their last
                 // segment (`Lib::Base` is a `Base`, `A::Maker` a
                 // `Maker`), so a `Foo.new` or `super` that is not
@@ -3162,6 +3211,7 @@ pub fn resolve(
                                     resolver_id.clone()
                                 },
                                 weight: 1,
+                                uncertain,
                             });
                         }
                     }
@@ -3498,6 +3548,7 @@ fn cpp_virtual_dispatch(
                         via: Via::Dynamic,
                         resolver: resolver.clone(),
                         weight: 1,
+                        uncertain: None,
                     });
                 }
             }
@@ -3553,6 +3604,7 @@ fn cpp_virtual_dispatch(
                 via: Via::Dynamic,
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: None,
             });
         }
     }
@@ -9026,6 +9078,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         let staging = facts_for(
             0,
@@ -9113,6 +9166,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         let worker = facts_for(
             1,
@@ -9970,6 +10024,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
 
         let main_facts = facts_for(
@@ -11265,6 +11320,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
 
         let main_facts = facts_for(

@@ -74,7 +74,9 @@ use cgg_core::audit::{
     AuditCallableRef, AuditEvent, AuditFileRecord, RunMetrics, SkipReason,
 };
 use cgg_core::graph::FileRecord as GraphFileRecord;
-pub use cgg_core::graph::{CallEdge, CallableKind, CallableNode, Confidence, Graph, Via};
+pub use cgg_core::graph::{
+    CallEdge, CallableKind, CallableNode, Confidence, Graph, Uncertainty, Via,
+};
 use cgg_core::ids::ResolverId;
 pub use cgg_core::ids::{CallableId, FileId};
 use cgg_core::{
@@ -3523,6 +3525,7 @@ fn synthesize_exit_nodes(
                     via: via.clone(),
                     resolver: resolver.clone(),
                     weight: 1,
+                    uncertain: None,
                 });
             }
         }
@@ -3628,6 +3631,7 @@ fn externals_graph(
             },
             resolver: resolver.clone(),
             weight: 1,
+            uncertain: None,
         });
     }
     for e in edges {
@@ -3736,6 +3740,7 @@ fn synthesize_entry_nodes(
             via: Via::FrameworkEntry(entry.framework.clone()),
             resolver: resolver.clone(),
             weight: 1,
+            uncertain: None,
         });
     }
     for e in edges {

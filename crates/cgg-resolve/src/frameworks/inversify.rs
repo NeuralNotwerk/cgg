@@ -129,6 +129,7 @@ pub fn di_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                             via: Via::Dispatch("inversify-di".into()),
                             resolver: resolver.clone(),
                             weight: 1,
+                            uncertain: None,
                         });
                     }
                 }

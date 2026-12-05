@@ -248,6 +248,12 @@ pub struct Edge {
     /// graph was rolled up, where one group-to-group edge folds many.
     #[pyo3(get)]
     weight: u32,
+    /// Why the edge is below `"high"`, when its resolver knows —
+    /// `"guessed-type"`, `"candidates"`, `"overloads"`, `"preprocessor"`,
+    /// `"name-only"`, `"shared-include"`, `"out-of-scope"` or
+    /// `"unreachable"` — else `None`.
+    #[pyo3(get)]
+    uncertain: Option<&'static str>,
 }
 
 impl Edge {
@@ -264,6 +270,7 @@ impl Edge {
             // is in `to_json()` but costs an allocation per edge here.
             resolver: _,
             weight,
+            uncertain,
         } = e;
         Self {
             src: src.as_u64(),
@@ -273,6 +280,7 @@ impl Edge {
             confidence: confidence_str(*confidence),
             via: via_kind(via),
             weight: *weight,
+            uncertain: uncertain.map(cgg_core::graph::Uncertainty::as_str),
         }
     }
 }

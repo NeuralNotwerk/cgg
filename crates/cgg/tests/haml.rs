@@ -68,7 +68,7 @@ fn views_call_helpers_and_flag_unescaped_output() {
     assert_eq!(view["start_line"], 1);
     let attrs = view["attributes"].to_string();
     assert!(attrs.contains("unencoded-output:7"), "{attrs}");
-    let edges: Vec<(String, String, u64, String, String)> = g["edges"]
+    let edges: Vec<(String, String, u64, String, String, String)> = g["edges"]
         .as_array()
         .unwrap()
         .iter()
@@ -79,6 +79,7 @@ fn views_call_helpers_and_flag_unescaped_output() {
                 e["site_line"].as_u64().unwrap_or(0),
                 e["confidence"].as_str().unwrap_or("").to_string(),
                 e["resolver"].as_str().unwrap_or("").to_string(),
+                e["uncertain"].as_str().unwrap_or("").to_string(),
             )
         })
         .collect();
@@ -90,8 +91,8 @@ fn views_call_helpers_and_flag_unescaped_output() {
     };
     let p = call("PeopleHelper::person_image_link").expect("person_image_link");
     assert_eq!(
-        (p.2, p.3.as_str(), p.4.as_str()),
-        (5, "low", "rails-view-helper")
+        (p.2, p.3.as_str(), p.4.as_str(), p.5.as_str()),
+        (5, "low", "rails-view-helper", "name-only")
     );
     let t = call("ApplicationHelper::timeago").expect("timeago");
     assert_eq!(t.2, 7);

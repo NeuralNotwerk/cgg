@@ -312,22 +312,30 @@ pub fn emit(graph: &mut Graph, all_facts: &[FileFacts]) {
             if dst == src || !minted.insert((src, dst, r.site_byte)) {
                 continue;
             }
+            // Two classes in the tree share the receiver's or the
+            // getter owner's name: which one is meant is a guess.
+            let shared_class = !unique_class(&class_decls, &type_name)
+                || graph
+                    .callables
+                    .get(&dst)
+                    .and_then(|c| class_of(&c.qualified_name))
+                    .is_some_and(|owner| !unique_class(&class_decls, owner));
             graph.edges.push(cgg_core::CallEdge {
                 src,
                 dst,
                 site_line: r.site_line,
                 site_byte: r.site_byte,
-                confidence: confidence_for(
-                    weak || !unique_class(&class_decls, &type_name)
-                        || graph
-                            .callables
-                            .get(&dst)
-                            .and_then(|c| class_of(&c.qualified_name))
-                            .is_some_and(|owner| !unique_class(&class_decls, owner)),
-                ),
+                confidence: confidence_for(weak || shared_class),
                 via: Via::Property,
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: if weak {
+                    Some(cgg_core::graph::Uncertainty::GuessedType)
+                } else if shared_class {
+                    Some(cgg_core::graph::Uncertainty::Candidates)
+                } else {
+                    None
+                },
             });
         }
     }
@@ -572,6 +580,7 @@ mod tests {
             via: Via::Direct,
             resolver: cgg_core::ids::ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
 
         let mut m = FileFacts::new(FileId::new(0), "m.py".into(), "python");

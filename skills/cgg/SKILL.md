@@ -213,11 +213,18 @@ writing a jq expression:
   also an object keyed by id; it is not an array offset),
   `start_line`/`end_line`, `signature_hint`, `vis`. A node cgg minted
   carries `synthetic: true` and a `synthetic_kind`: `closure`,
-  `generated`, `module` and `toplevel` are code in the tree with a real
-  span; `entry`, `exit` and `rollup` stand for something outside it and
-  have `start_line` 0.
+  `generated`, `module` and `toplevel` are code in the tree. Only a
+  closure has a span of its own; a generated member's may be empty, and
+  the module's byte span is empty by design (its line span is not).
+  `entry`, `exit` and `rollup` stand for something outside it and have
+  `start_line` 0.
 - **Edges use `src`/`dst`, not `from`/`to`**, and carry `site_line`,
-  `site_byte`, `confidence`, `via`, `resolver`.
+  `site_byte`, `confidence`, `via`, `resolver`, `weight`, and `uncertain`
+  when the edge is below `high` and its resolver knows why. `uncertain`
+  is one of `guessed-type`, `candidates`, `overloads`, `preprocessor`,
+  `name-only`, `shared-include`, `out-of-scope`, `unreachable`; it is
+  absent on `high` edges and on hand-offs whose `via` already says how
+  they were inferred.
 
 ```bash
 # every callee of a given caller, by name

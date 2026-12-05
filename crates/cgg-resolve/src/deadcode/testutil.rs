@@ -34,6 +34,7 @@ pub(crate) fn edge(src: u32, dst: u32) -> CallEdge {
         via: Via::Direct,
         resolver: ResolverId::new("test"),
         weight: 1,
+        uncertain: None,
     }
 }
 

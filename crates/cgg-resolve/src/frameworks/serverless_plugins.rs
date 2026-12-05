@@ -103,6 +103,7 @@ pub fn hook_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 via: Via::Dispatch("serverless-hook".into()),
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: None,
             });
         }
     }

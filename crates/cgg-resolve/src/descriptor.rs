@@ -346,6 +346,7 @@ pub fn link_descriptors(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 via: Via::Descriptor(family_of(&op.language).to_string()),
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: None,
             });
         }
     }
@@ -409,6 +410,7 @@ fn link_openapi_operation(
             via: Via::Descriptor(family_of(&op.language).to_string()),
             resolver: resolver.clone(),
             weight: 1,
+            uncertain: None,
         });
     }
 }

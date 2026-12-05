@@ -1490,6 +1490,7 @@ pub fn why_live(
                         Via::FrameworkEntry(f) => format!("framework-entry:{f}"),
                     },
                     confidence: e.confidence,
+                    uncertain: e.uncertain,
                     resolver: e.resolver.as_str().to_string(),
                 });
             }
@@ -2306,11 +2307,16 @@ mod tests {
         ]);
         let mut e = testutil::edge(0, 1);
         e.confidence = Confidence::Low;
+        e.uncertain = Some(cgg_core::graph::Uncertainty::OutOfScope);
         e.via = Via::Reference;
         g.edges.push(e);
         let p = &why_live(&g, &[], &opts(), &[CallableId::new(1)])[0];
         assert_eq!(p.status, "live");
         assert_eq!(p.weakest_link, Some(Confidence::Low));
+        assert_eq!(
+            p.hops[0].uncertain,
+            Some(cgg_core::graph::Uncertainty::OutOfScope)
+        );
     }
 
     #[test]

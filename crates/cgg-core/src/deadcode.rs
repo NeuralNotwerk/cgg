@@ -764,6 +764,7 @@ pub struct ProofHop {
     pub site_line: u32,
     pub via: String,
     pub confidence: Confidence,
+    pub uncertain: Option<crate::graph::Uncertainty>,
     pub resolver: String,
 }
 

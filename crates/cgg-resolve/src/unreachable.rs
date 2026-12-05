@@ -81,6 +81,7 @@ pub fn cap_unreachable_edges(graph: &mut Graph, facts: &[FileFacts]) -> u64 {
         .collect();
     for &i in &capped {
         graph.edges[i].confidence = Confidence::Medium;
+        graph.edges[i].uncertain = Some(cgg_core::graph::Uncertainty::Unreachable);
     }
     capped.len() as u64
 }

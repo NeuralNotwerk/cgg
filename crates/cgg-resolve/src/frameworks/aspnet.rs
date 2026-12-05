@@ -112,6 +112,7 @@ pub fn view_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     via: Via::Dispatch("aspnet-view".into()),
                     resolver: resolver.clone(),
                     weight: 1,
+                    uncertain: None,
                 });
             }
         }

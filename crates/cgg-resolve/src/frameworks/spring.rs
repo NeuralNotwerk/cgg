@@ -120,6 +120,7 @@ pub fn dispatch_edges(
                 via: Via::Dispatch(family.to_string()),
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: None,
             });
         }
     };

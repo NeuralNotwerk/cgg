@@ -129,6 +129,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight,
+            uncertain: None,
         }
     }
 
