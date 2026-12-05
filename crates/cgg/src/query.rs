@@ -781,6 +781,7 @@ mod tests {
                 via: Via::Direct,
                 resolver: ResolverId::new("test"),
                 weight: 1,
+                uncertain: None,
             });
         }
         g
@@ -858,6 +859,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("test"),
             weight: 1,
+            uncertain: None,
         });
 
         let (_, stats) = apply_query(&g, &["glob:fn_*".into()], 0, 1).unwrap();

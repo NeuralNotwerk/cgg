@@ -80,6 +80,7 @@ pub fn delegate_edges(graph: &Graph) -> Vec<CallEdge> {
                 via: Via::Direct,
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: None,
             });
         }
     }

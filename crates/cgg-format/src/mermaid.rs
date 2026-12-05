@@ -470,6 +470,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         g
     }
@@ -587,6 +588,7 @@ mod tests {
             via,
             resolver: ResolverId::new("cross-file"),
             weight: 1,
+            uncertain: None,
         }
     }
 
@@ -673,6 +675,7 @@ mod tests {
                 via: Via::Direct,
                 resolver: ResolverId::new("intra-file"),
                 weight: 1,
+                uncertain: None,
             });
         }
         let mut buf = Vec::new();
@@ -702,6 +705,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         let mut buf = Vec::new();
         MermaidFormatter::new()
@@ -733,6 +737,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 4,
+            uncertain: None,
         });
         let mut buf = Vec::new();
         MermaidFormatter::new()
@@ -758,6 +763,7 @@ mod tests {
             via: Via::FrameworkEntry("flask".into()),
             resolver: ResolverId::new("framework-entry"),
             weight: 1,
+            uncertain: None,
         });
         let mut buf = Vec::new();
         MermaidFormatter::new()
@@ -871,6 +877,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         g.add_edge(CallEdge {
             src: CallableId::new(0),
@@ -881,6 +888,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         g.add_edge(CallEdge {
             src: CallableId::new(0),
@@ -891,6 +899,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         let mut buf = Vec::new();
         MermaidFormatter::new().render(&g, &mut buf).unwrap();

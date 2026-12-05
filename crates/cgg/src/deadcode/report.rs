@@ -328,9 +328,13 @@ pub fn render_why_live(proofs: &[LivenessProof], out: &mut dyn Write) -> io::Res
                     p.hops.len()
                 )?;
                 for h in &p.hops {
+                    let cause = h
+                        .uncertain
+                        .map(|u| format!(" ({})", u.as_str()))
+                        .unwrap_or_default();
                     writeln!(
                         out,
-                        "   └→ {:<44} {}:{}  {} / {:?}",
+                        "   └→ {:<44} {}:{}  {} / {:?}{cause}",
                         h.to_qualified_name,
                         h.path.display(),
                         h.line,
@@ -386,7 +390,8 @@ pub fn render_json(r: &DeadCodeReport, out: &mut dyn Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cgg_core::deadcode::DEAD_CODE_DISCLAIMER;
+    use cgg_core::deadcode::{DEAD_CODE_DISCLAIMER, LivenessProof, ProofHop};
+    use cgg_core::ids::CallableId;
 
     fn render(r: &DeadCodeReport, t: Confidence) -> String {
         let mut buf = Vec::new();
@@ -414,6 +419,34 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert!(flat.contains(&want), "disclaimer was altered in rendering");
+    }
+
+    #[test]
+    fn a_hop_prints_its_cause() {
+        let proof = LivenessProof {
+            target: CallableId::new(1),
+            target_qualified_name: "crate::t".into(),
+            status: "live".into(),
+            root: None,
+            hops: vec![ProofHop {
+                from: CallableId::new(0),
+                to: CallableId::new(1),
+                to_qualified_name: "crate::t".into(),
+                path: "a.rs".into(),
+                line: 1,
+                site_line: 1,
+                via: "direct".into(),
+                confidence: Confidence::Medium,
+                uncertain: Some(cgg_core::graph::Uncertainty::NameOnly),
+                resolver: "cross-file".into(),
+            }],
+            weakest_link: Some(Confidence::Medium),
+            dispatch_surface: None,
+        };
+        let mut buf = Vec::new();
+        render_why_live(&[proof], &mut buf).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        assert!(s.contains("(name-only)"), "{s}");
     }
 
     #[test]

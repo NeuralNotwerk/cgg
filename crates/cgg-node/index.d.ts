@@ -295,6 +295,13 @@ export interface Edge {
    * graph was rolled up, where one group-to-group edge folds many.
    */
   weight: number
+  /**
+   * Why the edge is below `"high"`, when its resolver knows —
+   * `"guessed-type"`, `"candidates"`, `"overloads"`, `"preprocessor"`,
+   * `"name-only"`, `"shared-include"`, `"out-of-scope"` or
+   * `"unreachable"`.
+   */
+  uncertain?: string
 }
 
 /** One analyzed source file. */

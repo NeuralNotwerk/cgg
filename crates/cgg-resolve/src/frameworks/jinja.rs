@@ -136,6 +136,7 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     via: Via::Dispatch(via.into()),
                     resolver: resolver.clone(),
                     weight: 1,
+                    uncertain: None,
                 });
             }
         }
@@ -219,6 +220,7 @@ fn macro_edges(
                     via: Via::Dispatch("jinja-macro".into()),
                     resolver: resolver.clone(),
                     weight: 1,
+                    uncertain: None,
                 });
             }
         }

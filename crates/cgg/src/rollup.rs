@@ -511,7 +511,8 @@ pub fn apply(
     let mut edge_order: Vec<(usize, usize, cgg_core::graph::Via)> = Vec::new();
     let mut edge_index: HashMap<(usize, usize, cgg_core::graph::Via), usize> =
         HashMap::new();
-    let mut folded: Vec<(u32, Confidence)> = Vec::new();
+    let mut folded: Vec<(u32, Confidence, Option<Option<cgg_core::graph::Uncertainty>>)> =
+        Vec::new();
 
     for e in &graph.edges {
         let (Some(&s), Some(&d)) = (group_of.get(&e.src), group_of.get(&e.dst)) else {
@@ -526,13 +527,22 @@ pub fn apply(
         let key = (s, d, e.via.clone());
         let slot = *edge_index.entry(key.clone()).or_insert_with(|| {
             edge_order.push(key);
-            folded.push((0, Confidence::Low));
+            folded.push((0, Confidence::Low, None));
             edge_order.len() - 1
         });
         folded[slot].0 = folded[slot].0.saturating_add(e.weight);
         // Disjunction: the aggregate is as strong as its best evidence.
         if conf_rank(e.confidence) > conf_rank(folded[slot].1) {
             folded[slot].1 = e.confidence;
+        }
+        // Keep the cause when every folded edge agrees on it; a fold of
+        // different causes explains nothing.
+        if e.confidence != Confidence::High {
+            folded[slot].2 = Some(match folded[slot].2 {
+                None => e.uncertain,
+                Some(prev) if prev == e.uncertain => prev,
+                Some(_) => None,
+            });
         }
     }
 
@@ -667,7 +677,7 @@ pub fn apply(
     // Pass 4: emit the folded edges, in first-occurrence order.
     let resolver = ResolverId::new("rollup");
     for (slot, (s, d, via)) in edge_order.into_iter().enumerate() {
-        let (weight, confidence) = folded[slot];
+        let (weight, confidence, cause) = folded[slot];
         out.add_edge(CallEdge {
             src: group_ids[s],
             dst: group_ids[d],
@@ -680,6 +690,11 @@ pub fn apply(
             via,
             resolver: resolver.clone(),
             weight,
+            // A high aggregate needs no cause even if a weaker folded
+            // edge had one.
+            uncertain: (confidence != Confidence::High)
+                .then(|| cause.flatten())
+                .flatten(),
         });
     }
 
@@ -1184,6 +1199,70 @@ mod tests {
     }
 
     #[test]
+    fn a_fold_keeps_a_cause_only_when_every_edge_agrees() {
+        use cgg_core::graph::Uncertainty;
+        // The aggregate between `b/three.rs` and `a/two.rs`, by node name.
+        fn aggregate(g: &Graph) -> (Confidence, Option<Uncertainty>) {
+            let e = g
+                .edges
+                .iter()
+                .find(|e| {
+                    g.callables[&e.src].qualified_name == "b/three.rs"
+                        && g.callables[&e.dst].qualified_name == "a/two.rs"
+                })
+                .expect("b/three.rs -> a/two.rs aggregate");
+            (e.confidence, e.uncertain)
+        }
+        let build = |causes: [Option<Uncertainty>; 2]| {
+            let mut g = fixture();
+            for (i, cause) in causes.into_iter().enumerate() {
+                g.add_edge(CallEdge {
+                    src: CallableId::new(3),
+                    dst: CallableId::new(2),
+                    site_byte: i as u32 + 1,
+                    confidence: Confidence::Medium,
+                    uncertain: cause,
+                    via: Via::Direct,
+                    resolver: ResolverId::new("test"),
+                    ..Default::default()
+                });
+            }
+            let mut ids = StableIds::new();
+            aggregate(&apply(&g, RollupLevel::File, &mut ids, &[]))
+        };
+        assert_eq!(
+            build([Some(Uncertainty::Candidates), Some(Uncertainty::Candidates)]),
+            (Confidence::Medium, Some(Uncertainty::Candidates))
+        );
+        assert_eq!(
+            build([Some(Uncertainty::Candidates), Some(Uncertainty::NameOnly)]),
+            (Confidence::Medium, None)
+        );
+        // A high aggregate needs no cause even with a weaker cause folded in.
+        let mut g = fixture();
+        for (byte, confidence, uncertain) in [
+            (1, Confidence::Medium, Some(Uncertainty::Candidates)),
+            (2, Confidence::High, None),
+        ] {
+            g.add_edge(CallEdge {
+                src: CallableId::new(3),
+                dst: CallableId::new(2),
+                site_byte: byte,
+                confidence,
+                uncertain,
+                via: Via::Direct,
+                resolver: ResolverId::new("test"),
+                ..Default::default()
+            });
+        }
+        let mut ids = StableIds::new();
+        assert_eq!(
+            aggregate(&apply(&g, RollupLevel::File, &mut ids, &[])),
+            (Confidence::High, None)
+        );
+    }
+
+    #[test]
     fn intra_group_calls_become_a_count_not_a_self_loop() {
         let g = roll(RollupLevel::File);
         assert!(
@@ -1390,6 +1469,15 @@ mod tests {
             dst: CallableId::new(2),
             via: Via::Dynamic,
             confidence: Confidence::Low,
+            resolver: ResolverId::new("test"),
+            ..Default::default()
+        });
+        g.add_edge(CallEdge {
+            src: CallableId::new(3),
+            dst: CallableId::new(2),
+            site_byte: 2,
+            confidence: Confidence::High,
+            via: Via::Direct,
             resolver: ResolverId::new("test"),
             ..Default::default()
         });

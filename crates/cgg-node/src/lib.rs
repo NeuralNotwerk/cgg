@@ -200,6 +200,11 @@ pub struct Edge {
     /// How many call sites this edge stands for. Always `1` unless the
     /// graph was rolled up, where one group-to-group edge folds many.
     pub weight: u32,
+    /// Why the edge is below `"high"`, when its resolver knows —
+    /// `"guessed-type"`, `"candidates"`, `"overloads"`, `"preprocessor"`,
+    /// `"name-only"`, `"shared-include"`, `"out-of-scope"` or
+    /// `"unreachable"`.
+    pub uncertain: Option<String>,
 }
 
 /// Whole-run counters. Not the post-query subgraph, so these can exceed
@@ -480,6 +485,7 @@ impl Graph {
                     confidence,
                     via,
                     weight,
+                    uncertain,
                     // Provenance for debugging a surprising edge; it is in
                     // `toJson()` but costs an allocation per edge here.
                     resolver: _,
@@ -492,6 +498,7 @@ impl Graph {
                     confidence: confidence_str(*confidence).to_string(),
                     via: via_str(via).to_string(),
                     weight: *weight,
+                    uncertain: uncertain.map(|u| u.as_str().to_string()),
                 }
             })
             .collect()

@@ -72,10 +72,16 @@ test("callables and edges carry the documented shape", async () => {
   }
   // The field names mirror the Python module deliberately.
   const e = g.edges[0];
-  for (const k of ["src", "dst", "siteLine", "siteByte", "confidence", "via"]) {
+  for (const k of ["src", "dst", "siteLine", "siteByte", "confidence", "via", "weight", "uncertain"]) {
     assert.ok(k in e, `edge missing ${k}`);
   }
   assert.ok(["high", "medium", "low"].includes(e.confidence));
+  for (const edge of g.edges) {
+    assert.ok(edge.uncertain === undefined || typeof edge.uncertain === "string");
+    if (edge.confidence === "high") {
+      assert.strictEqual(edge.uncertain, undefined, "high edge carries a cause");
+    }
+  }
   // Ids are content-derived hashes now, not positional indices, so
   // membership in the file list is what's checkable — not a range.
   assert.ok(
@@ -133,8 +139,8 @@ test("fromGraph replays a saved graph identically", async () => {
   const key = (g) => g.callables.map((c) => `${c.qualifiedName}`).join("|");
   assert.strictEqual(key(replay), key(direct), "replay does not match a direct run");
   assert.deepStrictEqual(
-    replay.edges.map((e) => e.weight),
-    direct.edges.map((e) => e.weight),
+    replay.edges.map((e) => [e.weight, e.uncertain]),
+    direct.edges.map((e) => [e.weight, e.uncertain]),
   );
 });
 

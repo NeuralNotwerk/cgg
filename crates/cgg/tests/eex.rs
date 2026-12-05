@@ -90,7 +90,7 @@ fn templates_reach_their_view_helpers_and_components() {
             .contains("unencoded-output:5"),
         "{view}"
     );
-    let edges: Vec<(String, String, u64, String, String)> = g["edges"]
+    let edges: Vec<(String, String, u64, String, String, String)> = g["edges"]
         .as_array()
         .unwrap()
         .iter()
@@ -101,6 +101,7 @@ fn templates_reach_their_view_helpers_and_components() {
                 e["site_line"].as_u64().unwrap_or(0),
                 e["confidence"].as_str().unwrap_or("").to_string(),
                 e["resolver"].as_str().unwrap_or("").to_string(),
+                e["uncertain"].as_str().unwrap_or("").to_string(),
             )
         })
         .collect();
@@ -111,7 +112,11 @@ fn templates_reach_their_view_helpers_and_components() {
             .cloned()
     };
     let t = call(index, "AppWeb.PageView::title").expect("view function");
-    assert_eq!((t.2, t.3.as_str()), (1, "medium"), "{edges:#?}");
+    assert_eq!(
+        (t.2, t.3.as_str(), t.5.as_str()),
+        (1, "medium", "name-only"),
+        "{edges:#?}"
+    );
     assert!(call(index, "Other::title").is_none(), "{edges:#?}");
     let r = call(index, "Eex__row_html::_render_template").expect("render");
     assert_eq!(

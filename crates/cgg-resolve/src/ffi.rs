@@ -17,7 +17,9 @@ use std::collections::{HashMap, HashSet};
 
 use cgg_core::FileFacts;
 use cgg_core::audit::{AuditUnresolvedCall, UnresolvedReason};
-use cgg_core::graph::{CallEdge, CallableKind, CallableNode, Confidence, Graph, Via};
+use cgg_core::graph::{
+    CallEdge, CallableKind, CallableNode, Confidence, Graph, Uncertainty, Via,
+};
 use cgg_core::ids::{CallableId, ResolverId};
 
 use crate::names::owner_from_qn;
@@ -121,6 +123,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
                         via: Via::Ffi("asm-c".into()),
                         resolver: resolver.clone(),
                         weight: 1,
+                        uncertain: Some(Uncertainty::NameOnly),
                     });
                 }
             }
@@ -173,6 +176,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
                         via: Via::Ffi("c-asm".into()),
                         resolver: resolver.clone(),
                         weight: 1,
+                        uncertain: Some(Uncertainty::NameOnly),
                     });
                 }
             }
@@ -269,6 +273,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
                 via: Via::Ffi(family.to_string()),
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: Some(Uncertainty::NameOnly),
             });
         }
     }
@@ -360,6 +365,7 @@ fn link_lwc_apex(
                     via: Via::Ffi("lwc-apex".into()),
                     resolver: resolver.clone(),
                     weight: 1,
+                    uncertain: crate::cross_file::cause_of(confidence, targets.len()),
                 });
             }
         }
@@ -463,6 +469,7 @@ fn link_embedded_sql(
         } else {
             Confidence::Medium
         };
+        let uncertain = crate::cross_file::cause_of(confidence, targets.len());
         for dst in targets {
             if !seen.insert((src, dst, v.site_byte)) {
                 continue;
@@ -476,6 +483,7 @@ fn link_embedded_sql(
                 via: Via::Ffi("embedded-sql".into()),
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain,
             });
         }
     }
@@ -644,6 +652,7 @@ fn link_kivy_python(
                 };
                 (conf, best)
             };
+            let uncertain = crate::cross_file::cause_of(confidence, chosen.len());
             for dst in chosen {
                 if !seen.insert((src_id, dst, r.site_byte)) {
                     continue;
@@ -657,6 +666,7 @@ fn link_kivy_python(
                     via: Via::Ffi("kv-python".into()),
                     resolver: resolver.clone(),
                     weight: 1,
+                    uncertain,
                 });
             }
         }

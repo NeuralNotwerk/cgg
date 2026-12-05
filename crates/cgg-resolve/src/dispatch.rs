@@ -126,6 +126,7 @@ pub fn fanout(graph: &Graph) -> Vec<CallEdge> {
                 via: Via::Dynamic,
                 resolver: resolver.clone(),
                 weight: 1,
+                uncertain: None,
             });
         }
     }
@@ -401,6 +402,7 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                         via: Via::Dynamic,
                         resolver: resolver.clone(),
                         weight: 1,
+                        uncertain: None,
                     });
                 }
             }

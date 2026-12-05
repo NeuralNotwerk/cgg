@@ -92,6 +92,7 @@ def structure(doc: dict) -> tuple[list[str], list[str]]:
     edges = [
         f"{e['src']}->{e['dst']}@{e['site_byte']}"
         f"|{json.dumps(e['via'], sort_keys=True)}|{e['confidence']}"
+        f"|{e.get('uncertain')}"
         for e in doc["edges"]
     ]
     return callables, edges
@@ -434,6 +435,10 @@ def test_edges_carry_provenance_and_confidence(tree: Path) -> None:
     assert g.edges
     assert all(e.confidence in {"high", "medium", "low"} for e in g.edges)
     assert all(isinstance(e.via, str) and e.via for e in g.edges)
+    for e in g.edges:
+        assert e.uncertain is None or isinstance(e.uncertain, str)
+        if e.confidence == "high":
+            assert e.uncertain is None, "a high edge carries a cause"
     # Filtering by trust must be possible, which is the point of exposing it.
     solid = [e for e in g.edges if e.confidence == "high" and e.via == "direct"]
     assert solid

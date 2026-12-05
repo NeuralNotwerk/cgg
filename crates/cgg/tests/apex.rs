@@ -152,7 +152,12 @@ fn visualforce_and_aura() {
     write(
         tmp.path(),
         "force-app/classes/HH_LCTRL.cls",
-        "public class HH_LCTRL {\n  @AuraEnabled\n  public static Object getHousehold(Id id) { return null; }\n}\n",
+        "public class HH_LCTRL {\n  @AuraEnabled\n  public static Object getHousehold(Id id) { return null; }\n  @AuraEnabled\n  public static Object getHousehold(String id) { return null; }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "force-app/classes/HH2_LCTRL.cls",
+        "public class HH2_LCTRL {\n  @AuraEnabled\n  public static Object getHousehold(Id id) { return null; }\n}\n",
     );
     write(
         tmp.path(),
@@ -180,26 +185,36 @@ fn visualforce_and_aura() {
             .unwrap()
             .to_string()
     };
-    let edges: Vec<(String, String)> = json["edges"]
+    let edges: Vec<(String, String, String, String)> = json["edges"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap_or("").to_string(),
+                e["uncertain"].as_str().unwrap_or("").to_string(),
+            )
+        })
         .collect();
+    // Two same-named @AuraEnabled methods: a fan-out, so `candidates`.
+    let load: Vec<_> = edges.iter().filter(|(s, ..)| s == "load").collect();
+    assert_eq!(load.len(), 2, "{edges:?}");
     assert!(
-        edges.contains(&("load".into(), "HH_LCTRL.getHousehold".into())),
+        load.iter().all(|(_, _, c, u)| c == "medium" && u == "candidates"),
         "{edges:?}"
     );
     assert!(
         edges
             .iter()
-            .any(|(s, t)| s.contains("visualforce") && t == "Panel_CTRL.saveSettings"),
+            .any(|(s, t, ..)| s.contains("visualforce") && t == "Panel_CTRL.saveSettings"),
         "{edges:?}"
     );
     assert!(
         !edges
             .iter()
-            .any(|(s, t)| s.contains("visualforce") && t == "Panel_CTRL.unused"),
+            .any(|(s, t, ..)| s.contains("visualforce") && t == "Panel_CTRL.unused"),
         "{edges:?}"
     );
 }

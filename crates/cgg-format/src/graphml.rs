@@ -336,6 +336,7 @@ mod tests {
             via: Via::Direct,
             resolver: ResolverId::new("intra-file"),
             weight: 1,
+            uncertain: None,
         });
         let mut buf = Vec::new();
         GraphmlFormatter::new()

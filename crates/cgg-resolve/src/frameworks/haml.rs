@@ -3,7 +3,7 @@
 //! `include_all_helpers` convention, not something the source writes.
 //! Such an edge is `low`, with resolver `rails-view-helper`.
 
-use cgg_core::graph::{Confidence, Graph};
+use cgg_core::graph::{Confidence, Graph, Uncertainty};
 use cgg_core::ids::ResolverId;
 
 /// Cap an EEx/HEEx template's edges to other modules at `medium`: the
@@ -29,6 +29,7 @@ pub fn cap_template_edges(graph: &mut Graph) -> u64 {
         .collect();
     for i in ids {
         graph.edges[i].confidence = Confidence::Medium;
+        graph.edges[i].uncertain = Some(Uncertainty::NameOnly);
         capped += 1;
     }
     capped
@@ -70,6 +71,7 @@ pub fn cap_helper_edges(graph: &mut Graph) -> (u64, u64) {
             Confidence::Low => {}
         }
         e.confidence = Confidence::Low;
+        e.uncertain = Some(Uncertainty::NameOnly);
         e.resolver = resolver.clone();
     }
     (high, medium)
@@ -203,6 +205,7 @@ pub fn partial_edges(
                         rails.clone()
                     },
                     weight: 1,
+                    uncertain: None,
                 });
             }
         }

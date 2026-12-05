@@ -1497,6 +1497,13 @@ block), `generated` (a derive, record or Lombok member), `module` and
 `rollup` stand for something outside it and have `start_line` 0. Filter on
 `synthetic_kind`, not `synthetic`, to drop stand-ins and keep the code.
 
+An edge below `high` carries `uncertain` when its resolver knows why:
+`guessed-type`, `candidates`, `overloads`, `preprocessor`, `name-only`,
+`shared-include`, `out-of-scope` or `unreachable`. It is absent on `high`
+edges and on hand-offs whose `via` already says how they were inferred.
+A future cause value is not forward-compatible the way an unknown field
+is: a current reader refuses a document carrying one.
+
 The document carries `"schema": "cgg.graph.v2"` and the writing version.
 `--from-graph` also reads `cgg.graph.v1`, written by 0.8.3 and earlier.
 Node ids are not comparable across cgg versions, so a mismatch warns and a
