@@ -41,6 +41,21 @@ GraphML are refused with a reason.
 The engine also binds module-level names and `from` imports by itself, so
 a call of that kind is followed whether or not the graph has an edge for it.
 
+### Which edges bind arguments
+
+Only an edge that stands for a call expression binds the call's positional
+arguments to the callee's parameters: `Direct`, `Dynamic`, `Reference` (a
+callback passed by name), `Property` (a getter read) and `Ffi` (a modeled
+native call). A `Dispatch` edge (an HTTP client to the route serving it, a
+producer to its consumer, a render to its template), a `Descriptor` edge (a
+`.proto` operation to its handler), a `FrameworkEntry` edge and the
+`External`/`Stdlib` leaf edges are hand-offs with no call expression, so no
+argument is invented for them and the handler's return is not the call's.
+Their callee is still sliced; only the call-site binding and return are
+absent. An external or stdlib result is still modeled as an unknown call
+carrying its arguments. An `Ffi` family is modeled only when listed
+(`kv-python`); an unknown family is reachability only.
+
 ## Rules
 
 `--source`, `--sink` and `--sanitizer` take a selector: a regex over

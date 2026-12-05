@@ -10,12 +10,32 @@ use tempfile::TempDir;
 
 /// The cgg graph of `paths`, as `cgg::analyze` builds it by default.
 fn graph_of(paths: Vec<std::path::PathBuf>) -> cgg::Graph {
+    graph_with_options(paths, cgg::RunOptions::new(Vec::new()))
+}
+
+/// The graph with the opt-in edge kinds (`--include-external`,
+/// `--include-stdlib`, `--dynamic-dispatch`, `--reference-edges`,
+/// `--property-edges`) the fixture needs.
+fn graph_with_options(
+    paths: Vec<std::path::PathBuf>,
+    base: cgg::RunOptions,
+) -> cgg::Graph {
     cgg::analyze(&cgg::RunOptions {
         jobs: 1,
-        ..cgg::RunOptions::new(paths)
+        paths,
+        ..base
     })
     .expect("cgg analysis")
     .graph
+}
+
+fn graph_of_with_flags(
+    paths: Vec<std::path::PathBuf>,
+    flags: impl FnOnce(&mut cgg::RunOptions),
+) -> cgg::Graph {
+    let mut options = cgg::RunOptions::new(Vec::new());
+    flags(&mut options);
+    graph_with_options(paths, options)
 }
 
 fn trace_in(
@@ -183,6 +203,674 @@ fn same_named_external_call_is_not_bound_to_local_function() {
             .iter()
             .any(|step| step.callable.ends_with("markdown"))
     );
+}
+
+#[test]
+fn http_client_arguments_do_not_bind_to_route_parameters() {
+    // cgg links `requests.post` to the Flask route it targets with a
+    // `Dispatch` edge at the client's call site. The request body is not
+    // the handler's second positional parameter, so no flow may cross it.
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("server.py"),
+        "from flask import Flask\nimport sqlite3\n\napp = Flask(__name__)\n\n\
+         @app.route('/users', methods=['POST'])\n\
+         def create_user(a, b):\n    sqlite3.connect('x').cursor().execute(b)\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("client.py"),
+        "import requests\n\ndef read_secret():\n    return open('/etc/secret').read()\n\n\
+         def push():\n    payload = read_secret()\n    \
+         requests.post('http://svc/users', payload)\n",
+    )
+    .unwrap();
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|e| matches!(&e.via, cgg::Via::Dispatch(family) if family == "http")),
+        "the fixture must carry the HTTP dispatch edge it guards against"
+    );
+    let report = cgg_taint_trace::trace(&TraceOptions {
+        root: dir.path().to_path_buf(),
+        sources: vec!["read_secret$".into()],
+        sinks: vec!["execute$@#0".into()],
+        ..TraceOptions::new(GraphSource::Graph(Box::new(graph)))
+    })
+    .expect("taint analysis")
+    .report;
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+}
+
+#[test]
+fn a_direct_call_binds_its_argument_when_the_result_is_discarded() {
+    let report = analyze_fixture(
+        "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         class Box:\n    def relay(self, value):\n        sink(value)\n\n\
+         def run(box):\n    box.relay(source())\n",
+        &[],
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(
+        report.findings[0]
+            .trace
+            .iter()
+            .any(|step| step.operation.contains("parameter #1"))
+    );
+    assert!(
+        !report.findings[0]
+            .trace
+            .iter()
+            .any(|step| step.operation.contains("received return")),
+        "a discarded result is not received"
+    );
+}
+
+#[test]
+fn a_used_direct_result_crosses_the_return_too() {
+    let report = analyze_fixture(
+        "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         class Box:\n    def relay(self, value):\n        return value\n\n\
+         def run(box):\n    sink(box.relay(source()))\n",
+        &[],
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(
+        report.findings[0]
+            .trace
+            .iter()
+            .any(|step| step.operation.contains("parameter #1"))
+    );
+    assert!(
+        report.findings[0]
+            .trace
+            .iter()
+            .any(|step| step.operation.contains("received return from app.Box.relay"))
+    );
+}
+
+/// The graph of `files`, traced with `sources` and a sink on `sink`'s
+/// first argument.
+fn trace_graph(dir: &Path, graph: cgg::Graph, sources: &[&str]) -> cgg_taint_trace::TaintReport {
+    trace_graph_to(dir, graph, sources, &["sink$@#0"])
+}
+
+fn trace_graph_to(
+    dir: &Path,
+    graph: cgg::Graph,
+    sources: &[&str],
+    sinks: &[&str],
+) -> cgg_taint_trace::TaintReport {
+    cgg_taint_trace::trace(&TraceOptions {
+        root: dir.to_path_buf(),
+        sources: sources.iter().map(|source| source.to_string()).collect(),
+        sinks: sinks.iter().map(|sink| sink.to_string()).collect(),
+        ..TraceOptions::new(GraphSource::Graph(Box::new(graph)))
+    })
+    .expect("taint analysis")
+    .report
+}
+
+#[test]
+fn external_and_stdlib_calls_model_the_result_boundary() {
+    // A foreign call edge ends at a leaf stand-in with no body: its
+    // result is modeled as an unknown call carrying its arguments, and
+    // no parameter is bound.
+    for (body, callee, external) in [
+        ("sink(requests.fetch(source()))", "requests.fetch", true),
+        ("sink(json.loads(source()))", "json.loads", false),
+    ] {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("app.py"),
+            format!(
+                "def source():\n    return 'unsafe'\n\n\
+                 def sink(value):\n    pass\n\n\
+                 def run():\n    {body}\n"
+            ),
+        )
+        .unwrap();
+        let graph = graph_of_with_flags(vec![dir.path().to_path_buf()], |options| {
+            options.include_external = external;
+            options.include_stdlib = !external;
+        });
+        assert!(
+            graph.edges.iter().any(|edge| {
+                if external {
+                    matches!(edge.via, cgg::Via::External)
+                } else {
+                    matches!(edge.via, cgg::Via::Stdlib)
+                }
+            }),
+            "{callee} fixture must carry its leaf edge"
+        );
+        let report = trace_graph(dir.path(), graph, &["source$@return"]);
+        assert_eq!(report.findings.len(), 1, "{callee}: {report:#?}");
+        assert!(
+            !report.findings[0]
+                .trace
+                .iter()
+                .any(|step| step.operation.contains("passed to")),
+            "{callee} has no parameters to bind"
+        );
+    }
+}
+
+#[test]
+fn a_property_read_runs_its_getter_without_call_arguments() {
+    let getter = |signature: &str, body: &str| {
+        format!(
+            "def source():\n    return 'unsafe'\n\n\
+             def sink(value):\n    pass\n\n\
+             class Box:\n    @property\n    def value({signature}):\n        {body}\n\n\
+             def run() -> None:\n    box: Box = Box()\n    sink(box.value)\n"
+        )
+    };
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), getter("self", "sink(source())")).unwrap();
+    let graph = graph_of_with_flags(vec![dir.path().to_path_buf()], |options| {
+        options.property_edges = true;
+    });
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| matches!(edge.via, cgg::Via::Property)),
+        "the fixture must carry the property edge it guards"
+    );
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+
+    // A read site supplies no argument, so the getter's extra parameter
+    // stays clean: the receiver is the only thing a read can bind.
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("app.py"),
+        getter("self, extra=None", "sink(extra)"),
+    )
+    .unwrap();
+    let graph = graph_of_with_flags(vec![dir.path().to_path_buf()], |options| {
+        options.property_edges = true;
+    });
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    assert!(report.findings.is_empty(), "{report:#?}");
+}
+
+#[test]
+fn dynamic_invocation_binds_through_the_value_reference() {
+    let report = analyze_fixture(
+        "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         def relay(value):\n    return value\n\n\
+         def run():\n    fn = relay\n    sink(fn(source()))\n",
+        &[],
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn reference_registration_binds_the_callback_on_call() {
+    // The registration site passes no argument; the invocation does, and
+    // only the invocation may taint the callback's parameter.
+    let report = analyze_fixture(
+        "REGISTRY = {}\n\n\
+         def register(key, callback):\n    REGISTRY[key] = callback\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         def callback(value):\n    sink(value)\n\n\
+         register('kind', callback)\n\n\
+         def dispatch(value):\n    selected = REGISTRY['kind']\n    selected(value)\n\n\
+         def run():\n    dispatch(source())\n",
+        &[],
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(
+        report.findings[0]
+            .trace
+            .iter()
+            .any(|step| step.callable.ends_with("callback"))
+    );
+}
+
+#[test]
+fn registration_neither_binds_nor_returns_the_callback() {
+    // With the callback body seeded on its own, the registration site
+    // (whose first argument is tainted and whose result is used) must not
+    // run the callback: its global mutation would taint `STATE[0]`, and
+    // its return would taint `got`.
+    let body = "REGISTRY = {}\nSTATE = []\n\n\
+         def register(name, callback):\n    REGISTRY[name] = callback\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         def callback(value):\n    sink(value)\n    STATE.append(value)\n    return source()\n\n\
+         def run():\n    got = register(source(), callback)\n    sink(STATE[0])\n    sink(got)\n";
+    let report = analyze_fixture(body, &[]);
+    assert!(report.findings.is_empty(), "{report:#?}");
+    // The callback body itself is still eligible: a seeded parameter
+    // reports from inside it.
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), body).unwrap();
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    let report = trace_graph(dir.path(), graph, &["callback$@value"]);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.callable.ends_with("callback")),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_bare_dynamic_fanout_is_a_relation_not_a_call() {
+    let body = "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         class Store:\n    def put(self, value):\n        pass\n\n\
+         class Memory(Store):\n    def put(self, value):\n        sink(value)\n\n\
+         def run(store):\n    store.put(source())\n";
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), body).unwrap();
+    let graph = graph_of_with_flags(vec![dir.path().to_path_buf()], |options| {
+        options.dynamic_dispatch = true;
+    });
+    let name = |id| graph.callables[&id].qualified_name.clone();
+    let dynamic: Vec<_> = graph
+        .edges
+        .iter()
+        .filter(|edge| matches!(edge.via, cgg::Via::Dynamic))
+        .collect();
+    assert_eq!(dynamic.len(), 1, "the fixture must carry the fan-out edge");
+    // The fan-out hangs off the declaration, not the call: it is a
+    // relation, and the call site's direct edge is the invocation.
+    assert!(name(dynamic[0].src).ends_with("Store.put"));
+    assert!(
+        graph.edges.iter().any(|edge| {
+            matches!(edge.via, cgg::Via::Direct) && name(edge.src).ends_with(".run")
+        })
+    );
+    // The override is invoked and reached through the call's own
+    // dispatch; seeding its parameter reports from its body.
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    let graph = graph_of_with_flags(vec![dir.path().to_path_buf()], |options| {
+        options.dynamic_dispatch = true;
+    });
+    let report = trace_graph(dir.path(), graph, &["Memory\\.put$@value"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn an_unmatched_direct_site_does_not_bind() {
+    // `relay` is a module function called through an attribute, so no
+    // method-name inference stands in for a mislaid edge: only the
+    // injected Direct edge can bind it, and only at its callee span.
+    let body = "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         def relay(value):\n    sink(value)\n\n\
+         def run(obj):\n    obj.relay(source())\n";
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), body).unwrap();
+    let site = (body.find("obj.relay").unwrap() + "obj.".len()) as u32;
+    let targeted = || {
+        let mut graph = graph_of(vec![dir.path().to_path_buf()]);
+        let run = graph
+            .callables
+            .values()
+            .find(|callable| callable.qualified_name.ends_with(".run"))
+            .expect("run")
+            .id;
+        let relay = graph
+            .callables
+            .values()
+            .find(|callable| callable.qualified_name.ends_with(".relay"))
+            .expect("relay")
+            .id;
+        graph.edges.push(cgg::CallEdge {
+            src: run,
+            dst: relay,
+            site_byte: site,
+            via: cgg::Via::Direct,
+            ..cgg::CallEdge::default()
+        });
+        graph
+    };
+    let report = trace_graph(dir.path(), targeted(), &["source$@return"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    // The same edge at byte 0 is a real offset, but not this callee's.
+    let mut graph = targeted();
+    let run = graph
+        .callables
+        .values()
+        .find(|callable| callable.qualified_name.ends_with(".run"))
+        .expect("run")
+        .id;
+    let relay = graph
+        .callables
+        .values()
+        .find(|callable| callable.qualified_name.ends_with(".relay"))
+        .expect("relay")
+        .id;
+    for edge in &mut graph.edges {
+        if edge.src == run && edge.dst == relay {
+            edge.site_byte = 0;
+        }
+    }
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    assert!(report.findings.is_empty(), "{report:#?}");
+    // The callee stays eligible even with no matched site.
+    let report = trace_graph(dir.path(), targeted(), &["relay$@value"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn a_framework_entry_reaches_the_handler_without_inventing_a_return() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("server.py"),
+        "from flask import Flask\n\napp = Flask(__name__)\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         @app.route('/users', methods=['POST'])\n\
+         def create_user(a, b):\n    sink(a)\n",
+    )
+    .unwrap();
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    assert!(
+        graph.edges.iter().any(|edge| {
+            matches!(&edge.via, cgg::Via::FrameworkEntry(family) if family == "flask")
+        }),
+        "the fixture must carry the framework entry edge it guards"
+    );
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    assert!(report.findings.is_empty(), "{report:#?}");
+
+    // The handler is independently eligible: a seeded path variable
+    // reports, but the entry never passes the client's argument.
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    let report = trace_graph(dir.path(), graph, &["create_user$@a"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn a_descriptor_links_a_proto_operation_without_binding_its_fields() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("greet.proto"),
+        "syntax = \"proto3\";\npackage greet;\nservice Greeter {\n  \
+         rpc SayHello (HelloRequest) returns (HelloReply);\n}\n\
+         message HelloRequest { string name = 1; }\n\
+         message HelloReply { string message = 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("server.py"),
+        "from greet_pb2_grpc import GreeterServicer\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         class GreeterServer(GreeterServicer):\n    def SayHello(self, request, context):\n        sink(request)\n",
+    )
+    .unwrap();
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| matches!(edge.via, cgg::Via::Descriptor(_))),
+        "the fixture must carry the descriptor edge it guards"
+    );
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    assert!(report.findings.is_empty(), "{report:#?}");
+
+    // The proto operation's field is not a Python argument; the handler
+    // is still eligible when its own parameter is seeded.
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    let report = trace_graph(dir.path(), graph, &["SayHello$@request"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn a_framework_site_edge_claims_its_call() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("app")).unwrap();
+    fs::write(
+        dir.path().join("app/server.py"),
+        "from flask import Flask\n\napp = Flask(__name__)\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    return value\n\n\
+         def sink_arg(value):\n    return value\n\n\
+         @app.route('/run', methods=['POST'])\n\
+         def run(alpha, beta):\n    sink_arg(alpha)\n    sink(source())\n    return source()\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("app/client.py"),
+        "from server import run\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    return value\n\n\
+         def call_args():\n    run(source(), 'literal')\n\n\
+         def call_return():\n    result = run('literal', 'literal')\n    sink(result)\n",
+    )
+    .unwrap();
+    let mut graph = graph_of(vec![dir.path().to_path_buf()]);
+    let mut relabelled = 0;
+    for edge in &mut graph.edges {
+        let src = graph.callables[&edge.src].qualified_name.clone();
+        if matches!(edge.via, cgg::Via::Direct)
+            && src.contains("client")
+            && graph.callables[&edge.dst].qualified_name.ends_with("server.run")
+        {
+            edge.via = cgg::Via::FrameworkEntry("flask".into());
+            relabelled += 1;
+        }
+    }
+    assert_eq!(relabelled, 2);
+    let report = trace_graph_to(
+        dir.path(),
+        graph,
+        &["client\\.source$@return"],
+        &["server\\.sink_arg$@#0"],
+    );
+    assert!(report.findings.is_empty(), "{report:#?}");
+    let graph = {
+        let mut graph = graph_of(vec![dir.path().to_path_buf()]);
+        for edge in &mut graph.edges {
+            let src = graph.callables[&edge.src].qualified_name.clone();
+            if matches!(edge.via, cgg::Via::Direct)
+                && src.contains("client")
+                && graph.callables[&edge.dst].qualified_name.ends_with("server.run")
+            {
+                edge.via = cgg::Via::FrameworkEntry("flask".into());
+            }
+        }
+        graph
+    };
+    let report = trace_graph_to(
+        dir.path(),
+        graph,
+        &["server\\.source$@return"],
+        &["client\\.sink$@#0"],
+    );
+    assert!(report.findings.is_empty(), "{report:#?}");
+    // The handler stays eligible on its own.
+    let report = trace_graph_to(
+        dir.path(),
+        graph_of(vec![dir.path().to_path_buf()]),
+        &["run$@alpha"],
+        &["server\\.sink_arg$@#0"],
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn a_descriptor_site_edge_claims_its_call() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir(dir.path().join("app")).unwrap();
+    fs::write(
+        dir.path().join("greet.proto"),
+        "syntax = \"proto3\";\npackage greet;\nservice Greeter {\n  \
+         rpc SayHello (HelloRequest) returns (HelloReply);\n}\n\
+         message HelloRequest { string name = 1; }\n\
+         message HelloReply { string message = 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("app/server.py"),
+        "from greet_pb2_grpc import GreeterServicer\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    return value\n\n\
+         def sink_arg(value):\n    return value\n\n\
+         class GreeterServer(GreeterServicer):\n    def SayHello(self, request, context):\n        sink_arg(request)\n        sink(source())\n        return source()\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("app/stub.py"),
+        "from greet_pb2_grpc import GreeterStub\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    return value\n\n\
+         def call_args(stub: GreeterStub):\n    stub.SayHello(source())\n\n\
+         def call_return(stub: GreeterStub):\n    result = stub.SayHello('literal')\n    sink(result)\n",
+    )
+    .unwrap();
+    let base = || graph_of(vec![dir.path().to_path_buf()]);
+    let ids = |graph: &cgg::Graph, name: &str| {
+        let callable = graph
+            .callables
+            .values()
+            .find(|callable| callable.qualified_name.ends_with(name))
+            .expect(name);
+        (callable.id, callable.start_byte, callable.end_byte)
+    };
+    // Proto-source hand-off: the stub's call site points at the proto
+    // operation, which is not Python.
+    let mut graph = base();
+    let proto = graph
+        .callables
+        .values()
+        .find(|callable| callable.language == "proto" && callable.qualified_name.ends_with("SayHello"))
+        .expect("proto op")
+        .id;
+    for caller in ["stub.call_args", "stub.call_return"] {
+        let (src, _, _) = ids(&graph, caller);
+        let site = graph.edges.iter().find(|e| e.src == src).map(|e| e.site_byte).unwrap_or(0);
+        let site = site.max(1);
+        graph.edges.push(cgg::CallEdge {
+            src,
+            dst: proto,
+            site_byte: site,
+            via: cgg::Via::Descriptor("grpc".into()),
+            ..cgg::CallEdge::default()
+        });
+    }
+    let report = trace_graph_to(
+        dir.path(),
+        graph,
+        &["stub\\.source$@return"],
+        &["server\\.sink_arg$@#0"],
+    );
+    assert!(report.findings.is_empty(), "{report:#?}");
+    let report = trace_graph_to(
+        dir.path(),
+        base(),
+        &["server\\.source$@return"],
+        &["stub\\.sink$@#0"],
+    );
+    assert!(report.findings.is_empty(), "{report:#?}");
+
+    // Call-site hand-off: the stub's call points at the server method.
+    let mut graph = base();
+    let (server, _, _) = ids(&graph, "server.GreeterServer.SayHello");
+    for caller in ["stub.call_args", "stub.call_return"] {
+        let (src, _, _) = ids(&graph, caller);
+        for edge in &mut graph.edges {
+            if edge.src == src && edge.via == cgg::Via::Direct {
+                edge.dst = server;
+                edge.via = cgg::Via::Descriptor("grpc".into());
+            }
+        }
+    }
+    let report = trace_graph_to(
+        dir.path(),
+        graph,
+        &["stub\\.source$@return"],
+        &["server\\.sink_arg$@#0"],
+    );
+    assert!(report.findings.is_empty(), "{report:#?}");
+    // The handler is still eligible.
+    let report = trace_graph_to(
+        dir.path(),
+        base(),
+        &["SayHello$@request"],
+        &["server\\.sink_arg$@#0"],
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn an_ffi_edge_at_a_call_site_is_a_modeled_invocation() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("app.py"),
+        "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    return value\n\n\
+         def helper(value):\n    sink(value)\n    return value\n\n\
+         def caller():\n    got = helper(source())\n    sink(got)\n",
+    )
+    .unwrap();
+    let mut graph = graph_of(vec![dir.path().to_path_buf()]);
+    let (helper, _, _) = {
+        let callable = graph
+            .callables
+            .values()
+            .find(|callable| callable.qualified_name.ends_with(".helper"))
+            .expect("helper");
+        (callable.id, 0, 0)
+    };
+    let mut relabelled = 0;
+    for edge in &mut graph.edges {
+        if edge.dst == helper && matches!(edge.via, cgg::Via::Direct) {
+            edge.via = cgg::Via::Ffi("kv-python".into());
+            relabelled += 1;
+        }
+    }
+    assert_eq!(relabelled, 1);
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    assert_eq!(report.findings.len(), 2, "{report:#?}");
+}
+
+#[test]
+fn an_ffi_mapping_reaches_the_method_it_names() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("ui.kv"),
+        "<Popup>:\n    on_release: root.submit()\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("popup.py"),
+        "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         class Popup:\n    def submit(self, value=None):\n        sink(value)\n",
+    )
+    .unwrap();
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    assert!(
+        graph
+            .edges
+            .iter()
+            .any(|edge| matches!(edge.via, cgg::Via::Ffi(_))),
+        "the fixture must carry the FFI edge it guards"
+    );
+    // The `.kv` call carries no Python argument: the mapping only makes
+    // the method eligible, so the module source cannot reach `value`.
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    assert!(report.findings.is_empty(), "{report:#?}");
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    let report = trace_graph(dir.path(), graph, &["submit$@value"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
 }
 
 #[test]
@@ -1347,4 +2035,87 @@ fn callbacks_too_deep_to_inline_are_counted() {
             .iter()
             .any(|truncation| truncation.cap == "inline_depth" && truncation.lossy)
     );
+}
+
+#[test]
+fn an_unknown_ffi_family_stays_reach_only() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("app.py"),
+        "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    return value\n\n\
+         def helper(value):\n    sink(value)\n    return value\n\n\
+         def caller():\n    got = helper(source())\n    sink(got)\n",
+    )
+    .unwrap();
+    let tagged = || {
+        let mut graph = graph_of(vec![dir.path().to_path_buf()]);
+        let helper = graph
+            .callables
+            .values()
+            .find(|callable| callable.qualified_name.ends_with(".helper"))
+            .expect("helper")
+            .id;
+        for edge in &mut graph.edges {
+            if edge.dst == helper && matches!(edge.via, cgg::Via::Direct) {
+                edge.via = cgg::Via::Ffi("future-unknown".into());
+            }
+        }
+        graph
+    };
+    // Same site as the modeled `ffi-site` case, unknown family: no call.
+    let report = trace_graph(dir.path(), tagged(), &["source$@return"]);
+    assert!(report.findings.is_empty(), "{report:#?}");
+    // The handler is still reachable and independently seeded.
+    let report = trace_graph(dir.path(), tagged(), &["helper$@value"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn a_registration_argument_does_not_erase_its_wrapping_call() {
+    let body = "REGISTRY = {}\n\n\
+         def register(key, callback):\n    REGISTRY[key] = callback\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         def callback(value):\n    pass\n\n\
+         def wrap(*items):\n    for item in items:\n        sink(item)\n\n\
+         def run():\n    wrap(register('kind', callback), source())\n";
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), body).unwrap();
+    let graph = graph_of(vec![dir.path().to_path_buf()]);
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    // `wrap` runs with the source argument even though the inner
+    // `register` call is a registration claim.
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(
+        report.findings[0]
+            .trace
+            .iter()
+            .any(|step| step.callable.ends_with("wrap"))
+    );
+}
+
+#[test]
+fn a_chained_attribute_read_uses_only_its_own_property() {
+    let body = "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         class Inner:\n    @property\n    def tail(self):\n        sink(source())\n        return None\n\n\
+         class Outer:\n    @property\n    def inner(self):\n        sink(source())\n        return Inner()\n\n\
+         def run() -> None:\n    outer: Outer = Outer()\n    sink(outer.inner.tail)\n";
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), body).unwrap();
+    let graph = graph_of_with_flags(vec![dir.path().to_path_buf()], |options| {
+        options.property_edges = true;
+    });
+    let report = trace_graph(dir.path(), graph, &["source$@return"]);
+    // Only `Inner.tail` is the outer read's property; `Outer.inner` was
+    // already run by the inner attribute node.
+    let callables: std::collections::BTreeSet<_> = report
+        .findings
+        .iter()
+        .map(|finding| finding.callable.clone())
+        .collect();
+    assert_eq!(report.findings.len(), 2, "{report:#?}");
+    assert!(callables.contains("app.Inner.tail"), "{callables:?}");
+    assert!(callables.contains("app.Outer.inner"), "{callables:?}");
 }

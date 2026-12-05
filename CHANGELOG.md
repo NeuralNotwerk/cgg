@@ -9,6 +9,32 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cgg-taint-trace` evaluates an edge by what it is, not by its byte
+  offset.** Every `Via` now has an explicit role: only a `Direct` edge (or
+  an ambiguous `Dynamic` edge matched at the callee expression) is an
+  invocation, and only there are the call's arguments bound and its return
+  propagated. A `Reference` is a registration with neither, a `Property`
+  read binds only the getter's receiver and returns to that read, an `Ffi`
+  mapping and a `Descriptor`/`Dispatch`/`FrameworkEntry` hand-off are
+  reachability only, and `External`/`Stdlib` keep the unknown-call
+  boundary policy. All edges are retained for analysis reachability, so a
+  hand-off handler is still sliced (and reports from its own seeded
+  parameters); only invented client arguments and queued returns are gone.
+  A real byte `0` is a valid site and is matched by span, not treated as
+  absent. A hand-off or boundary edge at a callee also claims that call:
+  a same-named imported value is not invoked a second time, and method-name
+  inference does not re-add it. A claimed call returns clean: the handler's
+  return is not the client's. `Ffi` families are explicit models
+  (`kv-python`); an unmodeled or future family is reachability only even at
+  a call site, and a foreign-source mapping never infers Python arguments.
+  A registration inside another call's arguments claims only the registrar,
+  not the enclosing call, and a chained attribute read matches only its own
+  attribute, not an enclosing field. `requests.post(url, body)` used to reach a Flask route's second
+  path variable; a poisoned registrar argument used to enter the callback;
+  a dynamic declaration fan-out used to run as a call.
+
 ## [0.16.0] - 2026-12-04
 
 A new tool beside cgg: `cgg-taint-trace` traces Python values from

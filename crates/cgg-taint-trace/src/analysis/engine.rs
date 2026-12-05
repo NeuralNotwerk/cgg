@@ -25,8 +25,8 @@ use tree_sitter::Node;
 use super::{
     Decorator, Function, MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec,
     ParsedFile, Port, SanitizerSelector, Selector, TaintFinding, TaintStep, access_key,
-    access_root_and_suffix, call_targets, exact_node, first_named, param_specs,
-    reference_targets, signature_specs,
+    EdgeEntry, EdgeRole, access_root_and_suffix, call_targets, exact_node, first_named,
+    param_specs, reference_targets, signature_specs, site_claimed, site_silent,
 };
 
 const MAX_LABELS: usize = 96;
@@ -2029,7 +2029,7 @@ struct Engine<'a> {
     graph: &'a Graph,
     files: &'a HashMap<FileId, ParsedFile>,
     functions: &'a HashMap<CallableId, Function>,
-    edges: &'a HashMap<CallableId, Vec<(u32, CallableId)>>,
+    edges: &'a HashMap<CallableId, Vec<EdgeEntry>>,
     rules: &'a RuleSet,
     classes: Classes,
     modules: HashMap<FileId, Module>,
@@ -2068,7 +2068,7 @@ pub(super) fn run(
     graph: &Graph,
     files: &HashMap<FileId, ParsedFile>,
     functions: &HashMap<CallableId, Function>,
-    edges: &HashMap<CallableId, Vec<(u32, CallableId)>>,
+    edges: &HashMap<CallableId, Vec<EdgeEntry>>,
     rules: &RuleSet,
 ) -> Outcome {
     let engine = Engine::new(graph, files, functions, edges, rules);
@@ -2171,7 +2171,7 @@ impl<'a> Engine<'a> {
         graph: &'a Graph,
         files: &'a HashMap<FileId, ParsedFile>,
         functions: &'a HashMap<CallableId, Function>,
-        edges: &'a HashMap<CallableId, Vec<(u32, CallableId)>>,
+        edges: &'a HashMap<CallableId, Vec<EdgeEntry>>,
         rules: &'a RuleSet,
     ) -> Self {
         let by_start: HashMap<(FileId, usize), CallableId> = functions
@@ -2480,7 +2480,7 @@ impl<'a> Engine<'a> {
             let mut stack = vec![(*root, 0usize)];
             while let Some((id, next)) = stack.pop() {
                 let outgoing = self.edges.get(&id).map(Vec::as_slice).unwrap_or(&[]);
-                if let Some((_, callee)) = outgoing.get(next) {
+                if let Some(callee) = outgoing.get(next).map(|edge| &edge.dst) {
                     stack.push((id, next + 1));
                     if active.contains(&Unit::Function(*callee)) && seen.insert(*callee) {
                         stack.push((*callee, 0));
@@ -2516,7 +2516,7 @@ impl<'a> Engine<'a> {
             let Some(&left) = index.get(&Unit::Function(*caller)) else {
                 continue;
             };
-            for (_, callee) in outgoing {
+            for callee in outgoing.iter().map(|edge| &edge.dst) {
                 if let Some(&right) = index.get(&Unit::Function(*callee)) {
                     sets.union(left, right);
                 }
@@ -2895,7 +2895,7 @@ struct Frame<'e, 'a> {
     name: Rc<str>,
     path: Rc<str>,
     function: Option<CallableId>,
-    edges: &'a [(u32, CallableId)],
+    edges: &'a [EdgeEntry],
     class: Option<Rc<str>>,
     owner: bool,
     owner_params: Vec<String>,
@@ -5062,13 +5062,13 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     fn eval_attribute(&mut self, node: Node<'a>) -> Value {
         let line = line_of(node);
-        let (Some(object), Some(attribute)) = (
+        let (Some(object), Some(attribute_node)) = (
             node.child_by_field_name("object"),
             node.child_by_field_name("attribute"),
         ) else {
             return Value::default();
         };
-        let attribute = self.text(attribute);
+        let attribute = self.text(attribute_node);
         let key = self.key_of(node);
         let types = self.static_types(object);
         if !types.is_empty() && key.as_ref().is_none_or(|key| !self.env.contains_key(key))
@@ -5088,6 +5088,22 @@ impl<'e, 'a> Frame<'e, 'a> {
                     if !getters.contains(&id) {
                         getters.push(id);
                     }
+                }
+            }
+            // A property edge resolves the same read from cgg's declared
+            // type evidence. It is the read's site, never a nearby call.
+            for edge in self
+                .function
+                .and_then(|id| self.e.edges.get(&id))
+                .into_iter()
+                .flatten()
+            {
+                if edge.role == EdgeRole::Read
+                    && attribute_node.start_byte() <= edge.site as usize
+                    && (edge.site as usize) < attribute_node.end_byte()
+                    && !getters.contains(&edge.dst)
+                {
+                    getters.push(edge.dst);
                 }
             }
             if !getters.is_empty() {
@@ -6015,6 +6031,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else {
             self.e.resolve_reference(self.file_id, &written).to_vec()
         };
+        // A hand-off or boundary edge at this callee is the call: a
+        // same-named imported value is not also invoked.
+        let claimed = self.function.is_some() && site_claimed(call, self.edges);
+        if claimed {
+            callee_value.callables.clear();
+        }
+        if claimed && site_silent(call, self.edges) {
+            return Value::default();
+        }
         let untyped_receiver = method.is_some()
             && args.receiver.as_ref().is_some_and(|receiver| {
                 !receiver
