@@ -12,7 +12,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use cgg_core::graph::{CallableKind, Graph};
+use cgg_core::graph::{CallableKind, Graph, Via};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_lang::{PluginRegistry, parser::ParserPool};
 use regex::Regex;
@@ -641,17 +641,177 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
     }
 }
 
-fn edge_index(graph: &Graph) -> HashMap<CallableId, Vec<(u32, CallableId)>> {
-    let mut by_caller: HashMap<CallableId, Vec<(u32, CallableId)>> = HashMap::new();
+/// What an edge means for evaluation, derived exhaustively from its `Via`.
+///
+/// Only a `Call` and a `Dynamic` edge can stand for an invocation: a
+/// `Direct` edge resolved at a call expression, or an ambiguous target
+/// matched at one. Everything else is a relation for analysis reachability
+/// and is never evaluated as a call at the edge's own site.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum EdgeRole {
+    /// A resolved call expression: bind the call's arguments, and its
+    /// result is the call's value.
+    Call,
+    /// Ambiguous dispatch. Matched inside a call's callee span it is the
+    /// invocation; a declaration-to-implementation fan-out matched nowhere
+    /// is only a reachability relation.
+    Dynamic,
+    /// A callback passed by name to a registrar. The registrar call does
+    /// not receive the callback's arguments or return; the later
+    /// invocation through the registry does.
+    Registration,
+    /// An attribute read that runs a property getter. The receiver is the
+    /// getter's `self`, no positional argument exists, and the getter's
+    /// result is the read expression's value.
+    Read,
+    /// A cross-language FFI mapping with no modeled call syntax. Anchored at
+    /// a real call site it claims the call but is reachability only.
+    Mapping,
+    /// An FFI mapping whose family documents a call syntax this evaluator
+    /// models (`kv-python`): at a callee expression it is an invocation.
+    Mapped,
+    /// A framework hand-off with no call expression (a dispatch edge, a
+    /// descriptor, a framework entry). Reachability only, no inferred
+    /// arguments or return.
+    Handoff,
+    /// A foreign leaf with no body (an external or stdlib exit node).
+    /// Reachability only; the unknown call at the site keeps its
+    /// conservative argument-to-result policy.
+    Boundary,
+}
+
+/// One edge of a caller, kept for both reachability and its evaluation
+/// role. `site` is the edge's recorded byte offset; a real `0` is a valid
+/// site and is decided by span containment, not by a sentinel.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EdgeEntry {
+    pub site: u32,
+    pub dst: CallableId,
+    pub role: EdgeRole,
+}
+
+/// FFI families whose call syntax has an explicit evaluator model. A
+/// family not listed here is an unmodeled mapping: reachable, never run.
+/// `kv-python` binds a `.kv` event expression (`root.handler()`), a call
+/// in the KV language.
+const MODELED_FFI: [&str; 1] = ["kv-python"];
+
+fn edge_role(via: &Via) -> EdgeRole {
+    match via {
+        Via::Direct => EdgeRole::Call,
+        Via::Dynamic => EdgeRole::Dynamic,
+        Via::Reference => EdgeRole::Registration,
+        Via::Property => EdgeRole::Read,
+        Via::Ffi(family) if MODELED_FFI.contains(&family.as_str()) => EdgeRole::Mapped,
+        Via::Ffi(_) => EdgeRole::Mapping,
+        Via::Descriptor(_) | Via::Dispatch(_) | Via::FrameworkEntry(_) => EdgeRole::Handoff,
+        // The leaf stand-ins have no body here; the evaluator's unknown
+        // call policy at the call site models them.
+        Via::External | Via::Stdlib => EdgeRole::Boundary,
+    }
+}
+
+/// Each caller's edges, for both the reachability relation (`active_units`,
+/// bottom-up order) and evaluation. Every edge is kept: dropping a hand-off
+/// would also drop its callee's analysis component.
+fn edge_index(graph: &Graph) -> HashMap<CallableId, Vec<EdgeEntry>> {
+    let mut by_caller: HashMap<CallableId, Vec<EdgeEntry>> = HashMap::new();
     for edge in &graph.edges {
-        if edge.site_byte > 0 {
-            by_caller
-                .entry(edge.src)
-                .or_default()
-                .push((edge.site_byte, edge.dst));
-        }
+        by_caller.entry(edge.src).or_default().push(EdgeEntry {
+            site: edge.site_byte,
+            dst: edge.dst,
+            role: edge_role(&edge.via),
+        });
     }
     by_caller
+}
+
+/// Whether an edge may be evaluated as the invocation at a call node.
+fn edge_matches(
+    role: EdgeRole,
+    site: u32,
+    callee: std::ops::Range<usize>,
+    _call: std::ops::Range<usize>,
+) -> bool {
+    let site = site as usize;
+    match role {
+        EdgeRole::Call | EdgeRole::Dynamic | EdgeRole::Mapped => {
+            callee.start <= site && site < callee.end
+        }
+        _ => false,
+    }
+}
+
+/// The innermost call strictly below `call` whose span holds `site`, if
+/// any. A registration inside an argument belongs to that inner call, not
+/// to the call that encloses it.
+fn nested_call_holds(call: Node<'_>, site: usize) -> bool {
+    let mut cursor = call.walk();
+    let mut stack: Vec<Node<'_>> = call.named_children(&mut cursor).collect();
+    while let Some(node) = stack.pop() {
+        if node.kind() == "call" && node.start_byte() <= site && site < node.end_byte() {
+            return true;
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.named_children(&mut cursor));
+    }
+    false
+}
+
+/// Whether some edge already explains the call at this site with a role
+/// that must not be evaluated as a call. Such a claim suppresses the
+/// evaluator's value/name and method-name fallbacks: a hand-off, boundary
+/// or mapping is the edge, not a same-named imported function.
+fn edge_claims(
+    role: EdgeRole,
+    site: u32,
+    callee: std::ops::Range<usize>,
+    call: std::ops::Range<usize>,
+    nested: bool,
+) -> bool {
+    let site = site as usize;
+    match role {
+        // A registration claims the registrar call it is an argument of,
+        // but not an enclosing wrapper call.
+        EdgeRole::Registration => !nested && call.start <= site && site < call.end,
+        EdgeRole::Handoff | EdgeRole::Boundary | EdgeRole::Mapping | EdgeRole::Read => {
+            callee.start <= site && site < callee.end
+        }
+        EdgeRole::Call | EdgeRole::Dynamic | EdgeRole::Mapped => false,
+    }
+}
+
+fn site_claimed(call: Node<'_>, edges: &[EdgeEntry]) -> bool {
+    claim(call, edges, true)
+}
+
+/// A claim whose call returns no value at the site: the handler's return
+/// is not the call's (a boundary keeps the unknown-call policy instead).
+fn site_silent(call: Node<'_>, edges: &[EdgeEntry]) -> bool {
+    claim(call, edges, false)
+}
+
+fn claim(call: Node<'_>, edges: &[EdgeEntry], boundary: bool) -> bool {
+    let callee_span = call
+        .child_by_field_name("function")
+        .map(|node| node.start_byte()..node.end_byte())
+        .unwrap_or_else(|| call.start_byte()..call.end_byte());
+    let call_span = call.start_byte()..call.end_byte();
+    let mut nested = None;
+    edges.iter().any(|edge| {
+        if !boundary && edge.role == EdgeRole::Boundary {
+            return false;
+        }
+        let nested = *nested
+            .get_or_insert_with(|| nested_call_holds(call, edge.site as usize));
+        edge_claims(
+            edge.role,
+            edge.site,
+            callee_span.clone(),
+            call_span.clone(),
+            nested,
+        )
+    })
 }
 
 fn access_key(node: Node<'_>, source: &[u8]) -> Option<String> {
@@ -782,17 +942,19 @@ fn signature_specs(callable: &cgg_core::graph::CallableNode) -> Vec<ParamSpec> {
         .collect()
 }
 
-fn call_targets(call: Node<'_>, edges: &[(u32, CallableId)]) -> Vec<CallableId> {
+fn call_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
     let callee_span = call
         .child_by_field_name("function")
         .map(|node| node.start_byte()..node.end_byte())
         .unwrap_or_else(|| call.start_byte()..call.end_byte());
+    let call_span = call.start_byte()..call.end_byte();
     let mut out = Vec::new();
-    for (_, target) in edges.iter().filter(|(site, _)| {
-        callee_span.start <= *site as usize && (*site as usize) < callee_span.end
-    }) {
-        if !out.contains(target) {
-            out.push(*target);
+    for edge in edges
+        .iter()
+        .filter(|edge| edge_matches(edge.role, edge.site, callee_span.clone(), call_span.clone()))
+    {
+        if !out.contains(&edge.dst) {
+            out.push(edge.dst);
         }
     }
     // No name-only fallback. A same-named external call such as
@@ -806,7 +968,7 @@ fn augment_dynamic_edges(
     files: &HashMap<FileId, ParsedFile>,
     functions: &HashMap<CallableId, Function>,
     is_sink: &dyn Fn(&str) -> bool,
-    edges: &mut HashMap<CallableId, Vec<(u32, CallableId)>>,
+    edges: &mut HashMap<CallableId, Vec<EdgeEntry>>,
 ) -> DynamicEdgeStats {
     let mut registrar_specs = Vec::new();
     for function in functions.values() {
@@ -1041,15 +1203,11 @@ fn augment_dynamic_edges(
                 }
                 return;
             }
-            if !call_targets(
-                call,
-                base_edges
-                    .get(&function.id)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]),
-            )
-            .is_empty()
-            {
+            let base = base_edges
+                .get(&function.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if !call_targets(call, base).is_empty() || site_claimed(call, base) {
                 return;
             }
             if callee.kind() != "attribute" {
@@ -1097,10 +1255,15 @@ fn augment_dynamic_edges(
     let inferred_dispatch_edges = additions.len();
     for (caller, site, target) in additions {
         let outgoing = edges.entry(caller).or_default();
-        if !outgoing.iter().any(|(existing_site, existing_target)| {
-            *existing_site == site && *existing_target == target
-        }) {
-            outgoing.push((site, target));
+        if !outgoing
+            .iter()
+            .any(|existing| existing.site == site && existing.dst == target)
+        {
+            outgoing.push(EdgeEntry {
+                site,
+                dst: target,
+                role: EdgeRole::Call,
+            });
         }
     }
     DynamicEdgeStats {
@@ -1340,5 +1503,87 @@ mod tests {
         }
         assert!(Selector::parse("source@*", true).is_err());
         assert_eq!(Selector::parse("sink@*", false).unwrap().port, Port::Any);
+    }
+
+    #[test]
+    fn only_call_and_matched_dynamic_edges_are_invocations() {
+        let span = |start: usize| start..start + 4;
+        for role in [EdgeRole::Call, EdgeRole::Dynamic, EdgeRole::Mapped] {
+            assert!(edge_matches(role, 3, span(3), span(0)), "{role:?}");
+            assert!(!edge_matches(role, 9, span(3), span(0)), "{role:?}");
+            // Byte 0 is a real site when the callee expression starts
+            // there, and unmatched when the callee starts later.
+            assert!(edge_matches(role, 0, span(0), span(0)), "{role:?}");
+            assert!(!edge_matches(role, 0, span(8), span(0)), "{role:?}");
+        }
+        for role in [
+            EdgeRole::Registration,
+            EdgeRole::Read,
+            EdgeRole::Mapping,
+            EdgeRole::Handoff,
+            EdgeRole::Boundary,
+        ] {
+            assert!(!edge_matches(role, 3, span(3), span(0)), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn only_hand_offs_registrations_and_boundaries_claim_a_call() {
+        let callee = 3..7;
+        let call = 0..20;
+        for role in [
+            EdgeRole::Handoff,
+            EdgeRole::Boundary,
+            EdgeRole::Mapping,
+            EdgeRole::Read,
+        ] {
+            assert!(edge_claims(role, 4, callee.clone(), call.clone(), false), "{role:?}");
+            assert!(!edge_claims(role, 9, callee.clone(), call.clone(), false), "{role:?}");
+        }
+        // A registration site is in the registrar call's arguments, and
+        // claims it only when no nested call owns the site.
+        assert!(edge_claims(EdgeRole::Registration, 15, callee.clone(), call.clone(), false));
+        assert!(!edge_claims(EdgeRole::Registration, 15, callee.clone(), call.clone(), true));
+        assert!(!edge_claims(EdgeRole::Registration, 21, callee.clone(), call.clone(), false));
+        for role in [EdgeRole::Call, EdgeRole::Dynamic, EdgeRole::Mapped] {
+            assert!(!edge_claims(role, 4, callee.clone(), call.clone(), false), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn edge_index_keeps_every_edge_with_its_role() {
+        use cgg_core::graph::CallEdge;
+
+        let cases = [
+            (Via::Direct, EdgeRole::Call),
+            (Via::Dynamic, EdgeRole::Dynamic),
+            (Via::Reference, EdgeRole::Registration),
+            (Via::Property, EdgeRole::Read),
+            (Via::Ffi("kv-python".into()), EdgeRole::Mapped),
+            (Via::Ffi("future-unknown".into()), EdgeRole::Mapping),
+            (Via::Descriptor("grpc".into()), EdgeRole::Handoff),
+            (Via::Dispatch("http".into()), EdgeRole::Handoff),
+            (Via::FrameworkEntry("flask".into()), EdgeRole::Handoff),
+            (Via::External, EdgeRole::Boundary),
+            (Via::Stdlib, EdgeRole::Boundary),
+        ];
+        for (via, role) in cases {
+            let mut graph = Graph::new();
+            graph.edges.push(CallEdge {
+                src: CallableId::new(1),
+                dst: CallableId::new(2),
+                // A synthetic byte-0 site must survive: the role, not the
+                // offset, decides whether it is an invocation.
+                site_byte: 0,
+                via,
+                ..CallEdge::default()
+            });
+            let index = edge_index(&graph);
+            let entries = index.get(&CallableId::new(1)).expect("the edge is kept");
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].site, 0);
+            assert_eq!(entries[0].dst, CallableId::new(2));
+            assert_eq!(entries[0].role, role);
+        }
     }
 }
