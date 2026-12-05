@@ -9,6 +9,57 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+### Added
+
+- **`uncertain` on edges below `high`** (`-t json`; `Edge.uncertain` in the
+  Python and Node modules): why the edge is a guess when its resolver
+  knows — `guessed-type`, `candidates`, `overloads`, `preprocessor`,
+  `name-only`, `shared-include`, `out-of-scope` or `unreachable`.
+  Absent on `high` edges and on hand-offs whose `via` already says how
+  they were inferred. Additive: the schema stays `cgg.graph.v2`, mermaid
+  is byte-identical. A high edge carrying a cause is a debug invariant.
+- **Debug graph consistency check.** A debug build panics on a broken
+  structural invariant after the resolvers and again after the query and
+  rollup: keys match ids, callables have file records, spans are ordered,
+  edges end at callables, call sites lie inside callers that have a span,
+  entry/exit edges end at the right node kinds, and a `high` edge has no
+  cause. Release builds compile it away.
+
+### Fixed
+
+- **Rust: a std enum variant's binding has its std type.**
+  `Component::Prefix(p)`, `IpAddr::V4(a)`, `Entry::Occupied(mut e)` and
+  the other std variants with one fixed std payload type bind their
+  identifier in `let`, `if let` and `match` patterns, through `mut`,
+  `ref` and `ref mut`, so `p.kind()` is a std call instead of a guess.
+  A trait impl written for the bare std owner is reached from a
+  full-path receiver; two different imports for one head type nothing.
+- **`--rollup-by module` / `type` keep nested functions with their
+  container** — only when that container is their real qualified-name
+  parent, so a function in an inline `mod` keeps the module's group.
+- **Haml/EEx, Aura, cross-file overloads, property reads, unreachable
+  sites and FFI guesses record a cause**, and a rollup keeps it only when
+  every folded edge agrees. A liveness proof prints the cause of each hop.
+
+### Compatibility
+
+- **C/C++ `#include` by path suffix binds to the nearest include root.**
+  An include matching several suffixes now picks the root fewest
+  directories up, then down, from the includer; equally near roots are
+  `medium` with `uncertain: shared-include`, and a root an earlier
+  include of the unit used only breaks a tie. Exact path matches
+  short-circuit. Not overridden by a learned root: cgg evaluates no `#if`.
+- **A future `uncertain` value is not forward-compatible like an unknown
+  key.** Current readers ignore an unknown field but refuse an unknown
+  cause string; adding one needs an `Other` arm or a schema bump.
+
+### Performance
+
+- Not yet re-measured on this branch; the parent run times it with both
+  binaries pinned. At the last measured resolver shape the include
+  nearest-root scan touched only the few files sharing a suffix, and the
+  type/cause work is per site. No figure is quoted here until measured.
+
 ## [0.16.0] - 2026-12-04
 
 A new tool beside cgg: `cgg-taint-trace` traces Python values from
