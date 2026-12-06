@@ -72,7 +72,7 @@ test("callables and edges carry the documented shape", async () => {
   }
   // The field names mirror the Python module deliberately.
   const e = g.edges[0];
-  for (const k of ["src", "dst", "siteLine", "siteByte", "confidence", "via", "weight", "uncertain"]) {
+  for (const k of ["src", "dst", "siteLine", "siteByte", "confidence", "via", "weight"]) {
     assert.ok(k in e, `edge missing ${k}`);
   }
   assert.ok(["high", "medium", "low"].includes(e.confidence));
@@ -133,7 +133,13 @@ test("a token budget folds the graph and a met one does not", async () => {
 test("fromGraph replays a saved graph identically", async () => {
   const plain = await cgg.analyze(MULTI);
   const file = path.join(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "cgg-")), "g.json");
-  fs.writeFileSync(file, plain.toJson());
+  const json = plain.toJson();
+  fs.writeFileSync(file, json);
+  // N-API omits an optional property when the graph records no cause.
+  // Check the populated case as well: two missing projections would agree.
+  const causes = JSON.parse(json).edges.map((edge) => edge.uncertain);
+  assert.ok(causes.some((cause) => typeof cause === "string"));
+  assert.deepStrictEqual(plain.edges.map((edge) => edge.uncertain), causes);
   const replay = await cgg.analyze([], { fromGraph: file, rollupBy: "file" });
   const direct = await cgg.analyze(MULTI, { rollupBy: "file" });
   const key = (g) => g.callables.map((c) => `${c.qualifiedName}`).join("|");
