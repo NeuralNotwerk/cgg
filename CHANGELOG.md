@@ -9,6 +9,99 @@ otherwise change the default graph.
 
 ## [Unreleased]
 
+### Added
+
+- **QL, CodeQL's query language** (`.ql`, `.qll`; language id `ql`, the
+  49th plugin). Classless, member and characteristic predicates,
+  `newtype` branches and a query's `select` clause are callables, named
+  by file and `module` (`DataFlow::Node::getType`); `p()`, `M::p()`,
+  `x.p()` (typed by the variable's declaration), `this.p()` and
+  `super.p()` are calls; a qualified `X.super.p()` reaches `X`'s
+  ancestor even when `X`'s short name is the caller's own, class bases
+  feed the generic inheritance chain, and `import a.b.C` /
+  `import a.b.C::Inner` / `import a.b.C as D` bind the in-tree
+  `a/b/C.qll` transitively, as QL re-exports imports. A pack import
+  outside the tree is attributed external, never name-matched onto a
+  lookalike in the tree. The pinned `tree-sitter-ql` 0.23.1 predates
+  `overlay[…]`, a bare header `module;` and the `private`/`override`/
+  `abstract`/`pragma`/`signature` keywords, so most current pack files
+  are error trees; extraction recovers definitions and calls there but
+  the damaged regions are unverified. Unqualified calls are not narrowed
+  to the nearest enclosing module, so same-named predicates of sibling
+  modules fan out (`uncertain: candidates`).
+
+- **`uncertain` on edges below `high`** (`-t json`; `Edge.uncertain` in the
+  Python and Node modules): why the edge is a guess when its resolver
+  knows — `guessed-type`, `candidates`, `overloads`, `preprocessor`,
+  `name-only`, `shared-include`, `out-of-scope` or `unreachable`.
+  `confidence` and `resolver` alone could not tell a fan-out guess from
+  a guessed receiver type or a header two directories both hold. Absent
+  on `high` edges and on hand-offs whose `via` already says how they were
+  inferred. Additive: the schema stays `cgg.graph.v2`, mermaid is
+  unchanged.
+- **`cgg-taint-trace` library mode.** A source selector may take `@*`
+  (every parameter but a method's receiver), and `public:REGEX@PORT`
+  restricts a parameter source to the public API: top-level functions
+  and methods with no `_`-private segment, outside test code. `--source
+  'public:^yaml\.@*'` asks the question a library needs, whose callers
+  are not in the tree. Findings are candidates: the analysis is
+  path-insensitive.
+
+### Fixed
+
+- **`cgg-taint-trace` no longer binds arguments across hand-offs.** A
+  `Dispatch` edge (an HTTP client to the route serving it, a producer to
+  its consumer, a render to its template), a `Descriptor` or a
+  `FrameworkEntry` edge has no call expression, so the client's
+  positional arguments were bound to the handler's parameters:
+  `requests.post(url, body)` reached a Flask route's second parameter.
+  Only call edges bind now.
+- **Rust: a std enum variant's binding has its std type.**
+  `Component::Prefix(p)`, `IpAddr::V4(a)`, `Entry::Occupied(e)` and the
+  other std variants with one fixed std payload type it binds, in `let`,
+  `if let` and `match` patterns, type their identifier, so `p.kind()` is
+  a std call instead of a guess among every project method named `kind`.
+- **`--rollup-by module` / `type` keep nested functions with their
+  container.** `graph.top.inner` became its own module `graph::top`; a
+  nested function or closure now joins the group of the function, method
+  or closure holding it.
+
+### Compatibility
+
+- **C/C++ `#include` by path suffix binds to the nearest include root.**
+  An include that matches no file beside the includer and several by
+  suffix bound to the lowest file id, in practice the alphabetically
+  first copy: on fujinet every file under `components_pc/` bound to its
+  `components/` twin's headers (9,576 caller/callee pairs move to the
+  copy in the caller's own tree, none away). The pick is now the include root fewest
+  directories up, then down, from the includer (CodeQL's build-free
+  extractor ranks the same way); equally near roots make the binding a
+  guess (`medium`, `uncertain: shared-include`), with a root an earlier
+  include of the unit used breaking the tie. A root learned that way
+  never overrides a nearer one: cgg evaluates no `#if`. Test data that
+  carries an old copy of a header next to its tests can now bind to it
+  (93 edges in Erlang/OTP's `erts/emulator/test`).
+
+### Performance
+
+Scope and pins: grammar `tree-sitter-ql = 0.23.1`, corpus CodeQL 2.27
+`semmle/code/java`
+(`scratchpad/codeql-bundle/bench/tools/codeql-packs/codeql/java-queries/1.12.2/.codeql/libraries/codeql/java-all/9.3.6/semmle/code/java`,
+450 files), release `cgg` built from `877ea45` (before, SHA-256
+`dc073d30…0260270`) and this branch (after, SHA-256 `48733e42…ef33eeb`),
+Apple-silicon macOS (18 cores), one job, 5 runs after one warmup,
+`--no-graph`, wall clock from `/usr/bin/time -p`; shared machine, load
+average 13.5/12.1/8.6 during the run.
+
+- **Before:** 0 of 450 files analyzed (all `unknown-extension`), 0
+  callables, 0 edges; median **0.05 s** (0.05–0.07 s).
+- **After:** 450 of 450 analyzed, 7,161 callables, 9,125 edges (4,740
+  cross-file); median **0.19 s** (0.18–0.20 s).
+
+This is an absolute cost, not a speedup: QL had no prior graph. Source
+was in page cache; the corpus is not a previously timed benchmark and
+the load was not controlled.
+
 ## [0.16.0] - 2026-12-04
 
 A new tool beside cgg: `cgg-taint-trace` traces Python values from

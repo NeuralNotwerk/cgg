@@ -104,6 +104,9 @@ pub(crate) struct WorkspaceVocab {
     /// is declared in, and every member value a Scala type declares
     /// (`val io = …`): a name a receiver can be headed by in some class.
     scala_owners: HashSet<String>,
+    /// QL: every import module path (and suffix) a `.ql`/`.qll` file in
+    /// the tree provides, `/`-joined and extensionless.
+    ql_files: HashSet<String>,
 }
 
 impl WorkspaceVocab {
@@ -190,6 +193,20 @@ impl WorkspaceVocab {
                         if let Some(ns) = cs_global_using(imp) {
                             cs_global.insert(ns.to_string());
                         }
+                    }
+                }
+                "ql" => {
+                    let mut components: Vec<String> =
+                        normal_components(&f.path).into_iter().collect();
+                    if let Some(last) = components.last_mut() {
+                        if let Some(stem) = last.strip_suffix(".qll") {
+                            *last = stem.to_string();
+                        } else if let Some(stem) = last.strip_suffix(".ql") {
+                            *last = stem.to_string();
+                        }
+                    }
+                    for i in 0..components.len() {
+                        v.ql_files.insert(components[i..].join("/"));
                     }
                 }
                 "cpp" | "c" | "objc" => {
@@ -366,6 +383,15 @@ impl WorkspaceVocab {
             && self
                 .go_dir_suffixes
                 .contains(path.rsplit('/').next().unwrap_or(path))
+    }
+
+    /// A QL import module (`a/b/C`) is the tree's when a file in the tree
+    /// provides that path or a path suffix.
+    pub(crate) fn ql_workspace(&self, module: &str) -> bool {
+        let m = module.trim().trim_matches('/');
+        !m.is_empty()
+            && (self.ql_files.contains(m)
+                || self.ql_files.iter().any(|f| f.ends_with(&format!("/{m}"))))
     }
 
     /// A package (`a.b.c`) is the tree's when the tree declares it, one of
@@ -698,6 +724,37 @@ impl FileHeads {
                     ));
                 }
             }
+            "ql" => {
+                for imp in facts
+                    .imports
+                    .iter()
+                    .filter(|i| matches!(i.kind.as_str(), "include" | "module-alias"))
+                {
+                    let raw = imp.path.trim();
+                    let (file, inner) = match raw.split_once("::") {
+                        Some((f, i)) => (f, Some(i)),
+                        None => (raw, None),
+                    };
+                    let file = file.trim_end_matches(".qll");
+                    let module = match inner {
+                        Some(i) => format!("{}.{}", file.replace('/', "."), i),
+                        None => file.replace('/', "."),
+                    };
+                    let last = file.rsplit('/').next().unwrap_or(file);
+                    let local = if !imp.alias.trim().is_empty() {
+                        imp.alias.trim()
+                    } else {
+                        inner
+                            .and_then(|i| {
+                                i.rsplit("::").next().unwrap_or(i).split('.').next()
+                            })
+                            .unwrap_or(last)
+                    };
+                    // A module alias names an in-tree module by definition.
+                    let external = imp.kind == "include" && !vocab.ql_workspace(file);
+                    bind(local, &module, external, true);
+                }
+            }
             "cpp" => {
                 for imp in facts.imports.iter().filter(|i| i.kind == "namespace-alias") {
                     h.cpp_aliases.insert(
@@ -752,6 +809,7 @@ impl FileHeads {
                 | "scala"
                 | "csharp"
                 | "cpp"
+                | "ql"
         ) {
             return None;
         }
@@ -802,6 +860,23 @@ impl FileHeads {
                 return None;
             }
             return Some(head.to_string());
+        }
+        // `X.super.m()` names the base, not a module; the super step owns it.
+        if super_like(rh) {
+            return None;
+        }
+        if lang == "ql" {
+            let head = leading_ident(rh);
+            if let Some(b) = self.bound.get(head) {
+                return (b.external && (path_shaped || b.module_binding))
+                    .then(|| b.module.clone());
+            }
+            let module = rh.split("::").next().unwrap_or(rh).trim();
+            let file = module.replace('.', "/");
+            if !head.is_empty() && path_shaped && !vocab.ql_workspace(&file) {
+                return Some(module.to_string());
+            }
+            return None;
         }
         let head = leading_ident(rh);
         if head.is_empty() || matches!(head, "self" | "this" | "cls" | "super" | "Self") {
@@ -981,6 +1056,13 @@ fn is_path_shaped(rh: &str) -> bool {
 
 /// The leading identifier of a receiver expression (`axios` in
 /// `axios.create()`, `zap` in `zap.S()`).
+/// A receiver whose member is reached through `super` (`super`, `super()`,
+/// `X.super`): the super-resolution step owns it, never a module head.
+fn super_like(rh: &str) -> bool {
+    let rh = rh.trim();
+    rh == "super" || rh.starts_with("super(") || rh.ends_with(".super")
+}
+
 fn leading_ident(rh: &str) -> &str {
     let end = rh
         .char_indices()

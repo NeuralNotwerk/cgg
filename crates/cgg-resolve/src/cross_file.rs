@@ -1305,6 +1305,11 @@ pub fn resolve(
     // bases and the chain would otherwise end at it; then from methods,
     // for plugins that record bases only there.
     let mut bases_by_owner: HashMap<(String, String), Vec<String>> = HashMap::new();
+    // Class qualified path -> bases as written (qualifier kept). QL's
+    // `X.super.m()` and C++'s `X::m()` choose the named base even when
+    // several classes share its short name; `bases_by_owner` above is
+    // keyed by that short name and cannot.
+    let mut base_paths_by_owner: HashMap<(String, String), Vec<String>> = HashMap::new();
     // Java/C# class records carry each class's bases exactly; a method's
     // own `base_types` may name an anonymous class's base instead
     // (`new Base() { … }`), which is not a base of the enclosing class.
@@ -1319,12 +1324,22 @@ pub fn resolve(
             continue;
         }
         for c in &f.classes {
-            let Some(owner) = c.class_qn.rsplit('.').next() else {
+            // `::`-joined owners (QL, C++) and dot-joined ones (Java,
+            // Python) alike: a dot split leaves the whole qn and no
+            // lookup matches. The full class path is kept separately so
+            // a qualified `X.super.m()` can choose one copy of a base
+            // whose short name is shared.
+            let Some((_path, owner)) = crate::names::split_last_segment(&c.class_qn)
+            else {
                 continue;
             };
             if crate::dispatch::CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str()) {
                 exact_classes.insert((f.language.clone(), owner.to_string()));
             }
+            base_paths_by_owner.insert(
+                (f.language.clone(), c.class_qn.clone()),
+                c.base_types.clone(),
+            );
             let slot = bases_by_owner
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
@@ -1924,13 +1939,19 @@ pub fn resolve(
                             .or_default()
                             .push(full);
                     }
-                    "include" if cgg_core::same_family(&lang, "c") => {
+                    "include" if cgg_core::same_family(&lang, "c") || lang == "ql" => {
                         // C family: `#include "helpers.h"` / `#import "Foo.h"`
                         // — all definitions from the included file become
                         // available in this TU. We resolve the path relative
                         // to the current file and transitively chase includes
                         // up to 8 levels deep.
-                        let included_path = imp.path.trim();
+                        // QL: `import a.b.C` is `a/b/C.qll`; `::Inner` is
+                        // kept on the path by the plugin and split here.
+                        let raw = imp.path.trim();
+                        let (included_path, inner) = match raw.split_once("::") {
+                            Some((p, i)) => (p, Some(i)),
+                            None => (raw, None),
+                        };
                         if !included_path.is_empty() {
                             collect_include_defs(
                                 included_path,
@@ -1942,6 +1963,31 @@ pub fn resolve(
                                 &mut include_visited,
                             );
                         }
+                        // A call through the import's local name (`D::p`,
+                        // `Inner::p`) rewrites to the in-file qn: the
+                        // stem, then any imported inner module. An alias
+                        // wins; otherwise `::Inner` binds `Inner`.
+                        if lang == "ql" && !included_path.is_empty() {
+                            let stem = included_path
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or(included_path)
+                                .trim_end_matches(".qll");
+                            let target = match inner {
+                                Some(i) => format!("{stem}::{i}"),
+                                None => stem.to_string(),
+                            };
+                            let local = if !imp.alias.trim().is_empty() {
+                                imp.alias.trim()
+                            } else {
+                                inner
+                                    .and_then(|i| i.rsplit("::").next())
+                                    .unwrap_or("")
+                            };
+                            if !local.is_empty() {
+                                module_aliases.insert(local.to_string(), target);
+                            }
+                        }
                     }
                     // `#include <helper_cuda.h>` names a file in the tree
                     // whenever the build passes `-I` — CUDA samples,
@@ -1950,6 +1996,23 @@ pub fn resolve(
                     // header never does, and following one into a
                     // vendored libc copy would bind `strlen` to whichever
                     // copy sorts first, so those stay unfollowed.
+                    // QL `module Impl = Make<Input>;`: `Impl::C` is
+                    // `Make::C`; the module body carries the alias.
+                    "module-alias" if lang == "ql" => {
+                        let raw = imp.path.trim();
+                        let (file, inner) = match raw.split_once("::") {
+                            Some((f, i)) => (f, Some(i)),
+                            None => (raw, None),
+                        };
+                        let stem = file.rsplit('/').next().unwrap_or(file);
+                        let target = match inner {
+                            Some(i) => format!("{stem}::{i}"),
+                            None => stem.to_string(),
+                        };
+                        if !imp.alias.trim().is_empty() && !target.is_empty() {
+                            module_aliases.insert(imp.alias.trim().to_string(), target);
+                        }
+                    }
                     "system-include"
                         if matches!(lang.as_str(), "c" | "cpp" | "objc")
                             && !is_platform_header(imp.path.trim()) =>
@@ -2725,6 +2788,7 @@ pub fn resolve(
                     &std_owner_trait_impls,
                     &reexports,
                     &bases_by_owner,
+                    &base_paths_by_owner,
                     &derived_by_base,
                     &zig_packages,
                     &known_owners,
@@ -2757,6 +2821,7 @@ pub fn resolve(
                 .and_then(|cids| {
                     if super_recv {
                         without_own_class(
+                            graph,
                             &lang,
                             &r.name,
                             caller_qn,
@@ -2832,6 +2897,7 @@ pub fn resolve(
                                     &std_owner_trait_impls,
                                     &reexports,
                                     &bases_by_owner,
+                                    &base_paths_by_owner,
                                     &derived_by_base,
                                     &zig_packages,
                                     &known_owners,
@@ -4255,7 +4321,130 @@ fn kotlin_import_path(path: &str) -> String {
 /// class's own override included.
 fn is_super_receiver(rh: &str) -> bool {
     let rh = rh.trim();
-    rh == "super" || rh == "super()" || rh.starts_with("super(")
+    rh == "super"
+        || rh == "super()"
+        || rh.starts_with("super(")
+        || super_qualifier(rh).is_some()
+}
+
+/// `X.super.m()` — the explicit base qualifier of a super call. QL
+/// writes the base before `super` to pick it out when several bases (or
+/// copies of one short name) exist.
+fn super_qualifier(rh: &str) -> Option<&str> {
+    rh.trim()
+        .strip_suffix(".super")
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+}
+
+/// Whether a qualified name's owner path is `q` or below it, with `::`
+/// and `.` read alike.
+fn path_ends_with(path: &str, q: &str) -> bool {
+    let p = path.replace('.', "::");
+    let q = q.replace('.', "::");
+    p == q || p.ends_with(&format!("::{q}"))
+}
+
+/// `X.super.m()`: the first `m` up the named base's chain. Only classes
+/// declared at `q`'s path (or below it) can be the base — the short-name
+/// index alone would take any same-named class.
+fn resolve_qualified_super(
+    lang: &str,
+    q: &str,
+    method: &str,
+    graph: &Graph,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    base_paths_by_owner: &HashMap<(String, String), Vec<String>>,
+    module_aliases: &HashMap<String, String>,
+) -> Option<Vec<CallableId>> {
+    let q = q.trim();
+    // `module Impl = Make<Input>;` / `import X as D`: the written head is
+    // an alias, not the module's own name.
+    let aliased;
+    let q = match q.split_once("::") {
+        Some((head, rest)) => match module_aliases.get(head) {
+            Some(target) => {
+                aliased = format!("{target}::{rest}");
+                aliased.as_str()
+            }
+            None => q,
+        },
+        None => match module_aliases.get(q) {
+            Some(target) => {
+                aliased = target.clone();
+                aliased.as_str()
+            }
+            None => q,
+        },
+    };
+    // The named base itself, not its short name, is the anchor: a
+    // candidate must be declared under that path, so a same-named copy
+    // elsewhere cannot answer.
+    let mut frontier: Vec<String> = base_paths_by_owner
+        .get(&(lang.to_string(), q.to_string()))
+        .cloned()
+        .unwrap_or_default();
+    if frontier.is_empty() {
+        frontier = base_paths_by_owner
+            .iter()
+            .filter(|((l, p), _)| l == lang && path_ends_with(p, q))
+            .flat_map(|(_, b)| b.clone())
+            .collect();
+    }
+    let found_for = |anchor: &str, out: &mut Vec<CallableId>| {
+        let last = crate::names::split_last_segment(anchor)
+            .map(|(_, l)| l)
+            .unwrap_or(anchor);
+        let Some(cids) = by_owner_method.get(&(
+            lang.to_string(),
+            last.to_string(),
+            method.to_string(),
+        )) else {
+            return;
+        };
+        for c in cids {
+            let theirs = graph
+                .callables
+                .get(c)
+                .and_then(|n| crate::names::split_last_segment(&n.qualified_name))
+                .map(|(p, _)| p);
+            if theirs.as_deref().is_some_and(|p| path_ends_with(p, anchor))
+                && !out.contains(c)
+            {
+                out.push(*c);
+            }
+        }
+    };
+    let mut out: Vec<CallableId> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        if !out.is_empty() {
+            return Some(out);
+        }
+        let mut next: Vec<String> = Vec::new();
+        for t in std::mem::take(&mut frontier) {
+            if !seen.insert(t.clone()) {
+                continue;
+            }
+            found_for(&t, &mut out);
+            let bases = base_paths_by_owner
+                .get(&(lang.to_string(), t.clone()))
+                .or_else(|| {
+                    base_paths_by_owner
+                        .iter()
+                        .find(|((l, p), _)| l == lang && path_ends_with(p, &t))
+                        .map(|(_, b)| b)
+                });
+            if let Some(bases) = bases {
+                next.extend(bases.iter().cloned());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Drop the calling class's own methods from a `super()` candidate set.
@@ -4267,17 +4456,39 @@ fn is_super_receiver(rh: &str) -> bool {
 /// leaves nothing, which is the correct answer — §8: never manufacture
 /// an edge.
 fn without_own_class(
+    graph: &Graph,
     lang: &str,
     method: &str,
     caller_qn: Option<&str>,
     by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
     cids: Vec<CallableId>,
 ) -> Option<Vec<CallableId>> {
-    let own = caller_qn.and_then(crate::names::owner_from_qn)?;
-    let mine =
-        by_owner_method.get(&(lang.to_string(), own.to_string(), method.to_string()));
-    let Some(mine) = mine else { return Some(cids) };
-    let kept: Vec<CallableId> = cids.into_iter().filter(|c| !mine.contains(c)).collect();
+    // Compare the full owner path, not the bare name. QL's explicit
+    // form can name a base whose short name IS the calling class's
+    // (`class Container extends Impl::Container` calling
+    // `Impl::Container.super.toString()`): a bare-name test dropped the
+    // only candidate as "its own" method.
+    let (own_path, _) = crate::names::split_last_segment(caller_qn?)?;
+    let mine = by_owner_method.get(&(
+        lang.to_string(),
+        crate::names::owner_from_qn(caller_qn?)
+            .unwrap_or(own_path)
+            .to_string(),
+        method.to_string(),
+    ));
+    let Some(_mine) = mine else { return Some(cids) };
+    let own_path = own_path.replace('.', "::");
+    let kept: Vec<CallableId> = cids
+        .into_iter()
+        .filter(|c| {
+            let theirs = graph
+                .callables
+                .get(c)
+                .and_then(|n| crate::names::split_last_segment(&n.qualified_name))
+                .map(|(p, _)| p.replace('.', "::"));
+            theirs.as_deref() != Some(own_path.as_str())
+        })
+        .collect();
     if kept.is_empty() { None } else { Some(kept) }
 }
 
@@ -5086,8 +5297,14 @@ impl CertainCtx<'_> {
     /// one callable carries that name — copies of it (a vendored module,
     /// `#[cfg]` twins, a test stub) leave the choice open.
     fn path(&self, cids: &[CallableId]) -> bool {
-        !self.weak_receiver
-            && !self.minified_caller()
+        !self.weak_receiver && self.path_even_weak(cids)
+    }
+
+    /// [`Self::path`] without the weak-receiver gate: a written
+    /// path anchor (`X::m`, `B::Container.super.m`) is exact even on a
+    /// receiver the type pass only guessed at.
+    fn path_even_weak(&self, cids: &[CallableId]) -> bool {
+        !self.minified_caller()
             && cids.iter().all(|c| {
                 self.graph.callables.get(c).is_some_and(|n| {
                     let key = (n.language.clone(), n.qualified_name.clone());
@@ -5906,6 +6123,8 @@ fn try_resolve_ref(
     std_owner_trait_impls: &HashMap<(String, String, String), Vec<CallableId>>,
     reexports: &HashMap<(String, String), String>,
     bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    // Class path -> bases as written, for a qualified `X.super.m()`.
+    base_paths_by_owner: &HashMap<(String, String), Vec<String>>,
     // The reverse of `bases_by_owner` (see `derived_index`).
     derived_by_base: &HashMap<(String, String), Vec<String>>,
     // The names a Zig `@import("name")` of a package can resolve to in the
@@ -6025,6 +6244,28 @@ fn try_resolve_ref(
     // where name matching bound it to every unrelated `onCreate` in the
     // workspace. Elsewhere a miss, and a class with no recorded bases,
     // keep the name-matching reading below.
+    if let Some(q) = super_qualifier(&r.receiver_hint)
+        && caller_qn.and_then(owner_from_qn).is_some()
+    {
+        // `X.super.m()`: the named base's chain only, even when the
+        // base's short name is also the caller's own (`class Container
+        // extends Impl::Container`).
+        let found = resolve_qualified_super(
+            &lang,
+            q,
+            &r.name,
+            graph,
+            by_owner_method,
+            base_paths_by_owner,
+            module_aliases,
+        );
+        if let Some(cids) = &found {
+            *module_certain = cert.path_even_weak(cids);
+        }
+        if found.is_some() || class_record_langs.contains(lang) {
+            return found;
+        }
+    }
     if is_super_receiver(&r.receiver_hint)
         && let Some(own) = caller_qn.and_then(owner_from_qn)
     {
@@ -6108,19 +6349,23 @@ fn try_resolve_ref(
                 if found.is_some() || class_record_langs.contains(lang) {
                     // The caller's class and the base the chain found are
                     // each the only type of their name.
-                    *module_certain = !super_owner_may_be_anonymous(lang)
-                        && found.as_deref().is_some_and(|f| {
-                            cert.owner_name(lang, own)
-                                && cert.owner(f)
-                                && cert.bases_anchored(own, bases_by_owner)
-                                && one_declaring_ancestor(
-                                    lang,
-                                    own,
-                                    &r.name,
-                                    by_owner_method,
-                                    bases_by_owner,
-                                )
-                        });
+                    *module_certain = (lang == "ql"
+                        && found
+                            .as_deref()
+                            .is_some_and(|f| f.len() == 1 && cert.path_even_weak(f)))
+                        || (!super_owner_may_be_anonymous(lang)
+                            && found.as_deref().is_some_and(|f| {
+                                cert.owner_name(lang, own)
+                                    && cert.owner(f)
+                                    && cert.bases_anchored(own, bases_by_owner)
+                                    && one_declaring_ancestor(
+                                        lang,
+                                        own,
+                                        &r.name,
+                                        by_owner_method,
+                                        bases_by_owner,
+                                    )
+                            }));
                     return found;
                 }
             }
@@ -7416,13 +7661,28 @@ fn try_resolve_ref(
                     if by_owner_method
                         .get(&(lang.to_string(), (*owner).to_string(), r.name.clone()))
                         .is_none_or(|c| c.is_empty())
-                        && let Some(cids) = resolve_via_bases(
-                            lang,
-                            owner,
-                            &r.name,
-                            by_owner_method,
-                            bases_by_owner,
-                        )
+                        && let Some(cids) =
+                            if matches!(lang, "ql" | "cpp") && rh.contains("::") {
+                                // The receiver names one copy of a short-named
+                                // type; walk that copy's bases, not the union.
+                                resolve_qualified_super(
+                                    lang,
+                                    rh,
+                                    &r.name,
+                                    graph,
+                                    by_owner_method,
+                                    base_paths_by_owner,
+                                    module_aliases,
+                                )
+                            } else {
+                                resolve_via_bases(
+                                    lang,
+                                    owner,
+                                    &r.name,
+                                    by_owner_method,
+                                    bases_by_owner,
+                                )
+                            }
                     {
                         // Bases are recorded by bare name, so the base a
                         // chain reaches may be one of many same-named
@@ -7455,19 +7715,27 @@ fn try_resolve_ref(
                         // Python records bases bare, so the chain can only
                         // be read against the imports of the file that
                         // declares the receiver's class: the caller's own.
-                        *module_certain = owner_known(owner)
-                            && cert.owner(&cids)
-                            && cert.anchored(rh, &cids)
-                            && (lang != "python"
-                                || heads.own_classes.contains(*owner)
-                                    && cert.bases_anchored(owner, bases_by_owner))
-                            && one_declaring_ancestor(
-                                lang,
-                                owner,
-                                &r.name,
-                                by_owner_method,
-                                bases_by_owner,
-                            );
+                        *module_certain =
+                            if matches!(lang, "ql" | "cpp") && rh.contains("::") {
+                                // The path already chose one copy, so the
+                                // bare-name ancestor test would conflate it
+                                // with the other copy's chain.
+                                cert.path_even_weak(&cids)
+                            } else {
+                                owner_known(owner)
+                                    && cert.owner(&cids)
+                                    && cert.anchored(rh, &cids)
+                                    && (lang != "python"
+                                        || heads.own_classes.contains(*owner)
+                                            && cert.bases_anchored(owner, bases_by_owner))
+                                    && one_declaring_ancestor(
+                                        lang,
+                                        owner,
+                                        &r.name,
+                                        by_owner_method,
+                                        bases_by_owner,
+                                    )
+                            };
                         return Some(cids);
                     }
                 }
@@ -7489,6 +7757,33 @@ fn try_resolve_ref(
                         r.name.clone(),
                     )) && !cids.is_empty()
                     {
+                        // A path-qualified receiver (`B::Container`) with
+                        // copies of the short name: only the copy under
+                        // the written path answers.
+                        let cids: Vec<CallableId> =
+                            if matches!(lang, "ql" | "cpp" | "rust") && rh.contains("::")
+                            {
+                                cids.iter()
+                                    .copied()
+                                    .filter(|c| {
+                                        graph
+                                            .callables
+                                            .get(c)
+                                            .and_then(|n| {
+                                                crate::names::split_last_segment(
+                                                    &n.qualified_name,
+                                                )
+                                            })
+                                            .is_some_and(|(p, _)| path_ends_with(&p, rh))
+                                    })
+                                    .collect()
+                            } else {
+                                cids.clone()
+                            };
+                        if cids.is_empty() {
+                            continue;
+                        }
+                        let cids = &cids;
                         // Only for a type written unqualified: `ObjectNode.Builder`
                         // names another class's `Builder`, whatever the
                         // calling file's own `Builder` is.

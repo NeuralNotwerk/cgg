@@ -1626,13 +1626,19 @@ pub fn propagate_types_with_fields(
             local_type_map.get(rh).copied()
         };
         if let Some(ty) = local_ty {
-            if !scoped_reading
+            // A QL `Expr e` declaration is an explicit annotation in the
+            // callable's own scope; the generic name heuristics are only
+            // consulted for other languages.
+            let declared_here = facts.language == "ql"
+                && lookup_local_type(facts, rref.site_byte, rh) == Some(ty);
+            if (!scoped_reading
                 && (rust
                     || if go {
                         go_declared_local(facts, rref.site_byte, rh) != Some(ty)
                     } else {
                         lookup_local_type(facts, rref.site_byte, rh) != Some(ty)
-                    })
+                    }))
+                && !declared_here
                 || facts.module_typed_locals.iter().any(|v| v == rh)
             {
                 weak.insert(i);

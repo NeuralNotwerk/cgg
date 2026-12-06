@@ -102,6 +102,7 @@ declare -a ENTRIES=(
     "xv6|asm-xv6|asm|"
     "xv6 (c+asm)|asm-xv6|c,asm|"
     "Carvera_Controller|kivy-carvera|kivy|."
+    "codeql/shared/dataflow|ql-codeql|ql|shared/dataflow"
     "smithy/protocol-tests|smithy-protocol-tests|smithy|smithy-aws-protocol-tests/model"
     "grpc-proto|proto-grpc|proto|"
     "graphql-schema|graphql-github|graphql|"

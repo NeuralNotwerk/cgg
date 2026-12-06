@@ -153,6 +153,7 @@ pub(crate) const INHERITANCE_LANGS: &[&str] = &[
     "php",
     "ruby",
     "solidity",
+    "ql",
 ];
 
 /// Languages whose plugin records every class with exactly its own bases
@@ -192,7 +193,10 @@ impl ClassHierarchy {
                 .or_default();
             for b in list {
                 let s = type_stem(b);
-                if is_inheritable_base(s) && s != owner && !slot.iter().any(|x| x == s) {
+                // Keep a base whose short name IS the owner's
+                // (`class Container extends Impl::Container`): it is a
+                // different class, and dropping it ends the chain.
+                if is_inheritable_base(s) && !slot.iter().any(|x| x == s) {
                     slot.push(s.to_string());
                 }
             }

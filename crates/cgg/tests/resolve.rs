@@ -9208,3 +9208,229 @@ fn typescript_this_fields_with_open_base_chains() {
         ]
     );
 }
+
+/// Frozen oracle `four-pr-packets/oracles/02-ql-pairs.md`. The exact
+/// expected/forbidden pairs were hand-labelled before the resolver was
+/// changed; this asserts the whole edge set, not a sample.
+#[test]
+fn ql_golden_resolver_edges_and_forbidden_pairs() {
+    let tmp = TempDir::new().unwrap();
+    let files: &[(&str, &str)] = &[
+        ("lib/Util.qll", "predicate ping(int x) { x = 1 }\n"),
+        ("lib/Alt.qll", "predicate ping(int x) { x = 2 }\n"),
+        (
+            "lib/Base.qll",
+            "class Base {\n  string tag() { result = \"base\" }\n  string rooted() { result = \"root\" }\n}\n",
+        ),
+        (
+            "lib/A.qll",
+            "class ARoot { string who() { result = \"a\" } }\nclass Container extends ARoot { }\n",
+        ),
+        (
+            "lib/B.qll",
+            "class BRoot { string who() { result = \"b\" } }\nclass Container extends BRoot { }\n",
+        ),
+        (
+            "lib/Impl.qll",
+            "import Base\nclass Container extends Base {\n  override string tag() { result = \"impl\" }\n}\n",
+        ),
+        (
+            "lib/Derived.qll",
+            "import A\nimport B\nimport Impl\nclass Derived extends Impl::Container, Base {\n  override string tag() { result = super.tag() }\n  string plain() { result = super.tag() }\n  string qualified() { result = Impl::Container.super.tag() }\n  string qualifiedRooted() { result = Impl::Container.super.rooted() }\n  string viaTyped(B::Container c) { result = c.who() }\n  string viaTypedDerived(Impl::Container c) { result = c.tag() }\n}\n",
+        ),
+        (
+            "lib/Both.qll",
+            "import A\nimport B\nclass Both extends A::Container, B::Container {\n  string plain() { result = super.who() }\n  string qualified() { result = B::Container.super.who() }\n}\n",
+        ),
+        (
+            "lib/AliasMod.qll",
+            "module Make {\n  class Root { string t() { result = \"r\" } }\n  class C extends Root { }\n}\n",
+        ),
+        (
+            "lib/UseAlias.qll",
+            "import AliasMod\nprivate module Impl = Make;\nclass D extends Impl::C {\n  override string t() { result = Impl::C.super.t() }\n}\n",
+        ),
+        (
+            "q/Alias.ql",
+            "import Util as U\nfrom int x where U::ping(x) select x\n",
+        ),
+        (
+            "q/Inner.ql",
+            "private import Outer::Inner\nfrom int x where Inner::ping(x) select x\n",
+        ),
+        (
+            "lib/Outer.qll",
+            "module Inner {\n  predicate ping(int x) { x = 3 }\n}\n",
+        ),
+        (
+            "q/Missing.ql",
+            "import semmle.code.java.Missing as M\nfrom int x where M::ping(x) select x\n",
+        ),
+        (
+            "q/Forms.ql",
+            "import Util\nfrom int x\nwhere x = count(int y | y = 1) and (x.(string)) = \"s\" and Util::ping(x)\nselect x, Util::ping(x)\n",
+        ),
+        (
+            "q/Recovered.ql",
+            "overlay[local?]\nmodule;\n\nprivate import Util\n\npragma[nomagic]\npredicate shelf(int y) { y = 1 }\n\nclass Holder extends Base {\n  override string tag() { result = super.tag() }\n  pragma[inline]\n  string unrooted() { result = \"u\" }\n}\n",
+        ),
+    ];
+    for (name, body) in files {
+        write(tmp.path(), name, body.as_bytes());
+    }
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut edges: Vec<(String, String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    edges.sort();
+    let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    let want = vec![
+        s("Alias::select", "Util::ping", "high"),
+        s("Both::Both::plain", "A::ARoot::who", "high"),
+        s("Both::Both::qualified", "B::BRoot::who", "high"),
+        s("Derived::Derived::plain", "Impl::Container::tag", "high"),
+        s("Derived::Derived::qualified", "Base::Base::tag", "high"),
+        s(
+            "Derived::Derived::qualifiedRooted",
+            "Base::Base::rooted",
+            "high",
+        ),
+        s("Derived::Derived::tag", "Impl::Container::tag", "high"),
+        s("Derived::Derived::viaTyped", "B::BRoot::who", "high"),
+        s(
+            "Derived::Derived::viaTypedDerived",
+            "Impl::Container::tag",
+            "high",
+        ),
+        s("Forms::select", "Util::ping", "high"),
+        s("Forms::select", "Util::ping", "high"),
+        s("Inner::select", "Outer::Inner::ping", "high"),
+        s("Recovered::Holder::tag", "Base::Base::tag", "high"),
+        s("UseAlias::D::t", "AliasMod::Make::Root::t", "high"),
+    ];
+    assert_eq!(edges, want, "full edge set");
+    // Quiet the unused-closure warning while naming every forbidden pair
+    // explicitly: none of these may be in `edges`.
+    for f in [
+        ("Derived::Derived::qualified", "Impl::Container::tag"),
+        ("Derived::Derived::tag", "Base::Base::tag"),
+        ("Derived::Derived::plain", "Base::Base::tag"),
+        ("Both::Both::qualified", "A::ARoot::who"),
+        ("Both::Both::plain", "B::BRoot::who"),
+        ("Derived::Derived::viaTyped", "A::ARoot::who"),
+        ("Missing::select", "Util::ping"),
+        ("Missing::select", "Alt::ping"),
+        ("Forms::select", "Alt::ping"),
+    ] {
+        assert!(
+            !edges.iter().any(|(a, b, _)| a == f.0 && b == f.1),
+            "forbidden {f:?} in {edges:?}"
+        );
+    }
+    assert!(
+        !edges
+            .iter()
+            .any(|(_, b, _)| b.ends_with("::count") || b.ends_with("::string")),
+        "cast/aggregate became an edge: {edges:?}"
+    );
+}
+
+#[test]
+fn non_ql_super_and_namespace_controls_still_resolve() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "pkg/Base.java",
+        b"package pkg; public class Base { public void p() {} }\n",
+    );
+    write(
+        tmp.path(),
+        "pkg/Child.java",
+        b"package pkg; public class Child extends Base { public void p() { super.p(); } }\n",
+    );
+    write(
+        tmp.path(),
+        "pkg/Other.java",
+        b"package pkg; public class Other { public void p() {} }\n",
+    );
+    write(
+        tmp.path(),
+        "b.h",
+        b"#pragma once\nstruct B { void f(); };\n",
+    );
+    write(
+        tmp.path(),
+        "d.h",
+        b"#pragma once\n#include \"b.h\"\nstruct D : B { void f(); };\n",
+    );
+    write(tmp.path(), "b.cc", b"#include \"b.h\"\nvoid B::f() {}\n");
+    write(
+        tmp.path(),
+        "d.cc",
+        b"#include \"d.h\"\nvoid D::f() { B::f(); }\n",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let edges: Vec<(String, String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let has = |s: &str, d: &str, c: &str| {
+        edges
+            .iter()
+            .any(|(a, b, x)| a.ends_with(s) && b.ends_with(d) && x == c)
+    };
+    assert!(
+        has("Child.p", "Base.p", "high"),
+        "java super missing: {edges:?}"
+    );
+    assert!(
+        !edges
+            .iter()
+            .any(|(a, b, _)| a.ends_with("Child.p") && b.ends_with("Other.p"))
+    );
+    assert!(
+        has("D::f", "B::f", "high"),
+        "c++ namespace call missing: {edges:?}"
+    );
+}

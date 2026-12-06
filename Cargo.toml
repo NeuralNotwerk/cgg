@@ -123,6 +123,8 @@ tree-sitter-nix         = "0.3"
 tree-sitter-verilog     = "1.0"
 tree-sitter-vhdl        = "1.4"
 tree-sitter-asm         = "0.24"
+# CodeQL's query language (`.ql`, `.qll`); exact: the parser predates `overlay`.
+tree-sitter-ql          = "=0.23.1"
 
 # --- Descriptor / interface-definition languages ---
 tree-sitter-proto       = "0.4"

@@ -4,7 +4,7 @@
 
 This document combines the sixteen per-category parity matrices into one view. It answers three questions:
 
-1. How evenly does cgg support each of its 48 languages across all sixteen feature categories?
+1. How evenly does cgg support each of its 49 languages across all sixteen feature categories? (QL is catalogued but not yet scored; see §4.)
 2. Which parity gaps are worth closing first?
 3. What did the catalogue not cover?
 
@@ -16,7 +16,7 @@ It was compiled on 2026-10-17 from the `remediate/cross-language` tree (0.11.0 p
 
 | Layer | Files | What it holds |
 | --- | --- | --- |
-| Language catalogues | [`languages/*.md`](languages/) (48 files, one per registered plugin) | For each language, sections 01–16: what the plugin extracts and how the resolver treats it, with code citations and fixture results, then a summary scorecard. |
+| Language catalogues | [`languages/*.md`](languages/) (49 files, one per registered plugin) | For each language, sections 01–16: what the plugin extracts and how the resolver treats it, with code citations and fixture results, then a summary scorecard. |
 | Framework catalogue | [`frameworks/rules-part-1.md`](frameworks/rules-part-1.md) · [`part-2`](frameworks/rules-part-2.md) · [`part-3`](frameworks/rules-part-3.md) · [`part-4`](frameworks/rules-part-4.md) · [`part-5`](frameworks/rules-part-5.md) · [`part-6`](frameworks/rules-part-6.md) · [`verified-versions`](frameworks/verified-versions.md) | Every `RuleSpec` in `crates/cgg-core/src/frameworks/rules.rs` (475 specs at 0.11.0, 507 at 0.13.3, 852 at 0.14.0, 869 at 0.15.0 and 900 `RuleSpec` rows on `main` at 0.15.1; parts 5 and 6 cover the rows added since 0.13.4), with its triggers, its matching semantics and whether it enumerates entries or only detects the framework. |
 | Category matrices | [`matrix/01…16-*.md`](matrix/) | One file per feature category. Each has a per-language × per-capability matrix, a ranked **Parity gaps** list, doc corrections and the fixtures run. |
 
@@ -223,8 +223,8 @@ The "Just below the line" and "Larger structural items" lists were re-checked on
 
 ## 4. Coverage notes
 
-- **Language catalogues: complete.** There are 48 files under `languages/`, one for each `reg.register(…)` line in `crates/cgg-lang/src/plugins.rs` (48). `apex.md` and `sql.md`, for the two plugins added in 0.15.0, were written at 0.15.1. Each has all sixteen sections, 01–16, plus a summary scorecard. Jupyter notebooks have no file of their own. They are covered under [python](languages/python.md) §01 and §15, because the notebook extractor feeds the Python plugin.
-- **Category matrices: complete.** There are 17 files under `matrix/`: the sixteen scored categories, each with a 48-row matrix (Apex and SQL rows added at 0.15.1, some cells ❔) and a ranked parity-gaps list, plus [17 external dependencies](matrix/17-external-dependencies.md) (added with `--externals` in 0.12.0), which is not scored in §2. No category is missing.
+- **Language catalogues: complete.** There are 49 files under `languages/`, one for each `reg.register(…)` line in `crates/cgg-lang/src/plugins.rs` (49). `apex.md` and `sql.md`, for the two plugins added in 0.15.0, were written at 0.15.1; `ql.md`, for the QL plugin added after 0.16.0, with it. Each has all sixteen sections, 01–16, plus a summary scorecard. Jupyter notebooks have no file of their own. They are covered under [python](languages/python.md) §01 and §15, because the notebook extractor feeds the Python plugin.
+- **Category matrices: complete for 48 of 49 languages.** There are 17 files under `matrix/`: the sixteen scored categories, each with a 48-row matrix (Apex and SQL rows added at 0.15.1, some cells ❔) and a ranked parity-gaps list, plus [17 external dependencies](matrix/17-external-dependencies.md) (added with `--externals` in 0.12.0), which is not scored in §2. QL has no row in them yet, so it is not scored above; its catalogue's scorecard stands in until it is.
 - **Framework catalogue: complete for `rules.rs`.** `frameworks/rules-part-1.md` to `rules-part-4.md` cover the 507 `RuleSpec` entries of 0.13.4, `rules-part-5.md` the rows added and changed in 0.14.0 (852), and `rules-part-6.md` those of 0.15.0 (869) and `main` since (900 at 0.15.1). Frameworks that exist only as gap prose inside a rule's `gap` text are listed there, not as separate files.
 - **Unverified cells.** Some cells are marked ❔/? ("doc silent, no fixture run"). At 0.11.0 there were 37 in category 16, 26 in category 14, 14 in category 03, 3 in category 06 and 2 in category 05; the 0.15.1 re-check resolved some and added others, mostly in the new Apex and SQL rows (each category file lists its own). They are excluded from the scores above. Those scores can rise or fall once the cells are checked.
 - **Gaps not backed by a fixture.** Gap 4 (the return-type map key) was found by code reading only, as category 05 notes. The external-module behaviour of Perl, Lua and Nix under gap 9 is marked "likely" in the source and was not run.
