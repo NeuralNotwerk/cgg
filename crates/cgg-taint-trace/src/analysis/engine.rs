@@ -64,6 +64,9 @@ const MAX_CALLABLES: usize = 8;
 const MAX_TYPES: usize = 4;
 const MAX_OPS: usize = 6;
 const MAX_INLINE_DEPTH: usize = 3;
+/// Extra ambiguous targets one unit pass may inline after every call site
+/// gets one; later targets apply their summaries instead.
+const MAX_UNIT_INLINES: usize = 0;
 const MAX_HITS: usize = 1024;
 const MAX_MUTATIONS: usize = 256;
 const MAX_PATH_SEGMENTS: usize = 4;
@@ -1329,6 +1332,7 @@ fn add_callable(callables: &mut Vec<Callee>, callee: Callee) -> bool {
 fn join_deferred(into: &mut Callee, from: &Callee) -> bool {
     fn join_arg(into: &mut ArgVal, from: &ArgVal) -> bool {
         let mut changed = into.value.join(&from.value);
+        changed |= hold_shallow(&mut into.value);
         if into.key.is_some() && into.key != from.key {
             into.key = None;
             changed = true;
@@ -1379,6 +1383,66 @@ fn join_deferred(into: &mut Callee, from: &Callee) -> bool {
     changed |= splat != into.bound_splat;
     into.bound_splat = splat;
     changed
+}
+
+/// A coroutine held as an argument of another coroutine holds no coroutine
+/// of its own: one nested deeper is folded into the taint of what it held,
+/// and its body is not run (a lossy cap). Unbounded, a loop rebinding
+/// `x = step(x)` for an `async def step` nested one more coroutine per pass,
+/// and every join of two such values recursed once per level — scrapy
+/// spent its whole run there.
+fn hold_shallow(value: &mut Value) -> bool {
+    let mut changed = false;
+    for callee in value.callables.iter_mut().filter(|c| c.deferred.is_some()) {
+        changed |= fold_held_coroutines(callee);
+    }
+    changed
+}
+
+/// Folds the coroutines `callee`'s held arguments hold into their taint.
+fn fold_held_coroutines(callee: &mut Callee) -> bool {
+    let holds = |arg: &ArgVal| arg.value.callables.iter().any(|c| c.deferred.is_some());
+    let nested = callee.receiver.as_deref().is_some_and(holds)
+        || callee.bound.iter().any(holds)
+        || callee.bound_keywords.iter().any(|(_, arg)| holds(arg))
+        || callee.bound_dsplat.as_deref().is_some_and(holds);
+    if !nested {
+        return false;
+    }
+    note(Cap::InlineDepth);
+    let fold = |arg: &mut ArgVal| {
+        let mut folded = Taint::default();
+        arg.value.callables.retain(|inner| {
+            if inner.deferred.is_none() {
+                return true;
+            }
+            let held = inner
+                .receiver
+                .iter()
+                .map(|arg| &**arg)
+                .chain(inner.bound.iter())
+                .chain(inner.bound_keywords.iter().map(|(_, arg)| arg))
+                .chain(inner.bound_dsplat.iter().map(|arg| &**arg));
+            for arg in held {
+                folded.union(&arg.value.all());
+            }
+            false
+        });
+        arg.value.taint.union(&folded);
+    };
+    if let Some(receiver) = &mut callee.receiver {
+        fold(Rc::make_mut(receiver));
+    }
+    for arg in Rc::make_mut(&mut callee.bound) {
+        fold(arg);
+    }
+    for (_, arg) in Rc::make_mut(&mut callee.bound_keywords) {
+        fold(arg);
+    }
+    if let Some(dsplat) = &mut callee.bound_dsplat {
+        fold(Rc::make_mut(dsplat));
+    }
+    true
 }
 
 #[derive(Clone, Default)]
@@ -2625,6 +2689,10 @@ struct Engine<'a> {
     return_sinks: HashMap<CallableId, Vec<u16>>,
     reference_cache: RefCell<ReferenceCache>,
     interner: RefCell<Interner>,
+    /// Extra inlinings left to the unit pass after every call site gets
+    /// one; this bounds fan-out without starving a later independent site.
+    inlines_left: Cell<usize>,
+    inline_sites: RefCell<HashSet<(FileId, u32)>>,
     summaries: RefCell<HashMap<CallableId, Rc<Summary>>>,
     globals: RefCell<HashMap<(FileId, String), Value>>,
     changed_globals: RefCell<Vec<(FileId, String)>>,
@@ -2879,6 +2947,8 @@ impl<'a> Engine<'a> {
             reference_cache: RefCell::new(HashMap::new()),
             coroutines: RefCell::new(HashMap::new()),
             interner: RefCell::new(Interner::new()),
+            inlines_left: Cell::new(MAX_UNIT_INLINES),
+            inline_sites: RefCell::new(HashSet::new()),
             summaries: RefCell::new(HashMap::new()),
             globals: RefCell::new(HashMap::new()),
             changed_globals: RefCell::new(Vec::new()),
@@ -3394,7 +3464,21 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
+    /// Allows every call site one inlining, then takes from the current
+    /// unit pass's shared extras. This bounds ambiguous fan-out without
+    /// letting an early site starve a later single-target callback.
+    fn spend_inline(&self, file: FileId, line: u32) -> bool {
+        if self.inline_sites.borrow_mut().insert((file, line)) {
+            return true;
+        }
+        let left = self.inlines_left.get();
+        self.inlines_left.set(left.saturating_sub(1));
+        left > 0
+    }
+
     fn analyze_unit(&self, unit: Unit) -> Summary {
+        self.inlines_left.set(MAX_UNIT_INLINES);
+        self.inline_sites.borrow_mut().clear();
         match unit {
             Unit::Function(id) => {
                 let Some(function) = self.functions.get(&id) else {
@@ -6828,8 +6912,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.unknown_call(&written, method, &args, &callee_value, line, &mut entries)
         } else {
             let mut result = Value::default();
+            let ambiguous = plans.len() > 1;
             for plan in &plans {
-                let value = self.apply_plan(plan, &args, line, &mut entries);
+                let value = self.apply_plan(plan, &args, line, &mut entries, ambiguous);
                 result.join(&value);
             }
             result
@@ -7304,6 +7389,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         args: &CallArgs,
         line: u32,
         entries: &mut Vec<Entry>,
+        ambiguous: bool,
     ) -> Value {
         match &plan.bind {
             Bind::Constructor(class) => {
@@ -7324,12 +7410,13 @@ impl<'e, 'a> Frame<'e, 'a> {
                         receiver: None,
                         ..args.clone()
                     };
-                    fresh = self.invoke(
+                    fresh = self.invoke_budgeted(
                         &Callee::function(new),
                         Some(receiver),
                         &plain,
                         line,
                         entries,
+                        ambiguous,
                     );
                     fresh.types.clear();
                     fresh.callables.clear();
@@ -7345,7 +7432,14 @@ impl<'e, 'a> Frame<'e, 'a> {
                     receiver: None,
                     ..args.clone()
                 };
-                self.invoke(&plan.callee, Some(receiver), &plain, line, entries);
+                self.invoke_budgeted(
+                    &plan.callee,
+                    Some(receiver),
+                    &plain,
+                    line,
+                    entries,
+                    ambiguous,
+                );
                 let mut object = self.lookup(&key).unwrap_or_default();
                 let doomed = root_keys(&self.env, &key);
                 for candidate in doomed {
@@ -7385,14 +7479,21 @@ impl<'e, 'a> Frame<'e, 'a> {
                     receiver: None,
                     ..args.clone()
                 };
-                self.invoke(&plan.callee, receiver, &plain, line, entries)
+                self.invoke_budgeted(
+                    &plan.callee,
+                    receiver,
+                    &plain,
+                    line,
+                    entries,
+                    ambiguous,
+                )
             }
             Bind::Plain => {
                 let plain = CallArgs {
                     receiver: None,
                     ..args.clone()
                 };
-                self.invoke(&plan.callee, None, &plain, line, entries)
+                self.invoke_budgeted(&plan.callee, None, &plain, line, entries, ambiguous)
             }
         }
     }
@@ -7533,6 +7634,19 @@ impl<'e, 'a> Frame<'e, 'a> {
         line: u32,
         entries: &mut Vec<Entry>,
     ) -> Value {
+        self.invoke_budgeted(callee, receiver, args, line, entries, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invoke_budgeted(
+        &mut self,
+        callee: &Callee,
+        receiver: Option<ArgVal>,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+        budgeted: bool,
+    ) -> Value {
         let receiver = callee.receiver.as_deref().cloned().or(receiver);
         let mut positional: Vec<ArgVal> = callee.bound.iter().cloned().collect();
         positional.extend(args.positional.iter().cloned());
@@ -7552,6 +7666,10 @@ impl<'e, 'a> Frame<'e, 'a> {
             Target::Lambda { file, start, end } => {
                 if self.depth >= MAX_INLINE_DEPTH {
                     note(Cap::InlineDepth);
+                    return self.obscure(receiver.as_ref(), &positional, args, line);
+                }
+                if budgeted && !self.e.spend_inline(self.file_id, line) {
+                    note(Cap::InlineBudget);
                     return self.obscure(receiver.as_ref(), &positional, args, line);
                 }
                 let Some(node) = self.node_at(*file, *start, *end) else {
@@ -7648,6 +7766,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     // names: rebinding a name later does not change them.
                     let mut held = 0;
                     let mut hold = |frame: &mut Self, arg: &mut ArgVal| {
+                        hold_shallow(&mut arg.value);
                         if let Some(key) = arg.key.clone() {
                             let cell = format!("{CELL_PREFIX}{line}:{held}");
                             held += 1;
@@ -7706,6 +7825,10 @@ impl<'e, 'a> Frame<'e, 'a> {
                     note(Cap::InlineDepth);
                 }
                 if !inlined || recursive || self.depth >= MAX_INLINE_DEPTH {
+                    return self.apply_summary(*id, &bound, line, entries);
+                }
+                if budgeted && !self.e.spend_inline(self.file_id, line) {
+                    note(Cap::InlineBudget);
                     return self.apply_summary(*id, &bound, line, entries);
                 }
                 let Some(node) = exact_node(
