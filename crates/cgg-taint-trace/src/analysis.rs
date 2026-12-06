@@ -107,8 +107,26 @@ pub struct TaintTruncation {
     /// True when facts were dropped, so flows may be missing; false when they
     /// were merged under a coarser key, so findings may be spurious.
     pub lossy: bool,
-    /// How many times it happened during the run.
+    /// How many times it happened during the run. Authoritative; the
+    /// callables and sites below are bounded examples.
     pub events: u64,
+    /// Up to three callables the cap gave way in, first seen first. Omitted
+    /// when the cap fired outside any callable, which leaves the scope
+    /// unknown.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub callables: Vec<String>,
+    /// Up to three example sites, first seen first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<TaintSite>,
+}
+
+/// One place a bounded abstraction gave way.
+#[derive(Clone, Debug, Serialize)]
+pub struct TaintSite {
+    pub path: String,
+    pub line: u32,
+    /// Byte offset of the node, so two sites on one line stay distinct.
+    pub byte: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -163,6 +181,34 @@ pub fn render_text(report: &TaintReport, out: &mut dyn Write) -> io::Result<()> 
     }
     if report.findings.is_empty() {
         writeln!(out, "  (no selected source reaches a selected sink)")?;
+    }
+    if !report.stats.truncations.is_empty() {
+        writeln!(out, "\nBounded abstractions that gave way:")?;
+        for truncation in &report.stats.truncations {
+            let kind = if truncation.lossy {
+                "lossy: facts dropped, flows may be missing"
+            } else {
+                "widening: facts merged, findings may be spurious"
+            };
+            writeln!(
+                out,
+                "  {} ({}), {} event(s)",
+                truncation.cap, kind, truncation.events
+            )?;
+            if truncation.callables.is_empty() {
+                writeln!(out, "    callable: unknown (outside any callable)")?;
+            }
+            for callable in &truncation.callables {
+                writeln!(out, "    callable: {callable}")?;
+            }
+            for site in &truncation.sites {
+                writeln!(
+                    out,
+                    "    at {}:{} (byte {})",
+                    site.path, site.line, site.byte
+                )?;
+            }
+        }
     }
     writeln!(out, "\nCoverage: {}", report.limitations.join("; "))
 }
@@ -493,10 +539,26 @@ pub(crate) fn analyze(
     let models = rules.model_catalog();
 
     let truncations: Vec<TaintTruncation> = engine::take_cap_events()
+        .into_parts()
         .into_iter()
         .zip(engine::CAPS)
-        .filter(|(events, _)| *events > 0)
-        .map(|(events, (cap, lossy))| TaintTruncation { cap, lossy, events })
+        .filter(|((events, _, _), _)| *events > 0)
+        .map(
+            |((events, callables, sites), (cap, lossy))| TaintTruncation {
+                cap,
+                lossy,
+                events,
+                callables: callables.into_iter().map(|name| name.to_string()).collect(),
+                sites: sites
+                    .into_iter()
+                    .map(|site| TaintSite {
+                        path: site.path.to_string(),
+                        line: site.line,
+                        byte: site.byte,
+                    })
+                    .collect(),
+            },
+        )
         .collect();
     let lossy = truncations.iter().any(|truncation| truncation.lossy);
     let mut limitations = vec![

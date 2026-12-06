@@ -6,6 +6,7 @@ use std::path::Path;
 use assert_cmd::Command;
 use cgg::{OutputFormat, emit};
 use cgg_format::NodeIds;
+use cgg_taint_trace::{GraphSource, TraceOptions};
 use tempfile::TempDir;
 
 const APP: &str = "from flask import Flask, request\nimport sqlite3\n\n\
@@ -161,4 +162,109 @@ fn what_it_cannot_read_is_refused() {
         .arg(&json)
         .assert()
         .code(1);
+}
+
+/// The `scratchpad/joern-bench` ten-target fixture: ten alternative function
+/// values force the lossy callable cap inside `main`.
+fn ten_target_fixture() -> String {
+    let mut text = String::from(
+        "def source():\n    return input()\n\ndef sink(value):\n    pass\n\n",
+    );
+    for index in 0..9 {
+        text.push_str(&format!("def f{index}():\n    return ''\n\n"));
+    }
+    text.push_str("def f9():\n    return source()\n\ndef main(flag):\n    f = f0\n");
+    for index in 1..10 {
+        text.push_str(&format!("    if flag == {index}:\n        f = f{index}\n"));
+    }
+    text.push_str("    sink(f())\n");
+    text
+}
+
+#[test]
+fn cap_scope_matches_between_the_cli_and_the_library() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), ten_target_fixture()).unwrap();
+    let graph = dir.path().join("graph.json");
+    let outcome = cgg::analyze(&cgg::RunOptions {
+        jobs: 1,
+        ..cgg::RunOptions::new(vec![dir.path().to_path_buf()])
+    })
+    .unwrap();
+    fs::write(
+        &graph,
+        emit::graph_to_string_with(
+            &outcome.graph,
+            OutputFormat::Json,
+            NodeIds::Hash,
+            false,
+        ),
+    )
+    .unwrap();
+
+    let out = Command::cargo_bin("cgg-taint-trace")
+        .unwrap()
+        .arg("--root")
+        .arg(dir.path())
+        .args(["--source", "source$", "--sink", "sink$@#0", "-t", "json"])
+        .arg(&graph)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let cli: serde_json::Value = serde_json::from_slice(&out).unwrap();
+
+    let library = cgg_taint_trace::trace(&TraceOptions {
+        root: dir.path().to_path_buf(),
+        sources: vec!["source$".into()],
+        sinks: vec!["sink$@#0".into()],
+        ..TraceOptions::new(GraphSource::Path(graph.clone()))
+    })
+    .unwrap()
+    .report;
+    let library = serde_json::to_value(&library).unwrap();
+
+    // Attribution changes neither the findings nor the authoritative counts.
+    assert_eq!(cli["findings"], library["findings"]);
+    assert_eq!(cli["stats"]["python_callables"], 13);
+    assert_eq!(
+        cli["stats"]["python_callables"],
+        library["stats"]["python_callables"]
+    );
+    assert_eq!(cli["stats"]["iterations"], library["stats"]["iterations"]);
+    assert_eq!(cli["stats"]["truncations"], library["stats"]["truncations"]);
+    // The limit is lossy and names the one callable whose value overflowed.
+    assert_eq!(cli["stats"]["complete"], false);
+    let callables = cli["stats"]["truncations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|truncation| truncation["cap"] == "callables")
+        .expect("lossy callables truncation");
+    assert_eq!(callables["lossy"], true);
+    assert_eq!(callables["events"], 2);
+    assert!(
+        callables["callables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|name| name.as_str().unwrap().ends_with("main"))
+    );
+    assert!(!callables["sites"].as_array().unwrap().is_empty());
+
+    let text = Command::cargo_bin("cgg-taint-trace")
+        .unwrap()
+        .arg("--root")
+        .arg(dir.path())
+        .args(["--source", "source$", "--sink", "sink$@#0", "--no-fail"])
+        .arg(&graph)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("callable: app.main"), "{text}");
+    assert!(text.contains("lossy: facts dropped"), "{text}");
 }

@@ -109,7 +109,11 @@ The report (`-t json`) is a `cgg.taint.v1` document: findings with their
 step-by-step trace, and `stats` saying whether the fixed point converged
 (`converged`), whether any bounded abstraction dropped facts (`complete`,
 `truncations`), and `limitations` that lead with `INCOMPLETE:` or
-`IMPRECISE:` when they apply.
+`IMPRECISE:` when they apply. Each truncation keeps its authoritative
+event count and, when a limit gave way, up to three `callables` and
+example `sites` (`path`, `line`, `byte`) naming where. Both lists are
+omitted when empty, and the text report says `callable: unknown` when the
+cap fired outside any callable.
 
 ## Library
 
