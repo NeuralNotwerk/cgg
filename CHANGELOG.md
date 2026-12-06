@@ -32,19 +32,19 @@ otherwise change the default graph.
 
 ### Performance
 
-Scope and pins: grammar `tree-sitter-ql = 0.23.1`, corpus CodeQL 2.27
-`semmle/code/java`
+Scope and pins: grammar `tree-sitter-ql = 0.23.1`, CodeQL CLI 2.27.6,
+`semmle/code/java` from pack build `ddc0325ff08acb437bfaf503904ab96360fb169a`
 (`scratchpad/codeql-bundle/bench/tools/codeql-packs/codeql/java-queries/1.12.2/.codeql/libraries/codeql/java-all/9.3.6/semmle/code/java`,
 450 files), release `cgg` built from `877ea45` (before, SHA-256
-`dc073d30…0260270`) and this branch (after, SHA-256 `48733e42…ef33eeb`),
-Apple-silicon macOS (18 cores), one job, 5 runs after one warmup,
+`dc073d30…0260270`) and the QL candidate. Apple-silicon macOS (18 cores),
+five timed CLI invocations per side after warmup,
 `--no-graph`, wall clock from `/usr/bin/time -p`; shared machine, load
 average 13.5/12.1/8.6 during the run.
 
 - **Before:** 0 of 450 files analyzed (all `unknown-extension`), 0
   callables, 0 edges; median **0.05 s** (0.05–0.07 s).
 - **After:** 450 of 450 analyzed, 7,161 callables, 9,125 edges (4,740
-  cross-file); median **0.19 s** (0.18–0.20 s).
+  cross-file); median **0.18 s** (0.18–0.19 s).
 
 This is an absolute cost, not a speedup: QL had no prior graph. Source
 was in page cache; the corpus is not a previously timed benchmark and
