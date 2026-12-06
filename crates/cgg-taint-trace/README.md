@@ -43,11 +43,12 @@ a call of that kind is followed whether or not the graph has an edge for it.
 
 ### Which edges bind arguments
 
-Only an edge that stands for a call expression binds the call's positional
-arguments to the callee's parameters: `Direct`, `Dynamic`, `Reference` (a
-callback passed by name), `Property` (a getter read) and `Ffi` (a modeled
-native call). A `Dispatch` edge (an HTTP client to the route serving it, a
-producer to its consumer, a render to its template), a `Descriptor` edge (a
+`Direct` and `Dynamic` call expressions bind arguments and propagate a return.
+A `Reference` (for example, `register(callback)`) makes a callback reachable
+but does not call it or bind the registrar's arguments. A later invocation
+recognized from registration metadata can bind its own arguments. A `Property`
+read binds the getter's receiver and read result. A `Dispatch` edge (an HTTP
+client to its route, a producer to its consumer), a `Descriptor` edge (a
 `.proto` operation to its handler), a `FrameworkEntry` edge and the
 `External`/`Stdlib` leaf edges are hand-offs with no call expression, so no
 argument is invented for them and the handler's return is not the call's.
