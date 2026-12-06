@@ -37,14 +37,12 @@ otherwise change the default graph.
 
 ### Added
 
-- **`cgg-taint-trace` model catalogs with provenance and language scope.** A
-  rules file may carry `models`: `tito` rows move taint from an input port to
-  `to`, `neutral` rows cancel a matching selector/port, and both require
-  non-empty `provenance` and an optional `languages` scope
-  (`python`/`javascript`/`typescript`; empty = all, unknown or repeated ids
-  error). Neutral rows cancel matching legacy `tito` rows too. Legacy
-  dedupe and duplicate-id behavior is unchanged; the strict validation is
-  new-shape only. The report's `models` array echoes the active catalog.
+- **`cgg-taint-trace` reports catalog provenance.** A rule may carry a
+  `provenance` string, copied to every finding; empty is an error. A modeled
+  TITO flow step names the model's provenance, and the JSON report's `models`
+  array carries each active row's provenance for audit. The README has a
+  runnable catalog example. On the same seeded input, adding rule provenance
+  changes only the finding's `provenance` (same findings, trace and models).
 
 ## [0.16.0] - 2026-12-04
 

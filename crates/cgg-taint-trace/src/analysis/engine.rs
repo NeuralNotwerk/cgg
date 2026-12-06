@@ -203,6 +203,8 @@ struct ModelSpec {
 struct RuleSpec {
     id: String,
     #[serde(default)]
+    provenance: Option<String>,
+    #[serde(default)]
     sources: Vec<String>,
     #[serde(default)]
     sinks: Vec<String>,
@@ -256,6 +258,7 @@ struct SanitizerUse {
 
 struct Rule {
     id: String,
+    provenance: Option<String>,
     transforms: Vec<u16>,
     combined: bool,
 }
@@ -264,6 +267,7 @@ struct TitoModel {
     selector: Selector,
     to: Port,
     languages: u8,
+    provenance: Option<String>,
 }
 
 /// Every selector of every rule, deduplicated by its raw text so a selector
@@ -295,6 +299,7 @@ impl RuleSet {
         if !sources.is_empty() {
             specs.push(RuleSpec {
                 id: "default".into(),
+                provenance: None,
                 sources: sources.to_vec(),
                 sinks: sinks.to_vec(),
                 sanitizers: sanitizers
@@ -338,6 +343,7 @@ impl RuleSet {
                 selector: Selector::parse(&spec.selector, false)?,
                 to,
                 languages: ALL_LANGUAGES,
+                provenance: None,
             });
         }
         let mut neutral = Vec::new();
@@ -358,6 +364,7 @@ impl RuleSet {
                 kind: spec.kind.id(),
                 selector: spec.selector.clone(),
                 to: spec.to.clone(),
+                provenance: spec.provenance.clone(),
                 languages: spec.languages.clone(),
             });
             match spec.kind {
@@ -369,6 +376,7 @@ impl RuleSet {
                         selector,
                         to,
                         languages,
+                        provenance: Some(spec.provenance),
                     });
                 }
                 ModelKind::Neutral => {
@@ -394,6 +402,13 @@ impl RuleSet {
             let rule = index as u16;
             if !ids.insert(spec.id.clone()) {
                 bail!("duplicate taint rule id {:?}", spec.id);
+            }
+            if spec
+                .provenance
+                .as_ref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                bail!("taint rule {:?} has empty provenance", spec.id);
             }
             if spec.sources.is_empty() || spec.sinks.is_empty() {
                 bail!(
@@ -473,6 +488,7 @@ impl RuleSet {
             }
             set.rules.push(Rule {
                 id: spec.id,
+                provenance: spec.provenance,
                 transforms,
                 combined: spec.partner.is_some(),
             });
@@ -2544,8 +2560,10 @@ impl<'a> Engine<'a> {
         if !self.finding_keys.borrow_mut().insert(key) {
             return;
         }
+        let rule_spec = &self.rules.rules[usize::from(rule)];
         self.findings.borrow_mut().push(TaintFinding {
-            rule: self.rules.rules[usize::from(rule)].id.clone(),
+            rule: rule_spec.id.clone(),
+            provenance: rule_spec.provenance.clone(),
             source: self.rules.sources[usize::from(source)].selector.raw.clone(),
             sink: self.rules.sinks[usize::from(sink)].selector.raw.clone(),
             callable: callable.to_string(),
@@ -6462,6 +6480,13 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             if taint.is_empty() {
                 continue;
+            }
+            if let Some(provenance) = &model.provenance {
+                let step = self.step(
+                    line,
+                    format!("modeled flow through {} ({provenance})", model.selector.raw),
+                );
+                taint = taint.with_step(&step);
             }
             if model.to == Port::Return {
                 result.taint.union(&taint);
