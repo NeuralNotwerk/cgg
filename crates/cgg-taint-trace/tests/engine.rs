@@ -1470,6 +1470,172 @@ fn findings_of<'r>(
         .collect()
 }
 
+fn analyze_rules_checked(body: &str, rules: &str) -> anyhow::Result<cgg_taint_trace::TaintReport> {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), body).unwrap();
+    let rules_path = dir.path().join("rules.json");
+    fs::write(&rules_path, rules).unwrap();
+    trace_in(
+        dir.path(),
+        TraceOptions {
+            rules: Some(RulesSource::Path(rules_path)),
+            ..empty()
+        },
+    )
+}
+
+const FILL_BODY: &str = r#"def source():
+    return "unsafe"
+
+def sink(value):
+    pass
+
+def fill(target, value):
+    pass
+
+def run():
+    target = {}
+    fill(target, source())
+    sink(target)
+"#;
+
+fn catalog_rules(models: &str, rule_provenance: &str) -> String {
+    format!(
+        r##"{{
+            "rules": [{{"id": "catalog", {rule_provenance}
+                "sources": ["source$"], "sinks": ["sink$@#0"]}}],
+            "models": {models}
+        }}"##
+    )
+}
+
+#[test]
+fn model_catalog_applies_tito() {
+    let rules = catalog_rules(
+        r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+             "provenance": "library documentation"}]"##,
+        "",
+    );
+    let report = analyze_rules(FILL_BODY, &rules);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert_eq!(report.models.len(), 1);
+    assert_eq!(report.models[0].kind, "tito");
+}
+
+#[test]
+fn neutral_rows_cancel_matching_port_and_language() {
+    let rules = catalog_rules(
+        r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+             "provenance": "library documentation"},
+            {"kind": "neutral", "selector": "fill$@#1", "to": "#0",
+             "provenance": "project override", "languages": ["python"]}]"##,
+        "",
+    );
+    let report = analyze_rules(FILL_BODY, &rules);
+    assert!(report.findings.is_empty(), "{report:#?}");
+    assert_eq!(report.models.len(), 2);
+    assert_eq!(report.models[1].kind, "neutral");
+}
+
+#[test]
+fn a_foreign_language_row_is_inert_here() {
+    let rules = catalog_rules(
+        r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+             "provenance": "documented elsewhere", "languages": ["javascript"]}]"##,
+        "",
+    );
+    let report = analyze_rules(FILL_BODY, &rules);
+    assert!(report.findings.is_empty(), "{report:#?}");
+    assert_eq!(report.models.len(), 1);
+}
+
+#[test]
+fn catalog_validation_names_its_input() {
+    let cases = [
+        // Unknown language.
+        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "x", "languages": ["rust"]}]"##, "unsupported model language"),
+        // Duplicate language.
+        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "x", "languages": ["python", "python"]}]"##, "duplicate model language"),
+        // Empty provenance.
+        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "  "}]"##, "needs non-empty provenance"),
+        // TITO without a destination.
+        (r##"[{"kind": "tito", "selector": "fill$@#1",
+              "provenance": "x"}]"##, "needs a `to` port"),
+        // Malformed destination.
+        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#",
+              "provenance": "x"}]"##, "invalid model port"),
+    ];
+    for (models, expected) in cases {
+        let Err(err) = analyze_rules_checked(FILL_BODY, &catalog_rules(models, "")) else {
+            panic!("{models} must be rejected");
+        };
+        assert!(err.to_string().contains(expected), "{models}: {err}");
+    }
+}
+
+#[test]
+fn duplicate_catalog_contract_matches_legacy_dedupe_and_id_rules() {
+    // Legacy: identical CLI selectors collapse (`dedupe-cli`), identical
+    // selector strings inside one rule collapse (`dedupe-rules`), and a
+    // repeated rule id is a hard error naming it (`dup-rule-id`).
+    let direct = "def source():\n    return 'unsafe'\n\n\ndef sink(value):\n    pass\n\n\ndef run():\n    sink(source())\n";
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), direct).unwrap();
+    let report = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["source$".into(), "source$".into()],
+            sinks: vec!["sink$@#0".into(), "sink$@#0".into()],
+            ..empty()
+        },
+    )
+    .unwrap();
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    let duplicated_rule = r#"{"rules": [{"id": "d", "sources": ["source$", "source$"],
+         "sinks": ["sink$@#0", "sink$@#0"]}]}"#;
+    let report = analyze_rules(direct, duplicated_rule);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    let Err(err) = analyze_rules_checked(
+        direct,
+        r#"{"rules": [{"id": "x", "sources": ["source$"], "sinks": ["sink$@#0"]},
+             {"id": "x", "sources": ["source$"], "sinks": ["sink$@#0"]}]}"#,
+    ) else {
+        panic!("a repeated rule id must be rejected");
+    };
+    assert!(err.to_string().contains("duplicate taint rule id \"x\""), "{err}");
+
+    // New `models` shape: two rows for one selector are allowed (a neutral
+    // row cancels a TITO row); a duplicate JSON field and a repeated
+    // language entry are rejected; a repeated model row is not.
+    let two_rows = catalog_rules(
+        r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0", "provenance": "a"},
+             {"kind": "tito", "selector": "fill$@#1", "to": "#0", "provenance": "b"}]"##,
+        "",
+    );
+    let report = analyze_rules(FILL_BODY, &two_rows);
+    assert_eq!(report.models.len(), 2);
+    let duplicate_field = r##"{"rules": [{"id": "d", "sources": ["source$"], "sinks": ["sink$@#0"]}],
+        "models": [{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+                    "provenance": "a", "provenance": "b"}]}"##;
+    let Err(err) = analyze_rules_checked(FILL_BODY, duplicate_field) else {
+        panic!("a duplicate JSON field must be rejected");
+    };
+    assert!(format!("{err:#}").contains("duplicate field `provenance`"), "{err:#}");
+}
+
+#[test]
+fn legacy_tito_rows_still_apply() {
+    let rules = r##"{"rules": [{"id": "legacy", "sources": ["source$"],
+         "sinks": ["sink$@#0"]}], "tito": [{"selector": "fill$@#1", "to": "#0"}]}"##;
+    let report = analyze_rules(FILL_BODY, rules);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(report.models.is_empty());
+}
+
+
 #[test]
 fn rules_file_reports_by_rule_and_requires_transforms_in_order() {
     let report = analyze_rules(

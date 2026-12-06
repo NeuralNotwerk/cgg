@@ -22,14 +22,56 @@ use tree_sitter::{Node, Tree};
 const MAX_TRACE_STEPS: usize = 64;
 const MAX_DYNAMIC_TARGETS: usize = 64;
 
+/// Languages a model row may scope itself to. Only Python is analyzed by
+/// this build; the other ids are accepted so a shared catalog validates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AnalysisLanguage {
+    Python,
+    JavaScript,
+    TypeScript,
+}
+
+impl AnalysisLanguage {
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "python" => Some(Self::Python),
+            "javascript" => Some(Self::JavaScript),
+            "typescript" => Some(Self::TypeScript),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn bit(self) -> u8 {
+        match self {
+            Self::Python => 1 << 0,
+            Self::JavaScript => 1 << 1,
+            Self::TypeScript => 1 << 2,
+        }
+    }
+}
+
 /// Stable, structured result returned to library callers and rendered by the CLI.
 #[derive(Clone, Debug, Serialize)]
 pub struct TaintReport {
     pub schema: &'static str,
     pub language: &'static str,
     pub findings: Vec<TaintFinding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<TaintModel>,
     pub stats: TaintStats,
     pub limitations: Vec<&'static str>,
+}
+
+/// A provenance-bearing library model row loaded with the taint rules.
+#[derive(Clone, Debug, Serialize)]
+pub struct TaintModel {
+    pub kind: &'static str,
+    pub selector: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Empty means the row applies to every supported language.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -256,6 +298,7 @@ fn parse_port(raw: &str) -> Option<Port> {
 }
 
 struct ParsedFile {
+    language: AnalysisLanguage,
     path: String,
     source: Vec<u8>,
     tree: Tree,
@@ -371,6 +414,7 @@ pub(crate) fn analyze(
         files.insert(
             file.id,
             ParsedFile {
+                language: AnalysisLanguage::Python,
                 path: file.path.display().to_string(),
                 source,
                 tree: parsed.tree,
@@ -441,6 +485,7 @@ pub(crate) fn analyze(
         &mut edges_by_caller,
     );
     let outcome = engine::run(graph, &files, &functions, &edges_by_caller, &rules);
+    let models = rules.model_catalog();
 
     let truncations: Vec<TaintTruncation> = engine::take_cap_events()
         .into_iter()
@@ -479,6 +524,7 @@ pub(crate) fn analyze(
         schema: "cgg.taint.v1",
         language: "python",
         findings: outcome.findings,
+        models,
         stats: TaintStats {
             python_callables: functions.len(),
             sliced_callables: outcome.sliced_callables,

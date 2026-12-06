@@ -56,7 +56,7 @@ struct Cli {
     #[arg(long = "sanitizer", value_name = "SELECTOR")]
     sanitizers: Vec<String>,
 
-    /// JSON rules file (`{"rules": [...], "transforms": [...], "tito": [...]}`).
+    /// JSON rules (`{"rules": [...], "transforms": [...], "tito": [...], "models": [...]}`).
     #[arg(long, value_name = "FILE")]
     rules: Option<PathBuf>,
 

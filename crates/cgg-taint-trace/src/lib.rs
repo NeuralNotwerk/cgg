@@ -39,7 +39,7 @@ use anyhow::{Context, Result, bail};
 use cgg_core::graph::Graph;
 
 pub use analysis::{
-    TaintFinding, TaintReport, TaintStats, TaintStep, TaintTruncation, render_text,
+    TaintFinding, TaintModel, TaintReport, TaintStats, TaintStep, TaintTruncation, render_text,
 };
 
 /// The `schema` of the report [`TaintReport`] serializes to.
@@ -59,7 +59,7 @@ pub enum GraphSource {
     Graph(Box<Graph>),
 }
 
-/// A JSON rules file (`{"rules": [...], "transforms": [...], "tito": [...]}`).
+/// JSON rules (`{"rules": [...], "transforms": [...], "tito": [...], "models": [...]}`).
 #[derive(Clone, Debug)]
 pub enum RulesSource {
     Path(PathBuf),
