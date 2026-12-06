@@ -592,7 +592,16 @@ pub(crate) fn analyze(
                     || (definition.start <= callable_start
                         && callable_end <= definition.end)
             })
-            .min_by_key(|definition| definition.end.saturating_sub(definition.start));
+            .min_by_key(|definition| {
+                if language == AnalysisLanguage::Python {
+                    definition.end - definition.start
+                } else {
+                    // Graph spans sometimes include a declaration wrapper.
+                    // An inner function must not replace the enclosing body.
+                    definition.start.abs_diff(callable.start_byte as usize)
+                        + definition.end.abs_diff(callable.end_byte as usize)
+                }
+            });
         if let Some(def) = best {
             if let Some(parent) = def.parent {
                 parents.insert(callable.id, (callable.file, parent));
@@ -620,6 +629,15 @@ pub(crate) fn analyze(
             ((function.file, function.start, function.end), function.id)
         })
         .collect();
+    for (file, defs) in &defs_by_file {
+        if files[file].language.is_javascript_family()
+            && defs
+                .iter()
+                .any(|def| !by_span.contains_key(&(*file, def.start, def.end)))
+        {
+            engine::note(engine::Cap::MissingGraphCallable);
+        }
+    }
     for (id, (file, (start, end))) in parents {
         let parent = by_span.get(&(file, start, end)).copied();
         if let Some(function) = functions.get_mut(&id) {
@@ -708,6 +726,9 @@ pub(crate) fn analyze(
         },
         "closures, decorators and higher-order calls are inlined at most three levels deep",
     ];
+    if has_javascript || has_typescript {
+        limitations.push("JavaScript and TypeScript bodies require graph-provided callables; unrepresented parsed functions are reported as missing_graph_callable");
+    }
     if truncations.iter().any(|truncation| !truncation.lossy) {
         limitations.insert(
             0,

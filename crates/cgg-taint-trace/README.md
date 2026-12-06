@@ -1,12 +1,12 @@
 # cgg-taint-trace
 
-Python source-to-sink taint tracing over a call graph that
-[cgg](https://github.com/NeuralNotwerk/cgg) wrote.
+Source-to-sink tracing for Python and a bounded subset of JavaScript and
+TypeScript over a call graph written by [cgg](https://github.com/NeuralNotwerk/cgg).
 
 cgg builds the call graph; `cgg-taint-trace` reads it back and follows values
-from the calls you name as sources to the arguments you name as sinks. The
-graph can be a `-t json` document or a mermaid diagram cgg wrote. Either
-way the Python files it names are reparsed from `--root`.
+from the calls you name as sources to the arguments you name as sinks.
+JSON graphs support all three languages. Mermaid graph reconstruction is
+Python-only. Source files are reparsed from `--root`.
 
 ```bash
 cgg app/ -t json -o graph.json
@@ -164,6 +164,13 @@ disclosure set, so a grammar addition cannot silently look like a clean
 result. Disclosure is per file, so an unsupported construct in an unreachable
 body also marks the file incomplete; it does not prove a supported finding
 wrong.
+
+JS/TS analysis needs a callable in the supplied graph for each function
+body. A parsed definition without a matching graph callable (for example,
+an anonymous test callback absent from the graph) makes the report
+`complete: false` with `missing_graph_callable`, once per affected file.
+No synthetic body or callback invocation is invented. Module-level code
+outside a graph-provided function is not covered.
 
 Control flow is not path-sensitive, access paths are bounded to three
 segments, unknown external calls pass argument taint to their result, dynamic

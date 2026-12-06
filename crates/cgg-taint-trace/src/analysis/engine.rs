@@ -104,6 +104,7 @@ pub(super) enum Cap {
     MutationsWidened,
     /// Runtime syntax outside the bounded JavaScript family frontend.
     UnsupportedConstruct,
+    MissingGraphCallable,
 }
 
 /// How a path left a statement before its end.
@@ -142,9 +143,10 @@ pub(super) const CAPS: [(&str, bool); CAP_COUNT] = [
     ("hits_widened", false),
     ("mutations_widened", false),
     ("unsupported_construct", true),
+    ("missing_graph_callable", true),
 ];
 
-const CAP_COUNT: usize = 18;
+const CAP_COUNT: usize = 19;
 
 /// How many distinct callables and sites a cap keeps as illustrative
 /// examples. Counts stay authoritative; the examples are bounded.
