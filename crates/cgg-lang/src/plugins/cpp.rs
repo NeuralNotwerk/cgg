@@ -79,6 +79,7 @@ impl LanguagePlugin for CppPlugin {
             class_stack: Vec::new(),
             bases: Vec::new(),
             extra_attrs: Vec::new(),
+            local_bindings: Vec::new(),
         };
         w.walk(tree.root_node());
         let mut out = facts;
@@ -124,6 +125,7 @@ pub(super) fn extract_fragment(
         class_stack: scope[scope.len() - classes..].to_vec(),
         bases: vec![Vec::new(); classes],
         extra_attrs: Vec::new(),
+        local_bindings: Vec::new(),
     };
     w.walk(tree.root_node());
     facts
@@ -148,6 +150,25 @@ struct CppWalker<'a> {
     /// Attributes for the next definition pushed: the invocation of the
     /// function-defining macro that names it.
     extra_attrs: Vec<String>,
+    /// Local names in scope, each with the block the binding lives in:
+    /// parameters and declared locals (lambda-valued or not). A bare
+    /// `f()` binds to the innermost visible one; only a lambda-valued one
+    /// is the lambda, anything else keeps the written name.
+    local_bindings: Vec<LocalBinding>,
+}
+
+/// A name a block (or parameter list) declares.
+struct LocalBinding {
+    name: String,
+    /// Where the binding starts (`f()` before it is another `f`).
+    start_byte: u32,
+    /// The end of the block the name is scoped to.
+    end_byte: u32,
+    /// The synthetic name of the lambda the local holds, `None` when the
+    /// local is anything else (a plain value, a function pointer, a
+    /// parameter). An inner non-lambda under the same name must shadow an
+    /// outer lambda rather than fall through to it.
+    simple: Option<String>,
 }
 
 impl<'a> CppWalker<'a> {
@@ -225,8 +246,10 @@ impl<'a> CppWalker<'a> {
                 return;
             }
             "function_definition" => {
+                let outer = self.local_bindings.len();
                 self.record_function(node);
                 self.walk_children(node);
+                self.local_bindings.truncate(outer);
                 return;
             }
             "template_declaration" => {
@@ -327,6 +350,20 @@ impl<'a> CppWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "lambda_expression" => {
+                // A lambda is its own callable: the body's calls belong to
+                // it, not to the function that writes it. Only the body is
+                // its span, so a capture initializer (`[v = prepare()]`)
+                // and the argument list stay with the outer caller.
+                self.record_lambda(node);
+                self.walk_children(node);
+                return;
+            }
+            "assignment_expression" if !self.local_bindings.is_empty() => {
+                self.record_assignment(node);
+                self.walk_children(node);
+                return;
+            }
             "call_expression" => {
                 self.record_call(node);
                 // Shape B: `run_handler(my_handler)`.
@@ -354,6 +391,139 @@ impl<'a> CppWalker<'a> {
                 }
             }
         }
+    }
+
+    /// Record a lambda as a callable of its own, and — when a declaration
+    /// binds it to a local — remember that name for the block it lives in.
+    fn record_lambda(&mut self, node: Node) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let simple = lambda_name(node);
+        let qn = match smallest_enclosing_def(&self.facts, node.start_byte() as u32) {
+            Some(parent) => format!("{}::{simple}", parent.qualified_name),
+            None => self.qn(&simple),
+        };
+        let (sl, el) = line_range(body);
+        self.facts.definitions.push(DefRecord {
+            simple_name: simple.clone(),
+            qualified_name: qn,
+            variant: DefVariant::NamedLambda,
+            start_line: sl,
+            end_line: el,
+            start_byte: body.start_byte() as u32,
+            end_byte: body.end_byte() as u32,
+            signature_hint: super::extract_signature(self.text(node)),
+            visibility: String::new(),
+            attributes: Vec::new(),
+            has_body: true,
+            ..Default::default()
+        });
+        if let Some((name, block_end)) = lambda_binding(node, self.source) {
+            self.local_bindings.push(LocalBinding {
+                name,
+                start_byte: node.start_byte() as u32,
+                end_byte: block_end,
+                simple: Some(simple),
+            });
+        }
+        // A parameter of the lambda shadows an outer local of the same
+        // name for the whole body (`[](int f) { f(); }`).
+        if !self.local_bindings.is_empty()
+            && let Some(params) = lambda_parameters(node)
+        {
+            self.record_param_shadows(params, body.end_byte() as u32);
+        }
+    }
+
+    /// The innermost binding of `name` visible at `site`: the latest
+    /// declaration whose block still contains the call, so a shadowing
+    /// inner local wins over an outer one of the same name. `None` when
+    /// the innermost one holds something other than a lambda.
+    fn lambda_local_at(&self, name: &str, site: u32) -> Option<&str> {
+        self.local_bindings
+            .iter()
+            .filter(|l| l.name == name && l.start_byte <= site && site < l.end_byte)
+            .max_by_key(|l| l.start_byte)
+            .and_then(|l| l.simple.as_deref())
+    }
+
+    /// Remember every parameter of `params` as a name scoped to `end`:
+    /// a parameter is never a lambda, so a same-named outer lambda must
+    /// not be the binding of a call to it.
+    fn record_param_shadows(&mut self, params: Node, end: u32) {
+        let mut c = params.walk();
+        for p in params
+            .named_children(&mut c)
+            .filter(|p| p.kind().ends_with("parameter_declaration"))
+        {
+            let Some(name) = p
+                .child_by_field_name("declarator")
+                .and_then(|d| declared_name(d, self.source))
+            else {
+                continue;
+            };
+            self.local_bindings.push(LocalBinding {
+                name,
+                start_byte: p.start_byte() as u32,
+                end_byte: end,
+                simple: None,
+            });
+        }
+    }
+
+    /// An assignment through a plain name ends whatever lambda identity
+    /// the name had: `f = &free; f();` is not a call of the lambda `f`
+    /// used to hold. From the assignment on and for the rest of the
+    /// block, the written name is kept.
+    fn record_assignment(&mut self, node: Node) {
+        let Some(left) = node.child_by_field_name("left") else {
+            return;
+        };
+        let name = if left.kind() == "identifier" {
+            self.text(left).to_string()
+        } else if let Some(name) = self.misparsed_declarator_name(left) {
+            name
+        } else {
+            return;
+        };
+        let Some(end) = scope_end_byte(node) else {
+            return;
+        };
+        self.local_bindings.push(LocalBinding {
+            name,
+            start_byte: node.start_byte() as u32,
+            end_byte: end,
+            simple: None,
+        });
+    }
+
+    /// tree-sitter reads a block-scope `void (*f)() = …;` as an
+    /// assignment to a call expression built from the type, with `(*f)`
+    /// among its arguments. Recover the declared name so the form still
+    /// shadows an outer lambda.
+    fn misparsed_declarator_name(&self, left: Node) -> Option<String> {
+        if left.kind() != "call_expression" {
+            return None;
+        }
+        let inner = left.child_by_field_name("function")?;
+        if inner.kind() != "call_expression"
+            || !matches!(
+                inner.child_by_field_name("function")?.kind(),
+                "primitive_type" | "type_identifier"
+            )
+        {
+            return None;
+        }
+        let args = inner.child_by_field_name("arguments")?;
+        let mut c = args.walk();
+        let pointer = args
+            .named_children(&mut c)
+            .find(|n| n.kind() == "pointer_expression")?;
+        pointer
+            .child_by_field_name("argument")
+            .filter(|n| n.kind() == "identifier")
+            .map(|n| self.text(n).to_string())
     }
 
     fn record_function(&mut self, node: Node) {
@@ -386,9 +556,18 @@ impl<'a> CppWalker<'a> {
         // no compound statement. `= 0` is not: the body, if any, is
         // elsewhere, and this declaration must stay a prototype so the
         // real body can absorb it.
-        let has_body = node.child_by_field_name("body").is_some()
+        let body = node.child_by_field_name("body");
+        let has_body = body.is_some()
             || has_child_kind(node, "default_method_clause")
             || has_child_kind(node, "delete_method_clause");
+        // A parameter shadows an outer local of the same name for the
+        // whole body, so `f()` there is not the outer lambda `f`.
+        if !self.local_bindings.is_empty()
+            && let (Some(params), Some(body)) =
+                (fn_decl.child_by_field_name("parameters"), body)
+        {
+            self.record_param_shadows(params, body.end_byte() as u32);
+        }
         self.push_def(node, info, has_body);
     }
 
@@ -619,6 +798,25 @@ impl<'a> CppWalker<'a> {
     /// `Kernel* kernel = new Kernel()` and other block/file declarations.
     /// A function prototype has no variable name and is skipped.
     fn record_local(&mut self, node: Node) {
+        // Every declared local shadows an outer lambda of the same name,
+        // whether or not it holds one: `auto f = &free;` is not the
+        // enclosing `auto f = []{…}`. The lambda's own binding starts
+        // later (at the expression) and so still wins over this one.
+        if !self.local_bindings.is_empty()
+            && let Some(end) = scope_end_byte(node)
+        {
+            for declarator in declarator_fields(node) {
+                let Some(name) = declared_name(declarator, self.source) else {
+                    continue;
+                };
+                self.local_bindings.push(LocalBinding {
+                    name,
+                    start_byte: node.start_byte() as u32,
+                    end_byte: end,
+                    simple: None,
+                });
+            }
+        }
         let Some(raw) = node.child_by_field_name("type").map(|t| self.text(t)) else {
             return;
         };
@@ -1057,7 +1255,17 @@ impl<'a> CppWalker<'a> {
                 .is_some_and(|op| op.kind() == "->");
         let mut typed_receiver = false;
         let (name, recv) = match func.kind() {
-            "identifier" => (self.text(func).to_string(), String::new()),
+            "identifier" => {
+                // `f()` where `f` is a local holding a lambda: the call is
+                // that lambda, written under the variable's name. Only an
+                // explicit call reaches it — merely creating or passing
+                // the lambda is no invocation.
+                let written = self.text(func);
+                match self.lambda_local_at(written, node.start_byte() as u32) {
+                    Some(simple) => (simple.to_string(), String::new()),
+                    None => (written.to_string(), String::new()),
+                }
+            }
             // `f<int>()`: a call of `f` with explicit template arguments.
             "template_function" => (callee_name(func, self.source), String::new()),
             "field_expression" => {
@@ -1099,6 +1307,11 @@ impl<'a> CppWalker<'a> {
                 Some((scope, name)) => (name, scope),
                 None => (callee_name(func, self.source), String::new()),
             },
+            // `[](int i) { … }(1)`: the lambda is called on the spot, so
+            // the writing function calls it. The call site sits at the
+            // lambda's head, before its body span, and so stays with the
+            // outer function.
+            "lambda_expression" => (lambda_name(func), String::new()),
             _ => return,
         };
         if name.is_empty() {
@@ -1170,6 +1383,97 @@ impl FnInfo {
             qual_tail: name.clone(),
             simple: name,
             variant,
+        }
+    }
+}
+
+/// Stable name of a lambda: its position in the file. Two lambdas on one
+/// line (or nested at different columns of one call) stay distinct, and
+/// the name does not depend on a global search for a similar one.
+fn lambda_name(node: Node) -> String {
+    let p = node.start_position();
+    format!("lambda_at_{}_{}", p.row + 1, p.column + 1)
+}
+
+/// The innermost definition whose span contains `byte` — the function (or
+/// outer lambda) a new lambda nests under.
+fn smallest_enclosing_def(facts: &FileFacts, byte: u32) -> Option<&DefRecord> {
+    facts
+        .definitions
+        .iter()
+        .filter(|d| d.start_byte <= byte && byte < d.end_byte)
+        .min_by_key(|d| d.end_byte - d.start_byte)
+}
+
+/// The local a lambda is declared into (`auto f = []{…};`) and the end of
+/// the block that scopes the name.
+fn lambda_binding(node: Node, source: &[u8]) -> Option<(String, u32)> {
+    let parent = node.parent()?;
+    if parent.kind() != "init_declarator"
+        || parent.child_by_field_name("value") != Some(node)
+    {
+        return None;
+    }
+    let decl = parent.child_by_field_name("declarator")?;
+    if decl.kind() != "identifier" {
+        return None;
+    }
+    let name = variable_name(decl, source)?;
+    let mut cur = node.parent();
+    while let Some(p) = cur {
+        match p.kind() {
+            "compound_statement" => return Some((name, p.end_byte() as u32)),
+            "translation_unit" | "declaration_list" | "field_declaration_list" => {
+                break;
+            }
+            _ => cur = p.parent(),
+        }
+    }
+    None
+}
+
+/// The innermost `parameter_list` of a lambda declarator, for its
+/// parameters' names.
+fn lambda_parameters(node: Node) -> Option<Node> {
+    node.child_by_field_name("declarator")?
+        .child_by_field_name("parameters")
+}
+
+/// End of the nearest enclosing block (or file/class) `node` sits in: the
+/// scope a local binding is visible for.
+fn scope_end_byte(node: Node) -> Option<u32> {
+    let mut cur = node.parent();
+    while let Some(p) = cur {
+        match p.kind() {
+            "compound_statement"
+            | "translation_unit"
+            | "declaration_list"
+            | "field_declaration_list" => return Some(p.end_byte() as u32),
+            _ => cur = p.parent(),
+        }
+    }
+    None
+}
+
+/// Name a declarator introduces, including a parenthesized function
+/// pointer (`void (*f)()`), which `variable_name` refuses because a
+/// `function_declarator` normally means a prototype.
+fn declared_name(node: Node, source: &[u8]) -> Option<String> {
+    let mut n = node;
+    loop {
+        match n.kind() {
+            "identifier" | "field_identifier" => {
+                let text = n.utf8_text(source).unwrap_or("").trim();
+                return (!text.is_empty()).then(|| text.to_string());
+            }
+            "function_declarator"
+            | "init_declarator"
+            | "pointer_declarator"
+            | "reference_declarator"
+            | "array_declarator"
+            | "attributed_declarator"
+            | "parenthesized_declarator" => n = inner_declarator(n)?,
+            _ => return None,
         }
     }
 }
@@ -3089,6 +3393,340 @@ void call_event(Module* m, int i) { (m->*table[i])(0); }
         assert_eq!(abstract_tags(&f, "S::n"), vec![true]);
         assert_eq!(abstract_tags(&f, "S::v"), vec![false]);
         assert_eq!(abstract_tags(&f, "S::p"), vec![false]);
+    }
+
+    fn lambdas(f: &FileFacts) -> Vec<&DefRecord> {
+        f.definitions
+            .iter()
+            .filter(|d| d.variant == DefVariant::NamedLambda)
+            .collect()
+    }
+
+    /// The callable the innermost span around `byte` makes the owner — the
+    /// resolver's own attribution rule.
+    fn owner_of<'a>(f: &'a FileFacts, byte: u32) -> Option<&'a str> {
+        f.definitions
+            .iter()
+            .filter(|d| d.start_byte <= byte && byte < d.end_byte)
+            .min_by_key(|d| d.end_byte - d.start_byte)
+            .map(|d| d.qualified_name.as_str())
+    }
+
+    fn ref_named<'a>(f: &'a FileFacts, name: &str) -> &'a RefRecord {
+        f.references
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no reference named {name}"))
+    }
+
+    /// Both lambdas of the LLVM debug-CallGraph fixture: the writing
+    /// function calls each one, each owns its own `Callee()`.
+    #[test]
+    fn lambda_call_operators_own_their_bodies_and_the_caller_calls_them() {
+        let f = extract(
+            "namespace L {\nvoid Callee() {}\nvoid f1() {\n  [](int i) { Callee(); }(1);\n  [](auto i) { Callee(); }(1);\n}\n}\n",
+        );
+        let ls = lambdas(&f);
+        assert_eq!(ls.len(), 2, "one callable per lambda: {ls:#?}");
+        for l in &ls {
+            assert!(l.simple_name.starts_with("lambda_at_"), "{l:#?}");
+            assert!(l.qualified_name.starts_with("L::f1::lambda_at_"), "{l:#?}");
+            let owned: Vec<&RefRecord> = f
+                .references
+                .iter()
+                .filter(|r| r.name == "Callee")
+                .filter(|r| owner_of(&f, r.site_byte) == Some(l.qualified_name.as_str()))
+                .collect();
+            assert_eq!(owned.len(), 1, "body call not owned by {l:?}");
+        }
+        let from_f1: Vec<&RefRecord> = f
+            .references
+            .iter()
+            .filter(|r| r.name.starts_with("lambda_at_"))
+            .collect();
+        assert_eq!(from_f1.len(), 2, "one call site per invoked lambda");
+        for r in from_f1 {
+            assert_eq!(owner_of(&f, r.site_byte), Some("L::f1"));
+        }
+        // The body call is the lambda's, not f1's.
+        assert!(f.references.iter().filter(|r| r.name == "Callee").all(|r| {
+            owner_of(&f, r.site_byte).is_some_and(|o| o.contains("lambda_at_"))
+        }));
+    }
+
+    /// A capture initializer runs in the enclosing function; only the
+    /// body belongs to the lambda.
+    #[test]
+    fn capture_initializer_stays_with_the_outer_caller() {
+        let f = extract(
+            "int prepare();\nvoid use(int);\nvoid f() {\n  auto g = [x = prepare()]() { use(x); };\n  g();\n}\n",
+        );
+        let l = lambdas(&f);
+        assert_eq!(l.len(), 1);
+        assert_eq!(owner_of(&f, ref_named(&f, "prepare").site_byte), Some("f"));
+        assert_eq!(
+            owner_of(&f, ref_named(&f, "use").site_byte),
+            Some(l[0].qualified_name.as_str())
+        );
+        assert_eq!(
+            owner_of(&f, ref_named(&f, &l[0].simple_name).site_byte),
+            Some("f")
+        );
+    }
+
+    /// Merely creating and passing a lambda invokes nothing.
+    #[test]
+    fn an_uninvoked_lambda_gets_no_invocation() {
+        let f = extract(
+            "void Callee() {}\nvoid use(void (*)());\nvoid f() {\n  auto g = []() { Callee(); };\n  use(g);\n}\n",
+        );
+        let l = lambdas(&f);
+        assert_eq!(l.len(), 1);
+        assert!(
+            f.references
+                .iter()
+                .all(|r| !r.name.starts_with("lambda_at_")),
+            "no call of the lambda: {:?}",
+            f.references.iter().map(|r| &r.name).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            owner_of(&f, ref_named(&f, "Callee").site_byte),
+            Some(l[0].qualified_name.as_str())
+        );
+        assert_eq!(owner_of(&f, ref_named(&f, "use").site_byte), Some("f"));
+    }
+
+    /// Same-line lambdas and a shadowing inner local each keep their own
+    /// identity and owner.
+    #[test]
+    fn same_line_and_shadowed_lambdas_stay_distinct() {
+        let f = extract(
+            "void A(){} void B(){} void C(){} void D(){}\nvoid f() {\n  auto g = [](){ A(); };\n  { auto g = [](){ B(); }; g(); }\n  g();\n  auto h = [](){ C(); }; auto i = [](){ D(); };\n  h(); i();\n}\n",
+        );
+        let ls = lambdas(&f);
+        assert_eq!(ls.len(), 4);
+        let names: std::collections::BTreeSet<&str> =
+            ls.iter().map(|l| l.simple_name.as_str()).collect();
+        assert_eq!(names.len(), 4, "lambda names collide: {names:?}");
+        // A and B name the two `g` lambdas; their owners are distinct.
+        let own_a = owner_of(&f, ref_named(&f, "A").site_byte).unwrap();
+        let own_b = owner_of(&f, ref_named(&f, "B").site_byte).unwrap();
+        assert_ne!(own_a, own_b);
+        let own_c = owner_of(&f, ref_named(&f, "C").site_byte).unwrap();
+        let own_d = owner_of(&f, ref_named(&f, "D").site_byte).unwrap();
+        assert_ne!(own_c, own_d);
+        // The inner block's `g()` is the inner lambda, the later one the
+        // outer.
+        let g_calls: Vec<&RefRecord> = f
+            .references
+            .iter()
+            .filter(|r| ls.iter().any(|l| l.simple_name == r.name))
+            .collect();
+        assert_eq!(g_calls.len(), 4, "{g_calls:#?}");
+        let call_of = |site_line: u32, name: &str| {
+            g_calls
+                .iter()
+                .find(|r| r.site_line == site_line && r.name == name)
+                .unwrap()
+        };
+        let outer_g = ls.iter().find(|l| l.qualified_name == own_a).unwrap();
+        let inner_g = ls.iter().find(|l| l.qualified_name == own_b).unwrap();
+        assert_eq!(
+            owner_of(&f, call_of(4, &inner_g.simple_name).site_byte),
+            Some("f")
+        );
+        assert_eq!(
+            owner_of(&f, call_of(5, &outer_g.simple_name).site_byte),
+            Some("f")
+        );
+        let h = ls.iter().find(|l| l.qualified_name == own_c).unwrap();
+        let i = ls.iter().find(|l| l.qualified_name == own_d).unwrap();
+        assert_eq!(
+            owner_of(&f, call_of(7, &h.simple_name).site_byte),
+            Some("f")
+        );
+        assert_eq!(
+            owner_of(&f, call_of(7, &i.simple_name).site_byte),
+            Some("f")
+        );
+    }
+
+    /// A lambda nested in another lambda: its calls belong to it and the
+    /// inner call sites to the outer lambda.
+    #[test]
+    fn nested_lambda_calls_belong_to_the_outer_lambda() {
+        let f = extract(
+            "void G(){}\nvoid f() {\n  auto g = [&]() { auto h = [](){ G(); }; h(); };\n  g();\n}\n",
+        );
+        let ls = lambdas(&f);
+        assert_eq!(ls.len(), 2);
+        // The inner lambda's qualified name is one segment deeper.
+        let inner = ls
+            .iter()
+            .find(|l| l.qualified_name.matches("::").count() == 2)
+            .unwrap();
+        let outer = ls
+            .iter()
+            .find(|l| l.qualified_name != inner.qualified_name)
+            .unwrap();
+        assert!(
+            inner
+                .qualified_name
+                .starts_with(&(outer.qualified_name.clone() + "::"))
+        );
+        assert_eq!(
+            owner_of(&f, ref_named(&f, "G").site_byte),
+            Some(inner.qualified_name.as_str())
+        );
+        assert_eq!(
+            owner_of(&f, ref_named(&f, &inner.simple_name).site_byte),
+            Some(outer.qualified_name.as_str())
+        );
+        assert_eq!(
+            owner_of(&f, ref_named(&f, &outer.simple_name).site_byte),
+            Some("f")
+        );
+    }
+
+    /// Control: a call before the declaration is still a plain name, and
+    /// a named function keeps its ordinary reference.
+    #[test]
+    fn a_call_before_the_lambda_keeps_the_written_name() {
+        let f = extract(
+            "void g(){} void payload(){}\nvoid f() {\n  g();\n  payload();\n  auto g = [](){ };\n  g();\n}\n",
+        );
+        let l = lambdas(&f);
+        assert_eq!(l.len(), 1);
+        let g_refs: Vec<&RefRecord> =
+            f.references.iter().filter(|r| r.name == "g").collect();
+        assert_eq!(g_refs.len(), 1, "the early g() keeps its name");
+        assert_eq!(g_refs[0].site_line, 3);
+        assert!(
+            f.references
+                .iter()
+                .any(|r| r.name == l[0].simple_name && r.site_line == 6)
+        );
+        assert!(f.references.iter().any(|r| r.name == "payload"));
+    }
+
+    /// A same-named inner local that is not a lambda shadows the outer
+    /// lambda: its `f()` stays the free function's name, while the calls
+    /// before and after the block stay the outer lambda.
+    #[test]
+    fn an_inner_non_lambda_local_shadows_an_outer_lambda() {
+        for src in [
+            "void payload(){}\nvoid f(){}\nvoid host() {\n  auto f = [](){ payload(); };\n  f();\n  { auto f = &::f; f(); }\n  f();\n}\n",
+            // The explicit declarator is a grammar recovery (assignment
+            // to a call expression), not a declaration.
+            "void payload(){}\nvoid f(){}\nvoid host() {\n  auto f = [](){ payload(); };\n  f();\n  { void (*f)() = &::f; f(); }\n  f();\n}\n",
+        ] {
+            let f = extract(src);
+            let l = lambdas(&f);
+            assert_eq!(l.len(), 1, "{src}");
+            let lambda = &l[0];
+            // The initializer's `&::f` and the call it precedes are the
+            // inner pointer; take the later site on the line.
+            let at = |line: u32| {
+                f.references
+                    .iter()
+                    .filter(|r| {
+                        (r.name == "f" || r.name == lambda.simple_name)
+                            && r.site_line == line
+                    })
+                    .max_by_key(|r| r.site_byte)
+                    .unwrap_or_else(|| panic!("no reference on line {line}: {src}"))
+            };
+            assert_eq!(at(5).name, lambda.simple_name);
+            assert_eq!(at(7).name, lambda.simple_name);
+            let inner = at(6);
+            assert_eq!(
+                inner.name, "f",
+                "the inner pointer is not the lambda: {src}"
+            );
+            assert_eq!(owner_of(&f, inner.site_byte), Some("host"), "{src}");
+        }
+    }
+
+    /// A parameter of the same name shadows the outer lambda inside the
+    /// body, without disturbing an outer call.
+    #[test]
+    fn a_parameter_shadows_an_outer_lambda() {
+        let f = extract(
+            "void payload(){}\nvoid host() {\n  auto f = [](){ payload(); };\n  auto inner = [](void (*f)()) { f(); };\n  f();\n}\n",
+        );
+        let ls = lambdas(&f);
+        assert_eq!(ls.len(), 2);
+        let outer = ls
+            .iter()
+            .find(|l| {
+                owner_of(&f, ref_named(&f, "payload").site_byte)
+                    == Some(l.qualified_name.as_str())
+            })
+            .expect("outer lambda owns payload");
+        let inner = ls
+            .iter()
+            .find(|l| l.qualified_name != outer.qualified_name)
+            .unwrap();
+        let inner_call = f
+            .references
+            .iter()
+            .find(|r| r.name == "f" && r.site_line == 4)
+            .expect("inner call");
+        assert_eq!(inner_call.name, "f", "parameter, not the outer lambda");
+        assert_eq!(
+            owner_of(&f, inner_call.site_byte),
+            Some(inner.qualified_name.as_str())
+        );
+        let outer_call = f
+            .references
+            .iter()
+            .find(|r| r.name == outer.simple_name && r.site_line == 5)
+            .expect("outer call");
+        assert_eq!(owner_of(&f, outer_call.site_byte), Some("host"));
+    }
+
+    /// A declaration whose initializer merely contains a lambda is not a
+    /// lambda-valued local: neither a call argument nor a conditional arm
+    /// binds the name to the lambda.
+    #[test]
+    fn a_lambda_inside_the_initializer_does_not_bind_the_local() {
+        for src in [
+            "void payload(){}\nvoid wrap(void (*)());\nvoid host() {\n  auto f = wrap([](){ payload(); });\n  f();\n}\n",
+            "void payload(){}\nvoid other();\nvoid host(bool c) {\n  auto f = c ? [](){ payload(); } : other;\n  f();\n}\n",
+        ] {
+            let f = extract(src);
+            let l = lambdas(&f);
+            assert_eq!(l.len(), 1, "{src}");
+            let call = f
+                .references
+                .iter()
+                .find(|r| r.name == "f" && r.site_line == 5)
+                .expect("call recorded");
+            assert_eq!(call.name, "f", "initializer call is not the local: {src}");
+            assert_eq!(owner_of(&f, call.site_byte), Some("host"), "{src}");
+        }
+    }
+
+    /// Assigning another callable to the local ends its lambda identity:
+    /// the call after the assignment is a plain name again.
+    #[test]
+    fn a_reassigned_callable_local_stops_being_the_lambda() {
+        let f = extract(
+            "void payload(){}\nvoid f(){}\nvoid host() {\n  auto f = [](){ payload(); };\n  f();\n  f = &::f;\n  f();\n}\n",
+        );
+        let l = lambdas(&f);
+        assert_eq!(l.len(), 1);
+        let at = |line: u32| {
+            f.references
+                .iter()
+                .filter(|r| {
+                    (r.name == "f" || r.name == l[0].simple_name) && r.site_line == line
+                })
+                .max_by_key(|r| r.site_byte)
+                .unwrap_or_else(|| panic!("no reference on line {line}"))
+        };
+        assert_eq!(at(5).name, l[0].simple_name, "before the assignment");
+        assert_eq!(at(7).name, "f", "after the assignment");
     }
 }
 

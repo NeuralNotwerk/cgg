@@ -7141,10 +7141,15 @@ int now() { return 0; }
         .filter(|u| u["reason"]["stage"] == "shadowed-by-local")
         .map(|u| (qn(&u["src"]), u["name"].as_str().unwrap().to_string()))
         .collect();
+    let lambda = edges
+        .iter()
+        .find(|(s, d, _)| s == "with_lambda" && d.starts_with("with_lambda::lambda_at_"))
+        .map(|(_, d, _)| d.as_str())
+        .expect("with_lambda invokes its local lambda");
     for (caller, name) in [
         ("with_param", "cb"),
-        ("with_lambda", "handler"),
-        ("with_lambda", "item"),
+        (lambda, "handler"),
+        (lambda, "item"),
         ("with_range", "fn"),
         ("with_if", "ok"),
         ("with_catch", "err"),
