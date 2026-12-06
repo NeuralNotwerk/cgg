@@ -2042,14 +2042,68 @@ fn dropped_facts_mark_the_report_incomplete() {
         &[],
     );
     assert!(!report.stats.complete);
-    assert!(
-        report
-            .stats
-            .truncations
-            .iter()
-            .any(|truncation| truncation.cap == "callables" && truncation.lossy)
-    );
+    let truncation = report
+        .stats
+        .truncations
+        .iter()
+        .find(|truncation| truncation.cap == "callables" && truncation.lossy)
+        .expect("lossy callables truncation");
+    assert_eq!(truncation.events, 2);
+    assert_eq!(truncation.callables.len(), 1);
+    assert!(truncation.callables[0].ends_with(".main"));
+    let site = truncation.sites.first().expect("an example site");
+    assert!(site.path.ends_with("app.py"), "{}", site.path);
+    assert!((30..=60).contains(&site.line), "line {}", site.line);
     assert!(report.limitations[0].starts_with("INCOMPLETE"));
+
+    // A clean run on the same thread carries none of it over.
+    let again = analyze_fixture(
+        "def source():\n    return input()\n\ndef sink(value):\n    pass\n\n\
+         def main():\n    sink(source())\n",
+        &[],
+    );
+    assert!(again.stats.complete && again.stats.truncations.is_empty());
+    assert!(!serde_json::to_string(&again).unwrap().contains("\"sites\""));
+}
+
+#[test]
+fn a_clean_report_omits_the_optional_truncation_fields() {
+    let report = analyze_fixture(
+        "def source():\n    return input()\n\ndef sink(value):\n    pass\n\n\
+         def main():\n    sink(source())\n",
+        &[],
+    );
+    assert!(report.stats.truncations.is_empty());
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(!json.contains("\"sites\""), "{json}");
+    assert!(!json.contains("\"callables\""), "{json}");
+}
+
+#[test]
+fn a_non_lossy_widening_stays_reported_with_its_scope() {
+    // Seventeen list elements exceed what an exact element index keeps.
+    let mut elements = String::from("source()");
+    for _ in 1..17 {
+        elements.push_str(", 0");
+    }
+    let report = analyze_fixture(
+        &format!("def main():\n    x = [{elements}]\n    sink(x[0])\n"),
+        &[],
+    );
+    let truncation = report
+        .stats
+        .truncations
+        .iter()
+        .find(|truncation| truncation.cap == "indexed_positions")
+        .unwrap_or_else(|| {
+            panic!("no indexed_positions in {:#?}", report.stats.truncations)
+        });
+    assert!(!truncation.lossy);
+    assert!(truncation.callables[0].ends_with(".main"));
+    assert!(!truncation.sites.is_empty());
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(json.contains("\"indexed_positions\""), "{json}");
+    assert!(json.contains("\"sites\""), "{json}");
 }
 
 /// Asserts each `(body, findings)` pair after the source/sink stubs.

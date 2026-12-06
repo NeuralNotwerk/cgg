@@ -39,8 +39,8 @@ use anyhow::{Context, Result, bail};
 use cgg_core::graph::Graph;
 
 pub use analysis::{
-    TaintFinding, TaintModel, TaintReport, TaintStats, TaintStep, TaintTruncation,
-    render_text,
+    TaintFinding, TaintModel, TaintReport, TaintSite, TaintStats, TaintStep,
+    TaintTruncation, render_text,
 };
 
 /// The `schema` of the report [`TaintReport`] serializes to.

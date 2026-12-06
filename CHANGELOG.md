@@ -27,6 +27,12 @@ otherwise change the default graph.
 
 ### Added
 
+- **Truncations name where they gave way.** A `cgg-taint-trace`
+  truncation keeps its event count and adds up to three `callables` and
+  example `sites` (path, line, byte) for the place each limit fired.
+  Both are omitted when empty; text output says `callable: unknown` when
+  the cap fired outside any callable. Counts, findings and `complete` are
+  unchanged.
 - **Public parameter sources.** `public:` selects public API callables;
   source `@*` selects their parameters without treating a method receiver
   as an ordinary argument.

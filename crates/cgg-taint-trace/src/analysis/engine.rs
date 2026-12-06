@@ -142,22 +142,150 @@ pub(super) const CAPS: [(&str, bool); CAP_COUNT] = [
 
 const CAP_COUNT: usize = 17;
 
+/// How many distinct callables and sites a cap keeps as illustrative
+/// examples. Counts stay authoritative; the examples are bounded.
+const CAP_EXAMPLES: usize = 3;
+
+/// One place a cap gave way: enough to point a reader at the code.
+#[derive(Clone)]
+pub(super) struct CapSite {
+    pub(super) path: Rc<str>,
+    pub(super) line: u32,
+    pub(super) byte: u32,
+}
+
+/// What the engine knows about where it is: the frame it is in and the node
+/// it is evaluating. Both are unset outside a frame.
+#[derive(Default)]
+struct CapScope {
+    callable: Option<Rc<str>>,
+    path: Option<Rc<str>>,
+}
+
+#[derive(Default)]
+struct CapRecord {
+    counts: [u64; CAP_COUNT],
+    callables: [Vec<Rc<str>>; CAP_COUNT],
+    sites: [Vec<CapSite>; CAP_COUNT],
+}
+
+/// Cap counts with their bounded examples, as taken from a run.
+pub(super) struct CapEvents {
+    counts: [u64; CAP_COUNT],
+    callables: [Vec<Rc<str>>; CAP_COUNT],
+    sites: [Vec<CapSite>; CAP_COUNT],
+}
+
+impl CapEvents {
+    /// One row per cap, in declaration order: count, callables, sites.
+    pub(super) fn into_parts(self) -> [(u64, Vec<Rc<str>>, Vec<CapSite>); CAP_COUNT] {
+        let mut counts = self.counts.into_iter();
+        let mut callables = self.callables.into_iter();
+        let mut sites = self.sites.into_iter();
+        std::array::from_fn(|_| {
+            (
+                counts.next().unwrap_or(0),
+                callables.next().unwrap_or_default(),
+                sites.next().unwrap_or_default(),
+            )
+        })
+    }
+}
+
 thread_local! {
     // The engine is single-threaded; one run owns its thread from reset to take.
-    static CAP_EVENTS: Cell<[u64; CAP_COUNT]> = const { Cell::new([0; CAP_COUNT]) };
+    static CAP_EVENTS: RefCell<CapRecord> = RefCell::new(CapRecord::default());
+    static CAP_SCOPE: RefCell<CapScope> = RefCell::new(CapScope::default());
+    static CAP_SITE: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+/// Points the recorder at the node being evaluated, so a cap note lands on
+/// the site that caused it.
+pub(super) fn set_cap_site(line: u32, byte: u32) {
+    CAP_SITE.with(|site| site.set((line, byte)));
 }
 
 pub(super) fn note(cap: Cap) {
+    let (line, byte) = CAP_SITE.with(Cell::get);
+    let (callable, path) = CAP_SCOPE.with(|scope| {
+        let scope = scope.borrow();
+        (scope.callable.clone(), scope.path.clone())
+    });
     CAP_EVENTS.with(|events| {
-        let mut counts = events.get();
-        counts[cap as usize] += 1;
-        events.set(counts);
+        let mut events = events.borrow_mut();
+        let index = cap as usize;
+        events.counts[index] += 1;
+        let Some(callable) = callable else {
+            return;
+        };
+        if events.callables[index].len() < CAP_EXAMPLES
+            && !events.callables[index].contains(&callable)
+        {
+            events.callables[index].push(callable);
+        }
+        let Some(path) = path else {
+            return;
+        };
+        if events.sites[index].len() >= CAP_EXAMPLES || line == 0 {
+            return;
+        }
+        let here = CapSite { path, line, byte };
+        let duplicate = events.sites[index].iter().any(|site| {
+            site.line == here.line && site.byte == here.byte && site.path == here.path
+        });
+        if !duplicate {
+            events.sites[index].push(here);
+        }
     });
 }
 
-/// Returns the counts recorded since the previous call and resets them.
-pub(super) fn take_cap_events() -> [u64; CAP_COUNT] {
-    CAP_EVENTS.with(|events| events.replace([0; CAP_COUNT]))
+/// Returns everything recorded since the previous call and resets it. The
+/// scope is cleared too, so a run that ended mid-frame cannot leak into the
+/// next one.
+pub(super) fn take_cap_events() -> CapEvents {
+    CAP_SITE.with(|site| site.set((0, 0)));
+    CAP_SCOPE.with(|scope| *scope.borrow_mut() = CapScope::default());
+    let record = CAP_EVENTS.with(|events| events.replace(CapRecord::default()));
+    CapEvents {
+        counts: record.counts,
+        callables: record.callables,
+        sites: record.sites,
+    }
+}
+
+/// Points the recorder at `callable` in `path` until dropped, then restores
+/// the enclosing frame's scope.
+pub(super) struct CapGuard {
+    scope: CapScope,
+    site: (u32, u32),
+}
+
+impl CapGuard {
+    fn enter(callable: Rc<str>, path: Rc<str>) -> Self {
+        let scope = CAP_SCOPE.with(|scope| {
+            std::mem::replace(
+                &mut *scope.borrow_mut(),
+                CapScope {
+                    callable: Some(callable),
+                    path: Some(path),
+                },
+            )
+        });
+        let site = CAP_SITE.with(|site| site.replace((0, 0)));
+        Self { scope, site }
+    }
+}
+
+impl Drop for CapGuard {
+    fn drop(&mut self) {
+        CAP_SCOPE.with(|scope| {
+            *scope.borrow_mut() = CapScope {
+                callable: self.scope.callable.clone(),
+                path: self.scope.path.clone(),
+            }
+        });
+        CAP_SITE.with(|site| site.set(self.site));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3638,6 +3766,8 @@ struct Frame<'e, 'a> {
     /// For an inlined callee: each parameter bound to a caller's local name,
     /// with that name.
     origins: Vec<(String, String)>,
+    /// Names this frame to the cap recorder while it lives.
+    _caps: CapGuard,
 }
 
 impl<'e, 'a> Frame<'e, 'a> {
@@ -3658,13 +3788,15 @@ impl<'e, 'a> Frame<'e, 'a> {
             .and_then(|id| e.functions.get(&id))
             .and_then(|function| function.class.as_deref())
             .map(Rc::from);
+        let path: Rc<str> = Rc::from(file.path.as_str());
+        let caps = CapGuard::enter(name.clone(), path.clone());
         Self {
             e,
             unit,
             file_id,
             file,
             name,
-            path: Rc::from(file.path.as_str()),
+            path,
             function,
             edges,
             class,
@@ -3690,6 +3822,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             walrus: Vec::new(),
             site: None,
             origins: Vec::new(),
+            _caps: caps,
         }
     }
 
@@ -4642,6 +4775,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     // -- statements --------------------------------------------------------
 
     fn exec(&mut self, node: Node<'a>) {
+        set_cap_site(line_of(node), node.start_byte() as u32);
         if !self.live {
             return;
         }
@@ -5641,6 +5775,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     // -- expressions -------------------------------------------------------
 
     fn eval(&mut self, node: Node<'a>) -> Value {
+        set_cap_site(line_of(node), node.start_byte() as u32);
         match python::lower(node) {
             FlowKind::Name => self.eval_name(node),
             FlowKind::Field => self.eval_attribute(node),
@@ -9319,8 +9454,8 @@ mod tests {
         assert_eq!(taint.0.len(), 1);
         assert_eq!(taint.0[0].0, anywhere(2, 3));
         let events = take_cap_events();
-        assert_eq!(events[Cap::Labels as usize], 0);
-        assert_eq!(events[Cap::LabelsWidened as usize], 1);
+        assert_eq!(events.counts[Cap::Labels as usize], 0);
+        assert_eq!(events.counts[Cap::LabelsWidened as usize], 1);
     }
 
     #[test]
@@ -9345,8 +9480,8 @@ mod tests {
         assert_eq!(summary.hits.len(), 1);
         assert_eq!(summary.hits[0].key.path, 0);
         let events = take_cap_events();
-        assert_eq!(events[Cap::Hits as usize], 0);
-        assert_eq!(events[Cap::HitsWidened as usize], 1);
+        assert_eq!(events.counts[Cap::Hits as usize], 0);
+        assert_eq!(events.counts[Cap::HitsWidened as usize], 1);
     }
 
     #[test]
@@ -9371,8 +9506,8 @@ mod tests {
         assert!(summary.mutations[0].1.is_empty());
         assert!(summary.widened_mutations.contains(&2));
         let events = take_cap_events();
-        assert_eq!(events[Cap::Mutations as usize], 0);
-        assert_eq!(events[Cap::MutationsWidened as usize], 1);
+        assert_eq!(events.counts[Cap::Mutations as usize], 0);
+        assert_eq!(events.counts[Cap::MutationsWidened as usize], 1);
     }
 
     #[test]
@@ -9388,7 +9523,7 @@ mod tests {
         assert_eq!(interner.join_suffix(base, suffix_id), ALL_PATH);
         assert_eq!(interner.paths.len(), paths);
         let events = take_cap_events();
-        assert_eq!(events[Cap::PathDepth as usize], 1);
+        assert_eq!(events.counts[Cap::PathDepth as usize], 1);
     }
 
     #[test]
@@ -9416,5 +9551,60 @@ mod tests {
             bound_path("root.one[\"two.three\"].four.five.six"),
             "root.one[\"two.three\"].four.five"
         );
+    }
+
+    #[test]
+    fn cap_examples_name_the_callable_and_keep_same_line_sites_apart() {
+        take_cap_events();
+        note(Cap::Labels);
+        let unknown = take_cap_events();
+        let labels = Cap::Labels as usize;
+        assert_eq!(unknown.counts[labels], 1);
+        assert!(unknown.callables[labels].is_empty());
+        assert!(unknown.sites[labels].is_empty());
+
+        let guard = CapGuard::enter(Rc::from("pkg.main"), Rc::from("app.py"));
+        set_cap_site(7, 10);
+        note(Cap::Labels);
+        // A second call on the same line is a distinct site.
+        set_cap_site(7, 40);
+        note(Cap::Labels);
+        // A repeat of one site is not an example twice, and examples are
+        // bounded.
+        note(Cap::Labels);
+        for byte in [70, 90, 110] {
+            set_cap_site(7, byte);
+            note(Cap::Labels);
+        }
+        drop(guard);
+        // Leaving the frame goes back to unknown scope.
+        note(Cap::Labels);
+
+        let events = take_cap_events();
+        assert_eq!(events.counts[labels], 7);
+        assert_eq!(events.callables[labels].len(), 1);
+        assert_eq!(&*events.callables[labels][0], "pkg.main");
+        assert_eq!(
+            events.sites[labels]
+                .iter()
+                .map(|site| (site.line, site.byte))
+                .collect::<Vec<_>>(),
+            [(7, 10), (7, 40), (7, 70)]
+        );
+        assert_eq!(&*events.sites[labels][0].path, "app.py");
+        assert!(events.callables[Cap::Types as usize].is_empty());
+    }
+
+    #[test]
+    fn take_cap_events_clears_scope_left_behind() {
+        take_cap_events();
+        let _guard = CapGuard::enter(Rc::from("pkg.main"), Rc::from("app.py"));
+        set_cap_site(3, 5);
+        note(Cap::Hits);
+        take_cap_events();
+        note(Cap::Hits);
+        let events = take_cap_events();
+        assert!(events.callables[Cap::Hits as usize].is_empty());
+        assert!(events.sites[Cap::Hits as usize].is_empty());
     }
 }
