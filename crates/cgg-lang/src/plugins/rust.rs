@@ -90,8 +90,6 @@ impl LanguagePlugin for RustPlugin {
         for seg in module_segments {
             scope.push(ScopeSegment::Mod(seg));
         }
-        let mut import_scopes = Vec::new();
-        collect_import_scopes(tree.root_node(), &mut import_scopes);
         let mut walker = Walker {
             source,
             facts: &mut facts,
@@ -107,7 +105,7 @@ impl LanguagePlugin for RustPlugin {
             expanding: false,
             parser: None,
             cfg_test: 0,
-            import_scopes,
+            import_scopes: std::collections::HashMap::new(),
         };
         walker.walk(tree.root_node());
         // Post-pass: emit synthetic LocalTypes of the form
@@ -743,9 +741,12 @@ struct Walker<'a> {
     /// One parser for every expansion in the file, made on first use.
     parser: Option<tree_sitter::Parser>,
     /// Each `use` site's byte and the lexical span it is visible through
-    /// (its nearest block, module body or the file). A block-local import
-    /// does not name a type outside its block; a module-wide one does.
-    import_scopes: Vec<(u32, u32, u32)>,
+    /// (its nearest block, module body or the file), filled by
+    /// [`Self::record_use`] as the import facts are emitted. A block-local
+    /// import does not name a type outside its block; a module-wide one
+    /// does. A use written later in the same block than the typing site is
+    /// not recorded yet when that site is typed.
+    import_scopes: std::collections::HashMap<u32, (u32, u32)>,
     /// Depth of enclosing `#[cfg(test)]` containers (`mod`, `impl`,
     /// `trait`, or a file-level `#![cfg(test)]`): everything inside is
     /// compiled only for tests.
@@ -1681,14 +1682,8 @@ impl<'a> Walker<'a> {
             // cannot name this one. Imports with no recorded scope (the
             // synthetic crate-root and Cargo-rename records) are file-wide.
             let applies = |imp: &cgg_core::ImportRecord| {
-                match self
-                    .import_scopes
-                    .iter()
-                    .find(|(s, _, _)| *s == imp.site_byte)
-                {
-                    Some(&(_, start, end)) => {
-                        start <= site_byte && site_byte < end
-                    }
+                match self.import_scopes.get(&imp.site_byte) {
+                    Some(&(start, end)) => start <= site_byte && site_byte < end,
                     None => true,
                 }
             };
@@ -2149,8 +2144,6 @@ impl<'a> Walker<'a> {
         let mut sub = FileFacts::new(self.facts.file, self.facts.path.clone(), "rust");
         let mut sub_fields = std::collections::HashMap::new();
         {
-            let mut sub_scopes = Vec::new();
-            collect_import_scopes(tree.root_node(), &mut sub_scopes);
             let mut w = Walker {
                 source: expanded.as_bytes(),
                 facts: &mut sub,
@@ -2161,7 +2154,7 @@ impl<'a> Walker<'a> {
                 expanding: true,
                 parser: None,
                 cfg_test: self.cfg_test,
-                import_scopes: sub_scopes,
+                import_scopes: std::collections::HashMap::new(),
             };
             w.walk(tree.root_node());
             std::mem::swap(&mut sub_fields, &mut w.struct_fields);
@@ -2341,7 +2334,7 @@ impl<'a> Walker<'a> {
         // any visibility: stripping a literal `pub` left `pub(crate) use
         // a::B;` recorded as the path `(crate) use a::B`.
         let payload = match node.child_by_field_name("argument") {
-            Some(arg) => self.text(arg).trim(),
+            Some(arg) => self.text(arg).trim().to_string(),
             None => text
                 .trim()
                 .trim_start_matches("pub")
@@ -2349,10 +2342,14 @@ impl<'a> Walker<'a> {
                 .trim_start_matches("use")
                 .trim()
                 .trim_end_matches(';')
-                .trim(),
+                .trim()
+                .to_string(),
         };
         let kind = if is_pub { "pub-use" } else { "use" };
-        for (path, alias) in expand_use_payload(payload) {
+        // Where this import is visible, recorded with the import itself.
+        let scope = import_scope(node);
+        self.import_scopes.insert(start_byte, scope);
+        for (path, alias) in expand_use_payload(&payload) {
             self.facts.imports.push(ImportRecord {
                 kind: kind.into(),
                 path,
@@ -3443,42 +3440,23 @@ fn collect_attributes(node: Node, source: &[u8]) -> Vec<String> {
     out
 }
 
-/// Collect each `use_declaration`'s byte and the nearest lexical span it
-/// is visible through: its block, its enclosing module body, or the file.
-/// Used only to keep a block-local import from typing a site outside the
-/// block; no new scope model is introduced.
-fn collect_import_scopes(root: Node, out: &mut Vec<(u32, u32, u32)>) {
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        if n.kind() == "use_declaration" {
-            let scope = {
-                let mut at = Some(n);
-                let mut found = None;
-                while let Some(a) = at {
-                    let k = a.kind();
-                    if k == "source_file"
-                        || k == "declaration_list"
-                        || k.ends_with("block")
-                        || matches!(k, "function_item" | "closure_expression")
-                    {
-                        found = Some(a);
-                        break;
-                    }
-                    at = a.parent();
-                }
-                found.unwrap_or(root)
-            };
-            out.push((
-                n.start_byte() as u32,
-                scope.start_byte() as u32,
-                scope.end_byte() as u32,
-            ));
+/// The lexical span a `use_declaration` is visible through: its nearest
+/// block, enclosing module body, or the file. No new scope model — the
+/// span just keeps a block-local import from typing a site outside it.
+fn import_scope(node: Node) -> (u32, u32) {
+    let mut at = Some(node);
+    while let Some(a) = at {
+        let k = a.kind();
+        if k == "source_file"
+            || k == "declaration_list"
+            || k.ends_with("block")
+            || matches!(k, "function_item" | "closure_expression")
+        {
+            return (a.start_byte() as u32, a.end_byte() as u32);
         }
-        let mut c = n.walk();
-        for child in n.children(&mut c) {
-            stack.push(child);
-        }
+        at = a.parent();
     }
+    (0, u32::MAX)
 }
 
 /// `(enum, variant, payload type)` for standard-library enum variants
@@ -3790,8 +3768,9 @@ mod tests {
 
     // A block-local `use` types only its own lexical span; a module-wide
     // one types anywhere in the module; a fully qualified std path needs
-    // no import at all. Before the span filter the first case typed the
-    // sibling function's project `Component` as the std payload.
+    // no import at all. `Component` in `proj` is the module's own enum, so
+    // no project import is involved: the local std import is the only
+    // candidate and used to type the later functions.
     #[test]
     fn std_variant_typing_respects_the_imports_lexical_span() {
         let payloads = |src: &str| {
@@ -3802,35 +3781,46 @@ mod tests {
                 .map(|lt| lt.var_name)
                 .collect::<Vec<_>>()
         };
-        let project = "pub enum Component { Prefix(Thing) }\npub struct Thing;\n                       impl Thing { pub fn kind(&self) {} }\n";
+        let project = "mod proj {\n    pub enum Component { Prefix(Thing) }\n    pub struct Thing;\n\
+                       impl Thing { pub fn kind(&self) {} }\n";
         let arm = "match c { Component::Prefix(p) => p.kind() }\n";
 
-        // Negative: the local import in `a` does not reach `b`.
+        // Negative: the local import in `a` does not reach the sibling `b`.
         let src = format!(
-            "{project}pub fn a() {{\n    use std::path::Component;\n    let _c: Component;\n}}\n             pub fn b(c: Component) {{ {arm}}}\n"
+            "{project}    pub fn a() {{\n        use std::path::Component;\n        \
+             let _c: Component;\n    }}\n    pub fn b(c: Component) {{ {arm}    }}\n}}\n"
         );
         assert!(payloads(&src).is_empty(), "leaked into the sibling");
 
-        // Positive inside the same function and inside a nested block.
+        // Negative: a nested block's import does not outlive the block.
         let src = format!(
-            "{project}pub fn a(c: Component) {{\n    use std::path::Component;\n    {arm}}}\n"
+            "{project}    pub fn a(c: Component) {{\n        {{\n            \
+             use std::path::Component;\n            let _c: Component;\n        }}\n        \
+             {arm}    }}\n}}\n"
         );
+        assert!(payloads(&src).is_empty(), "leaked past the block");
+
+        // Positive inside the function and inside the nested block; the
+        // scrutinee is the std type, so pattern and payload are std.
+        let src = "pub fn a(c: std::path::Component) {\n    use std::path::Component;\n    \
+                   match c { Component::Prefix(p) => p.as_os_str() }\n}\n"
+            .to_string();
         assert_eq!(payloads(&src), ["p"]);
-        let src = format!(
-            "{project}pub fn a(c: Component) {{\n    {{\n        use std::path::Component;\n        {arm}    }}\n}}\n"
-        );
+        let src = "pub fn a(c: std::path::Component) {\n    {\n        use std::path::Component;\n        \
+                   match c { Component::Prefix(p) => p.as_os_str() }\n    }\n}\n"
+            .to_string();
         assert_eq!(payloads(&src), ["p"], "nested block shadow");
 
         // Positive: a module-wide import reaches every function.
-        let src = format!("use std::path::Component;\n{project}pub fn b(c: Component) {{ {arm}}}\n");
-        assert_eq!(payloads(&src), ["p"]);
+        let src = "use std::path::Component;\npub fn b(c: std::path::Component) {\n    \
+                   match c { Component::Prefix(p) => p.as_os_str() }\n}\n";
+        assert_eq!(payloads(src), ["p"]);
         // Positive: a qualified std path needs no import.
-        let src = format!(
-            "{project}pub fn b(c: std::path::Component) {{ match c {{ std::path::Component::Prefix(p) => p.kind() }} }}\n"
-        );
-        assert_eq!(payloads(&src), ["p"]);
-        // Negative: no import and no qualifier.
-        let src = format!("{project}pub fn b(c: Component) {{ {arm}}}\n");
+        let src = "pub fn b(c: std::path::Component) {\n    \
+                   match c { std::path::Component::Prefix(p) => p.as_os_str() }\n}\n";
+        assert_eq!(payloads(src), ["p"]);
+        // Negative: no import and no qualifier, project enum in scope.
+        let src = format!("{project}    pub fn b(c: Component) {{ {arm}    }}\n}}\n");
         assert!(payloads(&src).is_empty());
     }
 

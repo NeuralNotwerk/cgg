@@ -4744,11 +4744,15 @@ fn rust_trait_impl_on_a_std_payload_binds_when_written_bare_or_full() {
     assert_eq!(describe.len(), 2, "{targets:?}");
 }
 
+const RUST_LEXICAL_PROJECT: &[u8] = b"pub mod proj {\n    pub enum Component { Prefix(Thing) }\n    \
+    pub struct Thing;\n    impl Thing { pub fn kind(&self) -> u8 { 1 } }\n";
+const RUST_LEXICAL_MOD_END: &[u8] = b"}\n";
+
 #[test]
 fn rust_lexical_import_shadow_does_not_misclassify_a_project_enum() {
-    // Two imports for one head: the project's and the local one. They
-    // disagree, so the guard types nothing and the name fan-out stays;
-    // the sibling-scope case (one local import only) is the next test.
+    // Two imports for one head: the module-wide project one and a local
+    // std one. They disagree at the match, so the guard types nothing and
+    // the name fan-out stays; the sibling-scope case is the next test.
     let tmp = TempDir::new().unwrap();
     write(
         tmp.path(),
@@ -4765,28 +4769,47 @@ fn rust_lexical_import_shadow_does_not_misclassify_a_project_enum() {
     );
     let targets = callee_files(tmp.path(), "b");
     assert!(
-        targets.iter().any(|(p, _)| p.ends_with("proj.rs")),
+        targets.iter().any(|(p, _)| p.ends_with("src/proj.rs")),
         "{targets:?}"
     );
 }
 
 #[test]
 fn rust_local_std_import_does_not_retype_a_sibling_functions_project_enum() {
-    // Regression: a `use` inside `a` typed the project `Component` used
+    // Regression: a `use` inside `a` typed the module's own `Component`
     // in `b` as `std::path::PrefixComponent`, so `p.kind()` was refused
     // and the edge disappeared. The import is visible only in `a`.
     let tmp = TempDir::new().unwrap();
-    write(
-        tmp.path(),
-        "src/lib.rs",
-        b"pub enum Component { Prefix(Thing) }\npub struct Thing;\n\
-          impl Thing { pub fn kind(&self) -> u8 { 1 } }\n\
-          pub fn a() {\n    use std::path::Component;\n    let _c: Component;\n}\n\
-          pub fn b(c: Component) -> u8 {\n    match c { Component::Prefix(p) => p.kind() }\n}\n",
+    let mut src = RUST_LEXICAL_PROJECT.to_vec();
+    src.extend_from_slice(
+        b"    pub fn a() {\n        use std::path::Component;\n        let _c: Component;\n    }\n\
+          pub fn b(c: Component) -> u8 {\n        match c { Component::Prefix(p) => p.kind() }\n    }\n",
     );
+    src.extend_from_slice(RUST_LEXICAL_MOD_END);
+    write(tmp.path(), "src/proj.rs", &src);
     let targets = callee_files(tmp.path(), "b");
     assert!(
-        targets.iter().any(|(p, _)| p.ends_with("src/lib.rs")),
+        targets.iter().any(|(p, _)| p.ends_with("src/proj.rs")),
+        "{targets:?}"
+    );
+}
+
+#[test]
+fn rust_nested_block_std_import_does_not_outlive_its_block() {
+    // The same leak, one level in: the import is in a nested block, the
+    // match is after that block in the same function. The module's
+    // `Component` is the one in scope there.
+    let tmp = TempDir::new().unwrap();
+    let mut src = RUST_LEXICAL_PROJECT.to_vec();
+    src.extend_from_slice(
+        b"    pub fn a(c: Component) -> u8 {\n        {\n            use std::path::Component;\n            \
+          let _c: Component;\n        }\n        match c { Component::Prefix(p) => p.kind() }\n    }\n",
+    );
+    src.extend_from_slice(RUST_LEXICAL_MOD_END);
+    write(tmp.path(), "src/proj.rs", &src);
+    let targets = callee_files(tmp.path(), "a");
+    assert!(
+        targets.iter().any(|(p, _)| p.ends_with("src/proj.rs")),
         "{targets:?}"
     );
 }
