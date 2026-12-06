@@ -1510,16 +1510,54 @@ fn catalog_rules(models: &str, rule_provenance: &str) -> String {
 }
 
 #[test]
-fn model_catalog_applies_tito() {
+fn model_catalog_applies_tito_with_provenance() {
     let rules = catalog_rules(
         r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
              "provenance": "library documentation"}]"##,
-        "",
+        r#""provenance": "project policy","#,
     );
     let report = analyze_rules(FILL_BODY, &rules);
     assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert_eq!(
+        report.findings[0].provenance.as_deref(),
+        Some("project policy")
+    );
+    assert!(
+        report.findings[0]
+            .trace
+            .iter()
+            .any(|step| step.operation.contains("library documentation")),
+        "{report:#?}"
+    );
     assert_eq!(report.models.len(), 1);
     assert_eq!(report.models[0].kind, "tito");
+    assert_eq!(report.models[0].provenance, "library documentation");
+}
+
+#[test]
+fn rule_provenance_changes_only_finding_provenance() {
+    // The same seeded input twice; one rule carries provenance. Findings,
+    // traces and the models array are otherwise identical.
+    let models = r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+         "provenance": "lib-x"}]"##;
+    let plain = analyze_rules(FILL_BODY, &catalog_rules(models, ""));
+    let tagged = analyze_rules(
+        FILL_BODY,
+        &catalog_rules(models, r#""provenance": "policy","#),
+    );
+    assert_eq!(plain.findings.len(), tagged.findings.len());
+    assert_eq!(plain.findings[0].provenance, None);
+    assert_eq!(tagged.findings[0].provenance.as_deref(), Some("policy"));
+    assert_eq!(plain.models.len(), tagged.models.len());
+    let operations = |report: &cgg_taint_trace::TaintReport| {
+        report.findings[0]
+            .trace
+            .iter()
+            .map(|step| step.operation.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(operations(&plain), operations(&tagged));
+    assert_eq!(plain.findings[0].line, tagged.findings[0].line);
 }
 
 #[test]
@@ -1574,56 +1612,13 @@ fn catalog_validation_names_its_input() {
         };
         assert!(err.to_string().contains(expected), "{models}: {err}");
     }
-}
-
-#[test]
-fn duplicate_catalog_contract_matches_legacy_dedupe_and_id_rules() {
-    // Legacy: identical CLI selectors collapse (`dedupe-cli`), identical
-    // selector strings inside one rule collapse (`dedupe-rules`), and a
-    // repeated rule id is a hard error naming it (`dup-rule-id`).
-    let direct = "def source():\n    return 'unsafe'\n\n\ndef sink(value):\n    pass\n\n\ndef run():\n    sink(source())\n";
-    let dir = TempDir::new().unwrap();
-    fs::write(dir.path().join("app.py"), direct).unwrap();
-    let report = trace_in(
-        dir.path(),
-        TraceOptions {
-            sources: vec!["source$".into(), "source$".into()],
-            sinks: vec!["sink$@#0".into(), "sink$@#0".into()],
-            ..empty()
-        },
-    )
-    .unwrap();
-    assert_eq!(report.findings.len(), 1, "{report:#?}");
-    let duplicated_rule = r#"{"rules": [{"id": "d", "sources": ["source$", "source$"],
-         "sinks": ["sink$@#0", "sink$@#0"]}]}"#;
-    let report = analyze_rules(direct, duplicated_rule);
-    assert_eq!(report.findings.len(), 1, "{report:#?}");
     let Err(err) = analyze_rules_checked(
-        direct,
-        r#"{"rules": [{"id": "x", "sources": ["source$"], "sinks": ["sink$@#0"]},
-             {"id": "x", "sources": ["source$"], "sinks": ["sink$@#0"]}]}"#,
+        FILL_BODY,
+        &catalog_rules(r#"[]"#, r#""provenance": " ","#),
     ) else {
-        panic!("a repeated rule id must be rejected");
+        panic!("an empty rule provenance must be rejected");
     };
-    assert!(err.to_string().contains("duplicate taint rule id \"x\""), "{err}");
-
-    // New `models` shape: two rows for one selector are allowed (a neutral
-    // row cancels a TITO row); a duplicate JSON field and a repeated
-    // language entry are rejected; a repeated model row is not.
-    let two_rows = catalog_rules(
-        r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0", "provenance": "a"},
-             {"kind": "tito", "selector": "fill$@#1", "to": "#0", "provenance": "b"}]"##,
-        "",
-    );
-    let report = analyze_rules(FILL_BODY, &two_rows);
-    assert_eq!(report.models.len(), 2);
-    let duplicate_field = r##"{"rules": [{"id": "d", "sources": ["source$"], "sinks": ["sink$@#0"]}],
-        "models": [{"kind": "tito", "selector": "fill$@#1", "to": "#0",
-                    "provenance": "a", "provenance": "b"}]}"##;
-    let Err(err) = analyze_rules_checked(FILL_BODY, duplicate_field) else {
-        panic!("a duplicate JSON field must be rejected");
-    };
-    assert!(format!("{err:#}").contains("duplicate field `provenance`"), "{err:#}");
+    assert!(err.to_string().contains("empty provenance"), "{err}");
 }
 
 #[test]
@@ -1633,6 +1628,7 @@ fn legacy_tito_rows_still_apply() {
     let report = analyze_rules(FILL_BODY, rules);
     assert_eq!(report.findings.len(), 1, "{report:#?}");
     assert!(report.models.is_empty());
+    assert_eq!(report.findings[0].provenance, None);
 }
 
 

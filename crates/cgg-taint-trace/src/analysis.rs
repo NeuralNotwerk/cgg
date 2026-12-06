@@ -69,6 +69,7 @@ pub struct TaintModel {
     pub selector: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    pub provenance: String,
     /// Empty means the row applies to every supported language.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<String>,
@@ -111,6 +112,8 @@ pub struct TaintTruncation {
 #[derive(Clone, Debug, Serialize)]
 pub struct TaintFinding {
     pub rule: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
     pub source: String,
     pub sink: String,
     pub callable: String,

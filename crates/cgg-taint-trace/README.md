@@ -80,23 +80,18 @@ question to ask of a library, whose callers are not in the tree; its
 findings are candidates to read, not reachable flows.
 `--rules FILE` adds a JSON rules file (`{"rules": [...], "transforms":
 [...], "tito": [...], "models": [...]}`) of named rules, each with its own
-sources, sinks and sanitizers. A malformed port is an error, never regex text.
+sources, sinks and sanitizers. A rule may carry a `provenance` string, which
+is copied to its findings. A malformed port is an error, never regex text.
 
 `models` is a language-independent catalog of provenance-bearing library
 models. A TITO row moves taint from the selector's input port to `to`; a neutral
 row cancels a matching selector, and when present its destination port. An empty
 `languages` list means every supported language; an id outside
-`python`/`javascript`/`typescript` is an error, as is a repeated id.
-
-Validation belongs to the new `models` shape. Legacy files keep released
-behavior: repeated CLI selectors and repeated selector strings in one rule
-still collapse to one finding, and a repeated rule id still errors naming it.
-Two `models` rows for one selector are allowed (a neutral row overrides a TITO
-row); a repeated JSON field or language id errors, as do an unknown language
-and empty provenance. Example:
+`python`/`javascript`/`typescript` is an error, as is a repeated id:
 
 ```json
-{"rules": [{"id": "docs", "sources": ["source$"], "sinks": ["sink$@#0"]}],
+{"rules": [{"id": "docs", "provenance": "reviewed",
+            "sources": ["source$"], "sinks": ["sink$@#0"]}],
  "models": [
   {"kind": "tito", "selector": "fill$@#1", "to": "#0",
    "provenance": "library documentation"},
@@ -107,7 +102,7 @@ and empty provenance. Example:
 
 Neutral rows also cancel matching legacy `tito` rows. Every catalog row is
 copied to the JSON report's `models` array so its provenance and language
-scope stay auditable.
+scope stay auditable, and a modeled flow step names its provenance.
 
 The report (`-t json`) is a `cgg.taint.v1` document: findings with their
 step-by-step trace, and `stats` saying whether the fixed point converged
