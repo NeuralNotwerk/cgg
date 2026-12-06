@@ -135,26 +135,41 @@ struct Selector {
     port: Port,
     global: bool,
     literal: bool,
+    /// `public:` — the selector only matches the library's public API:
+    /// top-level functions and methods with no `_`-private segment in
+    /// their name, outside test code. Parameter sources only.
+    public: bool,
 }
 
 impl Selector {
     fn parse(raw: &str, source: bool) -> Result<Self> {
+        let (public, rest) = match raw.strip_prefix("public:") {
+            Some(rest) => (true, rest),
+            None => (false, raw),
+        };
         let (global, literal, selector) =
-            if let Some(pattern) = raw.strip_prefix("global:") {
+            if let Some(pattern) = rest.strip_prefix("global:") {
                 (true, false, pattern)
-            } else if let Some(pattern) = raw.strip_prefix("literal:") {
+            } else if let Some(pattern) = rest.strip_prefix("literal:") {
                 (false, true, pattern)
             } else {
-                (false, false, raw)
+                (false, false, rest)
             };
         let default = if source { Port::Return } else { Port::Any };
         let (pattern, port) = if global || literal {
             (selector, default)
         } else {
-            split_port(selector, source, default)?
+            split_port(selector, default)?
         };
         if pattern.is_empty() {
             bail!("empty taint selector in {raw:?}");
+        }
+        if public && (!source || global || literal || port == Port::Return) {
+            bail!(
+                "invalid taint selector {raw:?}: `public:` selects the parameters of \
+                 public functions as a source, so it takes a parameter port (@*, @#N \
+                 or a name) and no other prefix"
+            );
         }
         Ok(Self {
             raw: raw.to_string(),
@@ -163,6 +178,7 @@ impl Selector {
             port,
             global,
             literal,
+            public,
         })
     }
 
@@ -190,7 +206,7 @@ struct SanitizerSelector {
 
 impl SanitizerSelector {
     fn parse(raw: &str) -> Result<Self> {
-        let (pattern, port) = split_port(raw, false, Port::Return)?;
+        let (pattern, port) = split_port(raw, Port::Return)?;
         if pattern.is_empty() {
             bail!("empty taint sanitizer selector in {raw:?}");
         }
@@ -209,28 +225,23 @@ impl SanitizerSelector {
 /// Splits `REGEX@PORT`. A suffix that cannot be a port stays part of the
 /// regex (`a@(b|c)`), but one that names a port shape (`#N`, `*`) and is
 /// malformed is an error rather than a silently impossible pattern.
-fn split_port(raw: &str, source: bool, default: Port) -> Result<(&str, Port)> {
+fn split_port(raw: &str, default: Port) -> Result<(&str, Port)> {
     let Some((pattern, suffix)) = raw.rsplit_once('@') else {
         return Ok((raw, default));
     };
-    if let Some(port) = parse_port(suffix, source) {
+    if let Some(port) = parse_port(suffix) {
         return Ok((pattern, port));
     }
     if suffix.starts_with('#') {
         bail!("invalid taint port @{suffix} in {raw:?}: expected @#N with N >= 0");
     }
-    if suffix == "*" {
-        bail!(
-            "invalid taint port @* in {raw:?}: a source selects @return, @#N or a name"
-        );
-    }
     Ok((raw, default))
 }
 
-fn parse_port(raw: &str, source: bool) -> Option<Port> {
+fn parse_port(raw: &str) -> Option<Port> {
     match raw {
         "return" => Some(Port::Return),
-        "*" if !source => Some(Port::Any),
+        "*" => Some(Port::Any),
         _ if raw.strip_prefix('#').is_some() => raw
             .strip_prefix('#')
             .and_then(|n| n.parse().ok())
@@ -1502,7 +1513,15 @@ mod tests {
             assert!(Selector::parse(malformed, false).is_err(), "{malformed}");
             assert!(SanitizerSelector::parse(malformed).is_err(), "{malformed}");
         }
-        assert!(Selector::parse("source@*", true).is_err());
+        assert_eq!(Selector::parse("source@*", true).unwrap().port, Port::Any);
+        for public_misuse in ["public:api$", "public:api$@return", "public:global:x@*"] {
+            assert!(
+                Selector::parse(public_misuse, true).is_err(),
+                "{public_misuse}"
+            );
+        }
+        assert!(Selector::parse("public:api$@*", false).is_err());
+        assert!(Selector::parse("public:api$@*", true).unwrap().public);
         assert_eq!(Selector::parse("sink@*", false).unwrap().port, Port::Any);
     }
 

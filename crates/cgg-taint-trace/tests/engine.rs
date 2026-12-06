@@ -188,6 +188,162 @@ fn callable_parameter_can_be_modeled_as_a_source() {
 }
 
 #[test]
+fn public_parameters_are_sources_only_on_the_public_api() {
+    // `public:` asks the library question: every argument a caller passes
+    // to the public API is untrusted. `_internal`, `Loader._private`, the
+    // nested `inner` and the test are not reachable by such a caller.
+    let dir = TempDir::new().unwrap();
+    let api = "def sink(v):\n    pass\n\n\
+               def load(stream, opts=None):\n    return Loader(opts).read(stream)\n\n\
+               def _internal(x):\n    sink(x)\n\n\
+               class Loader:\n    def __init__(self, opts):\n        self.opts = opts\n\n    \
+               def read(self, data):\n        sink(data)\n        return data\n\n    \
+               def _private(self, y):\n        sink(y)\n\n\
+               def outer():\n    def inner(z):\n        sink(z)\n    return inner\n";
+    fs::write(dir.path().join("api.py"), api).unwrap();
+    fs::create_dir(dir.path().join("tests")).unwrap();
+    fs::write(
+        dir.path().join("tests/test_api.py"),
+        "from api import sink\n\ndef test_load(t):\n    sink(t)\n",
+    )
+    .unwrap();
+    let line_of = |text: &str| api.lines().position(|l| l.contains(text)).unwrap() + 1;
+    let lines = |source: &str| -> std::collections::BTreeSet<(String, usize)> {
+        trace_in(
+            dir.path(),
+            TraceOptions {
+                sources: vec![source.into()],
+                sinks: vec!["sink$@#0".into()],
+                ..empty()
+            },
+        )
+        .unwrap()
+        .findings
+        .iter()
+        .map(|f| {
+            (
+                f.path.rsplit('/').next().unwrap().to_string(),
+                f.line as usize,
+            )
+        })
+        .collect()
+    };
+    // `read`'s own `data`, and `load`'s `stream` at the call into `read`.
+    let public: std::collections::BTreeSet<_> = ["sink(data)", ".read(stream)"]
+        .into_iter()
+        .map(|text| ("api.py".to_string(), line_of(text)))
+        .collect();
+    assert_eq!(lines("public:.@*"), public);
+    let everything = lines(".@*");
+    for text in ["sink(x)", "sink(y)", "sink(z)"] {
+        assert!(
+            everything.contains(&("api.py".into(), line_of(text))),
+            "{everything:?}"
+        );
+    }
+    assert!(
+        everything.contains(&("test_api.py".into(), 4)),
+        "{everything:?}"
+    );
+}
+
+#[test]
+fn a_source_wildcard_skips_only_a_method_receiver() {
+    // Every parameter is a source except a method's first `self`/`cls`.
+    // A static method's first parameter is not a receiver, and the rule is
+    // by the receiver name: one called `self` is skipped even when static.
+    let dir = TempDir::new().unwrap();
+    let body = "def source():\n    return 'unsafe'\n\n\
+                def sink(value):\n    pass\n\n\
+                class Box:\n    def hit(self, value):\n        sink(value)\n\n    \
+                @classmethod\n    def make(cls, item):\n        sink(item)\n\n    \
+                @staticmethod\n    def bare(text):\n        sink(text)\n\n    \
+                @staticmethod\n    def selfnamed(self):\n        sink(self)\n\n\
+                def load(stream):\n    sink(stream)\n\n\
+                def run():\n    Box().hit(source())\n    Box.make(source())\n    \
+                Box.bare(source())\n    Box.selfnamed(source())\n    load(source())\n";
+    fs::write(dir.path().join("app.py"), body).unwrap();
+    let line_of = |text: &str| body.lines().position(|l| l.trim() == text).unwrap() + 1;
+    let report = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["(hit|make|bare|selfnamed|load)$@*".into()],
+            sinks: vec!["sink$@#0".into()],
+            ..empty()
+        },
+    )
+    .unwrap();
+    let lines: std::collections::BTreeSet<_> = report
+        .findings
+        .iter()
+        .map(|finding| finding.line as usize)
+        .collect();
+    for text in [
+        "sink(value)",
+        "sink(item)",
+        "sink(text)",
+        "sink(stream)",
+    ] {
+        assert!(lines.contains(&line_of(text)), "{lines:?}");
+    }
+    assert!(!lines.contains(&line_of("sink(self)")), "{lines:?}");
+}
+
+#[test]
+fn public_excludes_test_entries_but_not_a_testish_name() {
+    // A real test entry (cgg `test_role`) is excluded wherever it lives; a
+    // top-level name merely starting with `test` is public.
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("normal.py"),
+        "def sink(value):\n    pass\n\n\
+         def test_helper(req):\n    sink(req)\n\n\
+         def testable(req):\n    sink(req)\n",
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("tests")).unwrap();
+    fs::write(
+        dir.path().join("tests/test_api.py"),
+        "from normal import sink\n\ndef test_entry(req):\n    sink(req)\n",
+    )
+    .unwrap();
+    let report = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["public:.@*".into()],
+            sinks: vec!["sink$@#0".into()],
+            ..empty()
+        },
+    )
+    .unwrap();
+    let callables: std::collections::BTreeSet<_> = report
+        .findings
+        .iter()
+        .map(|finding| finding.callable.clone())
+        .collect();
+    assert!(callables.iter().any(|name| name.ends_with("testable")), "{callables:?}");
+    assert!(!callables.iter().any(|name| name.ends_with("test_helper")), "{callables:?}");
+    assert!(!callables.iter().any(|name| name.ends_with("test_entry")), "{callables:?}");
+}
+
+#[test]
+fn regex_text_around_an_at_stays_a_regex_in_sanitizers() {
+    let body = "def source():\n    return 'unsafe'\n\n\
+                def sink(value):\n    pass\n\n\
+                def clean(text):\n    return text\n\n\
+                def run():\n    sink(clean(source()))\n";
+    // No port name follows the `@`, so the whole `clean@(a|b)` stays the
+    // regex and no `clean` call matches it.
+    let report = analyze_fixture(body, &["clean@(a|b)"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    // A recognized port sanitizes; wildcard is valid on a sanitizer.
+    for sanitizer in ["clean@*", "clean@return"] {
+        let report = analyze_fixture(body, &[sanitizer]);
+        assert!(report.findings.is_empty(), "{sanitizer}: {report:#?}");
+    }
+}
+
+#[test]
 fn same_named_external_call_is_not_bound_to_local_function() {
     let report = analyze_fixture(
         "def source():\n    return 'unsafe'\n\n\

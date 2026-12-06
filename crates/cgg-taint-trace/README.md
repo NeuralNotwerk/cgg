@@ -64,7 +64,7 @@ qualified call names, then an optional port.
 | Port | Meaning |
 | --- | --- |
 | `@return` | the call's result (a source's default) |
-| `@*` | any argument (a sink's default; not allowed on a source) |
+| `@*` | any argument (a sink's default); on a source every parameter but a method's receiver |
 | `@#N` | positional argument N, from 0, or on a source parameter N |
 | `@name` | the keyword argument or parameter `name` |
 | `@self` | a method's receiver |
@@ -72,6 +72,12 @@ qualified call names, then an optional port.
 `global:REGEX` selects reads (sources) or writes (sinks) of matching
 Python access paths, and `literal:REGEX` selects string literals (sources)
 or string-building expressions whose literal text matches (sinks).
+`public:REGEX@PORT` selects parameters (sources only) of the public API
+alone: top-level functions and methods with no `_`-private segment in
+their qualified name, outside test code. `--source 'public:^yaml\.@*'`
+treats every argument a caller of the library passes as untrusted, the
+question to ask of a library, whose callers are not in the tree; its
+findings are candidates to read, not reachable flows.
 `--rules FILE` adds a JSON rules file (`{"rules": [...], "transforms":
 [...], "tito": [...]}`) of named rules, each with its own sources, sinks
 and sanitizers. A malformed port is an error, never regex text.
