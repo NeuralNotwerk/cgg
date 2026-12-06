@@ -4746,10 +4746,9 @@ fn rust_trait_impl_on_a_std_payload_binds_when_written_bare_or_full() {
 
 #[test]
 fn rust_lexical_import_shadow_does_not_misclassify_a_project_enum() {
-    // A function-local `use std::path::Component` must not retype the
-    // project's `Component` used in a later function: the flat import
-    // list holds one import per head, and the old last-one-wins scan
-    // typed it as `std::path::PrefixComponent` and lost the edge.
+    // Two imports for one head: the project's and the local one. They
+    // disagree, so the guard types nothing and the name fan-out stays;
+    // the sibling-scope case (one local import only) is the next test.
     let tmp = TempDir::new().unwrap();
     write(
         tmp.path(),
@@ -4767,6 +4766,27 @@ fn rust_lexical_import_shadow_does_not_misclassify_a_project_enum() {
     let targets = callee_files(tmp.path(), "b");
     assert!(
         targets.iter().any(|(p, _)| p.ends_with("proj.rs")),
+        "{targets:?}"
+    );
+}
+
+#[test]
+fn rust_local_std_import_does_not_retype_a_sibling_functions_project_enum() {
+    // Regression: a `use` inside `a` typed the project `Component` used
+    // in `b` as `std::path::PrefixComponent`, so `p.kind()` was refused
+    // and the edge disappeared. The import is visible only in `a`.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/lib.rs",
+        b"pub enum Component { Prefix(Thing) }\npub struct Thing;\n\
+          impl Thing { pub fn kind(&self) -> u8 { 1 } }\n\
+          pub fn a() {\n    use std::path::Component;\n    let _c: Component;\n}\n\
+          pub fn b(c: Component) -> u8 {\n    match c { Component::Prefix(p) => p.kind() }\n}\n",
+    );
+    let targets = callee_files(tmp.path(), "b");
+    assert!(
+        targets.iter().any(|(p, _)| p.ends_with("src/lib.rs")),
         "{targets:?}"
     );
 }
