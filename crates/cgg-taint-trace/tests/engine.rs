@@ -2725,6 +2725,24 @@ fn javascript_nested_body_does_not_steal_outer_calls() {
 }
 
 #[test]
+fn javascript_top_level_assignment_reaches_only_the_tainted_sink() {
+    let report = analyze_javascript_fixture(
+        "js",
+        "function source() {}\nfunction sink(x) {}\nconst x = source();\nsink(x);\nsink('clean');",
+    );
+    assert!(
+        report.stats.complete && report.stats.converged,
+        "{report:#?}"
+    );
+    let [finding] = report.findings.as_slice() else {
+        panic!("expected only the module-body flow: {report:#?}");
+    };
+    assert!(finding.callable.ends_with(".$toplevel"));
+    assert_eq!(finding.line, 4);
+    assert_eq!(finding.trace.first().unwrap().line, 3);
+}
+
+#[test]
 fn javascript_unrepresented_callback_is_not_a_complete_negative() {
     let report = analyze_javascript_fixture(
         "js",
