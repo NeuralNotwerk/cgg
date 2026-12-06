@@ -34,7 +34,9 @@ otherwise change the default graph.
   annotations and `as` assertions. Syntax outside the set is disclosed rather
   than assumed absent: per file, one unsupported runtime node makes the
   report `complete: false` with a lossy `unsupported_construct` truncation
-  row while supported paths keep flowing. Disclosure covers classes, `this`,
+  row. A parsed function body absent from the graph marks the report
+  incomplete with `missing_graph_callable` instead of silently returning clean.
+  Supported paths keep flowing. Disclosure covers classes, `this`,
   `super`, `new`, imports, destructuring, spread, computed members, `switch`,
   loops, `try`, async, generators, JSX/TSX, interface dispatch and accessors.
   The runtime kind set is closed, so an unclassified node discloses. Type-only

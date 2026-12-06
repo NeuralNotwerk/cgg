@@ -44,7 +44,7 @@ pub(super) fn lower(node: Node<'_>) -> Kind {
         "subscript_expression" => Kind::Index,
         "call_expression" | "new_expression" => Kind::Call,
         "string" | "template_string" => Kind::String,
-        "binary_expression" | "unary_expression" | "ternary_expression" => Kind::Binary,
+        "binary_expression" => Kind::Binary,
         "arrow_function" | "function_expression" | "function" | "generator_function" => {
             Kind::Closure
         }
@@ -54,7 +54,8 @@ pub(super) fn lower(node: Node<'_>) -> Kind {
         "rest_pattern" | "spread_element" => Kind::Spread,
         "yield_expression" => Kind::Yield,
         "await_expression" => Kind::Await,
-        "parenthesized_expression"
+        "unary_expression"
+        | "parenthesized_expression"
         | "required_parameter"
         | "optional_parameter"
         | "type_assertion"
@@ -210,7 +211,6 @@ pub(super) fn support(kind: &str) -> Support {
         | "escape_sequence"
         | "binary_expression"
         | "unary_expression"
-        | "ternary_expression"
         | "arrow_function"
         | "function_expression"
         | "function"

@@ -103,6 +103,7 @@ pub(super) enum Cap {
     MutationsWidened,
     /// Runtime syntax outside the bounded JavaScript family frontend.
     UnsupportedConstruct,
+    MissingGraphCallable,
 }
 
 /// How a path left a statement before its end.
@@ -141,9 +142,10 @@ pub(super) const CAPS: [(&str, bool); CAP_COUNT] = [
     ("hits_widened", false),
     ("mutations_widened", false),
     ("unsupported_construct", true),
+    ("missing_graph_callable", true),
 ];
 
-const CAP_COUNT: usize = 18;
+const CAP_COUNT: usize = 19;
 
 thread_local! {
     // The engine is single-threaded; one run owns its thread from reset to take.

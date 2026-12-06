@@ -2574,6 +2574,39 @@ function drive() {
 }
 
 #[test]
+fn javascript_nested_body_does_not_steal_outer_calls() {
+    let report = analyze_javascript_fixture(
+        "js",
+        "function source() {} function sink(x) {}\n\
+         function outer() {\n\
+           if (!sink(source())) { return; }\n\
+           const inner = () => 0;\n\
+         }",
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|hit| hit.line == 3 && hit.callable.ends_with("outer")),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn javascript_unrepresented_callback_is_not_a_complete_negative() {
+    let report = analyze_javascript_fixture(
+        "js",
+        "unknownRegistrar(function () { sink(source()); });",
+    );
+    assert!(report.findings.is_empty(), "{report:#?}");
+    assert!(
+        report.stats.converged && !report.stats.complete,
+        "{report:#?}"
+    );
+    assert!(again(&report, "missing_graph_callable"), "{report:#?}");
+}
+
+#[test]
 fn javascript_unsupported_sibling_discloses_and_keeps_the_supported_neighbour() {
     let report = analyze_javascript_fixture(
         "js",
