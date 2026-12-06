@@ -24,10 +24,33 @@ use tree_sitter::Node;
 
 use super::{
     Decorator, Function, MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec,
-    ParsedFile, Port, SanitizerSelector, Selector, TaintFinding, TaintStep, access_key,
+    AnalysisLanguage, ParsedFile, Port, SanitizerSelector, Selector, TaintFinding, TaintModel,
+    TaintStep, access_key,
     EdgeEntry, EdgeRole, access_root_and_suffix, call_targets, exact_node, first_named,
     param_specs, reference_targets, signature_specs, site_claimed, site_silent,
 };
+
+const PYTHON_LANGUAGE: u8 = 1 << 0;
+const JAVASCRIPT_LANGUAGE: u8 = 1 << 1;
+const TYPESCRIPT_LANGUAGE: u8 = 1 << 2;
+const ALL_LANGUAGES: u8 = PYTHON_LANGUAGE | JAVASCRIPT_LANGUAGE | TYPESCRIPT_LANGUAGE;
+
+fn language_mask(languages: &[String]) -> Result<u8> {
+    if languages.is_empty() {
+        return Ok(ALL_LANGUAGES);
+    }
+    let mut mask = 0;
+    for language in languages {
+        let bit = AnalysisLanguage::from_id(language)
+            .map(AnalysisLanguage::bit)
+            .ok_or_else(|| anyhow::anyhow!("unsupported model language {language:?}"))?;
+        if mask & bit != 0 {
+            bail!("duplicate model language {language:?}");
+        }
+        mask |= bit;
+    }
+    Ok(mask)
+}
 
 const MAX_LABELS: usize = 96;
 const MAX_FIELDS: usize = 48;
@@ -132,9 +155,12 @@ struct RuleFile {
     /// them: a label of a rule that does not expect a transform dies there.
     #[serde(default)]
     transforms: Vec<String>,
-    /// Taint-in-taint-out models applied at matching call sites.
+    /// Legacy taint-in-taint-out models without provenance or language scope.
     #[serde(default)]
     tito: Vec<TitoSpec>,
+    /// Provenance-bearing TITO models and neutral overrides.
+    #[serde(default)]
+    models: Vec<ModelSpec>,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +168,34 @@ struct RuleFile {
 struct TitoSpec {
     selector: String,
     to: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModelKind {
+    Tito,
+    Neutral,
+}
+
+impl ModelKind {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Tito => "tito",
+            Self::Neutral => "neutral",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelSpec {
+    kind: ModelKind,
+    selector: String,
+    #[serde(default)]
+    to: Option<String>,
+    provenance: String,
+    #[serde(default)]
+    languages: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -206,6 +260,12 @@ struct Rule {
     combined: bool,
 }
 
+struct TitoModel {
+    selector: Selector,
+    to: Port,
+    languages: u8,
+}
+
 /// Every selector of every rule, deduplicated by its raw text so a selector
 /// shared by many rules is matched once per call site.
 pub(super) struct RuleSet {
@@ -216,7 +276,8 @@ pub(super) struct RuleSet {
     transforms: Vec<Regex>,
     /// Declared taint-in-taint-out models: taint at the selector's port
     /// reaches the `to` port (the return value or an updated argument).
-    tito: Vec<(Selector, Port)>,
+    tito: Vec<TitoModel>,
+    catalog: Vec<TaintModel>,
 }
 
 impl RuleSet {
@@ -229,6 +290,7 @@ impl RuleSet {
         let mut specs = Vec::new();
         let mut extra_transforms = Vec::new();
         let mut tito_specs = Vec::new();
+        let mut model_specs = Vec::new();
         // `crate::trace` already rejected half-specified single rules.
         if !sources.is_empty() {
             specs.push(RuleSpec {
@@ -250,6 +312,7 @@ impl RuleSet {
             specs.extend(file.rules);
             extra_transforms = file.transforms;
             tito_specs = file.tito;
+            model_specs = file.models;
         }
         if specs.is_empty() {
             bail!("taint analysis was invoked without selectors");
@@ -265,12 +328,62 @@ impl RuleSet {
             sanitizers: Vec::new(),
             transforms: Vec::new(),
             tito: Vec::new(),
+            catalog: Vec::new(),
         };
         for spec in tito_specs {
             let Some(to) = super::parse_port(&spec.to) else {
                 bail!("invalid taint-in-taint-out port {:?}", spec.to);
             };
-            set.tito.push((Selector::parse(&spec.selector, false)?, to));
+            set.tito.push(TitoModel {
+                selector: Selector::parse(&spec.selector, false)?,
+                to,
+                languages: ALL_LANGUAGES,
+            });
+        }
+        let mut neutral = Vec::new();
+        for spec in model_specs {
+            if spec.provenance.trim().is_empty() {
+                bail!("model {:?} needs non-empty provenance", spec.selector);
+            }
+            let languages = language_mask(&spec.languages)?;
+            let parsed_to = match spec.to.as_deref() {
+                Some(raw) => Some(
+                    super::parse_port(raw)
+                        .ok_or_else(|| anyhow::anyhow!("invalid model port {raw:?}"))?,
+                ),
+                None => None,
+            };
+            let selector = Selector::parse(&spec.selector, false)?;
+            set.catalog.push(TaintModel {
+                kind: spec.kind.id(),
+                selector: spec.selector.clone(),
+                to: spec.to.clone(),
+                languages: spec.languages.clone(),
+            });
+            match spec.kind {
+                ModelKind::Tito => {
+                    let Some(to) = parsed_to else {
+                        bail!("TITO model {:?} needs a `to` port", spec.selector);
+                    };
+                    set.tito.push(TitoModel {
+                        selector,
+                        to,
+                        languages,
+                    });
+                }
+                ModelKind::Neutral => {
+                    neutral.push((selector.raw, parsed_to, languages));
+                }
+            }
+        }
+        for model in &mut set.tito {
+            for (selector, to, languages) in &neutral {
+                if model.selector.raw == *selector
+                    && to.as_ref().is_none_or(|to| *to == model.to)
+                {
+                    model.languages &= !languages;
+                }
+            }
         }
         let mut source_index = HashMap::new();
         let mut sink_index = HashMap::new();
@@ -384,6 +497,10 @@ impl RuleSet {
             bail!("too many distinct taint selectors");
         }
         Ok(set)
+    }
+
+    pub(super) fn model_catalog(&self) -> Vec<TaintModel> {
+        self.catalog.clone()
     }
 
     pub(super) fn is_sink_callable(&self, name: &str) -> bool {
@@ -6209,12 +6326,10 @@ impl<'e, 'a> Frame<'e, 'a> {
             .transforms
             .iter()
             .position(|pattern| names.iter().any(|name| pattern.is_match(name)));
-        let modeled = self
-            .e
-            .rules
-            .tito
-            .iter()
-            .any(|(selector, _)| selector.matches(name_refs()));
+        let language = self.file.language.bit();
+        let modeled = self.e.rules.tito.iter().any(|model| {
+            model.languages & language != 0 && model.selector.matches(name_refs())
+        });
         let mut result = if let Some(transform) = transform {
             let mut value = Value::from_taint(args.all_taint());
             value.taint.union(&callee_value.all());
@@ -6332,12 +6447,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         result: &mut Value,
         line: u32,
     ) {
-        for (selector, to) in &self.e.rules.tito {
-            if !selector.matches(names.iter().map(String::as_str)) {
+        let language = self.file.language.bit();
+        for model in &self.e.rules.tito {
+            if model.languages & language == 0
+                || !model.selector.matches(names.iter().map(String::as_str))
+            {
                 continue;
             }
             let mut taint = Taint::default();
-            for position in self.port_positions(&selector.port, args, plans) {
+            for position in self.port_positions(&model.selector.port, args, plans) {
                 if let Some(arg) = args.at(position) {
                     taint.union(&arg.value.all());
                 }
@@ -6345,11 +6463,11 @@ impl<'e, 'a> Frame<'e, 'a> {
             if taint.is_empty() {
                 continue;
             }
-            if *to == Port::Return {
+            if model.to == Port::Return {
                 result.taint.union(&taint);
                 continue;
             }
-            if matches!(to, Port::Name(name) if name == "self")
+            if matches!(&model.to, Port::Name(name) if name == "self")
                 && plans
                     .iter()
                     .any(|plan| matches!(plan.bind, Bind::Constructor(_)))
@@ -6358,7 +6476,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 result.taint.union(&taint);
                 continue;
             }
-            for position in self.port_positions(to, args, plans) {
+            for position in self.port_positions(&model.to, args, plans) {
                 if let Some(key) = args.at(position).and_then(|arg| arg.key.clone()) {
                     self.bind_key(&key, Value::from_taint(taint.clone()), line, false);
                 }

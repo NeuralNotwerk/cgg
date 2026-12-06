@@ -35,6 +35,17 @@ otherwise change the default graph.
   path variable; a poisoned registrar argument used to enter the callback;
   a dynamic declaration fan-out used to run as a call.
 
+### Added
+
+- **`cgg-taint-trace` model catalogs with provenance and language scope.** A
+  rules file may carry `models`: `tito` rows move taint from an input port to
+  `to`, `neutral` rows cancel a matching selector/port, and both require
+  non-empty `provenance` and an optional `languages` scope
+  (`python`/`javascript`/`typescript`; empty = all, unknown or repeated ids
+  error). Neutral rows cancel matching legacy `tito` rows too. Legacy
+  dedupe and duplicate-id behavior is unchanged; the strict validation is
+  new-shape only. The report's `models` array echoes the active catalog.
+
 ## [0.16.0] - 2026-12-04
 
 A new tool beside cgg: `cgg-taint-trace` traces Python values from
