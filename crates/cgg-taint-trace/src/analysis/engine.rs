@@ -24,11 +24,11 @@ use serde::Deserialize;
 use tree_sitter::Node;
 
 use super::{
-    Decorator, Function, MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec,
-    AnalysisLanguage, EdgeEntry, EdgeRole, ParsedFile, Port, SanitizerSelector, Selector,
-    TaintFinding, TaintModel, TaintStep, access_key, access_root_and_suffix, call_targets,
-    exact_node, first_named, flow::Kind as FlowKind, param_specs, python, reference_targets,
-    signature_specs, site_claimed, site_silent,
+    AnalysisLanguage, Decorator, EdgeEntry, EdgeRole, Function, MAX_DYNAMIC_TARGETS,
+    MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port, SanitizerSelector, Selector,
+    TaintFinding, TaintModel, TaintStep, access_key, access_root_and_suffix,
+    call_targets, exact_node, first_named, flow::Kind as FlowKind, param_specs, python,
+    reference_targets, signature_specs, site_claimed, site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -7511,7 +7511,15 @@ impl<'e, 'a> Frame<'e, 'a> {
                     receiver: None,
                     ..args.clone()
                 };
-                self.invoke_budgeted(&plan.callee, None, &plain, line, site, entries, ambiguous)
+                self.invoke_budgeted(
+                    &plan.callee,
+                    None,
+                    &plain,
+                    line,
+                    site,
+                    entries,
+                    ambiguous,
+                )
             }
         }
     }

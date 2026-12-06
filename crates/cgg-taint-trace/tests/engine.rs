@@ -278,12 +278,7 @@ fn a_source_wildcard_skips_only_a_method_receiver() {
         .iter()
         .map(|finding| finding.line as usize)
         .collect();
-    for text in [
-        "sink(value)",
-        "sink(item)",
-        "sink(text)",
-        "sink(stream)",
-    ] {
+    for text in ["sink(value)", "sink(item)", "sink(text)", "sink(stream)"] {
         assert!(lines.contains(&line_of(text)), "{lines:?}");
     }
     assert!(!lines.contains(&line_of("sink(self)")), "{lines:?}");
@@ -321,9 +316,18 @@ fn public_excludes_test_entries_but_not_a_testish_name() {
         .iter()
         .map(|finding| finding.callable.clone())
         .collect();
-    assert!(callables.iter().any(|name| name.ends_with("testable")), "{callables:?}");
-    assert!(!callables.iter().any(|name| name.ends_with("test_helper")), "{callables:?}");
-    assert!(!callables.iter().any(|name| name.ends_with("test_entry")), "{callables:?}");
+    assert!(
+        callables.iter().any(|name| name.ends_with("testable")),
+        "{callables:?}"
+    );
+    assert!(
+        !callables.iter().any(|name| name.ends_with("test_helper")),
+        "{callables:?}"
+    );
+    assert!(
+        !callables.iter().any(|name| name.ends_with("test_entry")),
+        "{callables:?}"
+    );
 }
 
 #[test]
@@ -1470,7 +1474,10 @@ fn findings_of<'r>(
         .collect()
 }
 
-fn analyze_rules_checked(body: &str, rules: &str) -> anyhow::Result<cgg_taint_trace::TaintReport> {
+fn analyze_rules_checked(
+    body: &str,
+    rules: &str,
+) -> anyhow::Result<cgg_taint_trace::TaintReport> {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("app.py"), body).unwrap();
     let rules_path = dir.path().join("rules.json");
@@ -1591,23 +1598,39 @@ fn a_foreign_language_row_is_inert_here() {
 fn catalog_validation_names_its_input() {
     let cases = [
         // Unknown language.
-        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
-              "provenance": "x", "languages": ["rust"]}]"##, "unsupported model language"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "x", "languages": ["rust"]}]"##,
+            "unsupported model language",
+        ),
         // Duplicate language.
-        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
-              "provenance": "x", "languages": ["python", "python"]}]"##, "duplicate model language"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "x", "languages": ["python", "python"]}]"##,
+            "duplicate model language",
+        ),
         // Empty provenance.
-        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
-              "provenance": "  "}]"##, "needs non-empty provenance"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "  "}]"##,
+            "needs non-empty provenance",
+        ),
         // TITO without a destination.
-        (r##"[{"kind": "tito", "selector": "fill$@#1",
-              "provenance": "x"}]"##, "needs a `to` port"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1",
+              "provenance": "x"}]"##,
+            "needs a `to` port",
+        ),
         // Malformed destination.
-        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#",
-              "provenance": "x"}]"##, "invalid model port"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#",
+              "provenance": "x"}]"##,
+            "invalid model port",
+        ),
     ];
     for (models, expected) in cases {
-        let Err(err) = analyze_rules_checked(FILL_BODY, &catalog_rules(models, "")) else {
+        let Err(err) = analyze_rules_checked(FILL_BODY, &catalog_rules(models, ""))
+        else {
             panic!("{models} must be rejected");
         };
         assert!(err.to_string().contains(expected), "{models}: {err}");
@@ -1630,7 +1653,6 @@ fn legacy_tito_rows_still_apply() {
     assert!(report.models.is_empty());
     assert_eq!(report.findings[0].provenance, None);
 }
-
 
 #[test]
 fn rules_file_reports_by_rule_and_requires_transforms_in_order() {
