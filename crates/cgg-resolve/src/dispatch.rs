@@ -170,15 +170,158 @@ pub(crate) const CLASS_RECORDS_ARE_EXACT: &[&str] = &["java", "csharp"];
 /// whose edges only ever mark code live.
 pub(crate) struct ClassHierarchy {
     /// (language, class) -> bases, filtered of trivial roots, sorted.
+    /// Keyed by the bare class name: the form dead-code and the
+    /// non-Java inheritance languages use.
     bases: HashMap<(String, String), Vec<String>>,
     /// (language, class) for every class declared in the tree: a class
     /// record, or the owner of a method definition.
     declared: std::collections::HashSet<(String, String)>,
+    /// Java only: (language, package-qualified class) -> bases resolved
+    /// to package-qualified class names. A simple base is resolved
+    /// through the declaring file's package and imports; two unrelated
+    /// `Shape` hierarchies in different packages therefore stay apart.
+    java_bases: HashMap<(String, String), Vec<String>>,
+    /// Java anonymous-class methods: (file, def start byte) -> the
+    /// resolved base the anonymous body names. The enclosing class does
+    /// not have that base, so it cannot come from the class record.
+    java_anon_bases: HashMap<(cgg_core::ids::FileId, u32), Vec<String>>,
     /// Memoized [`ClassHierarchy::ancestors`]: dead-code asks for the same
     /// class's chain once per finding and per unresolved site.
     /// Keyed language → class, so a hit allocates nothing.
     #[allow(clippy::type_complexity)]
     memo: std::cell::RefCell<HashMap<String, HashMap<String, std::rc::Rc<Vec<String>>>>>,
+    /// Memoized [`ClassHierarchy::qualified_ancestors`], keyed like
+    /// `memo` on the package-qualified class.
+    #[allow(clippy::type_complexity)]
+    java_memo:
+        std::cell::RefCell<HashMap<String, HashMap<String, std::rc::Rc<Vec<String>>>>>,
+}
+
+/// The name context of one Java file, for resolving a base as written:
+/// its package and the single-type imports that can name one elsewhere.
+struct JavaNames {
+    package: String,
+    /// Simple name -> package-qualified type (`import a.b.C;` -> `C`).
+    imports: HashMap<String, String>,
+    /// Packages an on-demand import exposes (`import a.b.*;`).
+    wildcards: Vec<String>,
+}
+
+impl JavaNames {
+    fn of(f: &FileFacts) -> Self {
+        let package = f.packages.first().cloned().unwrap_or_default();
+        let mut imports = HashMap::new();
+        let mut wildcards = Vec::new();
+        for imp in &f.imports {
+            if imp.kind != "import" {
+                // `import static …` names members, not types.
+                continue;
+            }
+            let path = imp.path.trim();
+            match path.strip_suffix(".*") {
+                Some(pkg) if !pkg.is_empty() => wildcards.push(pkg.to_string()),
+                _ => {
+                    let alias = if imp.alias.is_empty() {
+                        path.rsplit('.').next().unwrap_or("").to_string()
+                    } else {
+                        imp.alias.clone()
+                    };
+                    if !alias.is_empty() && !path.is_empty() {
+                        imports.insert(alias, path.to_string());
+                    }
+                }
+            }
+        }
+        JavaNames {
+            package,
+            imports,
+            wildcards,
+        }
+    }
+}
+
+/// The package-qualified form of `qn` without type arguments or array
+/// brackets.
+fn clean_qualified(qn: &str) -> Option<String> {
+    let q = qn.split(['<', '[']).next().unwrap_or(qn).trim();
+    if q.is_empty() || !looks_like_type(type_stem(q)) {
+        return None;
+    }
+    Some(q.to_string())
+}
+
+/// Enclosing scopes of a qualified owner, longest first: `a.B.C` yields
+/// `a.B`, then `a`.
+fn enclosing_scopes(qn: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for (i, _) in qn.match_indices('.').rev() {
+        out.push(&qn[..i]);
+    }
+    out
+}
+
+/// Resolve a Java base type as written in `owner`'s file.
+///
+/// Only forms whose meaning the source settles are resolved: a nested
+/// type of an enclosing scope, a single-type import, a type of the same
+/// package, or one of a sole on-demand import that declares it. An
+/// unqualified base naming nothing in view stays unresolved, so it
+/// cannot bind to a same-named class in an unrelated package.
+fn resolve_java_base(
+    name: &str,
+    owner: &str,
+    names: &JavaNames,
+    declared: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let raw = name.split(['<', '[']).next().unwrap_or(name).trim();
+    if raw.is_empty() {
+        return None;
+    }
+    // Enclosing *types* shadow imports; the package scope comes later.
+    for scope in enclosing_scopes(owner)
+        .into_iter()
+        .filter(|s| *s != names.package)
+    {
+        let q = format!("{scope}.{raw}");
+        if declared.contains(&q) {
+            return Some(q);
+        }
+    }
+    // The same package (the default one adds no prefix at all).
+    let same_package = |name: &str| {
+        if names.package.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}.{}", names.package, name)
+        }
+    };
+    if raw.contains('.') {
+        let q = same_package(raw);
+        if declared.contains(&q) {
+            return Some(q);
+        }
+        // Already qualified: meaningful whether or not the tree holds it.
+        return Some(raw.to_string());
+    }
+    // A single-type import shadows a same-package type of that name.
+    if let Some(q) = names.imports.get(raw) {
+        return Some(q.clone());
+    }
+    let q = same_package(raw);
+    if declared.contains(&q) {
+        return Some(q);
+    }
+    let mut hits = names
+        .wildcards
+        .iter()
+        .map(|pkg| format!("{pkg}.{raw}"))
+        .filter(|q| declared.contains(q));
+    let first = hits.next()?;
+    // Two on-demand imports that both declare the name are ambiguous.
+    if hits.next().is_some() {
+        return None;
+    }
+    Some(first)
 }
 
 impl ClassHierarchy {
@@ -186,6 +329,9 @@ impl ClassHierarchy {
         let mut bases: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut declared: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
+        let mut java_bases: HashMap<(String, String), Vec<String>> = HashMap::new();
+        let mut java_anon_bases: HashMap<(cgg_core::ids::FileId, u32), Vec<String>> =
+            HashMap::new();
         let mut add = |lang: &str, owner: &str, list: &[String]| {
             let slot = bases
                 .entry((lang.to_string(), owner.to_string()))
@@ -197,45 +343,126 @@ impl ClassHierarchy {
                 }
             }
         };
+        // Every package-qualified class name the tree declares, for the
+        // Java resolution below. Collected first so an on-demand import
+        // can be checked against it in either file order.
+        let mut java_known: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for f in facts {
+            if f.language != "java" {
+                continue;
+            }
+            for c in &f.classes {
+                if let Some(q) = clean_qualified(&c.class_qn) {
+                    java_known.insert(q);
+                }
+            }
+            for d in &f.definitions {
+                if let Some(q) = crate::names::split_last_segment(&d.qualified_name)
+                    .and_then(|(prefix, _)| clean_qualified(prefix))
+                {
+                    java_known.insert(q);
+                }
+            }
+        }
         for f in facts {
             if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
                 continue;
             }
+            let java = f.language == "java";
+            let names = java.then(|| JavaNames::of(f));
+            let mut add_java = |owner: &str, list: &[String]| {
+                let Some(names) = names.as_ref() else { return };
+                let slot = java_bases
+                    .entry((f.language.clone(), owner.to_string()))
+                    .or_default();
+                for b in list {
+                    let Some(q) = resolve_java_base(b, owner, names, &java_known) else {
+                        continue;
+                    };
+                    if is_inheritable_base(type_stem(&q))
+                        && q != owner
+                        && !slot.iter().any(|x| x == &q)
+                    {
+                        slot.push(q);
+                    }
+                }
+            };
             // Every class the plugin saw, including `class Middle(Base):
             // pass`. A bodiless class has no method record, so seeding
             // from definitions alone would end the chain at it and
             // `Leaf.run` would never link to `Base.run`.
             for c in &f.classes {
-                let name = type_stem(&c.class_qn);
+                let Some(qualified) = clean_qualified(&c.class_qn) else {
+                    continue;
+                };
+                if !looks_like_type(type_stem(&qualified)) {
+                    continue;
+                }
+                let name = type_stem(&qualified).to_string();
+                declared.insert((f.language.clone(), name));
+                add(&f.language, type_stem(&qualified), &c.base_types);
+                if java {
+                    add_java(&qualified, &c.base_types);
+                }
+            }
+            for d in &f.definitions {
+                let owner = if java {
+                    crate::names::split_last_segment(&d.qualified_name)
+                        .and_then(|(prefix, _)| clean_qualified(prefix))
+                } else {
+                    owner_from_qn(&d.qualified_name).map(|o| type_stem(o).to_string())
+                };
+                let Some(qualified) = owner else {
+                    continue;
+                };
+                let name = type_stem(&qualified);
                 if !looks_like_type(name) {
                     continue;
                 }
                 declared.insert((f.language.clone(), name.to_string()));
-                add(&f.language, name, &c.base_types);
-            }
-            for d in &f.definitions {
-                let Some(owner) = owner_from_qn(&d.qualified_name) else {
-                    continue;
-                };
-                let owner = type_stem(owner);
-                if !looks_like_type(owner) {
+                if java {
+                    java_bases
+                        .entry((f.language.clone(), qualified.clone()))
+                        .or_default();
+                }
+                if d.base_types.is_empty() {
                     continue;
                 }
-                declared.insert((f.language.clone(), owner.to_string()));
-                if !d.base_types.is_empty()
-                    && !CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str())
-                {
-                    add(&f.language, owner, &d.base_types);
+                if CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str()) {
+                    // A Java anonymous body's own base: keep it on the
+                    // method, resolved, rather than on its enclosing class.
+                    if let Some(names) = names.as_ref() {
+                        let resolved: Vec<String> = d
+                            .base_types
+                            .iter()
+                            .filter_map(|b| {
+                                resolve_java_base(b, &qualified, names, &java_known)
+                            })
+                            .collect();
+                        if !resolved.is_empty() {
+                            java_anon_bases.insert((f.file, d.start_byte), resolved);
+                        }
+                    }
+                } else {
+                    add(&f.language, name, &d.base_types);
                 }
             }
         }
         for v in bases.values_mut() {
             v.sort();
         }
+        for v in java_bases.values_mut() {
+            v.sort();
+        }
+
         ClassHierarchy {
             bases,
             declared,
+            java_bases,
+            java_anon_bases,
             memo: Default::default(),
+            java_memo: Default::default(),
         }
     }
 
@@ -260,10 +487,70 @@ impl ClassHierarchy {
         v
     }
 
+    /// Like [`ClassHierarchy::ancestors`] but over the package-qualified
+    /// Java hierarchy: `owner` is a package-qualified class and the
+    /// result is package-qualified ancestors. Unresolved bases of the
+    /// owner are already absent from the chain.
+    pub(crate) fn qualified_ancestors(
+        &self,
+        language: &str,
+        owner: &str,
+    ) -> std::rc::Rc<Vec<String>> {
+        if let Some(v) = self
+            .java_memo
+            .borrow()
+            .get(language)
+            .and_then(|m| m.get(owner))
+        {
+            return v.clone();
+        }
+        let mut v = walk_bases(language, owner, &self.java_bases);
+        v.retain(|a| a != owner);
+        let v = std::rc::Rc::new(v);
+        self.java_memo
+            .borrow_mut()
+            .entry(language.to_string())
+            .or_default()
+            .insert(owner.to_string(), v.clone());
+        v
+    }
+
+    /// The resolved bases of a Java anonymous class body at `(file,
+    /// start)`, plus their own ancestors. Empty for a named class's
+    /// methods, whose bases the owner already carries.
+    pub(crate) fn anonymous_bases(
+        &self,
+        file: cgg_core::ids::FileId,
+        start: u32,
+    ) -> Vec<String> {
+        let Some(bases) = self.java_anon_bases.get(&(file, start)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for b in bases {
+            if !out.contains(b) {
+                out.push(b.clone());
+            }
+            for a in self.qualified_ancestors("java", b).iter() {
+                if !out.contains(a) {
+                    out.push(a.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// Whether the tree declares a class of this name.
     pub(crate) fn declares(&self, language: &str, class: &str) -> bool {
         self.declared
             .contains(&(language.to_string(), class.to_string()))
+    }
+
+    /// Whether the tree declares this package-qualified Java class.
+    /// Every declared class holds a `java_bases` entry, bases or not.
+    pub(crate) fn declares_qualified(&self, language: &str, class: &str) -> bool {
+        self.java_bases
+            .contains_key(&(language.to_string(), class.to_string()))
     }
 
     /// (language, base) -> the classes naming it as a base, sorted.
@@ -311,13 +598,19 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             continue;
         }
         by_span.insert((c.file, c.start_byte), c.id);
-        if let Some(owner) = owner_from_qn(&c.qualified_name) {
+        // Java keeps the package: two unrelated `Shape`s are two owners.
+        // `owner_from_qn` reduces to the bare segment, so the qualified
+        // prefix is read directly instead. Other languages stay on the
+        // bare name, as before.
+        let owner = if c.language == "java" {
+            crate::names::split_last_segment(&c.qualified_name)
+                .and_then(|(prefix, _)| clean_qualified(prefix))
+        } else {
+            owner_from_qn(&c.qualified_name).map(|o| type_stem(o).to_string())
+        };
+        if let Some(owner) = owner {
             by_owner_method
-                .entry((
-                    c.language.clone(),
-                    type_stem(owner).to_string(),
-                    c.simple_name.clone(),
-                ))
+                .entry((c.language.clone(), owner, c.simple_name.clone()))
                 .or_default()
                 .push(c.id);
         }
@@ -331,6 +624,7 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
             continue;
         }
+        let java = f.language == "java";
         for d in &f.definitions {
             if !is_override_candidate(&f.language, d) {
                 continue;
@@ -338,27 +632,47 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             let Some(&child) = by_span.get(&(f.file, d.start_byte)) else {
                 continue;
             };
-            let Some(owner) = owner_from_qn(&d.qualified_name) else {
+            let owner = if java {
+                crate::names::split_last_segment(&d.qualified_name)
+                    .and_then(|(prefix, _)| clean_qualified(prefix))
+            } else {
+                owner_from_qn(&d.qualified_name).map(|o| type_stem(o).to_string())
+            };
+            let Some(owner) = owner else {
                 continue;
             };
             // The class's ancestors, plus — for a Java anonymous class
             // body — the anonymous class's base and its ancestors.
-            let mut up: Vec<String> =
-                hierarchy.ancestors(&f.language, type_stem(owner)).to_vec();
-            for b in &d.base_types {
-                let b = type_stem(b);
-                if !is_inheritable_base(b) || b == type_stem(owner) {
-                    continue;
-                }
-                for a in std::iter::once(b.to_string())
-                    .chain(hierarchy.ancestors(&f.language, b).iter().cloned())
-                {
+            let mut up: Vec<String> = if java {
+                hierarchy.qualified_ancestors(&f.language, &owner).to_vec()
+            } else {
+                hierarchy.ancestors(&f.language, &owner).to_vec()
+            };
+            if java {
+                for a in hierarchy.anonymous_bases(f.file, d.start_byte) {
                     if !up.contains(&a) {
                         up.push(a);
                     }
                 }
+            } else {
+                for b in &d.base_types {
+                    let b = type_stem(b);
+                    if !is_inheritable_base(b) || b == type_stem(&owner) {
+                        continue;
+                    }
+                    for a in std::iter::once(b.to_string())
+                        .chain(hierarchy.ancestors(&f.language, b).iter().cloned())
+                    {
+                        if !up.contains(&a) {
+                            up.push(a);
+                        }
+                    }
+                }
             }
             for ancestor in up {
+                if java && !hierarchy.declares_qualified(&f.language, &ancestor) {
+                    continue;
+                }
                 let Some(parents) = by_owner_method.get(&(
                     f.language.clone(),
                     ancestor.clone(),
@@ -732,6 +1046,9 @@ mod tests {
 
     fn lang_facts(lang: &str, defs: Vec<DefRecord>) -> FileFacts {
         let mut f = FileFacts::new(FileId::new(0), std::path::PathBuf::from("x"), lang);
+        if lang == "java" {
+            f.packages.push("p".into());
+        }
         f.definitions = defs;
         f
     }
@@ -742,7 +1059,7 @@ mod tests {
         g.add_callable(lang_node(0, "java", "p.Shape.draw", 10));
         g.add_callable(lang_node(1, "java", "p.Square.draw", 40));
         g.add_callable(lang_node(2, "java", "p.Other.draw", 70));
-        let f = lang_facts(
+        let mut f = lang_facts(
             "java",
             vec![
                 py_def("draw", "p.Shape.draw", 10, &[]),
@@ -751,6 +1068,13 @@ mod tests {
                 py_def("draw", "p.Other.draw", 70, &[]),
             ],
         );
+        for (qn, bases) in [
+            ("p.Shape", &[][..]),
+            ("p.Square", &["Shape"][..]),
+            ("p.Other", &[][..]),
+        ] {
+            java_class(&mut f, qn, bases);
+        }
         let edges = inheritance_fanout(&g, &[f]);
         assert_eq!(edges.len(), 1, "{edges:?}");
         assert_eq!(
@@ -771,6 +1095,9 @@ mod tests {
                 py_def("get", "p.Leaf.get", 40, &["Middle"]),
             ],
         );
+        for (qn, bases) in [("p.Base", &[][..]), ("p.Leaf", &["Middle"][..])] {
+            java_class(&mut f, qn, bases);
+        }
         f.classes.push(cgg_core::ClassDecl {
             class_qn: "p.Middle".into(),
             base_types: vec!["Base".into()],
@@ -846,5 +1173,308 @@ mod tests {
         assert!(!h.declares("java", "Handler"));
         // A class naming itself terminates and is not its own ancestor.
         assert!(h.ancestors("java", "Loop").is_empty());
+    }
+
+    // ---- Java: package-qualified identity (C1) ----
+
+    fn java_file(file: u32, pkg: &str, path: &str) -> FileFacts {
+        let mut f =
+            FileFacts::new(FileId::new(file), std::path::PathBuf::from(path), "java");
+        if !pkg.is_empty() {
+            f.packages.push(pkg.into());
+        }
+        f
+    }
+
+    fn java_def(
+        simple: &str,
+        qn: &str,
+        start: u32,
+        bases: &[&str],
+        sig: &str,
+    ) -> DefRecord {
+        let mut d = py_def(simple, qn, start, bases);
+        d.signature_hint = sig.into();
+        d
+    }
+
+    fn java_class(f: &mut FileFacts, qn: &str, bases: &[&str]) {
+        f.classes.push(cgg_core::ClassDecl {
+            class_qn: qn.into(),
+            base_types: bases.iter().map(|s| s.to_string()).collect(),
+            line: 1,
+        });
+    }
+
+    fn java_node(id: u32, qn: &str, start: u32, sig: &str) -> CallableNode {
+        java_node_in(0, id, qn, start, sig)
+    }
+
+    fn java_node_in(file: u32, id: u32, qn: &str, start: u32, sig: &str) -> CallableNode {
+        let mut n = lang_node(id, "java", qn, start);
+        n.file = FileId::new(file);
+        n.signature_hint = sig.into();
+        n
+    }
+
+    fn edge_pairs(edges: &[CallEdge]) -> Vec<(u64, u64)> {
+        edges
+            .iter()
+            .map(|e| (e.src.as_u64(), e.dst.as_u64()))
+            .collect()
+    }
+
+    #[test]
+    fn java_same_named_classes_in_different_packages_do_not_cross() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "billing.Shape.draw", 10, "void draw()"));
+        g.add_callable(java_node(1, "billing.Pen.draw", 40, "void draw()"));
+        g.add_callable(java_node_in(2, 2, "drawing.Shape.draw", 70, "void draw()"));
+        g.add_callable(java_node_in(2, 3, "drawing.Pen.draw", 100, "void draw()"));
+        let mut b = java_file(0, "billing", "billing/Pen.java");
+        b.definitions.push(java_def(
+            "draw",
+            "billing.Pen.draw",
+            40,
+            &["Shape"],
+            "void draw()",
+        ));
+        let mut bs = java_file(1, "billing", "billing/Shape.java");
+        bs.definitions.push(java_def(
+            "draw",
+            "billing.Shape.draw",
+            10,
+            &[],
+            "void draw()",
+        ));
+        java_class(&mut bs, "billing.Shape", &[]);
+        let mut d = java_file(2, "drawing", "drawing/Pen.java");
+        d.definitions.push(java_def(
+            "draw",
+            "drawing.Pen.draw",
+            100,
+            &["Shape"],
+            "void draw()",
+        ));
+        let mut ds = java_file(3, "drawing", "drawing/Shape.java");
+        ds.definitions.push(java_def(
+            "draw",
+            "drawing.Shape.draw",
+            70,
+            &[],
+            "void draw()",
+        ));
+        java_class(&mut ds, "drawing.Shape", &[]);
+        let edges = inheritance_fanout(&g, &[b, bs, d, ds]);
+        assert_eq!(edge_pairs(&edges), vec![(0, 1), (2, 3)], "{edges:?}");
+    }
+
+    #[test]
+    fn java_hierarchy_keeps_both_packages_declared() {
+        let mut a = java_file(0, "billing", "billing/Shape.java");
+        java_class(&mut a, "billing.Shape", &[]);
+        let mut b = java_file(1, "drawing", "drawing/Shape.java");
+        java_class(&mut b, "drawing.Shape", &[]);
+        let h = ClassHierarchy::build(&[a, b]);
+        assert!(h.declares_qualified("java", "billing.Shape"));
+        assert!(h.declares_qualified("java", "drawing.Shape"));
+        // The bare-name view dead-code uses still sees the name.
+        assert!(h.declares("java", "Shape"));
+    }
+
+    #[test]
+    fn java_imported_base_resolves_to_the_imported_package() {
+        // `import q.Shape; class Impl extends Shape` overrides q.Shape,
+        // never the same-named p.Shape in its own package.
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "q.Shape.draw", 10, "void draw()"));
+        g.add_callable(java_node_in(1, 1, "p.Shape.draw", 40, "void draw()"));
+        g.add_callable(java_node_in(2, 2, "p.Impl.draw", 70, "void draw()"));
+        let mut qs = java_file(0, "q", "q/Shape.java");
+        qs.definitions
+            .push(java_def("draw", "q.Shape.draw", 10, &[], "void draw()"));
+        java_class(&mut qs, "q.Shape", &[]);
+        let mut ps = java_file(1, "p", "p/Shape.java");
+        ps.definitions
+            .push(java_def("draw", "p.Shape.draw", 40, &[], "void draw()"));
+        java_class(&mut ps, "p.Shape", &[]);
+        let mut imp = java_file(2, "p", "p/Impl.java");
+        imp.imports.push(cgg_core::ImportRecord {
+            kind: "import".into(),
+            path: "q.Shape".into(),
+            alias: "Shape".into(),
+            site_line: 1,
+            site_byte: 0,
+        });
+        imp.definitions.push(java_def(
+            "draw",
+            "p.Impl.draw",
+            70,
+            &["Shape"],
+            "void draw()",
+        ));
+        java_class(&mut imp, "p.Impl", &["Shape"]);
+        let edges = inheritance_fanout(&g, &[qs, ps, imp]);
+        assert_eq!(edge_pairs(&edges), vec![(0, 2)], "{edges:?}");
+    }
+
+    #[test]
+    fn java_default_package_base_resolves() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "Base.draw", 10, "void draw()"));
+        g.add_callable(java_node(1, "Child.draw", 40, "void draw()"));
+        let mut f = java_file(0, "", "X.java");
+        java_class(&mut f, "Base", &[]);
+        java_class(&mut f, "Child", &["Base"]);
+        f.definitions
+            .push(java_def("draw", "Base.draw", 10, &[], "void draw()"));
+        f.definitions
+            .push(java_def("draw", "Child.draw", 40, &["Base"], "void draw()"));
+        assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
+    }
+
+    #[test]
+    fn java_anonymous_body_uses_its_own_base_not_the_enclosing_class() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Task.run", 10, "void run()"));
+        g.add_callable(java_node(1, "p.Runner.run", 40, "void run()"));
+        let mut f = java_file(0, "p", "p/Runner.java");
+        java_class(&mut f, "p.Task", &[]);
+        java_class(&mut f, "p.Runner", &[]);
+        f.definitions
+            .push(java_def("run", "p.Task.run", 10, &[], "void run()"));
+        f.definitions
+            .push(java_def("run", "p.Runner.run", 40, &["Task"], "void run()"));
+        assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
+    }
+
+    #[test]
+    fn java_qualified_base_resolves() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "q.Shape.draw", 10, "void draw()"));
+        g.add_callable(java_node_in(2, 1, "p.Impl.draw", 40, "void draw()"));
+        let mut qs = java_file(0, "q", "q/Shape.java");
+        qs.definitions
+            .push(java_def("draw", "q.Shape.draw", 10, &[], "void draw()"));
+        let mut imp = java_file(2, "p", "p/Impl.java");
+        imp.definitions.push(java_def(
+            "draw",
+            "p.Impl.draw",
+            40,
+            &["q.Shape"],
+            "void draw()",
+        ));
+        java_class(&mut imp, "p.Impl", &["q.Shape"]);
+        assert_eq!(
+            edge_pairs(&inheritance_fanout(&g, &[qs, imp])),
+            vec![(0, 1)]
+        );
+    }
+
+    #[test]
+    fn java_unresolved_base_does_not_bind_a_same_named_class_elsewhere() {
+        // `class Impl extends Shape` with no `Shape` in p and no import:
+        // the base lives outside the tree, so `q.Shape` is not it.
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "q.Shape.draw", 10, "void draw()"));
+        g.add_callable(java_node_in(2, 1, "p.Impl.draw", 40, "void draw()"));
+        let mut qs = java_file(0, "q", "q/Shape.java");
+        qs.definitions
+            .push(java_def("draw", "q.Shape.draw", 10, &[], "void draw()"));
+        let mut imp = java_file(2, "p", "p/Impl.java");
+        imp.definitions.push(java_def(
+            "draw",
+            "p.Impl.draw",
+            40,
+            &["Shape"],
+            "void draw()",
+        ));
+        java_class(&mut imp, "p.Impl", &["Shape"]);
+        assert!(inheritance_fanout(&g, &[qs, imp]).is_empty());
+    }
+
+    #[test]
+    fn java_ambiguous_on_demand_import_does_not_bind() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "a.Shape.draw", 10, "void draw()"));
+        g.add_callable(java_node(1, "b.Shape.draw", 40, "void draw()"));
+        g.add_callable(java_node_in(2, 2, "c.Impl.draw", 70, "void draw()"));
+        let mut a = java_file(0, "a", "a/Shape.java");
+        a.definitions
+            .push(java_def("draw", "a.Shape.draw", 10, &[], "void draw()"));
+        let mut b = java_file(1, "b", "b/Shape.java");
+        b.definitions
+            .push(java_def("draw", "b.Shape.draw", 40, &[], "void draw()"));
+        let mut c = java_file(2, "c", "c/Impl.java");
+        for path in ["a.*", "b.*"] {
+            c.imports.push(cgg_core::ImportRecord {
+                kind: "import".into(),
+                path: path.into(),
+                alias: "*".into(),
+                site_line: 1,
+                site_byte: 0,
+            });
+        }
+        c.definitions.push(java_def(
+            "draw",
+            "c.Impl.draw",
+            70,
+            &["Shape"],
+            "void draw()",
+        ));
+        java_class(&mut c, "c.Impl", &["Shape"]);
+        assert!(inheritance_fanout(&g, &[a, b, c]).is_empty());
+    }
+
+    #[test]
+    fn java_single_on_demand_import_resolves() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "a.Shape.draw", 10, "void draw()"));
+        g.add_callable(java_node_in(2, 2, "c.Impl.draw", 70, "void draw()"));
+        let mut a = java_file(0, "a", "a/Shape.java");
+        a.definitions
+            .push(java_def("draw", "a.Shape.draw", 10, &[], "void draw()"));
+        let mut c = java_file(2, "c", "c/Impl.java");
+        c.imports.push(cgg_core::ImportRecord {
+            kind: "import".into(),
+            path: "a.*".into(),
+            alias: "*".into(),
+            site_line: 1,
+            site_byte: 0,
+        });
+        c.definitions.push(java_def(
+            "draw",
+            "c.Impl.draw",
+            70,
+            &["Shape"],
+            "void draw()",
+        ));
+        java_class(&mut c, "c.Impl", &["Shape"]);
+        assert_eq!(edge_pairs(&inheritance_fanout(&g, &[a, c])), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn java_nested_base_resolves_through_the_enclosing_scope() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Outer.Shape.draw", 10, "void draw()"));
+        g.add_callable(java_node(1, "p.Outer.Inner.draw", 40, "void draw()"));
+        let mut f = java_file(0, "p", "p/Outer.java");
+        java_class(&mut f, "p.Outer.Shape", &[]);
+        f.definitions.push(java_def(
+            "draw",
+            "p.Outer.Shape.draw",
+            10,
+            &[],
+            "void draw()",
+        ));
+        f.definitions.push(java_def(
+            "draw",
+            "p.Outer.Inner.draw",
+            40,
+            &["Shape"],
+            "void draw()",
+        ));
+        java_class(&mut f, "p.Outer.Inner", &["Shape"]);
+        assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
     }
 }
