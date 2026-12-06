@@ -1167,18 +1167,6 @@ impl Value {
             callables: self.callables.clone(),
         }
     }
-
-    fn same_shape(&self, other: &Value) -> bool {
-        self.taint.same_labels(&other.taint)
-            && self.fields.len() == other.fields.len()
-            && self
-                .fields
-                .iter()
-                .zip(&other.fields)
-                .all(|((a, x), (b, y))| a == b && x.same_labels(y))
-            && self.types == other.types
-            && self.callables.len() == other.callables.len()
-    }
 }
 
 /// Field under which a coroutine object keeps the value `await` produces.
@@ -1916,27 +1904,6 @@ impl Summary {
             changed |= self.add_hit(hit.clone());
         }
         changed
-    }
-
-    /// Whether `other` holds the same facts: the return value's labels,
-    /// fields, types and callables, every mutation's labels and every
-    /// hit. `absorb` reporting no change promises exactly this, and a
-    /// change it fails to report leaves the summary's dependents stale.
-    fn same_facts(&self, other: &Summary) -> bool {
-        self.ret.same_shape(&other.ret)
-            && self.widened_mutations == other.widened_mutations
-            && self.mutations.len() == other.mutations.len()
-            && self
-                .mutations
-                .iter()
-                .zip(&other.mutations)
-                .all(|((p, s, t), (q, u, v))| p == q && s == u && t.same_labels(v))
-            && self.hits.len() == other.hits.len()
-            && self
-                .hits
-                .iter()
-                .zip(&other.hits)
-                .all(|(a, b)| a.key == b.key)
     }
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
