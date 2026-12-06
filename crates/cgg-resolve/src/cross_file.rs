@@ -1332,7 +1332,7 @@ pub fn resolve(
             // `::` only here: the dot split below is the long-standing
             // Java behaviour and changing Java's owner key moved an
             // anonymous-body narrowing (confidence.rs WS22).
-            let owner = if matches!(f.language.as_str(), "ql" | "cpp" | "objc") {
+            let owner = if f.language == "ql" {
                 match crate::names::split_last_segment(&c.class_qn) {
                     Some((_, owner)) => owner,
                     None => continue,
@@ -4478,15 +4478,20 @@ fn without_own_class(
     // (`class Container extends Impl::Container` calling
     // `Impl::Container.super.toString()`): a bare-name test dropped the
     // only candidate as "its own" method.
-    let (own_path, _) = crate::names::split_last_segment(caller_qn?)?;
-    let mine = by_owner_method.get(&(
-        lang.to_string(),
-        crate::names::owner_from_qn(caller_qn?)
-            .unwrap_or(own_path)
-            .to_string(),
-        method.to_string(),
-    ));
+    let own = caller_qn.and_then(crate::names::owner_from_qn)?;
+    let mine =
+        by_owner_method.get(&(lang.to_string(), own.to_string(), method.to_string()));
     let Some(_mine) = mine else { return Some(cids) };
+    if lang != "ql" {
+        // Released behaviour: a bare owner name. Only QL needs the full
+        // path, for `class C extends Impl::C`.
+        let kept: Vec<CallableId> = cids
+            .into_iter()
+            .filter(|c| !mine.is_some_and(|m| m.contains(c)))
+            .collect();
+        return if kept.is_empty() { None } else { Some(kept) };
+    }
+    let (own_path, _) = crate::names::split_last_segment(caller_qn?)?;
     let own_path = own_path.replace('.', "::");
     let kept: Vec<CallableId> = cids
         .into_iter()
@@ -7671,28 +7676,27 @@ fn try_resolve_ref(
                     if by_owner_method
                         .get(&(lang.to_string(), (*owner).to_string(), r.name.clone()))
                         .is_none_or(|c| c.is_empty())
-                        && let Some(cids) =
-                            if matches!(lang, "ql" | "cpp") && rh.contains("::") {
-                                // The receiver names one copy of a short-named
-                                // type; walk that copy's bases, not the union.
-                                resolve_qualified_super(
-                                    lang,
-                                    rh,
-                                    &r.name,
-                                    graph,
-                                    by_owner_method,
-                                    base_paths_by_owner,
-                                    module_aliases,
-                                )
-                            } else {
-                                resolve_via_bases(
-                                    lang,
-                                    owner,
-                                    &r.name,
-                                    by_owner_method,
-                                    bases_by_owner,
-                                )
-                            }
+                        && let Some(cids) = if lang == "ql" && rh.contains("::") {
+                            // The receiver names one copy of a short-named
+                            // type; walk that copy's bases, not the union.
+                            resolve_qualified_super(
+                                lang,
+                                rh,
+                                &r.name,
+                                graph,
+                                by_owner_method,
+                                base_paths_by_owner,
+                                module_aliases,
+                            )
+                        } else {
+                            resolve_via_bases(
+                                lang,
+                                owner,
+                                &r.name,
+                                by_owner_method,
+                                bases_by_owner,
+                            )
+                        }
                     {
                         // Bases are recorded by bare name, so the base a
                         // chain reaches may be one of many same-named
@@ -7725,27 +7729,26 @@ fn try_resolve_ref(
                         // Python records bases bare, so the chain can only
                         // be read against the imports of the file that
                         // declares the receiver's class: the caller's own.
-                        *module_certain =
-                            if matches!(lang, "ql" | "cpp") && rh.contains("::") {
-                                // The path already chose one copy, so the
-                                // bare-name ancestor test would conflate it
-                                // with the other copy's chain.
-                                cert.path_even_weak(&cids)
-                            } else {
-                                owner_known(owner)
-                                    && cert.owner(&cids)
-                                    && cert.anchored(rh, &cids)
-                                    && (lang != "python"
-                                        || heads.own_classes.contains(*owner)
-                                            && cert.bases_anchored(owner, bases_by_owner))
-                                    && one_declaring_ancestor(
-                                        lang,
-                                        owner,
-                                        &r.name,
-                                        by_owner_method,
-                                        bases_by_owner,
-                                    )
-                            };
+                        *module_certain = if lang == "ql" && rh.contains("::") {
+                            // The path already chose one copy, so the
+                            // bare-name ancestor test would conflate it
+                            // with the other copy's chain.
+                            cert.path_even_weak(&cids)
+                        } else {
+                            owner_known(owner)
+                                && cert.owner(&cids)
+                                && cert.anchored(rh, &cids)
+                                && (lang != "python"
+                                    || heads.own_classes.contains(*owner)
+                                        && cert.bases_anchored(owner, bases_by_owner))
+                                && one_declaring_ancestor(
+                                    lang,
+                                    owner,
+                                    &r.name,
+                                    by_owner_method,
+                                    bases_by_owner,
+                                )
+                        };
                         return Some(cids);
                     }
                 }
@@ -7770,26 +7773,24 @@ fn try_resolve_ref(
                         // A path-qualified receiver (`B::Container`) with
                         // copies of the short name: only the copy under
                         // the written path answers.
-                        let cids: Vec<CallableId> =
-                            if matches!(lang, "ql" | "cpp" | "rust") && rh.contains("::")
-                            {
-                                cids.iter()
-                                    .copied()
-                                    .filter(|c| {
-                                        graph
-                                            .callables
-                                            .get(c)
-                                            .and_then(|n| {
-                                                crate::names::split_last_segment(
-                                                    &n.qualified_name,
-                                                )
-                                            })
-                                            .is_some_and(|(p, _)| path_ends_with(&p, rh))
-                                    })
-                                    .collect()
-                            } else {
-                                cids.clone()
-                            };
+                        let cids: Vec<CallableId> = if lang == "ql" && rh.contains("::") {
+                            cids.iter()
+                                .copied()
+                                .filter(|c| {
+                                    graph
+                                        .callables
+                                        .get(c)
+                                        .and_then(|n| {
+                                            crate::names::split_last_segment(
+                                                &n.qualified_name,
+                                            )
+                                        })
+                                        .is_some_and(|(p, _)| path_ends_with(&p, rh))
+                                })
+                                .collect()
+                        } else {
+                            cids.clone()
+                        };
                         if cids.is_empty() {
                             continue;
                         }

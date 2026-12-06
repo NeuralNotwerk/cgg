@@ -196,7 +196,10 @@ impl ClassHierarchy {
                 // Keep a base whose short name IS the owner's
                 // (`class Container extends Impl::Container`): it is a
                 // different class, and dropping it ends the chain.
-                if is_inheritable_base(s) && !slot.iter().any(|x| x == s) {
+                if is_inheritable_base(s)
+                    && (s != owner || lang == "ql")
+                    && !slot.iter().any(|x| x == s)
+                {
                     slot.push(s.to_string());
                 }
             }
