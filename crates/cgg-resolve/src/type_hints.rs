@@ -2683,6 +2683,191 @@ pub(crate) fn accepts_arity(sig: &str, arity: u32) -> Option<bool> {
     Some(arity >= required && (variadic || arity <= max))
 }
 
+/// A Java parameter's erased type, one entry per parameter. The `text`
+/// is the type as erased and normalized (`int x[]` and `int[] x` are
+/// both `int[]`; `java.util.List<String>` is `java.util.List`), plus the
+/// evidence [`overrides_are_incompatible`] may act on:
+///
+/// * `primitive` — a primitive or an array of one. It can never be a
+///   type variable's substitution, so a differing primitive is proof.
+/// * `concrete` — the spelling names a type no substitution can change:
+///   a primitive, or one with a `.` qualifier. A bare identifier may be
+///   a class *or* a type variable (`Element`), so it stays unknown: two
+///   differing bare identifiers keep the pair possible rather than
+///   deleting a real override.
+///
+/// The whole list is `None` when the parameter list cannot be read.
+pub(crate) fn java_param_erasures(sig: &str) -> Option<Vec<JavaErasure>> {
+    let list = param_list(sig)?;
+    let trimmed = list.trim();
+    if trimmed.is_empty() || trimmed == "void" {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for raw in split_top_level(list, |c| c == ',', false) {
+        let p = strip_java_param_prefix(raw.trim());
+        if p.is_empty() {
+            return None;
+        }
+        // Array brackets may legally follow the name too (`int x[]`);
+        // take them off first so the last-whitespace split sees only
+        // `Type name`, then put them back on the type.
+        let (p, dims) = strip_java_param_dims(p);
+        let p = strip_java_param_annotation_suffix(p).trim();
+        let ty = match p.split_once("...") {
+            Some((t, _)) => format!("{}[]", strip_java_param_annotation_suffix(t.trim())),
+            None => {
+                // `Type name`: the type is everything before the last
+                // whitespace; the variable name follows it.
+                let cut = p.rfind(char::is_whitespace)?;
+                strip_java_param_annotation_suffix(p[..cut].trim()).to_string()
+            }
+        };
+        let mut ty = strip_java_generics(&ty);
+        for _ in 0..dims {
+            ty.push_str("[]");
+        }
+        let text: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
+        if text.is_empty() {
+            return None;
+        }
+        let element = text.trim_end_matches("[]");
+        if element.is_empty() {
+            return None;
+        }
+        let primitive = is_java_primitive(element);
+        let concrete = primitive || element.contains('.');
+        out.push(JavaErasure {
+            text,
+            concrete,
+            primitive,
+        });
+    }
+    Some(out)
+}
+
+/// A Java parameter's erased type and what it proves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct JavaErasure {
+    /// The erased, whitespace-free type (`int[]`, `java.util.List`).
+    pub text: String,
+    /// A type with a qualifier: always a real type, never a type variable.
+    pub concrete: bool,
+    /// A primitive or an array of one.
+    pub primitive: bool,
+}
+
+impl JavaErasure {
+    /// Whether `self` proves the pair cannot be the same erasure: one
+    /// side names a type the other provably cannot be. Equal spellings
+    /// are handled before this by the caller.
+    pub(crate) fn proves_distinct(&self, other: &JavaErasure) -> bool {
+        // A primitive can never be substituted to a reference, nor the
+        // reverse; two named types cannot be the same class.
+        self.primitive || other.primitive || (self.concrete && other.concrete)
+    }
+}
+
+/// Java's primitive types — `String` and `object` are not among them.
+fn is_java_primitive(ty: &str) -> bool {
+    matches!(
+        ty,
+        "int" | "char" | "byte" | "short" | "long" | "float" | "double" | "boolean"
+    )
+}
+
+/// Strip trailing type annotations (`String @A`, `String @A(1)`) off a
+/// parameter fragment. A type annotation sits between the type and the
+/// name, so it must not join the type text.
+fn strip_java_param_annotation_suffix(mut p: &str) -> &str {
+    loop {
+        let t = p.trim_end();
+        let body = match t.strip_suffix(')') {
+            Some(b) => match b.rfind('(') {
+                Some(open) => &b[..open],
+                None => return p,
+            },
+            None => t,
+        };
+        let Some(at) = body.rfind('@') else {
+            return p;
+        };
+        let name = body[at + 1..].trim();
+        let plausible = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        if !plausible || (at > 0 && !body[..at].ends_with(char::is_whitespace)) {
+            return p;
+        }
+        p = &body[..at];
+    }
+}
+
+/// Strip array brackets written after the parameter name, with any
+/// whitespace or annotations in between (`int x[]`, `int x []`,
+/// `int x @A []`). Returns the rest and the dimension count.
+fn strip_java_param_dims(mut p: &str) -> (&str, usize) {
+    let mut dims = 0;
+    loop {
+        let t = p.trim_end();
+        let Some(before) = t.strip_suffix(']') else {
+            return (p, dims);
+        };
+        let Some(open) = before.rfind('[') else {
+            return (p, dims);
+        };
+        let inner = before[open + 1..].trim();
+        if !inner.is_empty() && !inner.starts_with('@') {
+            return (p, dims);
+        }
+        p = &before[..open];
+        dims += 1;
+    }
+}
+
+/// Drop a Java parameter's annotations and `final` modifier.
+fn strip_java_param_prefix(mut p: &str) -> &str {
+    loop {
+        p = p.trim_start();
+        if let Some(rest) = p.strip_prefix('@') {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || c == '(')
+                .unwrap_or(rest.len());
+            let rest = rest[end..].trim_start();
+            if let Some(args) = rest.strip_prefix('(') {
+                let close = args.find(')').unwrap_or(args.len());
+                p = &args[close.min(args.len())..].trim_start_matches(')');
+            } else {
+                p = rest;
+            }
+            continue;
+        }
+        match p.strip_prefix("final") {
+            Some(rest) if rest.starts_with(char::is_whitespace) => {
+                p = rest;
+                continue;
+            }
+            _ => return p,
+        }
+    }
+}
+
+/// Remove Java type arguments (erasure), leaving arrays and the rest.
+fn strip_java_generics(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    for c in s.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Whether a Swift function declared with `sig` can take a call writing
 /// these argument labels ([`cgg_core::RefRecord::arg_labels`]): each
 /// argument, in order, matches the next parameter whose external label it
@@ -6144,6 +6329,58 @@ mod tests {
             Some(true)
         );
         assert_eq!(f("def size: Int", 0), None);
+    }
+
+    #[test]
+    fn java_param_erasures_keep_only_settled_evidence() {
+        let texts = |s: &str| {
+            java_param_erasures(s)
+                .map(|v| v.into_iter().map(|p| p.text).collect::<Vec<_>>())
+        };
+        let kinds = |s: &str| {
+            java_param_erasures(s).map(|v| {
+                v.into_iter()
+                    .map(|p| (p.concrete, p.primitive))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // Erasure drops type arguments and annotations; varargs is an
+        // array; the last whitespace separates the name.
+        assert_eq!(
+            texts("void f(List<String> v, @NonNull final int[] n)"),
+            Some(vec!["List".into(), "int[]".into()])
+        );
+        assert_eq!(
+            texts("void f(String... args)"),
+            Some(vec!["String[]".into()])
+        );
+        assert_eq!(texts("void f()"), Some(vec![]));
+        assert_eq!(texts("int f(void)"), Some(vec![]));
+        // Array brackets may follow the name: same erasure either way.
+        assert_eq!(texts("void f(int x[])"), Some(vec!["int[]".into()]));
+        assert_eq!(
+            texts("void f(int a[][], String b @A [], List<String> c[])"),
+            Some(vec!["int[][]".into(), "String[]".into(), "List[]".into()])
+        );
+        // A primitive (or its array) is proof; a bare name may be a type
+        // variable, so it is not — however long it is.
+        assert_eq!(
+            kinds("void f(int n, Element e, T[] ts, java.util.List<X> l)"),
+            Some(vec![
+                (true, true),
+                (false, false),
+                (false, false),
+                (true, false)
+            ])
+        );
+        assert_eq!(
+            kinds("void f(java.util.List<String> v)"),
+            Some(vec![(true, false)])
+        );
+        assert_eq!(kinds("void f(boolean[] flags)"), Some(vec![(true, true)]));
+        // An unreadable list is `None`; a name with no type is not read.
+        assert_eq!(texts("void f"), None);
+        assert_eq!(texts("void f(value)"), None);
     }
 
     #[test]
