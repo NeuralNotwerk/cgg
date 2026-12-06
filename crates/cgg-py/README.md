@@ -65,6 +65,9 @@ g = cgg.analyze("./src")
 # A neighbourhood around what you care about.
 g = cgg.analyze("./src", filter=[r"handle_request$"], hops=2)
 
+# One shortest chain between two callables (each side must be unique).
+g = cgg.analyze("./src", path_from=r"router\.handle$", path_to=r"query_database$")
+
 # Several trees, one graph.
 g = cgg.analyze(["./api", "./worker"], lang=["python", "go"])
 

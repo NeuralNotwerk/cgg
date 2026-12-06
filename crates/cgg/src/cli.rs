@@ -89,6 +89,32 @@ pub struct Cli {
     #[arg(long = "filter", value_name = "PATTERN")]
     pub filter: Vec<String>,
 
+    /// Keep one shortest call path from the callable matching PATTERN.
+    ///
+    /// Must be paired with `--path-to`, and each selector must match
+    /// exactly one callable — a crowded match is an error, not an
+    /// arbitrary pick. The direction is real: `--path-from caller
+    /// --path-to callee` finds a call chain that way round.
+    ///
+    /// Reference edges (a function passed by name) and descriptor-only
+    /// relations (a `.proto` rpc to its implementation) are not calls
+    /// and are not walked. The output is exactly the BFS predecessor
+    /// edges: one real call site per hop, with its resolver, and the
+    /// weakest confidence among them. Chords, reverse/cycle edges and
+    /// competing parallel sites are not hops and are left out; a
+    /// zero-hop answer is the node alone, with no self-loop.
+    ///
+    /// Replaces `--filter` / `-n` as the query; `--exclude-*`, `--rollup`
+    /// and `--from-graph` still apply. With no path the output is empty
+    /// and stderr says there is no path in *this* graph.
+    #[arg(long = "path-from", value_name = "PATTERN")]
+    pub path_from: Option<String>,
+
+    /// Keep one shortest call path ending at the callable matching
+    /// PATTERN. Requires `--path-from`; see it for the rest.
+    #[arg(long = "path-to", value_name = "PATTERN")]
+    pub path_to: Option<String>,
+
     /// Seed `--filter` from the functions touched by a git revspec.
     /// Anything `git diff` accepts works: `HEAD~5`, `main..HEAD`,
     /// `abc123..def456`, `main...feature`. The resolved seeds are
@@ -686,6 +712,10 @@ mod tests {
             "foo",
             "--filter",
             "glob:bar_*",
+            "--path-from",
+            "a",
+            "--path-to",
+            "b",
             "--exclude-partial",
             "tests::",
             "--exclude-glob",
@@ -707,6 +737,8 @@ mod tests {
         .expect("should parse");
         assert_eq!(cli.paths.len(), 2);
         assert_eq!(cli.filter.len(), 2);
+        assert_eq!(cli.path_from.as_deref(), Some("a"));
+        assert_eq!(cli.path_to.as_deref(), Some("b"));
         assert_eq!(cli.exclude_partial, vec!["tests::".to_string()]);
         assert_eq!(cli.exclude_glob, vec!["*::internal::*".to_string()]);
         assert_eq!(cli.exclude_regex, vec!["^test_.*".to_string()]);

@@ -410,6 +410,10 @@ fn cli_analysis_flags_all_reach_run_options() {
         "/b",
         "--filter",
         "foo",
+        "--path-from",
+        "caller",
+        "--path-to",
+        "callee",
         "--exclude-partial",
         "tests::",
         "--exclude-glob",
@@ -450,6 +454,8 @@ fn cli_analysis_flags_all_reach_run_options() {
 
     assert_eq!(o.paths, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
     assert_eq!(o.filter, ["foo"]);
+    assert_eq!(o.path_from.as_deref(), Some("caller"));
+    assert_eq!(o.path_to.as_deref(), Some("callee"));
     assert_eq!(o.exclude_partial, ["tests::"]);
     assert_eq!(o.exclude_glob, ["*::internal::*"]);
     assert_eq!(o.exclude_regex, ["^test_"]);

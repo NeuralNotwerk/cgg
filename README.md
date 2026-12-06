@@ -62,6 +62,23 @@ cgg ./src --filter 'auth::' -n 1 -o auth-graph.mmd
 cgg ./src --filter 'process_order' -n 0 -o paths.mmd
 ```
 
+### Find the chain between two functions
+
+```bash
+# "How does the request get from the router to the database call?"
+cgg ./src --path-from 'router::handle$' --path-to 'query_database$'
+```
+
+One shortest directed chain, one real call site per hop, and the
+weakest confidence among those hops. Chords, cycle back edges and
+competing parallel sites are not hops, so they are not echoed; a
+zero-hop answer has no edge at all. Each end must resolve to a single
+callable; an ambiguous name is an error naming the candidates, and a
+reference or descriptor-only relation does not count as a call. On a
+graph saved with
+`-t json`, replay it with `--from-graph` — a filtered document still
+says it was filtered, and "no path" means no path in *that* graph.
+
 ### Full project graph as structured JSON
 
 ```bash
@@ -97,6 +114,7 @@ external diff drivers, textconv): a checkout's `.git/config` cannot make
 cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
               [--node-ids short|hash] [--locations]
               [--filter PATTERN]... [--since REVSPEC]
+              [--path-from PATTERN --path-to PATTERN]
               [-n N] [--max-paths N] [--fanout-cap N]
               [--rollup BUDGET] [--rollup-by LEVEL]
               [--from-graph FILE]
@@ -133,6 +151,8 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--node-ids` | `short` for mermaid, `hash` elsewhere | How nodes are named: `short` numbers them `N0`, `N1`, … in graph order; `hash` uses the content-derived base36 id (`Cu7kwiat260`). A mermaid id repeats on every edge that touches its node, so numbering cuts bytes and cuts tokens further — on this repo's own `crates/`, 727,087 -> 552,545 bytes (**-24.0%**) and 342,491 -> 220,285 tokens (**-35.7%**, measured with `o200k_base`). Use `hash` to diff two revisions' diagrams or line one up against `-t json`. Does not apply to `-t json`, whose ids are the identity `--from-graph` reads back; asking for it there warns rather than silently doing nothing |
 | `--locations` | off | Annotate each call with the file and line where it occurs. Mermaid and DOT keep one arrow per caller/callee pair and list every site on it (`-->\|"src/lib.rs:42,88"\|`, `label="src/lib.rs:42,88"`). A `via` tag stays in front (`std src/lib.rs:42`). A rolled-up arrow has no single site and keeps its `Nx` count, as does an edge from a synthetic caller. Does not apply to `-t json`, which already records `site_line` on every edge and the caller's file on the source callable; asking for it there warns rather than changing the document. `--rollup` measures its budget against this rendering |
 | `--filter` | (none) | Regex on qualified names; prefix `glob:` for glob |
+| `--path-from` | (none) | Start of one shortest call path. Requires `--path-to`; each selector must match exactly one callable (an ambiguous match errors). Direction is real: `--path-from caller --path-to callee`. Replaces `--filter`/`-n` as the query; `--exclude-*` and `--rollup` still apply. Reference edges and descriptor-only relations are not calls and are not walked. The output is exactly the BFS predecessor edges — one real call site per hop with its weakest confidence; chords, reverse/cycle edges and competing parallel sites are not hops and are left out, and a zero-hop answer is the node alone with no self-loop. Works on `--from-graph` too, where a filtered document still warns it was filtered. No path means no path in *this* graph: empty output and a stderr note |
+| `--path-to` | (none) | End of the path started by `--path-from`. See it for the rest |
 | `--since` | (none) | Add functions touched by `git diff <revspec>` as filter seeds (e.g. `HEAD~5`, `main..HEAD`) |
 | `-n` | -1 (full) | Hop depth around filter matches; `0` = full paths |
 | `--max-paths` | 1000 | Cap per-match path count in `-n 0` mode. Hitting the cap prints a note on stderr and records a `paths_truncated` audit event |

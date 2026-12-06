@@ -40,6 +40,15 @@ pub struct RunOptions {
 
     /// Callable-name patterns to keep. Regex, or `glob:` prefixed.
     pub filter: Vec<String>,
+    /// Resolve one shortest call path from the callable matching this
+    /// pattern. Requires [`Self::path_to`]; both must match exactly one
+    /// callable. When set, the path replaces `filter` / [`Self::hops`]
+    /// as the query. Reference and descriptor-only edges are not
+    /// invocation and are not walked.
+    pub path_from: Option<String>,
+    /// Resolve one shortest call path ending at the callable matching
+    /// this pattern. Requires [`Self::path_from`].
+    pub path_to: Option<String>,
     /// Git revspec whose changed callables are appended to `filter`.
     pub since: Option<String>,
     /// Drop callables whose qualified name contains this substring.
@@ -211,6 +220,8 @@ impl Default for RunOptions {
         Self {
             paths: Vec::new(),
             filter: Vec::new(),
+            path_from: None,
+            path_to: None,
             since: None,
             exclude_partial: Vec::new(),
             exclude_glob: Vec::new(),
@@ -289,6 +300,8 @@ impl From<&crate::cli::Cli> for RunOptions {
         let crate::cli::Cli {
             paths,
             filter,
+            path_from,
+            path_to,
             since,
             exclude_partial,
             exclude_glob,
@@ -365,6 +378,8 @@ impl From<&crate::cli::Cli> for RunOptions {
         Self {
             paths: paths.clone(),
             filter: filter.clone(),
+            path_from: path_from.clone(),
+            path_to: path_to.clone(),
             since: since.clone(),
             exclude_partial: exclude_partial.clone(),
             exclude_glob: exclude_glob.clone(),

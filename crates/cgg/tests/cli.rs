@@ -257,3 +257,378 @@ fn report_unreferenced_lists_what_nothing_points_at() {
         // And it replaces the graph rather than adding to it.
         .stdout(predicate::str::contains("flowchart").not());
 }
+
+// --- --path-from / --path-to -------------------------------------------
+
+/// The pinned Joern fixture: `lookForProperty` calls `queryDatabase`
+/// on line 13, through a typed field, so the witness has exactly one
+/// edge and a real site to preserve.
+fn joern_fixture() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("Joern.java"),
+        concat!(
+            "package fixture;\n",                                             // 1
+            "\n",                                                             // 2
+            "import java.util.List;\n",                                       // 3
+            "\n",                                                             // 4
+            "public class Joern {\n",                                         // 5
+            "    private Db db;\n",                                           // 6
+            "\n",                                                             // 7
+            "    List<String> lookForProperty(\n",                            // 8
+            "            String filter) {\n",                                 // 9
+            "        List<String> hits =\n",                                  // 10
+            "                this.db.lookup(filter);\n",                      // 11
+            "        // line twelve comment\n",                               // 12
+            "        return this.db.queryDatabase(hits);\n",                  // 13
+            "    }\n",                                                        // 14
+            "}\n",                                                            // 15
+            "\n",                                                             // 16
+            "class Db {\n",                                                   // 17
+            "    List<String> lookup(String f) { return null; }\n",           // 18
+            "    List<String> queryDatabase(List<String> h) { return h; }\n", // 19
+            "}\n",                                                            // 20
+            "\n",                                                             // 21
+            "class Unrelated {\n",                                            // 22
+            "    void orphan() {}\n",                                         // 23
+            "}\n",                                                            // 24
+        ),
+    )
+    .unwrap();
+    tmp
+}
+
+fn java_json(
+    tmp: &tempfile::TempDir,
+    name: &str,
+    from: &str,
+    to: &str,
+) -> serde_json::Value {
+    let out = tmp.path().join(name);
+    cgg()
+        .arg(tmp.path())
+        .arg("-t")
+        .arg("json")
+        .arg("-o")
+        .arg(&out)
+        .args(["--path-from", from, "--path-to", to])
+        .assert()
+        .success();
+    serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap()
+}
+
+#[test]
+fn path_selectors_are_mutually_required() {
+    let tmp = joern_fixture();
+    cgg()
+        .arg(tmp.path())
+        .args(["--path-from", "lookForProperty$"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("needs --path-to"));
+    cgg()
+        .arg(tmp.path())
+        .args(["--path-to", "queryDatabase$"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("needs --path-from"));
+}
+
+#[test]
+fn path_witness_keeps_the_callsite_and_reports_its_weakest_hop() {
+    let tmp = joern_fixture();
+    let out = tmp.path().join("p.json");
+    cgg()
+        .arg(tmp.path())
+        .arg("-t")
+        .arg("json")
+        .arg("-o")
+        .arg(&out)
+        .args([
+            "--path-from",
+            "lookForProperty$",
+            "--path-to",
+            "queryDatabase$",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("1 hop(s)"))
+        .stderr(predicate::str::contains("weakest edge confidence"));
+
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let edges = doc["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert_eq!(edges[0]["site_line"], 13);
+}
+
+#[test]
+fn path_is_directed() {
+    let tmp = joern_fixture();
+    let doc = java_json(&tmp, "rev.json", "queryDatabase$", "lookForProperty$");
+    assert_eq!(doc["callables"].as_object().unwrap().len(), 0);
+    assert_eq!(doc["edges"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn path_ambiguous_endpoints_are_an_error() {
+    let tmp = joern_fixture();
+    cgg()
+        .arg(tmp.path())
+        .args([
+            "--path-from",
+            "lookForProperty|queryDatabase",
+            "--path-to",
+            "queryDatabase$",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ambiguous"));
+}
+
+#[test]
+fn a_reference_only_relation_is_not_a_path() {
+    // `holder` names `target` as a value; with reference edges on, the
+    // edge exists but is not an invocation, so there is still no path.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("m.py"),
+        concat!(
+            "def target():\n    return 1\n\n",
+            "def holder():\n    return target\n\n",
+            "def entry():\n    return holder()\n",
+        ),
+    )
+    .unwrap();
+    let out = tmp.path().join("p.json");
+    cgg()
+        .arg(tmp.path())
+        .args(["--reference-edges", "-o"])
+        .arg(&out)
+        .args([
+            "-t",
+            "json",
+            "--path-from",
+            "entry$",
+            "--path-to",
+            "target$",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("no path"))
+        .stderr(predicate::str::contains("THIS graph"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(doc["callables"].as_object().unwrap().len(), 0);
+}
+
+/// A graph with every relation the path answer must *not* echo:
+/// a parallel site (line 16, medium, beside the chosen line 15),
+/// a cycle back edge (target -> mid), and a reference chord
+/// (top -> target). `selfy` calls itself, so a zero-hop answer must
+/// still have no self-loop.
+fn path_chord_fixture() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("m.py"),
+        concat!(
+            "def target():\n",     // 1
+            "    mid()\n",         // 2
+            "    return 1\n",      // 3
+            "\n",                  // 4
+            "\n",                  // 5
+            "def mid():\n",        // 6
+            "    target()\n",      // 7
+            "\n",                  // 8
+            "\n",                  // 9
+            "def other():\n",      // 10
+            "    target()\n",      // 11
+            "\n",                  // 12
+            "\n",                  // 13
+            "def top(obj):\n",     // 14
+            "    mid()\n",         // 15
+            "    obj.mid()\n",     // 16
+            "    return target\n", // 17
+            "\n",                  // 18
+            "\n",                  // 19
+            "def selfy():\n",      // 20
+            "    selfy()\n",       // 21
+        ),
+    )
+    .unwrap();
+    tmp
+}
+
+fn path_json(
+    tmp: &tempfile::TempDir,
+    name: &str,
+    from: &str,
+    to: &str,
+) -> serde_json::Value {
+    let out = tmp.path().join(name);
+    cgg()
+        .arg(tmp.path())
+        .args(["--reference-edges", "-t", "json", "-o"])
+        .arg(&out)
+        .args(["--path-from", from, "--path-to", to])
+        .assert()
+        .success();
+    serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap()
+}
+
+fn path_via_graph(graph: &std::path::Path, out: &std::path::Path, from: &str, to: &str) {
+    cgg()
+        .args(["--from-graph"])
+        .arg(graph)
+        .args(["-t", "json", "-o"])
+        .arg(out)
+        .args(["--path-from", from, "--path-to", to])
+        .assert()
+        .success();
+}
+
+#[test]
+fn the_witness_is_only_the_hops_live_and_on_replay() {
+    let tmp = path_chord_fixture();
+    let live = path_json(&tmp, "live.json", "top$", "target$");
+
+    // Exactly the two hops, with the strongest parallel site (15), not
+    // the medium parallel site (16).
+    let sites: Vec<u64> = live["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["site_line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(sites, vec![7, 15], "{}", live["edges"]);
+    let vias: Vec<String> = live["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["via"]["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(vias, vec!["direct", "direct"], "ref chord must be dropped");
+    let mut names: Vec<String> = live["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| c["qualified_name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["m.mid", "m.target", "m.top"]);
+    // The cycle back edge target -> mid is a witness chord, not a hop.
+    let id_of = |name: &str| -> String {
+        live["callables"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, c)| c["qualified_name"] == name)
+            .map(|(id, _)| id.clone())
+            .unwrap()
+    };
+    let (target_id, mid_id) = (id_of("m.target"), id_of("m.mid"));
+    assert!(!live["edges"].as_array().unwrap().iter().any(|e| {
+        e["src"].as_str() == Some(target_id.as_str())
+            && e["dst"].as_str() == Some(mid_id.as_str())
+    }));
+
+    let replay = tmp.path().join("replay.json");
+    path_via_graph(&live_path(&tmp), &replay, "top$", "target$");
+    let replayed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&replay).unwrap()).unwrap();
+    assert_eq!(live["edges"], replayed["edges"]);
+    assert_eq!(live["callables"], replayed["callables"]);
+
+    // Same-node: zero hops, so the graph's selfy -> selfy self-loop is
+    // not output — live or replayed.
+    let zero = path_json(&tmp, "zero.json", "selfy$", "selfy$");
+    assert_eq!(zero["callables"].as_object().unwrap().len(), 1);
+    assert_eq!(zero["edges"].as_array().unwrap().len(), 0);
+    let zero_replay = tmp.path().join("zero_replay.json");
+    path_via_graph(
+        &tmp.path().join("zero.json"),
+        &zero_replay,
+        "selfy$",
+        "selfy$",
+    );
+    let zero_replayed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&zero_replay).unwrap()).unwrap();
+    assert_eq!(zero["edges"], zero_replayed["edges"]);
+    assert_eq!(zero["callables"], zero_replayed["callables"]);
+}
+
+fn live_path(tmp: &tempfile::TempDir) -> std::path::PathBuf {
+    tmp.path().join("live.json")
+}
+
+#[test]
+fn a_saved_graph_yields_the_same_witness_as_the_live_run() {
+    let tmp = joern_fixture();
+    let live = java_json(&tmp, "live.json", "lookForProperty$", "queryDatabase$");
+
+    let replay = tmp.path().join("replay.json");
+    cgg()
+        .args(["--from-graph"])
+        .arg(tmp.path().join("live.json"))
+        .args(["-t", "json", "-o"])
+        .arg(&replay)
+        .args([
+            "--path-from",
+            "lookForProperty$",
+            "--path-to",
+            "queryDatabase$",
+        ])
+        .assert()
+        .success();
+    let replayed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&replay).unwrap()).unwrap();
+
+    assert_eq!(live["edges"], replayed["edges"]);
+    let names = |v: &serde_json::Value| {
+        let mut n: Vec<String> = v["callables"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|c| c["qualified_name"].as_str().unwrap().to_string())
+            .collect();
+        n.sort();
+        n
+    };
+    assert_eq!(names(&live), names(&replayed));
+}
+
+#[test]
+fn a_path_replay_still_warns_that_the_document_was_filtered() {
+    let tmp = joern_fixture();
+    let filtered = tmp.path().join("filtered.json");
+    cgg()
+        .arg(tmp.path())
+        .args([
+            "--filter",
+            "lookForProperty$",
+            "-n",
+            "1",
+            "-t",
+            "json",
+            "-o",
+        ])
+        .arg(&filtered)
+        .assert()
+        .success();
+
+    let out = tmp.path().join("p.json");
+    cgg()
+        .args(["--from-graph"])
+        .arg(&filtered)
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .args([
+            "--path-from",
+            "lookForProperty$",
+            "--path-to",
+            "queryDatabase$",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("already filtered"));
+}
