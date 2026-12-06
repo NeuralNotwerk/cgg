@@ -18,6 +18,7 @@
 //! Cycles — including self-calls (`fn f() { f(); }`) — are emitted
 //! normally; no deduplication or cycle-breaking is performed.
 
+use crate::spans::SpanIndex;
 use cgg_core::{
     DefRecord, DefVariant, FileFacts, RefRecord,
     audit::{AuditUnresolvedCall, UnresolvedReason},
@@ -229,6 +230,7 @@ pub fn link_file_with_cap(
 
     let locals = crate::scope::FileLocals::build(facts);
     let nesting = Nesting::build(&facts.definitions);
+    let spans = SpanIndex::build(&facts.definitions);
     // The synthetic module-scope definition, when the run injected one
     // (`--module-scope-calls`): the caller of last resort for references
     // outside every real definition. Absent otherwise — every drop
@@ -263,7 +265,7 @@ pub fn link_file_with_cap(
         })
     };
     for rref in &facts.references {
-        let enclosing = enclosing_def_index(facts, rref);
+        let enclosing = enclosing_def_index(&facts.definitions, &spans, rref);
         let src = enclosing.and_then(|i| def_ids.get(&(facts.file, i as u32)).copied());
 
         // Value-reference (Issue 4): `register(handler)` names `handler`
@@ -1147,23 +1149,14 @@ fn same_type_prefix(a: &str, b: &str) -> bool {
     !short.is_empty() && long.ends_with(&short)
 }
 
-/// Return the index of the smallest definition whose byte range
-/// contains `rref.site_byte`. Ties are broken by the smaller byte
-/// span — matching codescope's "smallest-enclosing" rule.
-fn enclosing_def_index(facts: &FileFacts, rref: &RefRecord) -> Option<usize> {
-    let b = rref.site_byte;
-    let mut best: Option<(usize, u32)> = None;
-    for (i, d) in facts.definitions.iter().enumerate() {
-        if d.start_byte <= b && b < d.end_byte {
-            let span = d.end_byte - d.start_byte;
-            match best {
-                None => best = Some((i, span)),
-                Some((_, bspan)) if span < bspan => best = Some((i, span)),
-                _ => {}
-            }
-        }
-    }
-    best.map(|(i, _)| i)
+/// The index of the smallest definition whose byte range contains
+/// `rref.site_byte`.
+fn enclosing_def_index(
+    defs: &[DefRecord],
+    spans: &SpanIndex,
+    rref: &RefRecord,
+) -> Option<usize> {
+    spans.enclosing(defs, rref.site_byte)
 }
 
 /// Languages where two same-file definitions sharing a qualified name are
@@ -2632,5 +2625,135 @@ mod tests {
         for (qn, name, sig, want) in cases {
             assert_eq!(misparsed_scope(&def(qn, name, sig)), want, "{qn}");
         }
+    }
+
+    /// Micro-benchmark the per-reference enclosing-definition lookup:
+    /// the linear scan the index replaced against the index itself, on
+    /// a callback-dense synthetic file. Ignored by default; run with
+    /// `cargo test -p cgg-resolve --release enclosing_lookup -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn enclosing_lookup_linear_vs_index_micro() {
+        // 60 functions, each with 50 nested callback definitions, plus
+        // references scattered through them and outside every one.
+        let mut defs = Vec::new();
+        let mut queries = Vec::new();
+        let mut byte = 100u32;
+        for o in 0..60u32 {
+            let outer_start = byte;
+            byte += 10;
+            defs.push(mk_def(
+                &format!("outer{o}"),
+                &format!("outer{o}"),
+                DefVariant::FreeFunction,
+                (outer_start, outer_start + 4000),
+            ));
+            for c in 0..50u32 {
+                let s = byte;
+                byte += 8;
+                defs.push(mk_def(
+                    &format!("cb{o}_{c}"),
+                    &format!("outer{o}::cb{o}_{c}"),
+                    DefVariant::NamedClosure,
+                    (s, s + 5),
+                ));
+                queries.push(s + 2);
+                queries.push(s); // first byte
+                queries.push(s + 4); // last byte
+            }
+            queries.push(outer_start);
+            byte = outer_start + 4000;
+        }
+        queries.push(0); // before everything
+        queries.push(byte + 1000); // after everything
+
+        let linear = |b: u32| -> Option<usize> {
+            let mut best: Option<(usize, u32)> = None;
+            for (i, d) in defs.iter().enumerate() {
+                if d.start_byte <= b && b < d.end_byte {
+                    let span = d.end_byte - d.start_byte;
+                    match best {
+                        None => best = Some((i, span)),
+                        Some((_, bspan)) if span < bspan => best = Some((i, span)),
+                        _ => {}
+                    }
+                }
+            }
+            best.map(|(i, _)| i)
+        };
+        let index = SpanIndex::build(&defs);
+        for &b in &queries {
+            assert_eq!(linear(b), index.enclosing(&defs, b), "query {b}");
+        }
+
+        let reps = 20;
+        let t = std::time::Instant::now();
+        let mut hits = 0usize;
+        for _ in 0..reps {
+            for &b in &queries {
+                hits += usize::from(index.enclosing(&defs, b).is_some());
+            }
+        }
+        let idx_ns = t.elapsed().as_nanos() as f64 / (reps * queries.len()) as f64;
+        let t = std::time::Instant::now();
+        let mut lhits = 0usize;
+        for _ in 0..reps {
+            for &b in &queries {
+                lhits += usize::from(linear(b).is_some());
+            }
+        }
+        let lin_ns = t.elapsed().as_nanos() as f64 / (reps * queries.len()) as f64;
+        assert_eq!(hits, lhits);
+        println!(
+            "defs={} queries={} linear={:.1}ns/query index={:.1}ns/query speedup={:.1}x",
+            defs.len(),
+            queries.len(),
+            lin_ns,
+            idx_ns,
+            lin_ns / idx_ns
+        );
+    }
+
+    /// The index reproduces the linear scan's smallest-span rule on
+    /// partially overlapping spans too (a later start is not the
+    /// innermost then), including the lower-index tie-break.
+    #[test]
+    fn span_index_matches_linear_on_overlapping_spans() {
+        let defs = vec![
+            mk_def("a", "a", DefVariant::FreeFunction, (10, 100)),
+            mk_def("b", "b", DefVariant::FreeFunction, (20, 60)),
+            mk_def("c", "c", DefVariant::FreeFunction, (30, 80)),
+            mk_def("d", "d", DefVariant::FreeFunction, (40, 90)),
+            mk_def("e", "e", DefVariant::FreeFunction, (41, 91)),
+        ];
+        let linear = |b: u32| -> Option<usize> {
+            let mut best: Option<(usize, u32)> = None;
+            for (i, d) in defs.iter().enumerate() {
+                if d.start_byte <= b && b < d.end_byte {
+                    let span = d.end_byte - d.start_byte;
+                    match best {
+                        None => best = Some((i, span)),
+                        Some((_, bs)) if span < bs => best = Some((i, span)),
+                        _ => {}
+                    }
+                }
+            }
+            best.map(|(i, _)| i)
+        };
+        let index = SpanIndex::build(&defs);
+        assert!(index.overlapping);
+        for b in 0..120u32 {
+            assert_eq!(linear(b), index.enclosing(&defs, b), "query {b}");
+        }
+        assert_eq!(index.enclosing(&defs, 40), Some(1));
+        assert_eq!(index.enclosing(&defs, 41), Some(1));
+        // Equal spans at an equal start: the lower index wins.
+        let twins = vec![
+            mk_def("x0", "x0", DefVariant::FreeFunction, (10, 20)),
+            mk_def("x1", "x1", DefVariant::FreeFunction, (10, 20)),
+        ];
+        let twins_index = SpanIndex::build(&twins);
+        assert_eq!(twins_index.enclosing(&twins, 15), Some(0));
     }
 }

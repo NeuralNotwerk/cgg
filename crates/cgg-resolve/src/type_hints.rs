@@ -13,6 +13,7 @@
 //! lets the intra-file linker match `x.method()` against
 //! `Foo::method` / `Foo.method`.
 
+use crate::spans::SpanIndex;
 use cgg_core::{
     DEREF_SUFFIX, DefRecord, FileFacts, last_scope_segment, template_pointee,
 };
@@ -803,8 +804,9 @@ pub fn propagate_types_with_fields(
     if facts.language == "erlang" {
         return;
     }
+    let spans = SpanIndex::build(&facts.definitions);
     if facts.language == "rust" {
-        settle_unwrapped_bindings(facts);
+        settle_unwrapped_bindings(facts, &spans);
     }
     if facts.language == "go" {
         drop_go_calls_through_locals(facts, &|f| return_types.go_result_fns.contains(f));
@@ -929,7 +931,7 @@ pub fn propagate_types_with_fields(
 
     let rust_bindings = rust.then(|| RustBindings::build(facts));
     let rust_lets = if rust || go || zig {
-        RustLets::build(facts)
+        RustLets::build(facts, &spans)
     } else {
         RustLets::default()
     };
@@ -1080,7 +1082,7 @@ pub fn propagate_types_with_fields(
     let kotlin_call_return = |name: &str, site: u32, this_only: bool| -> Option<&str> {
         let tops = kotlin_top.get_or_init(|| kotlin_top_level_defs(facts));
         let scoped = return_types.kotlin_scoped(name);
-        let enc = enclosing_def(facts, site);
+        let enc = enclosing_def(facts, &spans, site);
         // A call in an extension's body may be the extended type's member.
         if enc.is_some_and(|d| kotlin_extension(&d.signature_hint)) {
             return None;
@@ -1234,8 +1236,13 @@ pub fn propagate_types_with_fields(
             // result. An untyped one keeps the readings it had before
             // (WS35), as the type-first languages' do.
             if call_local_names.contains(rh)
-                && let Some(lt) =
-                    lookup_call_local_decl(facts, local_index_of(), rref.site_byte, rh)
+                && let Some(lt) = lookup_call_local_decl(
+                    facts,
+                    &spans,
+                    local_index_of(),
+                    rref.site_byte,
+                    rh,
+                )
                 && let Some(callee) = call_result_callee(&facts.language, &lt.type_name)
                 && kotlin_bare_site(callee, lt.scope_byte, false)
                 && let Some(ty) = kotlin_call_return(callee, lt.scope_byte, false)
@@ -1258,7 +1265,7 @@ pub fn propagate_types_with_fields(
             && !kotlin
             && call_local_names.contains(rh)
             && let Some(callee) =
-                lookup_call_local(facts, local_index_of(), rref.site_byte, rh)
+                lookup_call_local(facts, &spans, local_index_of(), rref.site_byte, rh)
             && let Some(ty) = call_return(callee)
         {
             if facts.language == "groovy" {
@@ -1278,6 +1285,7 @@ pub fn propagate_types_with_fields(
                 rh,
                 rref.arrow,
                 facts,
+                &spans,
                 rref.site_byte,
                 &type_map,
                 fields,
@@ -1294,7 +1302,7 @@ pub fn propagate_types_with_fields(
         // went through `Mutex`/`RwLock`/`RefCell`.
         if rust && let Some(base) = rust_guard_base(rh) {
             let key = format!("{base}{GUARD_SUFFIX}");
-            let enc = enclosing_def(facts, rref.site_byte);
+            let enc = enclosing_def(facts, &spans, rref.site_byte);
             let ty = if base.starts_with("self.") {
                 enc.and_then(|e| {
                     self_field_map.get(&(e.start_byte, key.as_str())).copied()
@@ -1322,7 +1330,7 @@ pub fn propagate_types_with_fields(
             || (js && rh.starts_with("this."))
             || member_prefix.is_some_and(|p| rh.starts_with(p))
         {
-            if let Some(enc) = enclosing_def(facts, rref.site_byte)
+            if let Some(enc) = enclosing_def(facts, &spans, rref.site_byte)
                 && let Some(&ty) = self_field_map.get(&(enc.start_byte, rh))
                 && (!js || return_types.ts_classes.field_call_typable(ty, &rref.name))
                 && (member_prefix.is_none()
@@ -1378,7 +1386,7 @@ pub fn propagate_types_with_fields(
         cgg_core::profile::count(t.enclosing_scans, facts.definitions.len() as u64);
         let enclosing = {
             let _s = cgg_core::profile::span("types::enclosing-def");
-            enclosing_def(facts, rref.site_byte)
+            enclosing_def(facts, &spans, rref.site_byte)
         };
 
         // `p->f()` on a C++ variable declared as a class template reaches
@@ -1523,8 +1531,8 @@ pub fn propagate_types_with_fields(
         let local_ty = if cpp {
             deref_key
                 .as_deref()
-                .and_then(|k| lookup_local_type(facts, rref.site_byte, k))
-                .or_else(|| lookup_local_type(facts, rref.site_byte, rh))
+                .and_then(|k| lookup_local_type(facts, &spans, rref.site_byte, k))
+                .or_else(|| lookup_local_type(facts, &spans, rref.site_byte, rh))
         } else if rust {
             // The `let` in scope, unless a later untyped binding hides it.
             // A site with no visible `let` keeps the file-wide answer it
@@ -1583,7 +1591,7 @@ pub fn propagate_types_with_fields(
             // the one in scope there; only without one does the file-wide
             // reading apply. File-wide last-write-wins retyped `JArray a`
             // as the `IEnumerable? a` another method declares further down.
-            lookup_local_type(facts, rref.site_byte, rh)
+            lookup_local_type(facts, &spans, rref.site_byte, rh)
                 .filter(|_| {
                     facts.local_types.iter().any(|lt| {
                         lt.var_name == rh
@@ -1629,9 +1637,9 @@ pub fn propagate_types_with_fields(
             if !scoped_reading
                 && (rust
                     || if go {
-                        go_declared_local(facts, rref.site_byte, rh) != Some(ty)
+                        go_declared_local(facts, &spans, rref.site_byte, rh) != Some(ty)
                     } else {
-                        lookup_local_type(facts, rref.site_byte, rh) != Some(ty)
+                        lookup_local_type(facts, &spans, rref.site_byte, rh) != Some(ty)
                     })
                 || facts.module_typed_locals.iter().any(|v| v == rh)
             {
@@ -1745,7 +1753,7 @@ pub fn propagate_types_with_fields(
             else {
                 continue;
             };
-            let enclosing = enclosing_def(facts, rref.site_byte);
+            let enclosing = enclosing_def(facts, &spans, rref.site_byte);
             let ty: Option<&str> = if var.starts_with("self.") {
                 enclosing.and_then(|e| self_field_map.get(&(e.start_byte, var)).copied())
             } else if let Some(ty) = scoped.get(var).and_then(|spans| {
@@ -3000,7 +3008,7 @@ fn parse_colon_param_rust(param: &str) -> Option<(&str, &str, bool)> {
 /// `x` a parameter of the enclosing function, or a `let` before the
 /// pattern in it. A binding whose source is not typed that way is dropped,
 /// leaving `m` as untyped as it was.
-fn settle_unwrapped_bindings(facts: &mut FileFacts) {
+fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
     if !facts
         .local_types
         .iter()
@@ -3018,7 +3026,7 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts) {
             settled.push(None);
             continue;
         };
-        let enclosing = enclosing_def(facts, lt.scope_byte);
+        let enclosing = enclosing_def(facts, spans, lt.scope_byte);
         // The declared type of the source: a parameter, else the latest
         // plain `let` of it before the pattern in the same function.
         let declared: Option<String> = enclosing
@@ -3477,6 +3485,7 @@ fn member_chain_type(
     rh: &str,
     arrow: bool,
     facts: &FileFacts,
+    spans: &SpanIndex,
     site_byte: u32,
     type_map: &HashMap<(u32, &str), &str>,
     fields: &HashMap<String, HashMap<String, String>>,
@@ -3505,7 +3514,7 @@ fn member_chain_type(
         return None;
     }
     let (base, base_deref) = pieces[0];
-    let enclosing = enclosing_def(facts, site_byte);
+    let enclosing = enclosing_def(facts, spans, site_byte);
     let deref_name = |n: &str| format!("{n}{DEREF_SUFFIX}");
     let mut ty = if base == "this" {
         enclosing.and_then(|d| {
@@ -3521,8 +3530,8 @@ fn member_chain_type(
         param_ty.to_string()
     } else if let Some(local_ty) = base_deref
         .then(|| deref_name(base))
-        .and_then(|k| lookup_local_type(facts, site_byte, &k))
-        .or_else(|| lookup_local_type(facts, site_byte, base))
+        .and_then(|k| lookup_local_type(facts, spans, site_byte, &k))
+        .or_else(|| lookup_local_type(facts, spans, site_byte, base))
     {
         local_ty.to_string()
     } else if let Some(macro_ty) = macros.get(base) {
@@ -3778,14 +3787,14 @@ struct RustLets<'a> {
 type RustLet<'a> = (u32, Option<(u32, u32)>, &'a str);
 
 impl<'a> RustLets<'a> {
-    fn build(facts: &'a FileFacts) -> Self {
+    fn build(facts: &'a FileFacts, spans: &SpanIndex) -> Self {
         let mut by_name: HashMap<&'a str, Vec<RustLet<'a>>> = HashMap::new();
         for lt in &facts.local_types {
             if lt.var_name.starts_with("self.") {
                 continue;
             }
-            let span =
-                enclosing_def(facts, lt.scope_byte).map(|d| (d.start_byte, d.end_byte));
+            let span = enclosing_def(facts, spans, lt.scope_byte)
+                .map(|d| (d.start_byte, d.end_byte));
             by_name.entry(lt.var_name.as_str()).or_default().push((
                 lt.scope_byte,
                 span,
@@ -4008,22 +4017,24 @@ fn call_result_callee<'a>(lang: &str, rh: &'a str) -> Option<&'a str> {
 /// declaration of the name with a written type hides it.
 fn lookup_call_local<'a>(
     facts: &'a FileFacts,
+    spans: &SpanIndex,
     ix: &LocalIndex<'a>,
     site_byte: u32,
     name: &str,
 ) -> Option<&'a str> {
-    lookup_call_local_decl(facts, ix, site_byte, name)
+    lookup_call_local_decl(facts, spans, ix, site_byte, name)
         .and_then(|lt| call_result_callee(&facts.language, &lt.type_name))
 }
 
 /// [`lookup_call_local`]'s declaration itself.
 fn lookup_call_local_decl<'a>(
     facts: &'a FileFacts,
+    spans: &SpanIndex,
     ix: &LocalIndex<'a>,
     site_byte: u32,
     name: &str,
 ) -> Option<&'a cgg_core::LocalType> {
-    let enclosing = enclosing_def(facts, site_byte);
+    let enclosing = enclosing_def(facts, spans, site_byte);
     let in_enclosing =
         |b: u32| enclosing.is_some_and(|d| d.start_byte <= b && b < d.end_byte);
     // The calling function's declarations before the site, latest first,
@@ -4096,6 +4107,7 @@ fn local_decl_visible(ix: &LocalIndex<'_>, name: &str, decl_at: u32, site: u32) 
 
 fn lookup_local_type<'a>(
     facts: &'a FileFacts,
+    spans: &SpanIndex,
     site_byte: u32,
     name: &str,
 ) -> Option<&'a str> {
@@ -4107,30 +4119,32 @@ fn lookup_local_type<'a>(
     // passed over here, as before it was recorded: this lookup does not
     // know a nested function's local has gone out of scope.
     if facts.language == "kotlin" {
-        return lookup_local_type_where(facts, site_byte, name, &|lt| {
+        return lookup_local_type_where(facts, spans, site_byte, name, &|lt| {
             !call_result(&lt.type_name)
         })
         .map(|(_, ty)| ty);
     }
-    lookup_local_type_any(facts, site_byte, name).filter(|ty| !call_result(ty))
+    lookup_local_type_any(facts, spans, site_byte, name).filter(|ty| !call_result(ty))
 }
 
 /// [`lookup_local_type`], call-result locals included.
 fn lookup_local_type_any<'a>(
     facts: &'a FileFacts,
+    spans: &SpanIndex,
     site_byte: u32,
     name: &str,
 ) -> Option<&'a str> {
-    lookup_local_type_at(facts, site_byte, name).map(|(_, ty)| ty)
+    lookup_local_type_at(facts, spans, site_byte, name).map(|(_, ty)| ty)
 }
 
 /// [`lookup_local_type_any`], with where the declaration starts.
 fn lookup_local_type_at<'a>(
     facts: &'a FileFacts,
+    spans: &SpanIndex,
     site_byte: u32,
     name: &str,
 ) -> Option<(u32, &'a str)> {
-    lookup_local_type_where(facts, site_byte, name, &|_| true)
+    lookup_local_type_where(facts, spans, site_byte, name, &|_| true)
 }
 
 /// [`lookup_local_type`] for Go's file-wide reading: a value made by a
@@ -4139,12 +4153,13 @@ fn lookup_local_type_at<'a>(
 /// file-wide type is checked against.
 fn go_declared_local<'a>(
     facts: &'a FileFacts,
+    spans: &SpanIndex,
     site_byte: u32,
     name: &str,
 ) -> Option<&'a str> {
     let scoped_bare_call =
         |ty: &str| ty.is_empty() || (go_package_made(ty) && !ty.contains('.'));
-    lookup_local_type_where(facts, site_byte, name, &|lt| {
+    lookup_local_type_where(facts, spans, site_byte, name, &|lt| {
         !scoped_bare_call(&lt.type_name)
     })
     .map(|(_, ty)| ty)
@@ -4153,11 +4168,12 @@ fn go_declared_local<'a>(
 /// [`lookup_local_type_at`] over the entries `keep` accepts.
 fn lookup_local_type_where<'a>(
     facts: &'a FileFacts,
+    spans: &SpanIndex,
     site_byte: u32,
     name: &str,
     keep: &dyn Fn(&cgg_core::LocalType) -> bool,
 ) -> Option<(u32, &'a str)> {
-    let enclosing = enclosing_def(facts, site_byte);
+    let enclosing = enclosing_def(facts, spans, site_byte);
     let mut best_fn: Option<(u32, &'a str)> = None;
     let mut best_file: Option<(u32, &'a str)> = None;
     for lt in &facts.local_types {
@@ -4190,19 +4206,14 @@ fn lookup_local_type_where<'a>(
 /// its own scope, it lost them (`files.CreateVersion` in a Go handler
 /// stopped resolving). Its own parameters are read first where they
 /// matter ([`innermost_minted`]).
-fn enclosing_def(facts: &FileFacts, byte: u32) -> Option<&DefRecord> {
-    let mut best: Option<(&DefRecord, u32)> = None;
-    for d in &facts.definitions {
-        if d.start_byte <= byte && byte < d.end_byte && !d.is_minted_closure() {
-            let span = d.end_byte - d.start_byte;
-            match best {
-                None => best = Some((d, span)),
-                Some((_, b)) if span < b => best = Some((d, span)),
-                _ => {}
-            }
-        }
-    }
-    best.map(|(d, _)| d)
+fn enclosing_def<'f>(
+    facts: &'f FileFacts,
+    spans: &SpanIndex,
+    byte: u32,
+) -> Option<&'f DefRecord> {
+    spans
+        .enclosing_filtered(&facts.definitions, byte, &|d| !d.is_minted_closure())
+        .map(|i| &facts.definitions[i])
 }
 
 /// The innermost minted closure containing `byte`, when it is inside the
