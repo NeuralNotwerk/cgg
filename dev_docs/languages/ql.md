@@ -7,7 +7,7 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 ## 01. Detection & parsing
 
 - **Extensions `.ql`, `.qll`.** No file names, shebangs or content detection.
-- **One grammar**, no dialects: `tree-sitter-ql` 0.23.1, pinned exactly (`=0.23.1`). The crate predates `overlay[…]`, a bare header `module;` and the `private` / `override` / `abstract` / `pragma[…]` / `signature` keywords. On the pinned CodeQL 2.27 `semmle/code/java` tree (450 analyzed `.qll` files) 366 are `error` trees (81.3%), 84 parse clean; 7,161 callables and 9,125 edges (4,740 cross-file) come out of the 450. Extraction runs on the error-recovered tree: 345 of the 366 errors still yield definitions (**recovered**, 94.3% of errors); 21 yield none (**failing**, 5.7% of errors). This is grammar recovery, not an edge-accuracy claim: only clean syntax is exact-edge-oracle-tested, and the 84 clean files are the supported case class.
+- **One grammar**, no dialects: `tree-sitter-ql` 0.23.1, pinned exactly (`=0.23.1`). The crate predates `overlay[…]`, a bare header `module;` and the `private` / `override` / `abstract` / `pragma[…]` / `signature` keywords. On the pinned CodeQL 2.27 `semmle/code/java` tree (450 analyzed `.qll` files) 366 are `error` trees (81.3%), 84 parse clean; 7,161 callables and 9,125 edges (4,740 cross-file) come out of the 450. Extraction runs on the error-recovered tree: 345 of the 366 errors still yield definitions (**recovered**, 94.3% of errors); 21 yield none (**failing**, 5.7% of errors). This is grammar recovery, not an edge-accuracy claim: the 16-file integration fixture is exact-edge-tested, the 84 clean files are the supported syntax class, and no per-file corpus edge oracle exists.
 - **Skip conditions:** only the generic ones.
 
 ## 02. Callables extracted
@@ -96,7 +96,7 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 
 | section | support | note |
 | --- | --- | --- |
-| 01. Detection & parsing | full | `.ql`, `.qll` |
+| 01. Detection & parsing | partial | `.ql`, `.qll`; 81.3% of the pinned corpus is an error tree (recovered) |
 | 02. Callables extracted | full | classless, member and characteristic predicates, newtype branches, `select`, predicate aliases; module-qualified names |
 | 03. Call-site forms | partial | `p()`, `M::p()`, `x.p()`, `this.p()`, `super.p()`; no casts, aggregates without a body |
 | 04. Imports & module resolution | partial | in-tree imports and aliases transitive; packs external; `private` re-exported |
