@@ -4744,7 +4744,8 @@ fn rust_trait_impl_on_a_std_payload_binds_when_written_bare_or_full() {
     assert_eq!(describe.len(), 2, "{targets:?}");
 }
 
-const RUST_LEXICAL_PROJECT: &[u8] = b"pub mod proj {\n    pub enum Component { Prefix(Thing) }\n    \
+const RUST_LEXICAL_PROJECT: &[u8] =
+    b"pub mod proj {\n    pub enum Component { Prefix(Thing) }\n    \
     pub struct Thing;\n    impl Thing { pub fn kind(&self) -> u8 { 1 } }\n";
 const RUST_LEXICAL_MOD_END: &[u8] = b"}\n";
 

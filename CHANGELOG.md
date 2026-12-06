@@ -16,8 +16,8 @@ otherwise change the default graph.
   knows — `guessed-type`, `candidates`, `overloads`, `preprocessor`,
   `name-only`, `shared-include`, `out-of-scope` or `unreachable`.
   Absent on `high` edges and on hand-offs whose `via` already says how
-  they were inferred. Additive: the schema stays `cgg.graph.v2`, mermaid
-  is byte-identical. A high edge carrying a cause is a debug invariant.
+  they were inferred. The schema stays `cgg.graph.v2`; the field itself
+  does not change Mermaid rendering. Resolver fixes below can change edges.
 - **Debug graph consistency check.** A debug build panics on a broken
   structural invariant after the resolvers and again after the query and
   rollup: keys match ids, callables have file records, spans are ordered,
@@ -48,17 +48,20 @@ otherwise change the default graph.
   directories up, then down, from the includer; equally near roots are
   `medium` with `uncertain: shared-include`, and a root an earlier
   include of the unit used only breaks a tie. Exact path matches
-  short-circuit. Not overridden by a learned root: cgg evaluates no `#if`.
+  short-circuit. This is a heuristic, not compiler include order: a farther
+  root listed first with `-I` can win at build time. cgg evaluates no `#if`.
 - **A future `uncertain` value is not forward-compatible like an unknown
   key.** Current readers ignore an unknown field but refuse an unknown
   cause string; adding one needs an `Other` arm or a schema bump.
 
 ### Performance
 
-- Not yet re-measured on this branch; the parent run times it with both
-  binaries pinned. At the last measured resolver shape the include
-  nearest-root scan touched only the few files sharing a suffix, and the
-  type/cause work is per site. No figure is quoted here until measured.
+- Six Rust files in `ntex-router/src` at ntex `b76d8a4`, release builds
+  `877ea45` and `b401ad7`, `--jobs 1 --rollup-by language`: median wall
+  time **52.17 → 52.54 ms (+0.7%)**, one warm-up then six alternating
+  pairs on the same 18-core arm64 Mac (load 9.27/11.44/10.51). All
+  rollup outputs were byte-identical. This is not a speedup claim or a
+  measurement of suffix-heavy C/C++ workloads.
 
 ## [0.16.0] - 2026-12-04
 

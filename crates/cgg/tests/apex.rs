@@ -202,7 +202,8 @@ fn visualforce_and_aura() {
     let load: Vec<_> = edges.iter().filter(|(s, ..)| s == "load").collect();
     assert_eq!(load.len(), 2, "{edges:?}");
     assert!(
-        load.iter().all(|(_, _, c, u)| c == "medium" && u == "candidates"),
+        load.iter()
+            .all(|(_, _, c, u)| c == "medium" && u == "candidates"),
         "{edges:?}"
     );
     assert!(

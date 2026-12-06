@@ -174,7 +174,10 @@ fn a_function_in_an_inline_module_keeps_the_modules_group() {
             out.contains("crate::inner ⟨1 fn⟩"),
             "{level}: helper keeps its module's group:\n{out}"
         );
-        assert!(out.contains("-->"), "{level}: the split edge remains:\n{out}");
+        assert!(
+            out.contains("-->"),
+            "{level}: the split edge remains:\n{out}"
+        );
     }
 }
 

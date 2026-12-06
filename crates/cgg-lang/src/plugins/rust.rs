@@ -1619,7 +1619,8 @@ impl<'a> Walker<'a> {
         let Some((enum_path, variant)) = written.rsplit_once("::") else {
             return;
         };
-        let Some(canonical) = self.std_path_of(enum_path, pattern.start_byte() as u32) else {
+        let Some(canonical) = self.std_path_of(enum_path, pattern.start_byte() as u32)
+        else {
             return;
         };
         let Some(&(_, _, payload)) = STD_VARIANT_PAYLOADS
@@ -1681,11 +1682,12 @@ impl<'a> Walker<'a> {
             // reach the site; a `use` inside another function's block
             // cannot name this one. Imports with no recorded scope (the
             // synthetic crate-root and Cargo-rename records) are file-wide.
-            let applies = |imp: &cgg_core::ImportRecord| {
-                match self.import_scopes.get(&imp.site_byte) {
-                    Some(&(start, end)) => start <= site_byte && site_byte < end,
-                    None => true,
-                }
+            let applies = |imp: &cgg_core::ImportRecord| match self
+                .import_scopes
+                .get(&imp.site_byte)
+            {
+                Some(&(start, end)) => start <= site_byte && site_byte < end,
+                None => true,
             };
             let mut paths: Vec<&str> = self
                 .facts
@@ -3802,9 +3804,10 @@ mod tests {
 
         // Positive inside the function and inside the nested block; the
         // scrutinee is the std type, so pattern and payload are std.
-        let src = "pub fn a(c: std::path::Component) {\n    use std::path::Component;\n    \
+        let src =
+            "pub fn a(c: std::path::Component) {\n    use std::path::Component;\n    \
                    match c { Component::Prefix(p) => p.as_os_str() }\n}\n"
-            .to_string();
+                .to_string();
         assert_eq!(payloads(&src), ["p"]);
         let src = "pub fn a(c: std::path::Component) {\n    {\n        use std::path::Component;\n        \
                    match c { Component::Prefix(p) => p.as_os_str() }\n    }\n}\n"
