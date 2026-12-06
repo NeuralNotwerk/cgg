@@ -563,7 +563,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(7302 callables, 23952 edges, 6456 cross-file, 746ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(7330 callables, 23971 edges, 6459 cross-file, 1879ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -1896,9 +1896,9 @@ libraries (`{% load %}`, `{% url %}`).
 (`<Panel …/>`) is a call of the component. A function passed to an event
 prop (`onClick={handleClick}`) is a reference edge (`ref`, under
 `--reference-edges` and always in the dead-code pass), so a handler of a
-component nothing renders is reported with it. Hook bodies
-(`useEffect(() => …)`, `useCallback`) are closures, so their calls are the
-component's. A function writing HTML without encoding carries
+component nothing renders is reported with it. An inline arrow passed to
+`useEffect` or `useCallback` owns the calls in its body; those calls are
+not direct calls from the component. A function writing HTML without encoding carries
 `unencoded-output:<sink>`: React's `dangerouslySetInnerHTML`, an
 assignment to `innerHTML`/`outerHTML`, `insertAdjacentHTML` and
 `document.write`.

@@ -73,7 +73,7 @@ fn rendering_a_component_calls_it_and_dom_elements_do_not() {
     );
 }
 
-/// Event props are reference edges, hook bodies belong to the component,
+/// Event props are reference edges, hook bodies belong to their callbacks,
 /// and unencoded HTML writes are attributes of the function holding them.
 #[test]
 fn event_props_hooks_and_html_sinks() {
@@ -116,8 +116,15 @@ fn event_props_hooks_and_html_sinks() {
         .collect();
     let has =
         |s: &str, d: &str| e.iter().any(|(a, b, _)| a.ends_with(s) && b.ends_with(d));
-    assert!(has("Panel", "load"), "useEffect body: {e:?}");
-    assert!(has("Panel", "track"), "useCallback body: {e:?}");
+    assert!(
+        has("Panel.closure_at_5_13", "load"),
+        "useEffect body: {e:?}"
+    );
+    assert!(
+        has("Panel.closure_at_6_30", "track"),
+        "useCallback body: {e:?}"
+    );
+    assert!(!has("Panel", "load") && !has("Panel", "track"), "{e:?}");
     assert!(
         e.iter().any(|(a, b, v)| a.ends_with("Panel")
             && b.ends_with("handleClick")

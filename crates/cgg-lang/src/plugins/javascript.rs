@@ -8,6 +8,9 @@
 //!   constructor, get/set accessors, static methods)
 //! * `call_expression` → RefRecord (bare identifier or
 //!   member_expression)
+//! * an anonymous function in call-argument position → its own
+//!   `NamedClosure` definition, so the calls in its body belong to the
+//!   callback and not to the function that passes it along
 //! * ESM imports: `import { x } from '...'`,
 //!   `import * as ns from '...'`, `import x from '...'`
 //! * CJS: `require('./...')` in destructuring patterns
@@ -510,7 +513,9 @@ impl<'a> JsWalker<'a> {
             "call_expression" | "new_expression" => {
                 self.record_call(node);
                 self.extract_named_fn_args(node);
-                self.extract_inline_handler(node);
+                if !self.extract_inline_handler(node) {
+                    self.record_arg_closures(node);
+                }
                 self.walk_children(node);
                 return;
             }
@@ -1989,12 +1994,12 @@ impl<'a> JsWalker<'a> {
     ///
     /// Gated on the registration shape so ordinary callbacks — `.map(x
     /// => …)`, promise chains, `setTimeout` — mint nothing.
-    fn extract_inline_handler(&mut self, node: Node) {
+    fn extract_inline_handler(&mut self, node: Node) -> bool {
         let Some(func) = node
             .child_by_field_name("function")
             .or_else(|| node.child_by_field_name("constructor"))
         else {
-            return;
+            return false;
         };
         let context = self.registrar_context(self.text(func).to_string());
         // `describe('...', () => {})` has exactly the shape of a route
@@ -2009,11 +2014,11 @@ impl<'a> JsWalker<'a> {
                 self.source,
             )
         {
-            return;
+            return false;
         }
         let Some(route) = super::registrar::is_registration_shape(node, self.source)
         else {
-            return;
+            return false;
         };
         // The shared helper, not a local re-scan: it also finds a
         // closure sitting in an options object, which is how Azure
@@ -2090,6 +2095,104 @@ impl<'a> JsWalker<'a> {
                 slot: super::registrar::handler_slot(closure, node, self.source),
             });
         }
+        true
+    }
+
+    /// An anonymous function written in call-argument position
+    /// (`readFile(p, (err, data) => …)`, `xs.map(x => …)`): minted as its
+    /// own callable spanning its body, so the calls written inside it are
+    /// owned by the callback rather than by the function that merely
+    /// passes it along. Nothing here claims the callee invokes it.
+    ///
+    /// Skipped where a definition already covers the closure: a named
+    /// function expression (`foo(function named() {})`) is recorded under
+    /// its own name by `extract_named_fn_args`, and a registrar handler
+    /// (`router.get('/x', () => …)`) by `extract_inline_handler`. The name
+    /// counts the column as well as the line so two callbacks in one call
+    /// stay distinct, and the qualified name nests under the innermost
+    /// definition containing the callback so a nested closure does too.
+    fn record_arg_closures(&mut self, node: Node) {
+        let Some(args) = node.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut c = args.walk();
+        let mut closures: Vec<Node> = Vec::new();
+        for arg in args.named_children(&mut c) {
+            match arg.kind() {
+                "arrow_function"
+                | "function_expression"
+                | "function"
+                | "generator_function" => closures.push(arg),
+                // A callback in an options object
+                // (`use({ onDone: () => … })`) is handed over just the same.
+                "object" => {
+                    let mut oc = arg.walk();
+                    for pair in arg.named_children(&mut oc).filter(|p| p.kind() == "pair")
+                    {
+                        if let Some(v) = pair.child_by_field_name("value")
+                            && matches!(
+                                v.kind(),
+                                "arrow_function"
+                                    | "function_expression"
+                                    | "function"
+                                    | "generator_function"
+                            )
+                        {
+                            closures.push(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for closure in closures {
+            if closure
+                .child_by_field_name("name")
+                .is_some_and(|n| !self.text(n).is_empty())
+            {
+                continue;
+            }
+            let start = closure.start_byte() as u32;
+            let owner = self.innermost_def(start);
+            // A registrar can already own this span through an options
+            // wrapper, e.g. `tool({ execute: wrap(() => work()) })`.
+            if owner.is_some_and(|d| {
+                d.start_byte == start && d.end_byte == closure.end_byte() as u32
+            }) {
+                continue;
+            }
+            let line = (closure.start_position().row as u32) + 1;
+            let column = (closure.start_position().column as u32) + 1;
+            let simple = format!("closure_at_{line}_{column}");
+            let qn = match owner {
+                Some(parent) => format!("{}.{simple}", parent.qualified_name),
+                None => self.qn(&simple),
+            };
+            let (sl, el) = line_range(closure);
+            self.facts.definitions.push(DefRecord {
+                simple_name: simple,
+                qualified_name: qn,
+                variant: DefVariant::NamedClosure,
+                start_line: sl,
+                end_line: el,
+                start_byte: start,
+                end_byte: closure.end_byte() as u32,
+                signature_hint: super::extract_signature(self.text(closure)),
+                visibility: String::new(),
+                attributes: Vec::new(),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Smallest definition containing the callback start, including an
+    /// existing handler for the callback itself.
+    fn innermost_def(&self, byte: u32) -> Option<&DefRecord> {
+        self.facts
+            .definitions
+            .iter()
+            .filter(|d| d.start_byte <= byte && byte < d.end_byte)
+            .min_by_key(|d| d.end_byte - d.start_byte)
     }
 }
 
@@ -2418,6 +2521,117 @@ class Service {
             !got.iter()
                 .any(|g| g.0 == "P.state" || g.0.ends_with(".h") || g.0 == "h"),
             "{got:?}"
+        );
+    }
+
+    /// The definition whose span contains the reference site of `name`:
+    /// what the resolver's smallest-enclosing rule would attribute it to.
+    fn owner<'a>(f: &'a FileFacts, name: &str) -> Option<&'a DefRecord> {
+        let site = f.references.iter().find(|r| r.name == name)?.site_byte;
+        f.definitions
+            .iter()
+            .filter(|d| d.start_byte <= site && site < d.end_byte)
+            .min_by_key(|d| d.end_byte - d.start_byte)
+    }
+
+    /// The call in the callback's body belongs to the callback, not to
+    /// the function that passes it: the two calls around it stay with
+    /// that function. Mirrors the joern `simple.js` shape.
+    #[test]
+    fn anonymous_call_argument_closure_owns_its_body() {
+        let src = "function queryDatabase(sql) {
+  connection.query(sql, function (err) {
+    if (err) console.log('error');
+  });
+  after();
+}
+";
+        let f = extract(src);
+        let cb = f
+            .definitions
+            .iter()
+            .find(|d| d.simple_name.starts_with("closure_at_"))
+            .expect("callback not minted");
+        assert_eq!(cb.variant, DefVariant::NamedClosure);
+        assert_eq!((cb.start_line, cb.end_line), (2, 4));
+        // Source-defined, not a synthetic handler.
+        assert!(!cb.attributes.iter().any(|a| a == "synthetic"));
+        assert!(!cb.is_minted_closure());
+        assert_eq!(owner(&f, "query").unwrap().qualified_name, "queryDatabase");
+        assert_eq!(owner(&f, "log").unwrap().qualified_name, cb.qualified_name);
+        assert_eq!(owner(&f, "after").unwrap().qualified_name, "queryDatabase");
+    }
+
+    /// Siblings on one line and a nested callback each get their own
+    /// bounds and qualified name; an options-object value is handed over
+    /// like an argument.
+    #[test]
+    fn sibling_and_nested_call_argument_closures_are_distinct() {
+        let src = "function run() {
+  outer(() => inner(() => deep()), () => other());
+  foo({ onDone: () => done() });
+}
+";
+        let f = extract(src);
+        let closures: Vec<&DefRecord> = f
+            .definitions
+            .iter()
+            .filter(|d| d.simple_name.starts_with("closure_at_"))
+            .collect();
+        assert_eq!(closures.len(), 4);
+        let mut spans: Vec<(u32, u32)> = closures
+            .iter()
+            .map(|d| (d.start_byte, d.end_byte))
+            .collect();
+        spans.sort_unstable();
+        spans.dedup();
+        assert_eq!(spans.len(), 4, "spans collided: {spans:?}");
+
+        let deep_owner = owner(&f, "deep").unwrap();
+        let other_owner = owner(&f, "other").unwrap();
+        let done_owner = owner(&f, "done").unwrap();
+        assert!(deep_owner.qualified_name.starts_with("run.closure_at_"));
+        assert!(
+            !deep_owner
+                .qualified_name
+                .contains(&other_owner.qualified_name)
+        );
+        // The nested closure nests under the first argument's closure.
+        let first = closures
+            .iter()
+            .find(|d| {
+                d.start_byte < deep_owner.start_byte && deep_owner.end_byte <= d.end_byte
+            })
+            .expect("no enclosing minted closure");
+        assert!(deep_owner.qualified_name.starts_with(&first.qualified_name));
+        assert_ne!(other_owner.qualified_name, first.qualified_name);
+        // The options-object callback is its own body owner too.
+        assert!(done_owner.qualified_name.starts_with("run.closure_at_"));
+    }
+
+    /// A registrar handler and a named function expression already have
+    /// definitions: argument minting must not copy them.
+    #[test]
+    fn registrar_and_named_function_args_are_not_reminted() {
+        let src = "router.get('/x', () => helper());\nfoo(function namedCase() { helper(); });\n";
+        let f = extract(src);
+        let names: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.simple_name.as_str())
+            .collect();
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.starts_with("handler_at_"))
+                .count(),
+            1,
+            "{names:?}"
+        );
+        assert!(names.contains(&"namedCase"), "{names:?}");
+        assert!(
+            !names.iter().any(|n| n.starts_with("closure_at_")),
+            "{names:?}"
         );
     }
 

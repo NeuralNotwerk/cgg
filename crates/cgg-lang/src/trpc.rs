@@ -277,11 +277,38 @@ pub(crate) fn imports(root: Node, src: &[u8]) -> HashMap<String, (String, String
 /// the innermost definition holding it.
 pub(crate) fn mint_closure(facts: &mut FileFacts, node: Node, src: &[u8]) {
     let start = node.start_byte() as u32;
-    if facts.definitions.iter().any(|d| d.start_byte == start) {
-        return;
-    }
     let line = node.start_position().row as u32 + 1;
     let simple = format!("handler_at_{line}");
+    if let Some(def) = facts.definitions.iter_mut().find(|d| d.start_byte == start) {
+        // The general JS walker sees argument closures before the router
+        // pass. Reuse that exact definition but keep the existing public
+        // handler identity. Never rename a source-named function.
+        if node.child_by_field_name("name").is_some()
+            || def.simple_name
+                != format!("closure_at_{line}_{}", node.start_position().column + 1)
+        {
+            return;
+        }
+        let prefix_len = def.qualified_name.len() - def.simple_name.len();
+        let old = def.qualified_name.clone();
+        def.qualified_name.replace_range(prefix_len.., &simple);
+        let new = def.qualified_name.clone();
+        def.simple_name = simple;
+        def.attributes.push("synthetic".to_owned());
+        let end = def.end_byte;
+        for child in &mut facts.definitions {
+            if start < child.start_byte
+                && child.end_byte <= end
+                && child
+                    .qualified_name
+                    .strip_prefix(&old)
+                    .is_some_and(|s| s.starts_with('.'))
+            {
+                child.qualified_name.replace_range(..old.len(), &new);
+            }
+        }
+        return;
+    }
     let parent = facts
         .definitions
         .iter()
