@@ -3464,11 +3464,13 @@ impl<'a> Engine<'a> {
             .collect()
     }
 
-    /// Allows every call site one inlining, then takes from the current
-    /// unit pass's shared extras. This bounds ambiguous fan-out without
+    /// Allows every call expression one inlining, then takes from the
+    /// current unit pass's shared extras. The key is the caller file plus
+    /// the callee expression's byte offset, so two sibling calls on one
+    /// line are distinct sites. This bounds ambiguous fan-out without
     /// letting an early site starve a later single-target callback.
-    fn spend_inline(&self, file: FileId, line: u32) -> bool {
-        if self.inline_sites.borrow_mut().insert((file, line)) {
+    fn spend_inline(&self, file: FileId, site: u32) -> bool {
+        if self.inline_sites.borrow_mut().insert((file, site)) {
             return true;
         }
         let left = self.inlines_left.get();
@@ -6914,7 +6916,12 @@ impl<'e, 'a> Frame<'e, 'a> {
             let mut result = Value::default();
             let ambiguous = plans.len() > 1;
             for plan in &plans {
-                let value = self.apply_plan(plan, &args, line, &mut entries, ambiguous);
+                let site = call
+                    .child_by_field_name("function")
+                    .map_or(call.start_byte(), |function| function.start_byte())
+                    as u32;
+                let value =
+                    self.apply_plan(plan, &args, line, site, &mut entries, ambiguous);
                 result.join(&value);
             }
             result
@@ -7388,6 +7395,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         plan: &Plan,
         args: &CallArgs,
         line: u32,
+        site: u32,
         entries: &mut Vec<Entry>,
         ambiguous: bool,
     ) -> Value {
@@ -7415,6 +7423,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         Some(receiver),
                         &plain,
                         line,
+                        site,
                         entries,
                         ambiguous,
                     );
@@ -7437,6 +7446,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     Some(receiver),
                     &plain,
                     line,
+                    site,
                     entries,
                     ambiguous,
                 );
@@ -7484,6 +7494,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     receiver,
                     &plain,
                     line,
+                    site,
                     entries,
                     ambiguous,
                 )
@@ -7493,7 +7504,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     receiver: None,
                     ..args.clone()
                 };
-                self.invoke_budgeted(&plan.callee, None, &plain, line, entries, ambiguous)
+                self.invoke_budgeted(&plan.callee, None, &plain, line, site, entries, ambiguous)
             }
         }
     }
@@ -7634,7 +7645,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         line: u32,
         entries: &mut Vec<Entry>,
     ) -> Value {
-        self.invoke_budgeted(callee, receiver, args, line, entries, false)
+        self.invoke_budgeted(callee, receiver, args, line, 0, entries, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7644,6 +7655,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         receiver: Option<ArgVal>,
         args: &CallArgs,
         line: u32,
+        site: u32,
         entries: &mut Vec<Entry>,
         budgeted: bool,
     ) -> Value {
@@ -7668,7 +7680,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     note(Cap::InlineDepth);
                     return self.obscure(receiver.as_ref(), &positional, args, line);
                 }
-                if budgeted && !self.e.spend_inline(self.file_id, line) {
+                if budgeted && !self.e.spend_inline(self.file_id, site) {
                     note(Cap::InlineBudget);
                     return self.obscure(receiver.as_ref(), &positional, args, line);
                 }
@@ -7827,7 +7839,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 if !inlined || recursive || self.depth >= MAX_INLINE_DEPTH {
                     return self.apply_summary(*id, &bound, line, entries);
                 }
-                if budgeted && !self.e.spend_inline(self.file_id, line) {
+                if budgeted && !self.e.spend_inline(self.file_id, site) {
                     note(Cap::InlineBudget);
                     return self.apply_summary(*id, &bound, line, entries);
                 }
@@ -9367,6 +9379,25 @@ mod tests {
         assert_eq!(interner.paths.len(), paths);
         let events = take_cap_events();
         assert_eq!(events[Cap::PathDepth as usize], 1);
+    }
+
+    #[test]
+    fn inline_budget_keys_are_file_and_exact_site_not_line() {
+        let rules = RuleSet::load(&["a$".into()], &["b$".into()], &[], None).unwrap();
+        let graph = Graph::new();
+        let files = HashMap::new();
+        let functions = HashMap::new();
+        let edges = HashMap::new();
+        let engine = Engine::new(&graph, &files, &functions, &edges, &rules);
+        let file = FileId::new(1);
+        // First evaluation of a callee expression is free; a repeat of the
+        // same byte is budgeted.
+        assert!(engine.spend_inline(file, 100));
+        assert!(!engine.spend_inline(file, 100));
+        // A sibling call later on the same line is a distinct site.
+        assert!(engine.spend_inline(file, 140));
+        // The same byte offset in another file is also distinct.
+        assert!(engine.spend_inline(FileId::new(2), 100));
     }
 
     #[test]
