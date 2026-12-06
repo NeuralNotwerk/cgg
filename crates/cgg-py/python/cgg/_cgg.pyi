@@ -166,6 +166,8 @@ def analyze(
     paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     *,
     filter: Sequence[str] | None = ...,
+    path_from: str | None = ...,
+    path_to: str | None = ...,
     hops: int = ...,
     max_paths: int = ...,
     fanout_cap: int = ...,
