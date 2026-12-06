@@ -39,6 +39,10 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[derive(Default)]
 pub struct AnalyzeOptions {
     pub filter: Option<Vec<String>>,
+    /// Start of a single shortest call path; requires `pathTo`.
+    pub path_from: Option<String>,
+    /// End of a single shortest call path; requires `pathFrom`.
+    pub path_to: Option<String>,
     pub hops: Option<i32>,
     pub max_paths: Option<u32>,
     pub exclude_partial: Option<Vec<String>>,
@@ -293,6 +297,8 @@ fn build_options(
     Ok(cgg::RunOptions {
         paths: paths.into_iter().map(Into::into).collect(),
         filter: o.filter.unwrap_or_default(),
+        path_from: o.path_from,
+        path_to: o.path_to,
         hops: o.hops.unwrap_or(d.hops),
         max_paths: o.max_paths.unwrap_or(d.max_paths),
         exclude_partial: o.exclude_partial.unwrap_or_default(),

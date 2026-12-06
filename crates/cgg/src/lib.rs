@@ -2388,11 +2388,30 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         externals_report = Some(report);
     }
 
-    let (graph, query_stats) = {
+    let (graph, query_stats, path_stats) = {
         let _s = cgg_core::profile::span("post::query");
-        query::apply_query(&graph, &effective_filters, opts.hops, opts.max_paths)
-            .map_err(|e| anyhow::anyhow!(e))?
+        if opts.path_from.is_some() || opts.path_to.is_some() {
+            let (g, ps) = query::apply_path_query(
+                &graph,
+                opts.path_from.as_deref(),
+                opts.path_to.as_deref(),
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            (g, query::QueryStats::default(), Some(ps))
+        } else {
+            let (g, qs) =
+                query::apply_query(&graph, &effective_filters, opts.hops, opts.max_paths)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+            (g, qs, None)
+        }
     };
+    if let Some(ps) = path_stats {
+        transcript.push(Emission::line(query::path_note(
+            &ps,
+            opts.path_from.as_deref().unwrap_or(""),
+            opts.path_to.as_deref().unwrap_or(""),
+        )));
+    }
     // A capped `-n 0` looks exactly like a complete one in the output,
     // so the cap has to announce itself in both places a caller might
     // look: the audit trail after the fact, and stderr right now.

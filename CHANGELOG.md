@@ -144,6 +144,24 @@ Thanks to @robertelee78 (Go vendored packages, #41) and @cybersharkvin
 (the span index in #38, taint roles in #32, C include roots and rollup
 nesting in #30, the package-qualified Java hierarchy in #36).
 
+### Added
+
+- **`--path-from` / `--path-to`: one directed witness path between two
+  callables.** The pair is required together and each selector must
+  resolve to exactly one callable; an ambiguous match errors with the
+  candidates instead of picking one. The walk is a deterministic BFS over
+  invocation edges only — reference edges and descriptor-only relations
+  are not calls — and the result holds exactly the BFS predecessor
+  edges: one real call site per hop, with its resolver and the weakest
+  confidence among those edges. Chords, reverse/cycle edges and
+  competing parallel sites are not hops and are not output; a zero-hop
+  answer is the node alone, with no self-loop. It works identically on
+  source and on `--from-graph`, where a filtered document still warns
+  that it was filtered; no path means no path in *this* graph, announced
+  on stderr with an empty output instead of a bare pair of nodes.
+  Exposed as `path_from` / `path_to` in the Python and Node option
+  objects and in the `RunOptions` JSON blob.
+
 ## [0.16.0] - 2026-12-04
 
 A new tool beside cgg: `cgg-taint-trace` traces Python values from

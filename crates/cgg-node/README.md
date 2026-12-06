@@ -87,7 +87,7 @@ be a double negative.
 
 ```js
 {
-  filter, hops, maxPaths,
+  filter, hops, maxPaths, pathFrom, pathTo,
   excludePartial, excludeGlob, excludeRegex,
   lang, jobs, ignoreFile, allowDirs, since, roots,
   skipMinified, includeExternal, includeStdlib, dynamicDispatch, referenceEdges,

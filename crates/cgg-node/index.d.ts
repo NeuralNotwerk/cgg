@@ -113,6 +113,10 @@ export declare function analyze(paths: string | Array<string>, options?: Analyze
  */
 export interface AnalyzeOptions {
   filter?: Array<string>
+  /** Start of a single shortest call path; requires `pathTo`. */
+  pathFrom?: string
+  /** End of a single shortest call path; requires `pathFrom`. */
+  pathTo?: string
   hops?: number
   maxPaths?: number
   excludePartial?: Array<string>
