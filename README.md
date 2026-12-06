@@ -1896,9 +1896,9 @@ libraries (`{% load %}`, `{% url %}`).
 (`<Panel …/>`) is a call of the component. A function passed to an event
 prop (`onClick={handleClick}`) is a reference edge (`ref`, under
 `--reference-edges` and always in the dead-code pass), so a handler of a
-component nothing renders is reported with it. Hook bodies
-(`useEffect(() => …)`, `useCallback`) are closures, so their calls are the
-component's. A function writing HTML without encoding carries
+component nothing renders is reported with it. An inline arrow passed to
+`useEffect` or `useCallback` owns the calls in its body; those calls are
+not direct calls from the component. A function writing HTML without encoding carries
 `unencoded-output:<sink>`: React's `dangerouslySetInnerHTML`, an
 assignment to `innerHTML`/`outerHTML`, `insertAdjacentHTML` and
 `document.write`.

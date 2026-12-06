@@ -354,6 +354,33 @@ class Singleton { private constructor() {} }
         assert!(f.definitions.iter().all(|d| d.simple_name != "size"));
     }
 
+    #[test]
+    fn anonymous_callback_body_is_its_own_scope() {
+        let f = extract(
+            "function run(): void {\n  items.forEach((x: string): void => {\n    console.log(x);\n  });\n}\n",
+        );
+        let cb = f
+            .definitions
+            .iter()
+            .find(|d| d.simple_name.starts_with("closure_at_"))
+            .expect("callback not minted");
+        assert_eq!((cb.start_line, cb.end_line), (2, 4));
+        assert!(!cb.attributes.iter().any(|a| a == "synthetic"));
+        let site = f
+            .references
+            .iter()
+            .find(|r| r.name == "log")
+            .expect("body call not recorded")
+            .site_byte;
+        let owner = f
+            .definitions
+            .iter()
+            .filter(|d| d.start_byte <= site && site < d.end_byte)
+            .min_by_key(|d| d.end_byte - d.start_byte)
+            .expect("no owner");
+        assert_eq!(owner.qualified_name, cb.qualified_name);
+    }
+
     // WS22 gap 8: a TypeScript class field holding a function is a
     // method, with its accessibility read.
     #[test]
