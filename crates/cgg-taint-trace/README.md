@@ -160,8 +160,9 @@ JS/TS analysis needs a callable in the supplied graph for each function
 body. A parsed definition without a matching graph callable (for example,
 an anonymous test callback absent from the graph) makes the report
 `complete: false` with `missing_graph_callable`, once per affected file.
-No synthetic body or callback invocation is invented. Module-level code
-outside a graph-provided function is not covered.
+No callback body or invocation is invented. Module-level statements are
+analyzed separately: a finding in the module body is attributed to
+`$toplevel`, not to one of its declared functions.
 
 Control flow is not path-sensitive, access paths are bounded to three
 segments, unknown external calls pass argument taint to their result, dynamic
