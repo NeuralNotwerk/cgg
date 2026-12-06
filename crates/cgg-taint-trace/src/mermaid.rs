@@ -112,7 +112,7 @@ pub(crate) fn load(text: &str, root: &Path, jobs: usize) -> Result<LoadedGraph> 
         bail!("the mermaid diagram has no arrows to trace");
     }
     let outcome = cgg::analyze(&cgg::RunOptions {
-        lang: vec!["python".into()],
+        lang: vec!["python".into(), "javascript".into(), "typescript".into()],
         dynamic_dispatch: true,
         reference_edges: true,
         module_scope_calls: true,

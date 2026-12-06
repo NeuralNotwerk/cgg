@@ -6,6 +6,7 @@
 
 mod engine;
 mod flow;
+mod javascript;
 mod python;
 
 use std::collections::{HashMap, HashSet};
@@ -24,8 +25,7 @@ use tree_sitter::{Node, Tree};
 const MAX_TRACE_STEPS: usize = 64;
 const MAX_DYNAMIC_TARGETS: usize = 64;
 
-/// Languages a model row may scope itself to. Only Python is analyzed by
-/// this build; the other ids are accepted so a shared catalog validates.
+/// A language this build can parse and lower into shared flow operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AnalysisLanguage {
     Python,
@@ -50,6 +50,31 @@ impl AnalysisLanguage {
             Self::TypeScript => 1 << 2,
         }
     }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::JavaScript => "javascript",
+            Self::TypeScript => "typescript",
+        }
+    }
+
+    fn lower(self, node: Node<'_>) -> flow::Kind {
+        match self {
+            Self::Python => python::lower(node),
+            Self::JavaScript | Self::TypeScript => javascript::lower(node),
+        }
+    }
+
+    /// Whether the language is a bounded JavaScript-family frontend, so a
+    /// construct the frontend does not model is disclosed as a loss.
+    fn is_javascript_family(self) -> bool {
+        matches!(self, Self::JavaScript | Self::TypeScript)
+    }
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// Stable, structured result returned to library callers and rendered by the CLI.
@@ -80,6 +105,10 @@ pub struct TaintModel {
 #[derive(Clone, Debug, Serialize)]
 pub struct TaintStats {
     pub python_callables: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub javascript_callables: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub typescript_callables: usize,
     pub sliced_callables: usize,
     pub parsed_files: usize,
     pub iterations: usize,
@@ -152,12 +181,21 @@ pub struct TaintStep {
 
 /// Render the human-readable report the CLI writes for `--taint-format text`.
 pub fn render_text(report: &TaintReport, out: &mut dyn Write) -> io::Result<()> {
+    let callables = report.stats.python_callables
+        + report.stats.javascript_callables
+        + report.stats.typescript_callables;
+    let language = if report.language == "python" {
+        "Python"
+    } else {
+        "supported"
+    };
     writeln!(
         out,
-        "cgg taint report: {} finding(s), {} of {} Python callable(s) sliced, {} iteration(s)",
+        "cgg taint report: {} finding(s), {} of {} {} callable(s) sliced, {} iteration(s)",
         report.findings.len(),
         report.stats.sliced_callables,
-        report.stats.python_callables,
+        callables,
+        language,
         report.stats.iterations,
     )?;
     for finding in &report.findings {
@@ -454,12 +492,13 @@ struct DynamicEdgeStats {
     inferred_dispatch_edges: usize,
 }
 
-/// Analyze Python value flow from selected source ports to selected sink ports.
+/// Analyze Python, JavaScript and TypeScript value flow from selected source
+/// ports to selected sink ports.
 ///
 /// Callable selector syntax is `REGEX[@PORT]`. Source ports default to
 /// `return`; sink ports default to `*`. Ports are `return`, `*`, `#N`, a
 /// parameter name, or `self` for a method receiver. `global:REGEX` selects
-/// reads (sources) or writes (sinks) of matching Python access paths, and
+/// reads (sources) or writes (sinks) of matching access paths, and
 /// `literal:REGEX` selects string literals (sources) or string-building
 /// expressions whose literal text matches (sinks). The command-line selectors
 /// form the rule `default`; `rules` adds every rule of a JSON rules file.
@@ -480,23 +519,50 @@ pub(crate) fn analyze(
     let mut files = HashMap::new();
     let mut defs_by_file: HashMap<FileId, Vec<FunctionNode>> = HashMap::new();
 
-    for file in graph.files.values().filter(|f| f.language == "python") {
+    for file in graph.files.values() {
+        let Some(language) = AnalysisLanguage::from_id(&file.language) else {
+            continue;
+        };
         let on_disk = root.join(&file.path);
         let source = fs::read(&on_disk).with_context(|| {
             format!("reading {} for taint analysis", on_disk.display())
         })?;
         let parsed = pool
-            .parse_file("python", Some(&file.path), &source)
+            .parse_file(language.id(), Some(&file.path), &source)
             .with_context(|| {
                 format!("parsing {} for taint analysis", file.path.display())
             })?;
+        if language.is_javascript_family()
+            && javascript::has_unsupported(parsed.tree.root_node())
+        {
+            engine::note(engine::Cap::UnsupportedConstruct);
+        }
         let mut defs = Vec::new();
-        collect_functions(parsed.tree.root_node(), &source, None, None, &mut defs);
+        match language {
+            AnalysisLanguage::Python => {
+                collect_functions(
+                    parsed.tree.root_node(),
+                    &source,
+                    None,
+                    None,
+                    &mut defs,
+                );
+            }
+            AnalysisLanguage::JavaScript | AnalysisLanguage::TypeScript => {
+                javascript::collect_functions(
+                    parsed.tree.root_node(),
+                    &source,
+                    None,
+                    None,
+                    &mut defs,
+                );
+            }
+        }
         defs_by_file.insert(file.id, defs);
         files.insert(
             file.id,
             ParsedFile {
-                language: AnalysisLanguage::Python,
+                language,
                 path: file.path.display().to_string(),
                 source,
                 tree: parsed.tree,
@@ -506,24 +572,27 @@ pub(crate) fn analyze(
 
     let mut functions = HashMap::new();
     let mut parents = HashMap::new();
-    for callable in graph
-        .callables
-        .values()
-        .filter(|c| c.language == "python" && !c.synthetic)
-    {
+    for callable in graph.callables.values().filter(|callable| {
+        AnalysisLanguage::from_id(&callable.language).is_some() && !callable.synthetic
+    }) {
         let Some(defs) = defs_by_file.get(&callable.file) else {
             continue;
         };
+        let language = files[&callable.file].language;
         let best = defs
             .iter()
-            .filter(|d| d.name == callable.simple_name)
-            .filter(|d| {
-                let c_start = callable.start_byte as usize;
-                let c_end = callable.end_byte as usize;
-                (c_start <= d.start && d.end <= c_end)
-                    || (d.start <= c_start && c_end <= d.end)
+            .filter(|definition| {
+                language != AnalysisLanguage::Python
+                    || definition.name == callable.simple_name
             })
-            .min_by_key(|d| d.end.saturating_sub(d.start));
+            .filter(|definition| {
+                let callable_start = callable.start_byte as usize;
+                let callable_end = callable.end_byte as usize;
+                (callable_start <= definition.start && definition.end <= callable_end)
+                    || (definition.start <= callable_start
+                        && callable_end <= definition.end)
+            })
+            .min_by_key(|definition| definition.end.saturating_sub(definition.start));
         if let Some(def) = best {
             if let Some(parent) = def.parent {
                 parents.insert(callable.id, (callable.file, parent));
@@ -592,12 +661,51 @@ pub(crate) fn analyze(
         )
         .collect();
     let lossy = truncations.iter().any(|truncation| truncation.lossy);
+    let python_callables = functions
+        .keys()
+        .filter(|id| graph.callables[*id].language == "python")
+        .count();
+    let javascript_callables = functions
+        .keys()
+        .filter(|id| graph.callables[*id].language == "javascript")
+        .count();
+    let typescript_callables = functions
+        .keys()
+        .filter(|id| graph.callables[*id].language == "typescript")
+        .count();
+    let has_python = files
+        .values()
+        .any(|file| file.language == AnalysisLanguage::Python);
+    let has_javascript = files
+        .values()
+        .any(|file| file.language == AnalysisLanguage::JavaScript);
+    let has_typescript = files
+        .values()
+        .any(|file| file.language == AnalysisLanguage::TypeScript);
+    let language_count = usize::from(has_python)
+        + usize::from(has_javascript)
+        + usize::from(has_typescript);
+    let report_language =
+        match (language_count, has_python, has_javascript, has_typescript) {
+            (1, true, _, _) => "python",
+            (1, _, true, _) => "javascript",
+            (1, _, _, true) => "typescript",
+            _ => "mixed",
+        };
     let mut limitations = vec![
-        "Python only in cgg.taint.v1",
+        if report_language == "python" {
+            "Python only in cgg.taint.v1"
+        } else {
+            "cgg.taint.v1 supports Python, JavaScript and TypeScript syntax"
+        },
         "control-flow reachability is not path-sensitive",
         "access paths are bounded to three segments and widen beyond that depth",
         "unknown external calls conservatively propagate argument taint to their return",
-        "dynamic Python method fan-out is capped at 64 candidate methods per call site",
+        if report_language == "python" {
+            "dynamic Python method fan-out is capped at 64 candidate methods per call site"
+        } else {
+            "dynamic method fan-out is capped at 64 candidate methods per call site"
+        },
         "closures, decorators and higher-order calls are inlined at most three levels deep",
     ];
     if truncations.iter().any(|truncation| !truncation.lossy) {
@@ -620,11 +728,13 @@ pub(crate) fn analyze(
     }
     Ok(TaintReport {
         schema: "cgg.taint.v1",
-        language: "python",
+        language: report_language,
         findings: outcome.findings,
         models,
         stats: TaintStats {
-            python_callables: functions.len(),
+            python_callables,
+            javascript_callables,
+            typescript_callables,
             sliced_callables: outcome.sliced_callables,
             parsed_files: files.len(),
             iterations: outcome.iterations,
@@ -998,19 +1108,25 @@ fn claim(call: Node<'_>, edges: &[EdgeEntry], boundary: bool) -> bool {
     })
 }
 
-fn access_key(node: Node<'_>, source: &[u8]) -> Option<String> {
+fn access_key(
+    language: AnalysisLanguage,
+    node: Node<'_>,
+    source: &[u8],
+) -> Option<String> {
     fn collect(
+        language: AnalysisLanguage,
         node: Node<'_>,
         source: &[u8],
         segments: &mut Vec<String>,
     ) -> Option<String> {
-        match node.kind() {
-            "identifier" => node.utf8_text(source).ok().map(str::to_string),
-            "attribute" => {
+        match language.lower(node) {
+            flow::Kind::Name => node.utf8_text(source).ok().map(str::to_string),
+            flow::Kind::Field => {
                 let object = node.child_by_field_name("object")?;
-                let root = collect(object, source, segments)?;
+                let root = collect(language, object, source, segments)?;
                 let attribute = node
                     .child_by_field_name("attribute")
+                    .or_else(|| node.child_by_field_name("property"))
                     .and_then(|attribute| attribute.utf8_text(source).ok())?;
                 if segments.len() < 3 {
                     segments.push(format!(".{attribute}"));
@@ -1019,11 +1135,14 @@ fn access_key(node: Node<'_>, source: &[u8]) -> Option<String> {
                 }
                 Some(root)
             }
-            "subscript" => {
-                let object = node.child_by_field_name("value")?;
-                let root = collect(object, source, segments)?;
+            flow::Kind::Index => {
+                let object = node
+                    .child_by_field_name("value")
+                    .or_else(|| node.child_by_field_name("object"))?;
+                let root = collect(language, object, source, segments)?;
                 let index = node
                     .child_by_field_name("subscript")
+                    .or_else(|| node.child_by_field_name("index"))
                     .and_then(|index| index.utf8_text(source).ok())
                     .and_then(|index| {
                         let quoted = index.len() >= 2
@@ -1047,12 +1166,14 @@ fn access_key(node: Node<'_>, source: &[u8]) -> Option<String> {
                 }
                 Some(root)
             }
+            flow::Kind::Transparent => first_named(node)
+                .and_then(|inner| collect(language, inner, source, segments)),
             _ => None,
         }
     }
 
     let mut segments = Vec::new();
-    let root = collect(node, source, &mut segments)?;
+    let root = collect(language, node, source, &mut segments)?;
     Some(format!("{root}{}", segments.concat()))
 }
 
@@ -1177,6 +1298,9 @@ fn augment_dynamic_edges(
         let Some(file) = files.get(&function.file) else {
             continue;
         };
+        if file.language != AnalysisLanguage::Python {
+            continue;
+        }
         let Some(node) = exact_node(&file.tree, function.start, function.end) else {
             continue;
         };
@@ -1228,6 +1352,9 @@ fn augment_dynamic_edges(
 
     let mut registry_targets: HashMap<(String, usize), Vec<CallableId>> = HashMap::new();
     for file in files.values() {
+        if file.language != AnalysisLanguage::Python {
+            continue;
+        }
         scan_all_calls(file.tree.root_node(), |call| {
             let Some(callee) = call.child_by_field_name("function") else {
                 return;
@@ -1282,6 +1409,9 @@ fn augment_dynamic_edges(
         let Some(file) = files.get(&function.file) else {
             continue;
         };
+        if file.language != AnalysisLanguage::Python {
+            continue;
+        }
         let Some(node) = exact_node(&file.tree, function.start, function.end) else {
             continue;
         };
@@ -1293,6 +1423,9 @@ fn augment_dynamic_edges(
         let Some(file) = files.get(&function.file) else {
             continue;
         };
+        if file.language != AnalysisLanguage::Python {
+            continue;
+        }
         let Some(node) = exact_node(&file.tree, function.start, function.end) else {
             continue;
         };
@@ -1332,6 +1465,9 @@ fn augment_dynamic_edges(
         let Some(file) = files.get(&function.file) else {
             continue;
         };
+        if file.language != AnalysisLanguage::Python {
+            continue;
+        }
         let Some(node) = exact_node(&file.tree, function.start, function.end) else {
             continue;
         };
@@ -1648,10 +1784,7 @@ fn scan_calls(node: Node<'_>, mut visit: impl FnMut(Node<'_>)) {
 
 fn exact_node(tree: &Tree, start: usize, end: usize) -> Option<Node<'_>> {
     let node = tree.root_node().descendant_for_byte_range(start, end)?;
-    if matches!(node.kind(), "function_definition" | "lambda")
-        && node.start_byte() == start
-        && node.end_byte() == end
-    {
+    if node.start_byte() == start && node.end_byte() == end {
         Some(node)
     } else {
         find_exact(node, start, end)
@@ -1659,10 +1792,7 @@ fn exact_node(tree: &Tree, start: usize, end: usize) -> Option<Node<'_>> {
 }
 
 fn find_exact(node: Node<'_>, start: usize, end: usize) -> Option<Node<'_>> {
-    if matches!(node.kind(), "function_definition" | "lambda")
-        && node.start_byte() == start
-        && node.end_byte() == end
-    {
+    if node.start_byte() == start && node.end_byte() == end {
         return Some(node);
     }
     let mut cursor = node.walk();

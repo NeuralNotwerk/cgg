@@ -24,7 +24,8 @@ enum Format {
     Json,
 }
 
-/// Trace Python values from sources to sinks over a call graph cgg wrote.
+/// Trace Python, JavaScript and TypeScript values from sources to sinks
+/// over a call graph cgg wrote.
 ///
 /// Write the graph first (`cgg . -t json -o graph.json`, or a mermaid
 /// diagram), then run this from the same directory, or pass --root.
