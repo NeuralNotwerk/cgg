@@ -101,6 +101,7 @@ REPOS=(
     "asm-xv6|https://github.com/mit-pdos/xv6-public.git|asm|||"
     "asm-xv6-mixed|https://github.com/mit-pdos/xv6-public.git|c,asm|||"
     "kivy-carvera|https://github.com/Carvera-Community/Carvera_Controller.git|kivy|.||"
+    "ql-codeql|https://github.com/github/codeql.git|ql|shared/dataflow||"
     "smithy-protocol-tests|https://github.com/smithy-lang/smithy.git|smithy|smithy-aws-protocol-tests/model||"
     "proto-grpc|https://github.com/grpc/grpc-proto.git|proto|||"
     "graphql-github|https://github.com/octokit/graphql-schema.git|graphql|||"

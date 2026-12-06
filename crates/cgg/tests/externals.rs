@@ -123,6 +123,18 @@ const ROWS: &[Row] = &[
         forbid: &["app"],
     },
     Row {
+        lang: "ql",
+        files: &[
+            ("lib/Local.qll", "predicate helper(int x) { x = 1 }\n"),
+            (
+                "q/F.ql",
+                "import semmle.M\nfrom int x where helper(x) and M::getType() = 1 select x\n",
+            ),
+        ],
+        expect: &[("third-party", "semmle")],
+        forbid: &["Local"],
+    },
+    Row {
         lang: "javascript",
         files: &[
             (

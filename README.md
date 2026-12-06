@@ -377,7 +377,7 @@ source files
 │  cgg-walk      file discovery (.gitignore, deny-list)     │
 ├───────────────────────────────────────────────────────────┤
 │  cgg-lang      tree-sitter parse → extract callables      │
-│                48 language plugins (+ .ipynb notebooks)   │
+│                49 language plugins (+ .ipynb notebooks)   │
 ├───────────────────────────────────────────────────────────┤
 │  cgg-resolve   link calls to definitions                  │
 │                ├── type propagation (params, locals,      │
@@ -514,7 +514,7 @@ confirm caller/callee impact. Grep finds string matches; `cgg` finds
 resolved calls — including method dispatch and cross-file edges that
 grep will miss or over-match.
 
-## Supported languages (48)
+## Supported languages (49)
 
 The last five are interface/descriptor languages: cgg maps their shape
 graphs onto the call-graph model, so an API model renders as a topology of
@@ -578,6 +578,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | VHDL | library, use clauses | — | Entities, architectures, procedures/functions | `.vhd` `.vhdl` |
 | Assembly | — | — | x86 / ARM / RISC-V / MIPS: labels + `call`/`jmp`/`bl`/`jal` | `.s` `.S` `.asm` |
 | Kivy KV | KV → Python methods | — | `.kv` event bindings (`on_release: root.foo()`, indented suites, `app.root`) resolve into Python; indent-sensitive, vendored grammar | `.kv` |
+| QL | `import a.b.C` → `a/b/C.qll`, re-exported transitively | declared variables (`Expr e`), `this`, `super` | CodeQL queries and libraries: classless, member and characteristic predicates, `newtype` branches, the `select` clause; names qualified by file and `module` (`DataFlow::Node::getType`). An unqualified call is not narrowed to the nearest enclosing module, so same-named predicates of sibling modules fan out | `.ql` `.qll` |
 | Smithy | namespace shapes (global) | — | API models: `service`→`operation`→`structure`→shape-member edges; traits & prelude primitives skipped | `.smithy` |
 | Protobuf | message/enum by name | — | message field types + gRPC `service` rpc → request/response message edges | `.proto` |
 | GraphQL | type names (global) | — | SDL: `type`→field-type, `implements`, and `union` member edges; built-in scalars skipped | `.graphql` `.gql` `.graphqls` |
@@ -1711,9 +1712,10 @@ Python (`cgg.analyze(path, externals=True)` → `graph.externals`,
 `graph.externals_text()`), Node (`externals: true` → `externalsJson()`,
 `externalsText()`) and the C ABI (`"externals"` option,
 `cgg_graph_render(g, "externals-json")`) return the same document.
-Every one of the 48 languages has a fixture in
+Every one of the 49 languages has a fixture in
 `crates/cgg/tests/externals.rs` (GraphQL, Apex and SQL are recorded as having
-no import mechanism), and the per-language status lives in
+no import mechanism, QL as importing packs cgg cannot resolve without their
+manifests), and the per-language status lives in
 [`dev_docs/matrix/17-external-dependencies.md`](dev_docs/matrix/17-external-dependencies.md).
 
 ## Framework entry points
@@ -2449,7 +2451,7 @@ know](#adding-a-framework-cgg-does-not-know).
   Python, JavaScript and TypeScript, path-insensitively, with the
   bounded JavaScript-family syntax set in its README.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
-  extracted for 8 of 48 plugins, real attributes for 10, and value-reference
+  extracted for 8 of 49 plugins, real attributes for 10, and value-reference
   capture for 29. Every report prints a per-language capability table so a "no"
   column is visible before the findings are.
 

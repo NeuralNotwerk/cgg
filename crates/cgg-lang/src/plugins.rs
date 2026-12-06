@@ -51,6 +51,7 @@ pub mod powershell;
 pub(crate) mod preproc;
 pub mod proto;
 pub mod python;
+pub mod ql;
 pub mod r;
 pub(crate) mod registrar;
 pub mod ruby;
@@ -309,6 +310,7 @@ pub fn register_all(reg: &mut PluginRegistry) {
     reg.register(Box::new(asyncapi::AsyncApiPlugin));
     reg.register(Box::new(lean::LeanPlugin));
     reg.register(Box::new(sql::SqlPlugin));
+    reg.register(Box::new(ql::QlPlugin));
 }
 
 #[cfg(test)]
