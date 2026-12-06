@@ -41,8 +41,9 @@ struct Cli {
     root: PathBuf,
 
     /// Source selector: a regex over qualified call names, `@return`
-    /// (default) or `@#N`/`@name` for a parameter; `global:` and
-    /// `literal:` prefixes. Repeatable.
+    /// (default) or `@#N`/`@name`/`@*` for a callable's parameters;
+    /// `global:` and `literal:` prefixes, and `public:REGEX@*` for every
+    /// parameter of the library's public functions. Repeatable.
     #[arg(long = "source", value_name = "SELECTOR")]
     sources: Vec<String>,
 

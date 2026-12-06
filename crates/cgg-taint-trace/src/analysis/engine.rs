@@ -267,7 +267,7 @@ impl RuleSet {
             tito: Vec::new(),
         };
         for spec in tito_specs {
-            let Some(to) = super::parse_port(&spec.to, false) else {
+            let Some(to) = super::parse_port(&spec.to) else {
                 bail!("invalid taint-in-taint-out port {:?}", spec.to);
             };
             set.tito.push((Selector::parse(&spec.selector, false)?, to));
@@ -2147,6 +2147,27 @@ pub(super) fn run(
     }
 }
 
+/// Whether a library's callers outside the tree can call `function`: a
+/// top-level function or a method (not nested in another function),
+/// public or of unknown visibility, outside test code, with no
+/// `_`-private segment in its qualified name (`pkg._impl.load`,
+/// `Loader._read`; dunders such as `__init__` are public). What a
+/// `public:` source selector matches.
+fn is_public_api(graph: &Graph, function: &Function) -> bool {
+    let node = &graph.callables[&function.id];
+    function.parent.is_none()
+        && node.vis.escapes_unit()
+        && node.test_role.is_none()
+        && graph
+            .files
+            .get(&node.file)
+            .is_none_or(|file| file.test_role.is_none())
+        && !node.qualified_name.split('.').any(|segment| {
+            segment.starts_with('_')
+                && !(segment.starts_with("__") && segment.ends_with("__"))
+        })
+}
+
 struct UnionFind(Vec<usize>);
 
 impl UnionFind {
@@ -2214,17 +2235,36 @@ impl<'a> Engine<'a> {
             let name = &graph.callables[&function.id].qualified_name;
             for &index in &call_sources {
                 let selector = &rules.sources[usize::from(index)].selector;
-                if !selector.matches_callable(name) {
+                if !selector.matches_callable(name)
+                    || (selector.public && !is_public_api(graph, function))
+                {
                     continue;
                 }
-                let param = match &selector.port {
-                    Port::Index(param) => Some(*param),
-                    Port::Name(param) => {
-                        function.specs.iter().position(|spec| spec.name == *param)
-                    }
-                    _ => None,
+                let params: Vec<usize> = match &selector.port {
+                    Port::Index(param) => vec![*param],
+                    Port::Name(param) => function
+                        .specs
+                        .iter()
+                        .position(|spec| spec.name == *param)
+                        .into_iter()
+                        .collect(),
+                    // Every parameter but a method's receiver.
+                    Port::Any => (0..function.specs.len())
+                        .filter(|&param| {
+                            !(param == 0
+                                && function.class.is_some()
+                                && matches!(
+                                    function.specs[0].name.as_str(),
+                                    "self" | "cls"
+                                ))
+                        })
+                        .collect(),
+                    Port::Return => Vec::new(),
                 };
-                if let Some(param) = param.filter(|param| *param < function.specs.len()) {
+                for param in params
+                    .into_iter()
+                    .filter(|param| *param < function.specs.len())
+                {
                     param_sources
                         .entry(function.id)
                         .or_default()
