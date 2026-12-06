@@ -25,10 +25,10 @@ use tree_sitter::Node;
 
 use super::{
     Decorator, Function, MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec,
-    AnalysisLanguage, ParsedFile, Port, SanitizerSelector, Selector, TaintFinding, TaintModel,
-    TaintStep, access_key,
-    EdgeEntry, EdgeRole, access_root_and_suffix, call_targets, exact_node, first_named,
-    param_specs, reference_targets, signature_specs, site_claimed, site_silent,
+    AnalysisLanguage, EdgeEntry, EdgeRole, ParsedFile, Port, SanitizerSelector, Selector,
+    TaintFinding, TaintModel, TaintStep, access_key, access_root_and_suffix, call_targets,
+    exact_node, first_named, flow::Kind as FlowKind, param_specs, python, reference_targets,
+    signature_specs, site_claimed, site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -4423,14 +4423,14 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn bind(&mut self, target: Node<'a>, value: Value, line: u32) {
-        match target.kind() {
-            "identifier" => {
+        match python::lower(target) {
+            FlowKind::Name => {
                 let name = self.text(target);
                 if name != "_" {
                     self.bind_key(name, value, line, true);
                 }
             }
-            "attribute" => {
+            FlowKind::Field => {
                 if let Some(object) = target.child_by_field_name("object")
                     && let Some(attribute) = target.child_by_field_name("attribute")
                 {
@@ -4495,7 +4495,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     self.bind_key(&key, value, line, true);
                 }
             }
-            "subscript" => {
+            FlowKind::Index => {
                 let container = target.child_by_field_name("value");
                 let index = target.child_by_field_name("subscript");
                 let index_value = index.map(|index| self.eval(index)).unwrap_or_default();
@@ -4555,11 +4555,10 @@ impl<'e, 'a> Frame<'e, 'a> {
                     self.bind_key(&key, value, line, true);
                 }
             }
-            "pattern_list" | "tuple_pattern" | "list_pattern" | "tuple" | "list"
-            | "expression_list" => {
+            FlowKind::Tuple | FlowKind::List => {
                 let parts = children(target);
                 for (position, part) in parts.into_iter().enumerate() {
-                    if matches!(part.kind(), "list_splat_pattern" | "list_splat") {
+                    if python::lower(part) == FlowKind::Spread {
                         let element = self.element(&value);
                         if let Some(inner) = first_named(part) {
                             self.bind(inner, element, line);
@@ -4570,7 +4569,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     }
                 }
             }
-            "parenthesized_expression" => {
+            FlowKind::Transparent => {
                 if let Some(inner) = first_named(target) {
                     self.bind(inner, value, line);
                 }
@@ -4679,38 +4678,31 @@ impl<'e, 'a> Frame<'e, 'a> {
         if !self.live {
             return;
         }
-        match node.kind() {
-            "class_definition" => {}
-            "decorated_definition" => {
+        match python::lower(node) {
+            FlowKind::ClassDefinition => {}
+            FlowKind::DecoratedDefinition => {
                 if let Some(definition) = node.child_by_field_name("definition") {
                     self.exec(definition);
                 }
             }
-            "function_definition" => self.define_nested(node),
-            "block"
-            | "module"
-            | "elif_clause"
-            | "else_clause"
-            | "except_clause"
-            | "except_group_clause"
-            | "finally_clause"
-            | "expression_statement" => {
+            FlowKind::FunctionDefinition => self.define_nested(node),
+            FlowKind::Sequence => {
                 for child in children(node) {
                     self.exec(child);
                 }
             }
-            "assignment" => {
+            FlowKind::Assign => {
                 self.assign(node);
             }
-            "augmented_assignment" => self.exec_augmented(node),
-            "return_statement" => {
+            FlowKind::Augment => self.exec_augmented(node),
+            FlowKind::Return => {
                 let value = first_named(node)
                     .map(|value| self.eval(value))
                     .unwrap_or_default();
                 self.on_return(value, line_of(node));
                 self.leave(ExitKind::Return);
             }
-            "raise_statement" => {
+            FlowKind::Raise => {
                 let cause = node.child_by_field_name("cause");
                 let mut exception = Value::default();
                 let mut explicit = false;
@@ -4734,19 +4726,19 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
                 self.leave(ExitKind::Raise(exception));
             }
-            "break_statement" => self.leave(ExitKind::Break),
-            "continue_statement" => self.leave(ExitKind::Continue),
-            "global_statement" | "nonlocal_statement" => {
+            FlowKind::Break => self.leave(ExitKind::Break),
+            FlowKind::Continue => self.leave(ExitKind::Continue),
+            FlowKind::Global | FlowKind::Nonlocal => {
                 for child in children(node) {
                     let name = self.text(child).to_string();
-                    if node.kind() == "global_statement" {
+                    if python::lower(node) == FlowKind::Global {
                         self.declared_globals.insert(name);
                     } else {
                         self.nonlocals.insert(name);
                     }
                 }
             }
-            "delete_statement" => {
+            FlowKind::Delete => {
                 for target in children(node) {
                     let targets = if target.kind() == "expression_list" {
                         children(target)
@@ -4776,16 +4768,13 @@ impl<'e, 'a> Frame<'e, 'a> {
                     }
                 }
             }
-            "for_statement" => self.exec_for(node),
-            "while_statement" => self.exec_while(node),
-            "if_statement" => self.exec_if(node),
-            "try_statement" => self.exec_try(node),
-            "with_statement" => self.exec_with(node),
-            "match_statement" => self.exec_match(node),
-            "pass_statement"
-            | "import_statement"
-            | "import_from_statement"
-            | "future_import_statement" => {}
+            FlowKind::For => self.exec_for(node),
+            FlowKind::While => self.exec_while(node),
+            FlowKind::If => self.exec_if(node),
+            FlowKind::Try => self.exec_try(node),
+            FlowKind::With => self.exec_with(node),
+            FlowKind::Match => self.exec_match(node),
+            FlowKind::Noop => {}
             _ => {
                 if node.is_named() {
                     self.eval(node);
@@ -4845,14 +4834,9 @@ impl<'e, 'a> Frame<'e, 'a> {
     /// `node` names, or its own object when `node` builds a mutable
     /// container. `None` (no identity to keep) for anything else.
     fn hold(&mut self, cell: String, node: Node<'a>, value: &Value) -> Option<String> {
-        match node.kind() {
-            "identifier" => self.hold_name(cell, self.text(node)),
-            "list"
-            | "dictionary"
-            | "set"
-            | "list_comprehension"
-            | "dictionary_comprehension"
-            | "set_comprehension" => {
+        match python::lower(node) {
+            FlowKind::Name => self.hold_name(cell, self.text(node)),
+            FlowKind::List | FlowKind::Map | FlowKind::Set | FlowKind::Comprehension => {
                 self.bind_key(&cell, value.clone(), line_of(node), true);
                 Some(cell)
             }
@@ -4905,7 +4889,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         let Some(right) = node.child_by_field_name("right") else {
             return Value::default();
         };
-        let mut value = if right.kind() == "assignment" {
+        let mut value = if python::lower(right) == FlowKind::Assign {
             self.assign(right)
         } else {
             self.eval(right)
@@ -4917,7 +4901,9 @@ impl<'e, 'a> Frame<'e, 'a> {
         }
         if let Some(left) = node.child_by_field_name("left") {
             self.bind(left, value.clone(), line);
-            if left.kind() == "identifier" && right.kind() == "identifier" {
+            if python::lower(left) == FlowKind::Name
+                && python::lower(right) == FlowKind::Name
+            {
                 self.alias(self.text(left), self.text(right));
             }
         }
@@ -5610,20 +5596,20 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn bind_pattern(&mut self, node: Node<'a>, value: Value, line: u32) {
-        match node.kind() {
-            "identifier" => {
+        match python::lower(node) {
+            FlowKind::Name => {
                 if self.text(node) != "_" {
                     self.bind(node, value, line);
                 }
             }
-            "attribute" | "string" | "integer" | "float" | "true" | "false" | "none" => {}
-            "dotted_name" => {
+            FlowKind::Field | FlowKind::String | FlowKind::Literal => {}
+            FlowKind::DottedName => {
                 let parts = children(node);
                 if parts.len() == 1 {
                     self.bind_pattern(parts[0], value, line);
                 }
             }
-            "keyword_pattern" => {
+            FlowKind::KeywordPattern => {
                 let parts = children(node);
                 if let (Some(key), Some(pattern)) = (parts.first(), parts.get(1)) {
                     let field = format!(".{}", self.text(*key));
@@ -5631,12 +5617,12 @@ impl<'e, 'a> Frame<'e, 'a> {
                     self.bind_pattern(*pattern, projected, line);
                 }
             }
-            "class_pattern" => {
+            FlowKind::ClassPattern => {
                 for child in children(node).into_iter().skip(1) {
                     self.bind_pattern(child, value.clone(), line);
                 }
             }
-            "as_pattern" => {
+            FlowKind::AliasPattern => {
                 let parts = children(node);
                 if let Some(pattern) = parts.first() {
                     self.bind_pattern(*pattern, value.clone(), line);
@@ -5646,23 +5632,25 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .or_else(|| parts.last().copied())
                 {
                     let target = first_named(alias).unwrap_or(alias);
-                    if target.kind() == "identifier" {
+                    if python::lower(target) == FlowKind::Name {
                         self.bind(target, value, line);
                     }
                 }
             }
-            "list_pattern" | "tuple_pattern" => {
+            FlowKind::Tuple => {
                 for (position, child) in children(node).into_iter().enumerate() {
                     let item = self.index_value(&value, position);
                     self.bind_pattern(child, item, line);
                 }
             }
-            "dict_pattern" => {
+            FlowKind::DictPattern => {
                 let parts = children(node);
                 let mut position = 0;
                 while position < parts.len() {
                     let part = parts[position];
-                    if part.kind() == "splat_pattern" || position + 1 >= parts.len() {
+                    if python::lower(part) == FlowKind::Spread
+                        || position + 1 >= parts.len()
+                    {
                         self.bind_pattern(part, value.clone(), line);
                         position += 1;
                         continue;
@@ -5686,33 +5674,30 @@ impl<'e, 'a> Frame<'e, 'a> {
     // -- expressions -------------------------------------------------------
 
     fn eval(&mut self, node: Node<'a>) -> Value {
-        match node.kind() {
-            "identifier" => self.eval_name(node),
-            "attribute" => self.eval_attribute(node),
-            "subscript" => self.eval_subscript(node),
-            "call" => self.eval_call(node),
-            "string" | "concatenated_string" => {
+        match python::lower(node) {
+            FlowKind::Name => self.eval_name(node),
+            FlowKind::Field => self.eval_attribute(node),
+            FlowKind::Index => self.eval_subscript(node),
+            FlowKind::Call => self.eval_call(node),
+            FlowKind::String => {
                 let mut parts = Vec::new();
                 self.string_parts(node, &mut parts, true);
                 self.eval_parts(parts, line_of(node))
             }
-            "binary_operator" => self.eval_binary(node),
-            "lambda" => self.lambda_value(node),
-            "list" | "tuple" | "expression_list" | "pattern_list" => {
-                let tag = if node.kind() == "list" {
+            FlowKind::Binary => self.eval_binary(node),
+            FlowKind::Closure => self.lambda_value(node),
+            FlowKind::List | FlowKind::Tuple => {
+                let tag = if python::lower(node) == FlowKind::List {
                     "list"
                 } else {
                     "tuple"
                 };
                 self.eval_sequence(node, tag)
             }
-            "set" => self.eval_sequence(node, "set"),
-            "dictionary" => self.eval_dict(node),
-            "list_comprehension"
-            | "set_comprehension"
-            | "generator_expression"
-            | "dictionary_comprehension" => self.eval_comprehension(node),
-            "named_expression" => {
+            FlowKind::Set => self.eval_sequence(node, "set"),
+            FlowKind::Map => self.eval_dict(node),
+            FlowKind::Comprehension => self.eval_comprehension(node),
+            FlowKind::Named => {
                 let value = node
                     .child_by_field_name("value")
                     .map(|value| self.eval(value))
@@ -5725,8 +5710,8 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
                 value
             }
-            "assignment" => self.assign(node),
-            "yield" => {
+            FlowKind::Assign => self.assign(node),
+            FlowKind::Yield => {
                 let value = first_named(node)
                     .map(|value| self.eval(value))
                     .unwrap_or_default();
@@ -5743,7 +5728,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .any(|child| child.kind() == "from");
                 if delegated { value } else { Value::default() }
             }
-            "await" => {
+            FlowKind::Await => {
                 let mut out = Value::default();
                 for child in children(node) {
                     let value = self.eval(child);
@@ -5751,7 +5736,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
                 out
             }
-            "parenthesized_expression" | "keyword_argument" => {
+            FlowKind::Transparent => {
                 let mut out = Value::default();
                 for child in children(node) {
                     let value = self.eval(child);
@@ -5759,14 +5744,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
                 out
             }
-            "function_definition"
-            | "class_definition"
-            | "integer"
-            | "float"
-            | "true"
-            | "false"
-            | "none"
-            | "ellipsis" => Value::default(),
+            FlowKind::FunctionDefinition
+            | FlowKind::ClassDefinition
+            | FlowKind::Literal => Value::default(),
             _ => {
                 let mut out = Value::default();
                 for child in children(node) {

@@ -5,6 +5,8 @@
 //! compositional per-function summaries shared by every rule of the run.
 
 mod engine;
+mod flow;
+mod python;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
