@@ -221,10 +221,41 @@ enum Port {
     Name(String),
 }
 
+/// Only a fully anchored, literal ASCII name can bypass regex matching.
+/// Compile first so the regex engine still owns validation and size limits.
+#[derive(Debug)]
+enum NamePattern {
+    Exact(Box<str>),
+    Other(Regex),
+}
+
+impl NamePattern {
+    fn new(pattern: &str) -> Result<Self, regex::Error> {
+        let regex = Regex::new(pattern)?;
+        if let Some(body) = pattern.strip_prefix('^').and_then(|s| s.strip_suffix('$')) {
+            if body.split(r"\.").all(|part| {
+                !part.is_empty()
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }) {
+                return Ok(Self::Exact(body.replace(r"\.", ".").into_boxed_str()));
+            }
+        }
+        Ok(Self::Other(regex))
+    }
+
+    #[inline]
+    fn is_match(&self, name: &str) -> bool {
+        match self {
+            Self::Exact(expected) => name == expected.as_ref(),
+            Self::Other(regex) => regex.is_match(name),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Selector {
     raw: String,
-    pattern: Regex,
+    pattern: NamePattern,
     port: Port,
     global: bool,
     literal: bool,
@@ -266,7 +297,7 @@ impl Selector {
         }
         Ok(Self {
             raw: raw.to_string(),
-            pattern: Regex::new(pattern)
+            pattern: NamePattern::new(pattern)
                 .with_context(|| format!("invalid taint selector regex {pattern:?}"))?,
             port,
             global,
@@ -293,7 +324,7 @@ impl Selector {
 
 #[derive(Debug)]
 struct SanitizerSelector {
-    pattern: Regex,
+    pattern: NamePattern,
     port: Port,
 }
 
@@ -304,7 +335,7 @@ impl SanitizerSelector {
             bail!("empty taint sanitizer selector in {raw:?}");
         }
         Ok(Self {
-            pattern: Regex::new(pattern)
+            pattern: NamePattern::new(pattern)
                 .with_context(|| format!("invalid taint sanitizer regex {pattern:?}"))?,
             port,
         })
@@ -1600,6 +1631,26 @@ fn first_named(node: Node<'_>) -> Option<Node<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_names_and_regex_fallback_match_the_same_language() {
+        for pattern in [
+            r"^a\.b$", "^a$", r"^a+b$", r".*x$", "x$", "^é$", "^a.b$", r"(?i)^a$", "^$",
+            "a|b",
+        ] {
+            let matcher = NamePattern::new(pattern).unwrap();
+            let regex = Regex::new(pattern).unwrap();
+            for name in [
+                "", "a", "A", "a.b", "axb", "a.b\n", "ab", "aaab", "é", "éx", "foo.a.b",
+            ] {
+                assert_eq!(
+                    matcher.is_match(name),
+                    regex.is_match(name),
+                    "{pattern:?} against {name:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn selector_ports_are_unambiguous() {
