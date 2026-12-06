@@ -9,7 +9,7 @@
 //! graph and one set of summaries: real labels carry their rule id, and a
 //! witness DAG materializes a trace only for reported findings.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Bound;
 use std::path::Path;
@@ -1641,6 +1641,13 @@ fn same_env(left: &Env, right: &Env) -> bool {
         })
 }
 
+/// A call's bound arguments while one summary is applied to them, with
+/// each argument's projection along a parameter path once it is asked for.
+struct Actuals<'b> {
+    bound: &'b [Option<ArgVal>],
+    projections: FxHashMap<(u16, u32), Taint>,
+}
+
 #[derive(Clone, Default)]
 struct ArgVal {
     value: Value,
@@ -2318,11 +2325,17 @@ struct ClassInfo {
     typed_dict: bool,
 }
 
+/// Overrides of one method below one class, and whether `MAX_OVERRIDES`
+/// cut them (counted again on every lookup, as the uncached walk did).
+type OverrideTable = FxHashMap<Box<str>, FxHashMap<Box<str>, (Vec<CallableId>, bool)>>;
+
 #[derive(Default)]
 struct Classes {
     classes: HashMap<String, ClassInfo>,
     derived: HashMap<String, Vec<String>>,
     properties: HashMap<String, Vec<CallableId>>,
+    /// `overrides` results by class then method, methods then setters.
+    overrides: RefCell<[OverrideTable; 2]>,
 }
 
 impl Classes {
@@ -2440,6 +2453,15 @@ impl Classes {
     }
 
     fn overrides(&self, class: &str, method: &str, setter: bool) -> Vec<CallableId> {
+        if let Some((out, cut)) = self.overrides.borrow()[usize::from(setter)]
+            .get(class)
+            .and_then(|methods| methods.get(method))
+        {
+            if *cut {
+                note(Cap::Overrides);
+            }
+            return out.clone();
+        }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut queue: VecDeque<&str> = VecDeque::from([class]);
@@ -2458,10 +2480,15 @@ impl Classes {
                 queue.push_back(child.as_str());
             }
         }
-        if out.len() > MAX_OVERRIDES {
+        let cut = out.len() > MAX_OVERRIDES;
+        if cut {
             note(Cap::Overrides);
         }
         out.truncate(MAX_OVERRIDES);
+        self.overrides.borrow_mut()[usize::from(setter)]
+            .entry(class.into())
+            .or_default()
+            .insert(method.into(), (out.clone(), cut));
         out
     }
 }
@@ -8201,11 +8228,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         };
         let step_out = self.step(line, format!("received return from {name}"));
 
+        let mut actuals = Actuals {
+            bound,
+            projections: FxHashMap::default(),
+        };
         let mut result = Value::default();
         let ret_taint = summary.ret.taint.clone();
         let substituted = self.substitute(
             &ret_taint,
-            bound,
+            &mut actuals,
             &mut |frame, index| step_in(frame, index),
             &step_out,
             true,
@@ -8214,7 +8245,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         for (field, taint) in &summary.ret.fields {
             let substituted = self.substitute(
                 taint,
-                bound,
+                &mut actuals,
                 &mut |frame, index| step_in(frame, index),
                 &step_out,
                 false,
@@ -8227,7 +8258,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         for callee in &summary.ret.callables {
             let callee = self.substitute_callee(
                 callee,
-                bound,
+                &mut actuals,
                 &mut |frame, index| step_in(frame, index),
                 &step_out,
             );
@@ -8253,7 +8284,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             let step = mutation_step(self, *param);
             let value = self.substitute(
                 taint,
-                bound,
+                &mut actuals,
                 &mut |frame, index| step_in(frame, index),
                 &step,
                 false,
@@ -8273,11 +8304,11 @@ impl<'e, 'a> Frame<'e, 'a> {
             let Some(Some(arg)) = bound.get(index) else {
                 continue;
             };
-            let taint = self.project(&arg.value, hit.key.path);
+            let taint = self.projection(&mut actuals, arg, hit.key.param, hit.key.path);
             if taint.is_empty() {
                 continue;
             }
-            let step = step_in(self, index);
+            let taint = taint.with_step(&step_in(self, index));
             let mode = match hit.key.mode {
                 Mode::Partial(group) => {
                     Mode::Partial(self.e.group(Unit::Function(id), 0, group))
@@ -8289,7 +8320,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 partner: hit.key.partner,
                 sink: hit.key.sink,
                 position: index,
-                taint: taint.with_step(&step),
+                taint,
                 ops: hit.key.ops,
                 mode,
                 witness: hit.witness.clone(),
@@ -8298,36 +8329,57 @@ impl<'e, 'a> Frame<'e, 'a> {
         result
     }
 
+    /// `arg`, bound to parameter `index`, projected along `path`; computed
+    /// once per application of a summary.
+    fn projection<'p>(
+        &self,
+        actuals: &'p mut Actuals<'_>,
+        arg: &ArgVal,
+        index: u16,
+        path: u32,
+    ) -> &'p Taint {
+        actuals
+            .projections
+            .entry((index, path))
+            .or_insert_with(|| self.project(&arg.value, path))
+    }
+
     fn substitute(
         &mut self,
         taint: &Taint,
-        bound: &[Option<ArgVal>],
+        actuals: &mut Actuals<'_>,
         step_in: &mut dyn FnMut(&Frame<'e, 'a>, usize) -> Rc<StepData>,
         step_out: &Rc<StepData>,
         whole: bool,
     ) -> Value {
+        let bound = actuals.bound;
         let mut out = Value::default();
         for (label, witness) in &taint.0 {
             match *label {
                 Label::Real { .. } => {
-                    out.taint.insert(*label, witness_step(witness, step_out));
+                    out.taint
+                        .insert_with(*label, || witness_step(witness, step_out));
                 }
                 Label::Param { index, path, ops } => {
                     let Some(Some(arg)) = bound.get(usize::from(index)) else {
                         continue;
                     };
                     let step = step_in(self, usize::from(index));
-                    let suffix = witness_step(&witness_concat(&None, witness), step_out);
-                    let prefix_step =
-                        |w: &Witness| witness_concat(&witness_step(w, &step), &suffix);
+                    let suffix = OnceCell::new();
+                    let prefix_step = |w: &Witness| {
+                        let suffix = suffix.get_or_init(|| {
+                            witness_step(&witness_concat(&None, witness), step_out)
+                        });
+                        witness_concat(&witness_step(w, &step), suffix)
+                    };
                     if path == 0 && ops == 0 && whole {
                         for (inner, inner_witness) in &arg.value.taint.0 {
-                            out.taint.insert(*inner, prefix_step(inner_witness));
+                            out.taint.insert_with(*inner, || prefix_step(inner_witness));
                         }
                         for (field, field_taint) in &arg.value.fields {
                             let target = out.field_mut(field);
                             for (inner, inner_witness) in &field_taint.0 {
-                                target.insert(*inner, prefix_step(inner_witness));
+                                target.insert_with(*inner, || prefix_step(inner_witness));
                             }
                         }
                         for kind in &arg.value.types {
@@ -8338,7 +8390,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         }
                         continue;
                     }
-                    let projected = self.project(&arg.value, path);
+                    let projected = self.projection(actuals, arg, index, path);
                     for (inner, inner_witness) in &projected.0 {
                         let composed = match *inner {
                             Label::Param {
@@ -8353,7 +8405,8 @@ impl<'e, 'a> Frame<'e, 'a> {
                             real => self.e.apply_ops(real, ops),
                         };
                         if let Some(composed) = composed {
-                            out.taint.insert(composed, prefix_step(inner_witness));
+                            out.taint
+                                .insert_with(composed, || prefix_step(inner_witness));
                         }
                     }
                 }
@@ -8365,7 +8418,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn substitute_callee(
         &mut self,
         callee: &Callee,
-        bound: &[Option<ArgVal>],
+        actuals: &mut Actuals<'_>,
         step_in: &mut dyn FnMut(&Frame<'e, 'a>, usize) -> Rc<StepData>,
         step_out: &Rc<StepData>,
     ) -> Callee {
@@ -8373,7 +8426,8 @@ impl<'e, 'a> Frame<'e, 'a> {
         if let Some(env) = &callee.captured {
             let mut substituted = Env::new();
             for (key, slot) in env.iter() {
-                let value = self.substitute(&slot.taint, bound, step_in, step_out, true);
+                let value =
+                    self.substitute(&slot.taint, actuals, step_in, step_out, true);
                 let mut slot = slot.clone();
                 slot.taint = value.taint;
                 for callee in value.callables {
@@ -8391,14 +8445,14 @@ impl<'e, 'a> Frame<'e, 'a> {
             out.captured = Some(Rc::new(substituted));
         }
         if let Some(receiver) = &callee.receiver {
-            let receiver = self.substitute_arg(receiver, bound, step_in, step_out);
+            let receiver = self.substitute_arg(receiver, actuals, step_in, step_out);
             out.receiver = Some(Rc::new(receiver));
         }
         if !callee.bound.is_empty() {
             let values: Vec<ArgVal> = callee
                 .bound
                 .iter()
-                .map(|arg| self.substitute_arg(arg, bound, step_in, step_out))
+                .map(|arg| self.substitute_arg(arg, actuals, step_in, step_out))
                 .collect();
             out.bound = Rc::new(values);
         }
@@ -8409,14 +8463,14 @@ impl<'e, 'a> Frame<'e, 'a> {
                 .map(|(name, arg)| {
                     (
                         name.clone(),
-                        self.substitute_arg(arg, bound, step_in, step_out),
+                        self.substitute_arg(arg, actuals, step_in, step_out),
                     )
                 })
                 .collect();
             out.bound_keywords = Rc::new(keywords);
         }
         if let Some(dsplat) = &callee.bound_dsplat {
-            let dsplat = self.substitute_arg(dsplat, bound, step_in, step_out);
+            let dsplat = self.substitute_arg(dsplat, actuals, step_in, step_out);
             out.bound_dsplat = Some(Rc::new(dsplat));
         }
         if !callee.defaults.is_empty() {
@@ -8424,7 +8478,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 .defaults
                 .iter()
                 .map(|(index, arg)| {
-                    (*index, self.substitute_arg(arg, bound, step_in, step_out))
+                    (*index, self.substitute_arg(arg, actuals, step_in, step_out))
                 })
                 .collect();
             out.defaults = Rc::new(defaults);
@@ -8437,20 +8491,21 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn substitute_arg(
         &mut self,
         arg: &ArgVal,
-        bound: &[Option<ArgVal>],
+        actuals: &mut Actuals<'_>,
         step_in: &mut dyn FnMut(&Frame<'e, 'a>, usize) -> Rc<StepData>,
         step_out: &Rc<StepData>,
     ) -> ArgVal {
-        let mut value = self.substitute(&arg.value.taint, bound, step_in, step_out, true);
+        let mut value =
+            self.substitute(&arg.value.taint, actuals, step_in, step_out, true);
         for (field, taint) in &arg.value.fields {
-            let substituted = self.substitute(taint, bound, step_in, step_out, false);
+            let substituted = self.substitute(taint, actuals, step_in, step_out, false);
             value.field_mut(field).union(&substituted.all());
         }
         for kind in &arg.value.types {
             value.add_type(kind.clone());
         }
         for callee in &arg.value.callables {
-            let callee = self.substitute_callee(callee, bound, step_in, step_out);
+            let callee = self.substitute_callee(callee, actuals, step_in, step_out);
             value.add_callable(callee);
         }
         ArgVal {
