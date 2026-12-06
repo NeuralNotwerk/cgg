@@ -47,7 +47,7 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 
 ## 07. Scoping & shadowing
 
-- **An unqualified call is not narrowed to the nearest enclosing module.** QL resolves `fwdFlow(…)` inside `module Stage1` to `Stage1`'s predicate; cgg sees every same-named predicate of the file and its includes, so sibling modules' `fwdFlow` fan out at `medium` (`uncertain: candidates`). Seen throughout `DataFlowImplStage1.qll`.
+- **An unqualified call is not narrowed to the nearest enclosing module.** QL resolves `fwdFlow(…)` inside `module Stage1` to `Stage1`'s predicate; cgg sees every same-named predicate of the file and its includes, so sibling modules' `fwdFlow` fan out at `medium`. Seen throughout `DataFlowImplStage1.qll`.
 
 ## 08. Macros, preprocessor & codegen
 
@@ -75,7 +75,7 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 
 ## 14. Confidence & certainty
 
-- Generic. Same-file and import-bound unique names are `high`; fan-out among same-named predicates is `medium` with `uncertain: candidates`.
+- Generic. Same-file and import-bound unique names are `high`; fan-out among same-named predicates is `medium`.
 
 ## 15. Dynamic use & reflection
 
@@ -111,4 +111,4 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 | 13. Builtins & stdlib tables | none | |
 | 14. Confidence & certainty | partial | generic |
 | 15. Dynamic use & reflection | n/a | |
-| 16. Known gaps & limitations | n/a | six listed above |
+| 16. Known gaps & limitations | n/a | eight listed above |
