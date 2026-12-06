@@ -684,6 +684,16 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     if parent == child || !seen.insert((parent, child)) {
                         continue;
                     }
+                    if java
+                        && parent != child
+                        && let Some(p) = graph.callables.get(&parent)
+                        && overrides_are_incompatible(
+                            &d.signature_hint,
+                            &p.signature_hint,
+                        )
+                    {
+                        continue;
+                    }
                     let (site_line, site_byte) = graph
                         .callables
                         .get(&parent)
@@ -746,6 +756,27 @@ pub(crate) fn is_override_candidate(language: &str, d: &DefRecord) -> bool {
         return false;
     }
     owner_from_qn(&d.qualified_name).is_some_and(|o| looks_like_type(type_stem(o)))
+}
+
+/// Whether two Java signatures prove their methods cannot override each
+/// other: their parameter lists both read, and differ in count or in a
+/// parameter's erasure with proof of a distinct type. `false` — still
+/// possible — when either list is unreadable, or a position differs only
+/// between bare names, which a type variable may be substituted to.
+fn overrides_are_incompatible(child: &str, parent: &str) -> bool {
+    let (Some(child), Some(parent)) = (
+        crate::type_hints::java_param_erasures(child),
+        crate::type_hints::java_param_erasures(parent),
+    ) else {
+        return false;
+    };
+    if child.len() != parent.len() {
+        return true;
+    }
+    child
+        .iter()
+        .zip(parent.iter())
+        .any(|(c, p)| c.text != p.text && c.proves_distinct(p))
 }
 
 fn walk_bases(
@@ -1476,5 +1507,211 @@ mod tests {
         ));
         java_class(&mut f, "p.Outer.Inner", &["Shape"]);
         assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
+    }
+
+    // ---- Java: override signature proof (C2) ----
+
+    #[test]
+    fn java_incorrect_overload_of_same_arity_is_dropped() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Base.f", 10, "private void f(int value)"));
+        g.add_callable(java_node(1, "p.Child.f", 40, "void f(int value)"));
+        g.add_callable(java_node(2, "p.Child.f", 60, "void f(String value)"));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions.push(java_def(
+            "f",
+            "p.Base.f",
+            10,
+            &[],
+            "private void f(int value)",
+        ));
+        let mut same = java_def("f", "p.Child.f", 40, &["Base"], "void f(int value)");
+        same.attributes.push("@Override".into());
+        f.definitions.push(same);
+        f.definitions.push(java_def(
+            "f",
+            "p.Child.f",
+            60,
+            &["Base"],
+            "void f(String value)",
+        ));
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base"]);
+        let edges = inheritance_fanout(&g, &[f]);
+        assert_eq!(edge_pairs(&edges), vec![(0, 1)], "{edges:?}");
+    }
+
+    #[test]
+    fn java_different_arity_is_not_an_override() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Base.f", 10, "void f(int value)"));
+        g.add_callable(java_node(1, "p.Child.f", 40, "void f()"));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions
+            .push(java_def("f", "p.Base.f", 10, &[], "void f(int value)"));
+        f.definitions
+            .push(java_def("f", "p.Child.f", 40, &["Base"], "void f()"));
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base"]);
+        assert!(inheritance_fanout(&g, &[f]).is_empty());
+    }
+
+    #[test]
+    fn java_unknown_signature_stays_possible() {
+        // No parameter list readable on either side.
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Base.f", 10, ""));
+        g.add_callable(java_node(1, "p.Child.f", 40, ""));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions.push(java_def("f", "p.Base.f", 10, &[], ""));
+        f.definitions
+            .push(java_def("f", "p.Child.f", 40, &["Base"], ""));
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base"]);
+        assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
+    }
+
+    #[test]
+    fn java_type_variable_and_generic_arguments_stay_possible() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Base.f", 10, "void f(T value)"));
+        g.add_callable(java_node(1, "p.Child.f", 40, "void f(String value)"));
+        g.add_callable(java_node(2, "p.Base.g", 70, "void g(List<String> v)"));
+        g.add_callable(java_node(3, "p.Child.g", 100, "void g(List<Integer> v)"));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions
+            .push(java_def("f", "p.Base.f", 10, &[], "void f(T value)"));
+        f.definitions
+            .push(java_def("g", "p.Base.g", 70, &[], "void g(List<String> v)"));
+        f.definitions.push(java_def(
+            "f",
+            "p.Child.f",
+            40,
+            &["Base"],
+            "void f(String value)",
+        ));
+        f.definitions.push(java_def(
+            "g",
+            "p.Child.g",
+            100,
+            &["Base"],
+            "void g(List<Integer> v)",
+        ));
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base"]);
+        let mut pairs = edge_pairs(&inheritance_fanout(&g, &[f]));
+        pairs.sort_unstable();
+        assert_eq!(pairs, vec![(0, 1), (2, 3)]);
+    }
+
+    #[test]
+    fn java_long_type_variable_is_not_a_settled_type() {
+        // `Base<Element>.f(Element)` implemented as `f(String)`: the
+        // erasure of `Element` is written nowhere, so the pair is an
+        // override even though `Element` is longer than two letters.
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Base.f", 10, "void f(Element value)"));
+        g.add_callable(java_node(1, "p.Child.f", 40, "void f(String value)"));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions
+            .push(java_def("f", "p.Base.f", 10, &[], "void f(Element value)"));
+        f.definitions.push(java_def(
+            "f",
+            "p.Child.f",
+            40,
+            &["Base<String>"],
+            "void f(String value)",
+        ));
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base<String>"]);
+        assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
+    }
+
+    #[test]
+    fn java_generic_rotation_and_qualified_spelling_stay_possible() {
+        // Type variables swapped around, and the same type spelled with
+        // and without its package: both are the same erasure.
+        let mut g = Graph::new();
+        g.add_callable(java_node(
+            0,
+            "p.Base.f",
+            10,
+            "void f(Element a, java.util.List<Element> b)",
+        ));
+        g.add_callable(java_node(1, "p.Child.f", 40, "void f(String a, Element b)"));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions.push(java_def(
+            "f",
+            "p.Base.f",
+            10,
+            &[],
+            "void f(Element a, java.util.List<Element> b)",
+        ));
+        f.definitions.push(java_def(
+            "f",
+            "p.Child.f",
+            40,
+            &["Base<String>"],
+            "void f(String a, java.util.List<Element> b)",
+        ));
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base<String>"]);
+        assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
+    }
+
+    #[test]
+    fn java_post_name_array_is_the_same_erasure() {
+        // `int x[]` and `int[] y` are one erased type: still an override.
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Base.f", 10, "void f(int x[])"));
+        g.add_callable(java_node(1, "p.Child.f", 40, "void f(int[] y)"));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions
+            .push(java_def("f", "p.Base.f", 10, &[], "void f(int x[])"));
+        f.definitions
+            .push(java_def("f", "p.Child.f", 40, &["Base"], "void f(int[] y)"));
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base"]);
+        assert_eq!(edge_pairs(&inheritance_fanout(&g, &[f])), vec![(0, 1)]);
+    }
+
+    #[test]
+    fn java_post_name_array_of_another_element_is_not_an_override() {
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Base.f", 10, "void f(int x[])"));
+        g.add_callable(java_node(1, "p.Child.f", 40, "void f(String[] y)"));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions
+            .push(java_def("f", "p.Base.f", 10, &[], "void f(int x[])"));
+        f.definitions.push(java_def(
+            "f",
+            "p.Child.f",
+            40,
+            &["Base"],
+            "void f(String[] y)",
+        ));
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base"]);
+        assert!(inheritance_fanout(&g, &[f]).is_empty());
+    }
+
+    #[test]
+    fn java_annotations_are_not_type_evidence() {
+        // The base carries no `@Override` and the child does; the
+        // annotation says nothing about the parameters, which differ, so
+        // the methods are overloads.
+        let mut g = Graph::new();
+        g.add_callable(java_node(0, "p.Base.f", 10, "void f(int value)"));
+        g.add_callable(java_node(2, "p.Child.f", 60, "void f(String value)"));
+        let mut f = java_file(0, "p", "p/X.java");
+        f.definitions
+            .push(java_def("f", "p.Base.f", 10, &[], "void f(int value)"));
+        let mut marked =
+            java_def("f", "p.Child.f", 60, &["Base"], "void f(String value)");
+        marked.attributes.push("@Override".into());
+        f.definitions.push(marked);
+        java_class(&mut f, "p.Base", &[]);
+        java_class(&mut f, "p.Child", &["Base"]);
+        assert!(inheritance_fanout(&g, &[f]).is_empty());
     }
 }
