@@ -78,6 +78,8 @@ qualified call names, then an optional port.
 `global:REGEX` selects reads (sources) or writes (sinks) of matching
 Python access paths, and `literal:REGEX` selects string literals (sources)
 or string-building expressions whose literal text matches (sinks).
+JavaScript and TypeScript calls are matched by the same call-name
+selectors; the two path selectors stay Python-only.
 `public:REGEX@PORT` selects parameters (sources only) of the public API
 alone: top-level functions and methods with no `_`-private segment in
 their qualified name, outside test code. `--source 'public:^yaml\.@*'`
@@ -144,12 +146,31 @@ file in between. The same engine is in cgg's Python module
 
 ## Limits
 
-Python only. Control flow is not path-sensitive, access paths are bounded
-to three segments, unknown external calls pass argument taint to their
-result, dynamic method fan-out is capped at 64 candidates, and closures,
-decorators and higher-order calls are inlined at most three levels deep.
-Every run's report repeats these in `limitations`. A clean report is not
-proof that no flow exists.
+Python, JavaScript and TypeScript are supported, but the JavaScript-family
+frontend is a bounded set. It follows local and bare calls, named parameters,
+named functions, arrow returns, `if`/`else` and early returns, named object
+fields, nested template substitutions, TypeScript annotations and `as`
+assertions. Anything else is disclosed, never assumed absent. Per file, one
+runtime node outside that set marks the report `complete: false` with a lossy
+`unsupported_construct` truncation row while supported paths in the same file
+keep flowing. Disclosed today: classes, `this`, `super`, `new`, imports and
+cross-module calls, destructuring and spread, computed members, `switch`,
+loops, `try`, `async`/`await`, generators, JSX/TSX, interface dispatch,
+accessors, decorators and class fields. Type-only syntax (annotations, `as`,
+aliases) is deliberately ignored and is not a loss.
+
+The runtime set is closed: an unclassified runtime node falls into the
+disclosure set, so a grammar addition cannot silently look like a clean
+result. Disclosure is per file, so an unsupported construct in an unreachable
+body also marks the file incomplete; it does not prove a supported finding
+wrong.
+
+Control flow is not path-sensitive, access paths are bounded to three
+segments, unknown external calls pass argument taint to their result, dynamic
+method fan-out is capped at 64 candidates, and closures, decorators and
+higher-order calls are inlined at most three levels deep. Every run's report
+repeats these in `limitations`. A clean report is not proof that no flow
+exists.
 
 The analysis engine was contributed by Vince Ovando (@cybersharkvin) as
 cgg PR #29.
