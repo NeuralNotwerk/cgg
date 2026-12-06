@@ -27,6 +27,25 @@ otherwise change the default graph.
 
 ### Added
 
+- **`cgg-taint-trace` traces JavaScript and TypeScript.** The shared flow
+  engine gains a bounded JavaScript-family frontend: local and bare calls,
+  named parameters, named functions and arrow returns, `if`/`else` and early
+  returns, named object fields, nested template substitutions, TypeScript
+  annotations and `as` assertions. Syntax outside the set is disclosed rather
+  than assumed absent: per file, one unsupported runtime node makes the
+  report `complete: false` with a lossy `unsupported_construct` truncation
+  row while supported paths keep flowing. Disclosure covers classes, `this`,
+  `super`, `new`, imports, destructuring, spread, computed members, `switch`,
+  loops, `try`, async, generators, JSX/TSX, interface dispatch and accessors.
+  The runtime kind set is closed, so an unclassified node discloses. Type-only
+  syntax is ignored without loss. Python uses the same `flow::Kind` lowering
+  and its reports are unchanged: the 41-case compatibility set, 25-case
+  edge-semantics set, 20-case catalog set and the Scrapy control are
+  identical to the parent binary. Also fixes two engine gaps the suite holds:
+  a JavaScript `template_string` used to recurse on itself until the stack
+  overflowed, and an `if` consequence or alternative is a `statement_block`
+  the old branch dispatch evaluated without control flow, dropping a tainted
+  early return. README documents the supported and disclosed set.
 - **Public parameter sources.** `public:` selects public API callables;
   source `@*` selects their parameters without treating a method receiver
   as an ordinary argument.
@@ -39,6 +58,16 @@ otherwise change the default graph.
 
 ### Performance
 
+- `cgg-taint-trace`, `2067479` → worktree head, release builds, one job,
+  same arm64 Mac, load average 4.79/6.20/7.75 (1/5/15 min). Python: the
+  same 41 compatibility cases, ten alternating pairs (410 runs), complete
+  canonical reports and exits matched on all. Median wall time
+  5.124 → 5.329 ms (+4.0%), paired median +0.225 ms; the largest case
+  (`scale`) 19.0 → 19.9 ms (+4.7%). Every Python file takes the same path;
+  the movement is the extra hot-match arm and code layout, under 1 ms in
+  absolute terms. JavaScript has no parent equivalent: a representative
+  local-call case runs in a 4.9 ms median (3 warm-ups, 15 runs). These are
+  short fixtures and do not establish large-project throughput.
 - `cgg-taint-trace`, `33f6dea` → `b17afd9` (summary reuse only), one
   job, release builds, same 18-core arm64 Mac, 1-minute load 6.55.
   Three warm-up pairs then ten measured alternating pairs per workload;

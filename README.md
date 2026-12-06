@@ -2139,8 +2139,9 @@ project's rules wherever you launched it from.
 ## Taint tracing (`cgg-taint-trace`)
 
 `cgg-taint-trace` is a second binary, and a library crate of the same
-name, that reads a graph cgg wrote and follows Python values from the
-calls you name as sources to the arguments you name as sinks. It ships in
+name, that reads a graph cgg wrote and follows Python, JavaScript and
+TypeScript values from the calls you name as sources to the arguments you
+name as sinks. It ships in
 the same release archives, installs with `cargo install cgg-taint-trace`,
 and is in the Python (`cgg.taint_trace`, `Graph.taint_trace`) and Node
 (`taintTraceJson`, `Graph.taintTraceJson`) modules.
@@ -2413,7 +2414,8 @@ know](#adding-a-framework-cgg-does-not-know).
   sanitizer awareness and no branch-condition analysis. Use it to bound
   where to look, never to conclude something is exploitable. The separate
   [`cgg-taint-trace`](#taint-tracing-cgg-taint-trace) tracks taint for
-  Python only, path-insensitively.
+  Python, JavaScript and TypeScript, path-insensitively, with the
+  bounded JavaScript-family syntax set in its README.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
   extracted for 8 of 48 plugins, real attributes for 10, and value-reference
   capture for 29. Every report prints a per-language capability table so a "no"
