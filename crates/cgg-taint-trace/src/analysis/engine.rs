@@ -19,6 +19,7 @@ use anyhow::{Context, Result, bail};
 use cgg_core::graph::Graph;
 use cgg_core::ids::{CallableId, FileId};
 use regex::Regex;
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use tree_sitter::Node;
 
@@ -53,6 +54,11 @@ fn language_mask(languages: &[String]) -> Result<u8> {
 }
 
 const MAX_LABELS: usize = 96;
+/// Path id of `Label::Param` meaning "anywhere in the parameter": what a
+/// set too full for its parameter labels' exact paths keeps instead of
+/// dropping them. It projects to every label of the argument, flattened,
+/// and absorbs any suffix appended to it.
+const ALL_PATH: u32 = u32::MAX;
 const MAX_FIELDS: usize = 48;
 const MAX_CALLABLES: usize = 8;
 const MAX_TYPES: usize = 4;
@@ -60,7 +66,7 @@ const MAX_OPS: usize = 6;
 const MAX_INLINE_DEPTH: usize = 3;
 const MAX_HITS: usize = 1024;
 const MAX_MUTATIONS: usize = 256;
-const MAX_PATH_SEGMENTS: usize = 3;
+const MAX_PATH_SEGMENTS: usize = 4;
 const MAX_UNIT_PASSES: usize = 12;
 const MAX_OVERRIDES: usize = 16;
 const MAX_INDEXED: usize = 16;
@@ -84,10 +90,14 @@ pub(super) enum Cap {
     Overrides,
     InlineDepth,
     DynamicTargets,
+    InlineBudget,
     LoopPasses,
     Fields,
     Indexed,
     PathDepth,
+    LabelsWidened,
+    HitsWidened,
+    MutationsWidened,
 }
 
 /// How a path left a statement before its end.
@@ -117,13 +127,17 @@ pub(super) const CAPS: [(&str, bool); CAP_COUNT] = [
     ("overrides", true),
     ("inline_depth", true),
     ("dynamic_targets", true),
+    ("inline_budget", true),
     ("loop_passes", true),
     ("fields", false),
     ("indexed_positions", false),
     ("path_depth", false),
+    ("labels_widened", false),
+    ("hits_widened", false),
+    ("mutations_widened", false),
 ];
 
-const CAP_COUNT: usize = 13;
+const CAP_COUNT: usize = 17;
 
 thread_local! {
     // The engine is single-threaded; one run owns its thread from reset to take.
@@ -572,6 +586,32 @@ enum Label {
     },
 }
 
+impl Label {
+    /// Integer key with the same order as the derived enum/field order.
+    #[inline]
+    fn sort_key(self) -> u128 {
+        match self {
+            Self::Real {
+                rule,
+                source,
+                state,
+                partner,
+            } => {
+                (u128::from(rule) << 48)
+                    | (u128::from(source) << 32)
+                    | (u128::from(state) << 8)
+                    | u128::from(partner)
+            }
+            Self::Param { index, path, ops } => {
+                (1 << 127)
+                    | (u128::from(index) << 64)
+                    | (u128::from(path) << 32)
+                    | u128::from(ops)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Op {
     Transform(u16),
@@ -691,47 +731,223 @@ fn materialize(witness: &Witness) -> Vec<TaintStep> {
 }
 
 /// Sorted label set; each label keeps the first witness that produced it.
+/// No label is covered by another the set holds (see `widenable`); the
+/// second field avoids searching for `ALL_PATH` in sets that have none.
 #[derive(Clone, Default)]
-struct Taint(Vec<(Label, Witness)>);
+struct Taint(Vec<(Label, Witness)>, bool);
+
+/// The `(index, ops)` group of a parameter label at an exact path below
+/// the root, which that group's `ALL_PATH` label covers. A root label
+/// stays itself: substituted whole, it carries the argument's structure,
+/// types and callables, which the flattened `ALL_PATH` label does not.
+fn widenable(label: &Label) -> Option<(u16, u32)> {
+    match *label {
+        Label::Param { index, path, ops } if path != 0 && path != ALL_PATH => {
+            Some((index, ops))
+        }
+        _ => None,
+    }
+}
+
+fn anywhere(index: u16, ops: u32) -> Label {
+    Label::Param {
+        index,
+        path: ALL_PATH,
+        ops,
+    }
+}
+
+fn is_anywhere(label: &Label) -> bool {
+    matches!(label, Label::Param { path: ALL_PATH, .. })
+}
+
+/// Drops the labels an `ALL_PATH` label in `labels` covers.
+fn drop_covered(labels: &mut Vec<(Label, Witness)>) {
+    let groups: Vec<(u16, u32)> = labels
+        .iter()
+        .filter_map(|(label, _)| match *label {
+            Label::Param {
+                index,
+                path: ALL_PATH,
+                ops,
+            } => Some((index, ops)),
+            _ => None,
+        })
+        .collect();
+    if !groups.is_empty() {
+        labels.retain(|(label, _)| {
+            widenable(label).is_none_or(|group| !groups.contains(&group))
+        });
+    }
+}
 
 impl Taint {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    fn insert(&mut self, label: Label, witness: Witness) -> bool {
-        match self
-            .0
-            .binary_search_by(|(existing, _)| existing.cmp(&label))
-        {
-            Ok(_) => false,
-            Err(_) if self.0.len() >= MAX_LABELS => {
-                note(Cap::Labels);
-                false
-            }
-            Err(index) => {
-                self.0.insert(index, (label, witness));
-                true
-            }
-        }
+    fn position(&self, label: &Label) -> Result<usize, usize> {
+        let key = label.sort_key();
+        self.0
+            .binary_search_by_key(&key, |(existing, _)| existing.sort_key())
     }
 
-    fn union(&mut self, other: &Taint) -> bool {
-        if self.0.is_empty() {
-            if other.0.is_empty() {
-                return false;
-            }
-            if other.0.len() > MAX_LABELS {
-                note(Cap::Labels);
-            }
-            self.0 = other.0.iter().take(MAX_LABELS).cloned().collect();
+    fn covers(&self, label: &Label) -> bool {
+        self.1
+            && widenable(label)
+                .is_some_and(|(index, ops)| self.position(&anywhere(index, ops)).is_ok())
+    }
+
+    /// Adds `label` unless the set holds or covers it. A full set first
+    /// widens the largest group of exact-path parameter labels to its
+    /// `ALL_PATH` label, and refuses the label only when no group can
+    /// shrink — so the set never loses a fact it held.
+    fn insert(&mut self, label: Label, witness: Witness) -> bool {
+        self.insert_with(label, || witness)
+    }
+
+    /// `insert` without building a witness for a label already present or
+    /// covered by `ALL_PATH`.
+    fn insert_with(&mut self, label: Label, witness: impl FnOnce() -> Witness) -> bool {
+        if self.covers(&label) {
+            return false;
+        }
+        let at = match self.0.last() {
+            Some((existing, _)) if existing == &label => return false,
+            Some((existing, _)) if existing < &label => self.0.len(),
+            _ => match self.position(&label) {
+                Ok(_) => return false,
+                Err(at) => at,
+            },
+        };
+        self.0.insert(at, (label, witness()));
+        if let Label::Param {
+            index,
+            path: ALL_PATH,
+            ops,
+        } = label
+        {
+            self.0.retain(|(existing, _)| {
+                widenable(existing).is_none_or(|group| group != (index, ops))
+            });
+            self.1 = true;
+        }
+        if self.0.len() <= MAX_LABELS || self.widen() {
             return true;
         }
-        let mut changed = false;
-        for (label, witness) in &other.0 {
-            changed |= self.insert(*label, witness.clone());
+        self.0.remove(at);
+        note(Cap::Labels);
+        false
+    }
+
+    /// Collapses the group with the most exact-path parameter labels
+    /// (the first such group on a tie) into its `ALL_PATH` label until the
+    /// set fits. False when no group has two labels to merge.
+    fn widen(&mut self) -> bool {
+        let mut widened = false;
+        while self.0.len() > MAX_LABELS {
+            let mut groups = [((0u16, 0u32), 0usize); MAX_LABELS + 1];
+            let mut groups_len = 0;
+            for (label, _) in &self.0 {
+                let Some(group) = widenable(label) else {
+                    continue;
+                };
+                if let Some((_, count)) = groups[..groups_len]
+                    .iter_mut()
+                    .find(|(existing, _)| *existing == group)
+                {
+                    *count += 1;
+                } else {
+                    groups[groups_len] = (group, 1);
+                    groups_len += 1;
+                }
+            }
+            let best = groups[..groups_len]
+                .iter()
+                .filter(|(_, count)| *count >= 2)
+                .min_by(|(left_group, left_count), (right_group, right_count)| {
+                    right_count
+                        .cmp(left_count)
+                        .then_with(|| left_group.cmp(right_group))
+                })
+                .map(|(group, _)| *group);
+            let Some((index, ops)) = best else {
+                return widened;
+            };
+            let mut witness = None;
+            self.0.retain(|(label, existing)| {
+                if widenable(label) != Some((index, ops)) {
+                    return true;
+                }
+                if witness.is_none() {
+                    witness = Some(existing.clone());
+                }
+                false
+            });
+            let label = anywhere(index, ops);
+            if let Err(at) = self.position(&label) {
+                self.0.insert(at, (label, witness.flatten()));
+            }
+            self.1 = true;
+            note(Cap::LabelsWidened);
+            widened = true;
         }
-        changed
+        widened
+    }
+
+    /// Adds `other`'s labels, keeping this set's witness for a label both
+    /// hold: one linear merge when they fit and nothing covers or widens,
+    /// `insert` per label otherwise.
+    fn union(&mut self, other: &Taint) -> bool {
+        if other.0.is_empty() {
+            return false;
+        }
+        if self.0.is_empty() {
+            self.0.clone_from(&other.0);
+            self.1 = other.1;
+            return true;
+        }
+        // Labels of `other` neither held nor covered here.
+        let mut fresh = 0usize;
+        let mut slow = false;
+        {
+            let mut mine = self.0.iter().peekable();
+            for (label, _) in &other.0 {
+                while mine.next_if(|(existing, _)| existing < label).is_some() {}
+                if mine.peek().is_some_and(|(existing, _)| existing == label) {
+                    continue;
+                }
+                if self.covers(label) {
+                    slow = true;
+                    continue;
+                }
+                fresh += 1;
+                slow |= is_anywhere(label);
+            }
+        }
+        if fresh == 0 {
+            return false;
+        }
+        if slow || self.0.len() + fresh > MAX_LABELS {
+            let mut changed = false;
+            for (label, witness) in &other.0 {
+                changed |= self.insert(*label, witness.clone());
+            }
+            return changed;
+        }
+        let mut merged = Vec::with_capacity(self.0.len() + fresh);
+        let mut mine = std::mem::take(&mut self.0).into_iter().peekable();
+        for (label, witness) in &other.0 {
+            while let Some(existing) = mine.next_if(|(existing, _)| existing < label) {
+                merged.push(existing);
+            }
+            if mine.peek().is_none_or(|(existing, _)| existing != label) {
+                merged.push((*label, witness.clone()));
+            }
+        }
+        merged.extend(mine);
+        self.0 = merged;
+        true
     }
 
     fn same_labels(&self, other: &Taint) -> bool {
@@ -749,6 +965,7 @@ impl Taint {
                 .iter()
                 .map(|(label, witness)| (*label, witness_step(witness, step)))
                 .collect(),
+            self.1,
         )
     }
 }
@@ -1458,30 +1675,110 @@ struct Hit {
 struct Summary {
     ret: Value,
     mutations: Vec<(u16, String, Taint)>,
+    /// Parameters whose mutation suffixes collapsed to the root.
+    widened_mutations: BTreeSet<u16>,
     hits: Vec<Hit>,
 }
 
 impl Summary {
-    fn add_hit(&mut self, hit: Hit) -> bool {
-        match self
-            .hits
-            .binary_search_by(|existing| existing.key.cmp(&hit.key))
-        {
-            Ok(_) => false,
-            Err(_) if self.hits.len() >= MAX_HITS => {
-                note(Cap::Hits);
-                false
-            }
-            Err(index) => {
-                self.hits.insert(index, hit);
-                true
-            }
+    /// Adds `hit` unless a hit with the same key at the parameter's root
+    /// covers it: the root projects to every label of the argument, as
+    /// `ALL_PATH` does, so both are kept as the root. A full list first
+    /// widens the largest group of hits differing only in their path to
+    /// the root, and refuses the hit only when no group can shrink.
+    fn add_hit(&mut self, mut hit: Hit) -> bool {
+        if hit.key.path == ALL_PATH {
+            hit.key.path = 0;
         }
+        let key = hit.key;
+        let root = HitKey { path: 0, ..key };
+        if key.path != 0 && self.hit_position(&root).is_ok() {
+            return false;
+        }
+        let Err(at) = self.hit_position(&key) else {
+            return false;
+        };
+        self.hits.insert(at, hit);
+        if key.path == 0 {
+            self.hits.retain(|existing| {
+                existing.key.path == 0
+                    || HitKey {
+                        path: 0,
+                        ..existing.key
+                    } != root
+            });
+        }
+        if self.hits.len() <= MAX_HITS || self.widen_hits() {
+            return true;
+        }
+        self.hits.remove(at);
+        note(Cap::Hits);
+        false
     }
 
+    fn hit_position(&self, key: &HitKey) -> Result<usize, usize> {
+        self.hits.binary_search_by(|existing| existing.key.cmp(key))
+    }
+
+    /// `Taint::widen` for hits: the largest group of hits differing only in
+    /// their path collapses to its root hit until the list fits.
+    fn widen_hits(&mut self) -> bool {
+        let mut widened = false;
+        while self.hits.len() > MAX_HITS {
+            let mut counts: BTreeMap<HitKey, usize> = BTreeMap::new();
+            for hit in &self.hits {
+                if hit.key.path != 0 {
+                    *counts.entry(HitKey { path: 0, ..hit.key }).or_default() += 1;
+                }
+            }
+            let mut best: Option<(HitKey, usize)> = None;
+            for (root, count) in counts {
+                if count >= 2 && best.is_none_or(|(_, most)| count > most) {
+                    best = Some((root, count));
+                }
+            }
+            let Some((root, _)) = best else {
+                return widened;
+            };
+            let mut witness = None;
+            self.hits.retain(|hit| {
+                if hit.key.path == 0 || (HitKey { path: 0, ..hit.key }) != root {
+                    return true;
+                }
+                if witness.is_none() {
+                    witness = Some(hit.witness.clone());
+                }
+                false
+            });
+            if let Err(at) = self.hit_position(&root) {
+                self.hits.insert(
+                    at,
+                    Hit {
+                        key: root,
+                        witness: witness.flatten(),
+                    },
+                );
+            }
+            note(Cap::HitsWidened);
+            widened = true;
+        }
+        widened
+    }
+
+    /// Adds a mutation at `suffix`. Once this parameter's suffixes have
+    /// widened to the root, later suffixes merge there and cannot regrow
+    /// the list.
     fn add_mutation(&mut self, param: u16, suffix: &str, taint: &Taint) -> bool {
         if taint.is_empty() {
             return false;
+        }
+        if self.widened_mutations.contains(&param) {
+            let (_, _, root) = self
+                .mutations
+                .iter_mut()
+                .find(|(index, path, _)| *index == param && path.is_empty())
+                .expect("a widened mutation parameter has its root");
+            return root.union(taint);
         }
         if let Some((_, _, existing)) = self
             .mutations
@@ -1490,19 +1787,57 @@ impl Summary {
         {
             return existing.union(taint);
         }
-        if self.mutations.len() >= MAX_MUTATIONS {
-            note(Cap::Mutations);
-            return false;
-        }
         self.mutations
             .push((param, suffix.to_string(), taint.clone()));
+        if self.mutations.len() <= MAX_MUTATIONS || self.widen_mutations() {
+            return true;
+        }
+        self.mutations.pop();
+        note(Cap::Mutations);
+        false
+    }
+
+    /// Collapses the parameter with the most suffix mutations into one
+    /// root mutation, joining their taint. False when no group can shrink.
+    fn widen_mutations(&mut self) -> bool {
+        let mut counts: BTreeMap<u16, usize> = BTreeMap::new();
+        for (param, _, _) in &self.mutations {
+            *counts.entry(*param).or_default() += 1;
+        }
+        let mut best: Option<(u16, usize)> = None;
+        for (param, count) in counts {
+            if count >= 2 && best.is_none_or(|(_, most)| count > most) {
+                best = Some((param, count));
+            }
+        }
+        let Some((param, _)) = best else {
+            return false;
+        };
+        self.widen_mutation_param(param)
+    }
+
+    fn widen_mutation_param(&mut self, param: u16) -> bool {
+        if !self.widened_mutations.insert(param) {
+            return false;
+        }
+        let mut joined = Taint::default();
+        self.mutations.retain(|(index, _, taint)| {
+            if *index != param {
+                return true;
+            }
+            joined.union(taint);
+            false
+        });
+        self.mutations.push((param, String::new(), joined));
+        note(Cap::MutationsWidened);
         true
     }
 
     fn absorb(&mut self, other: &Summary) -> bool {
-        let before = self.ret.clone();
-        self.ret.join(&other.ret);
-        let mut changed = !before.same_shape(&self.ret);
+        let mut changed = self.ret.join(&other.ret);
+        for param in &other.widened_mutations {
+            changed |= self.widen_mutation_param(*param);
+        }
         for (param, suffix, taint) in &other.mutations {
             changed |= self.add_mutation(*param, suffix, taint);
         }
@@ -1511,45 +1846,144 @@ impl Summary {
         }
         changed
     }
+
+    /// Whether `other` holds the same facts: the return value's labels,
+    /// fields, types and callables, every mutation's labels and every
+    /// hit. `absorb` reporting no change promises exactly this, and a
+    /// change it fails to report leaves the summary's dependents stale.
+    fn same_facts(&self, other: &Summary) -> bool {
+        self.ret.same_shape(&other.ret)
+            && self.widened_mutations == other.widened_mutations
+            && self.mutations.len() == other.mutations.len()
+            && self
+                .mutations
+                .iter()
+                .zip(&other.mutations)
+                .all(|((p, s, t), (q, u, v))| p == q && s == u && t.same_labels(v))
+            && self.hits.len() == other.hits.len()
+            && self
+                .hits
+                .iter()
+                .zip(&other.hits)
+                .all(|(a, b)| a.key == b.key)
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct PathKey {
+    segments: [u32; MAX_PATH_SEGMENTS],
+    len: u8,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SuffixPath {
+    segments: [u32; MAX_PATH_SEGMENTS],
+    len: u8,
+    overflow: bool,
 }
 
 #[derive(Default)]
 struct Interner {
     paths: Vec<Rc<str>>,
-    path_ids: HashMap<Rc<str>, u32>,
+    path_keys: FxHashMap<PathKey, u32>,
+    path_parts: Vec<PathKey>,
+    /// Whether extending this path has already reported path widening.
+    path_widened: Vec<bool>,
+    segments: Vec<Rc<str>>,
+    segment_ids: FxHashMap<Rc<str>, u32>,
     ops: Vec<Rc<[Op]>>,
-    op_ids: HashMap<Rc<[Op]>, u32>,
+    op_ids: FxHashMap<Rc<[Op]>, u32>,
+    /// Suffixes are parsed once into at most `MAX_PATH_SEGMENTS` interned
+    /// segments. Path composition hashes one fixed-size segment key instead
+    /// of retaining every `(base, suffix)` pair.
+    suffix_ids: FxHashMap<Rc<str>, u32>,
+    suffixes: Vec<SuffixPath>,
 }
 
 impl Interner {
     fn new() -> Self {
         let mut interner = Self::default();
-        interner.path("");
+        let empty = PathKey::default();
+        interner.paths.push(Rc::from(""));
+        interner.path_keys.insert(empty, 0);
+        interner.path_parts.push(empty);
+        interner.path_widened.push(false);
         interner.ops_id(&[]);
         interner
-    }
-
-    fn path(&mut self, path: &str) -> u32 {
-        if let Some(id) = self.path_ids.get(path) {
-            return *id;
-        }
-        let id = self.paths.len() as u32;
-        let shared: Rc<str> = Rc::from(path);
-        self.paths.push(shared.clone());
-        self.path_ids.insert(shared, id);
-        id
     }
 
     fn path_str(&self, id: u32) -> Rc<str> {
         self.paths[id as usize].clone()
     }
 
-    fn join(&mut self, base: u32, suffix: &str) -> u32 {
-        if suffix.is_empty() {
-            return base;
+    fn segment_id(&mut self, segment: &str) -> u32 {
+        if let Some(id) = self.segment_ids.get(segment) {
+            return *id;
         }
-        let joined = bound_path(&format!("{}{suffix}", self.paths[base as usize]));
-        self.path(&joined)
+        let id = self.segments.len() as u32;
+        let shared: Rc<str> = Rc::from(segment);
+        self.segments.push(shared.clone());
+        self.segment_ids.insert(shared, id);
+        id
+    }
+
+    fn suffix_id(&mut self, suffix: &str) -> u32 {
+        if let Some(id) = self.suffix_ids.get(suffix) {
+            return *id;
+        }
+        let segments = path_segments(suffix);
+        let mut parsed = SuffixPath {
+            len: segments.len().min(MAX_PATH_SEGMENTS) as u8,
+            overflow: segments.len() > MAX_PATH_SEGMENTS,
+            ..SuffixPath::default()
+        };
+        for (index, segment) in segments.into_iter().take(MAX_PATH_SEGMENTS).enumerate() {
+            parsed.segments[index] = self.segment_id(segment);
+        }
+        let id = self.suffixes.len() as u32;
+        self.suffixes.push(parsed);
+        self.suffix_ids.insert(Rc::from(suffix), id);
+        id
+    }
+
+    fn intern_path(&mut self, key: PathKey) -> u32 {
+        if let Some(id) = self.path_keys.get(&key) {
+            return *id;
+        }
+        let mut written = String::new();
+        for segment in &key.segments[..usize::from(key.len)] {
+            written.push_str(&self.segments[*segment as usize]);
+        }
+        let id = self.paths.len() as u32;
+        self.paths.push(Rc::from(written));
+        self.path_keys.insert(key, id);
+        self.path_parts.push(key);
+        self.path_widened.push(false);
+        id
+    }
+
+    /// `base` with the non-empty suffix numbered as `suffix_id`, appended
+    /// and bounded. `ALL_PATH` stays itself.
+    fn join_suffix(&mut self, base: u32, suffix_id: u32) -> u32 {
+        if base == ALL_PATH {
+            return ALL_PATH;
+        }
+        let mut key = self.path_parts[base as usize];
+        let available = MAX_PATH_SEGMENTS - usize::from(key.len);
+        let suffix = self.suffixes[suffix_id as usize];
+        let take = available.min(usize::from(suffix.len));
+        for index in 0..take {
+            key.segments[usize::from(key.len) + index] = suffix.segments[index];
+        }
+        key.len += take as u8;
+        let widened = suffix.overflow || usize::from(suffix.len) > available;
+        if widened {
+            if !self.path_widened[base as usize] {
+                self.path_widened[base as usize] = true;
+                note(Cap::PathDepth);
+            }
+            return ALL_PATH;
+        }
+        self.intern_path(key)
     }
 
     fn ops_id(&mut self, ops: &[Op]) -> u32 {
@@ -1622,12 +2056,26 @@ fn path_segments(path: &str) -> Vec<&str> {
 /// Bounds a key or suffix to `MAX_PATH_SEGMENTS` segments after its root.
 fn bound_path(path: &str) -> String {
     let (root, suffix) = access_root_and_suffix(path);
-    let segments = path_segments(suffix);
-    if segments.len() <= MAX_PATH_SEGMENTS {
-        return path.to_string();
+    let mut completed = 0usize;
+    let mut in_index = false;
+    for (offset, character) in suffix.char_indices() {
+        match character {
+            ']' if in_index => in_index = false,
+            _ if in_index => {}
+            '.' | '[' => {
+                if offset > 0 {
+                    completed += 1;
+                    if completed == MAX_PATH_SEGMENTS {
+                        note(Cap::PathDepth);
+                        return format!("{root}{}", &suffix[..offset]);
+                    }
+                }
+                in_index = character == '[';
+            }
+            _ => {}
+        }
     }
-    note(Cap::PathDepth);
-    format!("{root}{}", segments[..MAX_PATH_SEGMENTS].concat())
+    path.to_string()
 }
 
 /// Strict ancestors of `key` at segment boundaries, longest first.
@@ -2968,6 +3416,7 @@ impl<'a> Engine<'a> {
                 Summary {
                     ret: frame.returns,
                     mutations: frame.out.mutations,
+                    widened_mutations: frame.out.widened_mutations,
                     hits: frame.out.hits,
                 }
             }
@@ -3310,24 +3759,45 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     // -- environment -------------------------------------------------------
 
+    /// `taint` with `suffix` appended to every unoperated parameter path.
+    /// Real labels sort first and stay put; the rewritten parameter labels
+    /// are re-sorted, keeping each one's first witness. Joining paths only
+    /// merges labels, so the result never exceeds `MAX_LABELS`.
     fn extend_pseudo(&self, taint: &Taint, suffix: &str) -> Taint {
-        if suffix.is_empty() {
+        let split = taint
+            .0
+            .partition_point(|(label, _)| matches!(label, Label::Real { .. }));
+        if suffix.is_empty()
+            || !taint.0[split..]
+                .iter()
+                .any(|(label, _)| matches!(label, Label::Param { ops: 0, .. }))
+        {
             return taint.clone();
         }
-        let mut out = Taint::default();
         let mut interner = self.e.interner.borrow_mut();
-        for (label, witness) in &taint.0 {
-            let label = match *label {
-                Label::Param { index, path, ops } if ops == 0 => Label::Param {
-                    index,
-                    path: interner.join(path, suffix),
-                    ops,
-                },
-                other => other,
-            };
-            out.insert(label, witness.clone());
-        }
-        out
+        let suffix_id = interner.suffix_id(suffix);
+        let mut params: Vec<(Label, Witness)> = taint.0[split..]
+            .iter()
+            .map(|(label, witness)| {
+                let label = match *label {
+                    Label::Param { index, path, ops } if ops == 0 => Label::Param {
+                        index,
+                        path: interner.join_suffix(path, suffix_id),
+                        ops,
+                    },
+                    other => other,
+                };
+                (label, witness.clone())
+            })
+            .collect();
+        params.sort_by_key(|(label, _)| label.sort_key());
+        params.dedup_by(|later, first| later.0 == first.0);
+        drop_covered(&mut params);
+        let mut out = Vec::with_capacity(split + params.len());
+        out.extend_from_slice(&taint.0[..split]);
+        out.append(&mut params);
+        let has_anywhere = out.iter().any(|(label, _)| is_anywhere(label));
+        Taint(out, has_anywhere)
     }
 
     fn env_has_root(&self, root: &str) -> bool {
@@ -4046,7 +4516,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn project(&self, value: &Value, path: u32) -> Taint {
-        if path == 0 {
+        if path == 0 || path == ALL_PATH {
             return value.all();
         }
         let suffix = self.e.interner.borrow().path_str(path);
@@ -6528,11 +6998,20 @@ impl<'e, 'a> Frame<'e, 'a> {
                 bind: Bind::Plain,
             })
             .collect();
-        let receiver_types = args
-            .receiver
-            .as_ref()
-            .map(|receiver| receiver.value.types.clone())
+        let receiver = args.receiver.as_ref().map(|receiver| &receiver.value);
+        let receiver_types = receiver
+            .map(|receiver| receiver.types.clone())
             .unwrap_or_default();
+        // A full vector may be a bounded prefix of the receiver's classes.
+        let receiver_types_widened = receiver_types.len() >= MAX_TYPES;
+        let receiver_has_real_taint = receiver.is_some_and(|receiver| {
+            receiver
+                .taint
+                .0
+                .iter()
+                .chain(receiver.fields.iter().flat_map(|(_, taint)| &taint.0))
+                .any(|(label, _)| matches!(label, Label::Real { .. }))
+        });
         let receiver_is_class = receiver_node.is_some_and(|node| {
             node.kind() == "identifier"
                 && self.e.classes.contains(self.text(node))
@@ -6563,14 +7042,32 @@ impl<'e, 'a> Frame<'e, 'a> {
                     );
                 }
             } else if !typed.is_empty() {
-                // Class evidence replaces name-based method resolution.
-                targets.retain(|target| {
-                    self.e
-                        .functions
-                        .get(target)
-                        .is_none_or(|function| function.class.is_none())
-                });
-                targets.extend(typed);
+                if receiver_types_widened && receiver_has_real_taint {
+                    // The retained type prefix is incomplete. For a concrete
+                    // taint flow, keep a bounded set of call-graph fallbacks
+                    // so an omitted receiver class cannot hide a candidate.
+                    let graph_targets = std::mem::take(&mut targets);
+                    targets.extend(typed);
+                    let limit = targets.len() + MAX_TYPES;
+                    for target in graph_targets {
+                        if targets.len() >= limit {
+                            break;
+                        }
+                        if !targets.contains(&target) {
+                            targets.push(target);
+                        }
+                    }
+                } else {
+                    // Complete class evidence replaces name-based method
+                    // resolution.
+                    targets.retain(|target| {
+                        self.e
+                            .functions
+                            .get(target)
+                            .is_none_or(|function| function.class.is_none())
+                    });
+                    targets.extend(typed);
+                }
             } else if receiver_is_class {
                 if targets.is_empty()
                     && let Some(id) = receiver_node
@@ -8653,4 +9150,107 @@ fn bind_args(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_overflow_widens_parameter_paths() {
+        take_cap_events();
+        let mut taint = Taint::default();
+        for path in 1..=(MAX_LABELS as u32 + 1) {
+            assert!(taint.insert(
+                Label::Param {
+                    index: 2,
+                    path,
+                    ops: 3,
+                },
+                None,
+            ));
+        }
+
+        assert_eq!(taint.0.len(), 1);
+        assert_eq!(taint.0[0].0, anywhere(2, 3));
+        let events = take_cap_events();
+        assert_eq!(events[Cap::Labels as usize], 0);
+        assert_eq!(events[Cap::LabelsWidened as usize], 1);
+    }
+
+    #[test]
+    fn hit_overflow_widens_parameter_paths() {
+        take_cap_events();
+        let mut summary = Summary::default();
+        for path in 1..=(MAX_HITS as u32 + 1) {
+            assert!(summary.add_hit(Hit {
+                key: HitKey {
+                    param: 2,
+                    path,
+                    ops: 3,
+                    rule: 4,
+                    sink: 5,
+                    partner: false,
+                    mode: Mode::Full,
+                },
+                witness: None,
+            }));
+        }
+
+        assert_eq!(summary.hits.len(), 1);
+        assert_eq!(summary.hits[0].key.path, 0);
+        let events = take_cap_events();
+        assert_eq!(events[Cap::Hits as usize], 0);
+        assert_eq!(events[Cap::HitsWidened as usize], 1);
+    }
+
+    #[test]
+    fn mutation_overflow_widens_parameter_suffixes() {
+        take_cap_events();
+        let mut summary = Summary::default();
+        let mut taint = Taint::default();
+        assert!(taint.insert(
+            Label::Param {
+                index: 7,
+                path: 0,
+                ops: 0,
+            },
+            None,
+        ));
+        for suffix in 0..=MAX_MUTATIONS {
+            assert!(summary.add_mutation(2, &format!(".field{suffix}"), &taint));
+        }
+
+        assert_eq!(summary.mutations.len(), 1);
+        assert_eq!(summary.mutations[0].0, 2);
+        assert!(summary.mutations[0].1.is_empty());
+        assert!(summary.widened_mutations.contains(&2));
+        let events = take_cap_events();
+        assert_eq!(events[Cap::Mutations as usize], 0);
+        assert_eq!(events[Cap::MutationsWidened as usize], 1);
+    }
+
+    #[test]
+    fn extending_saturated_path_widens_to_anywhere() {
+        take_cap_events();
+        let mut interner = Interner::new();
+        let base_suffix = interner.suffix_id(".one.two.three.four");
+        let base = interner.join_suffix(0, base_suffix);
+        let paths = interner.paths.len();
+        let suffix_id = interner.suffix_id(".five");
+
+        assert_eq!(interner.join_suffix(base, suffix_id), ALL_PATH);
+        assert_eq!(interner.join_suffix(base, suffix_id), ALL_PATH);
+        assert_eq!(interner.paths.len(), paths);
+        let events = take_cap_events();
+        assert_eq!(events[Cap::PathDepth as usize], 1);
+    }
+
+    #[test]
+    fn path_bound_counts_bracket_contents_as_one_segment() {
+        assert_eq!(
+            bound_path("root.one[\"two.three\"].four.five.six"),
+            "root.one[\"two.three\"].four.five"
+        );
+    }
 }
