@@ -1329,9 +1329,19 @@ pub fn resolve(
             // lookup matches. The full class path is kept separately so
             // a qualified `X.super.m()` can choose one copy of a base
             // whose short name is shared.
-            let Some((_path, owner)) = crate::names::split_last_segment(&c.class_qn)
-            else {
-                continue;
+            // `::` only here: the dot split below is the long-standing
+            // Java behaviour and changing Java's owner key moved an
+            // anonymous-body narrowing (confidence.rs WS22).
+            let owner = if matches!(f.language.as_str(), "ql" | "cpp" | "objc") {
+                match crate::names::split_last_segment(&c.class_qn) {
+                    Some((_, owner)) => owner,
+                    None => continue,
+                }
+            } else {
+                match c.class_qn.rsplit('.').next() {
+                    Some(owner) => owner,
+                    None => continue,
+                }
             };
             if crate::dispatch::CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str()) {
                 exact_classes.insert((f.language.clone(), owner.to_string()));
