@@ -27,8 +27,8 @@ use super::{
     AnalysisLanguage, Decorator, EdgeEntry, EdgeRole, Function, MAX_DYNAMIC_TARGETS,
     MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port, SanitizerSelector, Selector,
     TaintFinding, TaintModel, TaintStep, access_key, access_root_and_suffix,
-    call_targets, exact_node, first_named, flow::Kind as FlowKind, param_specs, python,
-    reference_targets, signature_specs, site_claimed, site_silent,
+    call_targets, exact_node, first_named, flow::Kind as FlowKind, javascript,
+    param_specs, reference_targets, signature_specs, site_claimed, site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -101,6 +101,8 @@ pub(super) enum Cap {
     LabelsWidened,
     HitsWidened,
     MutationsWidened,
+    /// Runtime syntax outside the bounded JavaScript family frontend.
+    UnsupportedConstruct,
 }
 
 /// How a path left a statement before its end.
@@ -138,9 +140,10 @@ pub(super) const CAPS: [(&str, bool); CAP_COUNT] = [
     ("labels_widened", false),
     ("hits_widened", false),
     ("mutations_widened", false),
+    ("unsupported_construct", true),
 ];
 
-const CAP_COUNT: usize = 17;
+const CAP_COUNT: usize = 18;
 
 thread_local! {
     // The engine is single-threaded; one run owns its thread from reset to take.
@@ -3287,149 +3290,161 @@ impl<'a> Engine<'a> {
             let mut links = Vec::new();
             let mut is_source = false;
             let mut is_sink = false;
-            scan_unit(node, is_module, &mut |candidate| match candidate.kind() {
-                "call" => {
-                    let Some(callee) = candidate.child_by_field_name("function") else {
-                        return;
-                    };
-                    let written = callee
-                        .utf8_text(&file.source)
-                        .unwrap_or("")
-                        .replace(char::is_whitespace, "");
-                    let mut names = vec![written.clone()];
-                    let targets: Vec<CallableId> = if is_module {
-                        let mut targets =
-                            self.resolve_reference(file_id, &written).to_vec();
-                        let leaf = written.rsplit('.').next().unwrap_or(&written);
-                        if let Some(init) = self.classes.resolve(leaf, "__init__") {
-                            targets.push(init);
-                        }
-                        targets
-                    } else {
-                        call_targets(candidate, edges)
-                    };
-                    for target in &targets {
-                        names.push(self.qualified(*target).to_string());
-                        links.push(Unit::Function(*target));
-                    }
-                    let names = || names.iter().map(String::as_str);
-                    if self.call_sources.iter().any(|s| {
-                        self.rules.sources[usize::from(*s)]
-                            .selector
-                            .matches(names())
-                    }) {
-                        is_source = true;
-                    }
-                    if self.call_sinks.iter().any(|s| {
-                        self.rules.sinks[usize::from(*s)].selector.matches(names())
-                    }) {
-                        is_sink = true;
-                    }
-                }
-                "identifier" | "attribute" | "subscript" => {
-                    if candidate.kind() == "identifier"
-                        && let Ok(name) = candidate.utf8_text(&file.source)
-                    {
-                        if !is_module && module.globals.contains(name) {
-                            links.push(Unit::Module(file_id));
-                        }
-                        for target in self.resolve_reference(file_id, name).iter() {
+            scan_unit(node, is_module, file.language, &mut |candidate| {
+                match file.language.lower(candidate) {
+                    FlowKind::Call => {
+                        let Some(callee) = candidate.child_by_field_name("function")
+                        else {
+                            return;
+                        };
+                        let written = callee
+                            .utf8_text(&file.source)
+                            .unwrap_or("")
+                            .replace(char::is_whitespace, "");
+                        let mut names = vec![written.clone()];
+                        let targets: Vec<CallableId> = if is_module {
+                            let mut targets =
+                                self.resolve_reference(file_id, &written).to_vec();
+                            let leaf = written.rsplit('.').next().unwrap_or(&written);
+                            if let Some(init) = self.classes.resolve(leaf, "__init__") {
+                                targets.push(init);
+                            }
+                            targets
+                        } else {
+                            call_targets(candidate, edges)
+                        };
+                        for target in &targets {
+                            names.push(self.qualified(*target).to_string());
                             links.push(Unit::Function(*target));
                         }
-                        // An imported source or sink passed as a value.
-                        if let Some(dotted) = module.imports.get(name) {
-                            let names = [dotted.as_str()];
-                            if self.call_sources.iter().any(|s| {
+                        let names = || names.iter().map(String::as_str);
+                        if self.call_sources.iter().any(|s| {
+                            self.rules.sources[usize::from(*s)]
+                                .selector
+                                .matches(names())
+                        }) {
+                            is_source = true;
+                        }
+                        if self.call_sinks.iter().any(|s| {
+                            self.rules.sinks[usize::from(*s)].selector.matches(names())
+                        }) {
+                            is_sink = true;
+                        }
+                    }
+                    FlowKind::Name | FlowKind::Field | FlowKind::Index => {
+                        if file.language.lower(candidate) == FlowKind::Name
+                            && let Ok(name) = candidate.utf8_text(&file.source)
+                        {
+                            if !is_module && module.globals.contains(name) {
+                                links.push(Unit::Module(file_id));
+                            }
+                            for target in self.resolve_reference(file_id, name).iter() {
+                                links.push(Unit::Function(*target));
+                            }
+                            // An imported source or sink passed as a value.
+                            if let Some(dotted) = module.imports.get(name) {
+                                let names = [dotted.as_str()];
+                                if self.call_sources.iter().any(|s| {
+                                    self.rules.sources[usize::from(*s)]
+                                        .selector
+                                        .matches(names)
+                                }) {
+                                    is_source = true;
+                                }
+                                if self.call_sinks.iter().any(|s| {
+                                    self.rules.sinks[usize::from(*s)]
+                                        .selector
+                                        .matches(names)
+                                }) {
+                                    is_sink = true;
+                                }
+                            }
+                            if let Some(info) = self.classes.classes.get(name) {
+                                links.extend(
+                                    info.methods
+                                        .values()
+                                        .chain(info.setters.values())
+                                        .map(|id| Unit::Function(*id)),
+                                );
+                            }
+                        }
+                        if file.language.lower(candidate) == FlowKind::Field
+                            && let Some(attribute) = candidate
+                                .child_by_field_name("attribute")
+                                .or_else(|| candidate.child_by_field_name("property"))
+                            && let Ok(name) = attribute.utf8_text(&file.source)
+                            && let Some(ids) = self.classes.properties.get(name)
+                        {
+                            if ids.len() <= MAX_OVERRIDES {
+                                links.extend(ids.iter().map(|id| Unit::Function(*id)));
+                            } else {
+                                // Too many properties share the name to depend on
+                                // them all: their changes may not re-run this unit.
+                                note(Cap::Overrides);
+                            }
+                        }
+                        if (self.global_sources.is_empty()
+                            && self.global_sinks.is_empty())
+                            || candidate.parent().is_some_and(|parent| {
+                                matches!(
+                                    file.language.lower(parent),
+                                    FlowKind::Field | FlowKind::Index
+                                )
+                            })
+                        {
+                            return;
+                        }
+                        let Some(raw) =
+                            access_key(file.language, candidate, &file.source)
+                        else {
+                            return;
+                        };
+                        let key = match class {
+                            Some(class) if raw.contains(".__") => mangle(&raw, class),
+                            _ => raw.clone(),
+                        };
+                        let mut candidates = ancestors(&key);
+                        candidates.push(&key);
+                        candidates.push(&raw);
+                        if self.global_sources.iter().any(|s| {
+                            candidates.iter().any(|candidate| {
                                 self.rules.sources[usize::from(*s)]
                                     .selector
-                                    .matches(names)
-                            }) {
-                                is_source = true;
-                            }
-                            if self.call_sinks.iter().any(|s| {
-                                self.rules.sinks[usize::from(*s)].selector.matches(names)
-                            }) {
-                                is_sink = true;
-                            }
+                                    .pattern
+                                    .is_match(candidate)
+                            })
+                        }) {
+                            is_source = true;
                         }
-                        if let Some(info) = self.classes.classes.get(name) {
-                            links.extend(
-                                info.methods
-                                    .values()
-                                    .chain(info.setters.values())
-                                    .map(|id| Unit::Function(*id)),
-                            );
+                        if self.global_sinks.iter().any(|s| {
+                            candidates.iter().any(|candidate| {
+                                self.rules.sinks[usize::from(*s)]
+                                    .selector
+                                    .pattern
+                                    .is_match(candidate)
+                            })
+                        }) {
+                            is_sink = true;
                         }
                     }
-                    if candidate.kind() == "attribute"
-                        && let Some(attribute) =
-                            candidate.child_by_field_name("attribute")
-                        && let Ok(name) = attribute.utf8_text(&file.source)
-                        && let Some(ids) = self.classes.properties.get(name)
-                    {
-                        if ids.len() <= MAX_OVERRIDES {
-                            links.extend(ids.iter().map(|id| Unit::Function(*id)));
-                        } else {
-                            // Too many properties share the name to depend on
-                            // them all: their changes may not re-run this unit.
-                            note(Cap::Overrides);
+                    FlowKind::String => {
+                        if !self.literal_sinks.is_empty() {
+                            is_sink = true;
+                        }
+                        if !self.literal_sources.is_empty()
+                            && let Ok(text) = candidate.utf8_text(&file.source)
+                            && self.literal_sources.iter().any(|s| {
+                                self.rules.sources[usize::from(*s)]
+                                    .selector
+                                    .pattern
+                                    .is_match(text)
+                            })
+                        {
+                            is_source = true;
                         }
                     }
-                    if (self.global_sources.is_empty() && self.global_sinks.is_empty())
-                        || candidate.parent().is_some_and(|parent| {
-                            matches!(parent.kind(), "attribute" | "subscript")
-                        })
-                    {
-                        return;
-                    }
-                    let Some(raw) = access_key(candidate, &file.source) else {
-                        return;
-                    };
-                    let key = match class {
-                        Some(class) if raw.contains(".__") => mangle(&raw, class),
-                        _ => raw.clone(),
-                    };
-                    let mut candidates = ancestors(&key);
-                    candidates.push(&key);
-                    candidates.push(&raw);
-                    if self.global_sources.iter().any(|s| {
-                        candidates.iter().any(|candidate| {
-                            self.rules.sources[usize::from(*s)]
-                                .selector
-                                .pattern
-                                .is_match(candidate)
-                        })
-                    }) {
-                        is_source = true;
-                    }
-                    if self.global_sinks.iter().any(|s| {
-                        candidates.iter().any(|candidate| {
-                            self.rules.sinks[usize::from(*s)]
-                                .selector
-                                .pattern
-                                .is_match(candidate)
-                        })
-                    }) {
-                        is_sink = true;
-                    }
+                    _ => {}
                 }
-                "string" => {
-                    if !self.literal_sinks.is_empty() {
-                        is_sink = true;
-                    }
-                    if !self.literal_sources.is_empty()
-                        && let Ok(text) = candidate.utf8_text(&file.source)
-                        && self.literal_sources.iter().any(|s| {
-                            self.rules.sources[usize::from(*s)]
-                                .selector
-                                .pattern
-                                .is_match(text)
-                        })
-                    {
-                        is_source = true;
-                    }
-                }
-                _ => {}
             });
             source[position] |= is_source;
             sink[position] |= is_sink;
@@ -3506,12 +3521,13 @@ impl<'a> Engine<'a> {
                 };
                 let name: Rc<str> = Rc::from(format!("{}.$toplevel", module.name));
                 let mut frame = Frame::new(self, unit, file_id, name, None, 0);
-                for child in children(self.files[&file_id].tree.root_node()) {
+                let file = &self.files[&file_id];
+                for child in children(file.tree.root_node()) {
                     if !matches!(
-                        child.kind(),
-                        "function_definition"
-                            | "class_definition"
-                            | "decorated_definition"
+                        file.language.lower(child),
+                        FlowKind::FunctionDefinition
+                            | FlowKind::ClassDefinition
+                            | FlowKind::DecoratedDefinition
                     ) {
                         frame.exec(child);
                     }
@@ -3524,21 +3540,40 @@ impl<'a> Engine<'a> {
 
 /// Visits nodes of one unit, skipping nested definitions (they are separate
 /// units) but entering lambdas, which may have no callable of their own.
-fn scan_unit(node: Node<'_>, module: bool, visit: &mut dyn FnMut(Node<'_>)) {
-    fn walk(node: Node<'_>, visit: &mut dyn FnMut(Node<'_>), root: bool, module: bool) {
-        if !root && matches!(node.kind(), "function_definition" | "class_definition") {
+fn scan_unit(
+    node: Node<'_>,
+    module: bool,
+    language: AnalysisLanguage,
+    visit: &mut dyn FnMut(Node<'_>),
+) {
+    fn walk(
+        node: Node<'_>,
+        visit: &mut dyn FnMut(Node<'_>),
+        root: bool,
+        module: bool,
+        language: AnalysisLanguage,
+    ) {
+        let kind = language.lower(node);
+        let nested_closure =
+            language != AnalysisLanguage::Python && kind == FlowKind::Closure;
+        if !root
+            && (matches!(
+                kind,
+                FlowKind::FunctionDefinition | FlowKind::ClassDefinition
+            ) || nested_closure)
+        {
             return;
         }
-        if module && !root && node.kind() == "decorated_definition" {
+        if module && !root && kind == FlowKind::DecoratedDefinition {
             return;
         }
         visit(node);
         let mut cursor = node.walk();
         for child in node.named_children(&mut cursor) {
-            walk(child, visit, false, module);
+            walk(child, visit, false, module, language);
         }
     }
-    walk(node, visit, true, module);
+    walk(node, visit, true, module, language);
 }
 
 // ---------------------------------------------------------------------------
@@ -3829,7 +3864,10 @@ impl<'e, 'a> Frame<'e, 'a> {
         let Some(body) = node.child_by_field_name("body") else {
             return;
         };
-        if node.kind() == "lambda" {
+        let expression_body = self.lower(node) == FlowKind::Closure
+            && body.kind() != "statement_block"
+            && body.kind() != "block";
+        if node.kind() == "lambda" || expression_body {
             let value = self.eval(body);
             self.on_return(value, line_of(body));
         } else {
@@ -4097,7 +4135,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn key_of(&self, node: Node<'a>) -> Option<String> {
-        let key = access_key(node, &self.file.source)?;
+        let key = access_key(self.file.language, node, &self.file.source)?;
         Some(match &self.class {
             Some(class) if key.contains(".__") => mangle(&key, class),
             _ => key,
@@ -4389,8 +4427,40 @@ impl<'e, 'a> Frame<'e, 'a> {
         self.written.insert(key);
     }
 
+    #[inline]
+    fn lower(&self, node: Node<'a>) -> FlowKind {
+        self.file.language.lower(node)
+    }
+
+    fn assignment_left(&self, node: Node<'a>) -> Option<Node<'a>> {
+        node.child_by_field_name("left")
+            .or_else(|| node.child_by_field_name("name"))
+    }
+
+    fn assignment_right(&self, node: Node<'a>) -> Option<Node<'a>> {
+        node.child_by_field_name("right")
+            .or_else(|| node.child_by_field_name("value"))
+    }
+
+    fn field_parts(&self, node: Node<'a>) -> Option<(Node<'a>, Node<'a>)> {
+        Some((
+            node.child_by_field_name("object")?,
+            node.child_by_field_name("attribute")
+                .or_else(|| node.child_by_field_name("property"))?,
+        ))
+    }
+
+    fn index_parts(&self, node: Node<'a>) -> (Option<Node<'a>>, Option<Node<'a>>) {
+        (
+            node.child_by_field_name("value")
+                .or_else(|| node.child_by_field_name("object")),
+            node.child_by_field_name("subscript")
+                .or_else(|| node.child_by_field_name("index")),
+        )
+    }
+
     fn bind(&mut self, target: Node<'a>, value: Value, line: u32) {
-        match python::lower(target) {
+        match self.lower(target) {
             FlowKind::Name => {
                 let name = self.text(target);
                 if name != "_" {
@@ -4398,9 +4468,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
             FlowKind::Field => {
-                if let Some(object) = target.child_by_field_name("object")
-                    && let Some(attribute) = target.child_by_field_name("attribute")
-                {
+                if let Some((object, attribute)) = self.field_parts(target) {
                     let attribute = self.text(attribute);
                     let types = self.static_types(object);
                     let mut setters: Vec<CallableId> = Vec::new();
@@ -4463,8 +4531,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
             FlowKind::Index => {
-                let container = target.child_by_field_name("value");
-                let index = target.child_by_field_name("subscript");
+                let (container, index) = self.index_parts(target);
                 let index_value = index.map(|index| self.eval(index)).unwrap_or_default();
                 if let Some(container) = container {
                     let types = self.static_types(container);
@@ -4525,7 +4592,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             FlowKind::Tuple | FlowKind::List => {
                 let parts = children(target);
                 for (position, part) in parts.into_iter().enumerate() {
-                    if python::lower(part) == FlowKind::Spread {
+                    if self.lower(part) == FlowKind::Spread {
                         let element = self.element(&value);
                         if let Some(inner) = first_named(part) {
                             self.bind(inner, element, line);
@@ -4645,7 +4712,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         if !self.live {
             return;
         }
-        match python::lower(node) {
+        match self.lower(node) {
             FlowKind::ClassDefinition => {}
             FlowKind::DecoratedDefinition => {
                 if let Some(definition) = node.child_by_field_name("definition") {
@@ -4698,7 +4765,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             FlowKind::Global | FlowKind::Nonlocal => {
                 for child in children(node) {
                     let name = self.text(child).to_string();
-                    if python::lower(node) == FlowKind::Global {
+                    if self.lower(node) == FlowKind::Global {
                         self.declared_globals.insert(name);
                     } else {
                         self.nonlocals.insert(name);
@@ -4741,7 +4808,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             FlowKind::Try => self.exec_try(node),
             FlowKind::With => self.exec_with(node),
             FlowKind::Match => self.exec_match(node),
-            FlowKind::Noop => {}
+            FlowKind::Noop | FlowKind::Ignored => {}
             _ => {
                 if node.is_named() {
                     self.eval(node);
@@ -4801,7 +4868,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     /// `node` names, or its own object when `node` builds a mutable
     /// container. `None` (no identity to keep) for anything else.
     fn hold(&mut self, cell: String, node: Node<'a>, value: &Value) -> Option<String> {
-        match python::lower(node) {
+        match self.lower(node) {
             FlowKind::Name => self.hold_name(cell, self.text(node)),
             FlowKind::List | FlowKind::Map | FlowKind::Set | FlowKind::Comprehension => {
                 self.bind_key(&cell, value.clone(), line_of(node), true);
@@ -4853,10 +4920,10 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     fn assign(&mut self, node: Node<'a>) -> Value {
         let line = line_of(node);
-        let Some(right) = node.child_by_field_name("right") else {
+        let Some(right) = self.assignment_right(node) else {
             return Value::default();
         };
-        let mut value = if python::lower(right) == FlowKind::Assign {
+        let mut value = if self.lower(right) == FlowKind::Assign {
             self.assign(right)
         } else {
             self.eval(right)
@@ -4866,11 +4933,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                 value.add_type(kind);
             }
         }
-        if let Some(left) = node.child_by_field_name("left") {
+        if let Some(left) = self.assignment_left(node) {
             self.bind(left, value.clone(), line);
-            if python::lower(left) == FlowKind::Name
-                && python::lower(right) == FlowKind::Name
-            {
+            if self.lower(left) == FlowKind::Name && self.lower(right) == FlowKind::Name {
                 self.alias(self.text(left), self.text(right));
             }
         }
@@ -5059,10 +5124,16 @@ impl<'e, 'a> Frame<'e, 'a> {
         let mut has_else = false;
         for child in children(node) {
             match child.kind() {
-                "block" | "elif_clause" => branches.push(child),
+                "block" | "elif_clause" | "statement_block" => branches.push(child),
                 "else_clause" => {
                     has_else = true;
-                    branches.push(child);
+                    // JavaScript wraps the alternative in a statement_block;
+                    // Python's clause is executed as-is.
+                    let mut cursor = child.walk();
+                    let block = child
+                        .named_children(&mut cursor)
+                        .find(|inner| inner.kind() == "statement_block");
+                    branches.push(block.unwrap_or(child));
                 }
                 _ => {
                     self.eval(child);
@@ -5563,7 +5634,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn bind_pattern(&mut self, node: Node<'a>, value: Value, line: u32) {
-        match python::lower(node) {
+        match self.lower(node) {
             FlowKind::Name => {
                 if self.text(node) != "_" {
                     self.bind(node, value, line);
@@ -5599,7 +5670,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .or_else(|| parts.last().copied())
                 {
                     let target = first_named(alias).unwrap_or(alias);
-                    if python::lower(target) == FlowKind::Name {
+                    if self.lower(target) == FlowKind::Name {
                         self.bind(target, value, line);
                     }
                 }
@@ -5615,8 +5686,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let mut position = 0;
                 while position < parts.len() {
                     let part = parts[position];
-                    if python::lower(part) == FlowKind::Spread
-                        || position + 1 >= parts.len()
+                    if self.lower(part) == FlowKind::Spread || position + 1 >= parts.len()
                     {
                         self.bind_pattern(part, value.clone(), line);
                         position += 1;
@@ -5641,7 +5711,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     // -- expressions -------------------------------------------------------
 
     fn eval(&mut self, node: Node<'a>) -> Value {
-        match python::lower(node) {
+        match self.lower(node) {
             FlowKind::Name => self.eval_name(node),
             FlowKind::Field => self.eval_attribute(node),
             FlowKind::Index => self.eval_subscript(node),
@@ -5654,7 +5724,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             FlowKind::Binary => self.eval_binary(node),
             FlowKind::Closure => self.lambda_value(node),
             FlowKind::List | FlowKind::Tuple => {
-                let tag = if python::lower(node) == FlowKind::List {
+                let tag = if self.lower(node) == FlowKind::List {
                     "list"
                 } else {
                     "tuple"
@@ -5713,7 +5783,8 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             FlowKind::FunctionDefinition
             | FlowKind::ClassDefinition
-            | FlowKind::Literal => Value::default(),
+            | FlowKind::Literal
+            | FlowKind::Ignored => Value::default(),
             _ => {
                 let mut out = Value::default();
                 for child in children(node) {
@@ -5767,10 +5838,7 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     fn eval_attribute(&mut self, node: Node<'a>) -> Value {
         let line = line_of(node);
-        let (Some(object), Some(attribute_node)) = (
-            node.child_by_field_name("object"),
-            node.child_by_field_name("attribute"),
-        ) else {
+        let Some((object, attribute_node)) = self.field_parts(node) else {
             return Value::default();
         };
         let attribute = self.text(attribute_node);
@@ -5922,11 +5990,8 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     fn eval_subscript(&mut self, node: Node<'a>) -> Value {
         let line = line_of(node);
-        let container = node.child_by_field_name("value");
-        let index = node
-            .child_by_field_name("subscript")
-            .map(|index| self.eval(index))
-            .unwrap_or_default();
+        let (container, index) = self.index_parts(node);
+        let index = index.map(|index| self.eval(index)).unwrap_or_default();
         let Some(container) = container else {
             return index;
         };
@@ -5992,7 +6057,12 @@ impl<'e, 'a> Frame<'e, 'a> {
         };
         let specs = node
             .child_by_field_name("parameters")
-            .map(|parameters| param_specs(parameters, &self.file.source))
+            .map(|parameters| match self.file.language {
+                AnalysisLanguage::Python => param_specs(parameters, &self.file.source),
+                AnalysisLanguage::JavaScript | AnalysisLanguage::TypeScript => {
+                    javascript::param_specs(parameters, &self.file.source)
+                }
+            })
             .unwrap_or_default();
         let mut callee = Callee::with_target(target);
         callee.defaults = self.definition_defaults(self.file_id, &specs);
@@ -6057,7 +6127,13 @@ impl<'e, 'a> Frame<'e, 'a> {
 
     fn eval_dict(&mut self, node: Node<'a>) -> Value {
         let mut out = Value::default();
-        out.add_type(Rc::from("dict"));
+        out.add_type(Rc::from(
+            if self.file.language == AnalysisLanguage::Python {
+                "dict"
+            } else {
+                "object"
+            },
+        ));
         for child in children(node) {
             match child.kind() {
                 "pair" => {
@@ -6068,7 +6144,18 @@ impl<'e, 'a> Frame<'e, 'a> {
                         .map(|value| self.eval(value))
                         .unwrap_or_default();
                     let field = key_node
-                        .and_then(|key| literal_index(key, &self.file.source))
+                        .and_then(|key| {
+                            if self.file.language != AnalysisLanguage::Python
+                                && matches!(
+                                    key.kind(),
+                                    "property_identifier" | "identifier"
+                                )
+                            {
+                                Some(format!(".{}", self.text(key)))
+                            } else {
+                                literal_index(key, &self.file.source)
+                            }
+                        })
                         .unwrap_or_else(|| "[*]".to_string());
                     if field != "[*]" {
                         // A later literal key replaces what an earlier entry
@@ -6084,7 +6171,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         out.field_mut("[**keys]").union(&key.all());
                     }
                 }
-                "dictionary_splat" => {
+                "dictionary_splat" | "spread_element" => {
                     let inner = first_named(child)
                         .map(|inner| self.eval(inner))
                         .unwrap_or_default();
@@ -6092,6 +6179,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                     for (field, taint) in &inner.fields {
                         out.field_mut(field).union(taint);
                     }
+                }
+                "shorthand_property_identifier" => {
+                    let value = self.eval(child);
+                    out.field_mut(&format!(".{}", self.text(child)))
+                        .union(&value.all());
                 }
                 _ => {}
             }
@@ -6191,6 +6283,45 @@ impl<'e, 'a> Frame<'e, 'a> {
                             for rest in parts_of.iter().skip(1) {
                                 let spec = self.eval(*rest);
                                 value.taint.union(&spec.all());
+                            }
+                            let line = line_of(child);
+                            let value = if format {
+                                self.stringify(
+                                    value,
+                                    &["__format__", "__str__", "__repr__"],
+                                    line,
+                                )
+                            } else {
+                                value
+                            };
+                            parts.push(Part::Value(value));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "template_string" => {
+                for child in children(node) {
+                    match child.kind() {
+                        "string_fragment" | "escape_sequence" => {
+                            parts.push(Part::Text(self.text(child).to_string()))
+                        }
+                        "template_substitution" => {
+                            let expression = first_named(child);
+                            let mut value = expression
+                                .map(|expression| self.eval(expression))
+                                .unwrap_or_default();
+                            // A nested string builder is a second
+                            // construction boundary in the trace: the outer
+                            // template consumes an already-built string.
+                            if expression.is_some_and(|expression| {
+                                self.lower(expression) == FlowKind::String
+                            }) {
+                                let step = self.step(
+                                    line_of(child),
+                                    "interpolated a built template".into(),
+                                );
+                                value = value.with_step(&step);
                             }
                             let line = line_of(child);
                             let value = if format {
@@ -6708,9 +6839,10 @@ impl<'e, 'a> Frame<'e, 'a> {
         let mut receiver = None;
         let mut callee_value = Value::default();
         let mut is_super = false;
-        if function.kind() == "attribute" {
+        if self.lower(function) == FlowKind::Field {
             method = function
                 .child_by_field_name("attribute")
+                .or_else(|| function.child_by_field_name("property"))
                 .map(|attribute| self.text(attribute));
             if let Some(object) = function.child_by_field_name("object") {
                 receiver_node = Some(object);
@@ -7867,7 +7999,8 @@ impl<'e, 'a> Frame<'e, 'a> {
         })
         .map(|node| {
             let mut generator = false;
-            scan_unit(node, false, &mut |inner| {
+            let language = self.e.files[&function.file].language;
+            scan_unit(node, false, language, &mut |inner| {
                 generator |= inner.kind() == "yield";
             });
             if generator {

@@ -51,5 +51,10 @@ pub(super) enum Kind {
     Spread,
     Transparent,
     Literal,
+    /// Syntax the frontend deliberately does not model and that carries no
+    /// value (comments, type-only nodes); skipped without counting a loss.
+    Ignored,
+    /// Runtime syntax the frontend does not model: best-effort, but a
+    /// construct that must be disclosed as a lossy gap.
     Other,
 }

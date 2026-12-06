@@ -188,7 +188,7 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
 ///
 /// JSON is the graph itself. A mermaid diagram names callables and
 /// arrows but no spans or call sites, so `root` is reanalyzed with cgg
-/// (Python only, every opt-in edge kind on) and only the call sites of
+/// (Python, JavaScript and TypeScript, every opt-in edge kind on) and only
 /// the diagram's arrows are kept as edges. A `--locations` diagram
 /// narrows each arrow to the lines it lists. The engine also binds
 /// module-level names and `from` imports by itself, so a call of that
