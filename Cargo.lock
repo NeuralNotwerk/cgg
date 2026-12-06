@@ -336,6 +336,7 @@ dependencies = [
  "clap",
  "mimalloc",
  "regex",
+ "rustc-hash",
  "serde",
  "serde_json",
  "tempfile",
