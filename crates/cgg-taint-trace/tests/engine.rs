@@ -278,12 +278,7 @@ fn a_source_wildcard_skips_only_a_method_receiver() {
         .iter()
         .map(|finding| finding.line as usize)
         .collect();
-    for text in [
-        "sink(value)",
-        "sink(item)",
-        "sink(text)",
-        "sink(stream)",
-    ] {
+    for text in ["sink(value)", "sink(item)", "sink(text)", "sink(stream)"] {
         assert!(lines.contains(&line_of(text)), "{lines:?}");
     }
     assert!(!lines.contains(&line_of("sink(self)")), "{lines:?}");
@@ -321,9 +316,18 @@ fn public_excludes_test_entries_but_not_a_testish_name() {
         .iter()
         .map(|finding| finding.callable.clone())
         .collect();
-    assert!(callables.iter().any(|name| name.ends_with("testable")), "{callables:?}");
-    assert!(!callables.iter().any(|name| name.ends_with("test_helper")), "{callables:?}");
-    assert!(!callables.iter().any(|name| name.ends_with("test_entry")), "{callables:?}");
+    assert!(
+        callables.iter().any(|name| name.ends_with("testable")),
+        "{callables:?}"
+    );
+    assert!(
+        !callables.iter().any(|name| name.ends_with("test_helper")),
+        "{callables:?}"
+    );
+    assert!(
+        !callables.iter().any(|name| name.ends_with("test_entry")),
+        "{callables:?}"
+    );
 }
 
 #[test]
@@ -441,17 +445,19 @@ fn a_used_direct_result_crosses_the_return_too() {
             .iter()
             .any(|step| step.operation.contains("parameter #1"))
     );
-    assert!(
-        report.findings[0]
-            .trace
-            .iter()
-            .any(|step| step.operation.contains("received return from app.Box.relay"))
-    );
+    assert!(report.findings[0].trace.iter().any(|step| {
+        step.operation
+            .contains("received return from app.Box.relay")
+    }));
 }
 
 /// The graph of `files`, traced with `sources` and a sink on `sink`'s
 /// first argument.
-fn trace_graph(dir: &Path, graph: cgg::Graph, sources: &[&str]) -> cgg_taint_trace::TaintReport {
+fn trace_graph(
+    dir: &Path,
+    graph: cgg::Graph,
+    sources: &[&str],
+) -> cgg_taint_trace::TaintReport {
     trace_graph_to(dir, graph, sources, &["sink$@#0"])
 }
 
@@ -643,11 +649,9 @@ fn a_bare_dynamic_fanout_is_a_relation_not_a_call() {
     // The fan-out hangs off the declaration, not the call: it is a
     // relation, and the call site's direct edge is the invocation.
     assert!(name(dynamic[0].src).ends_with("Store.put"));
-    assert!(
-        graph.edges.iter().any(|edge| {
-            matches!(edge.via, cgg::Via::Direct) && name(edge.src).ends_with(".run")
-        })
-    );
+    assert!(graph.edges.iter().any(|edge| {
+        matches!(edge.via, cgg::Via::Direct) && name(edge.src).ends_with(".run")
+    }));
     // The override is invoked and reached through the call's own
     // dispatch; seeding its parameter reports from its body.
     let report = trace_graph(dir.path(), graph, &["source$@return"]);
@@ -817,7 +821,9 @@ fn a_framework_site_edge_claims_its_call() {
         let src = graph.callables[&edge.src].qualified_name.clone();
         if matches!(edge.via, cgg::Via::Direct)
             && src.contains("client")
-            && graph.callables[&edge.dst].qualified_name.ends_with("server.run")
+            && graph.callables[&edge.dst]
+                .qualified_name
+                .ends_with("server.run")
         {
             edge.via = cgg::Via::FrameworkEntry("flask".into());
             relabelled += 1;
@@ -837,7 +843,9 @@ fn a_framework_site_edge_claims_its_call() {
             let src = graph.callables[&edge.src].qualified_name.clone();
             if matches!(edge.via, cgg::Via::Direct)
                 && src.contains("client")
-                && graph.callables[&edge.dst].qualified_name.ends_with("server.run")
+                && graph.callables[&edge.dst]
+                    .qualified_name
+                    .ends_with("server.run")
             {
                 edge.via = cgg::Via::FrameworkEntry("flask".into());
             }
@@ -906,12 +914,19 @@ fn a_descriptor_site_edge_claims_its_call() {
     let proto = graph
         .callables
         .values()
-        .find(|callable| callable.language == "proto" && callable.qualified_name.ends_with("SayHello"))
+        .find(|callable| {
+            callable.language == "proto" && callable.qualified_name.ends_with("SayHello")
+        })
         .expect("proto op")
         .id;
     for caller in ["stub.call_args", "stub.call_return"] {
         let (src, _, _) = ids(&graph, caller);
-        let site = graph.edges.iter().find(|e| e.src == src).map(|e| e.site_byte).unwrap_or(0);
+        let site = graph
+            .edges
+            .iter()
+            .find(|e| e.src == src)
+            .map(|e| e.site_byte)
+            .unwrap_or(0);
         let site = site.max(1);
         graph.edges.push(cgg::CallEdge {
             src,
@@ -1459,7 +1474,10 @@ fn findings_of<'r>(
         .collect()
 }
 
-fn analyze_rules_checked(body: &str, rules: &str) -> anyhow::Result<cgg_taint_trace::TaintReport> {
+fn analyze_rules_checked(
+    body: &str,
+    rules: &str,
+) -> anyhow::Result<cgg_taint_trace::TaintReport> {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("app.py"), body).unwrap();
     let rules_path = dir.path().join("rules.json");
@@ -1580,23 +1598,39 @@ fn a_foreign_language_row_is_inert_here() {
 fn catalog_validation_names_its_input() {
     let cases = [
         // Unknown language.
-        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
-              "provenance": "x", "languages": ["rust"]}]"##, "unsupported model language"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "x", "languages": ["rust"]}]"##,
+            "unsupported model language",
+        ),
         // Duplicate language.
-        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
-              "provenance": "x", "languages": ["python", "python"]}]"##, "duplicate model language"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "x", "languages": ["python", "python"]}]"##,
+            "duplicate model language",
+        ),
         // Empty provenance.
-        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
-              "provenance": "  "}]"##, "needs non-empty provenance"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#0",
+              "provenance": "  "}]"##,
+            "needs non-empty provenance",
+        ),
         // TITO without a destination.
-        (r##"[{"kind": "tito", "selector": "fill$@#1",
-              "provenance": "x"}]"##, "needs a `to` port"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1",
+              "provenance": "x"}]"##,
+            "needs a `to` port",
+        ),
         // Malformed destination.
-        (r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#",
-              "provenance": "x"}]"##, "invalid model port"),
+        (
+            r##"[{"kind": "tito", "selector": "fill$@#1", "to": "#",
+              "provenance": "x"}]"##,
+            "invalid model port",
+        ),
     ];
     for (models, expected) in cases {
-        let Err(err) = analyze_rules_checked(FILL_BODY, &catalog_rules(models, "")) else {
+        let Err(err) = analyze_rules_checked(FILL_BODY, &catalog_rules(models, ""))
+        else {
             panic!("{models} must be rejected");
         };
         assert!(err.to_string().contains(expected), "{models}: {err}");
@@ -1619,7 +1653,6 @@ fn legacy_tito_rows_still_apply() {
     assert!(report.models.is_empty());
     assert_eq!(report.findings[0].provenance, None);
 }
-
 
 #[test]
 fn rules_file_reports_by_rule_and_requires_transforms_in_order() {

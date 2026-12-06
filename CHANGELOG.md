@@ -11,38 +11,42 @@ otherwise change the default graph.
 
 ### Fixed
 
-- **`cgg-taint-trace` evaluates an edge by what it is, not by its byte
-  offset.** Every `Via` now has an explicit role: only a `Direct` edge (or
-  an ambiguous `Dynamic` edge matched at the callee expression) is an
-  invocation, and only there are the call's arguments bound and its return
-  propagated. A `Reference` is a registration with neither, a `Property`
-  read binds only the getter's receiver and returns to that read, an `Ffi`
-  mapping and a `Descriptor`/`Dispatch`/`FrameworkEntry` hand-off are
-  reachability only, and `External`/`Stdlib` keep the unknown-call
-  boundary policy. All edges are retained for analysis reachability, so a
-  hand-off handler is still sliced (and reports from its own seeded
-  parameters); only invented client arguments and queued returns are gone.
-  A real byte `0` is a valid site and is matched by span, not treated as
-  absent. A hand-off or boundary edge at a callee also claims that call:
-  a same-named imported value is not invoked a second time, and method-name
-  inference does not re-add it. A claimed call returns clean: the handler's
-  return is not the client's. `Ffi` families are explicit models
-  (`kv-python`); an unmodeled or future family is reachability only even at
-  a call site, and a foreign-source mapping never infers Python arguments.
-  A registration inside another call's arguments claims only the registrar,
-  not the enclosing call, and a chained attribute read matches only its own
-  attribute, not an enclosing field. `requests.post(url, body)` used to reach a Flask route's second
-  path variable; a poisoned registrar argument used to enter the callback;
-  a dynamic declaration fan-out used to run as a call.
+- **Python call edges no longer imply that a value crosses the edge.**
+  Ordinary calls bind arguments and propagate returns. Registration,
+  framework, descriptor and declaration-dispatch edges retain reachability
+  without inventing caller arguments or a return. A property getter binds
+  its receiver and returns only to its own read; an FFI mapping needs an
+  explicit model (`kv-python`) to transfer arguments at a matched site.
+  An unmodeled FFI family stays reachability-only. External and stdlib
+  calls keep the existing unknown-call policy.
+- **Bounded analysis preserves more information.** At a path limit the
+  tracer can widen exact labels, sink hits and mutations instead of
+  silently dropping new facts. Widening can lose field precision. Inlining
+  distinguishes separate calls on one line, so spending the allowance
+  for the first does not consume the second call's initial allowance.
 
 ### Added
 
+- **Public parameter sources.** `public:` selects public API callables;
+  source `@*` selects their parameters without treating a method receiver
+  as an ordinary argument.
 - **`cgg-taint-trace` reports catalog provenance.** A rule may carry a
   `provenance` string, copied to every finding; empty is an error. A modeled
   TITO flow step names the model's provenance, and the JSON report's `models`
   array carries each active row's provenance for audit. The README has a
   runnable catalog example. On the same seeded input, adding rule provenance
   changes only the finding's `provenance` (same findings, trace and models).
+
+### Performance
+
+- `cgg-taint-trace`, `33f6dea` → `b17afd9` (summary reuse only), one
+  job, release builds, same 18-core arm64 Mac, 1-minute load 6.55.
+  Three warm-up pairs then ten measured alternating pairs per workload;
+  complete canonical reports and exits matched on all four.
+  Median wall times (ms): basic 6.26 → 6.12 (−2.2%), bounds
+  6.85 → 6.61 (−3.5%), indexed truncation 6.45 → 6.36 (−1.5%),
+  scale 21.84 → 21.94 (+0.5%). These short fixtures do not establish
+  a general speedup or large-project throughput.
 
 ## [0.16.0] - 2026-12-04
 
