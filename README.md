@@ -583,7 +583,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(7302 callables, 23952 edges, 6456 cross-file, 746ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(7337 callables, 24083 edges, 6501 cross-file, 2329ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -631,171 +631,173 @@ flowchart LR
   N34["cgg::outcome::Emission::line"]
   N35["cgg::outcome::Emission::always"]
   N36["cgg::query::apply_query"]
-  N37["cgg::query::apply_exclusions"]
-  N38["cgg::since::resolve_since"]
-  N39["cgg::stable_ids::id_path"]
-  N40["cgg::stable_ids::id_roots"]
-  N41["cgg::stable_ids::StableIds::new"]
-  N42["cgg::stable_ids::StableIds::file"]
-  N43["cgg::stable_ids::StableIds::callable"]
-  N44["cgg_core::external::FileAliases::from_facts"]
-  N45["cgg_core::external::classify_external"]
-  N46["cgg_core::facts::FileFacts::inject_module_scope_def_as"]
-  N47["cgg_core::frameworks::split_registrar_slot"]
-  N48["cgg_core::graph::Graph::new"]
-  N49["cgg_core::graph::Graph::add_callable"]
-  N50["cgg_core::graph::Graph::settle_synthetic_kinds"]
-  N51["cgg_core::graph::Graph::add_file"]
-  N52["cgg_core::graph::Graph::add_edge"]
-  N53["cgg_core::ids::FileId::new"]
-  N54["cgg_core::lang_family::same_family"]
-  N55["cgg_core::is_ruby_view_class"]
-  N56["cgg_core::profile::enable"]
-  N57["cgg_core::profile::span"]
-  N58["cgg_core::testfile::classify_test_file"]
-  N59["cgg_lang::angularjs::applies"]
-  N60["cgg_lang::angularjs::collect"]
-  N61["cgg_lang::bridges::collect"]
-  N62["cgg_lang::bridges::workers::settle"]
-  N63["cgg_lang::channels::clients_for"]
-  N64["cgg_lang::channels::collect"]
-  N65["cgg_lang::channels::realtime_applies"]
-  N66["cgg_lang::channels::collect_realtime"]
-  N67["cgg_lang::channels::phx_bindings_apply"]
-  N68["cgg_lang::channels::collect_phx_bindings"]
-  N69["cgg_lang::channels::collect_phoenix_topics"]
-  N70["cgg_lang::csharp_di::applies"]
-  N71["cgg_lang::csharp_di::collect"]
-  N72["cgg_lang::detect::LanguageDetector&lt;'r&gt;::new"]
-  N73["cgg_lang::detect::LanguageDetector&lt;'r&gt;::detect"]
-  N74["cgg_lang::eex::is_eex"]
-  N75["cgg_lang::eex::render_refs"]
-  N76["cgg_lang::eex::to_elixir"]
-  N77["cgg_lang::eex::unencoded_lines"]
-  N78["cgg_lang::eex::settle_views"]
-  N79["cgg_lang::erb::is_erb"]
-  N80["cgg_lang::erb::render_refs"]
-  N81["cgg_lang::erb::to_ruby"]
-  N82["cgg_lang::erb::unencoded_lines"]
-  N83["cgg_lang::externals::extract"]
-  N84["cgg_lang::graphql_ops::applies"]
-  N85["cgg_lang::graphql_ops::collect"]
-  N86["cgg_lang::graphql_ops::settle_uses"]
-  N87["cgg_lang::grpc::applies"]
-  N88["cgg_lang::grpc::collect"]
-  N89["cgg_lang::haml::settle_helpers"]
-  N90["cgg_lang::haml::is_haml"]
-  N91["cgg_lang::haml::to_ruby"]
-  N92["cgg_lang::haml::unencoded_lines"]
-  N93["cgg_lang::html_sinks::applies"]
-  N94["cgg_lang::html_sinks::mark"]
-  N95["cgg_lang::http::applies"]
-  N96["cgg_lang::http::collect"]
-  N97["cgg_lang::inversify::applies"]
-  N98["cgg_lang::inversify::collect"]
-  N99["cgg_lang::jinja::is_candidate_path"]
-  N100["cgg_lang::jinja::has_tags"]
-  N101["cgg_lang::jinja::to_python"]
-  N102["cgg_lang::jinja::unencoded_lines"]
-  N103["cgg_lang::jinja::include_refs"]
-  N104["cgg_lang::jinja::render_refs"]
-  N105["cgg_lang::jsp::is_jsp"]
-  N106["cgg_lang::jsp::to_java"]
-  N107["cgg_lang::jsp::tag_refs"]
-  N108["cgg_lang::ExtractCtx&lt;'a&gt;::new"]
-  N109["cgg_lang::ExtractCtx&lt;'a&gt;::with_reference_sites"]
-  N110["cgg_lang::ExtractCtx&lt;'a&gt;::with_externals"]
-  N111["cgg_lang::ExtractCtx&lt;'a&gt;::with_property_sites"]
-  N112["cgg_lang::ExtractCtx&lt;'a&gt;::for_language"]
-  N113["cgg_lang::ExtractCtx&lt;'a&gt;::for_test_file"]
-  N114["cgg_lang::ExtractCtx&lt;'a&gt;::for_lombok"]
-  N115["cgg_lang::longest_line_bytes"]
-  N116["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N117["cgg_lang::LanguagePlugin::parse_source"]
-  N118["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N119["cgg_lang::locals::collect"]
-  N120["cgg_lang::lombok::LombokConfig::is_default"]
-  N121["cgg_lang::member_aliases::collect"]
-  N122["cgg_lang::notebook::extract_python_source"]
-  N123["cgg_lang::parser::ParserPool&lt;'r&gt;::new"]
-  N124["cgg_lang::parser::ParserPool&lt;'r&gt;::parse_file"]
-  N125["cgg_lang::parser::ParserPool&lt;'r&gt;::plugin"]
-  N126["cgg_lang::parser::exceeds_depth"]
-  N127["cgg_lang::plugins::c_macro::expand"]
-  N128["cgg_lang::plugins::clojure::settle_defn_macros"]
-  N129["cgg_lang::plugins::cpp::unify_declarations"]
-  N130["cgg_lang::plugins::kivy::&lt;KivyPlugin as LanguagePlugin&gt;::max_line_bytes"]
-  N131["cgg_lang::plugins::r::expand_source_dirs"]
-  N132["cgg_lang::plugins::sql::settle_case"]
-  N133["cgg_lang::property_reads::collect"]
-  N134["cgg_lang::queues::apis_for"]
-  N135["cgg_lang::queues::collect"]
-  N136["cgg_lang::razor::is_razor"]
-  N137["cgg_lang::razor::to_csharp"]
-  N138["cgg_lang::salesforce::is_lwc_module"]
-  N139["cgg_lang::serverless_plugins::applies"]
-  N140["cgg_lang::serverless_plugins::collect"]
-  N141["cgg_lang::shared_state::applies"]
-  N142["cgg_lang::shared_state::collect"]
-  N143["cgg_lang::ssm::read"]
-  N144["cgg_lang::ssm::to_script"]
-  N145["cgg_lang::ssm::annotate"]
-  N146["cgg_lang::trpc::applies"]
-  N147["cgg_lang::trpc::collect"]
-  N148["cgg_resolve::cross_file::resolve"]
-  N149["cgg_resolve::descriptor::link_descriptors"]
-  N150["cgg_resolve::dispatch::fanout"]
-  N151["cgg_resolve::dispatch::inheritance_fanout"]
-  N152["cgg_resolve::externals::inventory"]
-  N153["cgg_resolve::externals::fill_branches"]
-  N154["cgg_resolve::ffi::link_ffi"]
-  N155["cgg_resolve::frameworks::angularjs::di_edges"]
-  N156["cgg_resolve::frameworks::aspnet::view_edges"]
-  N157["cgg_resolve::frameworks::channels::edges"]
-  N158["cgg_resolve::frameworks::csharp_di::di_edges"]
-  N159["cgg_resolve::frameworks::haml::cap_template_edges"]
-  N160["cgg_resolve::frameworks::haml::cap_helper_edges"]
-  N161["cgg_resolve::frameworks::haml::partial_edges"]
-  N162["cgg_resolve::frameworks::http::edges"]
-  N163["cgg_resolve::frameworks::inversify::di_edges"]
-  N164["cgg_resolve::frameworks::jinja::edges"]
-  N165["cgg_resolve::frameworks::jsp_tags::tag_edges"]
-  N166["cgg_resolve::frameworks::lombok::delegate_edges"]
-  N167["cgg_resolve::frameworks::detect_with_templates"]
-  N168["cgg_resolve::frameworks::salesforce::aura_edges"]
-  N169["cgg_resolve::frameworks::serverless_plugins::hook_edges"]
-  N170["cgg_resolve::frameworks::shared_state::edges"]
-  N171["cgg_resolve::frameworks::spring::dispatch_edges"]
-  N172["cgg_resolve::frameworks::spring::JavaMembers::for_language"]
-  N173["cgg_resolve::go_iface::go_interface_fanout"]
-  N174["cgg_resolve::go_iface::go_interface_site_edges"]
-  N175["cgg_resolve::intra_file::link_file_with_cap"]
-  N176["cgg_resolve::names::owner_from_qn"]
-  N177["cgg_resolve::property_edges::emit"]
-  N178["cgg_resolve::type_hints::ts_class_index"]
-  N179["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
-  N180["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
-  N181["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
-  N182["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
-  N183["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
-  N184["cgg_resolve::type_hints::field_index"]
-  N185["cgg_resolve::type_hints::settle_python_member_refs"]
-  N186["cgg_resolve::type_hints::type_alias_index"]
-  N187["cgg_resolve::type_hints::macro_index"]
-  N188["cgg_resolve::type_hints::resolve_macro_types"]
-  N189["cgg_resolve::type_hints::build_return_type_map"]
-  N190["cgg_resolve::type_hints::member_owner_index"]
-  N191["cgg_resolve::type_hints::propagate_types_with_fields"]
-  N192["cgg_resolve::type_hints::settle_assoc_call_locals"]
-  N193["cgg_resolve::type_hints::settle_closure_args"]
-  N194["cgg_resolve::type_hints::settle_implicit_receivers"]
-  N195["cgg_resolve::type_hints::go_result_functions"]
-  N196["cgg_resolve::type_hints::kotlin_scoped_counts"]
-  N197["cgg_resolve::unreachable::cap_unreachable_edges"]
-  N198["cgg_resolve::value_refs::prune"]
-  N199["cgg_resolve::value_refs::prune_paren_less"]
-  N200["cgg_resolve::value_refs::tag_reference_edges"]
-  N201["cgg_walk::walk"]
+  N37["cgg::query::apply_path_query"]
+  N38["cgg::query::path_note"]
+  N39["cgg::query::apply_exclusions"]
+  N40["cgg::since::resolve_since"]
+  N41["cgg::stable_ids::id_path"]
+  N42["cgg::stable_ids::id_roots"]
+  N43["cgg::stable_ids::StableIds::new"]
+  N44["cgg::stable_ids::StableIds::file"]
+  N45["cgg::stable_ids::StableIds::callable"]
+  N46["cgg_core::external::FileAliases::from_facts"]
+  N47["cgg_core::external::classify_external"]
+  N48["cgg_core::facts::FileFacts::inject_module_scope_def_as"]
+  N49["cgg_core::frameworks::split_registrar_slot"]
+  N50["cgg_core::graph::Graph::new"]
+  N51["cgg_core::graph::Graph::add_callable"]
+  N52["cgg_core::graph::Graph::settle_synthetic_kinds"]
+  N53["cgg_core::graph::Graph::add_file"]
+  N54["cgg_core::graph::Graph::add_edge"]
+  N55["cgg_core::ids::FileId::new"]
+  N56["cgg_core::lang_family::same_family"]
+  N57["cgg_core::is_ruby_view_class"]
+  N58["cgg_core::profile::enable"]
+  N59["cgg_core::profile::span"]
+  N60["cgg_core::testfile::classify_test_file"]
+  N61["cgg_lang::angularjs::applies"]
+  N62["cgg_lang::angularjs::collect"]
+  N63["cgg_lang::bridges::collect"]
+  N64["cgg_lang::bridges::workers::settle"]
+  N65["cgg_lang::channels::clients_for"]
+  N66["cgg_lang::channels::collect"]
+  N67["cgg_lang::channels::realtime_applies"]
+  N68["cgg_lang::channels::collect_realtime"]
+  N69["cgg_lang::channels::phx_bindings_apply"]
+  N70["cgg_lang::channels::collect_phx_bindings"]
+  N71["cgg_lang::channels::collect_phoenix_topics"]
+  N72["cgg_lang::csharp_di::applies"]
+  N73["cgg_lang::csharp_di::collect"]
+  N74["cgg_lang::detect::LanguageDetector&lt;'r&gt;::new"]
+  N75["cgg_lang::detect::LanguageDetector&lt;'r&gt;::detect"]
+  N76["cgg_lang::eex::is_eex"]
+  N77["cgg_lang::eex::render_refs"]
+  N78["cgg_lang::eex::to_elixir"]
+  N79["cgg_lang::eex::unencoded_lines"]
+  N80["cgg_lang::eex::settle_views"]
+  N81["cgg_lang::erb::is_erb"]
+  N82["cgg_lang::erb::render_refs"]
+  N83["cgg_lang::erb::to_ruby"]
+  N84["cgg_lang::erb::unencoded_lines"]
+  N85["cgg_lang::externals::extract"]
+  N86["cgg_lang::graphql_ops::applies"]
+  N87["cgg_lang::graphql_ops::collect"]
+  N88["cgg_lang::graphql_ops::settle_uses"]
+  N89["cgg_lang::grpc::applies"]
+  N90["cgg_lang::grpc::collect"]
+  N91["cgg_lang::haml::settle_helpers"]
+  N92["cgg_lang::haml::is_haml"]
+  N93["cgg_lang::haml::to_ruby"]
+  N94["cgg_lang::haml::unencoded_lines"]
+  N95["cgg_lang::html_sinks::applies"]
+  N96["cgg_lang::html_sinks::mark"]
+  N97["cgg_lang::http::applies"]
+  N98["cgg_lang::http::collect"]
+  N99["cgg_lang::inversify::applies"]
+  N100["cgg_lang::inversify::collect"]
+  N101["cgg_lang::jinja::is_candidate_path"]
+  N102["cgg_lang::jinja::has_tags"]
+  N103["cgg_lang::jinja::to_python"]
+  N104["cgg_lang::jinja::unencoded_lines"]
+  N105["cgg_lang::jinja::include_refs"]
+  N106["cgg_lang::jinja::render_refs"]
+  N107["cgg_lang::jsp::is_jsp"]
+  N108["cgg_lang::jsp::to_java"]
+  N109["cgg_lang::jsp::tag_refs"]
+  N110["cgg_lang::ExtractCtx&lt;'a&gt;::new"]
+  N111["cgg_lang::ExtractCtx&lt;'a&gt;::with_reference_sites"]
+  N112["cgg_lang::ExtractCtx&lt;'a&gt;::with_externals"]
+  N113["cgg_lang::ExtractCtx&lt;'a&gt;::with_property_sites"]
+  N114["cgg_lang::ExtractCtx&lt;'a&gt;::for_language"]
+  N115["cgg_lang::ExtractCtx&lt;'a&gt;::for_test_file"]
+  N116["cgg_lang::ExtractCtx&lt;'a&gt;::for_lombok"]
+  N117["cgg_lang::longest_line_bytes"]
+  N118["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N119["cgg_lang::LanguagePlugin::parse_source"]
+  N120["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N121["cgg_lang::locals::collect"]
+  N122["cgg_lang::lombok::LombokConfig::is_default"]
+  N123["cgg_lang::member_aliases::collect"]
+  N124["cgg_lang::notebook::extract_python_source"]
+  N125["cgg_lang::parser::ParserPool&lt;'r&gt;::new"]
+  N126["cgg_lang::parser::ParserPool&lt;'r&gt;::parse_file"]
+  N127["cgg_lang::parser::ParserPool&lt;'r&gt;::plugin"]
+  N128["cgg_lang::parser::exceeds_depth"]
+  N129["cgg_lang::plugins::c_macro::expand"]
+  N130["cgg_lang::plugins::clojure::settle_defn_macros"]
+  N131["cgg_lang::plugins::cpp::unify_declarations"]
+  N132["cgg_lang::plugins::kivy::&lt;KivyPlugin as LanguagePlugin&gt;::max_line_bytes"]
+  N133["cgg_lang::plugins::r::expand_source_dirs"]
+  N134["cgg_lang::plugins::sql::settle_case"]
+  N135["cgg_lang::property_reads::collect"]
+  N136["cgg_lang::queues::apis_for"]
+  N137["cgg_lang::queues::collect"]
+  N138["cgg_lang::razor::is_razor"]
+  N139["cgg_lang::razor::to_csharp"]
+  N140["cgg_lang::salesforce::is_lwc_module"]
+  N141["cgg_lang::serverless_plugins::applies"]
+  N142["cgg_lang::serverless_plugins::collect"]
+  N143["cgg_lang::shared_state::applies"]
+  N144["cgg_lang::shared_state::collect"]
+  N145["cgg_lang::ssm::read"]
+  N146["cgg_lang::ssm::to_script"]
+  N147["cgg_lang::ssm::annotate"]
+  N148["cgg_lang::trpc::applies"]
+  N149["cgg_lang::trpc::collect"]
+  N150["cgg_resolve::cross_file::resolve"]
+  N151["cgg_resolve::descriptor::link_descriptors"]
+  N152["cgg_resolve::dispatch::fanout"]
+  N153["cgg_resolve::dispatch::inheritance_fanout"]
+  N154["cgg_resolve::externals::inventory"]
+  N155["cgg_resolve::externals::fill_branches"]
+  N156["cgg_resolve::ffi::link_ffi"]
+  N157["cgg_resolve::frameworks::angularjs::di_edges"]
+  N158["cgg_resolve::frameworks::aspnet::view_edges"]
+  N159["cgg_resolve::frameworks::channels::edges"]
+  N160["cgg_resolve::frameworks::csharp_di::di_edges"]
+  N161["cgg_resolve::frameworks::haml::cap_template_edges"]
+  N162["cgg_resolve::frameworks::haml::cap_helper_edges"]
+  N163["cgg_resolve::frameworks::haml::partial_edges"]
+  N164["cgg_resolve::frameworks::http::edges"]
+  N165["cgg_resolve::frameworks::inversify::di_edges"]
+  N166["cgg_resolve::frameworks::jinja::edges"]
+  N167["cgg_resolve::frameworks::jsp_tags::tag_edges"]
+  N168["cgg_resolve::frameworks::lombok::delegate_edges"]
+  N169["cgg_resolve::frameworks::detect_with_templates"]
+  N170["cgg_resolve::frameworks::salesforce::aura_edges"]
+  N171["cgg_resolve::frameworks::serverless_plugins::hook_edges"]
+  N172["cgg_resolve::frameworks::shared_state::edges"]
+  N173["cgg_resolve::frameworks::spring::dispatch_edges"]
+  N174["cgg_resolve::frameworks::spring::JavaMembers::for_language"]
+  N175["cgg_resolve::go_iface::go_interface_fanout"]
+  N176["cgg_resolve::go_iface::go_interface_site_edges"]
+  N177["cgg_resolve::intra_file::link_file_with_cap"]
+  N178["cgg_resolve::names::owner_from_qn"]
+  N179["cgg_resolve::property_edges::emit"]
+  N180["cgg_resolve::type_hints::ts_class_index"]
+  N181["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_ts_classes"]
+  N182["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_member_owners"]
+  N183["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::build"]
+  N184["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_kotlin_scoped"]
+  N185["cgg_resolve::type_hints::ReturnTypeIndex&lt;'a&gt;::with_go_results"]
+  N186["cgg_resolve::type_hints::field_index"]
+  N187["cgg_resolve::type_hints::settle_python_member_refs"]
+  N188["cgg_resolve::type_hints::type_alias_index"]
+  N189["cgg_resolve::type_hints::macro_index"]
+  N190["cgg_resolve::type_hints::resolve_macro_types"]
+  N191["cgg_resolve::type_hints::build_return_type_map"]
+  N192["cgg_resolve::type_hints::member_owner_index"]
+  N193["cgg_resolve::type_hints::propagate_types_with_fields"]
+  N194["cgg_resolve::type_hints::settle_assoc_call_locals"]
+  N195["cgg_resolve::type_hints::settle_closure_args"]
+  N196["cgg_resolve::type_hints::settle_implicit_receivers"]
+  N197["cgg_resolve::type_hints::go_result_functions"]
+  N198["cgg_resolve::type_hints::kotlin_scoped_counts"]
+  N199["cgg_resolve::unreachable::cap_unreachable_edges"]
+  N200["cgg_resolve::value_refs::prune"]
+  N201["cgg_resolve::value_refs::prune_paren_less"]
+  N202["cgg_resolve::value_refs::tag_reference_edges"]
+  N203["cgg_walk::walk"]
   N2 --> N3
   N3 --> N22
   N3 -->|2x| N4
@@ -836,233 +838,235 @@ flowchart LR
   N21 --> N25
   N22 --> N25
   N24 --> N25
-  N78 -->|3x| N74
-  N89 --> N90
+  N80 -->|3x| N76
+  N91 --> N92
   N3 --> N33
   N3 --> N1
   N3 --> N0
-  N3 --> N47
+  N3 --> N49
+  N3 --> N113
+  N3 --> N112
   N3 --> N111
   N3 --> N110
-  N3 --> N109
-  N3 --> N108
-  N3 --> N56
-  N3 --> N201
-  N3 --> N118
-  N3 --> N72
-  N3 --> N123
-  N3 --> N41
-  N3 --> N40
-  N3 --> N48
-  N3 --> N73
-  N3 --> N99
-  N3 --> N100
-  N3 -->|3x| N105
-  N3 --> N107
-  N3 -->|6x| N74
-  N3 -->|2x| N67
-  N3 -->|4x| N90
-  N3 --> N92
-  N3 -->|4x| N79
-  N3 --> N82
-  N3 --> N77
-  N3 --> N102
-  N3 --> N122
-  N3 --> N106
-  N3 -->|2x| N136
-  N3 --> N137
-  N3 --> N91
-  N3 --> N81
-  N3 --> N76
+  N3 --> N58
+  N3 --> N203
+  N3 --> N120
+  N3 --> N74
+  N3 --> N125
+  N3 --> N43
+  N3 --> N42
+  N3 --> N50
+  N3 --> N75
   N3 --> N101
-  N3 --> N144
-  N3 -->|25x| N57
-  N3 -->|3x| N125
-  N3 -->|?| N116
-  N3 -->|?| N130
-  N3 -->|15x| N115
-  N3 -->|?| N117
-  N3 --> N124
-  N3 --> N126
-  N3 -->|?| N120
-  N3 -->|?| N113
-  N3 -->|?| N112
-  N3 -->|?| N172
-  N3 --> N114
-  N3 -->|2x| N58
-  N3 --> N53
-  N3 --> N59
-  N3 --> N60
-  N3 --> N139
-  N3 --> N140
-  N3 --> N97
-  N3 --> N98
-  N3 --> N63
-  N3 --> N64
-  N3 --> N65
-  N3 --> N66
-  N3 -->|2x| N68
-  N3 --> N69
-  N3 --> N134
-  N3 --> N135
-  N3 --> N61
-  N3 --> N87
-  N3 --> N88
-  N3 --> N95
-  N3 --> N96
-  N3 --> N146
-  N3 --> N147
+  N3 --> N102
+  N3 -->|3x| N107
+  N3 --> N109
+  N3 -->|6x| N76
+  N3 -->|2x| N69
+  N3 -->|4x| N92
+  N3 --> N94
+  N3 -->|4x| N81
   N3 --> N84
-  N3 --> N85
+  N3 --> N79
+  N3 --> N104
+  N3 --> N124
+  N3 --> N108
+  N3 -->|2x| N138
+  N3 --> N139
+  N3 --> N93
+  N3 --> N83
+  N3 --> N78
+  N3 --> N103
+  N3 --> N146
+  N3 -->|25x| N59
+  N3 -->|3x| N127
+  N3 -->|?| N118
+  N3 -->|?| N132
+  N3 -->|15x| N117
+  N3 -->|?| N119
+  N3 --> N126
+  N3 --> N128
+  N3 -->|?| N122
+  N3 -->|?| N115
+  N3 -->|?| N114
+  N3 -->|?| N174
+  N3 --> N116
+  N3 -->|2x| N60
+  N3 --> N55
+  N3 --> N61
+  N3 --> N62
   N3 --> N141
   N3 --> N142
-  N3 --> N93
-  N3 --> N94
-  N3 --> N70
+  N3 --> N99
+  N3 --> N100
+  N3 --> N65
+  N3 --> N66
+  N3 --> N67
+  N3 --> N68
+  N3 -->|2x| N70
   N3 --> N71
-  N3 --> N80
-  N3 --> N75
-  N3 --> N103
-  N3 --> N104
-  N3 --> N55
-  N3 --> N143
-  N3 --> N145
-  N3 --> N83
-  N3 --> N133
-  N3 --> N119
-  N3 --> N121
-  N3 --> N54
-  N3 --> N127
-  N3 --> N129
-  N3 --> N128
-  N3 --> N132
+  N3 --> N136
+  N3 --> N137
+  N3 --> N63
   N3 --> N89
-  N3 --> N78
-  N3 --> N131
-  N3 --> N62
-  N3 --> N86
-  N3 --> N39
-  N3 --> N42
-  N3 --> N51
-  N3 -->|?| N46
-  N3 --> N176
-  N3 --> N43
-  N3 --> N49
-  N3 --> N198
-  N3 --> N199
-  N3 --> N189
-  N3 -->|?| N180
-  N3 -->|?| N179
-  N3 -->|?| N182
-  N3 --> N183
-  N3 --> N181
-  N3 --> N195
-  N3 --> N196
-  N3 --> N178
-  N3 --> N190
-  N3 --> N184
-  N3 --> N187
-  N3 --> N188
-  N3 --> N186
-  N3 --> N193
-  N3 --> N192
-  N3 --> N191
-  N3 --> N194
-  N3 --> N185
-  N3 --> N175
-  N3 --> N44
-  N3 --> N45
+  N3 --> N90
+  N3 --> N97
+  N3 --> N98
   N3 --> N148
-  N3 --> N177
-  N3 --> N138
-  N3 --> N154
-  N3 --> N168
-  N3 --> N171
-  N3 --> N158
-  N3 --> N166
-  N3 --> N165
-  N3 --> N155
-  N3 --> N161
-  N3 --> N164
-  N3 --> N169
-  N3 --> N163
-  N3 --> N156
   N3 --> N149
+  N3 --> N86
+  N3 --> N87
+  N3 --> N143
+  N3 --> N144
+  N3 --> N95
+  N3 --> N96
+  N3 --> N72
+  N3 --> N73
+  N3 --> N82
+  N3 --> N77
+  N3 --> N105
+  N3 --> N106
+  N3 --> N57
+  N3 --> N145
+  N3 --> N147
+  N3 --> N85
+  N3 --> N135
+  N3 --> N121
+  N3 --> N123
+  N3 --> N56
+  N3 --> N129
+  N3 --> N131
+  N3 --> N130
+  N3 --> N134
+  N3 --> N91
+  N3 --> N80
+  N3 --> N133
+  N3 --> N64
+  N3 --> N88
+  N3 --> N41
+  N3 --> N44
+  N3 --> N53
+  N3 -->|?| N48
+  N3 --> N178
+  N3 --> N45
+  N3 --> N51
   N3 --> N200
-  N3 --> N170
-  N3 --> N160
-  N3 --> N159
+  N3 --> N201
+  N3 --> N191
+  N3 -->|?| N182
+  N3 -->|?| N181
+  N3 -->|?| N184
+  N3 --> N185
+  N3 --> N183
   N3 --> N197
-  N3 --> N152
+  N3 --> N198
+  N3 --> N180
+  N3 --> N192
+  N3 --> N186
+  N3 --> N189
+  N3 --> N190
+  N3 --> N188
+  N3 --> N195
+  N3 --> N194
+  N3 --> N193
+  N3 --> N196
+  N3 --> N187
+  N3 --> N177
+  N3 --> N46
+  N3 --> N47
+  N3 --> N150
+  N3 --> N179
+  N3 --> N140
+  N3 --> N156
+  N3 --> N170
+  N3 --> N173
+  N3 --> N160
+  N3 --> N168
   N3 --> N167
   N3 --> N157
-  N3 -->|6x| N52
-  N3 --> N162
-  N3 --> N150
+  N3 --> N163
+  N3 --> N166
+  N3 --> N171
+  N3 --> N165
+  N3 --> N158
   N3 --> N151
-  N3 --> N173
-  N3 --> N174
-  N3 -->|5x| N34
-  N3 --> N38
-  N3 -->|2x| N35
-  N3 -->|?2x| N50
+  N3 --> N202
+  N3 --> N172
+  N3 --> N162
+  N3 --> N161
+  N3 --> N199
+  N3 --> N154
+  N3 --> N169
+  N3 --> N159
+  N3 -->|6x| N54
+  N3 --> N164
+  N3 --> N152
   N3 --> N153
-  N3 --> N36
+  N3 --> N175
+  N3 --> N176
+  N3 -->|6x| N34
+  N3 --> N40
+  N3 -->|2x| N35
+  N3 -->|?2x| N52
+  N3 --> N155
   N3 --> N37
-  N9 --> N57
-  N9 --> N41
+  N3 --> N36
+  N3 --> N38
+  N3 --> N39
+  N9 --> N59
+  N9 --> N43
   N9 -->|3x| N35
   N9 --> N34
-  N10 --> N118
+  N10 --> N120
   N10 --> N35
   N10 --> N34
   N11 --> N35
-  N15 --> N57
-  N16 --> N57
-  N19 --> N57
-  N20 --> N57
-  N20 --> N138
-  N24 --> N57
-  N27 -->|2x| N42
-  N27 -->|2x| N51
-  N27 --> N43
-  N27 --> N49
-  N27 --> N52
-  N28 -->|2x| N43
-  N28 -->|2x| N49
-  N28 --> N42
-  N28 --> N51
-  N28 --> N52
-  N29 --> N42
+  N15 --> N59
+  N16 --> N59
+  N19 --> N59
+  N20 --> N59
+  N20 --> N140
+  N24 --> N59
+  N27 -->|2x| N44
+  N27 -->|2x| N53
+  N27 --> N45
+  N27 --> N51
+  N27 --> N54
+  N28 -->|2x| N45
+  N28 -->|2x| N51
+  N28 --> N44
+  N28 --> N53
+  N28 --> N54
+  N29 --> N44
+  N29 --> N53
+  N29 --> N45
   N29 --> N51
-  N29 --> N43
-  N29 --> N49
-  N29 --> N52
-  N36 --> N48
-  N75 --> N80
-  N89 --> N79
-  N89 -->|2x| N55
-  N127 --> N112
-  N129 -->|3x| N54
-  N148 -->|6x| N57
-  N148 -->|6x| N176
-  N148 --> N54
-  N149 -->|4x| N176
-  N150 --> N176
-  N151 -->|2x| N176
-  N152 -->|3x| N57
-  N154 --> N54
-  N158 --> N172
-  N158 --> N176
-  N161 --> N55
-  N163 --> N176
-  N167 -->|17x| N57
-  N171 -->|2x| N176
-  N175 -->|7x| N176
-  N191 -->|3x| N57
-  N191 --> N176
-  N192 --> N176
-  N194 --> N176
+  N29 --> N54
+  N36 --> N50
+  N77 --> N82
+  N91 --> N81
+  N91 -->|2x| N57
+  N129 --> N114
+  N131 -->|3x| N56
+  N150 -->|6x| N59
+  N150 -->|6x| N178
+  N150 --> N56
+  N151 -->|4x| N178
+  N152 --> N178
+  N153 -->|2x| N178
+  N154 -->|3x| N59
+  N156 --> N56
+  N160 --> N174
+  N160 --> N178
+  N163 --> N57
+  N165 --> N178
+  N169 -->|17x| N59
+  N173 -->|2x| N178
+  N177 -->|7x| N178
+  N193 -->|3x| N59
+  N193 --> N178
+  N194 --> N178
+  N196 --> N178
 ```
 <!-- cgg:end:self -->
 
