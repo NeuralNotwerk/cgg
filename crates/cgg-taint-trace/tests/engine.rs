@@ -57,6 +57,23 @@ fn empty() -> TraceOptions {
     TraceOptions::new(GraphSource::Text(String::new()))
 }
 
+fn analyze_javascript_fixture(
+    extension: &str,
+    body: &str,
+) -> cgg_taint_trace::TaintReport {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join(format!("app.{extension}")), body).unwrap();
+    trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["source$@return".into()],
+            sinks: vec!["sink$@#0".into()],
+            ..empty()
+        },
+    )
+    .expect("taint analysis")
+}
+
 fn analyze_fixture(body: &str, sanitizers: &[&str]) -> cgg_taint_trace::TaintReport {
     analyze_fixture_with_selectors(body, "source$@return", "sink$@#0", sanitizers)
 }
@@ -2469,4 +2486,221 @@ fn a_chained_attribute_read_uses_only_its_own_property() {
     assert_eq!(report.findings.len(), 2, "{report:#?}");
     assert!(callables.contains("app.Inner.tail"), "{callables:?}");
     assert!(callables.contains("app.Outer.inner"), "{callables:?}");
+}
+
+// -- JavaScript and TypeScript frontend -------------------------------------
+
+fn again(report: &cgg_taint_trace::TaintReport, cap: &str) -> bool {
+    report
+        .stats
+        .truncations
+        .iter()
+        .any(|row| row.cap == cap && row.lossy)
+}
+
+#[test]
+fn javascript_templates_flow_and_keep_nested_witness_steps() {
+    let report = analyze_javascript_fixture(
+        "js",
+        r#"function source() { return "unsafe"; }
+function sink(value) {}
+function direct() {
+    sink(`prefix ${source()} suffix`);
+}
+function nested() {
+    const deep = `${`x${source()}`}`;
+    sink(deep);
+}
+"#,
+    );
+    assert_eq!(report.findings.len(), 2, "{report:#?}");
+    let lines = |finding: &cgg_taint_trace::TaintFinding| -> Vec<u32> {
+        finding.trace.iter().map(|step| step.line).collect()
+    };
+    assert_eq!(lines(&report.findings[0]), vec![4, 4]);
+    assert_eq!(lines(&report.findings[1]), vec![7, 7, 8]);
+    let operations = |finding: &cgg_taint_trace::TaintFinding| -> Vec<String> {
+        finding
+            .trace
+            .iter()
+            .map(|step| step.operation.clone())
+            .collect()
+    };
+    assert!(
+        operations(&report.findings[0])
+            .iter()
+            .all(|operation| !operation.contains("interpolated")),
+        "{report:#?}"
+    );
+    assert_eq!(
+        operations(&report.findings[1])
+            .iter()
+            .filter(|operation| operation.contains("interpolated"))
+            .count(),
+        1,
+        "{report:#?}"
+    );
+    assert!(report.stats.complete, "{report:#?}");
+}
+
+#[test]
+fn javascript_tainted_early_return_survives_a_clean_return() {
+    let report = analyze_javascript_fixture(
+        "js",
+        r#"function source() { return "unsafe"; }
+function sink(value) {}
+function choose(flag) {
+    if (flag) {
+        return source();
+    }
+    return "clean";
+}
+function drive() {
+    sink(choose(true));
+}
+"#,
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    let lines: Vec<u32> = report.findings[0]
+        .trace
+        .iter()
+        .map(|step| step.line)
+        .collect();
+    assert_eq!(lines, vec![5, 5, 10, 10], "{report:#?}");
+    assert!(
+        report.findings[0].callable.ends_with("drive"),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn javascript_unsupported_sibling_discloses_and_keeps_the_supported_neighbour() {
+    let report = analyze_javascript_fixture(
+        "js",
+        r#"function source() { return "unsafe"; }
+function sink(value) {}
+function good() {
+    sink(source());
+}
+class Box {
+    constructor(value) { this.value = value; }
+}
+"#,
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(report.findings[0].callable.ends_with("good"), "{report:#?}");
+    assert!(report.stats.converged, "{report:#?}");
+    assert!(!report.stats.complete, "{report:#?}");
+    assert!(again(&report, "unsupported_construct"), "{report:#?}");
+}
+
+#[test]
+fn javascript_supported_file_stays_complete() {
+    let report = analyze_javascript_fixture(
+        "js",
+        r#"function source() { return "unsafe"; }
+function sink(value) {}
+function direct() {
+    sink(source());
+}
+"#,
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(
+        report.stats.converged && report.stats.complete,
+        "{report:#?}"
+    );
+    assert!(report.stats.truncations.is_empty(), "{report:#?}");
+}
+
+#[test]
+fn javascript_unmodelled_runtime_constructs_all_disclose() {
+    let cases = [
+        ("js", "class A {}\nfunction f() {}\n"),
+        ("js", "function f() { return this; }\n"),
+        ("js", "function f() { return new Date(); }\n"),
+        ("js", "import { a } from \"./a.js\";\nfunction f() {}\n"),
+        ("js", "function f() { const { a } = g(); return a; }\n"),
+        ("js", "function f(x) { switch (x) { case 1: break; } }\n"),
+        ("jsx", "function f() { return <div />; }\n"),
+        ("ts", "interface I { run(): void; }\nfunction f() {}\n"),
+        ("js", "function f(x) { for (;;) { break; } }\n"),
+        ("js", "function f() { try { g(); } catch (e) {} }\n"),
+        ("js", "async function f() { return 1; }\n"),
+        ("js", "function* f() { yield 1; }\n"),
+        ("js", "function f() { const a = [...g()]; return a; }\n"),
+        ("js", "function f(b) { return b[\"k\"]; }\n"),
+        ("js", "const o = { get bad() { return 1; } };\n"),
+        (
+            "js",
+            "function f() { let x = 0; x: for (;;) { break x; } }\n",
+        ),
+    ];
+    for (extension, body) in cases {
+        let report = analyze_javascript_fixture(extension, body);
+        assert!(report.stats.converged, "{extension} {body}\n{report:#?}");
+        assert!(!report.stats.complete, "{extension} {body}\n{report:#?}");
+        assert!(
+            again(&report, "unsupported_construct"),
+            "{extension} {body}\n{report:#?}"
+        );
+    }
+}
+
+#[test]
+fn javascript_unknown_runtime_syntax_discloses_instead_of_looking_clean() {
+    // `labeled_statement` and `sequence_expression` are runtime nodes the
+    // frontend does not model; they must disclose rather than pass silently.
+    let report = analyze_javascript_fixture(
+        "js",
+        r#"function source() { return "unsafe"; }
+function sink(value) {}
+function f() {
+    let first = 0, second = 0;
+    sink(source());
+    first: second = 1;
+    return (first, second);
+}
+"#,
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(!report.stats.complete, "{report:#?}");
+    assert!(again(&report, "unsupported_construct"), "{report:#?}");
+}
+
+#[test]
+fn javascript_multi_file_disclosure_keeps_the_tainted_file_finding() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("app.js"),
+        "import { helper } from \"./lib.js\";\nfunction source() { return \"unsafe\"; }\nfunction sink(value) {}\nfunction f() {\n    sink(source());\n}\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("lib.js"), "export function helper() {}\n").unwrap();
+    let report = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["source$@return".into()],
+            sinks: vec!["sink$@#0".into()],
+            ..empty()
+        },
+    )
+    .expect("taint analysis");
+    assert_eq!(report.stats.parsed_files, 2, "{report:#?}");
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    assert!(!report.stats.complete, "{report:#?}");
+    assert!(again(&report, "unsupported_construct"), "{report:#?}");
+}
+
+#[test]
+fn python_discloses_nothing_for_javascript_only_constructs() {
+    let report = analyze_fixture(
+        "class Box:\n    def read(self):\n        return self.value\n\n\
+         def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         def f(box, key):\n    sink(box[key])\n    sink(source())\n",
+        &[],
+    );
+    assert!(report.stats.complete, "{report:#?}");
+    assert!(report.stats.truncations.is_empty(), "{report:#?}");
 }
