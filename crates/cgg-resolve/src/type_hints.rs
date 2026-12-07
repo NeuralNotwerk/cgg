@@ -2690,8 +2690,9 @@ pub(crate) fn accepts_arity(sig: &str, arity: u32) -> Option<bool> {
 /// both `int[]`; `java.util.List<String>` is `java.util.List`), plus the
 /// evidence [`overrides_are_incompatible`] may act on:
 ///
-/// * `primitive` — a primitive or an array of one. It can never be a
-///   type variable's substitution, so a differing primitive is proof.
+/// * `primitive` — a primitive or an array of one. A bare primitive is
+///   never a type variable's substitution, but an array of one is a
+///   reference type: `double[]` may stand where `T` was declared.
 /// * `concrete` — the spelling names a type no substitution can change:
 ///   a primitive, or one with a `.` qualifier. A bare identifier may be
 ///   a class *or* a type variable (`Element`), so it stays unknown: two
@@ -2739,10 +2740,12 @@ pub(crate) fn java_param_erasures(sig: &str) -> Option<Vec<JavaErasure>> {
         }
         let primitive = is_java_primitive(element);
         let concrete = primitive || element.contains('.');
+        let dims = (text.len() - element.len()) / 2;
         out.push(JavaErasure {
             text,
             concrete,
             primitive,
+            dims,
         });
     }
     Some(out)
@@ -2757,6 +2760,8 @@ pub(crate) struct JavaErasure {
     pub concrete: bool,
     /// A primitive or an array of one.
     pub primitive: bool,
+    /// Array dimensions (`int[][]` is 2).
+    pub dims: usize,
 }
 
 impl JavaErasure {
@@ -2764,9 +2769,19 @@ impl JavaErasure {
     /// side names a type the other provably cannot be. Equal spellings
     /// are handled before this by the caller.
     pub(crate) fn proves_distinct(&self, other: &JavaErasure) -> bool {
-        // A primitive can never be substituted to a reference, nor the
-        // reverse; two named types cannot be the same class.
-        self.primitive || other.primitive || (self.concrete && other.concrete)
+        match (self.primitive, other.primitive) {
+            // Two primitive types (or arrays of them) that differ.
+            (true, true) => true,
+            // A primitive (array) against a reference type: a named type
+            // is never it, and a type variable `T` (or `T[]`) can stand
+            // for it only when the primitive side has more dimensions —
+            // `T` is `double[]` when `T := double[]`, but `T` is never
+            // `double` and `T[]` never `double[]`.
+            (true, false) => other.concrete || self.dims <= other.dims,
+            (false, true) => self.concrete || other.dims <= self.dims,
+            // Two named types cannot be the same class.
+            (false, false) => self.concrete && other.concrete,
+        }
     }
 }
 
@@ -2839,7 +2854,7 @@ fn strip_java_param_prefix(mut p: &str) -> &str {
             let rest = rest[end..].trim_start();
             if let Some(args) = rest.strip_prefix('(') {
                 let close = args.find(')').unwrap_or(args.len());
-                p = &args[close.min(args.len())..].trim_start_matches(')');
+                p = args[close.min(args.len())..].trim_start_matches(')');
             } else {
                 p = rest;
             }
@@ -6333,6 +6348,20 @@ mod tests {
             Some(true)
         );
         assert_eq!(f("def size: Int", 0), None);
+    }
+
+    #[test]
+    fn java_primitive_array_may_stand_for_a_type_variable() {
+        let one = |s: &str| java_param_erasures(s).unwrap().remove(0);
+        let distinct = |a: &str, b: &str| one(a).proves_distinct(&one(b));
+        // `T` may be `double[]`; never `double`, and `T[]` never `double[]`.
+        assert!(!distinct("void f(double[] in)", "void f(T in)"));
+        assert!(!distinct("void f(T in)", "void f(double[][] in)"));
+        assert!(distinct("void f(double in)", "void f(T in)"));
+        assert!(distinct("void f(double[] in)", "void f(T[] in)"));
+        // A named type is never a primitive array; two primitives differ.
+        assert!(distinct("void f(int[] in)", "void f(java.util.List in)"));
+        assert!(distinct("void f(int[] in)", "void f(long[] in)"));
     }
 
     #[test]
