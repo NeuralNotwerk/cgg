@@ -142,6 +142,7 @@ impl<'a> VhdlWalker<'a> {
                         .collect();
                     for nm in names {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "library".into(),
                             path: nm,
                             alias: String::new(),
@@ -157,6 +158,7 @@ impl<'a> VhdlWalker<'a> {
                     let text = self.text(list).trim().to_string();
                     if !text.is_empty() {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "use".into(),
                             path: text,
                             alias: String::new(),

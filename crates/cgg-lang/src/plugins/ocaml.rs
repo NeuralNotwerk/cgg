@@ -174,6 +174,7 @@ impl<'a> OcamlWalker<'a> {
                             .any(|i| i.kind == "module-use" && i.path == m)
                     {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "module-use".to_string(),
                             path: m,
                             alias: String::new(),
@@ -197,7 +198,12 @@ impl<'a> OcamlWalker<'a> {
             {
                 let module_name = self.text(child).to_string();
                 if !module_name.is_empty() {
+                    // `let open M in e` opens `M` in `e` only, and an
+                    // `open` inside `struct … end` in that structure.
+                    let scope =
+                        super::import_scope(node, &["let_expression", "structure"]);
                     self.facts.imports.push(ImportRecord {
+                        scope,
                         kind: "open".to_string(),
                         path: module_name,
                         alias: String::new(),

@@ -407,6 +407,7 @@ impl<'a> GroovyWalker<'a> {
             None => path.rsplit('.').next().unwrap_or("").to_string(),
         };
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: if token("static") {
                 "from-import"
             } else {

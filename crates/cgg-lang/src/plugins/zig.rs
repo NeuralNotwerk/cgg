@@ -373,7 +373,14 @@ impl<'a> ZigWalker<'a> {
                                     .map(|n| self.text(n).to_string())
                             })
                             .unwrap_or_default();
+                        // Bound in a function, the name is that block's.
+                        let scope = if self.in_fn() {
+                            super::import_scope(node, &["block"])
+                        } else {
+                            None
+                        };
                         self.facts.imports.push(ImportRecord {
+                            scope,
                             kind: "import".into(),
                             path: arg,
                             alias,
@@ -815,6 +822,11 @@ impl<'a> ZigWalker<'a> {
         // member of an imported file, recorded as `<file>#<members>`.
         if let Some((spec, members)) = import_member(path) {
             self.facts.imports.push(ImportRecord {
+                scope: if local {
+                    super::import_scope(node, &["block"])
+                } else {
+                    None
+                },
                 kind: "import-member".into(),
                 path: format!("{spec}#{members}"),
                 alias: self.text(*name).to_string(),
@@ -834,6 +846,7 @@ impl<'a> ZigWalker<'a> {
             return;
         }
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "alias".into(),
             path: path.to_string(),
             alias: self.text(*name).to_string(),

@@ -216,6 +216,7 @@ impl<'a> NixWalker<'a> {
                     .unwrap_or_default();
                 if !target.is_empty() {
                     self.facts.imports.push(ImportRecord {
+                        scope: None,
                         kind: "import".into(),
                         path: target
                             .trim_matches(|c: char| c == '<' || c == '>' || c == '"')

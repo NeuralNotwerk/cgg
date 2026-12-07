@@ -114,6 +114,7 @@ pub(crate) fn push_package_name(
 ) {
     if let Some(name) = name {
         facts.imports.push(ImportRecord {
+            scope: None,
             kind: "package-name".into(),
             path: String::new(),
             alias: name,
@@ -124,6 +125,7 @@ pub(crate) fn push_package_name(
     // The specifiers the package's `exports` map gives this file.
     for spec in exported_as {
         facts.imports.push(ImportRecord {
+            scope: None,
             kind: "package-export".into(),
             path: String::new(),
             alias: spec,
@@ -1129,6 +1131,7 @@ impl<'a> JsWalker<'a> {
             return;
         };
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "import".into(),
             path,
             alias: self.text(left).to_string(),
@@ -1139,6 +1142,15 @@ impl<'a> JsWalker<'a> {
 
     fn try_record_require(&mut self, node: Node) {
         // `const foo = require('./mod')` or `const { bar } = require('./mod')`
+        //
+        // Inside a function the binding is a local: `const`/`let` in scope
+        // in its block, `var` in its function. At the top of the module it
+        // is the whole file's.
+        let scope = if node.kind() == "lexical_declaration" {
+            super::import_scope(node, &["statement_block", "class_static_block"])
+        } else {
+            super::import_scope(node, JS_FUNCTION_KINDS)
+        };
         let mut c = node.walk();
         for child in node.children(&mut c) {
             if child.kind() != "variable_declarator" {
@@ -1183,6 +1195,7 @@ impl<'a> JsWalker<'a> {
                     // `const foo = require('./mod')` -> namespace import
                     let alias = self.text(name_node).to_string();
                     self.facts.imports.push(ImportRecord {
+                        scope,
                         kind: "import".into(),
                         path,
                         alias,
@@ -1209,6 +1222,7 @@ impl<'a> JsWalker<'a> {
                     }
                     if !names.is_empty() {
                         self.facts.imports.push(ImportRecord {
+                            scope,
                             kind: "from-import".into(),
                             path,
                             alias: names.join(", "),
@@ -1240,6 +1254,7 @@ impl<'a> JsWalker<'a> {
                 .unwrap_or_default();
             if !alias.is_empty() && !path.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "import".into(),
                     path,
                     alias,
@@ -1276,6 +1291,7 @@ impl<'a> JsWalker<'a> {
         let Some(clause) = clause else {
             // Side-effect import: `import './polyfill'`
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: "import".into(),
                 path,
                 alias: String::new(),
@@ -1307,6 +1323,7 @@ impl<'a> JsWalker<'a> {
                         .unwrap_or_default();
                     if !alias.is_empty() {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "import".into(),
                             path: path.clone(),
                             alias,
@@ -1352,6 +1369,7 @@ impl<'a> JsWalker<'a> {
                 .collect::<Vec<_>>()
                 .join(", ");
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: "from-import".into(),
                 path,
                 alias: items,
@@ -1522,6 +1540,7 @@ impl<'a> JsWalker<'a> {
 
     fn push_local_export(&mut self, node: Node, alias: String) {
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "local-export".into(),
             path: String::new(),
             alias,
@@ -1706,6 +1725,7 @@ impl<'a> JsWalker<'a> {
 
     fn push_reexport(&mut self, node: Node, path: String, alias: String) {
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "re-export".into(),
             path,
             alias,
@@ -2092,6 +2112,18 @@ impl<'a> JsWalker<'a> {
         }
     }
 }
+
+/// The function nodes a JS/TS `var` is scoped to.
+const JS_FUNCTION_KINDS: &[&str] = &[
+    "function_declaration",
+    "function_expression",
+    "function",
+    "arrow_function",
+    "method_definition",
+    "generator_function_declaration",
+    "generator_function",
+    "class_static_block",
+];
 
 fn line_range(n: Node) -> (u32, u32) {
     (

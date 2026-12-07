@@ -1359,6 +1359,7 @@ mod tests {
             imports: imports
                 .iter()
                 .map(|p| ImportRecord {
+                    scope: None,
                     kind: "import".into(),
                     path: p.to_string(),
                     alias: String::new(),

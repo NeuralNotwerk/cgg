@@ -1050,6 +1050,25 @@ pub struct ImportRecord {
     pub alias: String,
     pub site_line: u32,
     pub site_byte: u32,
+    /// The byte span `[start, end)` of the function body or block the
+    /// import is written in, when the language scopes such an import to
+    /// it (a Python `import` inside a `def`, a Rust `use` inside a block,
+    /// a Scala `import` in a block or class body, an Elixir `import`/
+    /// `alias` inside a `def`). `None` for an import at module level,
+    /// which is visible to the whole file. The resolver lets a scoped
+    /// import bind only call sites inside its span
+    /// ([`ImportRecord::visible_at`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<(u32, u32)>,
+}
+
+impl ImportRecord {
+    /// Whether this import is in scope at byte `site` of its file: always
+    /// for a module-level import, inside its span for a scoped one.
+    pub fn visible_at(&self, site: u32) -> bool {
+        self.scope
+            .is_none_or(|(start, end)| start <= site && site < end)
+    }
 }
 
 /// A local variable with a known type (from explicit declaration).

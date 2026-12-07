@@ -232,7 +232,18 @@ impl<'a> LeanWalker<'a> {
         match node.kind() {
             "decorated_declaration" => self.visit_decorated(node),
             "import" => self.extract_imports(node, "import"),
-            "open" => self.extract_imports(node, "open"),
+            "open" => {
+                self.extract_imports(node, "open");
+                // `open Foo in <command>`: the command is a child of the
+                // `open`, and the namespace is open in it only.
+                if child_nodes(node).into_iter().any(|c| c.kind() == "in") {
+                    for child in child_nodes(node).into_iter().filter(|c| c.is_named()) {
+                        if !is_ident(child.kind()) {
+                            self.visit(child);
+                        }
+                    }
+                }
+            }
             "namespace" => self.ns_stack.push(self.dotted_groups(node).join(".")),
             "section" => self.ns_stack.push(String::new()),
             "end" => {
@@ -306,11 +317,15 @@ impl<'a> LeanWalker<'a> {
     fn extract_imports(&mut self, node: Node, kind: &str) {
         let line = (node.start_position().row as u32) + 1;
         let byte = node.start_byte() as u32;
+        let scope = (kind == "open"
+            && child_nodes(node).into_iter().any(|c| c.kind() == "in"))
+        .then(|| (node.start_byte() as u32, node.end_byte() as u32));
         for path in self.dotted_groups(node) {
             if path.is_empty() {
                 continue;
             }
             self.facts.imports.push(ImportRecord {
+                scope,
                 kind: kind.to_string(),
                 path,
                 alias: String::new(),

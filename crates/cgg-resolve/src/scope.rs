@@ -273,6 +273,7 @@ mod tests {
         let mut f = facts();
         f.locals[0].decl_byte = 5;
         f.imports.push(cgg_core::ImportRecord {
+            scope: None,
             kind: "import".into(),
             path: "./cb".into(),
             alias: "cb".into(),
@@ -285,6 +286,7 @@ mod tests {
         // shadows it (the import is outside its declaration).
         let mut f = facts();
         f.imports.push(cgg_core::ImportRecord {
+            scope: None,
             kind: "import".into(),
             path: "./c".into(),
             alias: "c".into(),

@@ -149,6 +149,7 @@ impl<'a> SolidityWalker<'a> {
                         .to_string();
                     if !path.is_empty() {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "import".into(),
                             path,
                             alias: String::new(),
@@ -181,6 +182,7 @@ impl<'a> SolidityWalker<'a> {
                     let lib = self.text(lib).trim().to_string();
                     if !lib.is_empty() && !target.is_empty() {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "using-for".into(),
                             path: lib,
                             alias: target,

@@ -125,6 +125,7 @@ pub(crate) fn zig_build_modules(source: &[u8]) -> Vec<cgg_core::ImportRecord> {
         }
         let line = text[..start].matches('\n').count() as u32 + 1;
         out.push(cgg_core::ImportRecord {
+            scope: None,
             kind: "zig-module".into(),
             path: root,
             alias: name,

@@ -517,7 +517,21 @@ impl<'a> LuaWalker<'a> {
                     // `local util = require("util")`: the name the module
                     // is bound to, which calls through it are written with.
                     let alias = self.require_binding(node).unwrap_or_default();
+                    // `local m = require(…)` in a block (a function body,
+                    // `do`, `if`, …) binds `m` there only; a global, or a
+                    // `local` of the chunk itself, is the file's.
+                    let local = node
+                        .parent()
+                        .and_then(|v| v.parent())
+                        .and_then(|a| a.parent())
+                        .is_some_and(|d| d.kind() == "variable_declaration");
+                    let scope = if local && !alias.is_empty() {
+                        super::import_scope(node, &["block"])
+                    } else {
+                        None
+                    };
                     self.facts.imports.push(ImportRecord {
+                        scope,
                         kind: "require".into(),
                         path,
                         alias,

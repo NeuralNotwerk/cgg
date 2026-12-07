@@ -196,7 +196,23 @@ impl<'a> FortranWalker<'a> {
                 && matches!(child.kind(), "name" | "module_name")
             {
                 let module_name = self.text(child).to_string();
+                // A `use` is in scope in the program unit (and its
+                // `contains` part) or `block` it is written in.
+                let scope = super::import_scope(
+                    node,
+                    &[
+                        "subroutine",
+                        "function",
+                        "program",
+                        "module",
+                        "submodule",
+                        "module_procedure",
+                        "block_construct",
+                        "interface",
+                    ],
+                );
                 self.facts.imports.push(ImportRecord {
+                    scope,
                     kind: "use".to_string(),
                     path: module_name,
                     alias: String::new(),

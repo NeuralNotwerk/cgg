@@ -156,6 +156,7 @@ impl<'a> CmakeWalker<'a> {
                 .to_string();
             if !path.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: lower,
                     path,
                     alias: String::new(),

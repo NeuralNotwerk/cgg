@@ -477,6 +477,7 @@ impl<'a> JuliaWalker<'a> {
                     if !path.is_empty() {
                         let alias = path.split('.').next_back().unwrap_or("").to_string();
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: if is_using {
                                 "using".into()
                             } else {

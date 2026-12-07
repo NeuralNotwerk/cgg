@@ -268,6 +268,7 @@ impl<'a> BashWalker<'a> {
                 .unwrap_or_default();
             if !arg.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "source".into(),
                     path: arg,
                     alias: String::new(),

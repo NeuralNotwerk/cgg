@@ -68,6 +68,7 @@ impl LanguagePlugin for RustPlugin {
         // has no callable definitions of its own (e.g., a lib.rs
         // that only re-exports).
         facts.imports.push(ImportRecord {
+            scope: None,
             kind: "crate-root".into(),
             path: crate_root.clone(),
             alias: String::new(),
@@ -79,6 +80,7 @@ impl LanguagePlugin for RustPlugin {
         // `use nkb_common as common` so the resolver sees the real crate.
         for (alias, package) in cargo_dependency_renames(path) {
             facts.imports.push(ImportRecord {
+                scope: None,
                 kind: "use".into(),
                 path: package,
                 alias,
@@ -780,6 +782,7 @@ impl<'a> Walker<'a> {
                 // through it is never a call into an external crate.
                 if !name.is_empty() && !self.expanding {
                     self.facts.imports.push(ImportRecord {
+                        scope: None,
                         kind: "use".into(),
                         path: format!("self::{name}"),
                         alias: name.clone(),
@@ -2202,8 +2205,27 @@ impl<'a> Walker<'a> {
                 .trim(),
         };
         let kind = if is_pub { "pub-use" } else { "use" };
+        // A `use` inside a block (a function body, a closure's or any
+        // nested block) names things in that block only; one in a module
+        // body (`mod m { use … }`) is a module-level import as before.
+        let scope = {
+            let mut cur = node.parent();
+            loop {
+                match cur {
+                    Some(n) if n.kind() == "block" => {
+                        break Some((n.start_byte() as u32, n.end_byte() as u32));
+                    }
+                    Some(n) if matches!(n.kind(), "declaration_list" | "source_file") => {
+                        break None;
+                    }
+                    Some(n) => cur = n.parent(),
+                    None => break None,
+                }
+            }
+        };
         for (path, alias) in expand_use_payload(payload) {
             self.facts.imports.push(ImportRecord {
+                scope,
                 kind: kind.into(),
                 path,
                 alias,

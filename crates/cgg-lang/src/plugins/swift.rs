@@ -354,6 +354,7 @@ impl<'a> SwiftWalker<'a> {
             return;
         }
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "import".into(),
             path,
             alias: String::new(),

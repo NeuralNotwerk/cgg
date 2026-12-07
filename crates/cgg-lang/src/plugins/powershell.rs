@@ -254,6 +254,7 @@ impl<'a> PowerShellWalker<'a> {
             });
             if let Some(path) = computed.or_else(|| self.first_command_argument(node)) {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "import-module".into(),
                     path,
                     alias: String::new(),
@@ -267,7 +268,10 @@ impl<'a> PowerShellWalker<'a> {
         if let Some(op) = self.child_kind(node, "command_invokation_operator")
             && self.text(op).trim() == "."
         {
+            // Dot-sourced in a function, the file's definitions land in
+            // that function's scope, not the script's.
             self.facts.imports.push(ImportRecord {
+                scope: super::import_scope(node, &["function_statement"]),
                 kind: "dot-source".into(),
                 path: name,
                 alias: String::new(),
@@ -312,6 +316,7 @@ impl<'a> PowerShellWalker<'a> {
         }
         if let (Some(kind), Some(target)) = (kind, target) {
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: format!("using-{}", kind.to_ascii_lowercase()),
                 path: target,
                 alias: String::new(),

@@ -1649,9 +1649,8 @@ pub fn resolve(
 
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
-    let per_file: Vec<CrossFileOutput> = facts
-        .par_iter()
-        .map(|facts| {
+    let resolve_file = |facts: &FileFacts| -> CrossFileOutput {
+        {
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
@@ -2527,16 +2526,23 @@ pub fn resolve(
                                     graph.callables.get(id).is_some_and(|c| {
                                         c.qualified_name
                                             .strip_suffix(r.name.as_str())
-                                            .map(|h| h.trim_end_matches(['.', ':', '/', '\\']))
-                                            .is_some_and(|h| !h.is_empty() && seg(h) == owner)
+                                            .map(|h| {
+                                                h.trim_end_matches(['.', ':', '/', '\\'])
+                                            })
+                                            .is_some_and(|h| {
+                                                !h.is_empty() && seg(h) == owner
+                                            })
                                     })
                                 })
                                 .collect()
                         }
                         _ => Vec::new(),
                     };
-                    let cands: &[CallableId] =
-                        if narrowed.len() == 1 { &narrowed } else { cands.as_slice() };
+                    let cands: &[CallableId] = if narrowed.len() == 1 {
+                        &narrowed
+                    } else {
+                        cands.as_slice()
+                    };
                     let [cid] = cands else {
                         out.unresolved.push(AuditUnresolvedCall::new(
                             Some(src),
@@ -2594,14 +2600,15 @@ pub fn resolve(
                 // local `binary_strings`): the call is resolved as written
                 // (WS27).
                 let names_a_macro = matches!(lang.as_str(), "c" | "cpp" | "objc")
-                    && by_simple.get(&(lang.clone(), r.name.clone())).is_some_and(|ids| {
-                        ids.iter().any(|id| {
-                            graph
-                                .callables
-                                .get(id)
-                                .is_some_and(|c| c.attributes.iter().any(|a| a == "macro"))
-                        })
-                    });
+                    && by_simple.get(&(lang.clone(), r.name.clone())).is_some_and(
+                        |ids| {
+                            ids.iter().any(|id| {
+                                graph.callables.get(id).is_some_and(|c| {
+                                    c.attributes.iter().any(|a| a == "macro")
+                                })
+                            })
+                        },
+                    );
                 if locals.shadows_bare_call(r) && !names_a_macro {
                     // A local whose type is known is an instance: calling
                     // it enters its type's call operator (step 7's
@@ -2649,13 +2656,7 @@ pub fn resolve(
                     // that call is — through the module and the table it
                     // returns, at that call's confidence (WS19).
                     if let Some(cids_conf) = member_alias_call(
-                        graph,
-                        facts,
-                        r,
-                        locals,
-                        &modix,
-                        &file_mods,
-                        enclosing,
+                        graph, facts, r, locals, &modix, &file_mods, enclosing,
                     ) {
                         let (cids, confidence) = cids_conf;
                         if let Some(src) = enclosing {
@@ -3053,14 +3054,18 @@ pub fn resolve(
                                     && module_aliases
                                         .get(r.receiver_hint.as_str())
                                         .is_some_and(|target| {
-                                            graph.callables.get(&cids[0]).is_some_and(|n| {
-                                                !file_mods.uncertain_includes.contains(&n.file)
-                                                    && alias_owns_callee(
-                                                        lang.as_str(),
-                                                        target,
-                                                        &n.qualified_name,
-                                                    )
-                                            })
+                                            graph.callables.get(&cids[0]).is_some_and(
+                                                |n| {
+                                                    !file_mods
+                                                        .uncertain_includes
+                                                        .contains(&n.file)
+                                                        && alias_owns_callee(
+                                                            lang.as_str(),
+                                                            target,
+                                                            &n.qualified_name,
+                                                        )
+                                                },
+                                            )
                                         })) =>
                     {
                         Confidence::High
@@ -3095,14 +3100,16 @@ pub fn resolve(
                 // (`A::Maker.new`) is that class's: a same-named
                 // class of another namespace (`B::Maker`) is not,
                 // however certain its lookup looked by the last segment.
-                let ruby_ctor = lang == "ruby" && r.typed_receiver && r.name == "initialize";
+                let ruby_ctor =
+                    lang == "ruby" && r.typed_receiver && r.name == "initialize";
                 let foreign_path = ruby_ctor
                     && r.receiver_hint.contains("::")
                     && resolved.as_ref().is_some_and(|cids| {
                         cids.iter().any(|c| {
                             graph.callables.get(c).is_some_and(|n| {
-                                let owner = crate::names::split_last_segment(&n.qualified_name)
-                                    .map_or("", |(o, _)| o);
+                                let owner =
+                                    crate::names::split_last_segment(&n.qualified_name)
+                                        .map_or("", |(o, _)| o);
                                 owner != r.receiver_hint
                                     && !owner.ends_with(&format!("::{}", r.receiver_hint))
                             })
@@ -3110,7 +3117,8 @@ pub fn resolve(
                     });
                 let ruby_guess = lang == "ruby"
                     && (foreign_path
-                        || matches!(confidence, Confidence::Medium) && (super_recv || ruby_ctor));
+                        || matches!(confidence, Confidence::Medium)
+                            && (super_recv || ruby_ctor));
                 let ruby_guessed = if ruby_guess {
                     resolved.as_ref().map_or(0, |v| v.len() as u32)
                 } else {
@@ -3276,6 +3284,27 @@ pub fn resolve(
 
             let _ = &facts_by_id;
             out
+        }
+    };
+    // A file whose imports include scoped ones (written inside a function
+    // or block) is resolved once per set of scoped imports a call site
+    // can see, each pass with only the module-level imports plus that
+    // set: a function-local `from m import f` binds `f()` in its own
+    // function, never in a sibling that imports another `f` or none.
+    let per_file: Vec<CrossFileOutput> = facts
+        .par_iter()
+        .map(|facts| match scoped_import_views(facts) {
+            None => resolve_file(facts),
+            Some(views) => {
+                let mut out = CrossFileOutput::default();
+                for view in &views {
+                    let mut o = resolve_file(view);
+                    out.edges.append(&mut o.edges);
+                    out.unresolved.append(&mut o.unresolved);
+                    out.fanout_sets.append(&mut o.fanout_sets);
+                }
+                out
+            }
         })
         .collect();
     for mut o in per_file {
@@ -3369,6 +3398,57 @@ pub fn resolve(
         out.edges.extend(extra);
     }
     out
+}
+
+/// The views of one file a call site's imports differ between, when the
+/// file has scoped imports ([`cgg_core::ImportRecord::scope`]); `None`
+/// when every import is module-level, the common case, resolved as is.
+///
+/// Each view is the file with the module-level imports plus the scoped
+/// imports visible at its call sites, and only those call sites. Views
+/// come in a fixed order (by the indices of the scoped imports they
+/// see), so output stays deterministic.
+fn scoped_import_views(facts: &FileFacts) -> Option<Vec<FileFacts>> {
+    let scoped: Vec<usize> = facts
+        .imports
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.scope.is_some())
+        .map(|(n, _)| n)
+        .collect();
+    if scoped.is_empty() {
+        return None;
+    }
+    let mut groups: std::collections::BTreeMap<Vec<usize>, Vec<cgg_core::RefRecord>> =
+        std::collections::BTreeMap::new();
+    for r in &facts.references {
+        let key: Vec<usize> = scoped
+            .iter()
+            .copied()
+            .filter(|&n| facts.imports[n].visible_at(r.site_byte))
+            .collect();
+        groups.entry(key).or_default().push(r.clone());
+    }
+    let mut base = facts.clone();
+    base.references = Vec::new();
+    base.imports = Vec::new();
+    Some(
+        groups
+            .into_iter()
+            .map(|(key, references)| {
+                let mut view = base.clone();
+                view.imports = facts
+                    .imports
+                    .iter()
+                    .enumerate()
+                    .filter(|(n, i)| i.scope.is_none() || key.contains(n))
+                    .map(|(_, i)| i.clone())
+                    .collect();
+                view.references = references;
+                view
+            })
+            .collect(),
+    )
 }
 
 /// C++ virtual calls and indexed member-pointer tables.
@@ -9527,6 +9607,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "from-import".into(),
                 path: "lib".into(),
                 alias: "helper".into(),
@@ -9725,6 +9806,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "from-import".into(),
                 path: "helpers".into(),
                 alias: "greet, compute".into(),
@@ -9790,6 +9872,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "import".into(),
                 path: "helpers".into(),
                 alias: "h".into(),
@@ -9900,6 +9983,7 @@ mod tests {
             }],
             vec![
                 ImportRecord {
+                    scope: None,
                     kind: "crate-root".into(),
                     path: "mycrate".into(),
                     alias: "".into(),
@@ -9907,6 +9991,7 @@ mod tests {
                     site_byte: 0,
                 },
                 ImportRecord {
+                    scope: None,
                     kind: "use".into(),
                     path: "crate::util::helper".into(),
                     alias: "".into(),
@@ -9927,6 +10012,7 @@ mod tests {
             )],
             vec![],
             vec![ImportRecord {
+                scope: None,
                 kind: "crate-root".into(),
                 path: "mycrate".into(),
                 alias: "".into(),
@@ -10012,6 +10098,7 @@ mod tests {
             )],
             vec![],
             vec![ImportRecord {
+                scope: None,
                 kind: "crate-root".into(),
                 path: "mycrate".into(),
                 alias: "".into(),
@@ -10027,6 +10114,7 @@ mod tests {
             vec![],
             vec![
                 ImportRecord {
+                    scope: None,
                     kind: "crate-root".into(),
                     path: "mycrate".into(),
                     alias: "".into(),
@@ -10034,6 +10122,7 @@ mod tests {
                     site_byte: 0,
                 },
                 ImportRecord {
+                    scope: None,
                     kind: "pub-use".into(),
                     path: "crate::audit::AuditEvent".into(),
                     alias: "".into(),
@@ -10061,6 +10150,7 @@ mod tests {
             }],
             vec![
                 ImportRecord {
+                    scope: None,
                     kind: "crate-root".into(),
                     path: "mycrate".into(),
                     alias: "".into(),
@@ -10068,6 +10158,7 @@ mod tests {
                     site_byte: 0,
                 },
                 ImportRecord {
+                    scope: None,
                     kind: "use".into(),
                     path: "crate::AuditEvent".into(),
                     alias: "".into(),
@@ -10129,6 +10220,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "from-import".into(),
                 path: "b".into(),
                 alias: "mk".into(),
@@ -10210,6 +10302,7 @@ mod tests {
             // An unrelated import so step-1d's `has_imports` gate is open —
             // it never resolves "h" itself.
             vec![ImportRecord {
+                scope: None,
                 kind: "use".into(),
                 path: "x::a::unused".into(),
                 alias: "".into(),
@@ -10973,6 +11066,7 @@ mod tests {
             ..Default::default()
         };
         let imp = |path: &str, alias: &str| ImportRecord {
+            scope: None,
             kind: "use".into(),
             path: path.into(),
             alias: alias.into(),
@@ -11050,6 +11144,7 @@ mod tests {
             ..Default::default()
         };
         let imp = |path: &str| ImportRecord {
+            scope: None,
             kind: "use".into(),
             path: path.into(),
             alias: String::new(),
@@ -11229,6 +11324,7 @@ mod tests {
         ));
         g.add_callable(mk_callable(1, "main", "app::main", 1, "rust", (30, 400)));
         let crate_root = |c: &str| ImportRecord {
+            scope: None,
             kind: "crate-root".into(),
             path: c.into(),
             alias: String::new(),
@@ -11433,6 +11529,7 @@ mod tests {
                 },
             ],
             vec![ImportRecord {
+                scope: None,
                 kind: "from-import".into(),
                 path: "b".into(),
                 alias: "outer".into(),
@@ -11512,6 +11609,7 @@ mod tests {
             }],
             // An unrelated import so step-1d's `has_imports` gate is open.
             vec![ImportRecord {
+                scope: None,
                 kind: "use".into(),
                 path: "x::a::unused".into(),
                 alias: "".into(),
@@ -11952,6 +12050,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "use".into(),
                 path: "mycrate::utils::arg_parser".into(),
                 alias: "".into(),
@@ -12085,6 +12184,7 @@ mod tests {
             }],
             // An unrelated import so step-1d's `has_imports` gate is open.
             vec![ImportRecord {
+                scope: None,
                 kind: "use".into(),
                 path: "x::a::unused".into(),
                 alias: "".into(),
@@ -12142,6 +12242,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "use".into(),
                 path: "x::b::tests::*".into(),
                 alias: "".into(),
@@ -12210,6 +12311,7 @@ mod tests {
             // The literal, unresolved form the Rust plugin actually
             // stores for `use crate::b::tests::*;`.
             vec![ImportRecord {
+                scope: None,
                 kind: "use".into(),
                 path: "crate::b::tests::*".into(),
                 alias: "".into(),
@@ -12443,6 +12545,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "use".into(),
                 path: "std::io".into(),
                 alias: "".into(),
@@ -12903,6 +13006,7 @@ mod tests {
             )],
             vec![],
             vec![ImportRecord {
+                scope: None,
                 kind: "include".into(),
                 path: "quicklz.h".into(),
                 alias: String::new(),
@@ -12928,6 +13032,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "include".into(),
                 path: "quicklz.h".into(),
                 alias: String::new(),
@@ -13031,6 +13136,7 @@ mod tests {
                 ..Default::default()
             }],
             vec![ImportRecord {
+                scope: None,
                 kind: "include".into(),
                 path: "other.h".into(),
                 alias: String::new(),
@@ -13476,6 +13582,7 @@ mod tests {
             // module-scoped lookup keys a package's names by it.
             if lang == "go" {
                 f.imports.push(ImportRecord {
+                    scope: None,
                     kind: "package-root".into(),
                     path: qn.split('.').next().unwrap_or("").into(),
                     alias: String::new(),
@@ -13517,6 +13624,7 @@ mod tests {
 
     fn import(kind: &str, path: &str, alias: &str) -> ImportRecord {
         ImportRecord {
+            scope: None,
             kind: kind.into(),
             path: path.into(),
             alias: alias.into(),

@@ -5,6 +5,9 @@ use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::F
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
+/// The nodes an Elixir `alias`/`import`/`require`/`use` is scoped to.
+const ELIXIR_IMPORT_SCOPES: &[&str] = &["do_block", "anonymous_function"];
+
 #[derive(Debug)]
 pub struct ElixirPlugin;
 
@@ -175,8 +178,13 @@ impl<'a> ElixirWalker<'a> {
                 });
             out.push((alias, module));
         }
+        // `alias`, `import`, `require` and `use` are lexical: in scope in
+        // the `do` block (module, function, `if`, …) or `fn` they are
+        // written in, from there on down.
+        let scope = super::import_scope(node, ELIXIR_IMPORT_SCOPES);
         for (alias, path) in out {
             self.facts.imports.push(ImportRecord {
+                scope,
                 kind: "alias".into(),
                 path,
                 alias,
@@ -230,6 +238,7 @@ impl<'a> ElixirWalker<'a> {
                         // `.`), with the scope as the qualified names
                         // spell it.
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "elixir-module".into(),
                             path: self.module_full(),
                             alias: self.scope.join("::"),
@@ -402,6 +411,7 @@ impl<'a> ElixirWalker<'a> {
             return None;
         }
         self.facts.imports.push(ImportRecord {
+            scope: super::import_scope(node, ELIXIR_IMPORT_SCOPES),
             kind: import_type.to_string(),
             path: path.clone(),
             alias: String::new(),

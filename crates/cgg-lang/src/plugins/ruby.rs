@@ -425,6 +425,7 @@ impl<'a> RubyWalker<'a> {
                 .unwrap_or_default();
             if !arg.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "require".into(),
                     path: arg,
                     alias: String::new(),

@@ -45,6 +45,7 @@ impl LanguagePlugin for DartPlugin {
         if let Some((name, root)) = super::manifest::dart_package(path) {
             facts.packages.push(name);
             facts.imports.push(ImportRecord {
+                scope: None,
                 kind: "package-root".into(),
                 path: root.to_string_lossy().into_owned(),
                 alias: String::new(),
@@ -610,6 +611,7 @@ impl<'a> DartWalker<'a> {
         let site_line = (node.start_position().row as u32) + 1;
         let site_byte = node.start_byte() as u32;
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: if is_export { "export" } else { "import" }.into(),
             path: uri.clone(),
             alias,
@@ -646,6 +648,7 @@ impl<'a> DartWalker<'a> {
                 .map(|k| self.text(*k))
                 .collect();
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: kw.into(),
                 path: uri.clone(),
                 alias: names.join(","),
@@ -689,6 +692,7 @@ impl<'a> DartWalker<'a> {
             return;
         }
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: kind.into(),
             path,
             alias: String::new(),

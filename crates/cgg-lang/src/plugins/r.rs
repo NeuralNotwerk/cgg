@@ -146,6 +146,7 @@ impl<'a> RWalker<'a> {
                 .unwrap_or_default();
             if !arg.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: if func == "source" { "source" } else { "import" }.into(),
                     path: arg,
                     alias: String::new(),
@@ -162,6 +163,7 @@ impl<'a> RWalker<'a> {
         if func == "tar_source" || func == "targets::tar_source" {
             for dir in self.tar_source_dirs(node) {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: SOURCE_DIR_KIND.into(),
                     path: dir,
                     alias: String::new(),
@@ -369,6 +371,7 @@ pub fn expand_source_dirs(facts: &mut [&mut FileFacts]) {
                     continue;
                 };
                 imports.push(ImportRecord {
+                    scope: None,
                     kind: "source".into(),
                     path: rel.to_string_lossy().replace('\\', "/"),
                     alias: String::new(),
@@ -477,6 +480,7 @@ mod tests {
     fn a_source_dir_expands_to_the_scripts_under_it() {
         let mut main = FileFacts::new(FileId::new(0), PathBuf::from("p/_targets.R"), "r");
         main.imports.push(ImportRecord {
+            scope: None,
             kind: SOURCE_DIR_KIND.into(),
             path: "R".into(),
             alias: String::new(),

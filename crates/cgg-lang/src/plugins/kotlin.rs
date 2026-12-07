@@ -419,6 +419,7 @@ impl<'a> KtWalker<'a, '_> {
         };
 
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "import".into(),
             path: ident,
             alias,

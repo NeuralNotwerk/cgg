@@ -973,6 +973,7 @@ mod tests {
         let imports: Vec<ImportRecord> = imports
             .iter()
             .map(|i| ImportRecord {
+                scope: None,
                 kind: "import".into(),
                 path: i.to_string(),
                 alias: String::new(),

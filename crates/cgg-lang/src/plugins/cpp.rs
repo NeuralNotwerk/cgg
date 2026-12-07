@@ -271,7 +271,11 @@ impl<'a> CppWalker<'a> {
                     let target =
                         self.text(*t).trim().trim_start_matches("::").to_string();
                     if !alias.is_empty() && !target.is_empty() {
+                        // Written in a function body or block, the alias
+                        // is in scope there only.
+                        let scope = super::import_scope(node, &["compound_statement"]);
                         self.facts.imports.push(ImportRecord {
+                            scope,
                             kind: "namespace-alias".into(),
                             path: target,
                             alias,
@@ -926,6 +930,7 @@ impl<'a> CppWalker<'a> {
             let path = raw.trim_matches('"').to_string();
             if !path.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "include".into(),
                     path,
                     alias: String::new(),
@@ -943,6 +948,7 @@ impl<'a> CppWalker<'a> {
             let path = self.text(path_node).trim_matches(['<', '>']).to_string();
             if !path.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "system-include".into(),
                     path,
                     alias: String::new(),

@@ -1226,6 +1226,7 @@ mod tests {
         f.imports = imports
             .iter()
             .map(|(k, p, a)| cgg_core::ImportRecord {
+                scope: None,
                 kind: (*k).into(),
                 path: (*p).into(),
                 alias: (*a).into(),

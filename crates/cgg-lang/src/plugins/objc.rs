@@ -239,6 +239,7 @@ impl<'a> ObjcWalker<'a> {
                     _ => "import",
                 };
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: kind.into(),
                     path: raw.to_string(),
                     alias: String::new(),

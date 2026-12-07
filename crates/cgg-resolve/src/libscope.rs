@@ -86,13 +86,58 @@ struct ScalaType<'a> {
 }
 
 /// One Scala file's imports.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct ScalaImports {
     /// Name in scope → the path it imports (`Z` → `a.b.Y` for
     /// `import a.b.{Y => Z}`).
     exact: HashMap<String, String>,
     /// `import a.b._` / `a.b.*` prefixes.
     wild: Vec<String>,
+    /// Imports written in a block or a class body, by the span they are
+    /// in scope in (`ImportRecord::scope`); not in `exact` or `wild`.
+    scoped: Vec<((u32, u32), String)>,
+}
+
+impl ScalaImports {
+    /// The imports in scope at byte `site`: the file's, plus those of
+    /// the blocks and bodies around it.
+    fn at(&self, site: u32) -> std::borrow::Cow<'_, ScalaImports> {
+        let mut around = self
+            .scoped
+            .iter()
+            .filter(|((s, e), _)| *s <= site && site < *e)
+            .peekable();
+        if around.peek().is_none() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut im = ScalaImports {
+            exact: self.exact.clone(),
+            wild: self.wild.clone(),
+            scoped: Vec::new(),
+        };
+        for (_, path) in around {
+            scala_import(path, &mut im);
+        }
+        std::borrow::Cow::Owned(im)
+    }
+}
+
+/// An Elixir alias's module with the span it is scoped to (`None`: the file).
+type ScopedAlias = (Option<(u32, u32)>, String);
+
+/// The module an Elixir alias names at byte `site`: the one scoped most
+/// narrowly around it, else the file's (the last written).
+fn visible_alias(v: &[ScopedAlias], site: u32) -> Option<&String> {
+    v.iter()
+        .enumerate()
+        .filter(|(_, (scope, _))| scope.is_none_or(|(s, e)| s <= site && site < e))
+        .min_by_key(|(n, (scope, _))| {
+            (
+                scope.map_or(u32::MAX, |(s, e)| e - s),
+                std::cmp::Reverse(*n),
+            )
+        })
+        .map(|(_, (_, m))| m)
 }
 
 /// A Scala base name resolved to types, and whether only a by-name
@@ -118,6 +163,19 @@ enum ZigBind {
     Alias(String),
     /// `@import("x").a.b`: members of an imported file.
     ImportMember(String, String),
+}
+
+impl ZigBind {
+    fn same_as(&self, other: &ZigBind) -> bool {
+        match (self, other) {
+            (ZigBind::Import(a), ZigBind::Import(b))
+            | (ZigBind::Alias(a), ZigBind::Alias(b)) => a == b,
+            (ZigBind::ImportMember(a, m), ZigBind::ImportMember(b, n)) => {
+                a == b && m == n
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A library's exported namespace: name → the callables it denotes.
@@ -200,7 +258,9 @@ pub(crate) struct LibIndex<'a> {
     /// `C` nested in `A.B`).
     ex_scopes: HashSet<String>,
     /// Elixir: file → `alias` name → full module.
-    ex_aliases: HashMap<FileId, HashMap<String, String>>,
+    /// Per file, alias → the modules it names, each with the span it is
+    /// scoped to (`None`: the whole file; see `ImportRecord::scope`).
+    ex_aliases: HashMap<FileId, HashMap<String, Vec<ScopedAlias>>>,
     /// Elixir: module → modules its file `use`s.
     ex_uses: HashMap<String, Vec<String>>,
     /// Erlang: `(module, function)` → its definitions, and every module,
@@ -753,7 +813,10 @@ impl<'a> LibIndex<'a> {
             }
             let mut im = ScalaImports::default();
             for imp in f.imports.iter().filter(|i| i.kind == "import") {
-                scala_import(&imp.path, &mut im);
+                match imp.scope {
+                    Some(span) => im.scoped.push((span, imp.path.clone())),
+                    None => scala_import(&imp.path, &mut im),
+                }
             }
             self.scala_imports.insert(f.file, im);
         }
@@ -957,7 +1020,7 @@ impl<'a> LibIndex<'a> {
         // Not a member: a name an explicit import brings in from outside
         // the tree (`import org.json4s.JsonMethods.{render}`) is the
         // dependency's.
-        let im = self.scala_imports.get(&file)?;
+        let im = self.scala_imports.get(&file)?.at(r.site_byte);
         let target = im.exact.get(&r.name)?;
         let (owner, _) = target.rsplit_once('.')?;
         let pkg = here.first().map_or("", |&i| self.scala_types[i].package);
@@ -1063,7 +1126,9 @@ impl<'a> LibIndex<'a> {
                         self.ex_aliases
                             .entry(f.file)
                             .or_default()
-                            .insert(imp.alias.clone(), imp.path.clone());
+                            .entry(imp.alias.clone())
+                            .or_default()
+                            .push((imp.scope, imp.path.clone()));
                     }
                     "use" => {
                         let m = imp.path.split(',').next().unwrap_or("").trim();
@@ -1229,6 +1294,7 @@ impl<'a> LibIndex<'a> {
             .ex_aliases
             .get(&caller_file)
             .and_then(|a| a.get(head))
+            .and_then(|v| visible_alias(v, r.site_byte))
             .map(|m| with_rest(m));
         let nested = || {
             let owner = caller_qn?.rsplit_once("::")?.0;
@@ -1456,8 +1522,40 @@ impl<'a> LibIndex<'a> {
                 }
             }
             let mut binds: HashMap<String, ZigBind> = HashMap::new();
+            // Names bound inside a function (`ImportRecord::scope`). Zig
+            // allows no shadowing and no use of an undeclared name, so a
+            // use of such a name outside its block can only be another
+            // block's binding of it: one that every block binds alike is
+            // followed file-wide, one bound differently is not followed
+            // at all, and a file-level binding of the name wins.
+            let mut scoped: Vec<(String, ZigBind)> = Vec::new();
+            let mut conflicting: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             for imp in &f.imports {
                 let name = imp.alias.trim();
+                if imp.scope.is_some() {
+                    let bind = match imp.kind.as_str() {
+                        "import" if !name.is_empty() => {
+                            Some(ZigBind::Import(imp.path.trim().into()))
+                        }
+                        "import-member" if !name.is_empty() => {
+                            imp.path.trim().split_once('#').map(|(s, m)| {
+                                ZigBind::ImportMember(s.to_string(), m.to_string())
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(bind) = bind {
+                        match scoped.iter().find(|(n, _)| n == name) {
+                            Some((_, prev)) if !prev.same_as(&bind) => {
+                                conflicting.insert(name.to_string());
+                            }
+                            Some(_) => {}
+                            None => scoped.push((name.to_string(), bind)),
+                        }
+                    }
+                    continue;
+                }
                 match imp.kind.as_str() {
                     "import" if !name.is_empty() => {
                         binds.insert(
@@ -1492,6 +1590,11 @@ impl<'a> LibIndex<'a> {
                         }
                     }
                     _ => {}
+                }
+            }
+            for (name, bind) in scoped {
+                if !conflicting.contains(&name) {
+                    binds.entry(name).or_insert(bind);
                 }
             }
             self.zig_binds.insert(f.file, binds);

@@ -4607,6 +4607,7 @@ mod tests {
     fn facts_with_import(lang: &str, path: &str, import: &str) -> FileFacts {
         let mut f = FileFacts::new(FileId::new(0), PathBuf::from(path), lang);
         f.imports.push(ImportRecord {
+            scope: None,
             kind: "import".into(),
             path: import.into(),
             alias: String::new(),
@@ -4745,6 +4746,7 @@ mod tests {
     fn mock_decorators_are_found_through_every_import_form() {
         let mut f = FileFacts::new(FileId::new(0), PathBuf::from("tests/t.py"), "python");
         let imp = |kind: &str, path: &str, alias: &str| ImportRecord {
+            scope: None,
             kind: kind.into(),
             path: path.into(),
             alias: alias.into(),
@@ -6036,6 +6038,7 @@ mod tests {
     ) -> FileFacts {
         let mut f = FileFacts::new(FileId::new(file), PathBuf::from(path), "python");
         f.imports.push(ImportRecord {
+            scope: None,
             kind: kind.into(),
             path: module.into(),
             alias: names.into(),
@@ -6176,6 +6179,7 @@ mod tests {
         let mut a = reg(0, "search");
         a.references[0].name = "search".into();
         a.imports.push(ImportRecord {
+            scope: None,
             kind: "from-import".into(),
             path: "ai".into(),
             alias: "tool".into(),
@@ -6185,6 +6189,7 @@ mod tests {
         let mut b = reg(1, "lookup");
         b.references[0].name = "lookup".into();
         b.imports.push(ImportRecord {
+            scope: None,
             kind: "from-import".into(),
             path: "otherlib".into(),
             alias: "tool".into(),
@@ -6194,6 +6199,7 @@ mod tests {
         let mut c = reg(2, "fetch");
         c.references[0].name = "fetch".into();
         c.imports.push(ImportRecord {
+            scope: None,
             kind: "from-import".into(),
             path: "@/lib/ai".into(),
             alias: "tool".into(),
@@ -6203,6 +6209,7 @@ mod tests {
         let mut lib =
             FileFacts::new(FileId::new(3), PathBuf::from("src/lib/ai.ts"), "typescript");
         lib.imports.push(ImportRecord {
+            scope: None,
             kind: "re-export".into(),
             path: "ai".into(),
             alias: "tool".into(),
@@ -6474,6 +6481,7 @@ mod tests {
         let mut f = FileFacts::new(FileId::new(file), PathBuf::from(path), "kotlin");
         for i in imports {
             f.imports.push(ImportRecord {
+                scope: None,
                 kind: "import".into(),
                 path: (*i).into(),
                 alias: String::new(),

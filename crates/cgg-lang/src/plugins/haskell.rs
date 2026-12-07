@@ -159,6 +159,7 @@ impl<'a> HaskellWalker<'a> {
 
         if !module_name.is_empty() {
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: if qualified {
                     "import qualified"
                 } else {

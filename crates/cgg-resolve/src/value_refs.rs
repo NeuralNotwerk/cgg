@@ -817,6 +817,7 @@ mod tests {
             vec![vref("start", ""), vref("shutdown", "")],
         );
         a.imports.push(cgg_core::ImportRecord {
+            scope: None,
             kind: "include".into(),
             path: "b.h".into(),
             alias: String::new(),
@@ -860,6 +861,7 @@ mod tests {
             };
             let mut a = mk(1, "src/a.c", &[], vec![vref("Handle", "")]);
             a.imports.push(cgg_core::ImportRecord {
+                scope: None,
                 kind: "include".into(),
                 path: "types.h".into(),
                 alias: String::new(),

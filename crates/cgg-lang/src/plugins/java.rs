@@ -560,6 +560,7 @@ impl<'a> JavaWalker<'a> {
                 path.rsplit('.').next().unwrap_or("").to_string()
             };
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: "from-import".into(),
                 path,
                 alias,
@@ -569,6 +570,7 @@ impl<'a> JavaWalker<'a> {
         } else {
             let alias = path.rsplit('.').next().unwrap_or("").to_string();
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: "import".into(),
                 path,
                 alias,

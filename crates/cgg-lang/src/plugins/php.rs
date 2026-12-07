@@ -294,6 +294,7 @@ impl<'a> PhpWalker<'a> {
                     let path = self.text(arg).trim().to_string();
                     if !path.is_empty() && path.len() <= 400 {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "php-require".into(),
                             path,
                             alias: String::new(),
@@ -428,6 +429,7 @@ impl<'a> PhpWalker<'a> {
                 continue;
             }
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: kind.into(),
                 path,
                 alias,
@@ -466,6 +468,7 @@ impl<'a> PhpWalker<'a> {
                     .to_string();
                 if !path.is_empty() {
                     self.facts.imports.push(ImportRecord {
+                        scope: None,
                         kind: func.clone(),
                         path,
                         alias: String::new(),

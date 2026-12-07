@@ -642,6 +642,7 @@ impl<'a> Walker<'a> {
 
         let kind = if is_static { "using-static" } else { "using" };
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: kind.into(),
             path,
             alias,

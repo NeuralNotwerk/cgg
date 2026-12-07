@@ -97,6 +97,7 @@ impl<'a> FsharpWalker<'a> {
             return false;
         }
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "module-abbrev".into(),
             path,
             alias,
@@ -192,6 +193,7 @@ impl<'a> FsharpWalker<'a> {
                     let path = self.text(li).to_string();
                     if !path.is_empty() {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "open".into(),
                             path,
                             alias: String::new(),

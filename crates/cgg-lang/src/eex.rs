@@ -450,6 +450,7 @@ pub fn settle_views(facts: &mut [&mut cgg_core::FileFacts]) {
         let mut add: Vec<ImportRecord> = Vec::new();
         for owner in owner_modules(&path_str(&f.path), &modules) {
             add.push(ImportRecord {
+                scope: None,
                 kind: "import".into(),
                 path: owner.clone(),
                 alias: String::new(),
@@ -475,6 +476,9 @@ pub fn settle_views(facts: &mut [&mut cgg_core::FileFacts]) {
         for mut r in add {
             r.site_line = 1;
             r.site_byte = 0;
+            // A template sees the module's imports throughout; the span
+            // of one scoped in the module's file means nothing here.
+            r.scope = None;
             if !facts[i]
                 .imports
                 .iter()

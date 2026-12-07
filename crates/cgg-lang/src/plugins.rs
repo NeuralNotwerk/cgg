@@ -78,6 +78,24 @@ use crate::PluginRegistry;
 /// How many arguments an argument-list node passes: its named children,
 /// comments aside. For [`cgg_core::RefRecord::arity`], in languages that
 /// overload by parameter count.
+/// The byte span of the nearest ancestor of `node` whose kind is one of
+/// `kinds`: the function body or block an import written there is scoped
+/// to ([`cgg_core::ImportRecord::scope`]). `None` when there is none, an
+/// import at module level.
+pub(crate) fn import_scope(
+    node: tree_sitter::Node,
+    kinds: &[&str],
+) -> Option<(u32, u32)> {
+    let mut cur = node.parent();
+    while let Some(n) = cur {
+        if kinds.contains(&n.kind()) {
+            return Some((n.start_byte() as u32, n.end_byte() as u32));
+        }
+        cur = n.parent();
+    }
+    None
+}
+
 pub(crate) fn arg_count(args: tree_sitter::Node) -> u32 {
     let mut c = args.walk();
     args.named_children(&mut c)

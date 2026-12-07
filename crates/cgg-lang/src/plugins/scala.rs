@@ -137,6 +137,7 @@ impl<'a> ScalaWalker<'a> {
                     // `package a.b` then `package c`: the rest of the file.
                     None => {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "scala-package".into(),
                             path: joined.clone(),
                             alias: String::new(),
@@ -499,7 +500,20 @@ impl<'a> ScalaWalker<'a> {
         if path.is_empty() {
             return;
         }
+        // An import in a block or a class, object or trait body is in
+        // scope there only; one at the top of the file (or of a
+        // `package p` clause) is the whole file's.
+        let scope = super::import_scope(
+            node,
+            &[
+                "block",
+                "indented_block",
+                "template_body",
+                "with_template_body",
+            ],
+        );
         self.facts.imports.push(ImportRecord {
+            scope,
             kind: "import".into(),
             path,
             alias: String::new(),

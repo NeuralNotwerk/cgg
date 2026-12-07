@@ -1025,7 +1025,10 @@ impl<'a> Walker<'a> {
         let text = self.text(node).trim().to_string();
         let (kind, path, alias) = parse_import(&text);
         let site_line = (node.start_position().row as u32) + 1;
+        // An import inside a `def` binds its names in that function only.
+        let scope = super::import_scope(node, &["function_definition"]);
         self.facts.imports.push(ImportRecord {
+            scope,
             kind,
             path,
             alias,

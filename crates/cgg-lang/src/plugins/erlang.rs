@@ -80,6 +80,7 @@ impl<'a> ErlangWalker<'a> {
                     let path = self.text(file).trim_matches('"').to_string();
                     if !path.is_empty() {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: if node.kind() == "pp_include_lib" {
                                 "include_lib"
                             } else {
@@ -191,6 +192,7 @@ impl<'a> ErlangWalker<'a> {
         }
         if !module_name.is_empty() {
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: "import".to_string(),
                 path: module_name,
                 alias: String::new(),
@@ -216,6 +218,7 @@ impl<'a> ErlangWalker<'a> {
                     continue;
                 }
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "behaviour".to_string(),
                     path: name,
                     alias: String::new(),

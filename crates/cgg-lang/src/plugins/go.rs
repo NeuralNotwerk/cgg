@@ -73,6 +73,7 @@ impl LanguagePlugin for GoPlugin {
         // Synthetic marker so cross-file / other resolvers know the
         // file's package namespace without re-parsing.
         facts.imports.push(ImportRecord {
+            scope: None,
             kind: "package-root".into(),
             path: pkg.clone(),
             alias: String::new(),
@@ -101,6 +102,7 @@ impl LanguagePlugin for GoPlugin {
         // lives, not something it depends on.
         if let Some(p) = package_path {
             out.imports.push(ImportRecord {
+                scope: None,
                 kind: "package-path".into(),
                 path: String::new(),
                 alias: p,
@@ -641,6 +643,7 @@ impl<'a> Walker<'a> {
 
         let site_line = (spec.start_position().row as u32) + 1;
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "import".into(),
             path,
             alias,

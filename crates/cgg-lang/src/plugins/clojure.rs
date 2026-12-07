@@ -388,6 +388,7 @@ impl<'a> ClojureWalker<'a> {
                 if !path.is_empty() {
                     for name in refer_names {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "refer".into(),
                             path: path.clone(),
                             alias: name,
@@ -397,6 +398,7 @@ impl<'a> ClojureWalker<'a> {
                     }
                     if refers_all {
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: "refer-all".into(),
                             path: path.clone(),
                             alias: String::new(),
@@ -419,6 +421,7 @@ impl<'a> ClojureWalker<'a> {
             self.aliases.push((alias.clone(), path.clone()));
         }
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: kind.into(),
             path,
             alias,
@@ -524,6 +527,7 @@ impl<'a> ClojureWalker<'a> {
             for n in items.iter().skip(1).filter(|n| n.kind() == "sym_lit") {
                 let name = self.sym_parts(*n).1.to_string();
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: REEXPORT.into(),
                     path: format!("{src_ns}/{name}"),
                     alias: self.qn(&name),

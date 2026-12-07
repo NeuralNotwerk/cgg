@@ -85,6 +85,7 @@ impl<'a> PerlWalker<'a> {
                             let name = self.text(child).to_string();
                             if !name.is_empty() {
                                 self.facts.imports.push(ImportRecord {
+                                    scope: None,
                                     kind: "perl-package".into(),
                                     path: name.clone(),
                                     alias: String::new(),
@@ -290,6 +291,7 @@ impl<'a> PerlWalker<'a> {
         // `use Mojo::Base 'Base'` names one base, its first argument.
         for (base, at) in found {
             self.facts.imports.push(ImportRecord {
+                scope: None,
                 kind: "perl-isa".into(),
                 path: base,
                 alias: pkg.clone(),
@@ -342,6 +344,7 @@ impl<'a> PerlWalker<'a> {
                     {
                         let alias = path.split("::").last().unwrap_or("").to_string();
                         self.facts.imports.push(ImportRecord {
+                            scope: None,
                             kind: if is_use {
                                 "use".into()
                             } else {
@@ -489,6 +492,7 @@ impl<'a> PerlWalker<'a> {
             return;
         }
         self.facts.imports.push(ImportRecord {
+            scope: None,
             kind: "perl-plugin".into(),
             path: path.to_string(),
             alias: String::new(),

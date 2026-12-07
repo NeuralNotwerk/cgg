@@ -146,6 +146,7 @@ impl<'a> StarlarkWalker<'a> {
                     .to_string();
                 if !path.is_empty() {
                     self.facts.imports.push(ImportRecord {
+                        scope: None,
                         kind: "load".into(),
                         path,
                         alias: String::new(),

@@ -371,6 +371,7 @@ impl<'a> CWalker<'a> {
             let path = raw.trim_matches('"').to_string();
             if !path.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "include".into(),
                     path,
                     alias: String::new(),
@@ -390,6 +391,7 @@ impl<'a> CWalker<'a> {
             let path = self.text(path_node).trim_matches(['<', '>']).to_string();
             if !path.is_empty() {
                 self.facts.imports.push(ImportRecord {
+                    scope: None,
                     kind: "system-include".into(),
                     path,
                     alias: String::new(),
