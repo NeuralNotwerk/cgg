@@ -77,6 +77,9 @@ struct FileNames {
     /// Python: the module prefix every qualified name in the file starts
     /// with (`shape.`).
     qn_prefix: String,
+    /// C#: the file-scoped namespace (`namespace A.B;`), which the
+    /// plugin's qualified names leave out.
+    file_namespace: String,
     /// The namespaces the file declares (Java/Kotlin/C# `packages`, the
     /// Scala package, the PHP namespace), dotted.
     namespaces: Vec<String>,
@@ -115,6 +118,7 @@ impl FileNames {
             idx,
             path: f.path.to_string_lossy().replace('\\', "/"),
             qn_prefix: String::new(),
+            file_namespace: String::new(),
             namespaces: Vec::new(),
             singles: HashMap::new(),
             wildcards: Vec::new(),
@@ -123,6 +127,22 @@ impl FileNames {
         match f.language.as_str() {
             "java" | "kotlin" | "csharp" => {
                 names.namespaces = f.packages.iter().map(|p| dotted(p)).collect();
+                // A C# block namespace heads every qualified name in it; a
+                // file-scoped one heads none.
+                if let [ns] = names.namespaces.as_slice()
+                    && f.language == "csharp"
+                {
+                    let head = format!("{ns}.");
+                    let qualified = f
+                        .classes
+                        .iter()
+                        .map(|c| c.class_qn.as_str())
+                        .chain(f.definitions.iter().map(|d| d.qualified_name.as_str()))
+                        .any(|q| q.starts_with(&head));
+                    if !qualified {
+                        names.file_namespace = ns.clone();
+                    }
+                }
             }
             "python" => {
                 if let Some(m) = f.packages.first() {
@@ -357,6 +377,9 @@ fn owner_key(
                     }
                     _ => path,
                 },
+                "csharp" if !names.file_namespace.is_empty() => {
+                    format!("{}.{path}", names.file_namespace)
+                }
                 _ => path,
             }
         }
@@ -797,6 +820,7 @@ impl Ctx<'_> {
         owner: &str,
         ns: &str,
         written: &str,
+        strict_java: bool,
     ) -> Vec<String> {
         let stem = type_stem(written);
         if !crate::dispatch::is_inheritable_base(stem) {
@@ -819,9 +843,12 @@ impl Ctx<'_> {
             Res::Unresolved => {
                 // Java: a simple name nothing in view declares is a type
                 // outside the tree (`java.lang`, an on-demand import of a
-                // library package).
+                // library package). Not an anonymous class body's base: it
+                // may be a member type the enclosing anonymous class
+                // inherits (`new SurfaceProducer() {…}` inside
+                // `new TextureRegistry() {…}`), which is not read here.
                 let simple = !dotted(clean).contains('.');
-                if names.language == "java" && simple {
+                if strict_java && names.language == "java" && simple {
                     return Vec::new();
                 }
                 self.fallback(&names.language, clean)
@@ -887,9 +914,10 @@ impl QualifiedHierarchy {
         let mut def_keys: HashMap<(FileId, u32), String> = HashMap::new();
         let mut modules = ModuleIndex::default();
         let mut raws: Vec<RawBases> = Vec::new();
-        // (file, def start, owner key, namespace, file index, bases).
-        let mut method_raws: Vec<(FileId, u32, String, String, usize, Vec<String>)> =
-            Vec::new();
+        // (file, def start, owner key, namespace, file index, bases,
+        // whether the class record of the owner writes those bases).
+        type MethodRaw = (FileId, u32, String, String, usize, Vec<String>, bool);
+        let mut method_raws: Vec<MethodRaw> = Vec::new();
         let mut all_names: Vec<Option<FileNames>> = Vec::with_capacity(facts.len());
 
         for (idx, f) in facts.iter().enumerate() {
@@ -912,9 +940,11 @@ impl QualifiedHierarchy {
                 }
             };
             let exact = CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str());
+            let mut recorded: HashMap<String, &Vec<String>> = HashMap::new();
             for c in &f.classes {
                 if let Some(key) = owner_key(&names, &c.class_qn, None) {
                     declare(table, &key);
+                    recorded.insert(key.clone(), &c.base_types);
                     raws.push(RawBases {
                         language: f.language.clone(),
                         namespace: names.namespace_of(&key),
@@ -975,6 +1005,9 @@ impl QualifiedHierarchy {
                     None => names.namespace_of(&key),
                 };
                 if exact {
+                    // A body whose bases its owner's class record does not
+                    // write is an anonymous class's.
+                    let named = recorded.get(&key) == Some(&&d.base_types);
                     method_raws.push((
                         f.file,
                         d.start_byte,
@@ -982,6 +1015,7 @@ impl QualifiedHierarchy {
                         ns,
                         idx,
                         d.base_types.clone(),
+                        named,
                     ));
                 } else {
                     raws.push(RawBases {
@@ -1018,7 +1052,7 @@ impl QualifiedHierarchy {
                     .entry(r.key.clone())
                     .or_default();
                 for w in &r.written {
-                    for k in ctx.resolve(names, &r.key, &r.namespace, w) {
+                    for k in ctx.resolve(names, &r.key, &r.namespace, w, true) {
                         if !slot.contains(&k) {
                             slot.push(k);
                         }
@@ -1037,7 +1071,7 @@ impl QualifiedHierarchy {
             }
         }
         let mut method_bases: HashMap<(FileId, u32), Vec<String>> = HashMap::new();
-        for (file, start, key, ns, idx, written) in method_raws {
+        for (file, start, key, ns, idx, written, named) in method_raws {
             let Some(names) = all_names[idx].as_ref() else {
                 continue;
             };
@@ -1048,7 +1082,7 @@ impl QualifiedHierarchy {
             };
             let mut v: Vec<String> = Vec::new();
             for w in &written {
-                for k in ctx.resolve(names, &key, &ns, w) {
+                for k in ctx.resolve(names, &key, &ns, w, named) {
                     if !v.contains(&k) {
                         v.push(k);
                     }

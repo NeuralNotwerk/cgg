@@ -122,6 +122,16 @@ const ROWS: &[Row] = &[
                 "g/Arr.java",
                 "package g;\npublic class Arr extends Gen<double[]> {\n  void each(double[] in, int i) {}\n  void one(double in) {}\n}\n",
             ),
+            // An anonymous class body naming a member type its enclosing
+            // anonymous class inherits.
+            (
+                "r/Reg.java",
+                "package r;\npublic interface Reg {\n  interface Prod { int h(); }\n  Prod make();\n}\n",
+            ),
+            (
+                "u/UseReg.java",
+                "package u;\nimport r.Reg;\nclass UseReg {\n  Reg r = new Reg() {\n    public Reg.Prod make() {\n      return new Prod() {\n        public int h() { return 0; }\n      };\n    }\n  };\n}\n",
+            ),
         ],
         want: &[
             ("a/Shape.java:2", "a/Square.java:2"),
@@ -130,6 +140,7 @@ const ROWS: &[Row] = &[
             ("o/Outer.java:2", "q/Impl.java:3"),
             ("o/Base.java:2", "o/Sub.java:3"),
             ("g/Gen.java:3", "g/Arr.java:3"),
+            ("r/Reg.java:3", "u/UseReg.java:7"),
         ],
         not: &[
             ("a/Shape.java:2", "b/Circle.java:2"),
@@ -221,6 +232,19 @@ const ROWS: &[Row] = &[
                 "D.cs",
                 "namespace B.Inner {\npublic class Nested : Shape { public void Draw() {} }\n}\n",
             ),
+            // File-scoped namespaces, which the qualified names leave out.
+            (
+                "E.cs",
+                "namespace E.Fs;\npublic interface IShape { void Draw(); }\n",
+            ),
+            (
+                "F.cs",
+                "namespace E.Fs.Sub;\npublic class Impl : IShape { public void Draw() {} }\n",
+            ),
+            (
+                "G.cs",
+                "namespace G;\npublic interface IShape { void Draw(); }\n",
+            ),
         ],
         want: &[
             ("A.cs:2", "A.cs:3"),
@@ -228,6 +252,7 @@ const ROWS: &[Row] = &[
             ("A.cs:2", "C.cs:3"),
             // An enclosing namespace's type.
             ("B.cs:2", "D.cs:2"),
+            ("E.cs:2", "F.cs:2"),
         ],
         not: &[
             ("A.cs:2", "B.cs:3"),
@@ -235,6 +260,7 @@ const ROWS: &[Row] = &[
             ("B.cs:2", "C.cs:3"),
             ("A.cs:2", "C.cs:4"),
             ("A.cs:2", "D.cs:2"),
+            ("G.cs:2", "F.cs:2"),
         ],
     },
     Row {
