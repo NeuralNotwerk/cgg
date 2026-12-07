@@ -1384,6 +1384,20 @@ impl<'a> ModuleIndex<'a> {
         Vec::new()
     }
 
+    /// Go: whether a walked directory is `vendor/<import path>`, the
+    /// place `go mod vendor` puts a dependency's package.
+    fn go_vendored(&self, path: &str) -> bool {
+        let mut want = vec!["vendor".to_string()];
+        want.extend(
+            path.split('/')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        );
+        want.last()
+            .and_then(|l| self.go_by_last_dir.get(l))
+            .is_some_and(|cands| cands.iter().any(|(dir, _)| dir.ends_with(&want)))
+    }
+
     /// The files a Lua `require` names: those whose module path (path
     /// segments, `init.lua` standing for its directory) ends with the
     /// module's dotted segments. Several copies (vendored, per-platform)
@@ -2162,11 +2176,15 @@ impl FileModules {
         let (segs, _) = parse_receiver(rh)?;
         // In module mode an import path no `go.mod` of the tree covers is
         // a dependency (`reflect`), even when a directory shares its name.
+        // A package the run walked under `vendor/<import path>` is the
+        // tree's own copy of that dependency (`go mod vendor` writes no
+        // `go.mod` there), so the import binds to it.
         if !ix.go_by_path.contains_key(path.as_str())
             && self.go_has_module
             && !ix.go_modules.iter().any(|m| {
                 path == m || path.strip_prefix(m).is_some_and(|r| r.starts_with('/'))
             })
+            && !ix.go_vendored(path)
         {
             return Some(Scoped::External(path.clone()));
         }
