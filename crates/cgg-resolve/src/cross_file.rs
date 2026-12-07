@@ -1610,12 +1610,10 @@ pub fn resolve(
     // verifying the full suffix, which is a handful of candidates rather
     // than the corpus.
     let mut include_by_exact: HashMap<&std::path::Path, &FileFacts> = HashMap::new();
-    let mut include_by_last: HashMap<&std::ffi::OsStr, Vec<&FileFacts>> = HashMap::new();
+    let mut include_by_last = IncludeByLast::default();
     for f in facts {
         include_by_exact.entry(f.path.as_path()).or_insert(f);
-        if let Some(name) = f.path.file_name() {
-            include_by_last.entry(name).or_default().push(f);
-        }
+        include_by_last.add(f);
     }
     // No sort here on purpose. The comment above promises "lowest FileId
     // among the matches"; `facts` arrives in walk order and the loop
@@ -2398,7 +2396,7 @@ pub fn resolve(
             };
             let mut file_mods = crate::modules::FileModules::build(&modix, facts, &vocab);
             file_mods.includes = std::mem::take(&mut include_visited.visited);
-            file_mods.uncertain_includes = std::mem::take(&mut include_visited.uncertain);
+            file_mods.uncertain_includes = include_visited.take_uncertain();
 
             drop(_sp_imports);
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
@@ -3853,7 +3851,7 @@ fn collect_include_defs(
     include_path: &str,
     includer_facts: &FileFacts,
     include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
-    include_by_last: &HashMap<&std::ffi::OsStr, Vec<&FileFacts>>,
+    include_by_last: &IncludeByLast<'_>,
     direct_imports: &mut HashMap<String, Vec<String>>,
     depth: u8,
     // The best remaining depth each header has already been expanded
@@ -3917,19 +3915,21 @@ fn collect_include_defs(
     // only the few files sharing the include's last segment.
     //
     // The C family picks one suffix match the way a compiler's include
-    // path would: the include root nearest the includer (CodeQL's
-    // build-free C/C++ extractor ranks roots the same way,
-    // `infer_include_path`). Two roots equally near make the pick a
-    // guess, marked uncertain; a root an earlier include of this
-    // translation unit resolved under breaks the tie. Learned roots only
-    // break ties: cgg evaluates no `#if`, so an include inside `#ifdef
-    // _WIN32` would otherwise steer every later include of the unit to
-    // the Windows copy of a header.
+    // path would, nearest include root first ([`nearest_include_root`]:
+    // production before test and mock copies, a shared copy before one
+    // in another program's directory, an ancestor root before the rest).
+    // Only a sole match or a sole best ancestor root is certain; any
+    // other pick among several copies is a guess, marked uncertain. A
+    // root an earlier include of this translation unit resolved under
+    // breaks a tie. Learned roots only break ties: cgg evaluates no
+    // `#if`, so an include inside `#ifdef _WIN32` would otherwise steer
+    // every later include of the unit to the Windows copy of a header.
     //
     // Outside the C family (WS19) a suffix several files share is not
     // resolved to one of them: the include could name any, so each is
     // expanded and marked uncertain, and a binding into one is a guess.
     let c_family = cgg_core::same_family(&includer_facts.language, "c");
+    let mut guess = false;
     let targets: Vec<&FileFacts> = match include_by_exact.get(resolved.as_path()) {
         Some(f) => vec![*f],
         None => {
@@ -3965,17 +3965,17 @@ fn collect_include_defs(
             // fallback) names none of them in particular: the lowest-id one
             // is expanded, as before, but still uncertain.
             if c_family {
-                let Some((root, file, tied)) = nearest_include_root(
+                let Some((root, file, certain)) = nearest_include_root(
+                    includer_facts,
                     includer_dir,
                     suffix,
                     &matching,
                     &closure.learned_dirs,
+                    include_by_last,
                 ) else {
                     return;
                 };
-                if tied {
-                    closure.uncertain.insert(file.file);
-                }
+                guess = !certain;
                 if !closure.learned_dirs.iter().any(|d| d == root) {
                     closure.learned_dirs.push(root.to_path_buf());
                 }
@@ -3989,6 +3989,11 @@ fn collect_include_defs(
         }
     };
     let uncertain = targets.len() > 1;
+    // A C-family guess makes everything reached through it a guess too
+    // (`erl_nif.h` picked among copies, then the `erl_nif_api_funcs.h`
+    // beside it), unless a certain path reaches the same file.
+    let outer_guessing = closure.guessing;
+    closure.guessing |= guess;
     for target in targets {
         if uncertain {
             closure.uncertain.insert(target.file);
@@ -4002,6 +4007,7 @@ fn collect_include_defs(
             closure,
         );
     }
+    closure.guessing = outer_guessing;
 }
 
 /// The files a calling file's include-style imports reach (see
@@ -4011,30 +4017,139 @@ struct IncludeClosure {
     /// File → the best remaining depth it was expanded at.
     visited: HashMap<FileId, u8>,
     /// Files reached only through a path suffix several files share
-    /// (outside the C family), or, in it, through a suffix that two
-    /// include roots equally near the includer both hold.
+    /// (outside the C family), or, in it, through a suffix several
+    /// files hold where the pick was not a sole best ancestor root.
     uncertain: std::collections::HashSet<FileId>,
     /// C family: the include roots a suffix match resolved under, in the
     /// order they were learned. Between two roots equally near a later
     /// include, the learned one is picked, as under a compiler's `-I`.
     learned_dirs: Vec<std::path::PathBuf>,
+    /// C family: whether the include being expanded was reached through
+    /// an uncertain pick ([`nearest_include_root`]).
+    guessing: bool,
+    /// C family: files reached through an uncertain pick, and files
+    /// reached without one; [`IncludeClosure::take_uncertain`] makes the
+    /// first set minus the second uncertain.
+    guessed: std::collections::HashSet<FileId>,
+    certain: std::collections::HashSet<FileId>,
     /// Only the files are wanted ([`c_include_closures`]): no definition
     /// is collected.
     files_only: bool,
 }
 
+impl IncludeClosure {
+    /// The files a binding into is a guess: those [`Self::uncertain`]
+    /// names, and those reached only through an uncertain C-family pick.
+    fn take_uncertain(&mut self) -> std::collections::HashSet<FileId> {
+        let mut out = std::mem::take(&mut self.uncertain);
+        out.extend(self.guessed.difference(&self.certain).copied());
+        out
+    }
+}
+
+/// The files of a run bucketed by last path segment, for the `#include`
+/// suffix fallback, plus the directories that hold a C-family program's
+/// own sources (a non-header file defining `main`).
+#[derive(Default)]
+pub(crate) struct IncludeByLast<'a> {
+    by_last: HashMap<&'a std::ffi::OsStr, Vec<&'a FileFacts>>,
+    program_dirs: std::collections::HashSet<&'a std::path::Path>,
+}
+
+impl<'a> IncludeByLast<'a> {
+    /// Index `f`, in walk order (see the bucket-order note where the
+    /// index is built).
+    fn add(&mut self, f: &'a FileFacts) {
+        if let Some(name) = f.path.file_name() {
+            self.by_last.entry(name).or_default().push(f);
+        }
+        if cgg_core::same_family(&f.language, "c")
+            && !is_c_header(&f.path)
+            && f.definitions.iter().any(|d| {
+                d.variant == cgg_core::DefVariant::FreeFunction
+                    && matches!(
+                        d.simple_name.as_str(),
+                        "main" | "wmain" | "WinMain" | "wWinMain"
+                    )
+            })
+            && let Some(dir) = f.path.parent()
+        {
+            self.program_dirs.insert(dir);
+        }
+    }
+
+    fn get(&self, last: &std::ffi::OsStr) -> Option<&Vec<&'a FileFacts>> {
+        self.by_last.get(last)
+    }
+}
+
+/// A C-family header by extension (`.h`, `.hpp`, `.cuh`, ...).
+fn is_c_header(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "h" | "hh" | "hpp" | "hxx" | "h++" | "inl" | "ipp" | "tpp" | "cuh"
+        )
+    })
+}
+
+/// Test or mock code by path: [`cgg_core::classify_test_file`], or a
+/// directory whose name has a `test`/`tests`/`unittest(s)`/`mock(s)` word
+/// (`unit_tests`, `mock_include`), the C conventions that classifier's
+/// generic directory list does not hold.
+fn is_test_like_path(path: &std::path::Path, language: &str) -> bool {
+    if cgg_core::classify_test_file(path, language).is_some() {
+        return true;
+    }
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    dir.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .split(['_', '-', '.'])
+            .any(|w| {
+                matches!(
+                    w.to_ascii_lowercase().as_str(),
+                    "test" | "tests" | "unittest" | "unittests" | "mock" | "mocks"
+                )
+            })
+    })
+}
+
 /// Of the files a C-family `#include` suffix matched, the one under the
-/// include root nearest `includer_dir`, with that root and whether
-/// another root was as near. A root is the match's path with the suffix
-/// taken off (`lib/include` for `foo/a.h` at `lib/include/foo/a.h`);
-/// nearness is the (directories climbed, directories descended) pair from
-/// the includer's directory. Among equally near roots one in `learned`
-/// wins, then the lowest path. `None` when nothing matched.
+/// best include root for `includer`, with that root and whether the pick
+/// is certain. A root is the match's path with the suffix taken off
+/// (`lib/include` for `foo/a.h` at `lib/include/foo/a.h`). Roots rank, in
+/// order:
+///
+/// 1. a copy outside test and mock code first ([`is_test_like_path`],
+///    read below the directory the includer and every match share): a
+///    unit test's `mock_include/utils.h` is never the production
+///    `utils.h`, nor one test's data another test's header. Only test
+///    code keeps its own mocks, those below its directory or under an
+///    ancestor root;
+/// 2. from a program's own source directory (one holding a `main`), a
+///    copy outside another program's directory first: a sibling sample's
+///    private copy of a shared header is not what the others include;
+/// 3. an ancestor of the includer's directory (an `-I` at a project root:
+///    `bar.hpp` from `include/modules` is `include/bar.hpp`, not
+///    `include/modules/sway/bar.hpp`) first, the nearest one first;
+/// 4. the (directories climbed, directories descended) pair from the
+///    includer's directory, smaller first (CodeQL's build-free C/C++
+///    extractor ranks roots the same way, `infer_include_path`);
+/// 5. a root in `learned`, then the lowest path.
+///
+/// Only one match, or a sole best ancestor root, is certain: a pick among
+/// several copies by any other rule is a guess, never `high`. `None` when
+/// nothing matched.
 fn nearest_include_root<'f>(
+    includer: &FileFacts,
     includer_dir: &std::path::Path,
     suffix: &std::path::Path,
     matching: &[&'f FileFacts],
     learned: &[std::path::PathBuf],
+    index: &IncludeByLast<'_>,
 ) -> Option<(&'f std::path::Path, &'f FileFacts, bool)> {
     let depth = suffix.components().count();
     let distance = |root: &std::path::Path| {
@@ -4048,12 +4163,54 @@ fn nearest_include_root<'f>(
             root.components().count() - common,
         )
     };
-    let mut ranked: Vec<((usize, usize), bool, &std::path::Path, &FileFacts)> = matching
+    // Test-ness is read below the directory the includer and every match
+    // share, so nothing above the tree (a checkout under `/src/tests/`)
+    // makes all of them look like test code.
+    let base: std::path::PathBuf = {
+        let mut base: Vec<std::path::Component<'_>> = includer_dir.components().collect();
+        for f in matching {
+            let shared = f.path.parent().map_or(0, |d| {
+                d.components()
+                    .zip(base.iter())
+                    .take_while(|(a, b)| a == *b)
+                    .count()
+            });
+            base.truncate(shared);
+        }
+        base.iter().collect()
+    };
+    let test_like = |f: &FileFacts| {
+        is_test_like_path(f.path.strip_prefix(&base).unwrap_or(&f.path), &f.language)
+    };
+    let production = matching.len() > 1 && !test_like(includer);
+    // One program's sources never include another program's private
+    // headers; a library directory with a stray `main` stays eligible
+    // for code that is not a program directory itself.
+    let from_program = matching.len() > 1 && index.program_dirs.contains(includer_dir);
+    // (test penalty, program penalty, not an ancestor, distance).
+    type Rank = (bool, bool, bool, (usize, usize));
+    let mut ranked: Vec<(Rank, bool, &std::path::Path, &FileFacts)> = matching
         .iter()
         .filter_map(|f| {
             let root = f.path.ancestors().nth(depth)?;
+            let (climbed, descended) = distance(root);
+            // A test's own mocks (below its directory, or under an
+            // ancestor) stand in for production headers; another test's
+            // data never does.
+            let own_mock = !production && (climbed == 0 || descended == 0);
+            let test = matching.len() > 1 && !own_mock && test_like(f);
+            let program = from_program
+                && descended > 0
+                && f.path
+                    .parent()
+                    .is_some_and(|d| index.program_dirs.contains(d));
             let unlearned = !learned.iter().any(|d| d == root);
-            Some((distance(root), unlearned, root, *f))
+            Some((
+                (test, program, descended > 0, (climbed, descended)),
+                unlearned,
+                root,
+                *f,
+            ))
         })
         .collect();
     ranked.sort_unstable_by(|a, b| {
@@ -4063,7 +4220,8 @@ fn nearest_include_root<'f>(
     });
     let (best, _, root, file) = *ranked.first()?;
     let tied = ranked.get(1).is_some_and(|next| next.0 == best);
-    Some((root, file, tied))
+    let certain = ranked.len() == 1 || (!tied && !best.2);
+    Some((root, file, certain))
 }
 
 /// Per C-family file (C, C++, Objective-C) that `want` selects: the files
@@ -4074,12 +4232,10 @@ pub(crate) fn c_include_closures(
     want: &dyn Fn(&FileFacts) -> bool,
 ) -> HashMap<FileId, Vec<FileId>> {
     let mut include_by_exact: HashMap<&std::path::Path, &FileFacts> = HashMap::new();
-    let mut include_by_last: HashMap<&std::ffi::OsStr, Vec<&FileFacts>> = HashMap::new();
+    let mut include_by_last = IncludeByLast::default();
     for f in facts {
         include_by_exact.entry(f.path.as_path()).or_insert(f);
-        if let Some(name) = f.path.file_name() {
-            include_by_last.entry(name).or_default().push(f);
-        }
+        include_by_last.add(f);
     }
     let mut out = HashMap::new();
     let mut scratch: HashMap<String, Vec<String>> = HashMap::new();
@@ -4121,15 +4277,23 @@ pub(crate) fn c_include_closures(
 fn expand_include(
     target: &FileFacts,
     include_by_exact: &HashMap<&std::path::Path, &FileFacts>,
-    include_by_last: &HashMap<&std::ffi::OsStr, Vec<&FileFacts>>,
+    include_by_last: &IncludeByLast<'_>,
     direct_imports: &mut HashMap<String, Vec<String>>,
     depth: u8,
     closure: &mut IncludeClosure,
 ) {
     // Expand a header again only when this path has more budget left
     // than the one that reached it first.
+    // A file first reached through a guess is walked again when a
+    // certain path reaches it, so what it includes is certain too.
+    let promoted = !closure.guessing
+        && closure.certain.insert(target.file)
+        && closure.guessed.contains(&target.file);
+    if closure.guessing {
+        closure.guessed.insert(target.file);
+    }
     match closure.visited.get(&target.file) {
-        Some(&best) if best >= depth => return,
+        Some(&best) if best >= depth && !promoted => return,
         _ => {
             closure.visited.insert(target.file, depth);
         }

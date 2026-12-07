@@ -4579,8 +4579,9 @@ fn callee_files(root: &Path, caller: &str) -> Vec<(String, String)> {
 fn c_suffix_include_picks_the_include_root_nearest_the_includer() {
     // `#include "util.h"` from `proj/src` matches no file beside it; two
     // headers end in `util.h`. The decoy sorts first, but `proj/include`
-    // is one directory up and over, `aaa/include` two: the nearer wins,
-    // and with no tie the binding is certain.
+    // is one directory up and over, `aaa/include` two: the nearer wins.
+    // Neither root is an ancestor of the includer, so the pick between
+    // two copies is still a guess, never `high`.
     let tmp = TempDir::new().unwrap();
     write(
         tmp.path(),
@@ -4600,7 +4601,151 @@ fn c_suffix_include_picks_the_include_root_nearest_the_includer() {
     let targets = callee_files(tmp.path(), "run");
     assert_eq!(targets.len(), 1, "{targets:?}");
     assert!(targets[0].0.ends_with("proj/include/util.h"), "{targets:?}");
+    assert_eq!(targets[0].1, "medium", "{targets:?}");
+}
+
+#[test]
+fn c_suffix_include_prefers_an_ancestor_root_to_a_nearer_subdirectory() {
+    // `bar.h` from `include/modules/k.h` is the project's
+    // `include/bar.h` (an `-I include`), not `include/modules/sway/bar.h`,
+    // which sits nearer but below the includer: that copy pulls in
+    // another module's `open`, which must not capture libc's. A sole
+    // best ancestor root is certain.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "include/bar.h",
+        b"int bar(void) { return 1; }\n",
+    );
+    write(
+        tmp.path(),
+        "include/modules/sway/bar.h",
+        b"int bar(void) { return 2; }\nint open(const char *p, int f) { return 0; }\n",
+    );
+    write(tmp.path(), "include/modules/k.h", b"#include \"bar.h\"\n");
+    write(
+        tmp.path(),
+        "src/k.c",
+        b"#include \"modules/k.h\"\nint run(void) { return bar() + open(\"x\", 0); }\n",
+    );
+    let targets = callee_files(tmp.path(), "run");
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert!(targets[0].0.ends_with("include/bar.h"), "{targets:?}");
+    assert!(!targets[0].0.contains("sway"), "{targets:?}");
     assert_eq!(targets[0].1, "high", "{targets:?}");
+}
+
+#[test]
+fn c_suffix_include_skips_a_sibling_programs_private_copy() {
+    // Each sample is its own program; `a` keeps a private copy of the
+    // shared `common/helper.h` beside its `main`. Sample `b`, a program
+    // too, includes the shared one, though `a`'s directory is nearer.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "common/helper.h",
+        b"int help(void) { return 1; }\n",
+    );
+    write(
+        tmp.path(),
+        "samples/a/helper.h",
+        b"int help(void) { return 2; }\n",
+    );
+    write(
+        tmp.path(),
+        "samples/a/a.c",
+        b"#include \"helper.h\"\nint main(void) { return help(); }\n",
+    );
+    write(
+        tmp.path(),
+        "samples/b/b.c",
+        b"#include \"helper.h\"\nint run(void) { return help(); }\nint main(void) { return run(); }\n",
+    );
+    let targets = callee_files(tmp.path(), "run");
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert!(targets[0].0.ends_with("common/helper.h"), "{targets:?}");
+    assert_ne!(targets[0].1, "high", "{targets:?}");
+}
+
+#[test]
+fn c_suffix_include_from_production_skips_a_unit_test_mock() {
+    // A unit test's `mock_include/utils.h` sits below the production
+    // source; production code includes the library's `utils.h`.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib/include/utils.h",
+        b"int util(void) { return 1; }\n",
+    );
+    write(
+        tmp.path(),
+        "app/src/cam/unit_tests/cam/mock_include/utils.h",
+        b"int util(void) { return 2; }\n",
+    );
+    write(
+        tmp.path(),
+        "app/src/cam/cam.c",
+        b"#include \"utils.h\"\nint run(void) { return util(); }\n",
+    );
+    let targets = callee_files(tmp.path(), "run");
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert!(targets[0].0.ends_with("lib/include/utils.h"), "{targets:?}");
+    assert_ne!(targets[0].1, "high", "{targets:?}");
+}
+
+#[test]
+fn c_suffix_include_from_a_test_skips_another_tests_data() {
+    // `<api.h>` from one test's data directory is the product's header,
+    // not the frozen copy in a sibling test's data directory, though that
+    // one is nearer. A test keeps its own mocks only.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "emu/beam/api.h",
+        b"int api(void) { return 1; }\n",
+    );
+    write(
+        tmp.path(),
+        "emu/test/a_data/old/api.h",
+        b"int api(void) { return 2; }\n",
+    );
+    write(
+        tmp.path(),
+        "emu/test/b_data/b.c",
+        b"#include <api.h>\nint run(void) { return api(); }\n",
+    );
+    let targets = callee_files(tmp.path(), "run");
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert!(targets[0].0.ends_with("emu/beam/api.h"), "{targets:?}");
+    assert_ne!(targets[0].1, "high", "{targets:?}");
+}
+
+#[test]
+fn c_header_reached_through_an_uncertain_pick_is_uncertain() {
+    // `util.h` is a guess between two equally near copies; `impl.h`
+    // beside the picked copy is the only match from there, but the
+    // binding into it rests on the guess, so it is not `high`.
+    let tmp = TempDir::new().unwrap();
+    for dir in ["a", "b"] {
+        write(
+            tmp.path(),
+            &format!("{dir}/util.h"),
+            b"#include \"impl.h\"\n",
+        );
+        write(
+            tmp.path(),
+            &format!("{dir}/impl.h"),
+            b"int twice(int x) { return x + x; }\n",
+        );
+    }
+    write(
+        tmp.path(),
+        "src/main.c",
+        b"#include \"util.h\"\nint run(void) { return twice(3); }\n",
+    );
+    let targets = callee_files(tmp.path(), "run");
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert_ne!(targets[0].1, "high", "{targets:?}");
 }
 
 #[test]

@@ -1537,7 +1537,8 @@ pub(crate) struct FileModules {
     /// suffix several files share (`require 'helper'` with two
     /// `helper.rb`): the include could name any of them, so a binding
     /// into one is a guess, never `high`. The C family picks the nearest
-    /// include root and lands here only when two roots tie.
+    /// include root and lands here unless that pick was the only match
+    /// or a sole best ancestor root.
     pub(crate) uncertain_includes: HashSet<cgg_core::FileId>,
 }
 
