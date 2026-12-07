@@ -170,158 +170,15 @@ pub(crate) const CLASS_RECORDS_ARE_EXACT: &[&str] = &["java", "csharp"];
 /// whose edges only ever mark code live.
 pub(crate) struct ClassHierarchy {
     /// (language, class) -> bases, filtered of trivial roots, sorted.
-    /// Keyed by the bare class name: the form dead-code and the
-    /// non-Java inheritance languages use.
     bases: HashMap<(String, String), Vec<String>>,
     /// (language, class) for every class declared in the tree: a class
     /// record, or the owner of a method definition.
     declared: std::collections::HashSet<(String, String)>,
-    /// Java only: (language, package-qualified class) -> bases resolved
-    /// to package-qualified class names. A simple base is resolved
-    /// through the declaring file's package and imports; two unrelated
-    /// `Shape` hierarchies in different packages therefore stay apart.
-    java_bases: HashMap<(String, String), Vec<String>>,
-    /// Java anonymous-class methods: (file, def start byte) -> the
-    /// resolved base the anonymous body names. The enclosing class does
-    /// not have that base, so it cannot come from the class record.
-    java_anon_bases: HashMap<(cgg_core::ids::FileId, u32), Vec<String>>,
     /// Memoized [`ClassHierarchy::ancestors`]: dead-code asks for the same
     /// class's chain once per finding and per unresolved site.
     /// Keyed language → class, so a hit allocates nothing.
     #[allow(clippy::type_complexity)]
     memo: std::cell::RefCell<HashMap<String, HashMap<String, std::rc::Rc<Vec<String>>>>>,
-    /// Memoized [`ClassHierarchy::qualified_ancestors`], keyed like
-    /// `memo` on the package-qualified class.
-    #[allow(clippy::type_complexity)]
-    java_memo:
-        std::cell::RefCell<HashMap<String, HashMap<String, std::rc::Rc<Vec<String>>>>>,
-}
-
-/// The name context of one Java file, for resolving a base as written:
-/// its package and the single-type imports that can name one elsewhere.
-struct JavaNames {
-    package: String,
-    /// Simple name -> package-qualified type (`import a.b.C;` -> `C`).
-    imports: HashMap<String, String>,
-    /// Packages an on-demand import exposes (`import a.b.*;`).
-    wildcards: Vec<String>,
-}
-
-impl JavaNames {
-    fn of(f: &FileFacts) -> Self {
-        let package = f.packages.first().cloned().unwrap_or_default();
-        let mut imports = HashMap::new();
-        let mut wildcards = Vec::new();
-        for imp in &f.imports {
-            if imp.kind != "import" {
-                // `import static …` names members, not types.
-                continue;
-            }
-            let path = imp.path.trim();
-            match path.strip_suffix(".*") {
-                Some(pkg) if !pkg.is_empty() => wildcards.push(pkg.to_string()),
-                _ => {
-                    let alias = if imp.alias.is_empty() {
-                        path.rsplit('.').next().unwrap_or("").to_string()
-                    } else {
-                        imp.alias.clone()
-                    };
-                    if !alias.is_empty() && !path.is_empty() {
-                        imports.insert(alias, path.to_string());
-                    }
-                }
-            }
-        }
-        JavaNames {
-            package,
-            imports,
-            wildcards,
-        }
-    }
-}
-
-/// The package-qualified form of `qn` without type arguments or array
-/// brackets.
-fn clean_qualified(qn: &str) -> Option<String> {
-    let q = qn.split(['<', '[']).next().unwrap_or(qn).trim();
-    if q.is_empty() || !looks_like_type(type_stem(q)) {
-        return None;
-    }
-    Some(q.to_string())
-}
-
-/// Enclosing scopes of a qualified owner, longest first: `a.B.C` yields
-/// `a.B`, then `a`.
-fn enclosing_scopes(qn: &str) -> Vec<&str> {
-    let mut out: Vec<&str> = Vec::new();
-    for (i, _) in qn.match_indices('.').rev() {
-        out.push(&qn[..i]);
-    }
-    out
-}
-
-/// Resolve a Java base type as written in `owner`'s file.
-///
-/// Only forms whose meaning the source settles are resolved: a nested
-/// type of an enclosing scope, a single-type import, a type of the same
-/// package, or one of a sole on-demand import that declares it. An
-/// unqualified base naming nothing in view stays unresolved, so it
-/// cannot bind to a same-named class in an unrelated package.
-fn resolve_java_base(
-    name: &str,
-    owner: &str,
-    names: &JavaNames,
-    declared: &std::collections::HashSet<String>,
-) -> Option<String> {
-    let raw = name.split(['<', '[']).next().unwrap_or(name).trim();
-    if raw.is_empty() {
-        return None;
-    }
-    // Enclosing *types* shadow imports; the package scope comes later.
-    for scope in enclosing_scopes(owner)
-        .into_iter()
-        .filter(|s| *s != names.package)
-    {
-        let q = format!("{scope}.{raw}");
-        if declared.contains(&q) {
-            return Some(q);
-        }
-    }
-    // The same package (the default one adds no prefix at all).
-    let same_package = |name: &str| {
-        if names.package.is_empty() {
-            name.to_string()
-        } else {
-            format!("{}.{}", names.package, name)
-        }
-    };
-    if raw.contains('.') {
-        let q = same_package(raw);
-        if declared.contains(&q) {
-            return Some(q);
-        }
-        // Already qualified: meaningful whether or not the tree holds it.
-        return Some(raw.to_string());
-    }
-    // A single-type import shadows a same-package type of that name.
-    if let Some(q) = names.imports.get(raw) {
-        return Some(q.clone());
-    }
-    let q = same_package(raw);
-    if declared.contains(&q) {
-        return Some(q);
-    }
-    let mut hits = names
-        .wildcards
-        .iter()
-        .map(|pkg| format!("{pkg}.{raw}"))
-        .filter(|q| declared.contains(q));
-    let first = hits.next()?;
-    // Two on-demand imports that both declare the name are ambiguous.
-    if hits.next().is_some() {
-        return None;
-    }
-    Some(first)
 }
 
 impl ClassHierarchy {
@@ -329,9 +186,6 @@ impl ClassHierarchy {
         let mut bases: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut declared: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
-        let mut java_bases: HashMap<(String, String), Vec<String>> = HashMap::new();
-        let mut java_anon_bases: HashMap<(cgg_core::ids::FileId, u32), Vec<String>> =
-            HashMap::new();
         let mut add = |lang: &str, owner: &str, list: &[String]| {
             let slot = bases
                 .entry((lang.to_string(), owner.to_string()))
@@ -343,126 +197,45 @@ impl ClassHierarchy {
                 }
             }
         };
-        // Every package-qualified class name the tree declares, for the
-        // Java resolution below. Collected first so an on-demand import
-        // can be checked against it in either file order.
-        let mut java_known: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        for f in facts {
-            if f.language != "java" {
-                continue;
-            }
-            for c in &f.classes {
-                if let Some(q) = clean_qualified(&c.class_qn) {
-                    java_known.insert(q);
-                }
-            }
-            for d in &f.definitions {
-                if let Some(q) = crate::names::split_last_segment(&d.qualified_name)
-                    .and_then(|(prefix, _)| clean_qualified(prefix))
-                {
-                    java_known.insert(q);
-                }
-            }
-        }
         for f in facts {
             if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
                 continue;
             }
-            let java = f.language == "java";
-            let names = java.then(|| JavaNames::of(f));
-            let mut add_java = |owner: &str, list: &[String]| {
-                let Some(names) = names.as_ref() else { return };
-                let slot = java_bases
-                    .entry((f.language.clone(), owner.to_string()))
-                    .or_default();
-                for b in list {
-                    let Some(q) = resolve_java_base(b, owner, names, &java_known) else {
-                        continue;
-                    };
-                    if is_inheritable_base(type_stem(&q))
-                        && q != owner
-                        && !slot.iter().any(|x| x == &q)
-                    {
-                        slot.push(q);
-                    }
-                }
-            };
             // Every class the plugin saw, including `class Middle(Base):
             // pass`. A bodiless class has no method record, so seeding
             // from definitions alone would end the chain at it and
             // `Leaf.run` would never link to `Base.run`.
             for c in &f.classes {
-                let Some(qualified) = clean_qualified(&c.class_qn) else {
-                    continue;
-                };
-                if !looks_like_type(type_stem(&qualified)) {
-                    continue;
-                }
-                let name = type_stem(&qualified).to_string();
-                declared.insert((f.language.clone(), name));
-                add(&f.language, type_stem(&qualified), &c.base_types);
-                if java {
-                    add_java(&qualified, &c.base_types);
-                }
-            }
-            for d in &f.definitions {
-                let owner = if java {
-                    crate::names::split_last_segment(&d.qualified_name)
-                        .and_then(|(prefix, _)| clean_qualified(prefix))
-                } else {
-                    owner_from_qn(&d.qualified_name).map(|o| type_stem(o).to_string())
-                };
-                let Some(qualified) = owner else {
-                    continue;
-                };
-                let name = type_stem(&qualified);
+                let name = type_stem(&c.class_qn);
                 if !looks_like_type(name) {
                     continue;
                 }
                 declared.insert((f.language.clone(), name.to_string()));
-                if java {
-                    java_bases
-                        .entry((f.language.clone(), qualified.clone()))
-                        .or_default();
-                }
-                if d.base_types.is_empty() {
+                add(&f.language, name, &c.base_types);
+            }
+            for d in &f.definitions {
+                let Some(owner) = owner_from_qn(&d.qualified_name) else {
+                    continue;
+                };
+                let owner = type_stem(owner);
+                if !looks_like_type(owner) {
                     continue;
                 }
-                if CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str()) {
-                    // A Java anonymous body's own base: keep it on the
-                    // method, resolved, rather than on its enclosing class.
-                    if let Some(names) = names.as_ref() {
-                        let resolved: Vec<String> = d
-                            .base_types
-                            .iter()
-                            .filter_map(|b| {
-                                resolve_java_base(b, &qualified, names, &java_known)
-                            })
-                            .collect();
-                        if !resolved.is_empty() {
-                            java_anon_bases.insert((f.file, d.start_byte), resolved);
-                        }
-                    }
-                } else {
-                    add(&f.language, name, &d.base_types);
+                declared.insert((f.language.clone(), owner.to_string()));
+                if !d.base_types.is_empty()
+                    && !CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str())
+                {
+                    add(&f.language, owner, &d.base_types);
                 }
             }
         }
         for v in bases.values_mut() {
             v.sort();
         }
-        for v in java_bases.values_mut() {
-            v.sort();
-        }
-
         ClassHierarchy {
             bases,
             declared,
-            java_bases,
-            java_anon_bases,
             memo: Default::default(),
-            java_memo: Default::default(),
         }
     }
 
@@ -487,70 +260,10 @@ impl ClassHierarchy {
         v
     }
 
-    /// Like [`ClassHierarchy::ancestors`] but over the package-qualified
-    /// Java hierarchy: `owner` is a package-qualified class and the
-    /// result is package-qualified ancestors. Unresolved bases of the
-    /// owner are already absent from the chain.
-    pub(crate) fn qualified_ancestors(
-        &self,
-        language: &str,
-        owner: &str,
-    ) -> std::rc::Rc<Vec<String>> {
-        if let Some(v) = self
-            .java_memo
-            .borrow()
-            .get(language)
-            .and_then(|m| m.get(owner))
-        {
-            return v.clone();
-        }
-        let mut v = walk_bases(language, owner, &self.java_bases);
-        v.retain(|a| a != owner);
-        let v = std::rc::Rc::new(v);
-        self.java_memo
-            .borrow_mut()
-            .entry(language.to_string())
-            .or_default()
-            .insert(owner.to_string(), v.clone());
-        v
-    }
-
-    /// The resolved bases of a Java anonymous class body at `(file,
-    /// start)`, plus their own ancestors. Empty for a named class's
-    /// methods, whose bases the owner already carries.
-    pub(crate) fn anonymous_bases(
-        &self,
-        file: cgg_core::ids::FileId,
-        start: u32,
-    ) -> Vec<String> {
-        let Some(bases) = self.java_anon_bases.get(&(file, start)) else {
-            return Vec::new();
-        };
-        let mut out: Vec<String> = Vec::new();
-        for b in bases {
-            if !out.contains(b) {
-                out.push(b.clone());
-            }
-            for a in self.qualified_ancestors("java", b).iter() {
-                if !out.contains(a) {
-                    out.push(a.clone());
-                }
-            }
-        }
-        out
-    }
-
     /// Whether the tree declares a class of this name.
     pub(crate) fn declares(&self, language: &str, class: &str) -> bool {
         self.declared
             .contains(&(language.to_string(), class.to_string()))
-    }
-
-    /// Whether the tree declares this package-qualified Java class.
-    /// Every declared class holds a `java_bases` entry, bases or not.
-    pub(crate) fn declares_qualified(&self, language: &str, class: &str) -> bool {
-        self.java_bases
-            .contains_key(&(language.to_string(), class.to_string()))
     }
 
     /// (language, base) -> the classes naming it as a base, sorted.
@@ -583,6 +296,14 @@ impl ClassHierarchy {
 /// [`INHERITANCE_LANGS`] dispatch the same way, interfaces included: an
 /// `implements Shape` class's `draw` runs for a call typed `Shape.draw`.
 ///
+/// Classes are keyed by where they are declared and each base is
+/// resolved through its file's scopes and imports
+/// ([`crate::class_scope`]), so two unrelated same-named classes in
+/// different packages, namespaces or modules do not share subclasses.
+/// A pair whose parameter lists prove the child cannot override the
+/// parent is dropped: by erasure in Java, by parameter count in the
+/// languages that overload by it ([`ARITY_OVERRIDE_LANGS`]).
+///
 /// Nested functions, constructors, static methods (outside Python, whose
 /// `@staticmethod` is still looked up through `self`) and trivial bases
 /// (`object`, `Exception`, …) are skipped: those are not virtual
@@ -590,33 +311,37 @@ impl ClassHierarchy {
 pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
     let resolver = ResolverId::new("dispatch:inheritance");
 
-    let mut by_owner_method: HashMap<(String, String, String), Vec<CallableId>> =
-        HashMap::new();
     let mut by_span: HashMap<(cgg_core::ids::FileId, u32), CallableId> = HashMap::new();
     for c in graph.callables.values() {
         if c.synthetic {
             continue;
         }
         by_span.insert((c.file, c.start_byte), c.id);
-        // Java keeps the package: two unrelated `Shape`s are two owners.
-        // `owner_from_qn` reduces to the bare segment, so the qualified
-        // prefix is read directly instead. Other languages stay on the
-        // bare name, as before.
-        let owner = if c.language == "java" {
-            crate::names::split_last_segment(&c.qualified_name)
-                .and_then(|(prefix, _)| clean_qualified(prefix))
-        } else {
-            owner_from_qn(&c.qualified_name).map(|o| type_stem(o).to_string())
-        };
-        if let Some(owner) = owner {
-            by_owner_method
-                .entry((c.language.clone(), owner, c.simple_name.clone()))
-                .or_default()
-                .push(c.id);
-        }
     }
 
-    let hierarchy = ClassHierarchy::build(facts);
+    let hierarchy = crate::class_scope::QualifiedHierarchy::build(facts);
+
+    let mut by_owner_method: HashMap<(&str, &str, &str), Vec<CallableId>> =
+        HashMap::new();
+    for f in facts {
+        if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
+            continue;
+        }
+        for d in &f.definitions {
+            let (Some(&id), Some(key)) = (
+                by_span.get(&(f.file, d.start_byte)),
+                hierarchy.def_key(f.file, d.start_byte),
+            ) else {
+                continue;
+            };
+            let slot = by_owner_method
+                .entry((f.language.as_str(), key, d.simple_name.as_str()))
+                .or_default();
+            if !slot.contains(&id) {
+                slot.push(id);
+            }
+        }
+    }
 
     let mut edges = Vec::new();
     let mut seen: BTreeSet<(CallableId, CallableId)> = BTreeSet::new();
@@ -624,86 +349,53 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
             continue;
         }
-        let java = f.language == "java";
+        let lang = f.language.as_str();
         for d in &f.definitions {
-            if !is_override_candidate(&f.language, d) {
+            if !is_override_candidate(lang, d) {
                 continue;
             }
             let Some(&child) = by_span.get(&(f.file, d.start_byte)) else {
                 continue;
             };
-            let owner = if java {
-                crate::names::split_last_segment(&d.qualified_name)
-                    .and_then(|(prefix, _)| clean_qualified(prefix))
-            } else {
-                owner_from_qn(&d.qualified_name).map(|o| type_stem(o).to_string())
-            };
-            let Some(owner) = owner else {
+            let Some(owner) = hierarchy.def_key(f.file, d.start_byte) else {
                 continue;
             };
             // The class's ancestors, plus — for a Java anonymous class
             // body — the anonymous class's base and its ancestors.
-            let mut up: Vec<String> = if java {
-                hierarchy.qualified_ancestors(&f.language, &owner).to_vec()
-            } else {
-                hierarchy.ancestors(&f.language, &owner).to_vec()
-            };
-            if java {
-                for a in hierarchy.anonymous_bases(f.file, d.start_byte) {
-                    if !up.contains(&a) {
-                        up.push(a);
-                    }
-                }
-            } else {
-                for b in &d.base_types {
-                    let b = type_stem(b);
-                    if !is_inheritable_base(b) || b == type_stem(&owner) {
-                        continue;
-                    }
-                    for a in std::iter::once(b.to_string())
-                        .chain(hierarchy.ancestors(&f.language, b).iter().cloned())
-                    {
-                        if !up.contains(&a) {
-                            up.push(a);
-                        }
-                    }
+            let mut up: Vec<String> = hierarchy.ancestors(lang, owner).to_vec();
+            for a in hierarchy.method_ancestors(lang, f.file, d.start_byte) {
+                if !up.contains(&a) {
+                    up.push(a);
                 }
             }
             for ancestor in up {
-                if java && !hierarchy.declares_qualified(&f.language, &ancestor) {
-                    continue;
-                }
                 let Some(parents) = by_owner_method.get(&(
-                    f.language.clone(),
-                    ancestor.clone(),
-                    d.simple_name.clone(),
+                    lang,
+                    ancestor.as_str(),
+                    d.simple_name.as_str(),
                 )) else {
                     continue;
                 };
                 for &parent in parents {
-                    if parent == child || !seen.insert((parent, child)) {
+                    if parent == child || seen.contains(&(parent, child)) {
                         continue;
                     }
-                    if java
-                        && parent != child
-                        && let Some(p) = graph.callables.get(&parent)
-                        && overrides_are_incompatible(
-                            &d.signature_hint,
-                            &p.signature_hint,
-                        )
-                    {
+                    let Some(p) = graph.callables.get(&parent) else {
+                        continue;
+                    };
+                    if overrides_are_incompatible(
+                        lang,
+                        &d.signature_hint,
+                        &p.signature_hint,
+                    ) {
                         continue;
                     }
-                    let (site_line, site_byte) = graph
-                        .callables
-                        .get(&parent)
-                        .map(|n| (n.start_line, n.start_byte))
-                        .unwrap_or((0, 0));
+                    seen.insert((parent, child));
                     edges.push(CallEdge {
                         src: parent,
                         dst: child,
-                        site_line,
-                        site_byte,
+                        site_line: p.start_line,
+                        site_byte: p.start_byte,
                         confidence: Confidence::Low,
                         via: Via::Dynamic,
                         resolver: resolver.clone(),
@@ -715,6 +407,46 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
     }
     edges.sort_by_key(|e| (e.src, e.dst, e.site_byte));
     edges
+}
+
+/// Languages where a member overrides only one whose parameter list
+/// takes the same arguments, so two lists that accept no common count
+/// prove a pair is two overloads, not an override. Java is judged by
+/// erasure instead. Not TypeScript (a method taking fewer parameters
+/// implements one taking more, and overload signatures differ in count),
+/// nor the languages with no overloading by parameter list (Python,
+/// JavaScript, PHP, Ruby, Dart), where any same-named member replaces
+/// the base's.
+pub(crate) const ARITY_OVERRIDE_LANGS: &[&str] =
+    &["kotlin", "csharp", "scala", "groovy", "swift", "solidity"];
+
+/// Whether two signatures prove their methods cannot override each
+/// other. Java: their parameter lists both read and differ in count or
+/// in a parameter's erasure with proof of a distinct type; `false` —
+/// still possible — when either list is unreadable, or a position
+/// differs only between bare names, which a type variable may be
+/// substituted to. [`ARITY_OVERRIDE_LANGS`]: the counts the two lists
+/// accept (defaults and varargs read) do not meet.
+fn overrides_are_incompatible(language: &str, child: &str, parent: &str) -> bool {
+    if ARITY_OVERRIDE_LANGS.contains(&language) {
+        return crate::type_hints::arity_ranges_disjoint(child, parent);
+    }
+    if language != "java" {
+        return false;
+    }
+    let (Some(child), Some(parent)) = (
+        crate::type_hints::java_param_erasures(child),
+        crate::type_hints::java_param_erasures(parent),
+    ) else {
+        return false;
+    };
+    if child.len() != parent.len() {
+        return true;
+    }
+    child
+        .iter()
+        .zip(parent.iter())
+        .any(|(c, p)| c.text != p.text && c.proves_distinct(p))
 }
 
 /// The Scala and Dart plugins record every function as a free function,
@@ -758,27 +490,6 @@ pub(crate) fn is_override_candidate(language: &str, d: &DefRecord) -> bool {
     owner_from_qn(&d.qualified_name).is_some_and(|o| looks_like_type(type_stem(o)))
 }
 
-/// Whether two Java signatures prove their methods cannot override each
-/// other: their parameter lists both read, and differ in count or in a
-/// parameter's erasure with proof of a distinct type. `false` — still
-/// possible — when either list is unreadable, or a position differs only
-/// between bare names, which a type variable may be substituted to.
-fn overrides_are_incompatible(child: &str, parent: &str) -> bool {
-    let (Some(child), Some(parent)) = (
-        crate::type_hints::java_param_erasures(child),
-        crate::type_hints::java_param_erasures(parent),
-    ) else {
-        return false;
-    };
-    if child.len() != parent.len() {
-        return true;
-    }
-    child
-        .iter()
-        .zip(parent.iter())
-        .any(|(c, p)| c.text != p.text && c.proves_distinct(p))
-}
-
 fn walk_bases(
     language: &str,
     start: &str,
@@ -818,7 +529,7 @@ fn looks_like_type(name: &str) -> bool {
     cgg_core::looks_like_type_name(name)
 }
 
-fn is_inheritable_base(name: &str) -> bool {
+pub(crate) fn is_inheritable_base(name: &str) -> bool {
     looks_like_type(name)
         && !matches!(
             name,
@@ -1258,9 +969,9 @@ mod tests {
     #[test]
     fn java_same_named_classes_in_different_packages_do_not_cross() {
         let mut g = Graph::new();
-        g.add_callable(java_node(0, "billing.Shape.draw", 10, "void draw()"));
+        g.add_callable(java_node_in(1, 0, "billing.Shape.draw", 10, "void draw()"));
         g.add_callable(java_node(1, "billing.Pen.draw", 40, "void draw()"));
-        g.add_callable(java_node_in(2, 2, "drawing.Shape.draw", 70, "void draw()"));
+        g.add_callable(java_node_in(3, 2, "drawing.Shape.draw", 70, "void draw()"));
         g.add_callable(java_node_in(2, 3, "drawing.Pen.draw", 100, "void draw()"));
         let mut b = java_file(0, "billing", "billing/Pen.java");
         b.definitions.push(java_def(
@@ -1306,10 +1017,12 @@ mod tests {
         java_class(&mut a, "billing.Shape", &[]);
         let mut b = java_file(1, "drawing", "drawing/Shape.java");
         java_class(&mut b, "drawing.Shape", &[]);
-        let h = ClassHierarchy::build(&[a, b]);
-        assert!(h.declares_qualified("java", "billing.Shape"));
-        assert!(h.declares_qualified("java", "drawing.Shape"));
+        let facts = [a, b];
+        let q = crate::class_scope::QualifiedHierarchy::build(&facts);
+        assert!(q.declares("java", "billing.Shape"));
+        assert!(q.declares("java", "drawing.Shape"));
         // The bare-name view dead-code uses still sees the name.
+        let h = ClassHierarchy::build(&facts);
         assert!(h.declares("java", "Shape"));
     }
 

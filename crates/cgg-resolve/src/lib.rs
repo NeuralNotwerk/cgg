@@ -12,6 +12,7 @@
 // deliberate source-compatibility for future optional fields.
 #![allow(clippy::needless_update)]
 
+mod class_scope;
 pub mod cross_file;
 pub mod deadcode;
 pub mod descriptor;

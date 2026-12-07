@@ -1,0 +1,1134 @@
+//! Class identity for the inheritance pass: which declared class a base
+//! written in a class header names.
+//!
+//! [`crate::dispatch::ClassHierarchy`] keys classes by bare name, so two
+//! unrelated `Shape`s in different packages, namespaces or modules share
+//! one node and each other's subclasses. That over-approximation is what
+//! dead-code wants from its own hierarchy queries, but it makes
+//! [`crate::dispatch::inheritance_fanout`] link `a.Shape.draw` to an
+//! unrelated `b.Circle.draw`. This module keys a class by where it is
+//! declared and resolves each base as the language would, through the
+//! declaring file's scopes and imports.
+//!
+//! The narrowing is one-sided. A base the source settles (a nested or
+//! inherited member type, an import, the same package, namespace or
+//! file) binds the class it names; one that names a type outside the
+//! tree binds nothing; one this module cannot place keeps the old
+//! reading, every declared class of that bare name. Java alone treats an
+//! unplaced *simple* name as outside the tree, because Java's rules
+//! leave it nowhere else to come from.
+//!
+//! Three name spaces, by language ([`space`]):
+//!
+//! * dotted — Java, Kotlin, Groovy, C#, Scala, PHP, Ruby: a class is its
+//!   package/namespace path plus its owner path (`a.Outer.Inner`). The
+//!   qualified names of the first four already carry the package; Scala
+//!   and PHP add the package or namespace their files declare; Ruby's
+//!   `A::B::C` is its lexical path.
+//! * module — TypeScript, JavaScript, Python, Dart, Solidity: a class is
+//!   its file plus its owner path; imports name files.
+//! * bare — Swift: one module per build target, which the tree does not
+//!   record, and no import narrower than a module. Keyed by bare name, as
+//!   before.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use cgg_core::FileFacts;
+use cgg_core::ids::FileId;
+
+use crate::dispatch::{CLASS_RECORDS_ARE_EXACT, INHERITANCE_LANGS, type_stem};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Space {
+    Dotted,
+    Module,
+    Bare,
+}
+
+/// How `language` names a class across the tree (see the module docs).
+pub(crate) fn space(language: &str) -> Space {
+    match language {
+        "java" | "kotlin" | "groovy" | "csharp" | "scala" | "php" | "ruby" => {
+            Space::Dotted
+        }
+        "typescript" | "javascript" | "python" | "dart" | "solidity" => Space::Module,
+        _ => Space::Bare,
+    }
+}
+
+/// What an imported name refers to.
+#[derive(Clone, Debug)]
+enum Target {
+    /// A dotted type path (`a.b.Shape`).
+    Path(String),
+    /// A name in a module (`name: Some`) or the module itself (`None`).
+    Module { spec: String, name: Option<String> },
+}
+
+/// The name context of one file.
+struct FileNames {
+    language: String,
+    /// The file's index in `facts`.
+    idx: usize,
+    /// The file's path, `/`-separated.
+    path: String,
+    /// Python: the module prefix every qualified name in the file starts
+    /// with (`shape.`).
+    qn_prefix: String,
+    /// The namespaces the file declares (Java/Kotlin/C# `packages`, the
+    /// Scala package, the PHP namespace), dotted.
+    namespaces: Vec<String>,
+    /// Imported simple name -> what it names.
+    singles: HashMap<String, Target>,
+    /// On-demand imports: dotted packages (`import a.*`, `using A;`) or
+    /// modules imported whole (Dart, Solidity, Python `from m import *`).
+    wildcards: Vec<String>,
+    /// Python `import a.b` with no alias: names reachable as `a.b.X`.
+    plain_modules: Vec<String>,
+}
+
+fn last_segment(path: &str) -> &str {
+    path.rsplit(['.', '\\', '/']).next().unwrap_or(path)
+}
+
+fn dotted(path: &str) -> String {
+    path.trim()
+        .trim_start_matches('\\')
+        .replace("::", ".")
+        .replace('\\', ".")
+}
+
+/// `X as Y` -> (`X`, `Y`); `X` -> (`X`, `X`).
+fn split_alias(alias: &str) -> (&str, &str) {
+    match alias.split_once(" as ") {
+        Some((orig, local)) => (orig.trim(), local.trim()),
+        None => (alias.trim(), alias.trim()),
+    }
+}
+
+impl FileNames {
+    fn of(idx: usize, f: &FileFacts) -> Self {
+        let mut names = FileNames {
+            language: f.language.clone(),
+            idx,
+            path: f.path.to_string_lossy().replace('\\', "/"),
+            qn_prefix: String::new(),
+            namespaces: Vec::new(),
+            singles: HashMap::new(),
+            wildcards: Vec::new(),
+            plain_modules: Vec::new(),
+        };
+        match f.language.as_str() {
+            "java" | "kotlin" | "csharp" => {
+                names.namespaces = f.packages.iter().map(|p| dotted(p)).collect();
+            }
+            "python" => {
+                if let Some(m) = f.packages.first() {
+                    names.qn_prefix = format!("{m}.");
+                }
+            }
+            _ => {}
+        }
+        for imp in &f.imports {
+            let path = imp.path.trim();
+            if path.is_empty() {
+                continue;
+            }
+            match (f.language.as_str(), imp.kind.as_str()) {
+                ("java", "import") => match path.strip_suffix(".*") {
+                    Some(pkg) => names.wildcards.push(pkg.to_string()),
+                    None => {
+                        let alias = if imp.alias.is_empty() {
+                            last_segment(path)
+                        } else {
+                            imp.alias.as_str()
+                        };
+                        names
+                            .singles
+                            .insert(alias.to_string(), Target::Path(path.to_string()));
+                    }
+                },
+                // Both plugins record `import b.*` as path `b`, alias `b`:
+                // a lowercase last segment is a package, not a type.
+                ("kotlin" | "groovy", "import") => {
+                    let path = path.trim_end_matches(".*");
+                    let last = last_segment(path);
+                    let alias = if imp.alias.is_empty() {
+                        last
+                    } else {
+                        imp.alias.as_str()
+                    };
+                    if alias != last || cgg_core::looks_like_type_name(last) {
+                        names
+                            .singles
+                            .insert(alias.to_string(), Target::Path(path.to_string()));
+                    } else {
+                        names.wildcards.push(path.to_string());
+                    }
+                }
+                ("csharp", "using") => {
+                    let p = path.strip_prefix("global using ").unwrap_or(path).trim();
+                    let p = p.strip_prefix("global::").unwrap_or(p);
+                    if p.starts_with("static ") {
+                        continue;
+                    }
+                    if imp.alias.is_empty() {
+                        names.wildcards.push(p.to_string());
+                    } else {
+                        names
+                            .singles
+                            .insert(imp.alias.clone(), Target::Path(dotted(p)));
+                    }
+                }
+                ("scala", "scala-package") => names.namespaces = vec![path.to_string()],
+                ("scala", "import") => names.scala_import(path),
+                ("php", "package") => {
+                    if names.namespaces.is_empty() {
+                        names.namespaces.push(dotted(path));
+                    }
+                }
+                ("php", "use") => {
+                    let alias = if imp.alias.is_empty() {
+                        last_segment(path)
+                    } else {
+                        imp.alias.as_str()
+                    };
+                    names
+                        .singles
+                        .insert(alias.to_string(), Target::Path(dotted(path)));
+                }
+                ("typescript" | "javascript" | "python", "from-import") => {
+                    let (orig, local) = split_alias(&imp.alias);
+                    if local == "*" {
+                        names.wildcards.push(path.to_string());
+                    } else if !local.is_empty() && orig != "default" {
+                        names.singles.insert(
+                            local.to_string(),
+                            Target::Module {
+                                spec: path.to_string(),
+                                name: Some(orig.to_string()),
+                            },
+                        );
+                    }
+                }
+                (
+                    "typescript" | "javascript" | "python" | "dart" | "solidity",
+                    "import",
+                ) => {
+                    let alias = imp.alias.trim();
+                    if !alias.is_empty() {
+                        names.singles.insert(
+                            alias.to_string(),
+                            Target::Module {
+                                spec: path.to_string(),
+                                name: None,
+                            },
+                        );
+                    } else if f.language == "python" {
+                        names.plain_modules.push(path.to_string());
+                    } else if matches!(f.language.as_str(), "dart" | "solidity") {
+                        names.wildcards.push(path.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// `import a.Shape`, `import b._`, `import a.{Outer, X => Y, _}`,
+    /// Scala 3 `import b.*` and `import a.X as Y`.
+    fn scala_import(&mut self, path: &str) {
+        let path: String = path.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let (Some(open), Some(close)) = (path.find(".{"), path.rfind('}')) {
+            let prefix = &path[..open];
+            for item in path[open + 2..close].split(',') {
+                let item = item.trim();
+                let (orig, local) = match item.split_once("=>") {
+                    Some((o, l)) => (o.trim(), l.trim()),
+                    None => split_alias(item),
+                };
+                if orig == "_" || orig == "*" {
+                    self.wildcards.push(prefix.to_string());
+                } else if !orig.is_empty() && local != "_" && orig != "given" {
+                    self.singles.insert(
+                        local.to_string(),
+                        Target::Path(format!("{prefix}.{orig}")),
+                    );
+                }
+            }
+            return;
+        }
+        if let Some(pkg) = path.strip_suffix("._").or_else(|| path.strip_suffix(".*")) {
+            self.wildcards.push(pkg.to_string());
+            return;
+        }
+        let (orig, local) = split_alias(&path);
+        self.singles.insert(
+            last_segment(local).to_string(),
+            Target::Path(orig.to_string()),
+        );
+    }
+
+    /// The namespace `owner` (a dotted key) is declared in: the longest
+    /// of the file's namespaces it starts with. Groovy records none, so
+    /// its package is the run of segments before the first type-like one.
+    fn namespace_of(&self, owner: &str) -> String {
+        if self.language == "groovy" {
+            let segs: Vec<&str> = owner.split('.').collect();
+            let n = segs
+                .iter()
+                .position(|s| cgg_core::looks_like_type_name(s))
+                .unwrap_or(0);
+            return segs[..n].join(".");
+        }
+        self.namespaces
+            .iter()
+            .filter(|ns| owner.starts_with(&format!("{ns}.")))
+            .max_by_key(|ns| ns.len())
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// One declared class: its key, and its bases as written with the file
+/// they were written in.
+struct RawBases {
+    language: String,
+    key: String,
+    namespace: String,
+    file: usize,
+    written: Vec<String>,
+}
+
+/// Per-language tables.
+#[derive(Default)]
+struct LangTable {
+    declared: HashSet<String>,
+    by_stem: HashMap<String, Vec<String>>,
+    bases: HashMap<String, Vec<String>>,
+}
+
+/// Every class the tree declares, keyed by where it is declared, with
+/// its bases resolved to keys.
+pub(crate) struct QualifiedHierarchy {
+    langs: HashMap<String, LangTable>,
+    /// (file, def start) -> the key of the def's owner class.
+    def_keys: HashMap<(FileId, u32), String>,
+    /// Java/C#: (file, def start) -> the resolved bases a method record
+    /// carries beyond its class's (a Java anonymous class body's).
+    method_bases: HashMap<(FileId, u32), Vec<String>>,
+    #[allow(clippy::type_complexity)]
+    memo: RefCell<HashMap<String, HashMap<String, Rc<Vec<String>>>>>,
+}
+
+/// The key of a class or def owner, from the qualified name the plugin
+/// gave it. `None` when it does not look like a type.
+fn owner_key(
+    names: &FileNames,
+    owner: &str,
+    scala_package: Option<&str>,
+) -> Option<String> {
+    let owner = owner.split(['<', '[', '(']).next().unwrap_or(owner).trim();
+    if owner.is_empty() {
+        return None;
+    }
+    let key = match space(&names.language) {
+        Space::Bare => type_stem(owner).to_string(),
+        Space::Dotted => {
+            let path = dotted(owner);
+            match names.language.as_str() {
+                "scala" => {
+                    let pkg = scala_package
+                        .map(str::to_string)
+                        .or_else(|| names.namespaces.first().cloned())
+                        .unwrap_or_default();
+                    if pkg.is_empty() || path.starts_with(&format!("{pkg}.")) {
+                        path
+                    } else {
+                        format!("{pkg}.{path}")
+                    }
+                }
+                "php" => match names.namespaces.first() {
+                    Some(ns) if !path.starts_with(&format!("{ns}.")) => {
+                        format!("{ns}.{path}")
+                    }
+                    _ => path,
+                },
+                _ => path,
+            }
+        }
+        Space::Module => {
+            let path = dotted(owner);
+            let path = path
+                .strip_prefix(names.qn_prefix.as_str())
+                .unwrap_or(&path)
+                .to_string();
+            format!("{}#{path}", names.idx)
+        }
+    };
+    cgg_core::looks_like_type_name(key_stem(&key)).then_some(key)
+}
+
+/// The bare class name of a key.
+pub(crate) fn key_stem(key: &str) -> &str {
+    key.rsplit(['.', '#']).next().unwrap_or(key)
+}
+
+/// A key's owner path, without a module key's file.
+fn key_path(key: &str) -> &str {
+    key.split_once('#').map_or(key, |(_, p)| p)
+}
+
+/// Enclosing scopes of a dotted path, longest first: `a.B.C` yields
+/// `a.B`, then `a`.
+fn enclosing(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('.').rev().map(move |(i, _)| &path[..i])
+}
+
+/// Files of the tree, indexed for module-specifier lookup.
+#[derive(Default)]
+struct ModuleIndex {
+    /// (language, path without extension) -> files.
+    exact: HashMap<(String, String), Vec<usize>>,
+    /// (language, last path segment without extension) -> (file, path).
+    by_last: HashMap<(String, String), Vec<(usize, String)>>,
+}
+
+const MODULE_EXTENSIONS: &[&str] = &[
+    ".d.ts", ".tsx", ".ts", ".mts", ".cts", ".jsx", ".js", ".mjs", ".cjs", ".dart",
+    ".sol", ".py", ".pyi",
+];
+
+fn strip_ext(p: &str) -> &str {
+    for e in MODULE_EXTENSIONS {
+        if let Some(s) = p.strip_suffix(e) {
+            return s;
+        }
+    }
+    p
+}
+
+fn parent_dir(p: &str) -> &str {
+    p.rfind('/').map_or("", |i| &p[..i])
+}
+
+/// `a/./b/../c` -> `a/c`.
+fn normalize(p: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let absolute = p.starts_with('/');
+    for seg in p.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if out.last().is_some_and(|s| *s != "..") {
+                    out.pop();
+                } else if !absolute {
+                    out.push("..");
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    let joined = out.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else {
+        joined
+    }
+}
+
+impl ModuleIndex {
+    fn add(&mut self, language: &str, idx: usize, path: &str) {
+        let stem = strip_ext(path).to_string();
+        let last = stem.rsplit('/').next().unwrap_or(&stem).to_string();
+        self.exact
+            .entry((language.to_string(), stem.clone()))
+            .or_default()
+            .push(idx);
+        self.by_last
+            .entry((language.to_string(), last))
+            .or_default()
+            .push((idx, stem));
+    }
+
+    fn exact(&self, language: &str, target: &str, out: &mut Vec<usize>) {
+        if let Some(v) = self.exact.get(&(language.to_string(), target.to_string())) {
+            out.extend(v);
+        }
+    }
+
+    fn suffix(&self, language: &str, target: &str, out: &mut Vec<usize>) {
+        let target = target.trim_matches('/');
+        if target.is_empty() {
+            return;
+        }
+        let last = target.rsplit('/').next().unwrap_or(target);
+        if let Some(v) = self.by_last.get(&(language.to_string(), last.to_string())) {
+            for (i, p) in v {
+                if p == target || p.ends_with(&format!("/{target}")) {
+                    out.push(*i);
+                }
+            }
+        }
+    }
+
+    /// The files a module specifier written in `from` can name.
+    fn files(&self, language: &str, from: &str, spec: &str) -> Vec<usize> {
+        let spec = spec.trim().trim_matches(['"', '\'']);
+        let mut out = Vec::new();
+        if language == "python" {
+            let dots = spec.chars().take_while(|c| *c == '.').count();
+            let rest = spec[dots..].replace('.', "/");
+            if dots > 0 {
+                let mut base = parent_dir(from);
+                for _ in 1..dots {
+                    base = parent_dir(base);
+                }
+                let target = normalize(&if rest.is_empty() {
+                    base.to_string()
+                } else if base.is_empty() {
+                    rest
+                } else {
+                    format!("{base}/{rest}")
+                });
+                self.exact(language, &target, &mut out);
+                self.exact(language, &format!("{target}/__init__"), &mut out);
+            } else {
+                self.suffix(language, &rest, &mut out);
+                self.suffix(language, &format!("{rest}/__init__"), &mut out);
+            }
+        } else {
+            let spec = match spec.strip_prefix("package:") {
+                // `package:app/a/shape.dart`: the path below the package.
+                Some(rest) => rest.split_once('/').map_or(rest, |(_, p)| p),
+                None => spec,
+            };
+            if spec.starts_with("./")
+                || spec.starts_with("../")
+                || spec == "."
+                || spec == ".."
+            {
+                let target = normalize(&format!("{}/{spec}", parent_dir(from)));
+                let target = strip_ext(&target);
+                self.exact(language, target, &mut out);
+                self.exact(language, &format!("{target}/index"), &mut out);
+            } else {
+                let s = spec
+                    .trim_start_matches("@/")
+                    .trim_start_matches("~/")
+                    .trim_start_matches('/');
+                let s = strip_ext(s);
+                self.suffix(language, s, &mut out);
+                self.suffix(language, &format!("{s}/index"), &mut out);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
+/// What resolving one base found.
+enum Res {
+    /// These declared classes.
+    Found(Vec<String>),
+    /// A type the tree does not declare.
+    External,
+    /// Nothing this module can place.
+    Unresolved,
+}
+
+struct Ctx<'a> {
+    table: &'a LangTable,
+    modules: &'a ModuleIndex,
+    /// The previous pass's bases, for inherited member types.
+    prev: &'a HashMap<String, Vec<String>>,
+}
+
+impl Ctx<'_> {
+    fn declared(&self, key: &str) -> bool {
+        self.table.declared.contains(key)
+    }
+
+    fn ancestors(&self, key: &str) -> Vec<String> {
+        walk(key, self.prev)
+    }
+
+    /// `prefix` names a type; complete it with `rest`, through the type's
+    /// inherited member types if it does not declare `rest` itself.
+    fn finish(&self, prefix: &str, rest: &[&str]) -> Option<String> {
+        if rest.is_empty() {
+            return self.declared(prefix).then(|| prefix.to_string());
+        }
+        let tail = rest.join(".");
+        let full = format!("{prefix}.{tail}");
+        if self.declared(&full) {
+            return Some(full);
+        }
+        self.ancestors(prefix)
+            .into_iter()
+            .map(|a| format!("{a}.{tail}"))
+            .find(|k| self.declared(k))
+    }
+
+    fn resolve_dotted(
+        &self,
+        names: &FileNames,
+        owner: &str,
+        ns: &str,
+        written: &str,
+    ) -> Res {
+        let w = written.trim();
+        let (absolute, w) = if let Some(r) = w.strip_prefix("global::") {
+            (true, r)
+        } else if let Some(r) = w.strip_prefix("::") {
+            (true, r)
+        } else if let Some(r) = w.strip_prefix('\\') {
+            (true, r)
+        } else if let Some(r) = w.strip_prefix("_root_.") {
+            (true, r)
+        } else {
+            (false, w)
+        };
+        let w = dotted(w);
+        let segs: Vec<&str> = w.split('.').map(str::trim).collect();
+        if segs.iter().any(|s| s.is_empty()) {
+            return Res::Unresolved;
+        }
+        if absolute {
+            return if self.declared(&w) {
+                Res::Found(vec![w])
+            } else {
+                Res::External
+            };
+        }
+        let (head, rest) = (segs[0], &segs[1..]);
+        let lang = names.language.as_str();
+        // 1. Enclosing types, innermost first, and the member types they
+        //    inherit. A class's own header sees its enclosing scopes, not
+        //    its own members.
+        for p in enclosing(owner).filter(|p| p.len() > ns.len()) {
+            let k = format!("{p}.{head}");
+            if self.declared(&k) {
+                return self.found_or_unresolved(self.finish(&k, rest));
+            }
+            for a in self.ancestors(p) {
+                let k = format!("{a}.{head}");
+                if self.declared(&k) {
+                    return self.found_or_unresolved(self.finish(&k, rest));
+                }
+            }
+        }
+        // 2. A single-name import.
+        if let Some(Target::Path(t)) = names.singles.get(head) {
+            if self.declared(t) {
+                return self.found_or_unresolved(self.finish(t, rest));
+            }
+            let full = std::iter::once(t.as_str())
+                .chain(rest.iter().copied())
+                .collect::<Vec<_>>()
+                .join(".");
+            return if self.declared(&full) {
+                Res::Found(vec![full])
+            } else {
+                Res::External
+            };
+        }
+        // 3. The namespace: its own (Java, Kotlin, Groovy, Scala, PHP), or
+        //    it and each enclosing one out to the global namespace (C#).
+        let mut spaces: Vec<&str> = vec![ns];
+        if lang == "csharp" {
+            spaces.extend(enclosing(ns));
+            if !ns.is_empty() {
+                spaces.push("");
+            }
+        }
+        for p in spaces {
+            let k = if p.is_empty() {
+                head.to_string()
+            } else {
+                format!("{p}.{head}")
+            };
+            if self.declared(&k) {
+                return self.found_or_unresolved(self.finish(&k, rest));
+            }
+            if !rest.is_empty() {
+                let k = if p.is_empty() {
+                    w.clone()
+                } else {
+                    format!("{p}.{w}")
+                };
+                if self.declared(&k) {
+                    return Res::Found(vec![k]);
+                }
+            }
+        }
+        // 4. On-demand imports: one that declares the name.
+        let mut hits = names
+            .wildcards
+            .iter()
+            .map(|p| format!("{p}.{head}"))
+            .filter(|k| self.declared(k));
+        if let Some(first) = hits.next() {
+            if hits.next().is_some() {
+                return Res::Unresolved;
+            }
+            return self.found_or_unresolved(self.finish(&first, rest));
+        }
+        // 5. Ruby's top level.
+        if lang == "ruby" && self.declared(head) {
+            return self.found_or_unresolved(self.finish(head, rest));
+        }
+        // 6. A fully qualified name.
+        if rest.is_empty() {
+            return Res::Unresolved;
+        }
+        if self.declared(&w) {
+            return Res::Found(vec![w]);
+        }
+        if !cgg_core::looks_like_type_name(head) && lang != "ruby" {
+            // A package path the tree does not declare.
+            return Res::External;
+        }
+        Res::Unresolved
+    }
+
+    fn found_or_unresolved(&self, k: Option<String>) -> Res {
+        match k {
+            Some(k) => Res::Found(vec![k]),
+            None => Res::Unresolved,
+        }
+    }
+
+    fn in_files(&self, files: &[usize], path: &str) -> Vec<String> {
+        files
+            .iter()
+            .map(|g| format!("{g}#{path}"))
+            .filter(|k| self.declared(k))
+            .collect()
+    }
+
+    fn resolve_module(&self, names: &FileNames, owner: &str, written: &str) -> Res {
+        let w = dotted(written);
+        let segs: Vec<&str> = w.split('.').map(str::trim).collect();
+        if segs.iter().any(|s| s.is_empty()) {
+            return Res::Unresolved;
+        }
+        let lang = names.language.as_str();
+        let found = |v: Vec<String>| {
+            if v.is_empty() {
+                None
+            } else {
+                Some(Res::Found(v))
+            }
+        };
+        // 1. The file itself, innermost scope first.
+        let path = key_path(owner);
+        for p in enclosing(path).chain(std::iter::once("")) {
+            let k = if p.is_empty() {
+                format!("{}#{w}", names.idx)
+            } else {
+                format!("{}#{p}.{w}", names.idx)
+            };
+            if self.declared(&k) {
+                return Res::Found(vec![k]);
+            }
+        }
+        let (head, rest) = (segs[0], &segs[1..]);
+        let files = |spec: &str| self.modules.files(lang, &names.path, spec);
+        // 2. An imported name, or a module imported under a name.
+        match names.singles.get(head) {
+            Some(Target::Module {
+                spec,
+                name: Some(orig),
+            }) => {
+                let tail = std::iter::once(orig.as_str())
+                    .chain(rest.iter().copied())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                if let Some(r) = found(self.in_files(&files(spec), &tail)) {
+                    return r;
+                }
+                // Python `from pkg import mod`: a submodule.
+                if lang == "python" && !rest.is_empty() {
+                    let sub = if spec.ends_with('.') {
+                        format!("{spec}{orig}")
+                    } else {
+                        format!("{spec}.{orig}")
+                    };
+                    if let Some(r) = found(self.in_files(&files(&sub), &rest.join("."))) {
+                        return r;
+                    }
+                }
+                return Res::Unresolved;
+            }
+            Some(Target::Module { spec, name: None }) if !rest.is_empty() => {
+                return found(self.in_files(&files(spec), &rest.join(".")))
+                    .unwrap_or(Res::Unresolved);
+            }
+            _ => {}
+        }
+        // 3. Python `import a.b` then `a.b.X`.
+        for m in &names.plain_modules {
+            if let Some(tail) = w.strip_prefix(&format!("{m}.")) {
+                if let Some(r) = found(self.in_files(&files(m), tail)) {
+                    return r;
+                }
+            }
+        }
+        // 4. Modules imported whole.
+        let mut all = Vec::new();
+        for spec in &names.wildcards {
+            all.extend(self.in_files(&files(spec), &w));
+        }
+        all.sort();
+        all.dedup();
+        found(all).unwrap_or(Res::Unresolved)
+    }
+
+    /// Resolve `written`, a base of `owner`, to declared keys. The empty
+    /// list means the base names no class of the tree.
+    fn resolve(
+        &self,
+        names: &FileNames,
+        owner: &str,
+        ns: &str,
+        written: &str,
+    ) -> Vec<String> {
+        let stem = type_stem(written);
+        if !crate::dispatch::is_inheritable_base(stem) {
+            return Vec::new();
+        }
+        let clean = written
+            .split(['<', '[', '('])
+            .next()
+            .unwrap_or(written)
+            .trim();
+        let clean = clean.trim_end_matches('?').trim();
+        let res = match space(&names.language) {
+            Space::Bare => return vec![stem.to_string()],
+            Space::Dotted => self.resolve_dotted(names, owner, ns, clean),
+            Space::Module => self.resolve_module(names, owner, clean),
+        };
+        let mut out = match res {
+            Res::Found(v) => v,
+            Res::External => Vec::new(),
+            Res::Unresolved => {
+                // Java: a simple name nothing in view declares is a type
+                // outside the tree (`java.lang`, an on-demand import of a
+                // library package).
+                let simple = !dotted(clean).contains('.');
+                if names.language == "java" && simple {
+                    return Vec::new();
+                }
+                self.fallback(&names.language, clean)
+            }
+        };
+        out.retain(|k| k != owner);
+        out
+    }
+
+    /// Every declared class of the base's bare name; for a qualified
+    /// base, those whose path ends with it when there are any.
+    fn fallback(&self, language: &str, written: &str) -> Vec<String> {
+        let w = dotted(written);
+        let all = self
+            .table
+            .by_stem
+            .get(type_stem(&w))
+            .cloned()
+            .unwrap_or_default();
+        if space(language) == Space::Dotted && w.contains('.') {
+            let suffix = format!(".{w}");
+            let narrowed: Vec<String> = all
+                .iter()
+                .filter(|k| **k == w || k.ends_with(&suffix))
+                .cloned()
+                .collect();
+            if !narrowed.is_empty() {
+                return narrowed;
+            }
+        }
+        all
+    }
+}
+
+/// Ancestors of `start` over `bases`, breadth first, bounded (depth 8)
+/// and cycle-safe, without `start` itself.
+fn walk(start: &str, bases: &HashMap<String, Vec<String>>) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    let mut frontier: Vec<String> = bases.get(start).cloned().unwrap_or_default();
+    for _ in 0..8 {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        for t in frontier {
+            if t == start || !seen.insert(t.clone()) {
+                continue;
+            }
+            if let Some(parents) = bases.get(&t) {
+                next.extend(parents.iter().cloned());
+            }
+            out.push(t);
+        }
+        frontier = next;
+    }
+    out
+}
+
+impl QualifiedHierarchy {
+    pub(crate) fn build(facts: &[FileFacts]) -> Self {
+        let mut langs: HashMap<String, LangTable> = HashMap::new();
+        let mut def_keys: HashMap<(FileId, u32), String> = HashMap::new();
+        let mut modules = ModuleIndex::default();
+        let mut raws: Vec<RawBases> = Vec::new();
+        // (file, def start, owner key, namespace, file index, bases).
+        let mut method_raws: Vec<(FileId, u32, String, String, usize, Vec<String>)> =
+            Vec::new();
+        let mut all_names: Vec<Option<FileNames>> = Vec::with_capacity(facts.len());
+
+        for (idx, f) in facts.iter().enumerate() {
+            if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
+                all_names.push(None);
+                continue;
+            }
+            let names = FileNames::of(idx, f);
+            if space(&f.language) == Space::Module {
+                modules.add(&f.language, idx, &names.path);
+            }
+            let table = langs.entry(f.language.clone()).or_default();
+            let declare = |table: &mut LangTable, key: &str| {
+                if table.declared.insert(key.to_string()) {
+                    table
+                        .by_stem
+                        .entry(key_stem(key).to_string())
+                        .or_default()
+                        .push(key.to_string());
+                }
+            };
+            let exact = CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str());
+            for c in &f.classes {
+                if let Some(key) = owner_key(&names, &c.class_qn, None) {
+                    declare(table, &key);
+                    raws.push(RawBases {
+                        language: f.language.clone(),
+                        namespace: names.namespace_of(&key),
+                        key,
+                        file: idx,
+                        written: c.base_types.clone(),
+                    });
+                }
+            }
+            // Scala records its types as spans, with their packages.
+            let scala_spans: Vec<&cgg_core::TypeSpan> = if f.language == "scala" {
+                f.type_spans
+                    .iter()
+                    .filter(|t| !t.name.is_empty() && t.kind != "anon")
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for t in &scala_spans {
+                if let Some(key) = owner_key(&names, &t.name, Some(&t.package)) {
+                    declare(table, &key);
+                    raws.push(RawBases {
+                        language: f.language.clone(),
+                        namespace: t.package.clone(),
+                        key,
+                        file: idx,
+                        written: t.bases.clone(),
+                    });
+                }
+            }
+            for d in &f.definitions {
+                let Some((prefix, _)) =
+                    crate::names::split_last_segment(&d.qualified_name)
+                else {
+                    continue;
+                };
+                let package = if f.language == "scala" {
+                    scala_spans
+                        .iter()
+                        .filter(|t| {
+                            t.start_byte <= d.start_byte && d.start_byte < t.end_byte
+                        })
+                        .min_by_key(|t| t.end_byte - t.start_byte)
+                        .map(|t| t.package.as_str())
+                } else {
+                    None
+                };
+                let Some(key) = owner_key(&names, prefix, package) else {
+                    continue;
+                };
+                declare(table, &key);
+                def_keys.insert((f.file, d.start_byte), key.clone());
+                if d.base_types.is_empty() {
+                    continue;
+                }
+                let ns = match package {
+                    Some(p) => p.to_string(),
+                    None => names.namespace_of(&key),
+                };
+                if exact {
+                    method_raws.push((
+                        f.file,
+                        d.start_byte,
+                        key,
+                        ns,
+                        idx,
+                        d.base_types.clone(),
+                    ));
+                } else {
+                    raws.push(RawBases {
+                        language: f.language.clone(),
+                        key,
+                        namespace: ns,
+                        file: idx,
+                        written: d.base_types.clone(),
+                    });
+                }
+            }
+            all_names.push(Some(names));
+        }
+
+        // Resolve every base; then again with the bases found, so a member
+        // type inherited from a superclass (`class Leaf extends Node`,
+        // `Node` nested in the enclosing class's base) resolves too.
+        let empty: HashMap<String, Vec<String>> = HashMap::new();
+        let mut prev: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
+        for _ in 0..3 {
+            let mut next: HashMap<String, HashMap<String, Vec<String>>> = HashMap::new();
+            for r in &raws {
+                let Some(names) = all_names[r.file].as_ref() else {
+                    continue;
+                };
+                let ctx = Ctx {
+                    table: &langs[&r.language],
+                    modules: &modules,
+                    prev: prev.get(&r.language).unwrap_or(&empty),
+                };
+                let slot = next
+                    .entry(r.language.clone())
+                    .or_default()
+                    .entry(r.key.clone())
+                    .or_default();
+                for w in &r.written {
+                    for k in ctx.resolve(names, &r.key, &r.namespace, w) {
+                        if !slot.contains(&k) {
+                            slot.push(k);
+                        }
+                    }
+                }
+            }
+            for m in next.values_mut() {
+                for v in m.values_mut() {
+                    v.sort();
+                }
+            }
+            let done = next == prev;
+            prev = next;
+            if done {
+                break;
+            }
+        }
+        let mut method_bases: HashMap<(FileId, u32), Vec<String>> = HashMap::new();
+        for (file, start, key, ns, idx, written) in method_raws {
+            let Some(names) = all_names[idx].as_ref() else {
+                continue;
+            };
+            let ctx = Ctx {
+                table: &langs[&names.language],
+                modules: &modules,
+                prev: prev.get(&names.language).unwrap_or(&empty),
+            };
+            let mut v: Vec<String> = Vec::new();
+            for w in &written {
+                for k in ctx.resolve(names, &key, &ns, w) {
+                    if !v.contains(&k) {
+                        v.push(k);
+                    }
+                }
+            }
+            if !v.is_empty() {
+                method_bases.insert((file, start), v);
+            }
+        }
+        for (lang, table) in langs.iter_mut() {
+            if let Some(b) = prev.remove(lang) {
+                table.bases = b;
+            }
+            for v in table.by_stem.values_mut() {
+                v.sort();
+            }
+        }
+        QualifiedHierarchy {
+            langs,
+            def_keys,
+            method_bases,
+            memo: RefCell::default(),
+        }
+    }
+
+    /// The key of the class owning the definition at `(file, start)`.
+    pub(crate) fn def_key(&self, file: FileId, start: u32) -> Option<&str> {
+        self.def_keys.get(&(file, start)).map(String::as_str)
+    }
+
+    /// Whether the tree declares the class `key`.
+    #[cfg(test)]
+    pub(crate) fn declares(&self, language: &str, key: &str) -> bool {
+        self.langs
+            .get(language)
+            .is_some_and(|t| t.declared.contains(key))
+    }
+
+    /// The ancestors of the class `key`, breadth first, bounded and
+    /// cycle-safe.
+    pub(crate) fn ancestors(&self, language: &str, key: &str) -> Rc<Vec<String>> {
+        if let Some(v) = self.memo.borrow().get(language).and_then(|m| m.get(key)) {
+            return v.clone();
+        }
+        let v = Rc::new(
+            self.langs
+                .get(language)
+                .map(|t| walk(key, &t.bases))
+                .unwrap_or_default(),
+        );
+        self.memo
+            .borrow_mut()
+            .entry(language.to_string())
+            .or_default()
+            .insert(key.to_string(), v.clone());
+        v
+    }
+
+    /// The bases a method record names beyond its class's (a Java
+    /// anonymous class body's), each followed by its own ancestors.
+    pub(crate) fn method_ancestors(
+        &self,
+        language: &str,
+        file: FileId,
+        start: u32,
+    ) -> Vec<String> {
+        let Some(bases) = self.method_bases.get(&(file, start)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for b in bases {
+            if !out.contains(b) {
+                out.push(b.clone());
+            }
+            for a in self.ancestors(language, b).iter() {
+                if !out.contains(a) {
+                    out.push(a.clone());
+                }
+            }
+        }
+        out
+    }
+}

@@ -2638,11 +2638,19 @@ pub(crate) const OVERLOAD_ARITY_LANGS: &[&str] = &[
 /// varargs — `T...`, Scala `T*`, a C++ pack — and implicit lists).
 /// `None` when the list cannot be read.
 pub(crate) fn accepts_arity(sig: &str, arity: u32) -> Option<bool> {
+    let (required, max) = arity_range(sig)?;
+    Some(arity >= required && max.is_none_or(|m| arity <= m))
+}
+
+/// The argument counts a callable declared with `sig` accepts: the
+/// required count and the most (`None` when variadic). `None` when the
+/// parameter list cannot be read. See [`accepts_arity`].
+pub(crate) fn arity_range(sig: &str) -> Option<(u32, Option<u32>)> {
     let list = param_list(sig)?;
     let trimmed = list.trim();
     // An implicit / `using` list is supplied by the compiler.
     if trimmed.starts_with("implicit ") || trimmed.starts_with("using ") {
-        return Some(arity == 0);
+        return Some((0, Some(0)));
     }
     let params: Vec<&str> = split_top_level(list, |c| c == ',', false)
         .into_iter()
@@ -2650,7 +2658,7 @@ pub(crate) fn accepts_arity(sig: &str, arity: u32) -> Option<bool> {
         .filter(|p| !p.is_empty())
         .collect();
     if params.len() == 1 && params[0] == "void" {
-        return Some(arity == 0);
+        return Some((0, Some(0)));
     }
     let mut required = 0u32;
     let mut max = 0u32;
@@ -2682,7 +2690,26 @@ pub(crate) fn accepts_arity(sig: &str, arity: u32) -> Option<bool> {
             required += 1;
         }
     }
-    Some(arity >= required && (variadic || arity <= max))
+    Some((required, (!variadic).then_some(max)))
+}
+
+/// Whether two declarations provably take no argument count in common:
+/// both parameter lists read whole (a list that never closes — a
+/// signature cut short — proves nothing) and their [`arity_range`]s do
+/// not meet.
+pub(crate) fn arity_ranges_disjoint(a: &str, b: &str) -> bool {
+    let closed = |sig: &str| {
+        param_list_span(sig)
+            .is_some_and(|(open, end)| matching_paren(sig.as_bytes(), open) == Some(end))
+    };
+    if !closed(a) || !closed(b) {
+        return false;
+    }
+    let (Some((a_lo, a_hi)), Some((b_lo, b_hi))) = (arity_range(a), arity_range(b))
+    else {
+        return false;
+    };
+    a_hi.is_some_and(|h| h < b_lo) || b_hi.is_some_and(|h| h < a_lo)
 }
 
 /// A Java parameter's erased type, one entry per parameter. The `text`
