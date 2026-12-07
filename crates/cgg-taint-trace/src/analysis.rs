@@ -704,7 +704,9 @@ fn edge_role(via: &Via) -> EdgeRole {
         Via::Property => EdgeRole::Read,
         Via::Ffi(family) if MODELED_FFI.contains(&family.as_str()) => EdgeRole::Mapped,
         Via::Ffi(_) => EdgeRole::Mapping,
-        Via::Descriptor(_) | Via::Dispatch(_) | Via::FrameworkEntry(_) => EdgeRole::Handoff,
+        Via::Descriptor(_) | Via::Dispatch(_) | Via::FrameworkEntry(_) => {
+            EdgeRole::Handoff
+        }
         // The leaf stand-ins have no body here; the evaluator's unknown
         // call policy at the call site models them.
         Via::External | Via::Stdlib => EdgeRole::Boundary,
@@ -802,8 +804,8 @@ fn claim(call: Node<'_>, edges: &[EdgeEntry], boundary: bool) -> bool {
         if !boundary && edge.role == EdgeRole::Boundary {
             return false;
         }
-        let nested = *nested
-            .get_or_insert_with(|| nested_call_holds(call, edge.site as usize));
+        let nested =
+            *nested.get_or_insert_with(|| nested_call_holds(call, edge.site as usize));
         edge_claims(
             edge.role,
             edge.site,
@@ -949,10 +951,9 @@ fn call_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
         .unwrap_or_else(|| call.start_byte()..call.end_byte());
     let call_span = call.start_byte()..call.end_byte();
     let mut out = Vec::new();
-    for edge in edges
-        .iter()
-        .filter(|edge| edge_matches(edge.role, edge.site, callee_span.clone(), call_span.clone()))
-    {
+    for edge in edges.iter().filter(|edge| {
+        edge_matches(edge.role, edge.site, callee_span.clone(), call_span.clone())
+    }) {
         if !out.contains(&edge.dst) {
             out.push(edge.dst);
         }
@@ -1537,16 +1538,43 @@ mod tests {
             EdgeRole::Mapping,
             EdgeRole::Read,
         ] {
-            assert!(edge_claims(role, 4, callee.clone(), call.clone(), false), "{role:?}");
-            assert!(!edge_claims(role, 9, callee.clone(), call.clone(), false), "{role:?}");
+            assert!(
+                edge_claims(role, 4, callee.clone(), call.clone(), false),
+                "{role:?}"
+            );
+            assert!(
+                !edge_claims(role, 9, callee.clone(), call.clone(), false),
+                "{role:?}"
+            );
         }
         // A registration site is in the registrar call's arguments, and
         // claims it only when no nested call owns the site.
-        assert!(edge_claims(EdgeRole::Registration, 15, callee.clone(), call.clone(), false));
-        assert!(!edge_claims(EdgeRole::Registration, 15, callee.clone(), call.clone(), true));
-        assert!(!edge_claims(EdgeRole::Registration, 21, callee.clone(), call.clone(), false));
+        assert!(edge_claims(
+            EdgeRole::Registration,
+            15,
+            callee.clone(),
+            call.clone(),
+            false
+        ));
+        assert!(!edge_claims(
+            EdgeRole::Registration,
+            15,
+            callee.clone(),
+            call.clone(),
+            true
+        ));
+        assert!(!edge_claims(
+            EdgeRole::Registration,
+            21,
+            callee.clone(),
+            call.clone(),
+            false
+        ));
         for role in [EdgeRole::Call, EdgeRole::Dynamic, EdgeRole::Mapped] {
-            assert!(!edge_claims(role, 4, callee.clone(), call.clone(), false), "{role:?}");
+            assert!(
+                !edge_claims(role, 4, callee.clone(), call.clone(), false),
+                "{role:?}"
+            );
         }
     }
 

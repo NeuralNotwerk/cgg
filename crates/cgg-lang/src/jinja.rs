@@ -390,7 +390,8 @@ pub fn convert(path: &Path, src: &[u8]) -> (Vec<u8>, Vec<u32>) {
                         }
                     }
                     Some(Piece::Close) => {
-                        if macros.pop() == Some(true) {
+                        let closes_macro = macros.pop() == Some(true);
+                        if closes_macro {
                             code[l].push("pass".into());
                             depth = depth.saturating_sub(1);
                         }

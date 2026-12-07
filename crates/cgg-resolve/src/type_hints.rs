@@ -476,15 +476,12 @@ pub fn type_alias_index(all_facts: &[FileFacts]) -> HashMap<String, String> {
 
 fn alias_stem(target: &str) -> Option<String> {
     let t = target.split('<').next().unwrap_or(target);
-    let t = t
-        .split_whitespace()
-        .filter(|w| {
-            !matches!(
-                *w,
-                "const" | "volatile" | "typename" | "struct" | "class" | "enum"
-            )
-        })
-        .next_back()?;
+    let t = t.split_whitespace().rfind(|w| {
+        !matches!(
+            *w,
+            "const" | "volatile" | "typename" | "struct" | "class" | "enum"
+        )
+    })?;
     let t = t.trim_end_matches(['*', '&']).rsplit("::").next()?.trim();
     let first = t.chars().next()?;
     if !(first.is_alphabetic() || first == '_')
@@ -2607,10 +2604,7 @@ fn param_list_span(sig: &str) -> Option<(usize, usize)> {
                     let end = close.or_else(|| sig.rfind(')').filter(|&c| c > i))?;
                     return Some((i, end));
                 }
-                match close {
-                    Some(c) => i = c,
-                    None => return None,
-                }
+                i = close?;
             }
             _ => {}
         }
@@ -3481,6 +3475,7 @@ fn param_name_token(tok: &str) -> Option<&str> {
 /// `this` is the enclosing method's class. Anything else is a parameter,
 /// a local, or an object-like macro already resolved to a type. Each
 /// later piece must be a field of the type so far.
+#[allow(clippy::too_many_arguments)]
 fn member_chain_type(
     rh: &str,
     arrow: bool,
@@ -3534,10 +3529,8 @@ fn member_chain_type(
         .or_else(|| lookup_local_type(facts, spans, site_byte, base))
     {
         local_ty.to_string()
-    } else if let Some(macro_ty) = macros.get(base) {
-        macro_ty.clone()
     } else {
-        return None;
+        macros.get(base)?.clone()
     };
     for &(field, deref) in &pieces[1..] {
         if !is_plain_ident(field) {

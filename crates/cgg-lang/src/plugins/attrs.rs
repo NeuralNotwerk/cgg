@@ -195,10 +195,8 @@ fn bounded(t: &str) -> String {
             '(' => closers.push(')'),
             '[' => closers.push(']'),
             '{' => closers.push('}'),
-            ')' | ']' | '}' => {
-                if closers.last() == Some(&c) {
-                    closers.pop();
-                }
+            ')' | ']' | '}' if closers.last() == Some(&c) => {
+                closers.pop();
             }
             _ => {}
         }
@@ -265,10 +263,11 @@ pub(crate) fn has_override_modifier(node: Node) -> bool {
         for ch in n.children(&mut c) {
             match ch.kind() {
                 "override" | "virtual_specifier" | "override_modifier" => return true,
-                k if depth < 3 && OVERRIDE_HOLDER_KINDS.contains(&k) => {
-                    if walk(ch, depth + 1) {
-                        return true;
-                    }
+                k if depth < 3
+                    && OVERRIDE_HOLDER_KINDS.contains(&k)
+                    && walk(ch, depth + 1) =>
+                {
+                    return true;
                 }
                 _ => {}
             }

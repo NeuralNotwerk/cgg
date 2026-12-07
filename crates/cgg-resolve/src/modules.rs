@@ -647,7 +647,7 @@ impl<'a> ModuleIndex<'a> {
             }
             if !hits.is_empty() {
                 // Best first; equal ranks keep walk order.
-                hits.sort_by(|a, b| b.1.cmp(&a.1));
+                hits.sort_by_key(|h| std::cmp::Reverse(h.1));
                 return JsTargets {
                     files: hits,
                     exact: false,

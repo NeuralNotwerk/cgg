@@ -23,9 +23,9 @@ use serde::Deserialize;
 use tree_sitter::Node;
 
 use super::{
-    Decorator, Function, MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec,
-    ParsedFile, Port, SanitizerSelector, Selector, TaintFinding, TaintStep, access_key,
-    EdgeEntry, EdgeRole, access_root_and_suffix, call_targets, exact_node, first_named,
+    Decorator, EdgeEntry, EdgeRole, Function, MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS,
+    ParamKind, ParamSpec, ParsedFile, Port, SanitizerSelector, Selector, TaintFinding,
+    TaintStep, access_key, access_root_and_suffix, call_targets, exact_node, first_named,
     param_specs, reference_targets, signature_specs, site_claimed, site_silent,
 };
 

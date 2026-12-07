@@ -746,13 +746,11 @@ pub fn expand(files: &mut [&mut FileFacts], ctx: &crate::ExtractCtx<'_>) {
             // file, else the first file of the include closure with one.
             let local = macros[fi]
                 .iter()
-                .filter(|m| m.name == inv.name && m.start_byte < inv.start_byte)
-                .next_back();
+                .rfind(|m| m.name == inv.name && m.start_byte < inv.start_byte);
             let found = local.or_else(|| {
                 let cl = closure.get_or_insert_with(|| inc.closure(fi));
-                cl.iter().find_map(|&t| {
-                    macros[t].iter().filter(|m| m.name == inv.name).next_back()
-                })
+                cl.iter()
+                    .find_map(|&t| macros[t].iter().rfind(|m| m.name == inv.name))
             });
             let Some(m) = found else {
                 continue;

@@ -285,17 +285,19 @@ fn a_used_direct_result_crosses_the_return_too() {
             .iter()
             .any(|step| step.operation.contains("parameter #1"))
     );
-    assert!(
-        report.findings[0]
-            .trace
-            .iter()
-            .any(|step| step.operation.contains("received return from app.Box.relay"))
-    );
+    assert!(report.findings[0].trace.iter().any(|step| {
+        step.operation
+            .contains("received return from app.Box.relay")
+    }));
 }
 
 /// The graph of `files`, traced with `sources` and a sink on `sink`'s
 /// first argument.
-fn trace_graph(dir: &Path, graph: cgg::Graph, sources: &[&str]) -> cgg_taint_trace::TaintReport {
+fn trace_graph(
+    dir: &Path,
+    graph: cgg::Graph,
+    sources: &[&str],
+) -> cgg_taint_trace::TaintReport {
     trace_graph_to(dir, graph, sources, &["sink$@#0"])
 }
 
@@ -487,11 +489,9 @@ fn a_bare_dynamic_fanout_is_a_relation_not_a_call() {
     // The fan-out hangs off the declaration, not the call: it is a
     // relation, and the call site's direct edge is the invocation.
     assert!(name(dynamic[0].src).ends_with("Store.put"));
-    assert!(
-        graph.edges.iter().any(|edge| {
-            matches!(edge.via, cgg::Via::Direct) && name(edge.src).ends_with(".run")
-        })
-    );
+    assert!(graph.edges.iter().any(|edge| {
+        matches!(edge.via, cgg::Via::Direct) && name(edge.src).ends_with(".run")
+    }));
     // The override is invoked and reached through the call's own
     // dispatch; seeding its parameter reports from its body.
     let report = trace_graph(dir.path(), graph, &["source$@return"]);
@@ -661,7 +661,9 @@ fn a_framework_site_edge_claims_its_call() {
         let src = graph.callables[&edge.src].qualified_name.clone();
         if matches!(edge.via, cgg::Via::Direct)
             && src.contains("client")
-            && graph.callables[&edge.dst].qualified_name.ends_with("server.run")
+            && graph.callables[&edge.dst]
+                .qualified_name
+                .ends_with("server.run")
         {
             edge.via = cgg::Via::FrameworkEntry("flask".into());
             relabelled += 1;
@@ -681,7 +683,9 @@ fn a_framework_site_edge_claims_its_call() {
             let src = graph.callables[&edge.src].qualified_name.clone();
             if matches!(edge.via, cgg::Via::Direct)
                 && src.contains("client")
-                && graph.callables[&edge.dst].qualified_name.ends_with("server.run")
+                && graph.callables[&edge.dst]
+                    .qualified_name
+                    .ends_with("server.run")
             {
                 edge.via = cgg::Via::FrameworkEntry("flask".into());
             }
@@ -750,12 +754,19 @@ fn a_descriptor_site_edge_claims_its_call() {
     let proto = graph
         .callables
         .values()
-        .find(|callable| callable.language == "proto" && callable.qualified_name.ends_with("SayHello"))
+        .find(|callable| {
+            callable.language == "proto" && callable.qualified_name.ends_with("SayHello")
+        })
         .expect("proto op")
         .id;
     for caller in ["stub.call_args", "stub.call_return"] {
         let (src, _, _) = ids(&graph, caller);
-        let site = graph.edges.iter().find(|e| e.src == src).map(|e| e.site_byte).unwrap_or(0);
+        let site = graph
+            .edges
+            .iter()
+            .find(|e| e.src == src)
+            .map(|e| e.site_byte)
+            .unwrap_or(0);
         let site = site.max(1);
         graph.edges.push(cgg::CallEdge {
             src,

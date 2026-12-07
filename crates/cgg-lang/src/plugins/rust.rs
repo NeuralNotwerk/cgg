@@ -2025,11 +2025,7 @@ impl<'a> Walker<'a> {
         let n = sub.definitions.len() as u32;
         // Slot 0 (the invocation's first byte) belongs to no generated
         // definition, so a call outside every one keeps the caller it had.
-        let k = if n == 0 {
-            1
-        } else {
-            (e - s).saturating_sub(1) / n
-        };
+        let k = (e - s).saturating_sub(1).checked_div(n).unwrap_or(1);
         if n > 0 && k == 0 {
             return false;
         }
