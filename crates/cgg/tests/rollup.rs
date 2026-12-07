@@ -134,6 +134,51 @@ fn intra_group_calls_do_not_become_self_loops() {
 }
 
 #[test]
+fn nested_functions_fold_into_their_containers_module_and_type() {
+    // `top.inner` and `FlowGraph.compute._helper` read like members of a
+    // module `graph.top` and a type `graph.FlowGraph.compute`; they are
+    // functions inside functions, so they join their container's group.
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "pkg/graph.py",
+        "class FlowGraph:\n    def compute(self):\n        def _helper(x):\n            return x\n        return _helper(1)\n\n\
+         def top():\n    def inner():\n        return 2\n    return inner() + FlowGraph().compute()\n",
+    );
+    let (module, _) = run(tmp.path(), &["--rollup-by", "module"]);
+    let nodes: Vec<&str> = module.lines().filter(|l| l.contains("[\"")).collect();
+    assert_eq!(nodes.len(), 1, "one module, one node:\n{module}");
+    assert!(nodes[0].contains("4 fns"), "{module}");
+    let (by_type, _) = run(tmp.path(), &["--rollup-by", "type"]);
+    let nodes: Vec<&str> = by_type.lines().filter(|l| l.contains("[\"")).collect();
+    assert_eq!(nodes.len(), 2, "the class and the module:\n{by_type}");
+    assert!(by_type.contains("FlowGraph ⟨2 fns"), "{by_type}");
+}
+
+#[test]
+fn a_function_in_an_inline_module_keeps_the_modules_group() {
+    // It is nested by span in `make`, but its parent is the inline `mod
+    // inner`: a span-only holder split the module `graph` into `graph` and
+    // `graph::make::inner`.
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "pkg/graph.rs",
+        "pub fn make() -> u8 {\n    mod inner {\n        pub fn helper() -> u8 { 1 }\n    }\n    inner::helper()\n}\n",
+    );
+    for level in ["module", "type"] {
+        let (out, _) = run(tmp.path(), &["--rollup-by", level]);
+        let nodes: Vec<&str> = out.lines().filter(|l| l.contains("[\"")).collect();
+        assert_eq!(nodes.len(), 2, "{level}: module kept:\n{out}");
+        assert!(
+            out.contains("crate::inner ⟨1 fn⟩"),
+            "{level}: helper keeps its module's group:\n{out}"
+        );
+        assert!(out.contains("-->"), "{level}: the split edge remains:\n{out}");
+    }
+}
+
+#[test]
 fn an_unknown_level_is_rejected_with_the_valid_ones_named() {
     let tmp = fixture();
     cgg()

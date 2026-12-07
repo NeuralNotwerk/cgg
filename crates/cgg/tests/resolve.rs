@@ -4542,6 +4542,132 @@ fn c_parent_relative_include_resolves_to_the_named_header() {
     );
 }
 
+/// `(callee file, confidence)` of every edge out of the callables named
+/// `caller` in the JSON graph of `root`.
+fn callee_files(root: &Path, caller: &str) -> Vec<(String, String)> {
+    let out = root.join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(root)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let path_of = |id: &str| {
+        let c = &g["callables"][id];
+        g["files"][c["file"].as_str().unwrap()]["path"]
+            .as_str()
+            .unwrap()
+            .replace('\\', "/")
+    };
+    g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| g["callables"][e["src"].as_str().unwrap()]["simple_name"] == caller)
+        .map(|e| {
+            (
+                path_of(e["dst"].as_str().unwrap()),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn c_suffix_include_picks_the_include_root_nearest_the_includer() {
+    // `#include "util.h"` from `proj/src` matches no file beside it; two
+    // headers end in `util.h`. The decoy sorts first, but `proj/include`
+    // is one directory up and over, `aaa/include` two: the nearer wins,
+    // and with no tie the binding is certain.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "aaa/include/util.h",
+        b"int twice(int x) { return x + x; }\n",
+    );
+    write(
+        tmp.path(),
+        "proj/include/util.h",
+        b"int twice(int x) { return 2 * x; }\n",
+    );
+    write(
+        tmp.path(),
+        "proj/src/main.c",
+        b"#include \"util.h\"\nint run(void) { return twice(3); }\n",
+    );
+    let targets = callee_files(tmp.path(), "run");
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert!(targets[0].0.ends_with("proj/include/util.h"), "{targets:?}");
+    assert_eq!(targets[0].1, "high", "{targets:?}");
+}
+
+#[test]
+fn c_suffix_include_between_equally_near_roots_is_uncertain() {
+    // `a/util.h` and `b/util.h` are both one directory over from `src`:
+    // the include could name either, so the binding is not `high`.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a/util.h",
+        b"int twice(int x) { return x + x; }\n",
+    );
+    write(
+        tmp.path(),
+        "b/util.h",
+        b"int twice(int x) { return 2 * x; }\n",
+    );
+    write(
+        tmp.path(),
+        "src/main.c",
+        b"#include \"util.h\"\nint run(void) { return twice(3); }\n",
+    );
+    let targets = callee_files(tmp.path(), "run");
+    assert_eq!(targets.len(), 1, "{targets:?}");
+    assert!(targets[0].0.ends_with("a/util.h"), "{targets:?}");
+    assert_ne!(targets[0].1, "high", "{targets:?}");
+}
+
+#[test]
+fn c_include_root_learned_earlier_breaks_a_tie_but_never_beats_a_nearer_root() {
+    // `x/a.h` exists only under `b`, so the unit has included from `b`:
+    // between the equally near `a/util.h` and `b/util.h` it picks `b`'s,
+    // still a guess. `plat/w.h` teaches `lib` the same way, but `c.h`
+    // binds to `src/inc/c.h`, nearer than `lib/c.h`: cgg evaluates no
+    // `#if`, so a root learned from a conditional include must not steer
+    // the rest of the unit.
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), "b/x/a.h", b"int one(void) { return 1; }\n");
+    write(
+        tmp.path(),
+        "a/util.h",
+        b"int twice(int x) { return x + x; }\n",
+    );
+    write(
+        tmp.path(),
+        "b/util.h",
+        b"int twice(int x) { return 2 * x; }\n",
+    );
+    write(tmp.path(), "lib/plat/w.h", b"int w(void) { return 3; }\n");
+    write(tmp.path(), "lib/c.h", b"int c(void) { return 4; }\n");
+    write(tmp.path(), "src/inc/c.h", b"int c(void) { return 5; }\n");
+    write(
+        tmp.path(),
+        "src/main.c",
+        b"#include \"x/a.h\"\n#include \"util.h\"\n#include \"plat/w.h\"\n#include \"c.h\"\n\
+          int run(void) { return one() + twice(2) + w() + c(); }\n",
+    );
+    let targets = callee_files(tmp.path(), "run");
+    let find = |file: &str| targets.iter().find(|(path, _)| path.ends_with(file));
+    assert!(find("b/x/a.h").is_some(), "{targets:?}");
+    assert!(find("lib/plat/w.h").is_some(), "{targets:?}");
+    let util = find("b/util.h").unwrap_or_else(|| panic!("{targets:?}"));
+    assert_ne!(util.1, "high", "{targets:?}");
+    assert!(find("src/inc/c.h").is_some(), "{targets:?}");
+    assert_eq!(targets.len(), 4, "{targets:?}");
+}
+
 #[test]
 fn angle_include_follows_an_in_tree_header_but_not_a_vendored_libc() {
     // `#include <helper_cuda.h>` with `-I Common` names a header in the
