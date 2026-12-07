@@ -297,7 +297,9 @@ impl SyntheticKind {
     }
 
     /// Whether a node of this kind is code in the analysed tree, with a
-    /// real file and span, rather than a stand-in for something outside it.
+    /// real file, rather than a stand-in for something outside it. Only a
+    /// closure's span is its own: a generated member's may be empty, and
+    /// the module and top-level scopes' are empty by design.
     pub fn is_source(self) -> bool {
         matches!(
             self,
@@ -476,6 +478,105 @@ impl Graph {
     pub fn size(&self) -> (usize, usize) {
         (self.callables.len(), self.edges.len())
     }
+
+    /// Every structural invariant this graph breaks, one message each;
+    /// empty for a well-formed graph.
+    ///
+    /// The pipeline checks these on every graph it builds in a debug
+    /// build, which is what makes every test fixture a consistency test
+    /// (after CodeQL's `DataFlowImplConsistency`). The checks hold for any
+    /// graph cgg emits, filtered or rolled up:
+    ///
+    /// - map keys equal the ids they index, and every callable's file is
+    ///   a file record;
+    /// - spans are ordered (`start <= end`, lines and bytes);
+    /// - both ends of every edge are callables;
+    /// - an edge with a call site lies inside its caller, when the caller
+    ///   has a span of its own: a definition or a minted closure. The
+    ///   callers of last resort (`<module>`, `<toplevel>`) contain no
+    ///   sites by design, and entry, exit, rollup and generated nodes
+    ///   have no span to hold one;
+    /// - a `FrameworkEntry` edge starts at an entry node, and an
+    ///   `External` / `Stdlib` edge ends at a synthetic node.
+    pub fn invariant_violations(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (key, f) in &self.files {
+            if *key != f.id {
+                out.push(format!("file {} is keyed as {key}", f.id));
+            }
+        }
+        for (key, c) in &self.callables {
+            let name = &c.qualified_name;
+            if *key != c.id {
+                out.push(format!("callable {name} ({}) is keyed as {key}", c.id));
+            }
+            if !self.files.contains_key(&c.file) {
+                out.push(format!("callable {name}: file {} has no record", c.file));
+            }
+            if c.start_line > c.end_line || c.start_byte > c.end_byte {
+                out.push(format!(
+                    "callable {name}: span is reversed (lines {}-{}, bytes {}-{})",
+                    c.start_line, c.end_line, c.start_byte, c.end_byte
+                ));
+            }
+        }
+        for (i, e) in self.edges.iter().enumerate() {
+            let (Some(src), Some(dst)) =
+                (self.callables.get(&e.src), self.callables.get(&e.dst))
+            else {
+                out.push(format!(
+                    "edge {i} ({} -> {}): an end is not a callable",
+                    e.src, e.dst
+                ));
+                continue;
+            };
+            let arrow =
+                || format!("edge {} -> {}", src.qualified_name, dst.qualified_name);
+            let caller_has_span = src.rollup.is_none()
+                && match src.synthetic_kind {
+                    None => !src.synthetic,
+                    Some(kind) => kind == SyntheticKind::Closure,
+                };
+            if caller_has_span && e.site_byte > 0 {
+                if e.site_byte < src.start_byte || e.site_byte >= src.end_byte {
+                    out.push(format!(
+                        "{}: site byte {} is outside the caller's bytes {}-{}",
+                        arrow(),
+                        e.site_byte,
+                        src.start_byte,
+                        src.end_byte
+                    ));
+                }
+                if e.site_line > 0
+                    && (e.site_line < src.start_line || e.site_line > src.end_line)
+                {
+                    out.push(format!(
+                        "{}: site line {} is outside the caller's lines {}-{}",
+                        arrow(),
+                        e.site_line,
+                        src.start_line,
+                        src.end_line
+                    ));
+                }
+            }
+            match &e.via {
+                Via::FrameworkEntry(_) if src.framework_entry.is_none() => {
+                    out.push(format!(
+                        "{}: entry edge from a node that is no entry",
+                        arrow()
+                    ));
+                }
+                Via::External | Via::Stdlib if !dst.synthetic => {
+                    out.push(format!(
+                        "{}: exit edge into a node that is no exit",
+                        arrow()
+                    ));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 // Test fixtures spell every field, so the spread is redundant here —
@@ -542,6 +643,110 @@ mod tests {
         });
         assert_eq!(g.size(), (2, 1));
         assert_eq!(g.files.len(), 1);
+    }
+
+    #[test]
+    fn invariant_violations_names_each_break_and_passes_a_clean_graph() {
+        let mut g = Graph::new();
+        let fid = g.add_file(mk_file(0, "a.rs"));
+        let a = g.add_callable(mk_callable(0, "crate::a", fid));
+        let b = g.add_callable(mk_callable(1, "crate::b", fid));
+        let edge = |src: CallableId, dst: CallableId, via: Via| CallEdge {
+            src,
+            dst,
+            site_line: 2,
+            site_byte: 16,
+            confidence: Confidence::High,
+            via,
+            resolver: ResolverId::new("t"),
+            weight: 1,
+        };
+        g.add_edge(edge(a, b, Via::Direct));
+        assert!(g.invariant_violations().is_empty());
+
+        // A callable keyed under an id that is not its own.
+        g.files.insert(FileId::new(9), mk_file(0, "a.rs"));
+        assert!(g.invariant_violations()[0].contains("is keyed as F9"));
+        g.files.shift_remove(&FileId::new(9));
+
+        // A callable whose file has no record.
+        let orphan = g.callables.get_mut(&a).unwrap();
+        orphan.file = FileId::new(7);
+        assert!(g.invariant_violations()[0].contains("file F7 has no record"));
+        g.callables.get_mut(&a).unwrap().file = fid;
+
+        // A reversed line span and a reversed byte span.
+        let n = g.callables.get_mut(&b).unwrap();
+        n.start_line = 5;
+        n.end_line = 4;
+        assert!(g.invariant_violations()[0].contains("span is reversed"));
+        let n = g.callables.get_mut(&b).unwrap();
+        n.start_line = 1;
+        n.end_line = 3;
+        n.start_byte = 32;
+        n.end_byte = 9;
+        assert!(g.invariant_violations()[0].contains("span is reversed"));
+        let n = g.callables.get_mut(&b).unwrap();
+        n.start_byte = 0;
+        n.end_byte = 32;
+
+        // An edge with an absent end.
+        g.edges.push(edge(a, CallableId::new(99), Via::Direct));
+        assert!(g.invariant_violations()[0].contains("an end is not a callable"));
+        g.edges.pop();
+
+        // A site byte at or past the caller's end, and a site line
+        // outside it.
+        g.edges[0].site_byte = 32;
+        assert!(g.invariant_violations()[0].contains("site byte 32 is outside"));
+        g.edges[0].site_byte = 16;
+        g.edges[0].site_line = 4;
+        assert!(g.invariant_violations()[0].contains("site line 4 is outside"));
+        g.edges[0].site_line = 2;
+
+        // An entry edge from a node that is no entry, and an exit edge
+        // into a node that is no exit.
+        g.edges[0].via = Via::FrameworkEntry("flask".into());
+        assert!(g.invariant_violations()[0].contains("no entry"));
+        g.edges[0].via = Via::External;
+        assert!(g.invariant_violations()[0].contains("no exit"));
+        g.edges[0].via = Via::Direct;
+
+        // A module node's empty byte span sits past every site; a
+        // generated node's span may be empty; a rollup group's is 0-0.
+        // None of those is a containment failure.
+        let mut module = mk_callable(2, "crate::<module>", fid);
+        module.synthetic = true;
+        module.synthetic_kind = Some(SyntheticKind::Module);
+        module.start_byte = 100;
+        module.end_byte = 100;
+        module.start_line = 1;
+        module.end_line = 9;
+        let m = g.add_callable(module);
+        g.add_edge(edge(m, b, Via::Direct));
+        let mut generated = mk_callable(3, "crate::gen", fid);
+        generated.synthetic = true;
+        generated.synthetic_kind = Some(SyntheticKind::Generated);
+        generated.start_byte = 10;
+        generated.end_byte = 10;
+        let generated_id = g.add_callable(generated);
+        g.add_edge(edge(generated_id, b, Via::Direct));
+        let mut rolled = mk_callable(4, "crate::group", fid);
+        rolled.synthetic = true;
+        rolled.synthetic_kind = Some(SyntheticKind::Rollup);
+        rolled.start_byte = 0;
+        rolled.end_byte = 0;
+        rolled.rollup = Some(Box::new(RollupMeta {
+            level: "module".into(),
+            members: 2,
+            files: 1,
+            languages: vec!["rust".into()],
+            internal_calls: 0,
+            unreferenced_members: 0,
+        }));
+        let r = g.add_callable(rolled);
+        g.add_edge(edge(r, b, Via::Direct));
+        assert_eq!(g.invariant_violations(), Vec::<String>::new());
     }
 
     #[test]

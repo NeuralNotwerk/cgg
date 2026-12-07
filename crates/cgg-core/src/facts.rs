@@ -1149,11 +1149,12 @@ impl FileFacts {
     /// those references can become edges instead of unresolved
     /// `no-enclosing-callable` sites.
     ///
-    /// The span covers the whole file. `enclosing_def_index` picks the
-    /// smallest containing definition, so real definitions keep their
-    /// own references and the module scope only catches what nothing
-    /// else claims; `Nesting` ignores the record entirely, so no real
-    /// definition gains a parent. `start_line` is the first unclaimed
+    /// The byte span is empty and sits past every site (see below), so
+    /// the record contains nothing. References find it as the caller of
+    /// last resort: real definitions keep their own references and the
+    /// module scope only catches what nothing else claims. `Nesting`
+    /// ignores the record entirely, so no real definition gains a
+    /// parent. `start_line` is the first unclaimed
     /// reference's line, which is also the line downstream line-based
     /// consumers see. A file whose references all sit inside
     /// definitions gets nothing — definition counts stay untouched —
