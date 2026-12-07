@@ -94,6 +94,26 @@ impl<'a> OcamlWalker<'a> {
                 self.extract_import(node);
                 self.walk_children(node);
             }
+            // `M.(e)`, `M.[e]`, `M.{e}`: `M` is open in `e` only.
+            "local_open_expression" => {
+                if let (Some(m), Some(e)) = (
+                    node.named_child(0).filter(|c| c.kind() == "module_path"),
+                    node.child_by_field_name("expression"),
+                ) {
+                    let module_name = self.text(m).to_string();
+                    if !module_name.is_empty() {
+                        self.facts.imports.push(ImportRecord {
+                            scope: Some((e.start_byte() as u32, e.end_byte() as u32)),
+                            kind: "open".to_string(),
+                            path: module_name,
+                            alias: String::new(),
+                            site_line: (node.start_position().row as u32) + 1,
+                            site_byte: node.start_byte() as u32,
+                        });
+                    }
+                }
+                self.walk_children(node);
+            }
             "let_binding" => {
                 self.extract_function(node);
                 let rec = node.parent().is_some_and(|p| {

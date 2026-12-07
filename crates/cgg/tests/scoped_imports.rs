@@ -26,8 +26,8 @@ fn write(dir: &Path, name: &str, body: &str) {
     fs::write(p, body).unwrap();
 }
 
-/// Every edge of the graph as `(src qn, dst qn, dst path)`.
-fn edges(dir: &Path) -> Vec<(String, String, String)> {
+/// Every edge of the graph as `(src qn, dst qn, dst path, confidence)`.
+fn edges(dir: &Path) -> Vec<(String, String, String, String)> {
     let out = Command::cargo_bin("cgg")
         .unwrap()
         .arg(dir)
@@ -57,7 +57,8 @@ fn edges(dir: &Path) -> Vec<(String, String, String)> {
         .map(|e| {
             let (src, _) = node(&e["src"]);
             let (dst, path) = node(&e["dst"]);
-            (src, dst, path)
+            let conf = e["confidence"].as_str().unwrap_or("").to_string();
+            (src, dst, path, conf)
         })
         .collect()
 }
@@ -152,6 +153,10 @@ struct Row {
     expect: &'static [(&'static str, &'static str)],
     /// `(src qn, dst)` edges that must not exist.
     forbid: &'static [(&'static str, &'static str)],
+    /// `(src qn, dst)` edges that may exist only as a guess (not `high`):
+    /// a call with no import in scope, which the by-name fallback of a
+    /// file that imports something may still reach.
+    guess_only: &'static [(&'static str, &'static str)],
 }
 
 const ROWS: &[Row] = &[
@@ -170,12 +175,8 @@ const ROWS: &[Row] = &[
             ("top.py", "from m import g\ndef d():\n    g()\n"),
         ],
         expect: &[("main.a", "m.py"), ("main.b", "n.py"), ("top.d", "m.py")],
-        forbid: &[
-            ("main.a", "n.py"),
-            ("main.b", "m.py"),
-            ("main.c", "m.py"),
-            ("main.c", "n.py"),
-        ],
+        forbid: &[("main.a", "n.py"), ("main.b", "m.py")],
+        guess_only: &[("main.c", "m.py"), ("main.c", "n.py")],
     },
     Row {
         lang: "rust",
@@ -193,6 +194,7 @@ const ROWS: &[Row] = &[
         ],
         expect: &[("b2::a", "b2::x::helper"), ("b2::b", "b2::y::helper")],
         forbid: &[("b2::a", "b2::y::helper"), ("b2::b", "b2::x::helper")],
+        guess_only: &[],
     },
     Row {
         lang: "scala",
@@ -208,12 +210,8 @@ const ROWS: &[Row] = &[
             ),
         ],
         expect: &[("Main::a", "M.scala"), ("Main::b", "N.scala")],
-        forbid: &[
-            ("Main::a", "N.scala"),
-            ("Main::b", "M.scala"),
-            ("Main::c", "M.scala"),
-            ("Main::c", "N.scala"),
-        ],
+        forbid: &[("Main::a", "N.scala"), ("Main::b", "M.scala")],
+        guess_only: &[("Main::c", "M.scala"), ("Main::c", "N.scala")],
     },
     Row {
         lang: "elixir",
@@ -234,12 +232,8 @@ const ROWS: &[Row] = &[
             ("Main::b", "n.ex"),
             ("Main::c", "m.ex"),
         ],
-        forbid: &[
-            ("Main::a", "n.ex"),
-            ("Main::b", "m.ex"),
-            ("Main::d", "m.ex"),
-            ("Main::d", "n.ex"),
-        ],
+        forbid: &[("Main::a", "n.ex"), ("Main::b", "m.ex")],
+        guess_only: &[("Main::d", "m.ex"), ("Main::d", "n.ex")],
     },
     Row {
         lang: "javascript",
@@ -254,6 +248,7 @@ const ROWS: &[Row] = &[
         ],
         expect: &[("a", "m.js"), ("b", "n.js")],
         forbid: &[("a", "n.js"), ("b", "m.js")],
+        guess_only: &[],
     },
     Row {
         lang: "typescript",
@@ -268,6 +263,7 @@ const ROWS: &[Row] = &[
         ],
         expect: &[("a", "m.ts"), ("b", "n.ts")],
         forbid: &[("a", "n.ts"), ("b", "m.ts")],
+        guess_only: &[],
     },
     Row {
         lang: "lua",
@@ -282,6 +278,7 @@ const ROWS: &[Row] = &[
         ],
         expect: &[("a", "m.lua"), ("b", "n.lua")],
         forbid: &[("a", "n.lua"), ("b", "m.lua")],
+        guess_only: &[],
     },
     Row {
         lang: "ocaml",
@@ -292,11 +289,14 @@ const ROWS: &[Row] = &[
                 "main.ml",
                 "let a () = let open M in f ()\n\
                  let b () = let open N in f ()\n\
-                 let c () = f ()\n",
+                 let c () = f ()\n\
+                 let d () = M.(f ())\n\
+                 let e () = N.(f ())\n",
             ),
         ],
-        expect: &[("a", "m.ml"), ("b", "n.ml")],
-        forbid: &[("a", "n.ml"), ("b", "m.ml"), ("c", "m.ml"), ("c", "n.ml")],
+        expect: &[("a", "m.ml"), ("b", "n.ml"), ("d", "m.ml"), ("e", "n.ml")],
+        forbid: &[("a", "n.ml"), ("b", "m.ml"), ("d", "n.ml"), ("e", "m.ml")],
+        guess_only: &[("c", "m.ml"), ("c", "n.ml")],
     },
     Row {
         lang: "cpp",
@@ -309,7 +309,8 @@ const ROWS: &[Row] = &[
              void c() { x::f(); }\n",
         )],
         expect: &[("a", "aa::m::f"), ("b", "bb::n::f")],
-        forbid: &[("b", "aa::m::f"), ("c", "aa::m::f"), ("c", "bb::n::f")],
+        forbid: &[("b", "aa::m::f")],
+        guess_only: &[("c", "aa::m::f"), ("c", "bb::n::f")],
     },
     Row {
         lang: "fortran",
@@ -329,11 +330,8 @@ const ROWS: &[Row] = &[
             ),
         ],
         expect: &[("main::a", "m::f"), ("main::b", "n::f")],
-        forbid: &[
-            ("main::b", "m::f"),
-            ("main::c", "m::f"),
-            ("main::c", "n::f"),
-        ],
+        forbid: &[("main::b", "m::f")],
+        guess_only: &[("main::c", "m::f"), ("main::c", "n::f")],
     },
     Row {
         lang: "zig",
@@ -348,6 +346,7 @@ const ROWS: &[Row] = &[
         ],
         expect: &[("a", "m.zig"), ("b", "n.zig")],
         forbid: &[("a", "n.zig"), ("b", "m.zig")],
+        guess_only: &[],
     },
     Row {
         lang: "powershell",
@@ -359,7 +358,8 @@ const ROWS: &[Row] = &[
             ),
         ],
         expect: &[("A", "m.ps1")],
-        forbid: &[("C", "m.ps1")],
+        forbid: &[],
+        guess_only: &[("C", "m.ps1")],
     },
     Row {
         lang: "lean",
@@ -377,13 +377,20 @@ const ROWS: &[Row] = &[
             ),
         ],
         expect: &[("a", "M.f"), ("b", "N.f")],
-        forbid: &[("a", "N.f"), ("b", "M.f"), ("c", "M.f"), ("c", "N.f")],
+        forbid: &[("a", "N.f"), ("b", "M.f")],
+        guess_only: &[("c", "M.f"), ("c", "N.f")],
     },
 ];
 
-fn hits(got: &[(String, String, String)], src: &str, dst: &str) -> bool {
-    got.iter().any(|(s, d, path)| {
+fn hits(
+    got: &[(String, String, String, String)],
+    src: &str,
+    dst: &str,
+    high_only: bool,
+) -> bool {
+    got.iter().any(|(s, d, path, conf)| {
         s == src
+            && (!high_only || conf == "high")
             && (d == dst
                 || Path::new(path)
                     .file_name()
@@ -399,13 +406,18 @@ fn check(row: &Row) -> Result<(), String> {
     let got = edges(tmp.path());
     let mut errs = Vec::new();
     for (src, dst) in row.expect {
-        if !hits(&got, src, dst) {
+        if !hits(&got, src, dst, false) {
             errs.push(format!("missing {src} -> {dst}"));
         }
     }
     for (src, dst) in row.forbid {
-        if hits(&got, src, dst) {
+        if hits(&got, src, dst, false) {
             errs.push(format!("unexpected {src} -> {dst}"));
+        }
+    }
+    for (src, dst) in row.guess_only {
+        if hits(&got, src, dst, true) {
+            errs.push(format!("certain {src} -> {dst} with no import in scope"));
         }
     }
     if errs.is_empty() {

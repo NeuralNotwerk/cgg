@@ -5,8 +5,44 @@ use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::F
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
-/// The nodes an Elixir `alias`/`import`/`require`/`use` is scoped to.
-const ELIXIR_IMPORT_SCOPES: &[&str] = &["do_block", "anonymous_function"];
+/// The definitions whose `do` block an Elixir `alias`/`import`/
+/// `require`/`use` written inside is scoped to. Any other macro's block
+/// (`if`, a project's `on_ee do … end`) may splice its body into the
+/// module, so an alias there stays the enclosing definition's.
+const ELIXIR_IMPORT_SCOPE_CALLS: &[&str] = &[
+    "defmodule",
+    "def",
+    "defp",
+    "defmacro",
+    "defmacrop",
+    "defimpl",
+    "defprotocol",
+    "test",
+];
+
+/// The span an Elixir `alias`/`import`/`require`/`use` at `node` is in
+/// scope in: the `do` block of the nearest enclosing definition
+/// ([`ELIXIR_IMPORT_SCOPE_CALLS`]) or `fn`.
+fn elixir_import_scope(node: Node, source: &[u8]) -> Option<(u32, u32)> {
+    let mut cur = node.parent();
+    while let Some(n) = cur {
+        let scoped = match n.kind() {
+            "anonymous_function" => true,
+            "do_block" => n
+                .parent()
+                .filter(|c| c.kind() == "call")
+                .and_then(|c| c.child(0))
+                .and_then(|t| t.utf8_text(source).ok())
+                .is_some_and(|t| ELIXIR_IMPORT_SCOPE_CALLS.contains(&t)),
+            _ => false,
+        };
+        if scoped {
+            return Some((n.start_byte() as u32, n.end_byte() as u32));
+        }
+        cur = n.parent();
+    }
+    None
+}
 
 #[derive(Debug)]
 pub struct ElixirPlugin;
@@ -181,7 +217,7 @@ impl<'a> ElixirWalker<'a> {
         // `alias`, `import`, `require` and `use` are lexical: in scope in
         // the `do` block (module, function, `if`, …) or `fn` they are
         // written in, from there on down.
-        let scope = super::import_scope(node, ELIXIR_IMPORT_SCOPES);
+        let scope = elixir_import_scope(node, self.source);
         for (alias, path) in out {
             self.facts.imports.push(ImportRecord {
                 scope,
@@ -411,7 +447,7 @@ impl<'a> ElixirWalker<'a> {
             return None;
         }
         self.facts.imports.push(ImportRecord {
-            scope: super::import_scope(node, ELIXIR_IMPORT_SCOPES),
+            scope: elixir_import_scope(node, self.source),
             kind: import_type.to_string(),
             path: path.clone(),
             alias: String::new(),

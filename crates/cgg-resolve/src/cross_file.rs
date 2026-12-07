@@ -1649,7 +1649,7 @@ pub fn resolve(
 
     drop(_sp_idx);
     let _sp_loop = cgg_core::profile::span("xfile::parallel-loop");
-    let resolve_file = |facts: &FileFacts| -> CrossFileOutput {
+    let resolve_file = |facts: &FileFacts, file_has_scoped: bool| -> CrossFileOutput {
         {
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
@@ -2715,6 +2715,7 @@ pub fn resolve(
                     &direct_imports,
                     &module_aliases,
                     &unqualified_prefixes,
+                    file_has_scoped,
                     &scoped_simple,
                     &module_files,
                     &by_qn,
@@ -2822,6 +2823,7 @@ pub fn resolve(
                                     &direct_imports,
                                     &module_aliases,
                                     &unqualified_prefixes,
+                                    file_has_scoped,
                                     &scoped_simple,
                                     &module_files,
                                     &by_qn,
@@ -3294,11 +3296,11 @@ pub fn resolve(
     let per_file: Vec<CrossFileOutput> = facts
         .par_iter()
         .map(|facts| match scoped_import_views(facts) {
-            None => resolve_file(facts),
+            None => resolve_file(facts, false),
             Some(views) => {
                 let mut out = CrossFileOutput::default();
                 for view in &views {
-                    let mut o = resolve_file(view);
+                    let mut o = resolve_file(view, true);
                     out.edges.append(&mut o.edges);
                     out.unresolved.append(&mut o.unresolved);
                     out.fanout_sets.append(&mut o.fanout_sets);
@@ -6207,6 +6209,10 @@ fn try_resolve_ref(
     direct_imports: &HashMap<String, Vec<String>>,
     module_aliases: &HashMap<String, String>,
     unqualified_prefixes: &[String],
+    // The file has imports scoped to a function or block, and this view
+    // of it holds only those visible at `r` (`scoped_import_views`):
+    // step 1d's "the file imports something" gate still reads the file.
+    file_has_scoped: bool,
     scoped_simple: &ScopedSimple<'_>,
     // The imported modules as path forms (see `narrow_copies`).
     module_files: &[String],
@@ -7267,7 +7273,8 @@ fn try_resolve_ref(
         // Step 1d: global by-simple fallback. Last resort — only when
         // the file has at least one import and the simple name is
         // unique-ish (≤3 candidates). Skip stdlib-ish names.
-        let has_imports = !direct_imports.is_empty()
+        let has_imports = file_has_scoped
+            || !direct_imports.is_empty()
             || !module_aliases.is_empty()
             || !unqualified_prefixes.is_empty();
         if has_imports && !r.paren_less {
