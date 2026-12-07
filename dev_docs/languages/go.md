@@ -41,7 +41,7 @@ Fixtures cited below live under `<scratch>/parity/go/` (f1 … f15). Each was ru
 - **Minified handling**: Go now has a locals spec (`GO_SPEC`), so the generic "no locals on a line over 2,000 bytes" rule applies. `max_line_bytes` is not overridden (default `None`).
 - **Package name fallback**: when there is no `package` clause, the package name is the file stem (go.rs:65-71).
 - **Generated code** (`*.pb.go`, `// Code generated … DO NOT EDIT.`) gets no special handling. A grep over the crates for `pb.go|DO NOT EDIT|Code generated` finds only rule gap prose. Such files are parsed like any other.
-- **`vendor/` is skipped** by the walker's built-in deny list (cgg-walk/src/lib.rs:54). Vendored packages are therefore never analyzed. An import of one is judged by `go.mod`/directory rules (§04).
+- **`vendor/` is skipped** by the walker's built-in deny list (cgg-walk/src/lib.rs:54). Vendored packages are therefore not analyzed by default, and an import of one is judged by `go.mod`/directory rules (§04). A run that walks it (`--allow-dir vendor`) binds an import to the package under `vendor/<import path>`, which carries no `go.mod` of its own.
 - **Build constraints** (`//go:build linux`) are not read. Both platform twins are parsed and both are extracted. Fixture f12: `p_linux.go` and `p_windows.go` each define `plat`, and `Use() { plat() }` binds **both** at medium.
 
 ## 02. Callables extracted

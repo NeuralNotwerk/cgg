@@ -4675,6 +4675,71 @@ fn go_call_into_a_module_outside_go_mod_is_external() {
     );
 }
 
+/// A dependency `go mod vendor` copied into the tree has no `go.mod` of
+/// its own. When the run walks `vendor/` (`--allow-dir vendor`), an
+/// import of it binds to the vendored package; when it does not, the
+/// call stays the dependency's.
+#[test]
+fn go_call_into_a_walked_vendored_module_binds() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "go.mod",
+        b"module example.com/app\n\ngo 1.21\n\nrequire github.com/google/uuid v1.6.0\n",
+    );
+    write(
+        tmp.path(),
+        "vendor/modules.txt",
+        b"# github.com/google/uuid v1.6.0\n## explicit\ngithub.com/google/uuid\n",
+    );
+    write(
+        tmp.path(),
+        "vendor/github.com/google/uuid/uuid.go",
+        b"package uuid\n\nfunc NewString() string { return inner() }\n\nfunc inner() string { return \"\" }\n",
+    );
+    write(
+        tmp.path(),
+        "main.go",
+        b"package main\n\nimport \"github.com/google/uuid\"\n\nfunc Run() string { return uuid.NewString() }\n",
+    );
+    let run = |allow: bool| {
+        let out = tmp.path().join(if allow { "a.json" } else { "d.json" });
+        let mut cmd = cgg();
+        cmd.args(["-t", "json", "-o"]).arg(&out);
+        if allow {
+            cmd.args(["--allow-dir", "vendor"]);
+        }
+        cmd.arg(tmp.path()).assert().success();
+        let g: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+        let qn = |id: &serde_json::Value| {
+            g["callables"][id.as_str().unwrap()]["qualified_name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let mut edges: Vec<(String, String)> = g["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+            .collect();
+        edges.sort();
+        edges
+    };
+    assert_eq!(
+        run(true),
+        vec![
+            ("main.Run".to_string(), "uuid.NewString".to_string()),
+            ("uuid.NewString".to_string(), "uuid.inner".to_string()),
+        ]
+    );
+    assert!(
+        run(false).is_empty(),
+        "vendor/ not walked: nothing to bind to"
+    );
+}
+
 /// FINDINGS A1, end to end: an npm dependency's default export is not a
 /// workspace function of the same name; a monorepo package (named by a
 /// `package.json` in the tree) still is the workspace's.
