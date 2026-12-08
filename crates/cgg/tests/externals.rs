@@ -1034,6 +1034,24 @@ const SCOPED_ROWS: &[ScopedRow] = &[
         forbid: &[("Main::a", "zio.Console._"), ("Main::b", "cats.effect.IO")],
     },
     ScopedRow {
+        // Selectors (`a.b.{C => D, e}`) bind each name they select.
+        lang: "scala",
+        files: &[(
+            "Sel.scala",
+            "package r\nobject Sel {\n\
+             \x20 def a(): Unit = { import org.mockito.Mockito.{mock => mk, times}; mk(1); times(1) }\n\
+             \x20 def b(): Unit = { import org.scalamock.MockFactory.{stub => mk}; mk(1) }\n}\n",
+        )],
+        expect: &[
+            ("Sel::a", "org.mockito.Mockito"),
+            ("Sel::b", "org.scalamock.MockFactory"),
+        ],
+        forbid: &[
+            ("Sel::a", "org.scalamock.MockFactory"),
+            ("Sel::b", "org.mockito.Mockito"),
+        ],
+    },
+    ScopedRow {
         lang: "elixir",
         files: &[(
             "main.ex",

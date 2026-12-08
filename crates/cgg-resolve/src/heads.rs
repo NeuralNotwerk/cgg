@@ -1131,7 +1131,7 @@ fn jvm_package_of(path: &str) -> &str {
 /// a wildcard (`a.b._`, `a.b.*`, `{_}`) and a hiding selector (`D => _`)
 /// bind nothing by name. The plugin keeps the import's text with its
 /// whitespace removed.
-fn scala_import_bindings(path: &str) -> Vec<(String, String)> {
+pub(crate) fn scala_import_bindings(path: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     // `import a.b, c.d`: several imports in one clause.
     for clause in split_top_commas(path) {
@@ -1163,7 +1163,7 @@ fn scala_import_bindings(path: &str) -> Vec<(String, String)> {
 }
 
 /// `s` split at the commas outside every `{…}`.
-fn split_top_commas(s: &str) -> Vec<&str> {
+pub(crate) fn split_top_commas(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
     for (i, c) in s.char_indices() {

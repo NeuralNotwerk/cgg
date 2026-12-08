@@ -317,11 +317,6 @@ fn library_of(lang: &str, module: &str, class: Class) -> String {
         }
         "c" | "cpp" | "objc" => {
             let h = m.trim_matches(['<', '>']);
-            // A namespace (a C++ `namespace x = boost::algorithm;`) is
-            // its library's top namespace.
-            if let Some((top, _)) = h.split_once("::") {
-                return top.to_string();
-            }
             match h.split_once('/') {
                 Some((dir, _)) => dir.to_string(),
                 None => h
@@ -816,9 +811,18 @@ impl Pass {
                         // header; in-tree when the tree declares its top
                         // namespace.
                         let ns_alias = lang == "cpp" && kind == "namespace-alias";
+                        // A namespace's library is its top namespace.
+                        let module = if ns_alias {
+                            module
+                                .split("::")
+                                .find(|s| !s.is_empty())
+                                .unwrap_or("")
+                                .to_string()
+                        } else {
+                            module
+                        };
                         let class = if ns_alias {
-                            let top =
-                                module.split("::").find(|s| !s.is_empty()).unwrap_or("");
+                            let top = module.as_str();
                             if top.is_empty() || self.tree.knows(lang, top) {
                                 Class::Internal
                             } else if self.is_stdlib(lang, top) {
@@ -845,6 +849,43 @@ impl Pass {
                                 class,
                                 true,
                             );
+                            continue;
+                        }
+                        // A Scala clause with selectors or several
+                        // imports (`a.b.{C, d => e}`, `a.b._, c.D`) binds
+                        // each selected name, read the way the resolver
+                        // reads it.
+                        if lang == "scala"
+                            && (module.contains('{') || module.contains(','))
+                        {
+                            for clause in crate::heads::split_top_commas(&module) {
+                                let clause = clause.trim();
+                                let prefix = clause
+                                    .strip_suffix("._")
+                                    .or_else(|| clause.strip_suffix(".*"))
+                                    .or_else(|| clause.strip_suffix(".{_}"));
+                                if let Some(prefix) = prefix {
+                                    if self.classify(lang, kind, prefix)
+                                        != Class::Internal
+                                    {
+                                        ctx.wildcards.insert(prefix.to_string());
+                                    }
+                                }
+                            }
+                            for (name, path) in
+                                crate::heads::scala_import_bindings(&module)
+                            {
+                                let class = self.classify(lang, kind, &path);
+                                bind(
+                                    &mut ctx,
+                                    &mut scoped_names,
+                                    scoped,
+                                    &name,
+                                    &path,
+                                    class,
+                                    !name.starts_with(char::is_uppercase),
+                                );
+                            }
                             continue;
                         }
                         if matches!(lang, "c" | "cpp" | "objc") {
