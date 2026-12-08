@@ -576,7 +576,8 @@ const ROWS: &[Row] = &[
         guess_only: &[],
     },
     // Perl: a `use` imports into the package in force, up to the next
-    // `package` statement or the end of a `package P { … }` block.
+    // `package` statement or the end of a `package P { … }` block; a
+    // block package does not end the package around it.
     Row {
         lang: "perl",
         files: &[
@@ -625,6 +626,21 @@ const ROWS: &[Row] = &[
         ],
         expect: &[("a/ga", "m.clj"), ("b/gb", "n.clj")],
         forbid: &[("a/ga", "n.clj"), ("b/gb", "m.clj")],
+        guess_only: &[],
+    },
+    // A second `ns` form naming the same namespace re-enters it: its
+    // aliases still hold.
+    Row {
+        lang: "clojure",
+        files: &[
+            ("m.clj", "(ns m)\n(defn f [] 1)\n"),
+            (
+                "main.clj",
+                "(ns a (:require [m :as mm]))\n(ns a)\n(defn ga [] (mm/f))\n",
+            ),
+        ],
+        expect: &[("a/ga", "m.clj")],
+        forbid: &[],
         guess_only: &[],
     },
 ];
