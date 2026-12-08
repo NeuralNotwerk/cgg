@@ -10,6 +10,15 @@ says what changed under *Compatibility*.
 
 ## [0.17.1] - 2026-12-09
 
+### Security
+
+- **serde_json 1.0.157** (from 1.0.149) for RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The second is a stack
+  overflow while parsing untrusted JSON; cgg parses `.ipynb` notebooks
+  and `--from-graph` input with it. `release.sh` now finds `cargo-deny`
+  through `cargo`, so its advisory gate no longer skips on machines
+  where `~/.cargo/bin` is not on `PATH`.
+
 ### Fixed
 
 - **The graph no longer depends on where the tree sits on disk.** Step
