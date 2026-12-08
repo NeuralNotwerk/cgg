@@ -1059,6 +1059,9 @@ pub fn resolve(
     fanout_cap: usize,
     dynamic_dispatch: bool,
     guess_unique_names: bool,
+    // Directories holding a license file: a C-family bare call is never
+    // bound by name from one such component into a sibling one.
+    components: &crate::components::ComponentRoots,
 ) -> CrossFileOutput {
     // Edges already emitted by `intra_file`, keyed for O(1) lookup.
     //
@@ -2913,6 +2916,7 @@ pub fn resolve(
                 let mut external: Option<String> = None;
                 let mut refused_module: Option<String> = None;
                 let mut module_certain = false;
+                let mut by_name = false;
                 let super_recv = is_super_receiver(&lang, &r.receiver_hint);
                 let resolved = try_resolve_ref(
                     graph,
@@ -2965,6 +2969,8 @@ pub fn resolve(
                     &mut capped,
                     &mut no_ctor,
                     &mut fanout_rec,
+                    components,
+                    &mut by_name,
                 )
                 .and_then(|cids| {
                     if super_recv {
@@ -3140,6 +3146,8 @@ pub fn resolve(
                                     &mut c2,
                                     &mut n2,
                                     &mut None,
+                                    components,
+                                    &mut false,
                                 )
                             })
                             .inspect(|_| {
@@ -3302,6 +3310,11 @@ pub fn resolve(
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
                     _ if untyped_fallback => Confidence::Medium,
+                    // C family: a definition found by name alone, with no
+                    // declaration in the include closure to anchor it.
+                    _ if by_name && cgg_core::same_family(&lang, "c") => {
+                        Confidence::Medium
+                    }
                     // Looked up by its exact name in the one module the
                     // call is written through, or bound by structure alone
                     // (`CertainCtx`) — through a receiver whose type is
@@ -3377,6 +3390,13 @@ pub fn resolve(
                     _ if confidence == Confidence::High => None,
                     _ if guessed => Some(Uncertainty::NameOnly),
                     _ if untyped_fallback => Some(Uncertainty::GuessedType),
+                    Some(cids)
+                        if cids.len() == 1
+                            && by_name
+                            && cgg_core::same_family(&lang, "c") =>
+                    {
+                        Some(Uncertainty::NameOnly)
+                    }
                     Some(cids)
                         if cids.len() > 1
                             && cids.first().is_some_and(|first| {
@@ -7055,6 +7075,10 @@ fn try_resolve_ref(
     // produced it, for the post-resolution facade/delegatee narrowing
     // (fork.5).
     fanout_rec: &mut Option<Vec<CallableId>>,
+    // See `resolve`.
+    components: &crate::components::ComponentRoots,
+    // Set when the global by-name fallback (step 1d) bound the call.
+    by_name: &mut bool,
 ) -> Option<Vec<CallableId>> {
     let cert = CertainCtx {
         graph,
@@ -8171,7 +8195,13 @@ fn try_resolve_ref(
                     .into_iter()
                     .filter(|c| bare_call_reaches(graph, lang, &bare_scope, *c, false))
                     .collect();
+                let cids = if cgg_core::same_family(lang, "c") {
+                    c_by_name_copies(graph, caller_file, cids, components)
+                } else {
+                    cids
+                };
                 if !cids.is_empty() {
+                    *by_name = true;
                     return Some(cids);
                 }
             }
@@ -9762,6 +9792,46 @@ fn member_alias_call(
     }
 }
 
+/// C family, step 1d: the by-name candidates a bare call the include
+/// closure declares nothing for can mean. A definition in a separately
+/// licensed component beside the caller's (a sibling library the tree
+/// carries, `ComponentRoots::apart`) is another program's, never this
+/// one's; of the rest, the copies sharing the most directories with the
+/// caller (a library's own `sem_init`, not a sibling tree's). Empty when
+/// every candidate is apart.
+fn c_by_name_copies(
+    graph: &Graph,
+    caller_file: FileId,
+    cids: Vec<CallableId>,
+    components: &crate::components::ComponentRoots,
+) -> Vec<CallableId> {
+    let Some(caller) = graph.files.get(&caller_file).map(|f| f.path.as_path()) else {
+        return cids;
+    };
+    let caller_dir = caller.parent().unwrap_or(std::path::Path::new(""));
+    let path_of = |c: &CallableId| {
+        graph
+            .callables
+            .get(c)
+            .and_then(|n| graph.files.get(&n.file))
+            .map(|f| f.path.as_path())
+    };
+    let shared = |c: &CallableId| {
+        path_of(c).and_then(std::path::Path::parent).map_or(0, |d| {
+            d.components()
+                .zip(caller_dir.components())
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+    };
+    let kept: Vec<CallableId> = cids
+        .into_iter()
+        .filter(|c| path_of(c).is_none_or(|p| !components.apart(caller, p)))
+        .collect();
+    let best = kept.iter().map(shared).max().unwrap_or(0);
+    kept.into_iter().filter(|c| shared(c) == best).collect()
+}
+
 /// Whether a binding through an import, include or alias table names its
 /// callable unambiguously: no callable in another file carries its
 /// qualified name (one file's overloads of it are one method, narrowed
@@ -9927,7 +9997,7 @@ pub(crate) fn enclosing_callable_id(
 mod tests {
     /// `resolve` at the default fan-out cap.
     fn resolve_default(g: &Graph, f: &[FileFacts]) -> CrossFileOutput {
-        resolve(g, f, DEFAULT_FANOUT_CAP, false, false)
+        resolve(g, f, DEFAULT_FANOUT_CAP, false, false, &Default::default())
     }
 
     use super::*;
@@ -11933,11 +12003,25 @@ mod tests {
         );
         let facts = [defs, caller];
         assert!(
-            resolve(&g, &facts, DEFAULT_FANOUT_CAP, false, false)
-                .edges
-                .is_empty()
+            resolve(
+                &g,
+                &facts,
+                DEFAULT_FANOUT_CAP,
+                false,
+                false,
+                &Default::default()
+            )
+            .edges
+            .is_empty()
         );
-        let out = resolve(&g, &facts, DEFAULT_FANOUT_CAP, false, true);
+        let out = resolve(
+            &g,
+            &facts,
+            DEFAULT_FANOUT_CAP,
+            false,
+            true,
+            &Default::default(),
+        );
         assert_eq!(out.edges.len(), 1, "{:?}", out.edges);
         assert_eq!(out.edges[0].site_byte, 60);
         assert_eq!(out.edges[0].confidence, Confidence::Low);
@@ -18012,7 +18096,8 @@ mod tests {
     /// into bodies elsewhere — reaches those bodies when they are one
     /// file's preprocessor alternatives (bound once); bodies spread over
     /// several files are not one callee: the closure picks none of them
-    /// (only the by-name fallback's `medium` guess remains).
+    /// (only the by-name fallback's `medium` guess remains, narrowed to
+    /// the copy sharing the most directories with the caller).
     #[test]
     fn a_merged_declaration_reaches_one_files_alternative_bodies() {
         let caller = || {
@@ -18055,6 +18140,6 @@ mod tests {
                 }
             },
         );
-        assert_eq!(dsts.len(), 2, "{dsts:?}");
+        assert_eq!(dsts, vec![at("pnow", "lib/timeval.c")]);
     }
 }

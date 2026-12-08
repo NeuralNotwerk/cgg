@@ -4720,6 +4720,89 @@ fn c_suffix_include_from_a_test_skips_another_tests_data() {
     assert_ne!(targets[0].1, "high", "{targets:?}");
 }
 
+/// Two libraries side by side (`libc/alpha`, `libc/beta`), each shipped
+/// with its own license and each with its own internal `impl.h`. Alpha's
+/// sources call `sem_setup` and `cancel_point` through `<pthread.h>`, a
+/// platform header cgg does not read, so the include closure declares
+/// neither and the call is matched by name.
+fn sibling_libraries(tmp: &Path) {
+    for lib in ["alpha", "beta"] {
+        write(tmp, &format!("libc/{lib}/COPYRIGHT"), b"license text\n");
+        write(
+            tmp,
+            &format!("libc/{lib}/src/internal/impl.h"),
+            b"static inline int impl_helper(void) { return 0; }\n",
+        );
+    }
+    // Alpha defines `sem_setup`; its `cancel_point` is an alias of a
+    // differently named body (`weak_alias`), which cgg does not read.
+    write(
+        tmp,
+        "libc/alpha/src/thread/sem.c",
+        b"#include \"impl.h\"\nint sem_setup(int n) { return impl_helper() + n; }\n",
+    );
+    write(
+        tmp,
+        "libc/alpha/src/thread/cancel.c",
+        b"#include \"impl.h\"\nvoid __cancel_point(void) { }\nweak_alias(__cancel_point, cancel_point);\n",
+    );
+    // Beta, another libc, defines both under their own names.
+    write(
+        tmp,
+        "libc/beta/thread.c",
+        b"int sem_setup(int n) { return n; }\nvoid cancel_point(void) { }\n",
+    );
+    write(
+        tmp,
+        "libc/alpha/src/process/system.c",
+        b"#include <pthread.h>\n#include \"impl.h\"\n\
+int run(void) { cancel_point(); return sem_setup(1); }\n",
+    );
+    // A compat shim of alpha's own, whose closure stays beside it.
+    write(
+        tmp,
+        "libc/alpha/compat/shim.h",
+        b"static inline int shim(void) { return 0; }\n",
+    );
+    write(
+        tmp,
+        "libc/alpha/compat/shim.c",
+        b"#include <pthread.h>\n#include \"shim.h\"\nint compat_run(void) { return shim() + sem_setup(2); }\n",
+    );
+}
+
+#[test]
+fn c_by_name_call_stays_inside_its_own_library() {
+    let tmp = TempDir::new().unwrap();
+    sibling_libraries(tmp.path());
+    let targets = callee_files(tmp.path(), "run");
+    // `sem_setup` is alpha's own, by name only (medium); beta's is another
+    // program's. `cancel_point` has no definition alpha's tree names, and
+    // beta's is never a stand-in for it.
+    assert!(
+        targets.iter().all(|(f, _)| !f.contains("libc/beta/")),
+        "{targets:?}"
+    );
+    let sem: Vec<_> = targets
+        .iter()
+        .filter(|(f, _)| f.ends_with("libc/alpha/src/thread/sem.c"))
+        .collect();
+    assert_eq!(sem.len(), 1, "{targets:?}");
+    assert_eq!(sem[0].1, "medium", "{targets:?}");
+    // Calls between two directories of one library still bind.
+    let compat = callee_files(tmp.path(), "compat_run");
+    assert!(
+        compat
+            .iter()
+            .any(|(f, _)| f.ends_with("libc/alpha/src/thread/sem.c")),
+        "{compat:?}"
+    );
+    assert!(
+        compat.iter().all(|(f, _)| !f.contains("libc/beta/")),
+        "{compat:?}"
+    );
+}
+
 #[test]
 fn c_header_reached_through_an_uncertain_pick_is_uncertain() {
     // `util.h` is a guess between two equally near copies; `impl.h`

@@ -1438,6 +1438,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             opts.fanout_cap as usize,
             opts.dynamic_dispatch,
             opts.guess_unique_names,
+            &cgg_resolve::components::ComponentRoots::from_paths(
+                outcome.candidates.iter().map(|c| c.path.as_path()),
+            ),
         )
     };
     for e in &cf_out.edges {
