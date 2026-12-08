@@ -53,8 +53,13 @@ client to its route, a producer to its consumer), a `Descriptor` edge (a
 `External`/`Stdlib` leaf edges are hand-offs with no call expression, so no
 argument is invented for them and the handler's return is not the call's.
 Their callee is still sliced; only the call-site binding and return are
-absent. An external or stdlib result is still modeled as an unknown call
-carrying its arguments. An `Ffi` family is modeled only when listed
+absent. The exception is a request/response channel (`Dispatch` of `http`,
+`grpc`, `mcp`, `trpc`, `graphql`, `gwt-rpc`, `workers-rpc`, `aws-lambda`):
+the source labels a handler returns reach the client call's value
+(`received response from …`), while its parameters still never take the
+client's arguments. A linked call is still the call the rules name, so a
+source, sink or sanitizer selecting it applies either way. An external or
+stdlib result is still modeled as an unknown call carrying its arguments. An `Ffi` family is modeled only when listed
 (`kv-python`); an unknown family is reachability only.
 
 ## Rules
