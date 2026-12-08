@@ -80,16 +80,25 @@ impl LanguagePlugin for QlPlugin {
         // `import Cached` / `import Input` where the file declares a module
         // or a module parameter of that name names that module, not a
         // file: it must not reach a same-named `.qll` elsewhere.
-        let local = std::mem::take(&mut w.local_modules);
+        let mut local = std::mem::take(&mut w.local_modules);
+        let mut declared = std::mem::take(&mut w.declared_modules);
+        // An import's `as` name is local too: `import codeql.ssa.Ssa as
+        // SsaImplCommon` then `import SsaImplCommon::Make<…>`.
+        local.extend(
+            facts
+                .imports
+                .iter()
+                .filter(|i| !i.alias.is_empty())
+                .map(|i| i.alias.clone()),
+        );
         // The modules the file declares are names other files import
         // (`import Aliases` of a module an imported file declares).
-        let mut declared = std::mem::take(&mut w.declared_modules);
         declared.sort();
         declared.dedup();
         facts.packages = declared;
         for imp in facts.imports.iter_mut().filter(|i| i.kind == "include") {
-            let head = imp.path.trim_end_matches(".qll");
-            let head = head.split("::").next().unwrap_or(head);
+            let head = imp.path.split("::").next().unwrap_or(&imp.path);
+            let head = head.trim_end_matches(".qll");
             if !head.contains('/') && local.iter().any(|m| m == head) {
                 imp.kind = LOCAL_MODULE_IMPORT.into();
             }
@@ -769,5 +778,29 @@ mod tests {
         );
         // Each call of a chain has its own site.
         assert_ne!(find("getE").site_byte, chained.site_byte);
+    }
+
+    #[test]
+    fn an_import_of_a_local_alias_is_not_a_file() {
+        let f = extract(
+            "lib/SsaImpl.qll",
+            "private import codeql.ssa.Ssa as SsaImplCommon\n\
+             module Input { predicate p() { any() } }\n\
+             import SsaImplCommon::Make<Input> as Impl\nimport Input\nimport Other\n",
+        );
+        let kinds: Vec<(&str, &str)> = f
+            .imports
+            .iter()
+            .map(|i| (i.path.as_str(), i.kind.as_str()))
+            .collect();
+        let local = |p: &str| {
+            kinds
+                .iter()
+                .any(|(q, k)| q.starts_with(p) && *k == LOCAL_MODULE_IMPORT)
+        };
+        assert!(local("SsaImplCommon"), "{kinds:?}");
+        assert!(local("Input"), "{kinds:?}");
+        assert!(!local("Other") && !local("codeql"), "{kinds:?}");
+        assert_eq!(f.packages, ["Input"]);
     }
 }
