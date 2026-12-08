@@ -461,40 +461,119 @@ impl<'a> JuliaWalker<'a> {
         });
     }
 
+    /// `using M`, `using .M`, `import A.B`, `import M as N`, `using M: f,
+    /// g as h`. A module path is recorded as written (a relative one keeps
+    /// its leading dots) under the statement's kind, its last segment the
+    /// alias; each name a `M: …` list selects is an `import-name` record,
+    /// path `M.f`, alias the local name.
     fn record_import(&mut self, node: Node) {
-        let text = self.text(node);
-        let is_using = text.starts_with("using");
-
+        let kind = if node.kind() == "using_statement" {
+            "using"
+        } else {
+            "import"
+        };
+        let site_line = (node.start_position().row as u32) + 1;
+        let site_byte = node.start_byte() as u32;
         let mut c = node.walk();
-        if c.goto_first_child() {
-            loop {
-                let child = c.node();
-                if matches!(
-                    child.kind(),
-                    "identifier" | "dotted_identifier" | "scoped_identifier"
-                ) {
-                    let path = self.text(child).to_string();
-                    if !path.is_empty() {
-                        let alias = path.split('.').next_back().unwrap_or("").to_string();
-                        self.facts.imports.push(ImportRecord {
-                            scope: None,
-                            kind: if is_using {
-                                "using".into()
-                            } else {
-                                "import".into()
-                            },
+        for child in node.named_children(&mut c) {
+            match child.kind() {
+                "identifier" | "dotted_identifier" | "scoped_identifier"
+                | "import_path" => {
+                    let path = self.text(child).trim().to_string();
+                    self.push_import(kind, path, None, site_line, site_byte);
+                }
+                // `import A.B as C`.
+                "import_alias" => {
+                    if let Some((path, alias)) = self.import_alias(child) {
+                        self.push_import(
+                            "import",
                             path,
-                            alias,
-                            site_line: (node.start_position().row as u32) + 1,
-                            site_byte: node.start_byte() as u32,
-                        });
+                            Some(alias),
+                            site_line,
+                            site_byte,
+                        );
                     }
                 }
-                if !c.goto_next_sibling() {
-                    break;
+                // `using M: f, g as h` / `import M: f`: only the names
+                // listed come into scope (`using M: …` does not bind `M`).
+                "selected_import" => {
+                    let mut sc = child.walk();
+                    let mut parts = child.named_children(&mut sc);
+                    let Some(module) = parts.next() else {
+                        continue;
+                    };
+                    let module = self.text(module).trim().to_string();
+                    if module.is_empty() {
+                        continue;
+                    }
+                    for name in parts {
+                        let (orig, local) = match name.kind() {
+                            "identifier" => {
+                                let t = self.text(name).trim().to_string();
+                                (t.clone(), t)
+                            }
+                            "import_alias" => match self.import_alias(name) {
+                                Some(pair) => pair,
+                                None => continue,
+                            },
+                            _ => continue,
+                        };
+                        if orig.is_empty() || local.is_empty() {
+                            continue;
+                        }
+                        self.push_import(
+                            "import-name",
+                            format!("{module}.{orig}"),
+                            Some(local),
+                            site_line,
+                            site_byte,
+                        );
+                    }
                 }
+                _ => {}
             }
         }
+    }
+
+    /// `X as Y` → (X as written, Y).
+    fn import_alias(&self, node: Node) -> Option<(String, String)> {
+        let mut c = node.walk();
+        let parts: Vec<Node> = node.named_children(&mut c).collect();
+        let (first, last) = (parts.first()?, parts.last()?);
+        if parts.len() < 2 {
+            return None;
+        }
+        let path = self.text(*first).trim().to_string();
+        let alias = self.text(*last).trim().to_string();
+        (!path.is_empty() && !alias.is_empty()).then_some((path, alias))
+    }
+
+    fn push_import(
+        &mut self,
+        kind: &str,
+        path: String,
+        alias: Option<String>,
+        site_line: u32,
+        site_byte: u32,
+    ) {
+        if path.is_empty() {
+            return;
+        }
+        let alias = alias.unwrap_or_else(|| {
+            path.trim_start_matches('.')
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        });
+        self.facts.imports.push(ImportRecord {
+            scope: None,
+            kind: kind.into(),
+            path,
+            alias,
+            site_line,
+            site_byte,
+        });
     }
 
     fn record_call(&mut self, node: Node) {
@@ -734,6 +813,28 @@ mod tests {
             "imports: {:?}",
             f.imports
         );
+    }
+
+    #[test]
+    fn relative_selected_and_aliased_imports_are_recorded() {
+        let f =
+            extract("using .Foo\nusing Bar: f, g as h\nimport Baz as Q\nimport A.B\n");
+        let got: Vec<(&str, &str, &str)> = f
+            .imports
+            .iter()
+            .map(|i| (i.kind.as_str(), i.path.as_str(), i.alias.as_str()))
+            .collect();
+        for want in [
+            ("using", ".Foo", "Foo"),
+            ("import-name", "Bar.f", "f"),
+            ("import-name", "Bar.g", "h"),
+            ("import", "Baz", "Q"),
+            ("import", "A.B", "B"),
+        ] {
+            assert!(got.contains(&want), "{want:?} not in {got:?}");
+        }
+        // `using Bar: …` does not bind `Bar` itself.
+        assert!(!got.iter().any(|(_, p, _)| *p == "Bar"), "{got:?}");
     }
 
     #[test]
