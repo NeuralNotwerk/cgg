@@ -4809,7 +4809,18 @@ pub(crate) struct QlScope {
     closure: Vec<Vec<u64>>,
     /// `class A = M::B;` → (declaring file, `B`), by alias name.
     aliases: HashMap<String, Vec<(FileId, String)>>,
+    /// Per file, the files its file-level imports name.
+    direct: Vec<Vec<usize>>,
+    /// Per file, its imports written inside a `module M { … }`, each
+    /// with the span it is in scope in and the files it names. They are
+    /// the module's, not the file's: not followed by the files importing
+    /// it at file level, and seen by bare calls only inside the module.
+    scoped: HashMap<FileId, Vec<QlScopedImport>>,
 }
+
+/// A QL import written inside a module: the span it is in scope in, and
+/// the files (by `QlScope` index) it names.
+type QlScopedImport = ((u32, u32), Vec<usize>);
 
 impl QlScope {
     pub(crate) fn build(
@@ -4847,6 +4858,7 @@ impl QlScope {
             .flat_map(|f| f.packages.iter().map(String::as_str))
             .collect();
         // Import edges, in import order.
+        let mut scoped: HashMap<FileId, Vec<QlScopedImport>> = HashMap::new();
         let edges: Vec<Vec<usize>> = ql
             .iter()
             .map(|f| {
@@ -4854,7 +4866,7 @@ impl QlScope {
                 for imp in f.imports.iter().filter(|i| i.kind == "include") {
                     let raw = imp.path.trim();
                     let path = raw.split_once("::").map_or(raw, |(p, _)| p);
-                    for t in ql_import_targets(
+                    let targets = ql_import_targets(
                         f,
                         path,
                         &by_path,
@@ -4862,7 +4874,12 @@ impl QlScope {
                         &index,
                         root_len,
                         &modules,
-                    ) {
+                    );
+                    if let Some(span) = imp.scope {
+                        scoped.entry(f.file).or_default().push((span, targets));
+                        continue;
+                    }
+                    for t in targets {
                         if !out.contains(&t) {
                             out.push(t);
                         }
@@ -4871,71 +4888,21 @@ impl QlScope {
                 out
             })
             .collect();
-        let n = ql.len();
-        let words = n.div_ceil(64);
-        let mut closure: Vec<Vec<u64>> = vec![Vec::new(); n];
-        // Tarjan's SCCs, iteratively; components come out in reverse
-        // topological order, so every component a component imports is
-        // finished before it.
-        let mut idx = vec![usize::MAX; n];
-        let mut low = vec![0usize; n];
-        let mut on_stack = vec![false; n];
-        let mut stack: Vec<usize> = Vec::new();
-        let mut next = 0usize;
-        for root in 0..n {
-            if idx[root] != usize::MAX {
-                continue;
-            }
-            let mut work: Vec<(usize, usize)> = vec![(root, 0)];
-            idx[root] = next;
-            low[root] = next;
-            next += 1;
-            stack.push(root);
-            on_stack[root] = true;
-            while let Some(&(v, ei)) = work.last() {
-                if ei < edges[v].len() {
-                    work.last_mut().unwrap().1 += 1;
-                    let w = edges[v][ei];
-                    if idx[w] == usize::MAX {
-                        idx[w] = next;
-                        low[w] = next;
-                        next += 1;
-                        stack.push(w);
-                        on_stack[w] = true;
-                        work.push((w, 0));
-                    } else if on_stack[w] {
-                        low[v] = low[v].min(idx[w]);
-                    }
-                    continue;
-                }
-                work.pop();
-                if let Some(&(parent, _)) = work.last() {
-                    low[parent] = low[parent].min(low[v]);
-                }
-                if low[v] == idx[v] {
-                    let mut members: Vec<usize> = Vec::new();
-                    while let Some(w) = stack.pop() {
-                        on_stack[w] = false;
-                        members.push(w);
-                        if w == v {
-                            break;
+        // Every import, scoped or not, makes a file reachable: a name
+        // an import inside `module M { … }` brings is reached as
+        // `M::name`, and a class's bases and members through it. A bare
+        // classless call sees less of its own file: its file-level
+        // imports and the module imports around the call, each followed
+        // through everything the file it names reaches (`sees_bare`;
+        // importing a file or module brings what its modules import).
+        let mut all_edges = edges.clone();
+        for (f, v) in &scoped {
+            if let Some(&i) = index.get(f) {
+                for (_, targets) in v {
+                    for &t in targets {
+                        if !all_edges[i].contains(&t) {
+                            all_edges[i].push(t);
                         }
-                    }
-                    let mut bits = vec![0u64; words];
-                    for &m in &members {
-                        bits[m / 64] |= 1 << (m % 64);
-                    }
-                    for &m in &members {
-                        for &t in &edges[m] {
-                            if !closure[t].is_empty() {
-                                for (b, c) in bits.iter_mut().zip(&closure[t]) {
-                                    *b |= *c;
-                                }
-                            }
-                        }
-                    }
-                    for &m in &members {
-                        closure[m] = bits.clone();
                     }
                 }
             }
@@ -4953,10 +4920,13 @@ impl QlScope {
                 }
             }
         }
+        let closure = ql_closure(&all_edges);
         QlScope {
             index,
             closure,
             aliases,
+            direct: edges,
+            scoped,
         }
     }
 
@@ -4976,12 +4946,108 @@ impl QlScope {
     /// Whether `from`'s imports reach `to` (a file reaches itself).
     pub(crate) fn sees(&self, from: FileId, to: FileId) -> bool {
         match (self.index.get(&from), self.index.get(&to)) {
-            (Some(&a), Some(&b)) => self.closure[a]
-                .get(b / 64)
-                .is_some_and(|w| w & (1 << (b % 64)) != 0),
+            (Some(&a), Some(&b)) => bit(&self.closure[a], b),
             _ => false,
         }
     }
+
+    /// Whether a bare call at byte `site` of `from` reaches `to`: through
+    /// the file-level imports, and those of the modules around the site.
+    pub(crate) fn sees_bare(&self, from: FileId, site: u32, to: FileId) -> bool {
+        let (Some(&a), Some(&b)) = (self.index.get(&from), self.index.get(&to)) else {
+            return false;
+        };
+        a == b
+            || self.direct[a].iter().any(|&t| bit(&self.closure[t], b))
+            || self.scoped.get(&from).is_some_and(|v| {
+                v.iter().any(|((s, e), targets)| {
+                    *s <= site
+                        && site < *e
+                        && targets.iter().any(|&t| bit(&self.closure[t], b))
+                })
+            })
+    }
+}
+
+fn bit(set: &[u64], b: usize) -> bool {
+    set.get(b / 64).is_some_and(|w| w & (1 << (b % 64)) != 0)
+}
+
+/// The transitive closure of a QL import graph, one bitset per file:
+/// computed once per strongly connected component (Tarjan, iteratively;
+/// components come out in reverse topological order, so every component
+/// a component imports is finished before it).
+fn ql_closure(edges: &[Vec<usize>]) -> Vec<Vec<u64>> {
+    let n = edges.len();
+    let words = n.div_ceil(64);
+    let mut closure: Vec<Vec<u64>> = vec![Vec::new(); n];
+    // Tarjan's SCCs, iteratively; components come out in reverse
+    // topological order, so every component a component imports is
+    // finished before it.
+    let mut idx = vec![usize::MAX; n];
+    let mut low = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next = 0usize;
+    for root in 0..n {
+        if idx[root] != usize::MAX {
+            continue;
+        }
+        let mut work: Vec<(usize, usize)> = vec![(root, 0)];
+        idx[root] = next;
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        while let Some(&(v, ei)) = work.last() {
+            if ei < edges[v].len() {
+                work.last_mut().unwrap().1 += 1;
+                let w = edges[v][ei];
+                if idx[w] == usize::MAX {
+                    idx[w] = next;
+                    low[w] = next;
+                    next += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    work.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(idx[w]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(parent, _)) = work.last() {
+                low[parent] = low[parent].min(low[v]);
+            }
+            if low[v] == idx[v] {
+                let mut members: Vec<usize> = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on_stack[w] = false;
+                    members.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                let mut bits = vec![0u64; words];
+                for &m in &members {
+                    bits[m / 64] |= 1 << (m % 64);
+                }
+                for &m in &members {
+                    for &t in &edges[m] {
+                        if !closure[t].is_empty() {
+                            for (b, c) in bits.iter_mut().zip(&closure[t]) {
+                                *b |= *c;
+                            }
+                        }
+                    }
+                }
+                for &m in &members {
+                    closure[m] = bits.clone();
+                }
+            }
+        }
+    }
+    closure
 }
 
 /// The files `import a.b.C` (path `a/b/C.qll`) names: the file beside
@@ -8151,7 +8217,11 @@ fn try_resolve_ref(
                         .filter(|c| {
                             graph.callables.get(c).is_some_and(|n| {
                                 n.kind == CallableKind::Function
-                                    && ql_scope.sees(caller_file, n.file)
+                                    && ql_scope.sees_bare(
+                                        caller_file,
+                                        r.site_byte,
+                                        n.file,
+                                    )
                                     && crate::names::split_last_segment(&n.qualified_name)
                                         .is_some_and(|(path, _)| {
                                             !path.contains("::") || inner.contains(&path)

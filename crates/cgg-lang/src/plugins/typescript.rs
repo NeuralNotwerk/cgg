@@ -79,7 +79,9 @@ impl LanguagePlugin for TypeScriptPlugin {
             &mut facts,
         );
         w.walk(tree.root_node());
+        let assigned = std::mem::take(&mut w.assigned_requires);
         let mut out = facts;
+        super::javascript::scope_assigned_requires(&mut out, &assigned, tree, source);
         super::javascript::push_package_name(&mut out, own_package, exported_as);
         // Same passes the JavaScript plugin runs. They were missing
         // here, which meant TypeScript silently produced none of the

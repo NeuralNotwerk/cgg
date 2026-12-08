@@ -56,7 +56,11 @@ impl FileLocals {
         // An import the declaration itself makes (`const m =
         // require('./m')` inside a function) is that import's binding,
         // which the module resolver follows: not a shadow of it.
+        // So is one scoped to exactly the local's binding span: a
+        // `let m; … m = require('./m')` assignment, which writes the
+        // local (`cgg_lang` scopes it so).
         let mut import_sites: HashMap<&str, Vec<u32>> = HashMap::new();
+        let mut import_scopes: HashMap<&str, Vec<(u32, u32)>> = HashMap::new();
         for imp in &facts.imports {
             for item in imp.alias.split(',') {
                 let item = item.trim();
@@ -66,6 +70,9 @@ impl FileLocals {
                     .trim();
                 if !local.is_empty() {
                     import_sites.entry(local).or_default().push(imp.site_byte);
+                    if let Some(span) = imp.scope {
+                        import_scopes.entry(local).or_default().push(span);
+                    }
                 }
             }
         }
@@ -73,7 +80,9 @@ impl FileLocals {
         for l in &facts.locals {
             let is_the_import = import_sites.get(l.name.as_str()).is_some_and(|sites| {
                 sites.iter().any(|b| l.decl_byte <= *b && *b < l.start_byte)
-            });
+            }) || import_scopes
+                .get(l.name.as_str())
+                .is_some_and(|v| v.contains(&(l.start_byte, l.end_byte)));
             if is_the_import {
                 continue;
             }

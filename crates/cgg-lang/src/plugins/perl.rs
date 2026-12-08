@@ -343,18 +343,27 @@ impl<'a> PerlWalker<'a> {
                         && !path.starts_with("warnings")
                     {
                         let alias = path.split("::").last().unwrap_or("").to_string();
-                        self.facts.imports.push(ImportRecord {
-                            scope: None,
-                            kind: if is_use {
-                                "use".into()
-                            } else {
-                                "require".into()
-                            },
-                            path,
-                            alias,
-                            site_line: (node.start_position().row as u32) + 1,
-                            site_byte: node.start_byte() as u32,
-                        });
+                        // `use` imports into the package in force; a
+                        // `require` only loads, globally.
+                        let scopes = if is_use {
+                            perl_use_scopes(node)
+                        } else {
+                            vec![None]
+                        };
+                        for scope in scopes {
+                            self.facts.imports.push(ImportRecord {
+                                scope,
+                                kind: if is_use {
+                                    "use".into()
+                                } else {
+                                    "require".into()
+                                },
+                                path: path.clone(),
+                                alias: alias.clone(),
+                                site_line: (node.start_position().row as u32) + 1,
+                                site_byte: node.start_byte() as u32,
+                            });
+                        }
                     }
                 }
                 if !c.goto_next_sibling() {
@@ -809,6 +818,95 @@ fn is_simple_receiver(recv: &str) -> bool {
         && recv
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ':'))
+}
+
+/// A `use`'s stretch, and the block-package bodies inside it.
+type UseStretch = (u32, u32, Vec<(u32, u32)>);
+
+/// The span a `use` is in scope in, in a file declaring several packages:
+/// the rest of the package it is written in (a `package P { … }` block,
+/// or up to the next `package P;` statement of the same block), with the
+/// bodies of the block packages inside it. `None` in a file with one
+/// package or none, where it reaches the whole file.
+fn perl_use_scope(node: Node) -> Option<UseStretch> {
+    const PACKAGE: &str = "package_statement";
+    fn count(n: Node, depth: u8) -> usize {
+        if depth > 32 {
+            return 0;
+        }
+        let mut c = n.walk();
+        n.named_children(&mut c)
+            .map(|k| usize::from(k.kind() == PACKAGE) + count(k, depth + 1))
+            .sum()
+    }
+    let mut root = node;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    if count(root, 0) < 2 {
+        return None;
+    }
+    let start = node.start_byte() as u32;
+    // Climb to the statement list holding the `use`: a `package P { … }`
+    // body ends its package there. A block package does not end the
+    // package around it, which resumes after the block.
+    let is_block = |k: &Node| {
+        let mut c = k.walk();
+        k.named_children(&mut c).any(|b| b.kind() == "block")
+    };
+    let mut stmt = node;
+    while let Some(container) = stmt.parent() {
+        let mut c = container.walk();
+        let next = container
+            .named_children(&mut c)
+            .filter(|k| {
+                k.kind() == PACKAGE && k.start_byte() > stmt.start_byte() && !is_block(k)
+            })
+            .map(|k| k.start_byte() as u32)
+            .next();
+        // The bodies of block packages inside the stretch are theirs.
+        let holes = |end: u32| {
+            let mut c = container.walk();
+            let v: Vec<(u32, u32)> = container
+                .named_children(&mut c)
+                .filter(|k| k.kind() == PACKAGE && is_block(k))
+                .map(|k| (k.start_byte() as u32, k.end_byte() as u32))
+                .filter(|&(s, e)| s > start && e <= end)
+                .collect();
+            v
+        };
+        if let Some(next) = next {
+            return Some((start, next, holes(next)));
+        }
+        if container.parent().is_some_and(|p| p.kind() == PACKAGE)
+            || container.kind() == "source_file"
+        {
+            let end = container.end_byte() as u32;
+            return Some((start, end, holes(end)));
+        }
+        stmt = container;
+    }
+    None
+}
+
+/// [`perl_use_scope`] as the stretches a `use` holds in: one, or several
+/// around the block packages it spans; `[None]` in a one-package file.
+fn perl_use_scopes(node: Node) -> Vec<Option<(u32, u32)>> {
+    let Some((start, end, holes)) = perl_use_scope(node) else {
+        return vec![None];
+    };
+    let mut out = Vec::new();
+    let mut at = start;
+    for (s, e) in holes {
+        if s > at {
+            out.push(Some((at, s)));
+        }
+        at = e;
+    }
+    if end > at {
+        out.push(Some((at, end)));
+    }
+    out
 }
 
 #[cfg(test)]

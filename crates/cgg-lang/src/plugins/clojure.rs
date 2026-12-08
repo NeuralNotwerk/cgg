@@ -75,7 +75,50 @@ impl LanguagePlugin for ClojurePlugin {
         if !minified {
             facts.locals = bindings;
         }
+        scope_to_namespaces(&mut facts, tree, source);
         facts
+    }
+}
+
+/// A file declaring several namespaces (`(ns a …) … (ns b …)`): each
+/// `require`/`refer`/`use` belongs to the namespace in force where it is
+/// written, from its `ns` form to the next. Scope every import written
+/// after the first `ns` form to its namespace's stretch of the file,
+/// unless two `ns` forms name one namespace.
+fn scope_to_namespaces(facts: &mut FileFacts, tree: &Tree, source: &[u8]) {
+    let root = tree.root_node();
+    let mut c = root.walk();
+    let ns_forms: Vec<(u32, &str)> = root
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "list_lit")
+        .filter_map(|n| {
+            let f = forms(n);
+            f.first()
+                .is_some_and(|h| h.utf8_text(source).is_ok_and(|t| t == "ns"))
+                .then(|| {
+                    (
+                        n.start_byte() as u32,
+                        f.get(1)
+                            .and_then(|x| x.utf8_text(source).ok())
+                            .unwrap_or(""),
+                    )
+                })
+        })
+        .collect();
+    // A second `ns` form naming the same namespace re-enters it, keeping
+    // its aliases and refers: then the file is one namespace's.
+    let names: std::collections::HashSet<&str> =
+        ns_forms.iter().map(|&(_, n)| n).collect();
+    if ns_forms.len() < 2 || names.len() < ns_forms.len() {
+        return;
+    }
+    let starts: Vec<u32> = ns_forms.iter().map(|&(b, _)| b).collect();
+    let end = source.len() as u32;
+    for imp in facts.imports.iter_mut().filter(|i| i.scope.is_none()) {
+        let Some(k) = starts.iter().rposition(|&b| b <= imp.site_byte) else {
+            continue;
+        };
+        imp.scope = Some((starts[k], starts.get(k + 1).copied().unwrap_or(end)));
     }
 }
 

@@ -77,6 +77,7 @@ impl LanguagePlugin for LeanPlugin {
             reference_sites: ctx.reference_sites,
             facts: &mut facts,
             ns_stack: Vec::new(),
+            open_frames: Vec::new(),
             pending_attrs: Vec::new(),
             bound: std::collections::HashSet::new(),
         };
@@ -143,6 +144,10 @@ struct LeanWalker<'a> {
     /// Active `namespace`/`section` frames. Section frames are empty
     /// strings (they scope variables but do not prefix names).
     ns_stack: Vec<String>,
+    /// Per `namespace`/`section` frame, the indices into
+    /// `facts.imports` of the `open`s written in it: an `open` holds
+    /// until the frame's `end`, which scopes them.
+    open_frames: Vec<Vec<usize>>,
     /// Attributes contributed by the enclosing `decorated_declaration`
     /// (`@[simp]`, `@[ext]`, ...) plus the `instance` keyword marker. Set
     /// while the wrapped declaration is visited so `push_def` can attach
@@ -244,10 +249,24 @@ impl<'a> LeanWalker<'a> {
                     }
                 }
             }
-            "namespace" => self.ns_stack.push(self.dotted_groups(node).join(".")),
-            "section" => self.ns_stack.push(String::new()),
+            "namespace" => {
+                self.ns_stack.push(self.dotted_groups(node).join("."));
+                self.open_frames.push(Vec::new());
+            }
+            "section" => {
+                self.ns_stack.push(String::new());
+                self.open_frames.push(Vec::new());
+            }
             "end" => {
                 self.ns_stack.pop();
+                // An `open` inside the frame holds from where it is
+                // written to this `end`.
+                let end = node.end_byte() as u32;
+                for i in self.open_frames.pop().unwrap_or_default() {
+                    if let Some(imp) = self.facts.imports.get_mut(i) {
+                        imp.scope = Some((imp.site_byte, end));
+                    }
+                }
             }
             // `constant`/`opaque`/`axiom` are separate grammar node kinds
             // from `definition` (unlike `instance`, which the grammar
@@ -323,6 +342,12 @@ impl<'a> LeanWalker<'a> {
         for path in self.dotted_groups(node) {
             if path.is_empty() {
                 continue;
+            }
+            if scope.is_none()
+                && kind == "open"
+                && let Some(frame) = self.open_frames.last_mut()
+            {
+                frame.push(self.facts.imports.len());
             }
             self.facts.imports.push(ImportRecord {
                 scope,

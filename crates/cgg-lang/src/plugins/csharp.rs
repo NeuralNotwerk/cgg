@@ -32,6 +32,42 @@ use crate::LanguagePlugin;
 #[derive(Debug)]
 pub struct CSharpPlugin;
 
+/// The span a `using` written inside `namespace N { … }` is in scope
+/// in: from the `using` to the end of that namespace, when the file
+/// declares more than one namespace (`namespace A { … } namespace B { …
+/// }`). `None` at the top of the file, or under the file's only
+/// namespace, where it reaches the rest of the file.
+fn cs_using_scope(node: Node) -> Option<(u32, u32)> {
+    let mut cur = node.parent();
+    let mut ns = None;
+    let mut root = node;
+    while let Some(n) = cur {
+        if ns.is_none() && n.kind() == "namespace_declaration" {
+            ns = Some(n);
+        }
+        root = n;
+        cur = n.parent();
+    }
+    let ns = ns?;
+    fn count(n: Node, depth: u8) -> usize {
+        if depth > 16 {
+            return 0;
+        }
+        let mut c = n.walk();
+        n.named_children(&mut c)
+            .map(|k| match k.kind() {
+                "namespace_declaration" => {
+                    1 + k
+                        .child_by_field_name("body")
+                        .map_or(0, |b| count(b, depth + 1))
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+    (count(root, 0) > 1).then_some((node.start_byte() as u32, ns.end_byte() as u32))
+}
+
 impl LanguagePlugin for CSharpPlugin {
     fn id(&self) -> &'static str {
         "csharp"
@@ -642,7 +678,7 @@ impl<'a> Walker<'a> {
 
         let kind = if is_static { "using-static" } else { "using" };
         self.facts.imports.push(ImportRecord {
-            scope: None,
+            scope: cs_using_scope(node),
             kind: kind.into(),
             path,
             alias,
