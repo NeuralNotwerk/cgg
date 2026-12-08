@@ -3132,10 +3132,9 @@ pub fn resolve(
                     Some(cids) if cids.len() > 1 => Some(Uncertainty::Candidates),
                     _ if r.weak_receiver_type => Some(Uncertainty::GuessedType),
                     Some(cids)
-                        if graph
-                            .callables
-                            .get(&cids[0])
-                            .is_some_and(|n| file_mods.uncertain_includes.contains(&n.file)) =>
+                        if graph.callables.get(&cids[0]).is_some_and(|n| {
+                            file_mods.uncertain_includes.contains(&n.file)
+                        }) =>
                     {
                         Some(Uncertainty::SharedInclude)
                     }

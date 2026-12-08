@@ -34,6 +34,7 @@ Uncertainty = Literal[
     "shared-include",
     "out-of-scope",
     "unreachable",
+    "unknown",
 ]
 
 class CggError(Exception): ...
@@ -69,9 +70,7 @@ class Callable:
     @property
     def synthetic_kind(self) -> str | None:
         """What a synthetic node is: ``"closure"``, ``"generated"``,
-        ``"module"`` or ``"toplevel"`` (code in the tree; only a closure
-        has a span of its own, a generated member's may be empty and a
-        module's byte span is empty), or
+        ``"module"`` or ``"toplevel"`` (code in the tree, real span), or
         ``"entry"``, ``"exit"`` or ``"rollup"`` (a stand-in, span 0).
         ``None`` when the node is not synthetic."""
     @property

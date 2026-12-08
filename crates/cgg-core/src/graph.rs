@@ -87,6 +87,12 @@ pub enum Uncertainty {
     /// The call site is in code that never runs (after a `return`, a
     /// `raise` or a `panic!` in the same block).
     Unreachable,
+    /// A cause this build does not know: written by a newer cgg. Kept so
+    /// an older reader (`--from-graph`, `cgg::Graph`, `cgg-taint-trace`)
+    /// still loads the document instead of refusing it. Never produced
+    /// by the resolvers.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Uncertainty {
@@ -101,6 +107,7 @@ impl Uncertainty {
             Uncertainty::SharedInclude => "shared-include",
             Uncertainty::OutOfScope => "out-of-scope",
             Uncertainty::Unreachable => "unreachable",
+            Uncertainty::Unknown => "unknown",
         }
     }
 }
@@ -830,12 +837,29 @@ mod tests {
             Uncertainty::SharedInclude,
             Uncertainty::OutOfScope,
             Uncertainty::Unreachable,
+            Uncertainty::Unknown,
         ] {
             assert_eq!(
                 serde_json::to_value(v).unwrap(),
                 serde_json::Value::String(v.as_str().into())
             );
         }
+    }
+
+    #[test]
+    fn a_cause_from_a_newer_cgg_reads_as_unknown() {
+        // A future cause must not make an older reader refuse the graph.
+        let v: Uncertainty = serde_json::from_str("\"some-future-cause\"").unwrap();
+        assert_eq!(v, Uncertainty::Unknown);
+        let written = serde_json::to_string(&CallEdge {
+            confidence: Confidence::Medium,
+            uncertain: Some(Uncertainty::Candidates),
+            ..Default::default()
+        })
+        .unwrap()
+        .replace("\"candidates\"", "\"later\"");
+        let e: CallEdge = serde_json::from_str(&written).unwrap();
+        assert_eq!(e.uncertain, Some(Uncertainty::Unknown));
     }
 
     #[test]

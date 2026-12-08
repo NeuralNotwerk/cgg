@@ -299,7 +299,7 @@ export interface Edge {
    * Why the edge is below `"high"`, when its resolver knows —
    * `"guessed-type"`, `"candidates"`, `"overloads"`, `"preprocessor"`,
    * `"name-only"`, `"shared-include"`, `"out-of-scope"` or
-   * `"unreachable"`.
+   * `"unreachable"`, or `"unknown"` for a cause written by a newer cgg.
    */
   uncertain?: string
 }

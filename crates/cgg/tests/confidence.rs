@@ -166,7 +166,10 @@ fn uncertain_edges_name_their_cause() {
         "d.py",
         "def outer():\n    def inner():\n        pass\n    inner()\n\ndef sibling():\n    inner()\n",
     )]);
-    assert_eq!(causes(&edges, "d.sibling", "d.outer.inner"), some("out-of-scope"));
+    assert_eq!(
+        causes(&edges, "d.sibling", "d.outer.inner"),
+        some("out-of-scope")
+    );
     // A plain same-file call is certain and says nothing.
     let edges = graph(&[("c.py", "def g():\n    pass\n\ndef f():\n    g()\n")]);
     assert_eq!(conf(&edges, "c.f", "c.g"), high());
@@ -200,7 +203,11 @@ fn an_unreachable_site_names_its_cause() {
         .arg(tmp.path())
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let qn = |id: &serde_json::Value| {
         g["callables"][id.as_str().unwrap()]["qualified_name"]

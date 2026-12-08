@@ -511,8 +511,11 @@ pub fn apply(
     let mut edge_order: Vec<(usize, usize, cgg_core::graph::Via)> = Vec::new();
     let mut edge_index: HashMap<(usize, usize, cgg_core::graph::Via), usize> =
         HashMap::new();
-    let mut folded: Vec<(u32, Confidence, Option<Option<cgg_core::graph::Uncertainty>>)> =
-        Vec::new();
+    let mut folded: Vec<(
+        u32,
+        Confidence,
+        Option<Option<cgg_core::graph::Uncertainty>>,
+    )> = Vec::new();
 
     for e in &graph.edges {
         let (Some(&s), Some(&d)) = (group_of.get(&e.src), group_of.get(&e.dst)) else {

@@ -1500,9 +1500,10 @@ block), `generated` (a derive, record or Lombok member), `module` and
 An edge below `high` carries `uncertain` when its resolver knows why:
 `guessed-type`, `candidates`, `overloads`, `preprocessor`, `name-only`,
 `shared-include`, `out-of-scope` or `unreachable`. It is absent on `high`
-edges and on hand-offs whose `via` already says how they were inferred.
-A future cause value is not forward-compatible the way an unknown field
-is: a current reader refuses a document carrying one.
+edges, on hand-offs whose `via` already says how they were inferred, and
+on edges whose resolver records no cause, so its absence does not mean
+the edge is certain: read `confidence` for that. A cause this version does
+not know (written by a newer cgg) reads back as `unknown`.
 
 The document carries `"schema": "cgg.graph.v2"` and the writing version.
 `--from-graph` also reads `cgg.graph.v1`, written by 0.8.3 and earlier.
