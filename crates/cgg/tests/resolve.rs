@@ -4804,6 +4804,49 @@ fn c_by_name_call_stays_inside_its_own_library() {
 }
 
 #[test]
+fn c_by_name_call_reaches_a_library_whose_headers_it_includes() {
+    // Two separately licensed libraries; `zip` includes a header of
+    // `lzma`, so a call by name into `lzma` is a call into a library it
+    // uses. `other`, whose headers `zip` never includes, is not.
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    for lib in ["zip", "lzma", "other"] {
+        write(t, &format!("libs/{lib}/COPYING"), b"license text\n");
+    }
+    write(
+        t,
+        "libs/lzma/api/lzma_api.h",
+        b"#define LZMA_OK 0\nstatic inline int lzma_version(void) { return 5; }\n",
+    );
+    write(
+        t,
+        "libs/lzma/common.c",
+        b"void lzma_end(int *s) { *s = 0; }\n",
+    );
+    write(
+        t,
+        "libs/other/other.c",
+        b"void other_end(int *s) { *s = 1; }\n",
+    );
+    write(
+        t,
+        "libs/zip/filter.c",
+        b"#include <lzma_api.h>\nvoid close_xz(int *s) { lzma_end(s); other_end(s); }\n",
+    );
+    let targets = callee_files(t, "close_xz");
+    assert!(
+        targets
+            .iter()
+            .any(|(f, _)| f.ends_with("libs/lzma/common.c")),
+        "{targets:?}"
+    );
+    assert!(
+        targets.iter().all(|(f, _)| !f.contains("libs/other/")),
+        "{targets:?}"
+    );
+}
+
+#[test]
 fn c_header_reached_through_an_uncertain_pick_is_uncertain() {
     // `util.h` is a guess between two equally near copies; `impl.h`
     // beside the picked copy is the only match from there, but the

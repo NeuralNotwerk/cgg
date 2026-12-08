@@ -8196,7 +8196,7 @@ fn try_resolve_ref(
                     .filter(|c| bare_call_reaches(graph, lang, &bare_scope, *c, false))
                     .collect();
                 let cids = if cgg_core::same_family(lang, "c") {
-                    c_by_name_copies(graph, caller_file, cids, components)
+                    c_by_name_copies(graph, caller_file, file_mods, cids, components)
                 } else {
                     cids
                 };
@@ -9796,12 +9796,15 @@ fn member_alias_call(
 /// closure declares nothing for can mean. A definition in a separately
 /// licensed component beside the caller's (a sibling library the tree
 /// carries, `ComponentRoots::apart`) is another program's, never this
-/// one's; of the rest, the copies sharing the most directories with the
-/// caller (a library's own `sem_init`, not a sibling tree's). Empty when
-/// every candidate is apart.
+/// one's, unless the caller's include closure reaches a header of that
+/// component (the library it links); of the rest, when they are copies of one qualified name, the
+/// copies sharing the most directories with the caller (a library's own
+/// `sem_init`, not a vendored or stub copy elsewhere). Empty when every
+/// candidate is apart.
 fn c_by_name_copies(
     graph: &Graph,
     caller_file: FileId,
+    file_mods: &crate::modules::FileModules,
     cids: Vec<CallableId>,
     components: &crate::components::ComponentRoots,
 ) -> Vec<CallableId> {
@@ -9826,8 +9829,24 @@ fn c_by_name_copies(
     };
     let kept: Vec<CallableId> = cids
         .into_iter()
-        .filter(|c| path_of(c).is_none_or(|p| !components.apart(caller, p)))
+        .filter(|c| {
+            path_of(c).is_none_or(|p| {
+                !components.apart(caller, p)
+                    || file_mods.includes.keys().any(|inc| {
+                        graph
+                            .files
+                            .get(inc)
+                            .is_some_and(|f| components.within(p, &f.path))
+                    })
+            })
+        })
         .collect();
+    // Only copies of one qualified name are narrowed: different
+    // definitions that share a simple name stay as they are.
+    let qn = |c: &CallableId| graph.callables.get(c).map(|n| n.qualified_name.as_str());
+    if kept.iter().any(|c| qn(c) != kept.first().and_then(qn)) {
+        return kept;
+    }
     let best = kept.iter().map(shared).max().unwrap_or(0);
     kept.into_iter().filter(|c| shared(c) == best).collect()
 }

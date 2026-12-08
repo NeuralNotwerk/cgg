@@ -47,6 +47,12 @@ impl ComponentRoots {
             _ => false,
         }
     }
+
+    /// Whether `inner` lies inside the innermost component holding
+    /// `outer` (false when `outer` is in none).
+    pub(crate) fn within(&self, outer: &Path, inner: &Path) -> bool {
+        self.root_of(outer).is_some_and(|r| inner.starts_with(r))
+    }
 }
 
 /// A license file by name: `LICENSE`, `LICENCE`, `COPYING`, `COPYRIGHT`,
