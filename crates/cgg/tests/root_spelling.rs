@@ -185,3 +185,32 @@ fn relative_imports_pick_one_copy() {
         "edges touching the unimported copies: {into_b:?}"
     );
 }
+
+/// Directories *above* the root must not matter either. Step 1c scopes a
+/// bare call to the files whose path holds an import's fragment (`os` of
+/// `import os`), and it read the whole path: under `~/repos/` every file
+/// held `os`, so the same tree resolved differently by where it sat.
+#[test]
+fn the_directories_above_the_root_do_not_change_the_graph() {
+    let td = tempfile::tempdir().unwrap();
+    let mut graphs = Vec::new();
+    for parent in ["plain", "repos"] {
+        let fx = td.path().join(parent).join("fx");
+        fixture(&fx);
+        write(
+            &fx,
+            "py/a/caller.py",
+            "import os\n\n\ndef go():\n    helper()\n",
+        );
+        write(&fx, "py/b/util.py", "def helper():\n    pass\n");
+        write(&fx, "py/c/util.py", "def helper():\n    pass\n");
+        let abs = cgg_walk::portable_path(&fx.canonicalize().unwrap())
+            .to_string_lossy()
+            .into_owned();
+        graphs.push(graph(td.path(), &abs, &format!("{abs}/")));
+    }
+    assert_eq!(
+        graphs[0], graphs[1],
+        "a tree under `repos/` resolved differently from one under `plain/`"
+    );
+}

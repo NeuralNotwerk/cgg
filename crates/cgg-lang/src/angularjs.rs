@@ -359,6 +359,11 @@ pub struct TemplateBinding {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Template {
     pub path: String,
+    /// The template's path inside the analyzed tree, for the entry labels
+    /// (whose text the entry ids hash): [`Self::path`] is as walked, so it
+    /// carries the root as typed and the directories above it. Empty when
+    /// the caller set none; labels then use `path`.
+    pub label: String,
     pub bindings: Vec<TemplateBinding>,
     pub controllers: Vec<(String, u32)>,
 }

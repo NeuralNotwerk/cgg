@@ -143,6 +143,26 @@ pub fn id_path(path: &std::path::Path, roots: &[IdRoot]) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// The path a file has *inside the analyzed tree*, headed by the root's
+/// own directory name: `proj/pkg/mod.py` for `/home/me/proj/pkg/mod.py`,
+/// whether the root was typed `/home/me/proj`, `proj`, `./proj` or `.`.
+///
+/// What resolvers match path text against. The path as reported carries
+/// whatever lies above the root, so a directory the tree merely sits in
+/// (`~/test_repos/`, `/opt/os-images/`) changed which files an import
+/// fragment matched, and the graph depended on where the checkout was.
+/// The root's own name is kept, as the multi-root id prefix keeps it: a
+/// tree that *is* a package (`requests/` analyzed as the root) still
+/// answers to its name.
+pub fn tree_path(path: &std::path::Path, roots: &[IdRoot]) -> String {
+    let rel = id_path(path, roots);
+    match roots.first() {
+        // Several roots already carry their directory names.
+        Some(r) if roots.len() == 1 && !r.name.is_empty() => format!("{}/{rel}", r.name),
+        _ => rel,
+    }
+}
+
 /// One analysis root, prepared for `id_path`.
 #[derive(Debug, Clone)]
 pub struct IdRoot {
@@ -151,6 +171,9 @@ pub struct IdRoot {
     /// `""` for a single root, `"<dirname>/"` when several roots could
     /// otherwise contribute colliding relative paths.
     pub prefix: String,
+    /// The canonical root directory's own name (`""` for `/`), for
+    /// [`tree_path`].
+    pub name: String,
 }
 
 /// Build the `IdRoot` list for a run. Canonicalisation happens here, once
@@ -162,24 +185,27 @@ pub fn id_roots(paths: &[std::path::PathBuf]) -> Vec<IdRoot> {
     paths
         .iter()
         .map(|p| {
-            let prefix = if !multi {
+            let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+            let dir = if canon.is_file() {
+                canon.parent().map(|d| d.to_path_buf()).unwrap_or(canon)
+            } else {
+                canon
+            };
+            let name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let prefix = if !multi || name.is_empty() {
                 String::new()
             } else {
-                let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
-                let dir = if canon.is_file() {
-                    canon.parent().map(|d| d.to_path_buf()).unwrap_or(canon)
-                } else {
-                    canon
-                };
-                dir.file_name()
-                    .map(|n| format!("{}/", n.to_string_lossy()))
-                    .unwrap_or_default()
+                format!("{name}/")
             };
             IdRoot {
                 // The walker reports file paths in portable form, so the
                 // root they are stripped against must be in it too.
                 display: cgg_walk::portable_path(&cgg_walk::walk_root(p)),
                 prefix,
+                name,
             }
         })
         .collect()
@@ -303,6 +329,7 @@ mod tests {
             let roots = vec![IdRoot {
                 display: root.clone(),
                 prefix: String::new(),
+                name: String::new(),
             }];
             assert_eq!(
                 id_path(Path::new(file), &roots),
@@ -339,10 +366,12 @@ mod tests {
             IdRoot {
                 display: "/mr/src".into(),
                 prefix: "src/".into(),
+                name: String::new(),
             },
             IdRoot {
                 display: "/mr/tests".into(),
                 prefix: "tests/".into(),
+                name: String::new(),
             },
         ];
         let a = id_path(Path::new("/mr/src/m.py"), &roots);
