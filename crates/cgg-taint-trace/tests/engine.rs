@@ -2887,3 +2887,101 @@ fn python_discloses_nothing_for_javascript_only_constructs() {
     assert!(report.stats.complete, "{report:#?}");
     assert!(report.stats.truncations.is_empty(), "{report:#?}");
 }
+
+const EXPRESS_APP: &str = "const express = require('express');\n\
+const { exec } = require('child_process');\n\
+const app = express();\n\
+app.get('/inline', function (req, res) {\n  exec(req.query.cmd);\n});\n\
+app.get('/arrow', (req, res) => {\n  exec(req.body.cmd);\n});\n";
+
+#[test]
+fn javascript_registrar_closures_cgg_minted_are_traced() {
+    // cgg mints `handler_at_<line>` closures for route callbacks; they are
+    // synthetic callables with a real span, and the tracer reads them.
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.js"), EXPRESS_APP).unwrap();
+    let report = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["handler_at_\\d+$@req".into()],
+            sinks: vec!["exec$@#0".into()],
+            ..empty()
+        },
+    )
+    .expect("taint analysis");
+    let mut callables: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.callable.as_str())
+        .collect();
+    callables.sort();
+    assert_eq!(callables, ["handler_at_4", "handler_at_7"], "{report:#?}");
+}
+
+#[test]
+fn minified_javascript_is_skipped_unless_included() {
+    let dir = TempDir::new().unwrap();
+    let one_line = format!(
+        "function source() {{ return 'x'; }} function sink(v) {{}} sink(source()); /*{}*/\n",
+        "x".repeat(2100)
+    );
+    fs::write(dir.path().join("bundle.js"), &one_line).unwrap();
+    fs::write(dir.path().join("app.min.js"), "sink(source());\n").unwrap();
+    let options = |include_minified| TraceOptions {
+        sources: vec!["source$@return".into()],
+        sinks: vec!["sink$@#0".into()],
+        include_minified,
+        ..empty()
+    };
+    let skipped = trace_in(dir.path(), options(false)).expect("taint analysis");
+    assert!(skipped.findings.is_empty(), "{skipped:#?}");
+    assert_eq!(skipped.stats.skipped_minified_files, 2, "{skipped:#?}");
+    assert!(
+        skipped
+            .limitations
+            .iter()
+            .any(|line| line.contains("minified")),
+        "{skipped:#?}"
+    );
+    let included = trace_in(dir.path(), options(true)).expect("taint analysis");
+    assert_eq!(included.stats.skipped_minified_files, 0);
+    assert!(!included.findings.is_empty(), "{included:#?}");
+}
+
+#[test]
+fn a_language_filter_leaves_the_other_languages_out() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("app.py"),
+        "def source():\n    return 'x'\n\ndef sink(v):\n    pass\n\nsink(source())\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("app.js"),
+        "function source() { return 'x'; }\nfunction sink(v) {}\nfunction run() { sink(source()); }\n",
+    )
+    .unwrap();
+    let options = |languages: &[&str]| TraceOptions {
+        sources: vec!["source$@return".into()],
+        sinks: vec!["sink$@#0".into()],
+        languages: languages.iter().map(|id| id.to_string()).collect(),
+        ..empty()
+    };
+    let all = trace_in(dir.path(), options(&[])).expect("taint analysis");
+    assert_eq!(all.language, "mixed", "{all:#?}");
+    let python = trace_in(dir.path(), options(&["python"])).expect("taint analysis");
+    assert_eq!(python.language, "python", "{python:#?}");
+    assert_eq!(python.stats.skipped_language_files, 1);
+    assert!(
+        python
+            .findings
+            .iter()
+            .all(|finding| finding.path.ends_with(".py")),
+        "{python:#?}"
+    );
+    let error = trace_in(dir.path(), options(&["cobol"])).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("unknown taint language"),
+        "{error:#}"
+    );
+}

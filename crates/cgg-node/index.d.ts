@@ -31,7 +31,8 @@ export declare class Graph {
    */
   externalsJson(): string | null
   /**
-   * Trace Python taint over this graph; see `taintTraceJson`. Returns
+   * Trace Python, JavaScript and TypeScript taint over this graph; see
+   * `taintTraceJson`. Returns
    * the same JSON string, with `format` `"in-memory"`.
    */
   taintTraceJson(options?: TaintTraceOptions | undefined | null): string
@@ -351,7 +352,8 @@ export interface RollupInfo {
 }
 
 /**
- * Trace Python taint over a graph cgg saved (`-t json` or mermaid) at
+ * Trace Python, JavaScript and TypeScript taint over a graph cgg saved
+ * (`-t json` or mermaid) at
  * `graph`, or over `options.graphText`. Returns the JSON string
  * `{"report": <cgg.taint.v1>, "format", "notes"}` (`JSON.parse` it).
  * The engine of the `cgg-taint-trace` binary. Synchronous.
@@ -379,6 +381,13 @@ export interface TaintTraceOptions {
   graphText?: string
   /** Worker threads for a mermaid graph's reanalysis (0 = default). */
   jobs?: number
+  /**
+   * Trace only these languages (`"python"`, `"javascript"`,
+   * `"typescript"`); default every language the graph holds.
+   */
+  languages?: Array<string>
+  /** Trace minified or bundled JavaScript too (skipped by default). */
+  includeMinified?: boolean
 }
 
 /** The cgg version this module was built from. */

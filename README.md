@@ -38,7 +38,7 @@ with zero setup.
 cargo install cgg                 # from crates.io
 cargo install --path crates/cgg   # or from a clone
 cgg ./src -o graph.mmd
-cargo install cgg-taint-trace     # optional: Python taint tracing over the graph
+cargo install cgg-taint-trace     # optional: Python/JS/TS taint tracing over the graph
 ```
 
 That's it. `graph.mmd` is a mermaid flowchart you can paste into any
@@ -2086,7 +2086,8 @@ awareness, no branch-condition analysis, and no notion of which parameter
 carries the payload.
 
 It is a reasonable way to *bound where to look*. It is not a way to
-conclude something is exploitable. For Python, the companion tool
+conclude something is exploitable. For Python, JavaScript and
+TypeScript, the companion tool
 [`cgg-taint-trace`](#taint-tracing-cgg-taint-trace) follows values from
 sources to sinks over the graph cgg writes.
 
@@ -2170,8 +2171,9 @@ project's rules wherever you launched it from.
 ## Taint tracing (`cgg-taint-trace`)
 
 `cgg-taint-trace` is a second binary, and a library crate of the same
-name, that reads a graph cgg wrote and follows Python values from the
-calls you name as sources to the arguments you name as sinks. It ships in
+name, that reads a graph cgg wrote and follows Python, JavaScript and
+TypeScript values from the calls you name as sources to the arguments you
+name as sinks. It ships in
 the same release archives, installs with `cargo install cgg-taint-trace`,
 and is in the Python (`cgg.taint_trace`, `Graph.taint_trace`) and Node
 (`taintTraceJson`, `Graph.taintTraceJson`) modules.
@@ -2444,7 +2446,8 @@ know](#adding-a-framework-cgg-does-not-know).
   sanitizer awareness and no branch-condition analysis. Use it to bound
   where to look, never to conclude something is exploitable. The separate
   [`cgg-taint-trace`](#taint-tracing-cgg-taint-trace) tracks taint for
-  Python only, path-insensitively.
+  Python, JavaScript and TypeScript, path-insensitively, with the
+  bounded JavaScript-family syntax set in its README.
 - Dead-code signal coverage is very uneven across languages. `visibility` is
   extracted for 8 of 48 plugins, real attributes for 10, and value-reference
   capture for 29. Every report prints a per-language capability table so a "no"

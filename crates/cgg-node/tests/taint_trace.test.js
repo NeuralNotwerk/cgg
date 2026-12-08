@@ -53,3 +53,41 @@ test("half-specified rules are errors", () => {
   assert.throws(() => g.taintTraceJson({ sources: OPTS.sources }), /source and one sink/);
   assert.throws(() => cgg.taintTraceJson(null, {}), /exactly one/);
 });
+
+const JS_APP = `const { exec } = require('child_process');
+
+function handler(req) {
+  exec(req.query.cmd);
+}
+module.exports = { handler };
+`;
+const JS_OPTS = { sources: ["handler$@req"], sinks: ["exec$@#0"] };
+
+test("languages keeps only the named languages", () => {
+  const dir = tree();
+  fs.writeFileSync(path.join(dir, "app.js"), JS_APP);
+  const g = cgg.analyzeSync(dir);
+  const opts = {
+    sources: [...OPTS.sources, ...JS_OPTS.sources],
+    sinks: [...OPTS.sinks, ...JS_OPTS.sinks],
+  };
+  const both = JSON.parse(g.taintTraceJson(opts)).report;
+  assert.strictEqual(both.language, "mixed");
+  assert.strictEqual(both.findings.length, 2);
+  const python = JSON.parse(g.taintTraceJson({ ...opts, languages: ["python"] })).report;
+  assert.strictEqual(python.language, "python");
+  assert.strictEqual(python.findings.length, 1);
+  assert.strictEqual(python.stats.skipped_language_files, 1);
+  assert.throws(() => g.taintTraceJson({ ...opts, languages: ["cobol"] }), /unknown taint language/);
+});
+
+test("minified JavaScript is skipped unless included", () => {
+  const dir = tree();
+  fs.writeFileSync(path.join(dir, "app.min.js"), JS_APP);
+  const g = cgg.analyzeSync(dir);
+  const skipped = JSON.parse(g.taintTraceJson(JS_OPTS)).report;
+  assert.strictEqual(skipped.findings.length, 0);
+  assert.strictEqual(skipped.stats.skipped_minified_files, 1);
+  const included = JSON.parse(g.taintTraceJson({ ...JS_OPTS, includeMinified: true })).report;
+  assert.strictEqual(included.findings.length, 1);
+});

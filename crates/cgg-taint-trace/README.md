@@ -5,8 +5,8 @@ TypeScript over a call graph written by [cgg](https://github.com/NeuralNotwerk/c
 
 cgg builds the call graph; `cgg-taint-trace` reads it back and follows values
 from the calls you name as sources to the arguments you name as sinks.
-JSON graphs support all three languages. Mermaid graph reconstruction is
-Python-only. Source files are reparsed from `--root`.
+Both graph inputs (JSON, and a mermaid diagram rebuilt by reanalysis)
+cover all three languages. Source files are reparsed from `--root`.
 
 ```bash
 cgg app/ -t json -o graph.json
@@ -33,10 +33,19 @@ It exits 0 with no finding, 3 with findings (`--no-fail` turns that off),
 | Graph | What is read |
 | --- | --- |
 | `-t json` | The graph itself: callables, spans and every call site. `--root` is the directory cgg ran in, because the graph's paths are relative to it. |
-| mermaid (`cgg app/`, `--locations` or not) | The diagram's callables and arrows. A diagram has no spans or call sites, so `--root` is reanalyzed with cgg (Python only) and only the call sites of the diagram's arrows are kept as edges. A `--locations` diagram narrows each arrow to the lines it lists. Arrows that match nothing are counted on stderr. |
+| mermaid (`cgg app/`, `--locations` or not) | The diagram's callables and arrows. A diagram has no spans or call sites, so `--root` is reanalyzed with cgg (Python, JavaScript and TypeScript) and only the call sites of the diagram's arrows are kept as edges. A `--locations` diagram narrows each arrow to the lines it lists. Arrows that match nothing are counted on stderr. |
 
 `-` reads the graph from stdin. A rolled-up graph (`--rollup`), DOT and
 GraphML are refused with a reason.
+
+Every Python, JavaScript and TypeScript file of the graph is traced.
+`--language LANG` (repeatable) keeps only the languages named, for
+example `--language python` on a Python service that ships JavaScript
+assets. Minified or bundled JavaScript (`name.min.js`, or any line over
+2,000 bytes, cgg's own minified-line bound) is build output rather than
+the code under review and is skipped by default, counted in
+`stats.skipped_minified_files`; `--include-minified` traces it too. A call
+into a skipped file is an unknown call.
 
 The engine also binds module-level names and `from` imports by itself, so
 a call of that kind is followed whether or not the graph has an edge for it.

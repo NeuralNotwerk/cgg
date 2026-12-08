@@ -106,6 +106,13 @@ pub struct TraceOptions {
     /// Worker threads for the reanalysis a mermaid graph needs (0 = cgg's
     /// default).
     pub jobs: usize,
+    /// Languages to trace (`python`, `javascript`, `typescript`); empty
+    /// traces every supported language the graph holds.
+    pub languages: Vec<String>,
+    /// Trace minified or bundled JavaScript too (`name.min.js`, or a line
+    /// over `cgg_lang::MINIFIED_LINE_BYTES`). Off by default: such files
+    /// are build output, not the code under review.
+    pub include_minified: bool,
 }
 
 impl TraceOptions {
@@ -118,6 +125,8 @@ impl TraceOptions {
             sanitizers: Vec::new(),
             rules: None,
             jobs: 0,
+            languages: Vec::new(),
+            include_minified: false,
         }
     }
 }
@@ -176,6 +185,7 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
         &opts.sinks,
         &opts.sanitizers,
         rules_text.as_ref().map(|(l, t)| (l.as_str(), t.as_str())),
+        &analysis::FileScope::new(&opts.languages, opts.include_minified)?,
     )?;
     Ok(TraceOutcome {
         report,

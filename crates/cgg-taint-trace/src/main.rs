@@ -61,6 +61,16 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     rules: Option<PathBuf>,
 
+    /// Trace only this language (`python`, `javascript`, `typescript`).
+    /// Repeatable; default every language the graph holds.
+    #[arg(long = "language", value_name = "LANG")]
+    languages: Vec<String>,
+
+    /// Trace minified or bundled JavaScript too (`name.min.js`, or a line
+    /// over 2,000 bytes), which is skipped by default.
+    #[arg(long)]
+    include_minified: bool,
+
     /// Report format.
     #[arg(short = 't', long, value_enum, default_value = "text")]
     format: Format,
@@ -115,6 +125,8 @@ fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
         sanitizers: cli.sanitizers.clone(),
         rules: cli.rules.clone().map(RulesSource::Path),
         jobs: cli.jobs,
+        languages: cli.languages.clone(),
+        include_minified: cli.include_minified,
         ..TraceOptions::new(graph)
     })?;
     if !cli.quiet {

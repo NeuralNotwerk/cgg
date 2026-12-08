@@ -189,8 +189,8 @@ pub(crate) fn load(text: &str, root: &Path, jobs: usize) -> Result<LoadedGraph> 
             .map(String::as_str)
             .collect();
         notes.push(format!(
-            "mermaid: {} arrow(s) matched nothing (not Python, or the tree changed since \
-             the diagram was drawn): {}{}",
+            "mermaid: {} arrow(s) matched nothing (not Python, JavaScript or \
+             TypeScript, or the tree changed since the diagram was drawn): {}{}",
             unmatched.len(),
             shown.join("; "),
             if unmatched.len() > NAMED_UNMATCHED {

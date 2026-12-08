@@ -645,7 +645,8 @@ impl Graph {
         String::from_utf8(buf).ok()
     }
 
-    /// Trace Python taint over this graph (see `cgg.taint_trace`). The
+    /// Trace Python, JavaScript and TypeScript taint over this graph (see
+    /// `cgg.taint_trace`). The
     /// graph's paths are relative to `root`, by default the current
     /// directory, as they were for `analyze`.
     #[pyo3(signature = (
@@ -656,6 +657,8 @@ impl Graph {
         sanitizers = None,
         rules = None,
         rules_json = None,
+        languages = None,
+        include_minified = false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn taint_trace<'py>(
@@ -667,10 +670,24 @@ impl Graph {
         sanitizers: Option<Vec<String>>,
         rules: Option<std::path::PathBuf>,
         rules_json: Option<String>,
+        languages: Option<Vec<String>>,
+        include_minified: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let graph = cgg_taint_trace::GraphSource::Graph(Box::new((*self.inner).clone()));
         run_taint_trace(
-            py, graph, root, sources, sinks, sanitizers, rules, rules_json, 0,
+            py,
+            graph,
+            root,
+            sources,
+            sinks,
+            sanitizers,
+            rules,
+            rules_json,
+            0,
+            TaintScope {
+                languages: languages.unwrap_or_default(),
+                include_minified,
+            },
         )
     }
 
@@ -1073,6 +1090,13 @@ fn analyze(
 /// Shared by [`taint_trace`] and [`Graph::taint_trace`]: run
 /// `cgg_taint_trace::trace` without the GIL and hand back the outcome as a
 /// dict `{"report": <cgg.taint.v1>, "format": str, "notes": [str]}`.
+/// Which of the graph's files a trace reads (`languages=`,
+/// `include_minified=`).
+struct TaintScope {
+    languages: Vec<String>,
+    include_minified: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_taint_trace<'py>(
     py: Python<'py>,
@@ -1084,6 +1108,7 @@ fn run_taint_trace<'py>(
     rules: Option<std::path::PathBuf>,
     rules_json: Option<String>,
     jobs: usize,
+    scope: TaintScope,
 ) -> PyResult<Bound<'py, PyAny>> {
     let rules = match (rules, rules_json) {
         (Some(_), Some(_)) => {
@@ -1100,6 +1125,8 @@ fn run_taint_trace<'py>(
         sanitizers: sanitizers.unwrap_or_default(),
         rules,
         jobs,
+        languages: scope.languages,
+        include_minified: scope.include_minified,
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = py
@@ -1115,7 +1142,9 @@ fn run_taint_trace<'py>(
     py.import("json")?.call_method1("loads", (s,))
 }
 
-/// Trace Python taint over a graph cgg saved (`-t json` or mermaid).
+/// Trace Python, JavaScript and TypeScript taint over a graph cgg saved
+/// (`-t json` or mermaid). `languages` keeps only the languages named;
+/// minified JavaScript is skipped unless `include_minified`.
 ///
 /// `graph` is the file's path; pass `graph_text` instead for its text.
 /// `root` is the directory the graph's paths are relative to (the
@@ -1134,6 +1163,8 @@ fn run_taint_trace<'py>(
     rules = None,
     rules_json = None,
     jobs = 0,
+    languages = None,
+    include_minified = false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn taint_trace<'py>(
@@ -1147,6 +1178,8 @@ fn taint_trace<'py>(
     rules: Option<std::path::PathBuf>,
     rules_json: Option<String>,
     jobs: usize,
+    languages: Option<Vec<String>>,
+    include_minified: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let source = match (graph, graph_text) {
         (Some(p), None) => cgg_taint_trace::GraphSource::Path(p),
@@ -1158,7 +1191,19 @@ fn taint_trace<'py>(
         }
     };
     run_taint_trace(
-        py, source, root, sources, sinks, sanitizers, rules, rules_json, jobs,
+        py,
+        source,
+        root,
+        sources,
+        sinks,
+        sanitizers,
+        rules,
+        rules_json,
+        jobs,
+        TaintScope {
+            languages: languages.unwrap_or_default(),
+            include_minified,
+        },
     )
 }
 

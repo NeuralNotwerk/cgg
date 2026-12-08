@@ -15,7 +15,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use cgg_core::graph::{CallableKind, Graph, Via};
+use cgg_core::graph::{CallableKind, CallableNode, Graph, SyntheticKind, Via};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_lang::{PluginRegistry, parser::ParserPool};
 use regex::Regex;
@@ -73,6 +73,54 @@ impl AnalysisLanguage {
     }
 }
 
+/// Which graph files a run traces: the languages it asked for (every
+/// supported one when empty) and whether minified JavaScript is in.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FileScope {
+    languages: Vec<AnalysisLanguage>,
+    include_minified: bool,
+}
+
+impl FileScope {
+    /// Parses language ids (`python`, `javascript`, `typescript`); an
+    /// unknown id is an error rather than a filter that matches nothing.
+    pub(crate) fn new(languages: &[String], include_minified: bool) -> Result<Self> {
+        let mut parsed = Vec::new();
+        for id in languages {
+            let Some(language) = AnalysisLanguage::from_id(id) else {
+                anyhow::bail!(
+                    "unknown taint language {id:?}: expected python, javascript or typescript"
+                );
+            };
+            if !parsed.contains(&language) {
+                parsed.push(language);
+            }
+        }
+        Ok(Self {
+            languages: parsed,
+            include_minified,
+        })
+    }
+
+    fn allows(&self, language: AnalysisLanguage) -> bool {
+        self.languages.is_empty() || self.languages.contains(&language)
+    }
+}
+
+/// cgg's own notion of a minified file: the bundlers' `name.min.<ext>`
+/// convention, or a line longer than `cgg_lang::MINIFIED_LINE_BYTES` (the
+/// bound past which cgg's extractors stop reading value references).
+fn is_minified(path: &Path, source: &[u8]) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            [".min.js", ".min.mjs", ".min.cjs"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+        })
+        || cgg_lang::longest_line_bytes(source) > cgg_lang::MINIFIED_LINE_BYTES
+}
+
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
@@ -111,6 +159,14 @@ pub struct TaintStats {
     pub typescript_callables: usize,
     pub sliced_callables: usize,
     pub parsed_files: usize,
+    /// JavaScript and TypeScript files left out as minified or bundled
+    /// (`name.min.js`, or a line over `cgg_lang::MINIFIED_LINE_BYTES`);
+    /// `include_minified` traces them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skipped_minified_files: usize,
+    /// Files of a language the run's `languages` filter left out.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skipped_language_files: usize,
     pub iterations: usize,
     /// False when the fixed point hit its pass budget; findings may then be
     /// missing flows that further passes would have found.
@@ -460,6 +516,19 @@ struct Function {
     stub: bool,
 }
 
+/// Whether a callable is code written in the tree: a real definition, or
+/// a closure cgg minted for a callback handed to a registrar or test block
+/// (`handler_at_<line>`, `SyntheticKind::Closure`), which has a real span.
+/// Entries, exit leaves and generated members have no body to evaluate. A
+/// graph from before `synthetic_kind` reads a synthetic closure by its kind.
+fn is_source_code(callable: &CallableNode) -> bool {
+    !callable.synthetic
+        || match callable.synthetic_kind {
+            Some(kind) => kind == SyntheticKind::Closure,
+            None => callable.kind == CallableKind::Closure,
+        }
+}
+
 #[derive(Clone, Debug)]
 struct FunctionNode {
     start: usize,
@@ -509,6 +578,7 @@ pub(crate) fn analyze(
     sink_specs: &[String],
     sanitizer_specs: &[String],
     rules: Option<(&str, &str)>,
+    scope: &FileScope,
 ) -> Result<TaintReport> {
     // Counts from an earlier run on this thread must not leak into this one.
     engine::take_cap_events();
@@ -519,14 +589,27 @@ pub(crate) fn analyze(
     let mut files = HashMap::new();
     let mut defs_by_file: HashMap<FileId, Vec<FunctionNode>> = HashMap::new();
 
+    let mut skipped_minified_files = 0;
+    let mut skipped_language_files = 0;
     for file in graph.files.values() {
         let Some(language) = AnalysisLanguage::from_id(&file.language) else {
             continue;
         };
+        if !scope.allows(language) {
+            skipped_language_files += 1;
+            continue;
+        }
         let on_disk = root.join(&file.path);
         let source = fs::read(&on_disk).with_context(|| {
             format!("reading {} for taint analysis", on_disk.display())
         })?;
+        if language.is_javascript_family()
+            && !scope.include_minified
+            && is_minified(&file.path, &source)
+        {
+            skipped_minified_files += 1;
+            continue;
+        }
         let parsed = pool
             .parse_file(language.id(), Some(&file.path), &source)
             .with_context(|| {
@@ -573,7 +656,8 @@ pub(crate) fn analyze(
     let mut functions = HashMap::new();
     let mut parents = HashMap::new();
     for callable in graph.callables.values().filter(|callable| {
-        AnalysisLanguage::from_id(&callable.language).is_some() && !callable.synthetic
+        AnalysisLanguage::from_id(&callable.language).is_some()
+            && is_source_code(callable)
     }) {
         let Some(defs) = defs_by_file.get(&callable.file) else {
             continue;
@@ -712,7 +796,7 @@ pub(crate) fn analyze(
         };
     let mut limitations = vec![
         if report_language == "python" {
-            "Python only in cgg.taint.v1"
+            "only Python files were traced (cgg.taint.v1 also reads JavaScript and TypeScript)"
         } else {
             "cgg.taint.v1 supports Python, JavaScript and TypeScript syntax"
         },
@@ -728,6 +812,9 @@ pub(crate) fn analyze(
     ];
     if has_javascript || has_typescript {
         limitations.push("JavaScript and TypeScript bodies require graph-provided callables; unrepresented parsed functions are reported as missing_graph_callable");
+    }
+    if skipped_minified_files > 0 {
+        limitations.push("minified or bundled JavaScript files were not traced (stats.skipped_minified_files); calls into them are unknown calls");
     }
     if truncations.iter().any(|truncation| !truncation.lossy) {
         limitations.insert(
@@ -758,6 +845,8 @@ pub(crate) fn analyze(
             typescript_callables,
             sliced_callables: outcome.sliced_callables,
             parsed_files: files.len(),
+            skipped_minified_files,
+            skipped_language_files,
             iterations: outcome.iterations,
             converged: outcome.converged,
             complete: outcome.converged && !lossy,

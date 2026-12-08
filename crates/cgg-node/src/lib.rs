@@ -559,7 +559,8 @@ impl Graph {
         }
     }
 
-    /// Trace Python taint over this graph; see `taintTraceJson`. Returns
+    /// Trace Python, JavaScript and TypeScript taint over this graph; see
+    /// `taintTraceJson`. Returns
     /// the same JSON string, with `format` `"in-memory"`.
     #[napi]
     pub fn taint_trace_json(&self, options: Option<TaintTraceOptions>) -> Result<String> {
@@ -728,6 +729,11 @@ pub struct TaintTraceOptions {
     pub graph_text: Option<String>,
     /// Worker threads for a mermaid graph's reanalysis (0 = default).
     pub jobs: Option<u32>,
+    /// Trace only these languages (`"python"`, `"javascript"`,
+    /// `"typescript"`); default every language the graph holds.
+    pub languages: Option<Vec<String>>,
+    /// Trace minified or bundled JavaScript too (skipped by default).
+    pub include_minified: Option<bool>,
 }
 
 /// Run `cgg_taint_trace::trace` and render `{report, format, notes}`.
@@ -753,6 +759,8 @@ fn run_taint_trace(
         sanitizers: o.sanitizers.unwrap_or_default(),
         rules,
         jobs: o.jobs.unwrap_or(0) as usize,
+        languages: o.languages.unwrap_or_default(),
+        include_minified: o.include_minified.unwrap_or(false),
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = cgg_taint_trace::trace(&opts)
@@ -766,7 +774,8 @@ fn run_taint_trace(
         .map_err(|e| Error::new(Status::GenericFailure, e.to_string()))
 }
 
-/// Trace Python taint over a graph cgg saved (`-t json` or mermaid) at
+/// Trace Python, JavaScript and TypeScript taint over a graph cgg saved
+/// (`-t json` or mermaid) at
 /// `graph`, or over `options.graphText`. Returns the JSON string
 /// `{"report": <cgg.taint.v1>, "format", "notes"}` (`JSON.parse` it).
 /// The engine of the `cgg-taint-trace` binary. Synchronous.

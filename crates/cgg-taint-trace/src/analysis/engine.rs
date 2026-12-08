@@ -28,8 +28,8 @@ use super::{
     MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port, SanitizerSelector, Selector,
     TaintFinding, TaintModel, TaintStep, access_key, access_root_and_suffix,
     call_targets, exact_node, first_named, flow::Kind as FlowKind, javascript,
-    param_specs, reference_targets, response_targets, signature_specs,
-    site_claimed, site_silent,
+    param_specs, reference_targets, response_targets, signature_specs, site_claimed,
+    site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -7043,14 +7043,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         let mut entries = Vec::new();
         if !silent
             && let Some(value) = self.special_call(
-            &written,
-            method,
-            receiver_node,
-            &args,
-            &graph_targets,
-            line,
-            &mut entries,
-        ) {
+                &written,
+                method,
+                receiver_node,
+                &args,
+                &graph_targets,
+                line,
+                &mut entries,
+            )
+        {
             self.resolve_entries(line, entries);
             return value;
         }

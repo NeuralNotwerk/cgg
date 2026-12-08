@@ -58,3 +58,44 @@ def test_half_specified_rules_are_errors(tree: Path) -> None:
         g.taint_trace(sources=SOURCES)
     with pytest.raises(ValueError):
         cgg.taint_trace()
+
+
+JS_APP = """\
+const { exec } = require('child_process');
+
+function handler(req) {
+  exec(req.query.cmd);
+}
+module.exports = { handler };
+"""
+
+JS_SOURCES = [r"handler$@req"]
+JS_SINKS = [r"exec$@#0"]
+
+
+def test_languages_keeps_only_the_named_languages(tree: Path) -> None:
+    (tree / "app.js").write_text(JS_APP)
+    g = cgg.analyze([str(tree)])
+    sources = SOURCES + JS_SOURCES
+    sinks = SINKS + JS_SINKS
+    both = g.taint_trace(sources=sources, sinks=sinks)["report"]
+    assert both["language"] == "mixed"
+    assert len(both["findings"]) == 2
+    python = g.taint_trace(sources=sources, sinks=sinks, languages=["python"])["report"]
+    assert python["language"] == "python"
+    assert len(python["findings"]) == 1
+    assert python["stats"]["skipped_language_files"] == 1
+    with pytest.raises(cgg.CggError, match="unknown taint language"):
+        g.taint_trace(sources=sources, sinks=sinks, languages=["cobol"])
+
+
+def test_minified_javascript_is_skipped_unless_included(tree: Path) -> None:
+    (tree / "app.min.js").write_text(JS_APP)
+    g = cgg.analyze([str(tree)])
+    skipped = g.taint_trace(sources=JS_SOURCES, sinks=JS_SINKS)["report"]
+    assert skipped["findings"] == []
+    assert skipped["stats"]["skipped_minified_files"] == 1
+    included = g.taint_trace(
+        sources=JS_SOURCES, sinks=JS_SINKS, include_minified=True
+    )["report"]
+    assert len(included["findings"]) == 1

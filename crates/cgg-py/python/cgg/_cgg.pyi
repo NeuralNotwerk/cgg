@@ -164,8 +164,10 @@ class Graph:
         sanitizers: list[str] | None = None,
         rules: str | os.PathLike[str] | None = None,
         rules_json: str | None = None,
+        languages: list[str] | None = None,
+        include_minified: bool = False,
     ) -> dict[str, Any]:
-        """Trace Python taint over this graph. Returns ``{"report": <cgg.taint.v1>,
+        """Trace Python, JavaScript and TypeScript taint over this graph. Returns ``{"report": <cgg.taint.v1>,
         "format": "in-memory", "notes": [...]}``."""
     def __len__(self) -> int: ...
     def to_mermaid(self, node_ids: NodeIds | None = ..., locations: bool = ...) -> str: ...
@@ -234,7 +236,12 @@ def taint_trace(
     rules: str | os.PathLike[str] | None = None,
     rules_json: str | None = None,
     jobs: int = 0,
+    languages: list[str] | None = None,
+    include_minified: bool = False,
 ) -> dict[str, Any]:
-    """Trace Python taint over a graph cgg saved (``-t json`` or mermaid).
+    """Trace Python, JavaScript and TypeScript taint over a graph cgg saved
+    (``-t json`` or mermaid). ``languages`` keeps only the languages named
+    (``"python"``, ``"javascript"``, ``"typescript"``); minified JavaScript
+    is skipped unless ``include_minified``.
     Returns ``{"report": <cgg.taint.v1>, "format": "json" | "mermaid",
     "notes": [...]}``. The engine of the ``cgg-taint-trace`` binary."""
