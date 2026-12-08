@@ -1197,10 +1197,12 @@ pub fn propagate_types_with_fields(
         if rref.typed_receiver {
             continue;
         }
+        // (In QL `self`, `Self` and `cls` are ordinary variables.)
+        let ql_names = facts.language == "ql";
         if rh.is_empty()
-            || rh == "self"
-            || rh == "Self"
-            || rh == "cls"
+            || (rh == "self" && !ql_names)
+            || (rh == "Self" && !ql_names)
+            || (rh == "cls" && !ql_names)
             || rh == "this"
             || rh == cgg_core::VALUE_REF_HINT
             // A C++ member initializer (`: Base(1)`, receiver `super`)
@@ -1587,11 +1589,13 @@ pub fn propagate_types_with_fields(
                 }
             }
             read
-        } else if matches!(facts.language.as_str(), "csharp" | "kotlin") {
+        } else if matches!(facts.language.as_str(), "csharp" | "kotlin" | "ql") {
             // A declaration in the calling function, before the site, is
             // the one in scope there; only without one does the file-wide
             // reading apply. File-wide last-write-wins retyped `JArray a`
-            // as the `IEnumerable? a` another method declares further down.
+            // as the `IEnumerable? a` another method declares further down
+            // (QL: `result` as the result type of the file's last
+            // predicate).
             lookup_local_type(facts, &spans, rref.site_byte, rh)
                 .filter(|_| {
                     facts.local_types.iter().any(|lt| {
