@@ -134,6 +134,60 @@ pub fn deref_wrapper_split(ty: &str) -> Option<(&str, &str)> {
     plain.then_some((outer, inner))
 }
 
+/// `(enum, variant, payload type)` for standard-library enum variants
+/// that carry exactly one value of one fixed std type, read by
+/// the Rust plugin's pattern typing. Generic payloads (`Some`, `Ok`, `Cow`,
+/// `Bound`) are absent: their value may be a project type. Primitive
+/// payloads are absent too: a method on one is never a project method.
+pub const STD_VARIANT_PAYLOADS: &[(&str, &str, &str)] = &[
+    (
+        "std::path::Component",
+        "Prefix",
+        "std::path::PrefixComponent",
+    ),
+    ("std::path::Component", "Normal", "std::ffi::OsStr"),
+    ("std::path::Prefix", "Verbatim", "std::ffi::OsStr"),
+    ("std::path::Prefix", "DeviceNS", "std::ffi::OsStr"),
+    ("std::net::IpAddr", "V4", "std::net::Ipv4Addr"),
+    ("std::net::IpAddr", "V6", "std::net::Ipv6Addr"),
+    ("std::net::SocketAddr", "V4", "std::net::SocketAddrV4"),
+    ("std::net::SocketAddr", "V6", "std::net::SocketAddrV6"),
+    ("std::env::VarError", "NotUnicode", "std::ffi::OsString"),
+    (
+        "std::collections::hash_map::Entry",
+        "Occupied",
+        "std::collections::hash_map::OccupiedEntry",
+    ),
+    (
+        "std::collections::hash_map::Entry",
+        "Vacant",
+        "std::collections::hash_map::VacantEntry",
+    ),
+    (
+        "std::collections::btree_map::Entry",
+        "Occupied",
+        "std::collections::btree_map::OccupiedEntry",
+    ),
+    (
+        "std::collections::btree_map::Entry",
+        "Vacant",
+        "std::collections::btree_map::VacantEntry",
+    ),
+    (
+        "std::sync::TryLockError",
+        "Poisoned",
+        "std::sync::PoisonError",
+    ),
+];
+
+/// Whether `ty` is a payload type of [`STD_VARIANT_PAYLOADS`]. Such a
+/// binding is typed only where its pattern is in scope, never through
+/// the file-wide reading of a name (a `p` bound in one function's
+/// `match` says nothing about another function's `p`).
+pub fn is_std_variant_payload(ty: &str) -> bool {
+    STD_VARIANT_PAYLOADS.iter().any(|(_, _, p)| *p == ty)
+}
+
 #[cfg(test)]
 mod tests {
     use super::deref_wrapper_split as split;

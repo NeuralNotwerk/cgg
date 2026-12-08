@@ -4814,6 +4814,152 @@ fn c_include_root_learned_earlier_breaks_a_tie_but_never_beats_a_nearer_root() {
 }
 
 #[test]
+fn rust_std_enum_variant_binding_is_typed_as_its_std_payload() {
+    // `prefix` is a `std::path::PrefixComponent` and `e` a hash-map
+    // `OccupiedEntry`: `prefix.kind()` and `e.touch(..)` are not guesses
+    // among the project's methods of those names. `mut`, `ref` and the
+    // bare form all bind; `touch` is absent from the Rust stdlib list, so
+    // the control `untyped` call (no receiver type) does fan out and the
+    // assertion below cannot pass vacuously.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/lib.rs",
+        b"use std::collections::hash_map::{Entry, HashMap};\n\
+          use std::path::{self, Path};\n\
+          pub struct Node;\n\
+          impl Node { pub fn kind(&self) -> u8 { 1 } pub fn touch(&self, v: u8) {} }\n\
+          pub struct Other;\n\
+          impl Other { pub fn kind(&self) -> u8 { 2 } pub fn touch(&self, v: u8) {} }\n\
+          pub fn walk(p: &Path) {\n\
+              for c in p.components() {\n\
+                  match c {\n\
+                      path::Component::Prefix(prefix) => { prefix.kind(); }\n\
+                      path::Component::CurDir => {}\n\
+                      _ => {}\n\
+                  }\n\
+              }\n\
+          }\n\
+          // The `ref` and `mut` forms the unwrapping must see through.\n\
+          pub fn by_ref(c: path::Component) {\n\
+              match c { path::Component::Normal(ref n) => { n.kind(); } _ => {} }\n\
+          }\n\
+          pub fn by_mut(mut c: path::Component) {\n\
+              match c { path::Component::Normal(ref mut n) => { n.kind(); } _ => {} }\n\
+          }\n\
+          pub fn put(m: &mut HashMap<u8, u8>) {\n\
+              if let Entry::Occupied(mut e) = m.entry(1) { e.touch(2); }\n\
+          }\n\
+          pub fn untyped(o) { o.kind(); }\n",
+    );
+    for caller in ["walk", "by_ref", "by_mut", "put"] {
+        let targets = callee_files(tmp.path(), caller);
+        assert!(targets.is_empty(), "{caller}: {targets:?}");
+    }
+    let control = callee_files(tmp.path(), "untyped");
+    assert_eq!(control.len(), 2, "control must fan out: {control:?}");
+}
+
+const RUST_LEXICAL_PROJECT: &[u8] =
+    b"pub mod proj {\n    pub enum Component { Prefix(Thing) }\n    \
+    pub struct Thing;\n    impl Thing { pub fn kind(&self) -> u8 { 1 } }\n";
+const RUST_LEXICAL_MOD_END: &[u8] = b"}\n";
+
+#[test]
+fn rust_lexical_import_shadow_does_not_misclassify_a_project_enum() {
+    // Two imports for one head: the module-wide project one and a local
+    // std one. They disagree at the match, so the guard types nothing and
+    // the name fan-out stays; the sibling-scope case is the next test.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/proj.rs",
+        b"pub enum Component { Prefix(Thing) }\npub struct Thing;\n\
+          impl Thing { pub fn kind(&self) -> u8 { 1 } }\n",
+    );
+    write(
+        tmp.path(),
+        "src/lib.rs",
+        b"mod proj;\nuse proj::Component;\n\
+          pub fn a() {\n    use std::path::Component;\n    let _c: Component;\n}\n\
+          pub fn b(c: Component) -> u8 {\n    match c { Component::Prefix(p) => p.kind() }\n}\n",
+    );
+    let targets = callee_files(tmp.path(), "b");
+    assert!(
+        targets.iter().any(|(p, _)| p.ends_with("src/proj.rs")),
+        "{targets:?}"
+    );
+}
+
+#[test]
+fn rust_local_std_import_does_not_retype_a_sibling_functions_project_enum() {
+    // Regression: a `use` inside `a` typed the module's own `Component`
+    // in `b` as `std::path::PrefixComponent`, so `p.kind()` was refused
+    // and the edge disappeared. The import is visible only in `a`.
+    let tmp = TempDir::new().unwrap();
+    let mut src = RUST_LEXICAL_PROJECT.to_vec();
+    src.extend_from_slice(
+        b"    pub fn a() {\n        use std::path::Component;\n        let _c: Component;\n    }\n\
+          pub fn b(c: Component) -> u8 {\n        match c { Component::Prefix(p) => p.kind() }\n    }\n",
+    );
+    src.extend_from_slice(RUST_LEXICAL_MOD_END);
+    write(tmp.path(), "src/proj.rs", &src);
+    let targets = callee_files(tmp.path(), "b");
+    assert!(
+        targets.iter().any(|(p, _)| p.ends_with("src/proj.rs")),
+        "{targets:?}"
+    );
+}
+
+#[test]
+fn rust_nested_block_std_import_does_not_outlive_its_block() {
+    // The same leak, one level in: the import is in a nested block, the
+    // match is after that block in the same function. The module's
+    // `Component` is the one in scope there.
+    let tmp = TempDir::new().unwrap();
+    let mut src = RUST_LEXICAL_PROJECT.to_vec();
+    src.extend_from_slice(
+        b"    pub fn a(c: Component) -> u8 {\n        {\n            use std::path::Component;\n            \
+          let _c: Component;\n        }\n        match c { Component::Prefix(p) => p.kind() }\n    }\n",
+    );
+    src.extend_from_slice(RUST_LEXICAL_MOD_END);
+    write(tmp.path(), "src/proj.rs", &src);
+    let targets = callee_files(tmp.path(), "a");
+    assert!(
+        targets.iter().any(|(p, _)| p.ends_with("src/proj.rs")),
+        "{targets:?}"
+    );
+}
+
+#[test]
+fn rust_std_variant_binding_does_not_type_another_functions_name() {
+    // `p` from a std `Component::Prefix(p)` arm in `a` is a
+    // `PrefixComponent` only in `a`. `b`'s `p` comes from the project's
+    // own enum and has no `let`: the file-wide reading of `p` must not
+    // retype it, or `p.kind()` is refused and the edge is lost.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/lib.rs",
+        b"use std::path::Path;\n\
+          pub enum Shape { Prefix(Thing) }\n\
+          pub struct Thing;\n\
+          impl Thing { pub fn kind(&self) -> u8 { 1 } }\n\
+          pub fn a(path: &Path) {\n\
+              for c in path.components() {\n\
+                  if let std::path::Component::Prefix(p) = c { p.kind(); }\n\
+              }\n\
+          }\n\
+          pub fn b(s: Shape) -> u8 {\n\
+              match s { Shape::Prefix(p) => p.kind() }\n\
+          }\n",
+    );
+    assert!(callee_files(tmp.path(), "a").is_empty());
+    let targets = callee_files(tmp.path(), "b");
+    assert_eq!(targets.len(), 1, "{targets:?}");
+}
+
+#[test]
 fn angle_include_follows_an_in_tree_header_but_not_a_vendored_libc() {
     // `#include <helper_cuda.h>` with `-I Common` names a header in the
     // tree; the call binds to it. `<stdio.h>` is the toolchain's even

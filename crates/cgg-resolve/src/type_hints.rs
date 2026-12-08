@@ -918,6 +918,10 @@ pub fn propagate_types_with_fields(
             // `w := &jobs.Runner{}`) is typed only where its `:=` is in
             // scope. File-wide it would retype every `r` in the file —
             // the common short names repeat across functions.
+        } else if rust && cgg_core::rust_types::is_std_variant_payload(&lt.type_name) {
+            // A std enum variant's payload (`Component::Prefix(p)`) types
+            // `p` only where its pattern is in scope (`RustLets`); read
+            // file-wide it would retype another function's `p`.
         } else {
             local_type_map.insert(lt.var_name.as_str(), lt.type_name.as_str());
             if !lt.type_module.is_empty() {

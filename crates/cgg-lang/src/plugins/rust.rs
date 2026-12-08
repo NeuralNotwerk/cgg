@@ -943,11 +943,11 @@ impl<'a> Walker<'a> {
                     self.facts.definitions.push(rec);
                 }
                 self.infer_let_type(node);
-                if let (Some(p), Some(v)) = (
-                    node.child_by_field_name("pattern"),
-                    node.child_by_field_name("value"),
-                ) {
-                    self.bind_unwrapped(p, v);
+                if let Some(p) = node.child_by_field_name("pattern") {
+                    self.bind_std_variant(p);
+                    if let Some(v) = node.child_by_field_name("value") {
+                        self.bind_unwrapped(p, v);
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -955,11 +955,19 @@ impl<'a> Walker<'a> {
             // `if let Some(m) = meter`, `while let Ok(x) = r`,
             // `if let (Some(m), false) = (meter, done)`.
             "let_condition" => {
-                if let (Some(p), Some(v)) = (
-                    node.child_by_field_name("pattern"),
-                    node.child_by_field_name("value"),
-                ) {
-                    self.bind_unwrapped(p, v);
+                if let Some(p) = node.child_by_field_name("pattern") {
+                    self.bind_std_variant(p);
+                    if let Some(v) = node.child_by_field_name("value") {
+                        self.bind_unwrapped(p, v);
+                    }
+                }
+                self.walk_children(node);
+                return;
+            }
+            // `match c { Component::Prefix(p) => p.kind(), .. }`.
+            "match_pattern" => {
+                if let Some(p) = node.named_child(0) {
+                    self.bind_std_variant(p);
                 }
                 self.walk_children(node);
                 return;
@@ -1578,6 +1586,123 @@ impl<'a> Walker<'a> {
             scope_byte: bound.start_byte() as u32,
             type_module: String::new(),
         });
+    }
+
+    /// `Component::Prefix(p)`, `IpAddr::V4(a)`, `Entry::Occupied(e)`: a
+    /// variant of a standard-library enum whose payload is one fixed std
+    /// type ([`cgg_core::rust_types::STD_VARIANT_PAYLOADS`]) binds its single identifier to that
+    /// type. Without it `p.kind()` had no receiver type and fanned out by
+    /// name to every project method called `kind`. The enum must be
+    /// written through a std path or imported from one; a bare variant
+    /// (`use Component::*`) could be a project enum's and is left alone.
+    fn bind_std_variant(&mut self, pattern: Node) {
+        if matches!(pattern.kind(), "or_pattern" | "tuple_pattern") {
+            let mut c = pattern.walk();
+            let parts: Vec<Node> = pattern.named_children(&mut c).collect();
+            for part in parts {
+                self.bind_std_variant(part);
+            }
+            return;
+        }
+        if pattern.kind() != "tuple_struct_pattern" {
+            return;
+        }
+        let Some(ctor) = pattern.child_by_field_name("type") else {
+            return;
+        };
+        let written: String = self.text(ctor).split_whitespace().collect();
+        let Some((enum_path, variant)) = written.rsplit_once("::") else {
+            return;
+        };
+        let Some(canonical) = self.std_path_of(enum_path, pattern.start_byte() as u32)
+        else {
+            return;
+        };
+        let Some(&(_, _, payload)) = cgg_core::rust_types::STD_VARIANT_PAYLOADS
+            .iter()
+            .find(|(e, v, _)| *e == canonical && *v == variant)
+        else {
+            return;
+        };
+        let mut c = pattern.walk();
+        let inner: Vec<Node> = pattern
+            .named_children(&mut c)
+            .filter(|n| n.id() != ctor.id() && n.kind() != "mutable_specifier")
+            .collect();
+        let [bound] = inner.as_slice() else {
+            return;
+        };
+        // `mut`, `ref` and `ref mut` wrap the identifier; grammar order is
+        // `ref` then `mut`, and either may nest.
+        let mut bound = *bound;
+        while matches!(bound.kind(), "mut_pattern" | "ref_pattern") {
+            let mut w = bound.walk();
+            let Some(next) = bound
+                .named_children(&mut w)
+                .find(|n| n.kind() != "mutable_specifier")
+            else {
+                return;
+            };
+            bound = next;
+        }
+        if bound.kind() != "identifier" {
+            return;
+        }
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name: self.text(bound).to_string(),
+            type_name: payload.to_string(),
+            scope_byte: bound.start_byte() as u32,
+            type_module: String::new(),
+        });
+    }
+
+    /// The `std::` path a written type path names, through this file's
+    /// `use` declarations for its first segment (`Component` after `use
+    /// std::path::Component`, `path::Component` after `use std::path`).
+    /// `core::` and `alloc::` read as `std::`. `None` when the path does
+    /// not lead into the standard library, or when the imports that name
+    /// its head and are visible at `site_byte` disagree (`use
+    /// proj::Component` at one place and `use std::path::Component` at
+    /// another): only an unambiguous visible head is typed.
+    fn std_path_of(&self, written: &str, site_byte: u32) -> Option<String> {
+        let written = written.trim_start_matches("::");
+        let (head, rest) = match written.split_once("::") {
+            Some((head, rest)) => (head, Some(rest)),
+            None => (written, None),
+        };
+        let full = if matches!(head, "std" | "core" | "alloc") {
+            written.to_string()
+        } else {
+            // An import is evidence only where it is in scope at the site
+            // (`ImportRecord::scope`): a `use` inside another function's
+            // block cannot name this one.
+            let applies = |imp: &cgg_core::ImportRecord| imp.visible_at(site_byte);
+            let mut paths: Vec<&str> = self
+                .facts
+                .imports
+                .iter()
+                .filter(|imp| applies(imp))
+                .filter_map(|imp| {
+                    let local = if imp.alias.is_empty() {
+                        imp.path.rsplit("::").next().unwrap_or(&imp.path)
+                    } else {
+                        imp.alias.as_str()
+                    };
+                    (local == head).then_some(imp.path.trim_start_matches("::"))
+                })
+                .collect();
+            paths.sort_unstable();
+            paths.dedup();
+            let [imported] = paths.as_slice() else {
+                return None;
+            };
+            match rest {
+                Some(rest) => format!("{imported}::{rest}"),
+                None => (*imported).to_string(),
+            }
+        };
+        let (root, tail) = full.split_once("::")?;
+        matches!(root, "std" | "core" | "alloc").then(|| format!("std::{tail}"))
     }
 
     fn known_local_type(&self, name: &str, site: Node) -> Option<String> {
@@ -3574,6 +3699,65 @@ mod tests {
             &tree,
             src.as_bytes(),
         )
+    }
+
+    // A block-local `use` types only its own lexical span; a module-wide
+    // one types anywhere in the module; a fully qualified std path needs
+    // no import at all. `Component` in `proj` is the module's own enum, so
+    // no project import is involved: the local std import is the only
+    // candidate and used to type the later functions.
+    #[test]
+    fn std_variant_typing_respects_the_imports_lexical_span() {
+        let payloads = |src: &str| {
+            extract(src)
+                .local_types
+                .into_iter()
+                .filter(|lt| lt.type_name.contains("PrefixComponent"))
+                .map(|lt| lt.var_name)
+                .collect::<Vec<_>>()
+        };
+        let project = "mod proj {\n    pub enum Component { Prefix(Thing) }\n    pub struct Thing;\n\
+                       impl Thing { pub fn kind(&self) {} }\n";
+        let arm = "match c { Component::Prefix(p) => p.kind() }\n";
+
+        // Negative: the local import in `a` does not reach the sibling `b`.
+        let src = format!(
+            "{project}    pub fn a() {{\n        use std::path::Component;\n        \
+             let _c: Component;\n    }}\n    pub fn b(c: Component) {{ {arm}    }}\n}}\n"
+        );
+        assert!(payloads(&src).is_empty(), "leaked into the sibling");
+
+        // Negative: a nested block's import does not outlive the block.
+        let src = format!(
+            "{project}    pub fn a(c: Component) {{\n        {{\n            \
+             use std::path::Component;\n            let _c: Component;\n        }}\n        \
+             {arm}    }}\n}}\n"
+        );
+        assert!(payloads(&src).is_empty(), "leaked past the block");
+
+        // Positive inside the function and inside the nested block; the
+        // scrutinee is the std type, so pattern and payload are std.
+        let src =
+            "pub fn a(c: std::path::Component) {\n    use std::path::Component;\n    \
+                   match c { Component::Prefix(p) => p.as_os_str() }\n}\n"
+                .to_string();
+        assert_eq!(payloads(&src), ["p"]);
+        let src = "pub fn a(c: std::path::Component) {\n    {\n        use std::path::Component;\n        \
+                   match c { Component::Prefix(p) => p.as_os_str() }\n    }\n}\n"
+            .to_string();
+        assert_eq!(payloads(&src), ["p"], "nested block shadow");
+
+        // Positive: a module-wide import reaches every function.
+        let src = "use std::path::Component;\npub fn b(c: std::path::Component) {\n    \
+                   match c { Component::Prefix(p) => p.as_os_str() }\n}\n";
+        assert_eq!(payloads(src), ["p"]);
+        // Positive: a qualified std path needs no import.
+        let src = "pub fn b(c: std::path::Component) {\n    \
+                   match c { std::path::Component::Prefix(p) => p.as_os_str() }\n}\n";
+        assert_eq!(payloads(src), ["p"]);
+        // Negative: no import and no qualifier, project enum in scope.
+        let src = format!("{project}    pub fn b(c: Component) {{ {arm}    }}\n}}\n");
+        assert!(payloads(&src).is_empty());
     }
 
     #[test]
