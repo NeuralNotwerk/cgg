@@ -164,8 +164,8 @@ fn what_it_cannot_read_is_refused() {
         .code(1);
 }
 
-/// The `scratchpad/joern-bench` ten-target fixture: ten alternative function
-/// values force the lossy callable cap inside `main`.
+/// Ten alternative function values force the lossy callable cap inside
+/// `main`.
 fn ten_target_fixture() -> String {
     let mut text = String::from(
         "def source():\n    return input()\n\ndef sink(value):\n    pass\n\n",
