@@ -1116,6 +1116,7 @@ mod tests {
         java_class(&mut ps, "p.Shape", &[]);
         let mut imp = java_file(2, "p", "p/Impl.java");
         imp.imports.push(cgg_core::ImportRecord {
+            scope: None,
             kind: "import".into(),
             path: "q.Shape".into(),
             alias: "Shape".into(),
@@ -1224,6 +1225,7 @@ mod tests {
         let mut c = java_file(2, "c", "c/Impl.java");
         for path in ["a.*", "b.*"] {
             c.imports.push(cgg_core::ImportRecord {
+                scope: None,
                 kind: "import".into(),
                 path: path.into(),
                 alias: "*".into(),
@@ -1252,6 +1254,7 @@ mod tests {
             .push(java_def("draw", "a.Shape.draw", 10, &[], "void draw()"));
         let mut c = java_file(2, "c", "c/Impl.java");
         c.imports.push(cgg_core::ImportRecord {
+            scope: None,
             kind: "import".into(),
             path: "a.*".into(),
             alias: "*".into(),
