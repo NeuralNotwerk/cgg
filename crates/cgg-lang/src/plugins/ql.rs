@@ -25,6 +25,19 @@ use cgg_core::{
 };
 use std::path::Path;
 use tree_sitter::{Node, Tree};
+use tree_sitter_language::LanguageFn;
+
+// The vendored `tree-sitter/tree-sitter-ql` grammar (`vendor/ql`, see its
+// PROVENANCE.md), compiled by `build.rs`.
+unsafe extern "C" {
+    fn tree_sitter_ql() -> *const ();
+}
+
+const QL_LANGUAGE: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_ql) };
+
+/// The import-record kind of `import M` where `M` is a module or module
+/// parameter the file itself declares: not a file, so never followed.
+pub const LOCAL_MODULE_IMPORT: &str = "ql-local-module";
 
 #[derive(Debug)]
 pub struct QlPlugin;
@@ -37,7 +50,7 @@ impl LanguagePlugin for QlPlugin {
         &[".ql", ".qll"]
     }
     fn ts_language(&self) -> tree_sitter::Language {
-        tree_sitter_ql::LANGUAGE.into()
+        QL_LANGUAGE.into()
     }
 
     fn extract(
@@ -60,8 +73,27 @@ impl LanguagePlugin for QlPlugin {
             scope: vec![stem],
             class: None,
             def_start: 0,
+            local_modules: Vec::new(),
+            declared_modules: Vec::new(),
         };
         w.walk(tree.root_node());
+        // `import Cached` / `import Input` where the file declares a module
+        // or a module parameter of that name names that module, not a
+        // file: it must not reach a same-named `.qll` elsewhere.
+        let local = std::mem::take(&mut w.local_modules);
+        // The modules the file declares are names other files import
+        // (`import Aliases` of a module an imported file declares).
+        let mut declared = std::mem::take(&mut w.declared_modules);
+        declared.sort();
+        declared.dedup();
+        facts.packages = declared;
+        for imp in facts.imports.iter_mut().filter(|i| i.kind == "include") {
+            let head = imp.path.trim_end_matches(".qll");
+            let head = head.split("::").next().unwrap_or(head);
+            if !head.contains('/') && local.iter().any(|m| m == head) {
+                imp.kind = LOCAL_MODULE_IMPORT.into();
+            }
+        }
         facts
     }
 }
@@ -75,6 +107,10 @@ struct QlWalker<'a> {
     class: Option<String>,
     /// Start byte of the callable being walked: the scope of its locals.
     def_start: u32,
+    /// Modules and module parameters the file declares.
+    local_modules: Vec<String>,
+    /// Modules (not parameters) the file declares, at any depth.
+    declared_modules: Vec<String>,
 }
 
 impl<'a> QlWalker<'a> {
@@ -105,6 +141,16 @@ impl<'a> QlWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                if !name.is_empty() {
+                    self.local_modules.push(name.clone());
+                    self.declared_modules.push(name.clone());
+                }
+                let mut c = node.walk();
+                for param in node.children_by_field_name("parameter", &mut c) {
+                    if let Some(p) = param.child_by_field_name("parameter") {
+                        self.local_modules.push(self.text(p).to_string());
+                    }
+                }
                 self.scope.push(name);
                 self.walk_children(node);
                 self.scope.pop();
@@ -215,6 +261,21 @@ impl<'a> QlWalker<'a> {
             signature_hint: super::extract_signature(self.text(node)),
             ..Default::default()
         });
+        // `result` is typed by the declared result type (`Expr getE()`).
+        if let Some(rt) = node
+            .child_by_field_name("returnType")
+            .filter(|t| t.kind() == "typeExpr")
+        {
+            let ty = self.type_name(rt);
+            if !ty.is_empty() {
+                self.facts.local_types.push(LocalType {
+                    var_name: "result".to_string(),
+                    type_name: ty,
+                    scope_byte: node.start_byte() as u32,
+                    type_module: String::new(),
+                });
+            }
+        }
         let outer = std::mem::replace(&mut self.def_start, node.start_byte() as u32);
         self.walk_children(node);
         self.def_start = outer;
@@ -264,6 +325,7 @@ impl<'a> QlWalker<'a> {
             alias,
             site_line: node.start_position().row as u32 + 1,
             site_byte: node.start_byte() as u32,
+            scope: None,
         });
     }
 
@@ -290,6 +352,7 @@ impl<'a> QlWalker<'a> {
             alias: alias.clone(),
             site_line: node.start_position().row as u32 + 1,
             site_byte: node.start_byte() as u32,
+            scope: None,
         });
     }
 
@@ -318,15 +381,16 @@ impl<'a> QlWalker<'a> {
         }
     }
 
-    /// `p(x)` or `M::p(x)`: the name, and the module written before it.
+    /// `p(x)` or `M::p(x)`: the name, the module written before it, and
+    /// the argument count (QL overloads predicates by arity).
     fn record_call(&mut self, node: Node) {
         let mut c = node.walk();
         let children: Vec<Node> = node.named_children(&mut c).collect();
-        let (Some(head), true) = (
+        let (Some(head), Some(body)) = (
             children
                 .iter()
                 .find(|n| n.kind() == "aritylessPredicateExpr"),
-            children.iter().any(|n| n.kind() == "call_body"),
+            children.iter().find(|n| n.kind() == "call_body"),
         ) else {
             return;
         };
@@ -340,40 +404,152 @@ impl<'a> QlWalker<'a> {
                 q.split('<').next().unwrap_or(q).trim().to_string()
             })
             .unwrap_or_default();
-        self.push_ref(node, name, receiver, false);
+        let arity = body.named_child_count() as u32;
+        self.push_ref(
+            node,
+            name,
+            Receiver {
+                hint: receiver,
+                dot_call: false,
+                typed: false,
+            },
+            Some(arity),
+        );
     }
 
-    /// `x.p(…)`, `this.p()`, `super.p()`, `X.super.p()`: the member
-    /// predicate's name and the receiver. A `super_ref` keeps its whole
-    /// written text (`X.super`), so a qualified base is not lost.
+    /// `x.p(…)`, `this.p()`, `super.p()`, `X.super.p()`, `x.(T).p()`,
+    /// `((T)x).p()`, `f(x).p()`: the member predicate's name, the receiver
+    /// and the argument count. A `super_ref` keeps its whole written text
+    /// (`X.super`), so a qualified base is not lost; a cast is the type
+    /// it names; any other expression (a call result, a chain) keeps its
+    /// text, an untyped receiver.
     fn record_member_call(&mut self, node: Node) {
         let mut c = node.walk();
         let children: Vec<Node> = node.named_children(&mut c).collect();
         let Some(rhs) = children.iter().find(|n| n.kind() == "qualifiedRhs") else {
             return;
         };
-        let Some(name) = rhs.child_by_field_name("name").map(|n| self.text(n)) else {
+        let Some(name_node) = rhs.child_by_field_name("name") else {
             return;
         };
-        let receiver = match children.first() {
-            Some(recv) if recv.kind() == "variable" => self.text(*recv).to_string(),
-            Some(recv) if recv.kind() == "super_ref" => self.text(*recv).to_string(),
-            _ => String::new(),
+        let name = self.text(name_node);
+        let arity = {
+            let mut rc = rhs.walk();
+            rhs.named_children(&mut rc)
+                .filter(|n| n.id() != name_node.id() && n.kind() != "closure")
+                .count() as u32
         };
-        let unknown = receiver.is_empty();
-        self.push_ref(node, name, receiver, unknown);
+        let receiver = match children.first() {
+            Some(recv) => self.receiver_of(*recv),
+            None => Receiver::untyped(String::new()),
+        };
+        // The site is the member's name: in a chain (`a.b().c()`) every
+        // call's expression starts at `a`, so only the name tells them apart.
+        self.push_ref(name_node, name, receiver, Some(arity));
     }
 
-    fn push_ref(&mut self, node: Node, name: &str, receiver: String, dot_call: bool) {
+    /// The receiver a member call is made through.
+    fn receiver_of(&self, recv: Node) -> Receiver {
+        match recv.kind() {
+            "variable" | "super_ref" => Receiver {
+                hint: self.text(recv).trim().to_string(),
+                dot_call: false,
+                typed: false,
+            },
+            "par_expr" => match recv.named_child(0) {
+                Some(inner) => self.receiver_of(inner),
+                None => Receiver::untyped(String::new()),
+            },
+            // `(T)x`: the prefix cast's type.
+            "prefix_cast" => match first_child_of_kind(recv, "typeExpr") {
+                Some(t) => Receiver::typed(self.type_name(t)),
+                None => Receiver::untyped(compact(self.text(recv))),
+            },
+            // `x.(T)`: a postfix cast, a `qualified_expr` whose right-hand
+            // side is a type in parentheses.
+            "qualified_expr" => {
+                let cast = first_child_of_kind(recv, "qualifiedRhs")
+                    .filter(|r| r.child_by_field_name("name").is_none())
+                    .and_then(|r| first_child_of_kind(r, "typeExpr"));
+                match cast {
+                    Some(t) => Receiver::typed(self.type_name(t)),
+                    None => Receiver::untyped(compact(self.text(recv))),
+                }
+            }
+            _ => Receiver::untyped(compact(self.text(recv))),
+        }
+    }
+
+    /// A written type, without type arguments (`M<X>::C` keeps `M::C`).
+    fn type_name(&self, t: Node) -> String {
+        let text = self.text(t).trim();
+        let mut out = String::with_capacity(text.len());
+        let mut depth = 0u32;
+        for ch in text.chars() {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth = depth.saturating_sub(1),
+                c if depth == 0 && !c.is_whitespace() => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn push_ref(
+        &mut self,
+        node: Node,
+        name: &str,
+        receiver: Receiver,
+        arity: Option<u32>,
+    ) {
         self.facts.references.push(RefRecord {
             name: name.to_string(),
-            receiver_hint: receiver,
+            receiver_hint: receiver.hint,
             site_line: node.start_position().row as u32 + 1,
             site_byte: node.start_byte() as u32,
-            dot_call,
+            dot_call: receiver.dot_call,
+            typed_receiver: receiver.typed,
+            arity,
             ..Default::default()
         });
     }
+}
+
+/// How a call site's receiver was written.
+struct Receiver {
+    hint: String,
+    /// A member call whose receiver is an expression cgg does not type.
+    dot_call: bool,
+    /// A cast: the hint is the type it names.
+    typed: bool,
+}
+
+impl Receiver {
+    fn untyped(hint: String) -> Self {
+        Receiver {
+            hint,
+            dot_call: true,
+            typed: false,
+        }
+    }
+    fn typed(hint: String) -> Self {
+        Receiver {
+            hint,
+            dot_call: false,
+            typed: true,
+        }
+    }
+}
+
+fn first_child_of_kind<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
+    let mut c = node.walk();
+    node.named_children(&mut c).find(|n| n.kind() == kind)
+}
+
+/// An expression's text on one line, whitespace runs collapsed.
+fn compact(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -384,7 +560,7 @@ mod tests {
 
     fn extract(name: &str, src: &str) -> FileFacts {
         let mut p = Parser::new();
-        p.set_language(&tree_sitter_ql::LANGUAGE.into()).unwrap();
+        p.set_language(&QL_LANGUAGE.into()).unwrap();
         let tree = p.parse(src, None).unwrap();
         QlPlugin.extract(
             &crate::ExtractCtx::plain(),
@@ -395,13 +571,13 @@ mod tests {
         )
     }
 
-    /// clean / recovered / failing corpus: the first two keep every
+    /// clean / modern / failing corpus: the first two keep every
     /// construct the oracle names; the last yields no definition.
     #[test]
-    fn corpus_classes_recover_or_fail_as_labelled() {
+    fn corpus_classes_parse_or_fail_as_labelled() {
         fn status(src: &str) -> (bool, usize, usize) {
             let mut p = Parser::new();
-            p.set_language(&tree_sitter_ql::LANGUAGE.into()).unwrap();
+            p.set_language(&QL_LANGUAGE.into()).unwrap();
             let tree = p.parse(src, None).unwrap();
             let f = QlPlugin.extract(
                 &crate::ExtractCtx::plain(),
@@ -426,16 +602,14 @@ mod tests {
             "p, C::m and the p(1) call; no charpred, so no C::C"
         );
 
-        let recovered = "overlay[local?]\nmodule;\n\npragma[nomagic]\n\
+        // Modern syntax (`overlay[...]`, a bare `module;`): the vendored
+        // grammar parses it without an error.
+        let modern = "overlay[local?]\nmodule;\n\npragma[nomagic]\n\
             predicate q(int y) { y = 1 }\n\
             class H { override string t() { result = q(1) } }\n";
-        let (err, defs, refs) = status(recovered);
-        assert!(err, "recovered corpus is a modern-syntax error tree");
-        assert_eq!(
-            (defs, refs),
-            (2, 1),
-            "q, H::t and the q(1) call across the recovered header"
-        );
+        let (err, defs, refs) = status(modern);
+        assert!(!err, "modern syntax must parse without error");
+        assert_eq!((defs, refs), (2, 1), "q, H::t and the q(1) call");
 
         let (err, defs, _) = status("predicate broken( {");
         assert!(err, "failing corpus must be an error tree");
@@ -555,5 +729,45 @@ mod tests {
         let names: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
         assert!(!names.contains(&"count"), "{names:?}");
         assert!(!names.contains(&"string"), "{names:?}");
+    }
+
+    #[test]
+    fn arity_casts_result_and_chained_receivers_are_recorded() {
+        let f = extract(
+            "lib/Shapes.qll",
+            "class C extends string {\n  C() { this = \"c\" }\n  \
+             Expr getE(int i) { result.getKind() = i }\n  \
+             string m(string s) { result = s.(A).who() and result = ((B)s).who() \
+             and result = this.getE(1, 2).getName() and p(s, _) }\n}\n",
+        );
+        let find = |name: &str| {
+            f.references
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap_or_else(|| panic!("{name}: {:?}", f.references))
+        };
+        let who: Vec<&RefRecord> =
+            f.references.iter().filter(|r| r.name == "who").collect();
+        assert_eq!(who.len(), 2);
+        assert!(who.iter().all(|r| r.typed_receiver), "{who:?}");
+        let mut types: Vec<&str> = who.iter().map(|r| r.receiver_hint.as_str()).collect();
+        types.sort();
+        assert_eq!(types, ["A", "B"]);
+        assert_eq!(find("p").arity, Some(2));
+        assert_eq!(find("getE").arity, Some(2));
+        assert_eq!(find("who").arity, Some(0));
+        let chained = find("getName");
+        assert!(chained.dot_call && !chained.typed_receiver, "{chained:?}");
+        assert_eq!(chained.receiver_hint, "this.getE(1, 2)");
+        // `result` is the declared result type, in its predicate.
+        assert!(
+            f.local_types
+                .iter()
+                .any(|t| t.var_name == "result" && t.type_name == "Expr"),
+            "{:?}",
+            f.local_types
+        );
+        // Each call of a chain has its own site.
+        assert_ne!(find("getE").site_byte, chained.site_byte);
     }
 }
