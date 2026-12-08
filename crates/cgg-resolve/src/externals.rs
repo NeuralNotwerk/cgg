@@ -317,6 +317,11 @@ fn library_of(lang: &str, module: &str, class: Class) -> String {
         }
         "c" | "cpp" | "objc" => {
             let h = m.trim_matches(['<', '>']);
+            // A namespace (a C++ `namespace x = boost::algorithm;`) is
+            // its library's top namespace.
+            if let Some((top, _)) = h.split_once("::") {
+                return top.to_string();
+            }
             match h.split_once('/') {
                 Some((dir, _)) => dir.to_string(),
                 None => h
@@ -578,8 +583,43 @@ impl Pass {
         }
     }
 
-    fn file_ctx<'a>(&self, facts: &'a FileFacts) -> FileCtx<'a> {
+    /// The attribution context of `facts`. `visible` names the scoped
+    /// imports ([`cgg_core::ImportRecord::scope`], by index) a set of
+    /// call sites sees: the context then reads the module-level imports
+    /// plus those, a scoped import shadowing a module-level binding of
+    /// the same name (the innermost scope first). `None` reads every
+    /// import, as the file's import inventory does.
+    fn file_ctx<'a>(
+        &self,
+        facts: &'a FileFacts,
+        visible: Option<&[usize]>,
+    ) -> FileCtx<'a> {
         let lang = facts.language.as_str();
+        // The import records this context reads, in reading order: for a
+        // view, the visible scoped ones innermost first, then the
+        // module-level ones.
+        let order: Vec<usize> = match visible {
+            None => (0..facts.imports.len()).collect(),
+            Some(key) => {
+                let mut scoped: Vec<usize> = key.to_vec();
+                scoped.sort_by_key(|&n| {
+                    let (s, e) = facts.imports[n].scope.unwrap_or((0, u32::MAX));
+                    (e.saturating_sub(s), n)
+                });
+                scoped
+                    .into_iter()
+                    .chain(
+                        (0..facts.imports.len())
+                            .filter(|&n| facts.imports[n].scope.is_none()),
+                    )
+                    .collect()
+            }
+        };
+        let view_imports: Option<Vec<cgg_core::ImportRecord>> = visible.map(|_| {
+            let mut v: Vec<usize> = order.clone();
+            v.sort_unstable();
+            v.into_iter().map(|n| facts.imports[n].clone()).collect()
+        });
         let heads = matches!(
             lang,
             "python"
@@ -592,7 +632,14 @@ impl Pass {
                 | "csharp"
                 | "cpp"
         )
-        .then(|| FileHeads::build(facts, &self.vocab));
+        .then(|| match &view_imports {
+            Some(imports) => FileHeads::build_with(facts, imports, &self.vocab),
+            None => FileHeads::build(facts, &self.vocab),
+        });
+        // Names a visible scoped import binds: a module-level import of
+        // the same name is shadowed there, and an outer scoped one by an
+        // inner one.
+        let mut scoped_names: HashMap<String, usize> = HashMap::new();
         let mut ctx = FileCtx {
             lang,
             binds: HashMap::new(),
@@ -612,6 +659,8 @@ impl Pass {
             ctx.uses_by_line.entry(u.site_line).or_default().push(u);
         }
         let bind = |ctx: &mut FileCtx,
+                    scoped_names: &mut HashMap<String, usize>,
+                    scoped: Option<usize>,
                     local: &str,
                     module: &str,
                     class: Class,
@@ -619,6 +668,19 @@ impl Pass {
             let local = local.trim();
             if local.is_empty() || local == "*" || local == "_" {
                 return;
+            }
+            if visible.is_some() {
+                // The first scoped import to bind a name (the innermost)
+                // is the binding; a later one, or a module-level one, is
+                // shadowed.
+                match (scoped, scoped_names.get(local)) {
+                    (Some(n), Some(&by)) if n != by => return,
+                    (None, Some(_)) => return,
+                    (Some(n), None) => {
+                        scoped_names.insert(local.to_string(), n);
+                    }
+                    _ => {}
+                }
             }
             // A heads-judged binding is the resolver's verdict.
             let class = match heads.as_ref().and_then(|h| h.binding(local)) {
@@ -644,15 +706,16 @@ impl Pass {
                     module_binding,
                 });
         };
-        let records = facts
-            .imports
+        let records = order
             .iter()
-            .map(|i| {
+            .map(|&n| {
+                let i = &facts.imports[n];
                 (
                     i.kind.as_str(),
                     i.path.as_str(),
                     i.alias.as_str(),
                     i.site_line,
+                    i.scope.map(|_| n),
                 )
             })
             .chain(
@@ -666,10 +729,11 @@ impl Pass {
                             u.module.as_str(),
                             u.alias.as_str(),
                             u.site_line,
+                            None,
                         )
                     }),
             );
-        for (kind, path, alias, line) in records {
+        for (kind, path, alias, line, scoped) in records {
             if is_identity_kind(lang, kind) {
                 continue;
             }
@@ -704,12 +768,28 @@ impl Pass {
                         if item == "as" {
                             continue;
                         }
-                        bind(&mut ctx, item, module, class, false);
+                        bind(
+                            &mut ctx,
+                            &mut scoped_names,
+                            scoped,
+                            item,
+                            module,
+                            class,
+                            false,
+                        );
                     }
                     // `from m import a as b`: the bound name is the last word.
                     for item in alias.split(',') {
                         if let Some((_, b)) = item.split_once(" as ") {
-                            bind(&mut ctx, b, module, class, false);
+                            bind(
+                                &mut ctx,
+                                &mut scoped_names,
+                                scoped,
+                                b,
+                                module,
+                                class,
+                                false,
+                            );
                         }
                     }
                 }
@@ -732,13 +812,41 @@ impl Pass {
                         if module.is_empty() {
                             continue;
                         }
-                        let class = self.classify(lang, kind, &module);
+                        // C++ `namespace x = a::b;`: a namespace, not a
+                        // header; in-tree when the tree declares its top
+                        // namespace.
+                        let ns_alias = lang == "cpp" && kind == "namespace-alias";
+                        let class = if ns_alias {
+                            let top =
+                                module.split("::").find(|s| !s.is_empty()).unwrap_or("");
+                            if top.is_empty() || self.tree.knows(lang, top) {
+                                Class::Internal
+                            } else if self.is_stdlib(lang, top) {
+                                Class::Stdlib
+                            } else {
+                                Class::External
+                            }
+                        } else {
+                            self.classify(lang, kind, &module)
+                        };
                         ctx.imports.push(ClassifiedImport {
                             module: module.clone(),
                             alias: local_alias.clone(),
                             line,
                             class,
                         });
+                        if ns_alias {
+                            bind(
+                                &mut ctx,
+                                &mut scoped_names,
+                                scoped,
+                                &local_alias,
+                                &module,
+                                class,
+                                true,
+                            );
+                            continue;
+                        }
                         if matches!(lang, "c" | "cpp" | "objc") {
                             if class == Class::External {
                                 ctx.c_headers.push(module.clone());
@@ -781,7 +889,15 @@ impl Pass {
                             .to_string();
                         let first = head_segment(&module).to_string();
                         if !local_alias.is_empty() {
-                            bind(&mut ctx, &local_alias, &module, class, true);
+                            bind(
+                                &mut ctx,
+                                &mut scoped_names,
+                                scoped,
+                                &local_alias,
+                                &module,
+                                class,
+                                true,
+                            );
                         } else {
                             // `import a.b` binds `a` in Python; most other
                             // languages bind the last segment.
@@ -800,17 +916,35 @@ impl Pass {
                                         | "lean"
                                 );
                             if lang == "python" {
-                                bind(&mut ctx, &first, &first, class, true);
+                                bind(
+                                    &mut ctx,
+                                    &mut scoped_names,
+                                    scoped,
+                                    &first,
+                                    &first,
+                                    class,
+                                    true,
+                                );
                             } else if lang == "go" {
                                 bind(
                                     &mut ctx,
+                                    &mut scoped_names,
+                                    scoped,
                                     &last.replace('-', "_"),
                                     &module,
                                     class,
                                     true,
                                 );
                             } else {
-                                bind(&mut ctx, &last, &module, class, module_binding);
+                                bind(
+                                    &mut ctx,
+                                    &mut scoped_names,
+                                    scoped,
+                                    &last,
+                                    &module,
+                                    class,
+                                    module_binding,
+                                );
                             }
                             if matches!(
                                 lang,
@@ -824,7 +958,15 @@ impl Pass {
                                     | "ruby"
                                     | "lua"
                             ) {
-                                bind(&mut ctx, &module, &module, class, true);
+                                bind(
+                                    &mut ctx,
+                                    &mut scoped_names,
+                                    scoped,
+                                    &module,
+                                    &module,
+                                    class,
+                                    true,
+                                );
                             }
                         }
                     }
@@ -1564,7 +1706,57 @@ pub fn inventory(
         };
         let ctx = {
             let _s = cgg_core::profile::span("post::externals::file-ctx");
-            pass.file_ctx(f)
+            pass.file_ctx(f, None)
+        };
+        // A file with imports scoped to a function or block
+        // (`ImportRecord::scope`) attributes each site through the
+        // module-level imports plus the scoped ones visible at it, as the
+        // resolver binds it: one context per set of visible scoped
+        // imports, built once.
+        let scoped: Vec<usize> = f
+            .imports
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.scope.is_some())
+            .map(|(n, _)| n)
+            .collect();
+        let key_at = |byte: u32| -> Vec<usize> {
+            scoped
+                .iter()
+                .copied()
+                .filter(|&n| f.imports[n].visible_at(byte))
+                .collect()
+        };
+        let views: BTreeMap<Vec<usize>, FileCtx> = if scoped.is_empty() {
+            BTreeMap::new()
+        } else {
+            let _s = cgg_core::profile::span("post::externals::file-ctx");
+            let keys: BTreeSet<Vec<usize>> = rec
+                .stdlib_calls
+                .iter()
+                .chain(rec.external_calls.iter())
+                .map(|c| c.site_byte)
+                .chain(
+                    f.external_uses
+                        .iter()
+                        .filter(|u| u.kind == ExternalUseKind::QualifiedCall)
+                        .map(|u| u.site_byte),
+                )
+                .map(key_at)
+                .collect();
+            keys.into_iter()
+                .map(|k| {
+                    let v = pass.file_ctx(f, Some(&k));
+                    (k, v)
+                })
+                .collect()
+        };
+        let ctx_at = |byte: u32| -> &FileCtx {
+            if scoped.is_empty() {
+                &ctx
+            } else {
+                views.get(&key_at(byte)).unwrap_or(&ctx)
+            }
         };
         let _site_span = cgg_core::profile::span("post::externals::sites");
         let lang = f.language.clone();
@@ -1705,7 +1897,7 @@ pub fn inventory(
         for (calls, is_std) in [(&rec.stdlib_calls, true), (&rec.external_calls, false)] {
             for c in calls {
                 bucket_bytes.insert((c.site_byte, c.name.as_str()));
-                let a = pass.attribute(&ctx, c, is_std);
+                let a = pass.attribute(ctx_at(c.site_byte), c, is_std);
                 let caller = c.src.or_else(|| enclosing(file_spans, c.site_byte));
                 record(
                     a,
@@ -1788,6 +1980,7 @@ pub fn inventory(
                     // nothing only if the resolver never saw it; skip
                     // internal ones.
                     let head = leading_ident(&u.module).to_string();
+                    let ctx = ctx_at(u.site_byte);
                     if ctx
                         .binds
                         .get(&head)
@@ -1796,7 +1989,7 @@ pub fn inventory(
                     {
                         continue;
                     }
-                    let a = pass.attribute(&ctx, &c, pass.is_stdlib(&lang, &u.module));
+                    let a = pass.attribute(ctx, &c, pass.is_stdlib(&lang, &u.module));
                     let caller = enclosing(file_spans, u.site_byte);
                     record(
                         a,
