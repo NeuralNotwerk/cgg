@@ -122,10 +122,15 @@ impl ScalaImports {
     }
 }
 
-/// An Elixir alias's module with the span it is scoped to (`None`: the file).
+/// An Elixir alias's module (or a PHP `use`'s name) with the span it is
+/// scoped to (`None`: the file).
 type ScopedAlias = (Option<(u32, u32)>, String);
 
-/// The module an Elixir alias names at byte `site`: the one scoped most
+/// Zig bindings of one name written inside functions, each with the block
+/// it is in scope in.
+type ScopedZigBinds = Vec<((u32, u32), ZigBind)>;
+
+/// The module an Elixir alias (or PHP `use`) names at byte `site`: the one scoped most
 /// narrowly around it, else the file's (the last written).
 fn visible_alias(v: &[ScopedAlias], site: u32) -> Option<&String> {
     v.iter()
@@ -201,6 +206,9 @@ pub(crate) struct LibIndex<'a> {
     /// Zig: each file's top-level `const NAME = @import(…)` /
     /// `const NAME = a.b` bindings.
     zig_binds: HashMap<FileId, HashMap<String, ZigBind>>,
+    /// Zig: each file's bindings written inside a function, by name, with
+    /// the block each is in scope in (`ImportRecord::scope`).
+    zig_scoped_binds: HashMap<FileId, HashMap<String, ScopedZigBinds>>,
     /// Zig: modules build scripts declare, `(build dir, name, root)`.
     zig_modules: Vec<(PathBuf, String, PathBuf)>,
     /// Zig: every file stem and directory name of a Zig file.
@@ -273,7 +281,7 @@ pub(crate) struct LibIndex<'a> {
     /// F#: file → the paths a module-qualified call written there may be
     /// relative to: its own namespaces and modules (every prefix) and its
     /// `open`s, nearest first.
-    fs_contexts: HashMap<FileId, Vec<String>>,
+    fs_contexts: HashMap<FileId, Vec<ScopedAlias>>,
     /// F# `module L = A.B` per file: `(file, "L") -> "A.B"`.
     fs_abbrevs: HashMap<(FileId, String), String>,
 }
@@ -1175,21 +1183,23 @@ impl<'a> LibIndex<'a> {
             v.sort_unstable();
         }
         for f in facts.iter().filter(|f| f.language == "fsharp") {
-            let mut ctx: Vec<String> = Vec::new();
+            let mut ctx: Vec<ScopedAlias> = Vec::new();
             // Its own namespaces and modules, innermost prefix first.
             for p in &f.packages {
                 let segs: Vec<&str> = p.split('.').collect();
                 for k in (1..=segs.len()).rev() {
                     let pre = segs[..k].join(".");
-                    if !ctx.contains(&pre) {
-                        ctx.push(pre);
+                    if !ctx.iter().any(|(_, c)| *c == pre) {
+                        ctx.push((None, pre));
                     }
                 }
             }
+            // Its `open`s, each with the span it is in scope in (an
+            // `open` in a nested module is that module's).
             for i in f.imports.iter().filter(|i| i.kind == "open") {
                 let p = i.path.trim().to_string();
-                if !p.is_empty() && !ctx.contains(&p) {
-                    ctx.push(p);
+                if !p.is_empty() && !ctx.iter().any(|c| c.0 == i.scope && c.1 == p) {
+                    ctx.push((i.scope, p));
                 }
             }
             self.fs_contexts.insert(f.file, ctx);
@@ -1228,7 +1238,12 @@ impl<'a> LibIndex<'a> {
             .fs_contexts
             .get(&caller_file)
             .map(Vec::as_slice)
-            .unwrap_or(&[]);
+            .unwrap_or(&[])
+            .iter()
+            .filter(|(scope, _)| {
+                scope.is_none_or(|(s, e)| s <= r.site_byte && r.site_byte < e)
+            })
+            .map(|(_, p)| p);
         // A module abbreviation heading the path (`module L = A.B`, then
         // `L.f`) stands for its target, itself read whole or relative to
         // the file's scopes; an abbreviation shadows a module of its name.
@@ -1522,18 +1537,22 @@ impl<'a> LibIndex<'a> {
                 }
             }
             let mut binds: HashMap<String, ZigBind> = HashMap::new();
-            // Names bound inside a function (`ImportRecord::scope`). Zig
-            // allows no shadowing and no use of an undeclared name, so a
-            // use of such a name outside its block can only be another
-            // block's binding of it: one that every block binds alike is
-            // followed file-wide, one bound differently is not followed
-            // at all, and a file-level binding of the name wins.
+            // Names bound inside a function (`ImportRecord::scope`). A use
+            // inside a block binding the name is that block's binding
+            // (`zig_scoped_binds`, read by site). Zig allows no shadowing
+            // and no use of an undeclared name, so a use of such a name
+            // read with no site (a path followed from another file or
+            // through an alias) can only be some block's binding of it:
+            // one that every block binds alike is followed file-wide, one
+            // bound differently only by site, and a file-level binding of
+            // the name wins.
             let mut scoped: Vec<(String, ZigBind)> = Vec::new();
             let mut conflicting: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
+            let mut by_site: HashMap<String, ScopedZigBinds> = HashMap::new();
             for imp in &f.imports {
                 let name = imp.alias.trim();
-                if imp.scope.is_some() {
+                if let Some(span) = imp.scope {
                     let bind = match imp.kind.as_str() {
                         "import" if !name.is_empty() => {
                             Some(ZigBind::Import(imp.path.trim().into()))
@@ -1546,6 +1565,10 @@ impl<'a> LibIndex<'a> {
                         _ => None,
                     };
                     if let Some(bind) = bind {
+                        by_site
+                            .entry(name.to_string())
+                            .or_default()
+                            .push((span, bind.clone()));
                         match scoped.iter().find(|(n, _)| n == name) {
                             Some((_, prev)) if !prev.same_as(&bind) => {
                                 conflicting.insert(name.to_string());
@@ -1598,12 +1621,36 @@ impl<'a> LibIndex<'a> {
                 }
             }
             self.zig_binds.insert(f.file, binds);
+            if !by_site.is_empty() {
+                self.zig_scoped_binds.insert(f.file, by_site);
+            }
         }
         self.zig_modules.sort();
         self.zig_modules.dedup();
     }
 
     /// The module names the tree's build scripts declare.
+    /// What `name` is bound to in Zig file `file`: at byte `site` of it,
+    /// the binding of the innermost block around the site that binds it
+    /// (a function-local `const x = @import(…)`); otherwise, and with no
+    /// site, the file's binding ([`LibIndex::zig_binds`]).
+    fn zig_bind(&self, file: FileId, name: &str, site: Option<u32>) -> Option<&ZigBind> {
+        if let Some(site) = site
+            && let Some(b) = self
+                .zig_scoped_binds
+                .get(&file)
+                .and_then(|m| m.get(name))
+                .and_then(|v| {
+                    v.iter()
+                        .filter(|((s, e), _)| *s <= site && site < *e)
+                        .min_by_key(|((s, e), _)| (e - s, std::cmp::Reverse(*s)))
+                })
+        {
+            return Some(&b.1);
+        }
+        self.zig_binds.get(&file)?.get(name)
+    }
+
     pub(crate) fn zig_module_names(&self) -> impl Iterator<Item = &str> {
         self.zig_modules.iter().map(|(_, n, _)| n.as_str())
     }
@@ -1679,7 +1726,13 @@ impl<'a> LibIndex<'a> {
             return None;
         }
         if let Some(open) = rh.find('(') {
-            return self.zig_generic_call(file, &rh[..open], &r.name, 0);
+            return self.zig_generic_call(
+                file,
+                &rh[..open],
+                &r.name,
+                Some(r.site_byte),
+                0,
+            );
         }
         let segs: Vec<&str> = rh.split('.').collect();
         if !segs
@@ -1689,7 +1742,7 @@ impl<'a> LibIndex<'a> {
             return None;
         }
         let segs: Vec<String> = segs.into_iter().map(str::to_string).collect();
-        let Some((g, _)) = self.zig_walk(file, &segs, 0) else {
+        let Some((g, _)) = self.zig_walk(file, &segs, Some(r.site_byte), 0) else {
             // The receiver is a value typed as a container (WS14b): the
             // call is that container's member.
             return self.zig_member_call(file, &segs, &r.name, Some(r.site_byte), 0);
@@ -1727,11 +1780,11 @@ impl<'a> LibIndex<'a> {
                 if let Some(spec) = prefix.first().and_then(|h| h.strip_prefix('@')) {
                     match self.zig_target(g, spec) {
                         Target::File(f) if prefix.len() == 1 => Target::File(f),
-                        Target::File(f) => self.zig_walk(f, &prefix[1..], 0)?.0,
+                        Target::File(f) => self.zig_walk(f, &prefix[1..], None, 0)?.0,
                         other => other,
                     }
                 } else {
-                    self.zig_walk(g, prefix, 0)?.0
+                    self.zig_walk(g, prefix, None, 0)?.0
                 };
             match target {
                 Target::File(f) => {
@@ -1764,7 +1817,7 @@ impl<'a> LibIndex<'a> {
         if depth > 4 {
             return None;
         }
-        let members = match self.zig_type(file, segs, site, 0)? {
+        let members = match self.zig_type(file, segs, site, site, 0)? {
             ZigTy::External(m) => return Some(Scoped::External(m)),
             ZigTy::File(g) => self.zig_top.get(&g)?.get(name)?,
             ZigTy::Container(g, s, e) => {
@@ -1812,7 +1865,7 @@ impl<'a> LibIndex<'a> {
             if member.contains('.') || member.is_empty() {
                 return None;
             }
-            return match self.zig_generic_call(g, &value[..open], member, depth)? {
+            return match self.zig_generic_call(g, &value[..open], member, None, depth)? {
                 b @ Scoped::Bound { .. } => Some(b),
                 _ => None,
             };
@@ -1835,7 +1888,13 @@ impl<'a> LibIndex<'a> {
             if !built.ends_with(')') {
                 return None;
             }
-            return match self.zig_generic_call(g, &built[..open], member, depth + 1)? {
+            return match self.zig_generic_call(
+                g,
+                &built[..open],
+                member,
+                None,
+                depth + 1,
+            )? {
                 b @ Scoped::Bound { .. } => Some(b),
                 _ => None,
             };
@@ -1857,6 +1916,7 @@ impl<'a> LibIndex<'a> {
         file: FileId,
         callee: &str,
         name: &str,
+        site: Option<u32>,
         depth: u8,
     ) -> Option<Scoped> {
         if depth > 4 {
@@ -1878,29 +1938,33 @@ impl<'a> LibIndex<'a> {
                 // `const Common = @import("../class.zig").Common;`: the
                 // function the alias names, in its file.
                 None => {
-                    return match self.zig_binds.get(&file)?.get(fname.as_str())? {
+                    return match self.zig_bind(file, fname.as_str(), site)? {
                         ZigBind::ImportMember(spec, members) => {
                             match self.zig_target(file, spec) {
-                                Target::File(f2) => {
-                                    self.zig_generic_call(f2, members, name, depth + 1)
-                                }
+                                Target::File(f2) => self.zig_generic_call(
+                                    f2,
+                                    members,
+                                    name,
+                                    None,
+                                    depth + 1,
+                                ),
                                 Target::External(m) => Some(Scoped::External(m)),
                                 Target::Unknown => None,
                             }
                         }
                         ZigBind::Alias(path) if path != fname => {
-                            self.zig_generic_call(file, path, name, depth + 1)
+                            self.zig_generic_call(file, path, name, site, depth + 1)
                         }
                         _ => None,
                     };
                 }
             }
         } else {
-            match self.zig_walk(file, prefix, 0).map(|(t, _)| t) {
+            match self.zig_walk(file, prefix, site, 0).map(|(t, _)| t) {
                 Some(Target::File(g)) => (g, self.zig_top.get(&g)?.get(fname.as_str())?),
                 Some(Target::External(m)) => return Some(Scoped::External(m)),
                 Some(Target::Unknown) => return None,
-                None => match self.zig_type(file, prefix, None, 0)? {
+                None => match self.zig_type(file, prefix, None, site, 0)? {
                     ZigTy::External(m) => return Some(Scoped::External(m)),
                     ZigTy::File(g) => (g, self.zig_top.get(&g)?.get(fname.as_str())?),
                     ZigTy::Container(g, s, e) => {
@@ -1932,7 +1996,7 @@ impl<'a> LibIndex<'a> {
                 around.unwrap_or(ZigTy::File(fg))
             } else {
                 let rsegs: Vec<String> = ret.split('.').map(str::to_string).collect();
-                self.zig_type(fg, &rsegs, Some(fs), 0)?
+                self.zig_type(fg, &rsegs, Some(fs), None, 0)?
             };
             let members = match ty {
                 ZigTy::External(m) => return Some(Scoped::External(m)),
@@ -2003,13 +2067,14 @@ impl<'a> LibIndex<'a> {
         file: FileId,
         segs: &[String],
         site: Option<u32>,
+        bind_site: Option<u32>,
         depth: u8,
     ) -> Option<ZigTy> {
         if depth > MAX_DEPTH {
             return None;
         }
         let (head, rest) = segs.split_first()?;
-        if let Some(bind) = self.zig_binds.get(&file).and_then(|b| b.get(head)) {
+        if let Some(bind) = self.zig_bind(file, head, bind_site) {
             let (g, path) = match bind {
                 ZigBind::Alias(path) => {
                     let mut expanded: Vec<String> =
@@ -2018,7 +2083,7 @@ impl<'a> LibIndex<'a> {
                         return None;
                     }
                     expanded.extend(rest.iter().cloned());
-                    return self.zig_type(file, &expanded, None, depth + 1);
+                    return self.zig_type(file, &expanded, None, bind_site, depth + 1);
                 }
                 ZigBind::Import(spec) => (self.zig_target(file, spec), rest.to_vec()),
                 ZigBind::ImportMember(spec, members) => {
@@ -2030,7 +2095,7 @@ impl<'a> LibIndex<'a> {
             };
             return match g {
                 Target::File(g) if path.is_empty() => Some(ZigTy::File(g)),
-                Target::File(g) => self.zig_type(g, &path, None, depth + 1),
+                Target::File(g) => self.zig_type(g, &path, None, None, depth + 1),
                 Target::External(m) => Some(ZigTy::External(m)),
                 Target::Unknown => None,
             };
@@ -2064,13 +2129,14 @@ impl<'a> LibIndex<'a> {
         &self,
         file: FileId,
         segs: &[String],
+        site: Option<u32>,
         depth: u8,
     ) -> Option<(Target, String)> {
         if depth > MAX_DEPTH {
             return None;
         }
         let (head, rest) = segs.split_first()?;
-        match self.zig_binds.get(&file)?.get(head)? {
+        match self.zig_bind(file, head, site)? {
             ZigBind::Alias(path) => {
                 let mut expanded: Vec<String> =
                     path.split('.').map(str::to_string).collect();
@@ -2078,13 +2144,13 @@ impl<'a> LibIndex<'a> {
                     return None;
                 }
                 expanded.extend(rest.iter().cloned());
-                self.zig_walk(file, &expanded, depth + 1)
+                self.zig_walk(file, &expanded, site, depth + 1)
             }
             ZigBind::Import(spec) => match self.zig_target(file, spec) {
                 Target::File(g) if rest.is_empty() => {
                     Some((Target::File(g), spec.clone()))
                 }
-                Target::File(g) => self.zig_walk(g, rest, depth + 1),
+                Target::File(g) => self.zig_walk(g, rest, None, depth + 1),
                 other => Some((other, spec.clone())),
             },
             ZigBind::ImportMember(spec, members) => match self.zig_target(file, spec) {
@@ -2092,7 +2158,7 @@ impl<'a> LibIndex<'a> {
                     let mut path: Vec<String> =
                         members.split('.').map(str::to_string).collect();
                     path.extend(rest.iter().cloned());
-                    self.zig_walk(g, &path, depth + 1)
+                    self.zig_walk(g, &path, None, depth + 1)
                 }
                 other => Some((other, spec.clone())),
             },
@@ -2122,11 +2188,13 @@ pub(crate) struct PhpIndex {
     function_names: HashSet<String>,
     /// File → `(byte, namespace)`, in source order.
     file_ns: HashMap<FileId, Vec<(u32, String)>>,
-    /// File → `use` table: lowercase alias → FQN.
-    uses: HashMap<FileId, HashMap<String, String>>,
-    /// `(file, lowercase class short name)` → its declared bases as
-    /// written.
-    bases: HashMap<(FileId, String), Vec<String>>,
+    /// File → `use` table: lowercase alias → the FQNs it names, each with
+    /// the span it is in scope in (`None`: the file; a `use` under one of
+    /// several namespaces is that namespace's, `ImportRecord::scope`).
+    uses: HashMap<FileId, HashMap<String, Vec<ScopedAlias>>>,
+    /// `(file, lowercase class short name)` → where the class is
+    /// declared, and its declared bases as written there.
+    bases: HashMap<(FileId, String), (u32, Vec<String>)>,
     /// Functions declared inside a conditional (`if (!function_exists(…))`
     /// fallbacks), WS14b.
     conditional: HashSet<CallableId>,
@@ -2154,7 +2222,7 @@ impl PhpIndex {
         let mut ix = PhpIndex::default();
         for f in facts.iter().filter(|f| f.language == "php") {
             let mut ns: Vec<(u32, String)> = Vec::new();
-            let mut uses: HashMap<String, String> = HashMap::new();
+            let mut uses: HashMap<String, Vec<ScopedAlias>> = HashMap::new();
             for imp in &f.imports {
                 let path = imp.path.trim().trim_start_matches('\\');
                 match imp.kind.as_str() {
@@ -2175,10 +2243,9 @@ impl PhpIndex {
                         } else {
                             imp.alias.trim()
                         };
-                        uses.insert(
-                            alias.to_ascii_lowercase(),
-                            path.to_ascii_lowercase(),
-                        );
+                        uses.entry(alias.to_ascii_lowercase())
+                            .or_default()
+                            .push((imp.scope, path.to_ascii_lowercase()));
                     }
                     _ => {}
                 }
@@ -2206,7 +2273,7 @@ impl PhpIndex {
                 if !d.base_types.is_empty() {
                     ix.bases
                         .entry((f.file, owner.to_ascii_lowercase()))
-                        .or_insert_with(|| d.base_types.clone());
+                        .or_insert_with(|| (d.start_byte, d.base_types.clone()));
                 }
             }
             ix.file_ns.insert(f.file, ns);
@@ -2353,6 +2420,12 @@ impl PhpIndex {
         }
     }
 
+    /// The FQN a lowercase `use` alias names in `file` at `byte`: the
+    /// `use` in scope there, else the file's last.
+    fn use_at(&self, file: FileId, byte: u32, alias: &str) -> Option<&String> {
+        visible_alias(self.uses.get(&file)?.get(alias)?, byte)
+    }
+
     /// A class name as written in `file` at `byte`, made fully qualified
     /// through the file's namespace and `use` table.
     fn class_fqn(&self, file: FileId, byte: u32, name: &str) -> String {
@@ -2363,11 +2436,7 @@ impl PhpIndex {
             Some((h, r)) => (h, Some(r)),
             None => (name, None),
         };
-        if let Some(target) = self
-            .uses
-            .get(&file)
-            .and_then(|u| u.get(&head.to_ascii_lowercase()))
-        {
+        if let Some(target) = self.use_at(file, byte, &head.to_ascii_lowercase()) {
             return match rest {
                 Some(r) => format!("{target}\\{}", r.to_ascii_lowercase()),
                 None => target.clone(),
@@ -2413,8 +2482,11 @@ impl PhpIndex {
         }
         // Inherited: the first base that provides it.
         for f in files {
-            for b in self.bases.get(&(*f, short.clone())).into_iter().flatten() {
-                let base = self.class_fqn(*f, 0, b);
+            let Some((at, bases)) = self.bases.get(&(*f, short.clone())) else {
+                continue;
+            };
+            for b in bases {
+                let base = self.class_fqn(*f, *at, b);
                 match self.class_method(&base, method, depth + 1) {
                     ClassLookup::Found(ids, _) => return ClassLookup::Found(ids, false),
                     ClassLookup::External => return ClassLookup::External,
@@ -2446,7 +2518,7 @@ impl PhpIndex {
                 .map_or("", |v| php_ns_at(v, r.site_byte));
             let lower = r.name.to_ascii_lowercase();
             let mut tries: Vec<String> = Vec::new();
-            if let Some(t) = self.uses.get(&file).and_then(|u| u.get(&lower)) {
+            if let Some(t) = self.use_at(file, r.site_byte, &lower) {
                 tries.push(t.clone());
             }
             if r.name.starts_with('\\') || r.name.contains('\\') {
@@ -2475,6 +2547,7 @@ impl PhpIndex {
                 let base = self
                     .bases
                     .get(&(file, owner.to_ascii_lowercase()))?
+                    .1
                     .first()?;
                 self.class_fqn(file, r.site_byte, base)
             }

@@ -75,7 +75,37 @@ impl LanguagePlugin for ClojurePlugin {
         if !minified {
             facts.locals = bindings;
         }
+        scope_to_namespaces(&mut facts, tree, source);
         facts
+    }
+}
+
+/// A file declaring several namespaces (`(ns a …) … (ns b …)`): each
+/// `require`/`refer`/`use` belongs to the namespace in force where it is
+/// written, from its `ns` form to the next. Scope every import written
+/// after the first `ns` form to its namespace's stretch of the file.
+fn scope_to_namespaces(facts: &mut FileFacts, tree: &Tree, source: &[u8]) {
+    let root = tree.root_node();
+    let mut c = root.walk();
+    let starts: Vec<u32> = root
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "list_lit")
+        .filter(|n| {
+            forms(*n)
+                .first()
+                .is_some_and(|h| h.utf8_text(source).is_ok_and(|t| t == "ns"))
+        })
+        .map(|n| n.start_byte() as u32)
+        .collect();
+    if starts.len() < 2 {
+        return;
+    }
+    let end = source.len() as u32;
+    for imp in facts.imports.iter_mut().filter(|i| i.scope.is_none()) {
+        let Some(k) = starts.iter().rposition(|&b| b <= imp.site_byte) else {
+            continue;
+        };
+        imp.scope = Some((starts[k], starts.get(k + 1).copied().unwrap_or(end)));
     }
 }
 

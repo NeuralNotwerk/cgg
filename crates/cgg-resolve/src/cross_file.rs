@@ -2987,15 +2987,15 @@ pub fn resolve(
                 // left (a receiver typed by name used to bind them all).
                 let resolved = if lang == "ql" {
                     resolved.and_then(|cids| {
-                        let visible: Vec<CallableId> =
-                            cids.iter()
-                                .copied()
-                                .filter(|c| {
-                                    graph.callables.get(c).is_some_and(|n| {
-                                        ql_scope.sees(facts.file, n.file)
-                                    })
+                        let visible: Vec<CallableId> = cids
+                            .iter()
+                            .copied()
+                            .filter(|c| {
+                                graph.callables.get(c).is_some_and(|n| {
+                                    ql_scope.sees(facts.file, r.site_byte, n.file)
                                 })
-                                .collect();
+                            })
+                            .collect();
                         let cids = if visible.is_empty() {
                             // Nothing found is in scope: a same-named copy
                             // of it that is (an import alias names a file
@@ -3013,7 +3013,11 @@ pub fn resolve(
                                 {
                                     if graph.callables.get(o).is_some_and(|m| {
                                         m.qualified_name == n.qualified_name
-                                            && ql_scope.sees(facts.file, m.file)
+                                            && ql_scope.sees(
+                                                facts.file,
+                                                r.site_byte,
+                                                m.file,
+                                            )
                                     }) && !copies.contains(o)
                                     {
                                         copies.push(*o);
@@ -4456,7 +4460,16 @@ impl IncludeClosure {
 pub(crate) struct QlScope {
     index: HashMap<FileId, usize>,
     closure: Vec<Vec<u64>>,
+    /// Per file, its imports written inside a `module M { … }`, each
+    /// with the span it is in scope in and the files it names. They are
+    /// the module's, not the file's: not followed by the files importing
+    /// it, and seen only by call sites inside the module.
+    scoped: HashMap<FileId, Vec<QlScopedImport>>,
 }
+
+/// A QL import written inside a module: the span it is in scope in, and
+/// the files (by `QlScope` index) it names.
+type QlScopedImport = ((u32, u32), Vec<usize>);
 
 impl QlScope {
     pub(crate) fn build(
@@ -4494,6 +4507,7 @@ impl QlScope {
             .flat_map(|f| f.packages.iter().map(String::as_str))
             .collect();
         // Import edges, in import order.
+        let mut scoped: HashMap<FileId, Vec<QlScopedImport>> = HashMap::new();
         let edges: Vec<Vec<usize>> = ql
             .iter()
             .map(|f| {
@@ -4501,7 +4515,7 @@ impl QlScope {
                 for imp in f.imports.iter().filter(|i| i.kind == "include") {
                     let raw = imp.path.trim();
                     let path = raw.split_once("::").map_or(raw, |(p, _)| p);
-                    for t in ql_import_targets(
+                    let targets = ql_import_targets(
                         f,
                         path,
                         &by_path,
@@ -4509,7 +4523,12 @@ impl QlScope {
                         &index,
                         root_len,
                         &modules,
-                    ) {
+                    );
+                    if let Some(span) = imp.scope {
+                        scoped.entry(f.file).or_default().push((span, targets));
+                        continue;
+                    }
+                    for t in targets {
                         if !out.contains(&t) {
                             out.push(t);
                         }
@@ -4587,17 +4606,34 @@ impl QlScope {
                 }
             }
         }
-        QlScope { index, closure }
+        QlScope {
+            index,
+            closure,
+            scoped,
+        }
     }
 
-    /// Whether `from`'s imports reach `to` (a file reaches itself).
-    pub(crate) fn sees(&self, from: FileId, to: FileId) -> bool {
-        match (self.index.get(&from), self.index.get(&to)) {
-            (Some(&a), Some(&b)) => self.closure[a]
+    /// Whether `from`'s imports in scope at byte `site` of it reach `to`
+    /// (a file reaches itself): its file-level imports, and those of the
+    /// modules around the site.
+    pub(crate) fn sees(&self, from: FileId, site: u32, to: FileId) -> bool {
+        let Some(&b) = self.index.get(&to) else {
+            return false;
+        };
+        let reaches = |a: usize| {
+            self.closure[a]
                 .get(b / 64)
-                .is_some_and(|w| w & (1 << (b % 64)) != 0),
-            _ => false,
-        }
+                .is_some_and(|w| w & (1 << (b % 64)) != 0)
+        };
+        let Some(&a) = self.index.get(&from) else {
+            return false;
+        };
+        reaches(a)
+            || self.scoped.get(&from).is_some_and(|v| {
+                v.iter().any(|((s, e), targets)| {
+                    *s <= site && site < *e && targets.iter().any(|&t| reaches(t))
+                })
+            })
     }
 }
 
@@ -7728,7 +7764,7 @@ fn try_resolve_ref(
                         .filter(|c| {
                             graph.callables.get(c).is_some_and(|n| {
                                 n.kind == CallableKind::Function
-                                    && ql_scope.sees(caller_file, n.file)
+                                    && ql_scope.sees(caller_file, r.site_byte, n.file)
                                     && crate::names::split_last_segment(&n.qualified_name)
                                         .is_some_and(|(path, _)| {
                                             !path.contains("::") || inner.contains(&path)

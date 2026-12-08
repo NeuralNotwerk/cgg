@@ -334,7 +334,9 @@ impl<'a> QlWalker<'a> {
             alias,
             site_line: node.start_position().row as u32 + 1,
             site_byte: node.start_byte() as u32,
-            scope: None,
+            // An `import` inside `module M { … }` is that module's (and
+            // its nested modules'), wherever in it it is written.
+            scope: super::import_scope(node, &["module"]),
         });
     }
 

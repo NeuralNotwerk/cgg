@@ -67,7 +67,9 @@ impl LanguagePlugin for JavaScriptPlugin {
         let exported_as = manifest.exported_as;
         let mut w = JsWalker::new(value_position_ctx(ctx, source), source, &mut facts);
         w.walk(tree.root_node());
+        let assigned = std::mem::take(&mut w.assigned_requires);
         let mut out = facts;
+        scope_assigned_requires(&mut out, &assigned, tree, source);
         push_package_name(&mut out, own_package, exported_as);
         if ctx.deadcode_signals {
             out.unreachable =
@@ -154,6 +156,10 @@ pub(crate) struct JsWalker<'a> {
     /// (`tool({ async execute() {} })`): the handler record is the
     /// method's definition, so the walk does not record it twice.
     minted_methods: std::collections::HashSet<u32>,
+    /// Indices into `facts.imports` of the `x = require('m')`
+    /// assignments recorded: scoped after the walk to the local `x` they
+    /// write, if any ([`scope_assigned_requires`]).
+    pub(crate) assigned_requires: Vec<usize>,
 }
 
 impl<'a> JsWalker<'a> {
@@ -171,6 +177,7 @@ impl<'a> JsWalker<'a> {
             constructed_mutable: std::collections::HashSet::new(),
             registrar_aliases: std::collections::HashMap::new(),
             minted_methods: std::collections::HashSet::new(),
+            assigned_requires: Vec::new(),
         }
     }
 
@@ -1130,6 +1137,7 @@ impl<'a> JsWalker<'a> {
         let Some(path) = path.filter(|p| !p.is_empty()) else {
             return;
         };
+        self.assigned_requires.push(self.facts.imports.len());
         self.facts.imports.push(ImportRecord {
             scope: None,
             kind: "import".into(),
@@ -2110,6 +2118,40 @@ impl<'a> JsWalker<'a> {
                 slot: super::registrar::handler_slot(closure, node, self.source),
             });
         }
+    }
+}
+
+/// Scope each `x = require('m')` assignment (`assigned`, indices into
+/// `facts.imports`) to the binding it writes. An assignment writes the
+/// innermost declaration of `x` around it: when that is a local of a
+/// function (`let x; try { x = require('m') } catch {}`, or a
+/// parameter), the import is that local's, in scope over its binding
+/// span; when it is module-level or undeclared, the assignment writes
+/// the module's (or the global) binding, and the import stays
+/// file-wide. A minified file gets no scope evidence, as everywhere
+/// (`crate::MINIFIED_LINE_BYTES`).
+pub(crate) fn scope_assigned_requires(
+    facts: &mut FileFacts,
+    assigned: &[usize],
+    tree: &Tree,
+    source: &[u8],
+) {
+    if assigned.is_empty()
+        || crate::longest_line_bytes(source) > crate::MINIFIED_LINE_BYTES
+    {
+        return;
+    }
+    let locals = crate::locals::collect(&facts.language, tree, source);
+    for &i in assigned {
+        let Some(imp) = facts.imports.get_mut(i) else {
+            continue;
+        };
+        let site = imp.site_byte;
+        imp.scope = locals
+            .iter()
+            .filter(|b| b.name == imp.alias && b.start_byte <= site && site < b.end_byte)
+            .min_by_key(|b| (b.end_byte - b.start_byte, std::cmp::Reverse(b.start_byte)))
+            .map(|b| (b.start_byte, b.end_byte));
     }
 }
 

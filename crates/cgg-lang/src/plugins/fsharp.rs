@@ -56,6 +56,37 @@ struct FsharpWalker<'a> {
     modules: Vec<String>,
 }
 
+/// The span an `open` is in scope in: from the `open` to the end of the
+/// nested module (`module Inner =`) holding it, or of its `namespace`
+/// when the file declares several (`namespace A … namespace B …`).
+/// `None` for an `open` of the file's own module or only namespace,
+/// which reaches the rest of the file.
+fn fsharp_open_scope(node: Node) -> Option<(u32, u32)> {
+    let mut cur = node.parent();
+    while let Some(n) = cur {
+        match n.kind() {
+            "module_defn" => {
+                return Some((node.start_byte() as u32, n.end_byte() as u32));
+            }
+            "namespace" => {
+                let parent = n.parent()?;
+                let mut c = parent.walk();
+                let several = parent
+                    .children(&mut c)
+                    .filter(|k| k.kind() == "namespace")
+                    .nth(1)
+                    .is_some();
+                return several
+                    .then_some((node.start_byte() as u32, n.end_byte() as u32));
+            }
+            "named_module" => return None,
+            _ => {}
+        }
+        cur = n.parent();
+    }
+    None
+}
+
 impl<'a> FsharpWalker<'a> {
     /// A module-level function's qualified name: its module path, then
     /// its name (`A.B.Mod.f`), so `Mod.f` written elsewhere can find it.
@@ -192,8 +223,9 @@ impl<'a> FsharpWalker<'a> {
                 if let Some(li) = self.child_kind(node, "long_identifier") {
                     let path = self.text(li).to_string();
                     if !path.is_empty() {
+                        let scope = fsharp_open_scope(node);
                         self.facts.imports.push(ImportRecord {
-                            scope: None,
+                            scope,
                             kind: "open".into(),
                             path,
                             alias: String::new(),
@@ -1034,5 +1066,49 @@ mod tests {
         for n in ["keyFn", "sizeFn", "Length"] {
             assert!(!names.contains(&n), "{n}: {names:?}");
         }
+    }
+
+    #[test]
+    fn an_open_in_a_nested_module_is_that_modules() {
+        let src = "module Main\nmodule Inner1 =\n    open M\n    let a () = f ()\n\
+                   module Inner2 =\n    open N\n    let b () = f ()\nopen O\nlet c () = f ()\n";
+        let f = extract(src);
+        let opens: Vec<(&str, Option<(u32, u32)>)> = f
+            .imports
+            .iter()
+            .filter(|i| i.kind == "open")
+            .map(|i| (i.path.as_str(), i.scope))
+            .collect();
+        let m = src.find("open M").unwrap() as u32;
+        let n = src.find("open N").unwrap() as u32;
+        let inner2 = src.find("module Inner2").unwrap() as u32;
+        assert_eq!(opens[0].0, "M");
+        assert_eq!(opens[0].1.map(|s| s.0), Some(m));
+        assert!(opens[0].1.unwrap().1 <= inner2, "{opens:?}");
+        assert_eq!(opens[1].1.map(|s| s.0), Some(n));
+        assert_eq!(opens[2], ("O", None));
+    }
+
+    #[test]
+    fn an_open_under_one_of_several_namespaces_is_that_namespaces() {
+        let src = "namespace A\nopen M\nmodule X =\n    let a () = f ()\n\
+                   namespace B\nopen N\nmodule Y =\n    let b () = f ()\n";
+        let f = extract(src);
+        let ns_b = src.find("namespace B").unwrap() as u32;
+        let scopes: Vec<_> = f
+            .imports
+            .iter()
+            .filter(|i| i.kind == "open")
+            .map(|i| i.scope)
+            .collect();
+        assert!(scopes[0].is_some_and(|(_, e)| e <= ns_b), "{scopes:?}");
+        assert!(
+            scopes[1]
+                .is_some_and(|(s, e)| s > ns_b && e as usize >= src.trim_end().len()),
+            "{scopes:?}"
+        );
+        // One namespace: its opens reach the whole file.
+        let one = extract("namespace A\nopen M\nmodule X =\n    let a () = f ()\n");
+        assert!(one.imports.iter().all(|i| i.scope.is_none()));
     }
 }

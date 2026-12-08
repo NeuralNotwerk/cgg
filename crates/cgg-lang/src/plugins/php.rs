@@ -429,7 +429,11 @@ impl<'a> PhpWalker<'a> {
                 continue;
             }
             self.facts.imports.push(ImportRecord {
-                scope: None,
+                scope: if kind == "use" {
+                    php_use_scope(node)
+                } else {
+                    None
+                },
                 kind: kind.into(),
                 path,
                 alias,
@@ -745,6 +749,44 @@ fn class_attribute_target(attr: &str) -> String {
             .to_string(),
         None => "__invoke".to_string(),
     }
+}
+
+/// The span a namespace `use` is in scope in, in a file declaring several
+/// namespaces: from the `use` to the end of its namespace (a braced
+/// `namespace A { … }`'s body, or up to the next `namespace B;`). `None`
+/// in a file with one namespace or none, where it reaches the rest of the
+/// file.
+fn php_use_scope(node: Node) -> Option<(u32, u32)> {
+    let mut cur = node.parent();
+    let mut program = None;
+    let mut braced = None;
+    while let Some(n) = cur {
+        match n.kind() {
+            "namespace_definition" if braced.is_none() => braced = Some(n),
+            "program" => program = Some(n),
+            _ => {}
+        }
+        cur = n.parent();
+    }
+    let program = program?;
+    let mut c = program.walk();
+    let spaces: Vec<Node> = program
+        .named_children(&mut c)
+        .filter(|k| k.kind() == "namespace_definition")
+        .collect();
+    if spaces.len() < 2 {
+        return None;
+    }
+    let start = node.start_byte() as u32;
+    let end = match braced {
+        Some(ns) => ns.end_byte() as u32,
+        None => spaces
+            .iter()
+            .map(|k| k.start_byte() as u32)
+            .find(|&b| b > start)
+            .unwrap_or(program.end_byte() as u32),
+    };
+    Some((start, end))
 }
 
 #[cfg(test)]

@@ -1026,15 +1026,29 @@ impl<'a> Walker<'a> {
         let (kind, path, alias) = parse_import(&text);
         let site_line = (node.start_position().row as u32) + 1;
         // An import inside a `def` binds its names in that function only.
-        let scope = super::import_scope(node, &["function_definition"]);
-        self.facts.imports.push(ImportRecord {
-            scope,
-            kind,
-            path,
-            alias,
-            site_line,
-            site_byte: node.start_byte() as u32,
-        });
+        // One in a class body binds them in the class namespace, which
+        // the class's statements see and its methods (and nested classes)
+        // do not: one record per stretch of the body between them.
+        let scopes = match super::import_scope(node, &["function_definition"]) {
+            Some(span) => vec![Some(span)],
+            None => match py_class_body(node) {
+                Some(body) => py_class_stretches(body, node.start_byte() as u32)
+                    .into_iter()
+                    .map(Some)
+                    .collect(),
+                None => vec![None],
+            },
+        };
+        for scope in scopes {
+            self.facts.imports.push(ImportRecord {
+                scope,
+                kind: kind.clone(),
+                path: path.clone(),
+                alias: alias.clone(),
+                site_line,
+                site_byte: node.start_byte() as u32,
+            });
+        }
     }
 
     /// A call's receiver as source text, with an attribute chain rebuilt
@@ -1521,6 +1535,58 @@ fn py_dunder_all(tree: &tree_sitter::Tree, source: &[u8]) -> Vec<cgg_core::Expor
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out.dedup_by(|a, b| a.name == b.name);
+    out
+}
+
+/// The body (`block`) of the class an import statement is written in
+/// directly, not inside a `def` of it.
+fn py_class_body(node: Node) -> Option<Node> {
+    let mut cur = node.parent();
+    while let Some(n) = cur {
+        match n.kind() {
+            "function_definition" => return None,
+            "class_definition" => return n.child_by_field_name("body"),
+            _ => {}
+        }
+        cur = n.parent();
+    }
+    None
+}
+
+/// The stretches of a class body from byte `from` to its end that are
+/// not inside the body of a method or a nested class (whose scopes do
+/// not see the class namespace).
+fn py_class_stretches(body: Node, from: u32) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut start = from;
+    let mut c = body.walk();
+    for child in body.named_children(&mut c) {
+        let inner = if child.kind() == "decorated_definition" {
+            child.child_by_field_name("definition")
+        } else {
+            Some(child)
+        };
+        // Only the body: decorators, defaults, annotations and bases are
+        // evaluated in the class namespace.
+        let Some(inner_body) = inner
+            .filter(|d| matches!(d.kind(), "function_definition" | "class_definition"))
+            .and_then(|d| d.child_by_field_name("body"))
+        else {
+            continue;
+        };
+        let (s, e) = (inner_body.start_byte() as u32, inner_body.end_byte() as u32);
+        if e <= start {
+            continue;
+        }
+        if s > start {
+            out.push((start, s));
+        }
+        start = e;
+    }
+    let end = body.end_byte() as u32;
+    if end > start {
+        out.push((start, end));
+    }
     out
 }
 

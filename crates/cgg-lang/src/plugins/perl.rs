@@ -344,7 +344,9 @@ impl<'a> PerlWalker<'a> {
                     {
                         let alias = path.split("::").last().unwrap_or("").to_string();
                         self.facts.imports.push(ImportRecord {
-                            scope: None,
+                            // `use` imports into the package in force; a
+                            // `require` only loads, globally.
+                            scope: if is_use { perl_use_scope(node) } else { None },
                             kind: if is_use {
                                 "use".into()
                             } else {
@@ -809,6 +811,53 @@ fn is_simple_receiver(recv: &str) -> bool {
         && recv
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ':'))
+}
+
+/// The span a `use` is in scope in, in a file declaring several packages:
+/// the rest of the package it is written in (a `package P { … }` block,
+/// or up to the next `package` statement of the same block). `None` in a
+/// file with one package or none, where it reaches the whole file.
+fn perl_use_scope(node: Node) -> Option<(u32, u32)> {
+    const PACKAGE: &str = "package_statement";
+    fn count(n: Node, depth: u8) -> usize {
+        if depth > 32 {
+            return 0;
+        }
+        let mut c = n.walk();
+        n.named_children(&mut c)
+            .map(|k| usize::from(k.kind() == PACKAGE) + count(k, depth + 1))
+            .sum()
+    }
+    let mut root = node;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    if count(root, 0) < 2 {
+        return None;
+    }
+    let start = node.start_byte() as u32;
+    // Climb to the statement list holding the `use`: a `package P { … }`
+    // body ends its package there.
+    let mut stmt = node;
+    while let Some(container) = stmt.parent() {
+        let mut c = container.walk();
+        let next = container
+            .named_children(&mut c)
+            .filter(|k| k.kind() == PACKAGE && k.start_byte() > stmt.start_byte())
+            .map(|k| k.start_byte() as u32)
+            .next();
+        if let Some(next) = next {
+            return Some((start, next));
+        }
+        if container.parent().is_some_and(|p| p.kind() == PACKAGE) {
+            return Some((start, container.end_byte() as u32));
+        }
+        if container.kind() == "source_file" {
+            return Some((start, container.end_byte() as u32));
+        }
+        stmt = container;
+    }
+    None
 }
 
 #[cfg(test)]
