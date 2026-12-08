@@ -427,3 +427,48 @@ fn the_externals_report_and_graph_are_identical_at_every_thread_count() {
         );
     }
 }
+
+/// QL (PR #31): a qualified `X.super.m()` whose `X` several classes share
+/// by short name walks each copy's chain. The walk used to pick one copy
+/// by `HashMap` iteration order, so edges differed between identical
+/// `--jobs 1` runs.
+fn ql_fixture(dir: &std::path::Path) {
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    for i in 0..6 {
+        fs::write(
+            dir.join(format!("lib/M{i}.qll")),
+            format!(
+                "class Root{i} extends string {{ Root{i}() {{ this = \"{i}\" }} \
+                 string who() {{ result = \"{i}\" }} string get{i}() {{ result = this }} }}\n\
+                 class Mid extends Root{i} {{ }}\n\
+                 class Leaf extends Mid {{ Leaf() {{ this = \"l\" }} \
+                 string w() {{ result = Mid.super.who() and result = Mid.super.get{i}() }} }}\n"
+            ),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.join("Use.ql"),
+        "import lib.M0\nimport lib.M1\nfrom Leaf l select l.w(), l.who()\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn ql_qualified_super_is_identical_every_run_and_thread_count() {
+    let tmp = TempDir::new().unwrap();
+    ql_fixture(tmp.path());
+    let first = run_with_jobs(tmp.path(), "1");
+    assert!(
+        first.iter().filter(|l| l.starts_with("E ")).count() >= 6,
+        "the fixture must resolve something: {first:?}"
+    );
+    for i in 1..12 {
+        assert_eq!(
+            first,
+            run_with_jobs(tmp.path(), "1"),
+            "QL resolution differed between identical runs (attempt {i})"
+        );
+    }
+    assert_eq!(first, run_with_jobs(tmp.path(), "8"), "--jobs 8 differed");
+}

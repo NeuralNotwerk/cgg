@@ -9691,9 +9691,10 @@ fn typescript_this_fields_with_open_base_chains() {
     );
 }
 
-/// Frozen oracle `four-pr-packets/oracles/02-ql-pairs.md`. The exact
-/// expected/forbidden pairs were hand-labelled before the resolver was
-/// changed; this asserts the whole edge set, not a sample.
+/// The contributor's hand-labelled QL pairs (PR #31), corrected at
+/// landing to QL's own semantics: `B.super.m()` is `B`'s definition, and
+/// an unqualified `super.m()` two bases declare is ambiguous. Asserts the
+/// whole edge set, not a sample.
 #[test]
 fn ql_golden_resolver_edges_and_forbidden_pairs() {
     let tmp = TempDir::new().unwrap();
@@ -9754,7 +9755,7 @@ fn ql_golden_resolver_edges_and_forbidden_pairs() {
         ),
         (
             "q/Recovered.ql",
-            "overlay[local?]\nmodule;\n\nprivate import Util\n\npragma[nomagic]\npredicate shelf(int y) { y = 1 }\n\nclass Holder extends Base {\n  override string tag() { result = super.tag() }\n  pragma[inline]\n  string unrooted() { result = \"u\" }\n}\n",
+            "overlay[local?]\nmodule;\n\nprivate import Util\nprivate import Base\n\npragma[nomagic]\npredicate shelf(int y) { y = 1 }\n\nclass Holder extends Base {\n  override string tag() { result = super.tag() }\n  pragma[inline]\n  string unrooted() { result = \"u\" }\n}\n",
         ),
     ];
     for (name, body) in files {
@@ -9789,10 +9790,19 @@ fn ql_golden_resolver_edges_and_forbidden_pairs() {
     let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
     let want = vec![
         s("Alias::select", "Util::ping", "high"),
-        s("Both::Both::plain", "A::ARoot::who", "high"),
+        // An unqualified `super.who()` with two bases declaring `who` is
+        // ambiguous (QL wants `B::Container.super.who()`): both, medium.
+        s("Both::Both::plain", "A::ARoot::who", "medium"),
+        s("Both::Both::plain", "B::BRoot::who", "medium"),
         s("Both::Both::qualified", "B::BRoot::who", "high"),
         s("Derived::Derived::plain", "Impl::Container::tag", "high"),
-        s("Derived::Derived::qualified", "Base::Base::tag", "high"),
+        // `B.super.m()` is `m` as `B` defines it: `Impl::Container`
+        // overrides `tag`, so its own definition, not `Base`'s.
+        s(
+            "Derived::Derived::qualified",
+            "Impl::Container::tag",
+            "high",
+        ),
         s(
             "Derived::Derived::qualifiedRooted",
             "Base::Base::rooted",
@@ -9815,11 +9825,10 @@ fn ql_golden_resolver_edges_and_forbidden_pairs() {
     // Quiet the unused-closure warning while naming every forbidden pair
     // explicitly: none of these may be in `edges`.
     for f in [
-        ("Derived::Derived::qualified", "Impl::Container::tag"),
+        ("Derived::Derived::qualified", "Base::Base::tag"),
         ("Derived::Derived::tag", "Base::Base::tag"),
         ("Derived::Derived::plain", "Base::Base::tag"),
         ("Both::Both::qualified", "A::ARoot::who"),
-        ("Both::Both::plain", "B::BRoot::who"),
         ("Derived::Derived::viaTyped", "A::ARoot::who"),
         ("Missing::select", "Util::ping"),
         ("Missing::select", "Alt::ping"),
@@ -9835,6 +9844,231 @@ fn ql_golden_resolver_edges_and_forbidden_pairs() {
             .iter()
             .any(|(_, b, _)| b.ends_with("::count") || b.ends_with("::string")),
         "cast/aggregate became an edge: {edges:?}"
+    );
+}
+
+/// QL fixups at landing (PR #31), one wrong edge each:
+/// * arity: `src/1`, `src/2` and `src/3` are three predicates, and a call
+///   binds only the one its argument count names;
+/// * casts: `s.(A).who()` and `((B)s).who()` are typed receivers;
+/// * `super.who()` with two bases declaring `who` is ambiguous (medium),
+///   while `A.super.who()` is `A`'s own `who` (high);
+/// * a member predicate is never a bare-name import (`pick()` in a query
+///   reaches no class's `pick`), and a chained untyped receiver is fanned
+///   out by name under `--fanout-cap` (seven `toString`s: refused).
+#[test]
+fn ql_arity_casts_super_and_the_fanout_cap() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib/Base.qll",
+        b"class A extends string {\n  A() { this = \"a\" }\n  string who() { result = \"A\" }\n  string get() { result = this }\n}\n\
+class B extends string {\n  B() { this = \"b\" }\n  string who() { result = \"B\" }\n}\n\
+class C extends A, B {\n  C() { this = \"c\" }\n  override string who() { result = super.who() }\n\
+  string viaQual() { result = A.super.who() }\n\
+  string castCall(string s) { result = s.(A).who() and result = ((B)s).who() }\n\
+  string chained() { result = this.get().toString() }\n}\n\
+predicate src(string x) { x = \"1\" }\n\
+predicate src(string x, string y) { x = y }\n\
+predicate src(string x, string y, int z) { x = y and z = 1 }\n",
+    );
+    for i in 1..=7 {
+        write(
+            tmp.path(),
+            &format!("lib/T{i}.qll"),
+            format!(
+                "class T{i} extends string {{ T{i}() {{ this = \"{i}\" }} \
+                 string toString() {{ result = \"t{i}\" }} string pick() {{ result = \"p{i}\" }} }}\n"
+            )
+            .as_bytes(),
+        );
+    }
+    write(
+        tmp.path(),
+        "q/Use.ql",
+        b"import lib.Base\nimport lib.T1\nimport lib.T2\nimport lib.T3\nimport lib.T4\n\
+import lib.T5\nimport lib.T6\nimport lib.T7\nfrom string s\n\
+where src(s, \"x\") and src(s)\nselect s, pick()\n",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = |id: &serde_json::Value| {
+        let c = &g["callables"][id.as_str().unwrap()];
+        format!(
+            "{}@{}",
+            c["qualified_name"].as_str().unwrap(),
+            c["start_line"].as_u64().unwrap()
+        )
+    };
+    let mut edges: Vec<(String, String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                node(&e["src"]),
+                node(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    edges.sort();
+    edges.dedup();
+    let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    assert_eq!(
+        edges,
+        vec![
+            s("Base::C::castCall@14", "Base::A::who@3", "high"),
+            s("Base::C::castCall@14", "Base::B::who@8", "high"),
+            s("Base::C::chained@15", "Base::A::get@4", "high"),
+            s("Base::C::viaQual@13", "Base::A::who@3", "high"),
+            s("Base::C::who@12", "Base::A::who@3", "medium"),
+            s("Base::C::who@12", "Base::B::who@8", "medium"),
+            s("Use::select@9", "Base::src@17", "high"),
+            s("Use::select@9", "Base::src@18", "high"),
+        ],
+        "full edge set"
+    );
+}
+
+/// QL scope: an unqualified call is the predicate of the innermost
+/// enclosing module or class declaring the name, never a sibling
+/// module's (each `Stage` of a data-flow library declares `fwdFlow`).
+#[test]
+fn ql_unqualified_call_takes_the_innermost_enclosing_declaration() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib/Stages.qll",
+        b"predicate step(int x) { x = 0 }\n\
+module Stage1 {\n  predicate step(int x) { x = 1 }\n  predicate fwd(int x) { step(x) }\n}\n\
+module Stage2 {\n  predicate step(int x) { x = 2 }\n  predicate fwd(int x) { step(x) }\n}\n\
+module Stage3 {\n  predicate fwd(int x) { step(x) }\n}\n\
+class K extends int {\n  K() { this = 1 }\n  int step() { result = 3 }\n  int use() { result = step() }\n}\n",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut edges: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect();
+    edges.sort();
+    let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(
+        edges,
+        vec![
+            s("Stages::K::use", "Stages::K::step"),
+            s("Stages::Stage1::fwd", "Stages::Stage1::step"),
+            s("Stages::Stage2::fwd", "Stages::Stage2::step"),
+            s("Stages::Stage3::fwd", "Stages::step"),
+        ]
+    );
+}
+
+/// QL scope across packs: every language's library repeats file and
+/// class names (`RegExpTracking::regExpSource`, `Expr::getType`). A call
+/// binds the copy the caller's imports reach, and a type only another
+/// pack declares binds nothing (it used to bind the other pack's).
+#[test]
+fn ql_calls_bind_the_copy_in_import_scope() {
+    let tmp = TempDir::new().unwrap();
+    for lang in ["py", "rb"] {
+        write(
+            tmp.path(),
+            &format!("{lang}/lib/{lang}/RegExpTracking.qll"),
+            b"predicate regExpSource(int x) { x = 1 }\n",
+        );
+        write(
+            tmp.path(),
+            &format!("{lang}/lib/{lang}/Expr.qll"),
+            b"class Expr extends int { Expr() { this = 1 } int getType() { result = 2 } }\n",
+        );
+    }
+    write(
+        tmp.path(),
+        "rb/lib/rb/Aliases.qll",
+        b"predicate aliased(int x) { x = 1 }\n",
+    );
+    write(
+        tmp.path(),
+        "py/lib/py/Common.qll",
+        b"module Aliases { predicate aliased(int x) { x = 2 } }\n",
+    );
+    write(
+        tmp.path(),
+        "rb/lib/rb/Only.qll",
+        b"class OnlyRb extends int { OnlyRb() { this = 1 } int m() { result = 1 } }\n",
+    );
+    write(
+        tmp.path(),
+        "py/src/Q.ql",
+        b"import py.RegExpTracking as RegExpTracking\nimport py.Expr\nimport Aliases\n\
+from Expr e, int i\nwhere RegExpTracking::regExpSource(i) and e.getType() = i and i.(OnlyRb).m() = 1 \
+and aliased(i)\nselect e\n",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = |id: &serde_json::Value| {
+        let c = &g["callables"][id.as_str().unwrap()];
+        let path = g["files"][c["file"].as_str().unwrap()]["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        format!("{}@{path}", c["qualified_name"].as_str().unwrap())
+    };
+    let mut edges: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                node(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    edges.sort();
+    // The two copies of `Expr` share a qualified name, so the binding
+    // is in scope but not certain.
+    assert_eq!(edges.len(), 2, "{edges:?}");
+    assert!(
+        edges[0].0.starts_with("Expr::Expr::getType@")
+            && edges[0].0.ends_with("py/lib/py/Expr.qll")
+            && edges[0].1 == "medium",
+        "{edges:?}"
+    );
+    assert!(
+        edges[1].0.starts_with("RegExpTracking::regExpSource@")
+            && edges[1].0.ends_with("py/lib/py/RegExpTracking.qll")
+            && edges[1].1 == "high",
+        "{edges:?}"
+    );
+    assert!(
+        edges.iter().all(|(d, _)| !d.contains("rb/lib")),
+        "a copy outside the import scope: {edges:?}"
     );
 }
 

@@ -389,9 +389,9 @@ impl WorkspaceVocab {
     /// provides that path or a path suffix.
     pub(crate) fn ql_workspace(&self, module: &str) -> bool {
         let m = module.trim().trim_matches('/');
-        !m.is_empty()
-            && (self.ql_files.contains(m)
-                || self.ql_files.iter().any(|f| f.ends_with(&format!("/{m}"))))
+        // Every component suffix of each file's path is in the set, so a
+        // module path a file ends with is found by one lookup.
+        !m.is_empty() && self.ql_files.contains(m)
     }
 
     /// A package (`a.b.c`) is the tree's when the tree declares it, one of
@@ -861,11 +861,12 @@ impl FileHeads {
             }
             return Some(head.to_string());
         }
-        // `X.super.m()` names the base, not a module; the super step owns it.
-        if super_like(rh) {
-            return None;
-        }
         if lang == "ql" {
+            // `X.super.m()` names the base, not a module; the super step
+            // owns it.
+            if super_like(rh) {
+                return None;
+            }
             let head = leading_ident(rh);
             if let Some(b) = self.bound.get(head) {
                 return (b.external && (path_shaped || b.module_binding))

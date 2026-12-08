@@ -136,6 +136,10 @@ pub const SCOPED_IMPORTS_NA: &[(&str, &str)] = &[
     ("vhdl", "`use` clauses belong to a design unit"),
     ("asm", "`.include` is textual"),
     ("smithy", "`use` is file-level only"),
+    (
+        "ql",
+        "`import` is module-level, never inside a predicate; one inside a nested `module` is read file-wide",
+    ),
     ("proto", "`import` is file-level only"),
     ("openapi", "`$ref` is document-wide"),
     ("asyncapi", "`$ref` is document-wide"),

@@ -624,6 +624,28 @@ pub fn link_file_with_cap(
                 }
             }
         }
+        // QL: an unqualified `p()` is the `p` of the innermost enclosing
+        // module (or class: an implicit `this.p()`) that declares one.
+        // Candidates in a sibling module are not in scope while an
+        // enclosing one declares the name; when none encloses the caller,
+        // the set stands.
+        if rh.is_empty()
+            && facts.language == "ql"
+            && candidates.len() > 1
+            && let Some(caller) =
+                enclosing.map(|i| facts.definitions[i].qualified_name.as_str())
+        {
+            let encloses = |d: &DefRecord| -> Option<usize> {
+                let (path, _) = crate::names::split_last_segment(&d.qualified_name)?;
+                (caller.len() > path.len()
+                    && caller.starts_with(path)
+                    && caller[path.len()..].starts_with("::"))
+                .then_some(path.len())
+            };
+            if let Some(best) = candidates.iter().filter_map(|(_, d)| encloses(d)).max() {
+                candidates.retain(|(_, d)| encloses(d) == Some(best));
+            }
+        }
         let is_self = rh == "self" || rh == "Self" || rh == "cls" || rh == "this";
         if is_self {
             // `self`/`Self`-qualified call. The owner is the *enclosing
@@ -1202,6 +1224,7 @@ pub(crate) fn binds_same_name_set(language: &str) -> bool {
                 | "solidity"
                 | "typescript"
                 | "julia"
+                | "ql"
         )
 }
 

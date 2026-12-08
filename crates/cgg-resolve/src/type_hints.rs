@@ -2629,7 +2629,8 @@ fn param_list_span(sig: &str) -> Option<(usize, usize)> {
 /// named arguments or a spread; C# (WS28) for every call, constructions
 /// and delegation included; Kotlin (WS28) for every call, a trailing
 /// lambda counted, except one passing a spread; TypeScript (WS28) for
-/// every call and `new`, except one passing a spread. Swift also records
+/// every call and `new`, except one passing a spread; QL for every
+/// predicate call (it overloads by arity). Swift also records
 /// its argument labels (`RefRecord::arg_labels`).
 pub(crate) const OVERLOAD_ARITY_LANGS: &[&str] = &[
     "java",
@@ -2640,6 +2641,7 @@ pub(crate) const OVERLOAD_ARITY_LANGS: &[&str] = &[
     "swift",
     "kotlin",
     "typescript",
+    "ql",
 ];
 
 /// Whether a callable declared with signature `sig` can take `arity`

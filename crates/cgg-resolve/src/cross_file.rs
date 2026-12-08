@@ -726,6 +726,121 @@ fn resolve_via_bases(
     None
 }
 
+/// [`resolve_via_bases`], keeping every declaring base of the nearest
+/// level rather than the first: QL's unqualified `super.m()` names no
+/// base, so two bases declaring `m` are both candidates. In base order.
+fn resolve_via_bases_all(
+    graph: &Graph,
+    lang: &str,
+    owner: &str,
+    method: &str,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+) -> Option<Vec<CallableId>> {
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    seen.insert(owner.to_string());
+    let mut frontier: Vec<String> = bases_by_owner
+        .get(&(lang.to_string(), owner.to_string()))
+        .cloned()
+        .unwrap_or_default();
+    for _ in 0..8 {
+        let mut found: Vec<CallableId> = Vec::new();
+        let mut next: Vec<String> = Vec::new();
+        for t in std::mem::take(&mut frontier) {
+            if !seen.insert(t.clone()) {
+                continue;
+            }
+            match by_owner_method
+                .get(&(lang.to_string(), t.clone(), method.to_string()))
+                .filter(|c| !c.is_empty())
+            {
+                Some(cids) => {
+                    for c in cids {
+                        if !found.contains(c) {
+                            found.push(*c);
+                        }
+                    }
+                }
+                None => {
+                    if let Some(bases) = bases_by_owner.get(&(lang.to_string(), t)) {
+                        next.extend(bases.iter().cloned());
+                    }
+                }
+            }
+        }
+        if !found.is_empty() {
+            // A base's definition that another candidate's class
+            // overrides is not what `super` reaches: the most specific
+            // definitions are (`class D extends Impl, Base` where `Impl`
+            // overrides `Base`'s `m`).
+            if found.len() > 1 {
+                let owners: Vec<Option<String>> =
+                    found.iter().map(|c| owner_of_callable(graph, *c)).collect();
+                let kept: Vec<CallableId> = found
+                    .iter()
+                    .zip(&owners)
+                    .filter(|(_, o)| {
+                        let Some(o) = o.as_deref() else { return true };
+                        !owners.iter().flatten().any(|other| {
+                            other != o && has_ancestor(lang, other, o, bases_by_owner)
+                        })
+                    })
+                    .map(|(c, _)| *c)
+                    .collect();
+                if !kept.is_empty() {
+                    return Some(kept);
+                }
+            }
+            return Some(found);
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    None
+}
+
+/// The short owner name of a callable (`C` of `M::C::m`).
+fn owner_of_callable(graph: &Graph, c: CallableId) -> Option<String> {
+    let n = graph.callables.get(&c)?;
+    owner_from_qn(&n.qualified_name).map(str::to_string)
+}
+
+/// Whether `ancestor` is up `owner`'s declared base chain (depth 8).
+fn has_ancestor(
+    lang: &str,
+    owner: &str,
+    ancestor: &str,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+) -> bool {
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut frontier = vec![owner.to_string()];
+    for _ in 0..8 {
+        let mut next = Vec::new();
+        for t in std::mem::take(&mut frontier) {
+            if !seen.insert(t.clone()) {
+                continue;
+            }
+            for b in bases_by_owner
+                .get(&(lang.to_string(), t))
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
+                if b == ancestor {
+                    return true;
+                }
+                next.push(b.clone());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    false
+}
+
 /// Parameter names a signature accepts, and whether it takes `**kwargs`.
 ///
 /// Parsed from `signature_hint`, which the extractors already record —
@@ -1320,7 +1435,7 @@ pub fn resolve(
     // `X.super.m()` and C++'s `X::m()` choose the named base even when
     // several classes share its short name; `bases_by_owner` above is
     // keyed by that short name and cannot.
-    let mut base_paths_by_owner: HashMap<(String, String), Vec<String>> = HashMap::new();
+    let mut base_paths_by_owner = QlBasePaths::default();
     // Java/C# class records carry each class's bases exactly; a method's
     // own `base_types` may name an anonymous class's base instead
     // (`new Base() { … }`), which is not a base of the enclosing class.
@@ -1357,10 +1472,14 @@ pub fn resolve(
             if crate::dispatch::CLASS_RECORDS_ARE_EXACT.contains(&f.language.as_str()) {
                 exact_classes.insert((f.language.clone(), owner.to_string()));
             }
-            base_paths_by_owner.insert(
-                (f.language.clone(), c.class_qn.clone()),
-                c.base_types.clone(),
-            );
+            if f.language == "ql" {
+                base_paths_by_owner.insert(
+                    &f.language,
+                    &c.class_qn,
+                    &c.base_types,
+                    f.file,
+                );
+            }
             let slot = bases_by_owner
                 .entry((f.language.clone(), owner.to_string()))
                 .or_default();
@@ -1414,6 +1533,7 @@ pub fn resolve(
         }
     }
 
+    base_paths_by_owner.finish();
     let derived_by_base = derived_index(&bases_by_owner);
     let mut zig_packages: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -1651,6 +1771,7 @@ pub fn resolve(
         include_by_exact.entry(f.path.as_path()).or_insert(f);
         include_by_last.add(f);
     }
+    let ql_scope = QlScope::build(facts, &include_by_last);
     // No sort here on purpose. The comment above promises "lowest FileId
     // among the matches"; `facts` arrives in walk order and the loop
     // above pushes in that order, so each bucket already holds it — the
@@ -1970,7 +2091,9 @@ pub fn resolve(
                             Some((p, i)) => (p, Some(i)),
                             None => (raw, None),
                         };
-                        if !included_path.is_empty() {
+                        // QL's transitive import scope is `QlScope`, built
+                        // once for the run.
+                        if !included_path.is_empty() && lang != "ql" {
                             collect_include_defs(
                                 included_path,
                                 facts,
@@ -1998,9 +2121,7 @@ pub fn resolve(
                             let local = if !imp.alias.trim().is_empty() {
                                 imp.alias.trim()
                             } else {
-                                inner
-                                    .and_then(|i| i.rsplit("::").next())
-                                    .unwrap_or("")
+                                inner.and_then(|i| i.rsplit("::").next()).unwrap_or("")
                             };
                             if !local.is_empty() {
                                 module_aliases.insert(local.to_string(), target);
@@ -2792,7 +2913,7 @@ pub fn resolve(
                 let mut external: Option<String> = None;
                 let mut refused_module: Option<String> = None;
                 let mut module_certain = false;
-                let super_recv = is_super_receiver(&r.receiver_hint);
+                let super_recv = is_super_receiver(&lang, &r.receiver_hint);
                 let resolved = try_resolve_ref(
                     graph,
                     facts.file,
@@ -2815,6 +2936,7 @@ pub fn resolve(
                     &reexports,
                     &bases_by_owner,
                     &base_paths_by_owner,
+                    &ql_scope,
                     &derived_by_base,
                     &zig_packages,
                     &known_owners,
@@ -2858,6 +2980,70 @@ pub fn resolve(
                         Some(cids)
                     }
                 });
+                // QL: a type, a module or a predicate is only in scope
+                // through the caller's imports. Every language's library
+                // declares an `Expr` with a `getType`; the one the caller
+                // can see is the call's, and the cap applies to what is
+                // left (a receiver typed by name used to bind them all).
+                let resolved = if lang == "ql" {
+                    resolved.and_then(|cids| {
+                        let visible: Vec<CallableId> =
+                            cids.iter()
+                                .copied()
+                                .filter(|c| {
+                                    graph.callables.get(c).is_some_and(|n| {
+                                        ql_scope.sees(facts.file, n.file)
+                                    })
+                                })
+                                .collect();
+                        let cids = if visible.is_empty() {
+                            // Nothing found is in scope: a same-named copy
+                            // of it that is (an import alias names a file
+                            // whose qualified names another language's
+                            // library repeats), else nothing.
+                            let mut copies: Vec<CallableId> = Vec::new();
+                            for c in &cids {
+                                let Some(n) = graph.callables.get(c) else {
+                                    continue;
+                                };
+                                for o in by_simple
+                                    .get(&(lang.clone(), n.simple_name.clone()))
+                                    .map(Vec::as_slice)
+                                    .unwrap_or(&[])
+                                {
+                                    if graph.callables.get(o).is_some_and(|m| {
+                                        m.qualified_name == n.qualified_name
+                                            && ql_scope.sees(facts.file, m.file)
+                                    }) && !copies.contains(o)
+                                    {
+                                        copies.push(*o);
+                                    }
+                                }
+                            }
+                            module_certain = module_certain && copies.len() == 1;
+                            copies
+                        } else if visible.len() < cids.len() {
+                            module_certain = module_certain && visible.len() == 1;
+                            visible
+                        } else {
+                            cids
+                        };
+                        if cids.is_empty() {
+                            return None;
+                        }
+                        if cids.len() > fanout_cap
+                            && !one_method(graph, &cids, fanout_cap)
+                        {
+                            capped = cids.len() as u32;
+                            module_certain = false;
+                            None
+                        } else {
+                            Some(cids)
+                        }
+                    })
+                } else {
+                    resolved
+                };
                 // A typed C++ receiver whose lookup found nothing falls back
                 // to the receiver as written — exactly what 0.8.5 resolved
                 // it with — and anything that finds is a guess, so medium.
@@ -2925,6 +3111,7 @@ pub fn resolve(
                                     &reexports,
                                     &bases_by_owner,
                                     &base_paths_by_owner,
+                                    &ql_scope,
                                     &derived_by_base,
                                     &zig_packages,
                                     &known_owners,
@@ -4256,6 +4443,219 @@ impl IncludeClosure {
     }
 }
 
+/// QL import scope (PR #31). A QL import is re-exported, so a file sees
+/// the classless predicates of every file its imports reach, transitively.
+/// Materialising that set per file (the include walk the C family uses)
+/// costs the closure's size once per importing file, and every query in
+/// a CodeQL pack imports the whole language library: quadratic, minutes
+/// on `github/codeql`. Instead each file's reachable files are one bitset,
+/// computed once per strongly connected component of the import graph,
+/// and a bare call looks its name up in `by_simple` and keeps the
+/// definitions in a reachable file.
+#[derive(Default)]
+pub(crate) struct QlScope {
+    index: HashMap<FileId, usize>,
+    closure: Vec<Vec<u64>>,
+}
+
+impl QlScope {
+    pub(crate) fn build(
+        facts: &[FileFacts],
+        include_by_last: &IncludeByLast<'_>,
+    ) -> Self {
+        let ql: Vec<&FileFacts> = facts.iter().filter(|f| f.language == "ql").collect();
+        if ql.is_empty() {
+            return QlScope::default();
+        }
+        let index: HashMap<FileId, usize> =
+            ql.iter().enumerate().map(|(i, f)| (f.file, i)).collect();
+        let by_path: HashMap<&std::path::Path, usize> = ql
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.as_path(), i))
+            .collect();
+        // Components every QL path shares (the analyzed root): a suffix
+        // match that shares no more than that with its importer is in
+        // another pack, never a nearer one.
+        let root_len = ql
+            .iter()
+            .map(|f| f.path.components().collect::<Vec<_>>())
+            .reduce(|a, b| {
+                a.into_iter()
+                    .zip(b)
+                    .take_while(|(x, y)| x == y)
+                    .map(|(x, _)| x)
+                    .collect()
+            })
+            .map_or(0, |c| c.len());
+        // Every module name a QL file declares.
+        let modules: std::collections::HashSet<&str> = ql
+            .iter()
+            .flat_map(|f| f.packages.iter().map(String::as_str))
+            .collect();
+        // Import edges, in import order.
+        let edges: Vec<Vec<usize>> = ql
+            .iter()
+            .map(|f| {
+                let mut out: Vec<usize> = Vec::new();
+                for imp in f.imports.iter().filter(|i| i.kind == "include") {
+                    let raw = imp.path.trim();
+                    let path = raw.split_once("::").map_or(raw, |(p, _)| p);
+                    for t in ql_import_targets(
+                        f,
+                        path,
+                        &by_path,
+                        include_by_last,
+                        &index,
+                        root_len,
+                        &modules,
+                    ) {
+                        if !out.contains(&t) {
+                            out.push(t);
+                        }
+                    }
+                }
+                out
+            })
+            .collect();
+        let n = ql.len();
+        let words = n.div_ceil(64);
+        let mut closure: Vec<Vec<u64>> = vec![Vec::new(); n];
+        // Tarjan's SCCs, iteratively; components come out in reverse
+        // topological order, so every component a component imports is
+        // finished before it.
+        let mut idx = vec![usize::MAX; n];
+        let mut low = vec![0usize; n];
+        let mut on_stack = vec![false; n];
+        let mut stack: Vec<usize> = Vec::new();
+        let mut next = 0usize;
+        for root in 0..n {
+            if idx[root] != usize::MAX {
+                continue;
+            }
+            let mut work: Vec<(usize, usize)> = vec![(root, 0)];
+            idx[root] = next;
+            low[root] = next;
+            next += 1;
+            stack.push(root);
+            on_stack[root] = true;
+            while let Some(&(v, ei)) = work.last() {
+                if ei < edges[v].len() {
+                    work.last_mut().unwrap().1 += 1;
+                    let w = edges[v][ei];
+                    if idx[w] == usize::MAX {
+                        idx[w] = next;
+                        low[w] = next;
+                        next += 1;
+                        stack.push(w);
+                        on_stack[w] = true;
+                        work.push((w, 0));
+                    } else if on_stack[w] {
+                        low[v] = low[v].min(idx[w]);
+                    }
+                    continue;
+                }
+                work.pop();
+                if let Some(&(parent, _)) = work.last() {
+                    low[parent] = low[parent].min(low[v]);
+                }
+                if low[v] == idx[v] {
+                    let mut members: Vec<usize> = Vec::new();
+                    while let Some(w) = stack.pop() {
+                        on_stack[w] = false;
+                        members.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    let mut bits = vec![0u64; words];
+                    for &m in &members {
+                        bits[m / 64] |= 1 << (m % 64);
+                    }
+                    for &m in &members {
+                        for &t in &edges[m] {
+                            if !closure[t].is_empty() {
+                                for (b, c) in bits.iter_mut().zip(&closure[t]) {
+                                    *b |= *c;
+                                }
+                            }
+                        }
+                    }
+                    for &m in &members {
+                        closure[m] = bits.clone();
+                    }
+                }
+            }
+        }
+        QlScope { index, closure }
+    }
+
+    /// Whether `from`'s imports reach `to` (a file reaches itself).
+    pub(crate) fn sees(&self, from: FileId, to: FileId) -> bool {
+        match (self.index.get(&from), self.index.get(&to)) {
+            (Some(&a), Some(&b)) => self.closure[a]
+                .get(b / 64)
+                .is_some_and(|w| w & (1 << (b % 64)) != 0),
+            _ => false,
+        }
+    }
+}
+
+/// The files `import a.b.C` (path `a/b/C.qll`) names: the file beside
+/// the importer, else every file whose path ends with it, narrowed to
+/// those sharing the longest directory prefix with the importer (the
+/// importer's own pack before another language's copy).
+fn ql_import_targets(
+    importer: &FileFacts,
+    path: &str,
+    by_path: &HashMap<&std::path::Path, usize>,
+    include_by_last: &IncludeByLast<'_>,
+    index: &HashMap<FileId, usize>,
+    root_len: usize,
+    modules: &std::collections::HashSet<&str>,
+) -> Vec<usize> {
+    if path.is_empty() {
+        return Vec::new();
+    }
+    let dir = importer.path.parent().unwrap_or(std::path::Path::new(""));
+    if let Some(&i) = by_path.get(dir.join(path).as_path()) {
+        return vec![i];
+    }
+    let suffix = std::path::Path::new(path);
+    let Some(candidates) = suffix.file_name().and_then(|l| include_by_last.get(l)) else {
+        return Vec::new();
+    };
+    let matching: Vec<&&FileFacts> = candidates
+        .iter()
+        .filter(|f| f.language == "ql" && f.path.ends_with(suffix))
+        .collect();
+    let shared = |f: &FileFacts| {
+        f.path
+            .components()
+            .zip(importer.path.components())
+            .take_while(|(a, b)| a == b)
+            .count()
+    };
+    let best = matching.iter().map(|f| shared(f)).max().unwrap_or(0);
+    // Several copies none of which is nearer than the tree root (a module
+    // parameter `import Config` matching every language's `Config.qll`):
+    // the import names none of them.
+    // A one-segment `import X` that is not beside its importer, where some
+    // file declares a module `X`, is that module (`import Aliases` of a
+    // module an imported file declares): a file of that name in another
+    // pack is not it.
+    let stem = path.trim_end_matches(".qll");
+    let module_named = !stem.contains('/') && modules.contains(stem);
+    if (matching.len() > 1 || module_named) && best <= root_len {
+        return Vec::new();
+    }
+    matching
+        .into_iter()
+        .filter(|f| shared(f) == best)
+        .filter_map(|f| index.get(&f.file).copied())
+        .collect()
+}
+
 /// The files of a run bucketed by last path segment, for the `#include`
 /// suffix fallback, plus the directories that hold a C-family program's
 /// own sources (a non-header file defining `main`).
@@ -4529,6 +4929,12 @@ fn expand_include(
         if target.language == "lua" && d.signature_hint.starts_with("local ") {
             continue;
         }
+        // QL: an import makes the module's classless predicates callable
+        // by name; a member or characteristic predicate is reached through
+        // a receiver (or `this`), never by bare name from another class.
+        if target.language == "ql" && d.variant != cgg_core::DefVariant::FreeFunction {
+            continue;
+        }
         direct_imports
             .entry(d.simple_name.clone())
             .or_default()
@@ -4693,12 +5099,12 @@ fn kotlin_import_path(path: &str) -> String {
 /// lowercase letter — so the duck-typing step read it as a variable name
 /// and fanned out over every callable with that method name, the calling
 /// class's own override included.
-fn is_super_receiver(rh: &str) -> bool {
+fn is_super_receiver(lang: &str, rh: &str) -> bool {
     let rh = rh.trim();
     rh == "super"
         || rh == "super()"
         || rh.starts_with("super(")
-        || super_qualifier(rh).is_some()
+        || (lang == "ql" && super_qualifier(rh).is_some())
 }
 
 /// `X.super.m()` — the explicit base qualifier of a super call. QL
@@ -4719,16 +5125,89 @@ fn path_ends_with(path: &str, q: &str) -> bool {
     p == q || p.ends_with(&format!("::{q}"))
 }
 
+/// QL classes with the bases each declares as written, for a qualified
+/// `X.super.m()` or a path-qualified receiver. `by_last` keys every class
+/// by its path's last segment, so the classes a written name can mean are
+/// found without a scan, in path then file order (deterministic).
+#[derive(Default)]
+struct QlBasePaths {
+    classes: Vec<QlClass>,
+    by_last: HashMap<(String, String), Vec<usize>>,
+}
+
+struct QlClass {
+    path: String,
+    bases: Vec<String>,
+    file: FileId,
+}
+
+impl QlBasePaths {
+    fn insert(&mut self, lang: &str, path: &str, bases: &[String], file: FileId) {
+        self.by_last
+            .entry((lang.to_string(), last_path_segment(path)))
+            .or_default()
+            .push(self.classes.len());
+        self.classes.push(QlClass {
+            path: path.to_string(),
+            bases: bases.to_vec(),
+            file,
+        });
+    }
+
+    fn finish(&mut self) {
+        let classes = &self.classes;
+        for idx in self.by_last.values_mut() {
+            idx.sort_by(|a, b| {
+                (&classes[*a].path, classes[*a].file)
+                    .cmp(&(&classes[*b].path, classes[*b].file))
+            });
+        }
+    }
+
+    /// The classes a type written `q` in `written_in` can be: those at
+    /// exactly that path, else those whose path ends with it; the ones
+    /// `written_in` declares when there are any (QL's lexical scope).
+    fn classes_named(&self, lang: &str, q: &str, written_in: FileId) -> Vec<&QlClass> {
+        let Some(idx) = self.by_last.get(&(lang.to_string(), last_path_segment(q)))
+        else {
+            return Vec::new();
+        };
+        let all: Vec<&QlClass> = idx.iter().map(|i| &self.classes[*i]).collect();
+        let exact: Vec<&QlClass> = all.iter().copied().filter(|c| c.path == q).collect();
+        let named = if exact.is_empty() {
+            all.into_iter()
+                .filter(|c| path_ends_with(&c.path, q))
+                .collect()
+        } else {
+            exact
+        };
+        let local: Vec<&QlClass> = named
+            .iter()
+            .copied()
+            .filter(|c| c.file == written_in)
+            .collect();
+        if local.is_empty() { named } else { local }
+    }
+}
+
+/// The last `::`/`.` segment of a path.
+fn last_path_segment(path: &str) -> String {
+    let p = path.replace('.', "::");
+    p.rsplit("::").next().unwrap_or(&p).trim().to_string()
+}
+
 /// `X.super.m()`: the first `m` up the named base's chain. Only classes
 /// declared at `q`'s path (or below it) can be the base — the short-name
 /// index alone would take any same-named class.
+#[allow(clippy::too_many_arguments)]
 fn resolve_qualified_super(
     lang: &str,
+    caller_file: FileId,
     q: &str,
     method: &str,
     graph: &Graph,
     by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
-    base_paths_by_owner: &HashMap<(String, String), Vec<String>>,
+    base_paths_by_owner: &QlBasePaths,
     module_aliases: &HashMap<String, String>,
 ) -> Option<Vec<CallableId>> {
     let q = q.trim();
@@ -4753,67 +5232,72 @@ fn resolve_qualified_super(
     };
     // The named base itself, not its short name, is the anchor: a
     // candidate must be declared under that path, so a same-named copy
-    // elsewhere cannot answer.
-    let mut frontier: Vec<String> = base_paths_by_owner
-        .get(&(lang.to_string(), q.to_string()))
-        .cloned()
-        .unwrap_or_default();
-    if frontier.is_empty() {
-        frontier = base_paths_by_owner
-            .iter()
-            .filter(|((l, p), _)| l == lang && path_ends_with(p, q))
-            .flat_map(|(_, b)| b.clone())
-            .collect();
-    }
-    let found_for = |anchor: &str, out: &mut Vec<CallableId>| {
-        let last = crate::names::split_last_segment(anchor)
-            .map(|(_, l)| l)
-            .unwrap_or(anchor);
-        let Some(cids) = by_owner_method.get(&(
-            lang.to_string(),
-            last.to_string(),
-            method.to_string(),
-        )) else {
-            return;
-        };
-        for c in cids {
-            let theirs = graph
-                .callables
-                .get(c)
-                .and_then(|n| crate::names::split_last_segment(&n.qualified_name))
-                .map(|(p, _)| p);
-            if theirs.as_deref().is_some_and(|p| path_ends_with(p, anchor))
-                && !out.contains(c)
-            {
-                out.push(*c);
-            }
-        }
+    // elsewhere cannot answer. `B.super.m()` is `m` as `B` sees it: `B`'s
+    // own definition first, then up `B`'s chain. Each name is read in the
+    // file that writes it (the caller's for `B`, a class's own for its
+    // bases), so a short name the file declares is that file's class.
+    let members = |class: &QlClass| -> Vec<CallableId> {
+        let last = last_path_segment(&class.path);
+        by_owner_method
+            .get(&(lang.to_string(), last, method.to_string()))
+            .map(|cids| {
+                cids.iter()
+                    .copied()
+                    .filter(|c| {
+                        graph.callables.get(c).is_some_and(|n| {
+                            n.file == class.file
+                                && crate::names::split_last_segment(&n.qualified_name)
+                                    .is_some_and(|(p, _)| p == class.path)
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     };
+    let mut frontier: Vec<(String, FileId)> = vec![(q.to_string(), caller_file)];
     let mut out: Vec<CallableId> = Vec::new();
-    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut seen: std::collections::BTreeSet<(String, FileId)> =
+        std::collections::BTreeSet::new();
+    let mut first = true;
     for _ in 0..8 {
-        if !out.is_empty() {
-            return Some(out);
-        }
-        let mut next: Vec<String> = Vec::new();
-        for t in std::mem::take(&mut frontier) {
-            if !seen.insert(t.clone()) {
-                continue;
+        let mut next: Vec<(String, FileId)> = Vec::new();
+        for (t, written_in) in std::mem::take(&mut frontier) {
+            let classes = base_paths_by_owner.classes_named(lang, &t, written_in);
+            if classes.is_empty() && first {
+                // A type cgg records no class for (an alias it cannot
+                // follow): its members by path, as written.
+                let last = last_path_segment(&t);
+                for c in by_owner_method
+                    .get(&(lang.to_string(), last, method.to_string()))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+                {
+                    let under = graph.callables.get(c).and_then(|n| {
+                        crate::names::split_last_segment(&n.qualified_name)
+                            .map(|(p, _)| p)
+                    });
+                    if under.is_some_and(|p| path_ends_with(p, &t)) && !out.contains(c) {
+                        out.push(*c);
+                    }
+                }
             }
-            found_for(&t, &mut out);
-            let bases = base_paths_by_owner
-                .get(&(lang.to_string(), t.clone()))
-                .or_else(|| {
-                    base_paths_by_owner
-                        .iter()
-                        .find(|((l, p), _)| l == lang && path_ends_with(p, &t))
-                        .map(|(_, b)| b)
-                });
-            if let Some(bases) = bases {
-                next.extend(bases.iter().cloned());
+            for class in classes {
+                if !seen.insert((class.path.clone(), class.file)) {
+                    continue;
+                }
+                let found = members(class);
+                if found.is_empty() {
+                    next.extend(class.bases.iter().map(|b| (b.clone(), class.file)));
+                }
+                for c in found {
+                    if !out.contains(&c) {
+                        out.push(c);
+                    }
+                }
             }
         }
-        if next.is_empty() {
+        first = false;
+        if !out.is_empty() || next.is_empty() {
             break;
         }
         frontier = next;
@@ -6507,7 +6991,9 @@ fn try_resolve_ref(
     reexports: &HashMap<(String, String), String>,
     bases_by_owner: &HashMap<(String, String), Vec<String>>,
     // Class path -> bases as written, for a qualified `X.super.m()`.
-    base_paths_by_owner: &HashMap<(String, String), Vec<String>>,
+    base_paths_by_owner: &QlBasePaths,
+    // QL import reach, for a bare predicate call (see `QlScope`).
+    ql_scope: &QlScope,
     // The reverse of `bases_by_owner` (see `derived_index`).
     derived_by_base: &HashMap<(String, String), Vec<String>>,
     // The names a Zig `@import("name")` of a package can resolve to in the
@@ -6627,14 +7113,16 @@ fn try_resolve_ref(
     // where name matching bound it to every unrelated `onCreate` in the
     // workspace. Elsewhere a miss, and a class with no recorded bases,
     // keep the name-matching reading below.
-    if let Some(q) = super_qualifier(&r.receiver_hint)
+    if lang == "ql"
+        && let Some(q) = super_qualifier(&r.receiver_hint)
         && caller_qn.and_then(owner_from_qn).is_some()
     {
         // `X.super.m()`: the named base's chain only, even when the
         // base's short name is also the caller's own (`class Container
         // extends Impl::Container`).
         let found = resolve_qualified_super(
-            &lang,
+            lang,
+            caller_file,
             q,
             &r.name,
             graph,
@@ -6643,13 +7131,17 @@ fn try_resolve_ref(
             module_aliases,
         );
         if let Some(cids) = &found {
-            *module_certain = cert.path_even_weak(cids);
+            if cids.len() > fanout_cap && !one_method(graph, cids, fanout_cap) {
+                *capped = cids.len() as u32;
+                return None;
+            }
+            *module_certain = cids.len() == 1 && cert.path_even_weak(cids);
         }
         if found.is_some() || class_record_langs.contains(lang) {
             return found;
         }
     }
-    if is_super_receiver(&r.receiver_hint)
+    if is_super_receiver(lang, &r.receiver_hint)
         && let Some(own) = caller_qn.and_then(owner_from_qn)
     {
         let own = own.split('<').next().unwrap_or(own).trim();
@@ -6673,13 +7165,21 @@ fn try_resolve_ref(
         }
         match bases_by_owner.get(&(lang.to_string(), own.to_string())) {
             Some(b) if !b.is_empty() => {
-                let found = resolve_via_bases(
-                    lang,
-                    own,
-                    &r.name,
-                    by_owner_method,
-                    bases_by_owner,
-                );
+                // QL: an unqualified `super.m()` with two bases declaring
+                // `m` is ambiguous (QL asks for `B.super.m()`); every
+                // declaring base of the nearest level is a candidate.
+                let found = if lang == "ql" {
+                    resolve_via_bases_all(
+                        graph,
+                        lang,
+                        own,
+                        &r.name,
+                        by_owner_method,
+                        bases_by_owner,
+                    )
+                } else {
+                    resolve_via_bases(lang, own, &r.name, by_owner_method, bases_by_owner)
+                };
                 // A C++ member initializer calls a base's constructor or
                 // initializes a data member: a base's same-named method
                 // (`value(nullptr)` beside a base's `value()`) is neither.
@@ -6733,10 +7233,13 @@ fn try_resolve_ref(
                     // The caller's class and the base the chain found are
                     // each the only type of their name.
                     *module_certain = (lang == "ql"
-                        && found
-                            .as_deref()
-                            .is_some_and(|f| f.len() == 1 && cert.path_even_weak(f)))
-                        || (!super_owner_may_be_anonymous(lang)
+                        && found.as_deref().is_some_and(|f| {
+                            f.len() == 1
+                                && cert.owner_name(lang, own)
+                                && cert.path_even_weak(f)
+                        }))
+                        || (lang != "ql"
+                            && !super_owner_may_be_anonymous(lang)
                             && found.as_deref().is_some_and(|f| {
                                 cert.owner_name(lang, own)
                                     && cert.owner(f)
@@ -6762,7 +7265,7 @@ fn try_resolve_ref(
     // base initializer name exactly a base's member: when the chain does
     // not reach one, it is outside the tree, never a same-named member
     // elsewhere.
-    if is_super_receiver(&r.receiver_hint)
+    if is_super_receiver(lang, &r.receiver_hint)
         && (constructor_names(lang).contains(&r.name.as_str())
             || matches!(lang, "ruby" | "cpp"))
     {
@@ -6780,7 +7283,7 @@ fn try_resolve_ref(
     // calls were read as bare names and reached the extension by name.
     if lang == "kotlin"
         && !r.receiver_hint.is_empty()
-        && !is_super_receiver(&r.receiver_hint)
+        && !is_super_receiver(lang, &r.receiver_hint)
         && let Some(cids) = kotlin_extension_in_scope(
             r,
             caller_file,
@@ -7151,7 +7654,7 @@ fn try_resolve_ref(
         // inherits before any static import (see `member_of_calling_class`).
         // Ruby (WS8): a bare `helper` is `self`'s — the class's, a
         // superclass's or an included module's.
-        if matches!(lang, "java" | "csharp" | "ruby")
+        if matches!(lang, "java" | "csharp" | "ruby" | "ql")
             && let Some(caller) = caller_qn
             && let Some(member) = member_of_calling_class(
                 graph,
@@ -7210,6 +7713,45 @@ fn try_resolve_ref(
                 return None;
             }
             return Some(mine);
+        }
+        // QL: a bare `p()` is a classless predicate of a file the
+        // caller's imports reach (see `QlScope`): one declared at the top
+        // of its file, or in a module an `import M::Inner` names. A member
+        // predicate is reached through a receiver or the calling class.
+        if lang == "ql" && !r.dot_call {
+            let inner: Vec<&str> = module_aliases.values().map(String::as_str).collect();
+            let mut cids: Vec<CallableId> = by_simple
+                .get(&(lang.to_string(), r.name.clone()))
+                .map(|v| {
+                    v.iter()
+                        .copied()
+                        .filter(|c| {
+                            graph.callables.get(c).is_some_and(|n| {
+                                n.kind == CallableKind::Function
+                                    && ql_scope.sees(caller_file, n.file)
+                                    && crate::names::split_last_segment(&n.qualified_name)
+                                        .is_some_and(|(path, _)| {
+                                            !path.contains("::") || inner.contains(&path)
+                                        })
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            cids.sort_by_key(|c| c.as_u64());
+            cids.dedup();
+            if cids.is_empty() {
+                return None;
+            }
+            if cids.len() > fanout_cap && !one_method(graph, &cids, fanout_cap) {
+                *capped = cids.len() as u32;
+                return None;
+            }
+            // One predicate, or one file's arity overloads of it (the
+            // count narrows them after this).
+            *module_certain = (cids.len() == 1 || one_method(graph, &cids, fanout_cap))
+                && cert.path(&cids);
+            return Some(cids);
         }
         if let Some(qns) = direct_imports.get(&r.name) {
             let mut cids: Vec<CallableId> = Vec::new();
@@ -7280,6 +7822,16 @@ fn try_resolve_ref(
                         }
                     }
                 }
+            }
+            // QL: same-named classless predicates in several imported
+            // modules (`getAPredecessor` of each language's library) are
+            // one name-matched set, capped like any other.
+            if lang == "ql"
+                && cids.len() > fanout_cap
+                && !one_method(graph, &cids, fanout_cap)
+            {
+                *capped = cids.len() as u32;
+                return None;
             }
             if !cids.is_empty() {
                 return Some(cids);
@@ -8050,6 +8602,7 @@ fn try_resolve_ref(
                             // type; walk that copy's bases, not the union.
                             resolve_qualified_super(
                                 lang,
+                                caller_file,
                                 rh,
                                 &r.name,
                                 graph,
@@ -8102,7 +8655,7 @@ fn try_resolve_ref(
                             // The path already chose one copy, so the
                             // bare-name ancestor test would conflate it
                             // with the other copy's chain.
-                            cert.path_even_weak(&cids)
+                            cids.len() == 1 && cert.path_even_weak(&cids)
                         } else {
                             owner_known(owner)
                                 && cert.owner(&cids)
@@ -8154,7 +8707,7 @@ fn try_resolve_ref(
                                                 &n.qualified_name,
                                             )
                                         })
-                                        .is_some_and(|(p, _)| path_ends_with(&p, rh))
+                                        .is_some_and(|(p, _)| path_ends_with(p, rh))
                                 })
                                 .collect()
                         } else {
