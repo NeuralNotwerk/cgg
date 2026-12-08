@@ -200,7 +200,11 @@ impl CapEvents {
 
 thread_local! {
     // The engine is single-threaded; one run owns its thread from reset to take.
-    static CAP_EVENTS: RefCell<CapRecord> = RefCell::new(CapRecord::default());
+    // The record is boxed: thread-local storage in a dlopen'd module (the
+    // Node and Python extensions) comes from glibc's small static TLS
+    // surplus, and an inline `CapRecord` (hundreds of bytes) made Node fail
+    // to load the module with "cannot allocate memory in static TLS block".
+    static CAP_EVENTS: RefCell<Box<CapRecord>> = RefCell::new(Box::default());
     static CAP_SCOPE: RefCell<CapScope> = RefCell::new(CapScope::default());
     static CAP_SITE: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
 }
@@ -251,7 +255,7 @@ pub(super) fn note(cap: Cap) {
 pub(super) fn take_cap_events() -> CapEvents {
     CAP_SITE.with(|site| site.set((0, 0)));
     CAP_SCOPE.with(|scope| *scope.borrow_mut() = CapScope::default());
-    let record = CAP_EVENTS.with(|events| events.replace(CapRecord::default()));
+    let record = *CAP_EVENTS.with(|events| events.replace(Box::default()));
     CapEvents {
         counts: record.counts,
         callables: record.callables,
