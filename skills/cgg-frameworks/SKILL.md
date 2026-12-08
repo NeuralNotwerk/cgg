@@ -17,7 +17,7 @@ work. Step 4 is the upstream offer, and has rules of its own.
 
 ## Step 0 — read the coverage table first
 
-cgg ships a built-in rule table (about 650 rule ids across 38
+cgg ships a built-in rule table (about 690 rule ids across 39
 languages, test harnesses and agent/MCP tool SDKs
 included), and **tells you which ones it
 recognised in your tree**.
@@ -27,7 +27,7 @@ Run it and read stderr before writing anything:
 cgg ./src
 ```
 
-Real output, from `cgg` 0.13.3 on FlaskBB (a Flask application):
+Real output, from `cgg` 0.17.0 on FlaskBB (a Flask application):
 
 ```text
 framework coverage

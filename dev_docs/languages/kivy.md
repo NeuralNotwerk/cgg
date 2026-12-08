@@ -1,10 +1,12 @@
 # kivy
 
+> Re-checked against 0.17.0 (2026-12-08): no commit since 0.15.1 touches `kivy.rs`; `kv-python` edges below `high` now carry an `uncertain` cause in `-t json` (0.17.0), and `#:import` is listed as file-level only for 0.16.1 scoped imports. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): no commit since 0.13.3 touches `kivy.rs`, `tests/kivy.rs` or the vendored grammar, so every claim and gap stands; the Python `kivy` rule's method count is corrected to 44, the `dynuse` language list is updated, and moved citations are refreshed.
 >
 > Revised 2026-11-25 against cgg 0.13.3: the plugin and linker are unchanged since 0.11.0 (core claims re-run in `lang-docs/kivy/`); added `--externals` reading of `#:import`/`#:include` and a multi-selector rule bug (a `<A,B>` rule after another rule links nothing). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Kivy plugin (`KivyPlugin`, id `"kivy"`, `crates/cgg-lang/src/plugins/kivy.rs`, 1,417 lines) reads Kivy KV markup (`.kv`). It is a markup/host-bridge plugin, not a general-purpose language plugin. Each `on_*` event-binding property (for example `on_release: root.foo()`) becomes a callable node. Every call written inside a binding, or inside another property expression, is recorded as a reference. A dedicated kv→python linker in `cgg-resolve::ffi` (`link_kivy_python`, `crates/cgg-resolve/src/ffi.rs:272`) binds those references onto **Python** methods and emits `Via::Ffi("kv-python")` edges. No crates.io crate exists for the grammar. `tree-sitter-kivy` v0.1.0 (ABI 15, MIT) is vendored under `crates/cgg-lang/vendor/kivy/` (`parser.c` + indent/dedent `scanner.c`) and compiled in `crates/cgg-lang/build.rs:29-38`. The plugin binds the raw `tree_sitter_kivy()` symbol through `LanguageFn` (`kivy.rs:24-28`). One local grammar patch accepts colon-less rule headers (`vendor/kivy/PROVENANCE.md`). There is no `resolver_kind` in the current `LanguagePlugin` trait (grep for `resolver_kind` in `crates/` finds nothing), so this item does not apply. The plugin does not override `signals()`, so every `PluginSignals` flag is false (`crates/cgg-lang/src/lib.rs:269-288`, the trait default at `:300-302`). It is registered at `crates/cgg-lang/src/plugins.rs:130`.
+The Kivy plugin (`KivyPlugin`, id `"kivy"`, `crates/cgg-lang/src/plugins/kivy.rs`, 1,417 lines) reads Kivy KV markup (`.kv`). It is a markup/host-bridge plugin, not a general-purpose language plugin. Each `on_*` event-binding property (for example `on_release: root.foo()`) becomes a callable node. Every call written inside a binding, or inside another property expression, is recorded as a reference. A dedicated kv→python linker in `cgg-resolve::ffi` (`link_kivy_python`, `crates/cgg-resolve/src/ffi.rs:492`) binds those references onto **Python** methods and emits `Via::Ffi("kv-python")` edges. No crates.io crate exists for the grammar. `tree-sitter-kivy` v0.1.0 (ABI 15, MIT) is vendored under `crates/cgg-lang/vendor/kivy/` (`parser.c` + indent/dedent `scanner.c`) and compiled in `crates/cgg-lang/build.rs:33-42`. The plugin binds the raw `tree_sitter_kivy()` symbol through `LanguageFn` (`kivy.rs:24-28`). One local grammar patch accepts colon-less rule headers (`vendor/kivy/PROVENANCE.md`). There is no `resolver_kind` in the current `LanguagePlugin` trait (grep for `resolver_kind` in `crates/` finds nothing), so this item does not apply. The plugin does not override `signals()`, so every `PluginSignals` flag is false (`crates/cgg-lang/src/lib.rs:269-288`, the trait default at `:300-302`). It is registered at `crates/cgg-lang/src/plugins.rs:149`.
 
 ## 01. Detection & parsing
 
@@ -12,8 +14,8 @@ The Kivy plugin (`KivyPlugin`, id `"kivy"`, `crates/cgg-lang/src/plugins/kivy.rs
 - **Shebangs**: none (`kivy.rs:79-81`, returns `&[]`).
 - **Content detection**: none. `cgg-lang/src/detect.rs` has no kivy/kv rule (a grep found nothing).
 - **Grammar**: the vendored `tree-sitter-kivy` (`vendor/kivy/grammar.js`). It has these top-level productions: `directive` (`#:…`), `section`, `comment`, `rule` (`<Sel[,Sel]>[:]`), `widget` (`Name:` + block), `canvas_block` (`canvas`/`canvas.before`/`canvas.after`), and `property` (inline, multiline, `property_block`, empty) (`grammar.js:37-200`). Expressions are a flat sequence of identifiers, punctuation and parenthesized/list/dict expressions, so the grammar has no structured call node (`kivy.rs:5-7`).
-- **Long-line guard**: `max_line_bytes() = Some(32_768)` (`kivy.rs:85-87`). The driver checks the longest line before parsing and skips the file as `SkipReason::LongLine(cap, longest)` (`crates/cgg/src/lib.rs:430-442`). The reason is that the grammar parses in time quadratic in line length. Kivy is the only plugin with a cap (CHANGELOG "Per-language line-length guard"; README:1456-1458). Test: `crates/cgg/tests/kivy.rs::kv_file_with_very_long_line_is_skipped_not_hung`.
-- **Depth guard**: the generic `exceeds_depth(MAX_TREE_DEPTH=4000)` applies → `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:447-452`). It is not Kivy-specific.
+- **Long-line guard**: `max_line_bytes() = Some(32_768)` (`kivy.rs:85-87`). The driver checks the longest line before parsing and skips the file as `SkipReason::LongLine(cap, longest)` (`crates/cgg/src/lib.rs:433-445`). The reason is that the grammar parses in time quadratic in line length. Kivy is the only plugin with a cap (CHANGELOG "Per-language line-length guard"; README:1456-1458). Test: `crates/cgg/tests/kivy.rs::kv_file_with_very_long_line_is_skipped_not_hung`.
+- **Depth guard**: the generic `exceeds_depth(MAX_TREE_DEPTH=4000)` applies → `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:450-455`). It is not Kivy-specific.
 - **Parse-error recovery**: there is no re-parse. Instead the walker uses several layers:
   - It walks `ERROR` nodes' well-formed children and then byte-scans the leftovers into a `kv_suite` def (`kivy.rs:200-207`, `record_anonymous_suite` `:341-394`).
   - A text pass, `harvest_unparsed_rule_calls` (`:694-778`), runs after the AST walk. It finds top-level `<Rule>`/`<Rule@Base>` headers by byte scan (`top_level_kv_rules`, `:627-685`). It re-attributes `root.`/bare calls to that rule and mints `kv_rule` nodes for calls nothing encloses.
@@ -59,8 +61,8 @@ References carry `name`, `receiver_hint` (the dotted chain before the name) and 
 - **`root.m()`**: context = rule class. Fixture `a`: `on_release:8 → MainWidget.save`, high. Test: `extracts_root_method_call_from_rule`.
 - **`self.m()`**: context = the innermost widget class (`:402-404`). `self.parent.save()` has no usable segment, so the context is empty and the linker refused it (fixture `a`: `kv-python: 2 candidates, no owner match`).
 - **`app.m()`**: context `App` (`:405-407`). Fixture `a`: `app.quit_app() → MyApp.quit_app`, high.
-- **`app.root.m()`**: context `app.root`, a sentinel for the widget `App.build()` returns (`kivy_app_context`, `ffi.rs:490-549`). Fixture `a`: `app.root.toggle() → MainWidget.toggle`, high. Tests: `app_root_receiver_is_a_linker_sentinel`, `ffi.rs::app_root_links_to_the_widget_app_build_returns`, `tests/kivy.rs::kv_app_root_resolves_to_build_return_type`.
-- **Field chain `root.helper.go()`**: the context is the last segment, capitalised (`Helper`). It is refined through Python `class_fields` when the field's type is not a `*Property` descriptor (`refine_owner_via_fields`, `ffi.rs:567-605`). Fixture `a`: `→ Helper.go`, high.
+- **`app.root.m()`**: context `app.root`, a sentinel for the widget `App.build()` returns (`kivy_app_context`, `ffi.rs:498-557`). Fixture `a`: `app.root.toggle() → MainWidget.toggle`, high. Tests: `app_root_receiver_is_a_linker_sentinel`, `ffi.rs::app_root_links_to_the_widget_app_build_returns`, `tests/kivy.rs::kv_app_root_resolves_to_build_return_type`.
+- **Field chain `root.helper.go()`**: the context is the last segment, capitalised (`Helper`). It is refined through Python `class_fields` when the field's type is not a `*Property` descriptor (`refine_owner_via_fields`, `ffi.rs:575-613`). Fixture `a`: `→ Helper.go`, high.
 - **Chained calls**: `root.act(root.nested())` records both calls, because the scanner recurses into arguments (`:603-609`). Fixture `b` produced 2 edges.
 - **Ternary / boolean**: `root.a() if c else root.b()` records both calls. Test: `extracts_ternary_with_two_calls`, `nested_ternary_in_play_args_still_extracts_play_and_apply`.
 - **`;`-separated statements**: `root.go(); root.go()` records two sites (fixture `d/c.kv`: two edges).
@@ -79,22 +81,23 @@ References carry `name`, `receiver_hint` (the dotted chain before the name) and 
   - In fixture `a`, `#:import utils kivy.utils` followed by `utils.get_color_from_hex(...)` gave `no-candidate-cross-file`, and the audit placed it in the external bucket.
   - `#:include` is not followed (blind spot, `caps.rs:62`).
 - **`--externals`** (0.12.0+; attribution only, never resolution): `cgg_lang::externals` line-scans `#:import alias module` as a `kv-import` external use and `#:include` as an import (`crates/cgg-lang/src/externals.rs:541`), and the classifier reads KV modules with the Python workspace vocabulary (`crates/cgg-resolve/src/externals.rs:511`). Fixture `lang-docs/kivy/a`: `#:import utils kivy.utils` + `utils.get_color_from_hex(…)` is attributed to `kivy` (third-party, high); the coverage row reads `kivy … kv-import`. Integration row: `crates/cgg/tests/externals.rs:103`.
+- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "`#:import` directives are file-level only".
 - **`FileFacts::packages`, manifest reading**: none.
 - **`heads.rs` external-module refusal / `modules.rs` `not-in-imported-module`**: not applicable. Neither file mentions kivy, and KV refs carry no import table.
-- **Cross-file target**: the kv-python linker considers **only callables whose language is `python`** that share the simple name (`ffi.rs:317-321`). There is no KV→KV linking and no KV→other-language linking.
+- **Cross-file target**: the kv-python linker considers **only callables whose language is `python`** that share the simple name (`ffi.rs:322-326`). There is no KV→KV linking and no KV→other-language linking.
 - KV refs also flow through the generic intra-file/cross-file resolvers, which find nothing (`no-candidate-in-file`). The audit reconciliation leaves those records in the per-file `external_calls`/`unresolved_calls` buckets, in addition to the linker's own records (fixture `a` audit).
 
 ## 05. Type inference & receiver typing
 
 - **Heuristic receiver typing only** (`preferred_owner`, `kivy.rs:397-427`): `root` → rule class, `self` → widget class, `app` → `App`, `app.root` → build-return sentinel, and otherwise the capitalised last non-keyword segment.
-- **Field-type refinement**: Python `class_fields` (`name = Type(...)` / annotations) refine `root.<field>.m()`. `*Property` descriptor types are skipped, and the rule class is preferred over any other class declaring the field (`ffi.rs:283-296`, `:567-605`; CHANGELOG "refine_owner_via_fields resolved to the Kivy descriptor type").
-- **`App.build` return**: the linker reads constructor refs inside `build` of classes whose base's last segment is `App` (case-insensitive). If there are none, it falls back to edges from `build` into `__init__`/constructors (`ffi.rs:490-560`).
+- **Field-type refinement**: Python `class_fields` (`name = Type(...)` / annotations) refine `root.<field>.m()`. `*Property` descriptor types are skipped, and the rule class is preferred over any other class declaring the field (`ffi.rs:288-301`, `:567-605`; CHANGELOG "refine_owner_via_fields resolved to the Kivy descriptor type").
+- **`App.build` return**: the linker reads constructor refs inside `build` of classes whose base's last segment is `App` (case-insensitive). If there are none, it falls back to edges from `build` into `__init__`/constructors (`ffi.rs:498-568`).
 - **None of the following**: `local_types`, `scoped_types`, `declared_type` wrappers/nullability, casts/constructions (`typed_receiver`), closure-parameter typing, `implicit_receiver`, `weak_receiver_type`, return-type maps. The plugin never populates them.
 
 ## 06. Inheritance, dispatch & overloading
 
 - **Base classes**: not recorded. `<Custom@Button+Mixin>` bases are parsed by the grammar (`selector` `base` field, `grammar.js:110-121`), but `kivy.rs` reads only the `name` field (`:155`).
-- **Owner matching**: an exact owner match scores 4, a case-insensitive match scores 3, and for `app.` any class whose name ends in `App` scores 2 (`kivy_owner_score`, `ffi.rs:450-484`). There is **no base-chain walk**, so a KV rule for a subclass that calls a method inherited from a Python base class does not match by owner. If that name has exactly one Python candidate, the name-only fallback binds it; otherwise it is refused. This is inferred from the code, not fixture-verified.
+- **Owner matching**: an exact owner match scores 4, a case-insensitive match scores 3, and for `app.` any class whose name ends in `App` scores 2 (`kivy_owner_score`, `ffi.rs:456-492`). There is **no base-chain walk**, so a KV rule for a subclass that calls a method inherited from a Python base class does not match by owner. If that name has exactly one Python candidate, the name-only fallback binds it; otherwise it is refused. This is inferred from the code, not fixture-verified.
 - **Not applicable**: `super`/`base`, `member_of_calling_class`, `overrides_below`, extension methods, mixins, arity narrowing. Kivy is not in `INHERITANCE_LANGS` or `OVERLOAD_ARITY_LANGS` (no `kivy` string in `dispatch.rs` or `type_hints.rs`).
 
 ## 07. Scoping & shadowing
@@ -112,7 +115,7 @@ References carry `name`, `receiver_hint` (the dotted chain before the name) and 
 
 ## 09. FFI & cross-language links
 
-- **`kv-python` (the plugin's entire reason to exist)**: `link_kivy_python` (`ffi.rs:268-447`), called from `link_ffi` (`ffi.rs:178`). The process for each KV ref:
+- **`kv-python` (the plugin's entire reason to exist)**: `link_kivy_python` (`ffi.rs:492`), called from `link_ffi` (`ffi.rs:182`). The process for each KV ref:
   1. Collect the Python candidates by simple name (`:317-321`).
   2. Find the enclosing KV callable (`:333`), the smallest span (`enclosing_callable`, `:608-625`).
   3. Score each owner (see 06). Ties at the best score are capped by `--fanout-cap` (`:411-423`).
@@ -147,7 +150,7 @@ The rule that serves Kivy applications targets the **Python** side:
 - **None.** No `kind: test` rule names kivy, and the plugin sets no `test_role`.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: does not include kivy.
 - **Test-file gating**: not applicable.
-- On the Python side, the linker's fallback refuses to bind a Python candidate that has a `test_role` (`ffi.rs:380`).
+- On the Python side, the linker's fallback refuses to bind a Python candidate that has a `test_role` (`ffi.rs:386`).
 
 ## 12. Dead-code analysis
 
@@ -160,7 +163,7 @@ The rule that serves Kivy applications targets the **Python** side:
 
 ## 13. Builtins & stdlib tables
 
-- **No `crates/cgg-core/src/stdlib/kivy.txt`**. `stdlib.rs` has only externals-side rows: `STDLIB_LIBRARY_NAMES` (`kivy-builtins`, stdlib.rs:1217) and a mapping of kivy to Python's stdlib names (stdlib.rs:2474).
+- **No `crates/cgg-core/src/stdlib/kivy.txt`**. `stdlib.rs` has only externals-side rows: `STDLIB_LIBRARY_NAMES` (`kivy-builtins`, stdlib.rs:1548) and a mapping of kivy to Python's stdlib names (stdlib.rs:2474).
 - **Plugin-local filter**: `SKIP_CALLEES` (34 names: KV metric helpers `dp`, `sp`, `pt`, `mm`, `cm`, `inch` and colour helpers `rgb`, `rgba`, plus Python builtins). These calls are dropped at extraction (`kivy.rs:32-66`), so they never appear as unresolved or stdlib.
 - **`CAST_INTRINSICS`/`CONSTRUCTING_METHODS`, implicit packages, `rust_types`**: none.
 - **`--include-stdlib`**: no kivy stdlib sites exist.
@@ -170,12 +173,13 @@ The rule that serves Kivy applications targets the **Python** side:
 
 KV edges do not use `CertainCtx`/`OwnerFacts`. Confidence comes from `link_kivy_python`:
 
-- **`high`**: exactly one best candidate with score ≥3, meaning an exact owner match or a case-insensitive match, `App` subclass, or `app.root` build-return (`ffi.rs:424-428`). Fixture `c`: `root.controller.stop() → Controller.stop`, high, through capitalising `controller`. Owner match is by name only, so a same-named class anywhere in the tree scores the same.
+- **`high`**: exactly one best candidate with score ≥3, meaning an exact owner match or a case-insensitive match, `App` subclass, or `app.root` build-return (`ffi.rs:430-434`). Fixture `c`: `root.controller.stop() → Controller.stop`, high, through capitalising `controller`. Owner match is by name only, so a same-named class anywhere in the tree scores the same.
 - **`medium`**: several tied best candidates (≤ fanout cap), score 2 (`app.x()` → an owner ending in `App` that is not a detected App subclass; fixture `c`: `app.helper() → MainApp.helper` medium), or the name-only fallback with a bare head (fixture `a`: `free_fn()` medium; fixture `c`: `only(1)` medium).
-- **`low`**: the name-only fallback with a rooted chain (`root.zzz.bar()`), `ffi.rs:381-385`. Fixture `c`: `root.zzz.bar() → Thing.bar`, low, an unrelated class.
+- **`low`**: the name-only fallback with a rooted chain (`root.zzz.bar()`), `ffi.rs:387-391`. Fixture `c`: `root.zzz.bar() → Thing.bar`, low, an unrelated class.
 - **Questionable medium binding**: `root.only()` bound to the top-level Python function `m.only` at medium (fixture `c`), even though `root.` denotes a method of the rule class.
+- **`uncertain`** (0.17.0): `link_kivy_python` sets it with `cross_file::cause_of` (ffi.rs:655): `candidates` for several tied targets, `name-only` for one. Fixture `docs-fx/c/kivy/unc`: `on_press: free_fn()` → `app.free_fn` and `app.helper()` → `MainApp.helper` are `medium` `name-only`; `root.foo()` → `A.foo` is `high` with none.
 - **Mermaid `?` marker**: applies normally. Fixture `a`: the medium edge `on_release:19 → free_fn` rendered `-->|?ffi|`, and high edges rendered `-->|ffi|`.
-- **`--fanout-cap 0`**: refuses every scored KV binding, because `best.len() > 0` (`ffi.rs:411`). Inferred from the code, not fixture-verified.
+- **`--fanout-cap 0`**: refuses every scored KV binding, because `best.len() > 0` (`ffi.rs:417`). Inferred from the code, not fixture-verified.
 
 ## 15. Dynamic use & reflection
 

@@ -1,16 +1,18 @@
 # graphql
 
+> Re-checked against 0.17.0 (2026-12-08): the plugin is unchanged; GraphQL is NA for the 0.16.1 scoped imports, and cross-file edges now carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged and still extracts no fields or operations, but since 0.15.1 `cgg_lang::graphql_ops` reads operation documents (`.graphql` files and `gql`/`graphql` tags in host code) as client keys, and resolvers are framework entries routed by field coordinate (`Query.city`), so client code links to resolvers (`dispatch`, `low`, resolver `channel`). The SDL is still not linked to either.
 >
 > Revised 2026-11-25 against cgg 0.13.3: re-verified the extraction, resolution and descriptor-link claims by fixture (all still hold), recorded GraphQL's `EXTERNALS_NA` status for `--externals` (0.12.0), and refreshed `cross_file.rs`, `graph.rs`, README and benchmark citations. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The GraphQL plugin (`GraphqlPlugin`, id `"graphql"`, `crates/cgg-lang/src/plugins/graphql.rs`, 235 lines including tests) reads GraphQL **SDL** (schema definition language) only. It uses the crates.io grammar `tree-sitter-graphql` 0.1.0 (`Cargo.toml:126` declares `"0.1"`; `Cargo.lock:1538-1541` resolves 0.1.0; `crates/cgg-lang/Cargo.toml:63`; upstream is `joowani/tree-sitter-graphql`). Nothing is vendored. The plugin is registered at `crates/cgg-lang/src/plugins.rs:166` (module declared at `plugins.rs:19`).
+The GraphQL plugin (`GraphqlPlugin`, id `"graphql"`, `crates/cgg-lang/src/plugins/graphql.rs`, 235 lines including tests) reads GraphQL **SDL** (schema definition language) only. It uses the crates.io grammar `tree-sitter-graphql` 0.1.0 (`Cargo.toml:130` declares `"0.1"`; `Cargo.lock:1564-1565` resolves 0.1.0; `crates/cgg-lang/Cargo.toml:64`; upstream is `joowani/tree-sitter-graphql`). Nothing is vendored. The plugin is registered at `crates/cgg-lang/src/plugins.rs:308` (module declared at `plugins.rs:23`).
 
 The walker is a single pass. Six type-definition node kinds become `DefVariant::FreeFunction` definitions whose qualified name is the bare type name (`graphql.rs:25-33`, `96-126`). Every `named_type` inside such a definition becomes an owner-less bare reference, except the five built-in scalars (`graphql.rs:23`, `128-154`).
 
-- **Resolver kind**: the `LanguagePlugin` trait has no `resolver_kind` method in this tree (`crates/cgg-lang/src/lib.rs:296-326`), so there is none to report. Resolution goes through the generic intra-file linker and then the descriptor-language arm of `cross_file::resolve`: a global by-simple-name match bounded to ≤4 candidates (`crates/cgg-resolve/src/cross_file.rs:5930-5941`).
+- **Resolver kind**: the `LanguagePlugin` trait has no `resolver_kind` method in this tree (`crates/cgg-lang/src/lib.rs:658-727`), so there is none to report. Resolution goes through the generic intra-file linker and then the descriptor-language arm of `cross_file::resolve`: a global by-simple-name match bounded to ≤4 candidates (`crates/cgg-resolve/src/cross_file.rs:7018-7029`).
 - **Descriptor membership**: GraphQL is listed as a descriptor language in `crates/cgg-resolve/src/descriptor.rs:47` and in the dead-code `DESCRIPTOR` class (`crates/cgg-resolve/src/deadcode/caps.rs:41`).
-- **Trait defaults**: the plugin declares no `signals()`, `max_line_bytes()` or `ts_language_for()` override, so all three take the defaults (`lib.rs:304-324`).
+- **Trait defaults**: the plugin declares no `signals()`, `max_line_bytes()` or `ts_language_for()` override, so all three take the defaults (`crates/cgg-lang/src/lib.rs:677-710`).
 
 Fixtures used below live under `<scratch>/parity/graphql/`:
 
@@ -34,7 +36,7 @@ Fixtures used below live under `<scratch>/parity/graphql/`:
   - Fixture `t3`: in `type A { b: B` (missing `}`) followed by `type B { c: C }`, the definition `B` **is lost entirely**. `A` spans lines 1-2, and `A -> C` is emitted, because B's field was attributed to A. `parse_status: error`.
   - Fixture `t4`: the legacy comma form `type D implements X, Y` is a parse error in this grammar. Its `implements_interfaces` rule accepts only `&` (grammar.js:133-137), and comma is an `extra`. Only `D -> X` is emitted; **`Y` is dropped**.
 - **Skip conditions**:
-  - The generic depth gate applies: `cgg_lang::exceeds_depth` against `MAX_TREE_DEPTH = 4000` produces `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:155`, `451-454`).
+  - The generic depth gate applies: `cgg_lang::exceeds_depth` against `MAX_TREE_DEPTH = 4000` produces `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:157`, `451-454`).
   - No `LongLine` cap: `max_line_bytes` is the default `None`.
   - Minified: the 2,000-byte line rule gates only the locals walk, and GraphQL records no locals. Not applicable.
 - **Tests**:
@@ -91,7 +93,7 @@ The only "call" is a type reference: a `named_type` node inside a recorded defin
 
 - **No import forms**: GraphQL SDL has no import statement, so the plugin emits no import records. Grep of `graphql.rs` finds no `imports` push.
   - Tool-specific `# import "x.graphql"` comments (graphql-import) are comments in the grammar and are not read. This follows from the code: comments are extras (grammar.js:4).
-- **Cross-file linking**: global by-simple-name match within the language (`cross_file.rs:5930-5941`, the `"smithy" | "proto" | "graphql" | "openapi" | "asyncapi"` arm).
+- **Cross-file linking**: global by-simple-name match within the language (`cross_file.rs:7018-7029`, the `"smithy" | "proto" | "graphql" | "openapi" | "asyncapi"` arm).
   - At 1–4 same-named candidates, binds every one of them, all at **medium**, with resolver `cross-file:imports`. Fixture `t1`: `Ext -> Person` and `Person -> City` are medium. Fixture `t5`: 4 copies of `P` give 4 medium edges; mermaid draws each as `-->|?|`.
   - At more than 4 candidates, binds nothing. The audit records `candidates-in-other-files {candidates: 5}` in `unresolved_calls`, not `fanout-cap-exceeded` (fixture `t5`).
   - The cap of 4 is hard-coded. `--fanout-cap 0` does not disable this binding: fixture `t5` still emitted 4 edges. This differs from the documented meaning of `--fanout-cap 0` for other languages ("never guess").
@@ -117,6 +119,7 @@ The only "call" is a type reference: a `named_type` node inside a recorded defin
 - Not applicable. The plugin records no `FileFacts::locals` (no `locals` push in `graphql.rs`), and GraphQL has no lexical scopes.
 - Same-file references bind through the intra-file linker at **high**, resolver `intra-file` (fixture `t1`: 15 high intra-file edges). Cross-file binding happens only when no same-file definition exists.
 - No conditional definitions (`DefRecord::conditional` is never set).
+- Scoped imports (0.16.1): not applicable. `SCOPED_IMPORTS_NA` (`crates/cgg/tests/scoped_imports.rs`): "SDL has no import mechanism".
 
 ## 08. Macros, preprocessor & codegen
 
@@ -128,11 +131,11 @@ The only "call" is a type reference: a `named_type` node inside a recorded defin
 ## 09. FFI & cross-language links
 
 - **`ffi::link_ffi`**: not applicable to GraphQL (grep of `crates/cgg-resolve/src/ffi.rs` for `graphql` finds nothing).
-- **`descriptor::link_descriptors`**: GraphQL is in `DESCRIPTOR_LANGUAGES` (`descriptor.rs:~60` at 0.15.1) with family `"graphql"` (`descriptor.rs:53`). **In practice it can never fire for GraphQL.**
+- **`descriptor::link_descriptors`**: GraphQL is in `DESCRIPTOR_LANGUAGES` (`descriptor.rs:~60` at 0.15.1) with family `"graphql"` (`descriptor.rs:60`). **In practice it can never fire for GraphQL.**
   - An operation must have an owner: `owner_from_qn(&op.qualified_name)` must return `Some` (`descriptor.rs:105-107`).
   - Every GraphQL qualified name is a bare type name with no owner (`graphql.rs:111-113`), and fields are not extracted at all.
   - Fixture `t2`: an SDL `type Query { city: City }` next to Go `func (r *queryResolver) City(...)`, Go `QueryResolver.Query` and TS `class CityResolver { city() }` produced only `Query -> City`. There is no `Via::Descriptor` edge.
-  - `crates/cgg-core/src/graph.rs:94` documents `Via::Descriptor` as linking "a GraphQL field to its resolver", and README:1063-1064 lists GraphQL under descriptor linking. Both describe behaviour the GraphQL plugin cannot produce today.
+  - `crates/cgg-core/src/graph.rs:149` documents `Via::Descriptor` as linking "a GraphQL field to its resolver", and README:1063-1064 lists GraphQL under descriptor linking. Both describe behaviour the GraphQL plugin cannot produce today.
 - **Markup code-behind**: not applicable.
 - **Host-language GraphQL frameworks** are covered on the host side (see 10). There is still no SDL → resolver edge: nothing links a Rust `#[Object] impl Query { fn city }` or an Apollo resolver map to the SDL `Query` type.
 - **Client operations → resolvers** (0.15.1, `cgg_lang::graphql_ops`, `frameworks::graphql`): an operation document (a `gql`/`graphql` tag or call, a module-level operation string, a `.graphql` named operation used through a generated name such as `useXQuery`/`XDocument`) yields its root fields as `Query.f`/`Mutation.f`/`Subscription.f` keys, and each use links to the resolver entry routed by that coordinate (`KeyMatch::FieldName`; `dispatch`, `low`, resolver `channel`). Fixture (0.15.1): `<framework-entry>::network::graphql-resolvers::Query.city -> handler_at_2`, and `CityView -> handler_at_2` (`dispatch:graphql`).
@@ -144,11 +147,11 @@ No `RuleSpec` in `crates/cgg-core/src/frameworks/rules.rs` has `language: "graph
 GraphQL-server rules that exist for **host** languages, for the comparison pass:
 
 - **`async-graphql`** (rust, kind `Network`):
-  - detect: `async_graphql` (`rules.rs:9251-9266`);
-  - container attributes `Object`, `ComplexObject`, `Subscription`, `MergedObject` and `Interface` root every member of the impl (`rules.rs:11777-11783`, `container_attributes_for`).
+  - detect: `async_graphql` (`rules.rs:9279-9294`);
+  - container attributes `Object`, `ComplexObject`, `Subscription`, `MergedObject` and `Interface` root every member of the impl (`rules.rs:11805-11811`, `container_attributes_for`).
 - **`juniper`** (rust, `Network`):
-  - detect: `juniper` (`rules.rs:9268-9284`);
-  - container attributes `graphql_object`, `graphql_subscription` and `graphql_interface` (`rules.rs:11784-11788`).
+  - detect: `juniper` (`rules.rs:9296-9312`);
+  - container attributes `graphql_object`, `graphql_subscription` and `graphql_interface` (`rules.rs:11812-11816`).
 - **`graphql-yoga`** and **`apollo-server`** (typescript and javascript, `Network`): detection rules; their gap texts (rules.rs:~17447-17514 at 0.15.1) now say resolver maps are entered by `graphql-resolvers`, routed `Query.user`.
 - **Since 0.15.1**, host rules route resolvers by field coordinate: `graphql-resolvers` (JS/TS resolver maps), `type-graphql` and `nestjs-graphql` (TS), `gqlgen` (Go), `graphene` and `strawberry` (Python), `dgs` and `spring-graphql` (Java/Kotlin), `hotchocolate` (C#) and `graphql-ruby` (`frameworks::graphql::entries`/`key_routes`).
 
@@ -162,7 +165,7 @@ None of the following applies to graphql: `member_sources_for`, `signature_metho
 ## 12. Dead-code analysis
 
 - **Language class `Descriptor`** (`caps.rs:38-41`, `163-164`). Every dead-code finding for a descriptor language is withheld with `SuppressionReason::DescriptorLanguage` (`crates/cgg-resolve/src/deadcode/mod.rs:806-809`), and the finding carries `Evidence::LanguageIsDescriptor` (`mod.rs:926`).
-  - Test: `descriptor_language_findings_are_withheld_with_a_count` (`mod.rs:2017`, with an openapi node).
+  - Test: `descriptor_language_findings_are_withheld_with_a_count` (`deadcode/mod.rs:2209`, with an openapi node).
   - Fixture `t1` `--dead-code`: `graphql never-referenced 5 withheld (descriptor language)` and `reachable-only-from-dead-code 10 withheld`, with 0 findings shown.
   - The capability row is `class: descriptor`, with visibility/attributes/value_references/dispatch/exports/test_tagging all `none`, `max_confidence: medium`, 0 roots and `root_rules_active: []`.
 - **Roots**: none. No public/exported concept and no framework or test roots. `schema { query: Query }` is not treated as a root (see 03).
@@ -180,8 +183,9 @@ None of the following applies to graphql: `member_sources_for`, `signature_metho
 ## 14. Confidence & certainty
 
 - **high**: a same-file type reference bound by the intra-file linker (fixture `t1`: 15 high edges, resolver `intra-file`). Self-references are high too.
-- **medium**: every cross-file reference, even with exactly one candidate. Fixture `t1`: `Ext -> Person` (one `Person` in the tree) is medium with resolver `cross-file:imports`. The descriptor arm returns the candidate set without setting `module_certain` (`cross_file.rs:5930-5941`), so `CertainCtx`/`OwnerFacts` never lift it.
+- **medium**: every cross-file reference, even with exactly one candidate. Fixture `t1`: `Ext -> Person` (one `Person` in the tree) is medium with resolver `cross-file:imports`. The descriptor arm returns the candidate set without setting `module_certain` (`cross_file.rs:7018-7029`), so `CertainCtx`/`OwnerFacts` never lift it.
 - **low**: would be `Via::Descriptor` edges (`descriptor.rs:141`), but those never occur for GraphQL (see 09).
+- **`uncertain`**: Since 0.17.0 a `medium`/`low` edge in `-t json` carries an `uncertain` cause (`Uncertainty`, `crates/cgg-core/src/graph.rs:68`). For GraphQL a cross-file reference is `name-only` with one candidate and `candidates` with several (fixture `docs-fx/d/desc`: `Post -> User` over `s.graphql` and `u2.graphql`); the client → resolver `channel` links carry none.
 - **Mermaid `?` marker**: present on every cross-file edge (fixture `t5`: `N4 -->|?| N0`).
 
 ## 15. Dynamic use & reflection
@@ -191,7 +195,7 @@ None of the following applies to graphql: `member_sources_for`, `signature_metho
 
 ## 16. Known gaps & limitations
 
-- **Descriptor link is structurally dead for GraphQL**: there are no field nodes and no owners, so `link_descriptors` never produces an SDL → resolver edge (`descriptor.rs:105-107`; fixture `t2`). This contradicts `graph.rs:94` ("a GraphQL field to its resolver") and README:1063-1064.
+- **Descriptor link is structurally dead for GraphQL**: there are no field nodes and no owners, so `link_descriptors` never produces an SDL → resolver edge (`descriptor.rs:121`; fixture `t2`). This contradicts `graph.rs:149` ("a GraphQL field to its resolver") and README:1063-1064.
 - **SDL fields are not callables** (partly addressed in 0.15.1): resolvers are routed by field coordinate (`Query.city`) as framework entries on the host side (`graphql-resolvers`, gqlgen, DGS, …), but the SDL type is not linked to them and per-field liveness in the schema is impossible.
 - **Type-system extensions are ignored**: references inside `extend type/interface/union/input/enum/schema` are lost (fixture `t1`: no `City -> Person`). This matters for federated and modular schemas, which use `extend` heavily.
 - **`schema { ... }` root operation types are not references**, and directive definitions and applications are not modelled (fixture `t1`).

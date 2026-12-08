@@ -7,9 +7,9 @@ description: Use the `cgg` call-graph CLI to map function-level call relationshi
 
 `cgg` is an offline, language-agnostic CLI that turns source code into
 a mermaid call graph in milliseconds. A typical library or service
-finishes in well under a second (cgg's own `crates/`: 170 files
-analyzed, ~0.5 s); a large application takes a few seconds (NetBox:
-1,273 analyzed files, ~3.3 s). A really big tree — the Flutter SDK, say
+finishes in about a second (cgg's own `crates/`: 285 files
+analyzed, ~0.9 s); a large application takes a few seconds (NetBox:
+1,713 analyzed files, ~4.3 s). A really big tree — the Flutter SDK, say
 — runs for many minutes, so scope with a path argument rather than
 pointing it at a monorepo root. Output is plain text designed for
 direct injection into a prompt, so use it to reason about call
@@ -45,7 +45,7 @@ skill walks through it):
 ```bash
 # prebuilt, no toolchain: linux-x86_64, linux-aarch64, macos-arm64, windows-x64
 gh release download -R NeuralNotwerk/cgg -p '*linux-x86_64.tar.gz'
-# anything else compiles 45 tree-sitter grammars (Rust >= 1.85 + a C compiler):
+# anything else compiles 48 tree-sitter grammars (Rust >= 1.85 + a C compiler):
 cargo install cgg --locked
 ```
 
@@ -109,6 +109,22 @@ event in the audit sidecar — **read that line before reporting the
 result as complete**, because a capped path set looks exactly like a
 full one.
 
+### "How does A reach B?" (one call chain)
+
+```bash
+cgg . --path-from 'handle_request$' --path-to 'write_row$' -o /tmp/cgg.mmd
+```
+
+Keeps one shortest call path from the first callable to the second,
+one real call site per hop, in path order; stderr reports the weakest
+hop's confidence. Each selector must name one qualified name (several
+different matches is an error that lists them). The direction is real,
+reference edges are not walked, and it conflicts with `--filter`, `-n`,
+`--max-paths` and `--since`; `--exclude-*` applies first, so the path
+routes around what you exclude. No path means an empty graph and a
+stderr note that there is no path *in this graph* — not proof that
+none exists at run time.
+
 ### Module / namespace overview
 
 ```bash
@@ -158,7 +174,7 @@ cgg --from-graph /tmp/graph.json --filter 'submit' -n 2
 
 Parsing dominates the wall clock and there is no cache, so a saved
 `-t json` graph is how you ask five questions for the price of one.
-On this repo: ~0.7 s to analyze, ~0.1 s per replay. `--filter`,
+On this repo: ~0.9 s to analyze, ~0.1 s per replay. `--filter`,
 `-n`, `--exclude-*` and `--rollup` all apply to the loaded document
 and give byte-identical output to running them against the tree.
 
@@ -385,10 +401,11 @@ input through prompt injection).
 1. **Reachability is not data flow.** "Reachable from a `network` entry"
    means control can get there. It does *not* mean attacker-controlled
    data does — cgg does no taint tracking. Use it to bound where to
-   look, never to conclude something is exploitable. For Python, the
-   separate `cgg-taint-trace` binary traces sources to sinks over a saved
-   graph (`cgg . -t json -o g.json && cgg-taint-trace g.json --source …
-   --sink …`); its report lists its own limits.
+   look, never to conclude something is exploitable. For Python,
+   JavaScript and TypeScript, the separate `cgg-taint-trace` binary
+   traces sources to sinks over a saved graph (`cgg . -t json -o g.json
+   && cgg-taint-trace g.json --source … --sink …`, or `--rules FILE` for
+   a JSON rule and model catalog); its report lists its own limits.
 2. **Coverage is partial.** Every run prints a coverage table on stderr
    naming which frameworks were recognised and which were *seen and not
    enumerated*. Read it before reporting a count. "3 network entries" on
@@ -433,9 +450,9 @@ It looks like this:
 ```text
 cgg::read_file
   LIVE (call path) — proof: 3 hop(s) from cgg::analyze [ExportedApi]
-   └→ cgg::analyze_hosted                          ./crates/cgg/src/lib.rs:181  direct / High
-   └→ cgg::analyze_in_pool                         ./crates/cgg/src/lib.rs:206  direct / High
-   └→ cgg::read_file                               ./crates/cgg/src/lib.rs:2463  direct / High
+   └→ cgg::analyze_hosted                          ./crates/cgg/src/lib.rs:183  direct / High
+   └→ cgg::analyze_in_pool                         ./crates/cgg/src/lib.rs:208  direct / High
+   └→ cgg::read_file                               ./crates/cgg/src/lib.rs:3420  direct / High
   weakest hop: High
 ```
 
@@ -508,13 +525,18 @@ graph than reducing scope.
 ## Reading the output
 
 A mermaid flowchart from cgg looks like this (real output of
-`cgg ./crates --filter 'cgg::read_file$' -n 1` on cgg's own tree):
+`cgg ./crates --filter 'cgg::lombok_configs$' -n 1` on cgg's own tree):
 
 ```text
 flowchart LR
   N0["cgg::analyze_in_pool"]
-  N1["cgg::read_file"]
+  N1["cgg::lombok_configs"]
+  N2["cgg::read_file"]
+  N3["cgg_lang::lombok::parse"]
   N0 --> N1
+  N0 --> N2
+  N1 --> N2
+  N1 --> N3
 ```
 
 Mermaid node ids (`N0`) are ordinals — the node's position in the graph,
@@ -524,7 +546,7 @@ callable renumbers everything after it. Quote the **labels** to the
 user, never the ids. Numbering is the mermaid default because the id
 repeats on every edge that touches its node, and a ten-character hash
 there costs context-window tokens for nothing — on cgg's own whole tree
-numbering cuts the mermaid from 727 KB to 553 KB, about a quarter fewer
+numbering cuts the mermaid from 1,089 KB to 829 KB, about a quarter fewer
 bytes and more than that in tokens.
 
 `--node-ids hash` swaps them for the graph's real ids
@@ -544,8 +566,8 @@ signatures are not affected.
 
 Note that only the *hash* form has that ambiguity. Numbered ids are
 unique by construction, so two callables that share a qualified name —
-overloads, or same-named helpers in different files (188 callables under
-45 shared names on cgg's own tree) — always get separate nodes. That is
+overloads, or same-named helpers in different files (280 callables under
+82 shared names on cgg's own tree) — always get separate nodes. That is
 why the qualified name is never itself the id.
 
 Each node is a callable, labeled with its fully-qualified name. Each
@@ -563,7 +585,7 @@ is used when the count is 1. When an edge also carries a `Via` tag the
 label slot holds both, space-separated: `-->|std 9x|`, `-->|ref 10x|`.
 JSON and GraphML still emit one edge per call site so programmatic
 consumers don't lose call-frequency information — `cgg ./crates
---filter 'cgg::analyze_in_pool$' -n 1` draws 142 mermaid arrows for 223
+--filter 'cgg::analyze_in_pool$' -n 1` draws 270 mermaid arrows for 395
 JSON edges. JSON carries
 `site_line`/`site_byte` on each edge (the file is the caller's, via
 `callables[src].file`). GraphML does not, unless you pass
@@ -622,9 +644,9 @@ silently guessing.
 
 ## Performance and limits
 
-- Most projects finish in under a second (cgg's own `crates/`: 170
-  files analyzed, ~0.5 s); a large application takes a few seconds
-  (NetBox: 2,650 files discovered, 1,273 analyzed, ~3.3 s). Don't
+- Most projects finish in about a second (cgg's own `crates/`: 285
+  files analyzed, ~0.9 s); a large application takes a few seconds
+  (NetBox: 2,757 files discovered, 1,713 analyzed, ~4.3 s). Don't
   pre-optimize; just run it. On a very large tree, narrow the *path*
   you point it at — that is the only lever that matters, and
   `--filter` is not it (filtering happens after the whole tree is

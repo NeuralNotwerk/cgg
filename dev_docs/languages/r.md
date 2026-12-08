@@ -1,28 +1,30 @@
 # r
 
+> Re-checked against 0.17.0 (2026-12-08): no R plugin change; R is NA for the 0.16.1 scoped imports, and since 0.17.0 `-t json` edges below `high` carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): `.Rmd`/`.rmd`/`.qmd` are R and only their R chunks are parsed, `tar_source()` imports expand to the scripts under a directory, a `targets` rule exists (all 0.14.0), and a non-base `pkg::f` binds at `medium`, not `high`. Revised 2026-11-25 against cgg 0.13.3: R now has a locals table (parameters, function-body assignments and `for` variables shadow functions), `source()` binds the copy in the file it names (several matching files bind at `medium`), `test-*.R`/`test_*.R` are test files by name, `pkg::f` with a base package (`stats::median`) is screened as stdlib, and shebang matching is by interpreter name. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The R plugin (`RPlugin`, `crates/cgg-lang/src/plugins/r.rs`, 255 lines including 3 inline tests) parses R scripts with the crates.io grammar `tree-sitter-r` (workspace pin `"1.2"` at Cargo.toml:105, resolved to 1.2.0 in Cargo.lock:1715-1716; `tree_sitter_r::LANGUAGE`, r.rs:21-23). Nothing is vendored. It is registered 22nd in `plugins::register_all` (plugins.rs:145).
+The R plugin (`RPlugin`, `crates/cgg-lang/src/plugins/r.rs`, 512 lines at 0.17.0, inline tests included) parses R scripts with the crates.io grammar `tree-sitter-r` (workspace pin `"1.2"` at Cargo.toml:110, resolved to 1.2.0 in Cargo.lock:1731-1732; `tree_sitter_r::LANGUAGE`, r.rs:21-23). Nothing is vendored. It is registered 23rd in `plugins::register_all` (plugins.rs:287).
 
-A single recursive `RWalker` (r.rs:43-199) does three things:
+A single recursive `RWalker` (r.rs:43-201) does three things:
 
 - It records a `binary_operator` or `equals_assignment` whose left side is an `identifier` and whose right side is a `function_definition` as a `FreeFunction` (r.rs:83-118).
-- It records every `call` whose function text is not in a hard-coded builtin skip list as a `RefRecord`. The receiver is split on the last `$` or `::` (r.rs:120-198).
-- It records `library(x)`, `require(x)` and `source("f")` as `ImportRecord`s of kind `"import"` or `"source"` (r.rs:128-151).
+- It records every `call` whose function text is not in a hard-coded builtin skip list as a `RefRecord`. The receiver is split on the last `$` or `::` (r.rs:120-200).
+- It records `library(x)`, `require(x)` and `source("f")` as `ImportRecord`s of kind `"import"` or `"source"` (r.rs:128-152).
 
 What the plugin does not do:
 
-- It does not override `signals()`, so every optional dead-code signal is false (lib.rs:304-306): no visibility, attributes, exports, test_defs, value_refs, dyn_uses, unreachable or impls.
+- It does not override `signals()`, so every optional dead-code signal is false (lib.rs:694-709): no visibility, attributes, exports, test_defs, value_refs, dyn_uses, unreachable or impls.
 - It does not override `resolver_kind`, `max_line_bytes` or `ts_language_for`.
 - It ignores `ExtractCtx` (`_ctx`, r.rs:27).
 - Its locals are collected outside the plugin, by `locals::collect_r` (`crates/cgg-lang/src/locals.rs:1416`; see §07).
 
 Resolution uses the generic pipeline. R appears by name in only two resolver places:
 
-- the `"import"` arm of the cross-file import table (cross_file.rs:1679-1736, `"r"` at :1688);
+- the `"import"` arm of the cross-file import table (cross_file.rs:1959 ff., `"r"` at :1968);
 - the `SCRIPT_DRIVEN` dead-code class list (cgg-resolve/src/deadcode/caps.rs:27-36).
 
-R's `"source"` imports share the Bash `"source"` arm (cross_file.rs:1829-1844, include budget 4).
+R's `"source"` imports share the Bash `"source"` arm (cross_file.rs:2169-2185, include budget 4).
 
 Fixtures cited below live under `<scratch>/parity/r/` (f1 … f15, plus `g*` import-form probes). Each was run with `target/release/cgg` 0.11.0 using `-t json -o out.json`. The results were dumped with `show.py` (graph) and `aud.py` (audit sidecar) in the same directory.
 
@@ -48,7 +50,7 @@ Fixtures cited below live under `<scratch>/parity/r/` (f1 … f15, plus `g*` imp
 - **Grammar**: one grammar, no dialects, no `ts_language_for` override.
 - **Re-parse/fallback**: none. A file with syntax errors is extracted as-is. (`.Rmd`/`.qmd` are parsed from the chunk-only rewrite above.)
 - **Depth skip**: `MAX_TREE_DEPTH` (4,000) and `SkipReason::TooDeep` are shared by every language (CLAUDE.md, cgg/src/lib.rs). There is no R-specific handling.
-- **Minified / long-line handling**: `max_line_bytes` is not overridden (default `None`, lib.rs:313-315). The shared locals rule skips locals collection in a file with any line over 2,000 bytes.
+- **Minified / long-line handling**: `max_line_bytes` is not overridden (default `None`, `crates/cgg-lang/src/lib.rs:686-688`). The shared locals rule skips locals collection in a file with any line over 2,000 bytes.
 
 ## 02. Callables extracted
 
@@ -62,7 +64,7 @@ There is **no owner, module, package or file component** in the qualified name.
 
 Supported shapes:
 
-- **Left assignment** `plain <- function(x) { … }` → `plain` (f1 L1). Test `function_definitions` (r.rs:221-228).
+- **Left assignment** `plain <- function(x) { … }` → `plain` (f1 L1). Test `function_definitions` (r.rs:408).
 - **Equals assignment** `eq_assign = function(y) { … }` → `eq_assign` (f1 L2). This is the `equals_assignment` node kind (r.rs:55).
 - **Super-assignment** `super_assign <<- function() …` → `super_assign` (f1 L5).
 - **R 4.1 lambda shorthand** `lambda_short <- \(x) x + 1` → `lambda_short` (f1 L6). The grammar gives `\(x)` the `function_definition` kind.
@@ -93,25 +95,25 @@ Not supported (no callable produced):
 Each `call` node produces one `RefRecord` with:
 
 - `name` = the part after the last `$` or `::`, or else the whole function text;
-- `receiver_hint` = the part before it (r.rs:184-190).
+- `receiver_hint` = the part before it (r.rs:186-192).
 
-No `arity`, `arg_type`, `path_receiver`, `typed_receiver`, `value_ref`, `paren_less` or `invocant` flag is ever set (r.rs:191-197 uses `..Default::default()`).
+No `arity`, `arg_type`, `path_receiver`, `typed_receiver`, `value_ref`, `paren_less` or `invocant` flag is ever set (r.rs:193-199 uses `..Default::default()`).
 
 Supported shapes:
 
-- **Bare call** `helper(x)` → name `helper` (f1 L1, edge `plain -> helper` high intra-file). Test `calls_captured` (r.rs:245-254).
-- **Namespace call** `dplyr::filter(df)` → name `filter`, receiver `dplyr` (r.rs:186-187; test `calls_captured`).
+- **Bare call** `helper(x)` → name `helper` (f1 L1, edge `plain -> helper` high intra-file). Test `calls_captured` (r.rs:503).
+- **Namespace call** `dplyr::filter(df)` → name `filter`, receiver `dplyr` (r.rs:188-189; test `calls_captured`).
   - It is not flagged `path_receiver`, so it is treated as an ordinary receiver call. Consequences are in §04.
-- **Internal namespace call** `pkg:::internal_fn()` → name `internal_fn`, receiver `pkg:` (a stray colon remains, because the split is `rfind("::")`; r.rs:186). f1 L34 → `external_calls internal_fn`.
+- **Internal namespace call** `pkg:::internal_fn()` → name `internal_fn`, receiver `pkg:` (a stray colon remains, because the split is `rfind("::")`; r.rs:188). f1 L34 → `external_calls internal_fn`.
 - **`$` member call** `obj$method()` → name `method`, receiver `obj` (f1 L32). A chained `x$y$target()` → name `target`, receiver `x$y` (f9b).
 - **Calls inside pipes**:
   - `plain(1) |> helper()` (f1 L35): both `plain` and `helper` are recorded.
   - `1 %>% helper()` (f1 L36): `helper` is recorded.
 
   The pipe's implicit first argument is not modelled. That matters only for arity, which R does not record anyway.
-- **Calls nested in arguments** are recorded (walk_children after `record_call`, r.rs:61-64). For example, `suppressPackageStartupMessages(library(x))` records the outer call and treats the inner `library` as an import (`g*` probe: edge produced).
+- **Calls nested in arguments** are recorded (walk_children after `record_call`, r.rs:126). For example, `suppressPackageStartupMessages(library(x))` records the outer call and treats the inner `library` as an import (`g*` probe: edge produced).
 - **Call of a call** `match.fun("helper")(1)` → the function field is itself a call, so the recorded name is the literal text `match.fun("helper")` (f1 L31, `stdlib_calls match.fun("helper")`). `get("helper")(1)` gives the name `get("helper")` (f1 L38, external).
-- **Builtin skip list**: `print`, `cat`, `paste`, `paste0`, `c`, `list`, `data.frame`, `matrix`, `vector`, `length`, `nrow`, `ncol`, `names`, `class`, `is.null`, `is.na`, `return`, `stop`, `warning`, `message`, plus control keywords (r.rs:152-183). These are never recorded at all: not as stdlib, and not under `--include-stdlib` (f14: `print(x)` produces no `<stdlib>` node).
+- **Builtin skip list**: `print`, `cat`, `paste`, `paste0`, `c`, `list`, `data.frame`, `matrix`, `vector`, `length`, `nrow`, `ncol`, `names`, `class`, `is.null`, `is.na`, `return`, `stop`, `warning`, `message`, plus control keywords (r.rs:153-185). These are never recorded at all: not as stdlib, and not under `--include-stdlib` (f14: `print(x)` produces no `<stdlib>` node).
 
 Not supported:
 
@@ -124,18 +126,18 @@ Not supported:
 
 ## 04. Imports & module resolution
 
-Import forms recognised (r.rs:128-151). The recorded path is the first argument's value text with surrounding `"`/`'` trimmed.
+Import forms recognised (r.rs:128-152). The recorded path is the first argument's value text with surrounding `"`/`'` trimmed.
 
-- **`library(pkg)` / `library("pkg")`** → kind `"import"`, path `pkg`. Test `library_is_import` (r.rs:230-243). `library("x", character.only = TRUE)` records `x` (`g*` probe: edge produced).
+- **`library(pkg)` / `library("pkg")`** → kind `"import"`, path `pkg`. Test `library_is_import` (r.rs:417). `library("x", character.only = TRUE)` records `x` (`g*` probe: edge produced).
 - **`require(pkg)`** → kind `"import"` (r.rs:129; `g*` probe: edge produced).
 - **`source("file.R")`** → kind `"source"`, path `file.R` (test `library_is_import`). The resolver handles it like a C `#include`:
-  - Since 0.11.1 (WS19) a call binds the copy in the file the `source()` names, never whichever same-named copy was indexed last (`included_copies`, `crates/cgg-resolve/src/cross_file.rs:8485`). Fixture (2026-11-25, `lang-docs/r/b`): `source("b.R")` with `tg` defined in both `b.R` and `z/b.R` binds `./b.R`'s `tg` at `high`.
-  - A path several files share expands to each at `medium` (`uncertain_includes`; `import_binding_certain`, `cross_file.rs:8451`). Fixture `lang-docs/r/a`: `source("helper.R")` with only `x/helper.R` and `y/helper.R` binds `hh()` to both at `medium`.
+  - Since 0.11.1 (WS19) a call binds the copy in the file the `source()` names, never whichever same-named copy was indexed last (`included_copies`, `crates/cgg-resolve/src/cross_file.rs:9713`). Fixture (2026-11-25, `lang-docs/r/b`): `source("b.R")` with `tg` defined in both `b.R` and `z/b.R` binds `./b.R`'s `tg` at `high`.
+  - A path several files share expands to each at `medium` (`uncertain_includes`; `import_binding_certain`, `cross_file.rs:9770`). Fixture `lang-docs/r/a`: `source("helper.R")` with only `x/helper.R` and `y/helper.R` binds `hh()` to both at `medium`.
   - f2: `source("R/util.R")` makes `util_fn` bind at **high**.
   - f2: `R/util.R`'s own `source("../sub/deep.R")` binds `deep_fn` at high from `util.R`.
   - f2: from `main.R`, a function in the twice-removed file (`fn_in_sub`) bound only at **medium** through the step-1d by-name fallback, not through the source closure. The relative path is not re-anchored at the intermediate file; this is observed behaviour, and the mechanism was not traced (unverified).
 - **`tar_source()`** (targets) / `targets::tar_source()` → `kind:"source-dir"` per directory (default `R`), expanded after extraction (`cgg_lang::plugins::r::expand_source_dirs`, run in `analyze_in_pool`) into one `source` import per `.R` script under it (since 0.14.0).
-- **What `"import"` records do in resolution**: cross_file.rs:1679-1736 inserts `module_aliases[pkg] = pkg`. Their practical effect is to open the step-1d `has_imports` gate (cross_file.rs:6015-6052). With that gate open, an unresolved bare call binds by simple name to any workspace definition with ≤3 candidates whose name is not in `stdlib/r.txt`, at medium:
+- **What `"import"` records do in resolution**: cross_file.rs:1959 ff. inserts `module_aliases[pkg] = pkg`. Their practical effect is to open the step-1d `has_imports` gate (cross_file.rs:8136-8176). With that gate open, an unresolved bare call binds by simple name to any workspace definition with ≤3 candidates whose name is not in `stdlib/r.txt`, at medium:
   - f8b: an unrelated `library(foo)` makes `target()` bind to `b.R` at medium.
   - f8: the same file with **no** import leaves `target()` unresolved (`candidates-in-other-files`, 1 candidate).
 
@@ -162,7 +164,7 @@ Other import handling:
 
 ## 05. Type inference & receiver typing
 
-- **Not applicable / none.** The plugin records no `local_types`, `class_fields`, `scoped_types`, return types, casts or constructions. No R code path exists in `type_hints.rs`: the only `"r"` strings there are test variable names (type_hints.rs:2883, 3033, 3693 belong to Rust/Go tests).
+- **Not applicable / none.** The plugin records no `local_types`, `class_fields`, `scoped_types`, return types, casts or constructions. No R code path exists in `type_hints.rs`: the only `"r"` strings there are test variable names (type_hints.rs:3124, 3274, 3934 belong to Rust/Go tests).
 - **`$` receivers are untyped**: `obj$target()` duck-fans out by name across files at medium:
   - f9 `caller -> target` medium;
   - f3 `x$greet()` → `greet` medium.
@@ -194,11 +196,12 @@ Other import handling:
   - `caller <- function(target) target()` with `source("b.R")` is `shadowed-by-local` (it bound `b.R`'s `target` at `high` in 0.11.0, f8c);
   - `for (target in 1:3) target()` is `shadowed-by-local`;
   - `function(tg = NULL) tg()` is `shadowed-by-local`, while `function(tg = TRUE) tg()`, `tg <- tg(); tg()` and `assign("tg", 1); tg()` still bind `b.R`'s `tg`.
-- **Lexical narrowing of nested definitions: not applied.** R is not in `lexically_scoped` (intra_file.rs:119-135).
+- **Lexical narrowing of nested definitions: not applied.** R is not in `lexically_scoped` (intra_file.rs:145).
   - f7: `calls_inner <- function() inner()` binds at **high** to the `inner` nested inside `outer1`, which is not visible from `calls_inner` in R (false edge).
   - Two nested `inner`s in different files each bind within their own file (f7 `outer2 -> inner`) only because they are in different files.
 - **Nested redefinition**: in 0.11.0, f15 `use2 <- function() { dup <- function() 3; dup() }` was `ambiguous-in-file`. Since WS27 a local function binds its own definition: fixture `lang-docs/r/a` `c2 <- function() { target <- function() 2; target() }` binds `c2 -> target` (the nested one) at `high`.
 - **Positional shadowing**: none.
+- **Scoped imports (0.16.1)**: not applicable. `SCOPED_IMPORTS_NA` (`crates/cgg/tests/scoped_imports.rs`): "`library()` and `source()` attach to the global environment at run time".
 - **Conditional definitions**: both branches are kept as separate nodes (f1 `condf` ×2). There is no `DefRecord::conditional` marking. A call to `condf()` would be `ambiguous-in-file`, inferred from f15 (unverified for this exact shape).
 
 ## 08. Macros, preprocessor & codegen
@@ -221,7 +224,7 @@ Other import handling:
 
 ## 10. Frameworks & entry points
 
-Six rules in the `SPECS` table name `language: "r"` (rules.rs:12900-13030 at 0.15.1). Detection is **repository-wide**: a `library()`/`require()` import of a `detect` package in *any* R file activates the rule for every R file.
+Six rules in the `SPECS` table name `language: "r"` (rules.rs:12928-13058 at 0.15.1). Detection is **repository-wide**: a `library()`/`require()` import of a `detect` package in *any* R file activates the rule for every R file.
 
 - f13: `library(rlang)` in `a.R` activates `.onLoad` in `zzz.R`.
 - f10: with no import anywhere, nothing is minted.
@@ -230,12 +233,12 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 
 | rule id | kind | trigger | enumerates? |
 | --- | --- | --- | --- |
-| `r-package-hooks` (rules.rs:6210) | lifecycle | detect: any of `methods, utils, stats, tools, grid, graphics, grDevices, testthat, rlang, vctrs, glue, withr, R6, data.table, tidyverse`; methods: `.onLoad, .onAttach, .onUnload, .onDetach, .First.lib, .Last.lib` | **Yes**: mints `<framework-entry>::lifecycle::r-package-hooks::<name>` with a `framework_entry` edge (low) to each matching function (f5: `.onLoad`, `.onAttach`; f13: `.onLoad`, `.onUnload`, `.Last.lib`; f12) |
-| `testthat` (rules.rs:6250) | test | detect `testthat` | No: detect-only. The gap text says `test_that("desc", { … })` has no named callable. Reported under "seen, no rules" (f5) |
-| `shiny` (rules.rs:6267) | network | detect `shiny, shinydashboard, shinyWidgets, golem, bslib` | No: detect-only. The gap covers `observeEvent`, `reactive`, `renderPlot`, `moduleServer`. `server <- function(input, output, session)` is reported dead (f5) |
-| `plumber` (rules.rs:6284) | network | detect `plumber` | No: detect-only. `#* @get /path` comment annotations are not read. `echo` is reported dead (f5) |
-| `targets` (rules.rs:12995, 0.14.0) | schedule | detect `targets, tarchetypes` | No: detect-only. A `tar_target(name, f(x))` pipeline's functions are disclosed, not enumerated (a top-level call into a sourced script does not bind; CHANGELOG 0.14.0 Known gaps). Fixture 0.15.1: "found in 1 file(s), entries NOT enumerated" |
-| `r-s3-dispatch` (rules.rs:6301) | lifecycle | same detect list as `r-package-hooks` | No: detect-only disclosure that S3/S4/S7 methods are reached by dispatch (f5 coverage: "found in 2 file(s), entries NOT enumerated") |
+| `r-package-hooks` (rules.rs:6238) | lifecycle | detect: any of `methods, utils, stats, tools, grid, graphics, grDevices, testthat, rlang, vctrs, glue, withr, R6, data.table, tidyverse`; methods: `.onLoad, .onAttach, .onUnload, .onDetach, .First.lib, .Last.lib` | **Yes**: mints `<framework-entry>::lifecycle::r-package-hooks::<name>` with a `framework_entry` edge (low) to each matching function (f5: `.onLoad`, `.onAttach`; f13: `.onLoad`, `.onUnload`, `.Last.lib`; f12) |
+| `testthat` (rules.rs:6278) | test | detect `testthat` | No: detect-only. The gap text says `test_that("desc", { … })` has no named callable. Reported under "seen, no rules" (f5) |
+| `shiny` (rules.rs:6295) | network | detect `shiny, shinydashboard, shinyWidgets, golem, bslib` | No: detect-only. The gap covers `observeEvent`, `reactive`, `renderPlot`, `moduleServer`. `server <- function(input, output, session)` is reported dead (f5) |
+| `plumber` (rules.rs:6312) | network | detect `plumber` | No: detect-only. `#* @get /path` comment annotations are not read. `echo` is reported dead (f5) |
+| `targets` (rules.rs:13023, 0.14.0) | schedule | detect `targets, tarchetypes` | No: detect-only. A `tar_target(name, f(x))` pipeline's functions are disclosed, not enumerated (a top-level call into a sourced script does not bind; CHANGELOG 0.14.0 Known gaps). Fixture 0.15.1: "found in 1 file(s), entries NOT enumerated" |
+| `r-s3-dispatch` (rules.rs:6329) | lifecycle | same detect list as `r-package-hooks` | No: detect-only disclosure that S3/S4/S7 methods are reached by dispatch (f5 coverage: "found in 2 file(s), entries NOT enumerated") |
 
 - **No multi-language rule** includes R (grep for `languages:` in rules.rs finds no list form containing `"r"`).
 - **`member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, visibility entries**: none for R, because R definitions carry no attributes or visibility.
@@ -251,10 +254,10 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 
 ## 11. Test harness entries
 
-- **testthat has no enumeration.** The rule exists (`kind: test`, rules.rs:6250-6264) but mints no harness node, because `test_that(...)` blocks are anonymous brace expressions.
+- **testthat has no enumeration.** The rule exists (`kind: test`, rules.rs:6278-6292) but mints no harness node, because `test_that(...)` blocks are anonymous brace expressions.
   - Calls inside `test_that` are top-level: f5 `setup_cache()` inside `test_that` in `tests/testthat/test-a.R` stays unresolved (`no-candidate-in-file`) and creates no edge.
   - In the same-file case, the `toplevel:invocation` root (§12) could still credit the callee.
-- **Test-file gating**: since 0.11.1 (WS20) `classify_test_file` has an R arm: `test-*.r`/`test_*.r`, case-insensitive (`crates/cgg-core/src/testfile.rs:148-151`). Fixture (2026-11-25, `lang-docs/r/a`): `test-a.R` at the repository root has `test_role: "file-name"`. The generic directory rule (`tests`, `test`, …) still applies to other files.
+- **Test-file gating**: since 0.11.1 (WS20) `classify_test_file` has an R arm: `test-*.r`/`test_*.r`, case-insensitive (`crates/cgg-core/src/testfile.rs:51`). Fixture (2026-11-25, `lang-docs/r/a`): `test-a.R` at the repository root has `test_role: "file-name"`. The generic directory rule (`tests`, `test`, …) still applies to other files.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: not applicable (Python/PHP/Ruby only).
 - **Annotation / naming-pattern test rules, benchmark and fuzz harnesses** (`bench::mark`, `microbenchmark`): none for R.
 - **`--no-test-entries`**: has nothing to convert for R.
@@ -283,9 +286,9 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
 - **`crates/cgg-core/src/stdlib/r.txt`: 321 names**, one per line with no comments (`grep -c .` = 321). It is loaded at stdlib.rs:198 and registered at stdlib.rs:239. Examples: `abline, abs, apply, as.character, sapply, lapply, assign, get, parse, local, UseMethod, NextMethod, Recall, invisible, match.fun`, as observed in the f1/f7 `stdlib_calls` buckets.
 - **What it does**:
   - Unresolved calls with these names land in the `stdlib_calls` audit bucket instead of `external_calls` (f1, f7).
-  - Step 1d skips stdlib names (cross_file.rs:6022-6023).
+  - Step 1d skips stdlib names (cross_file.rs:8144-8146).
   - A same-file user definition still wins: f9 `apply <- function(x) x` then `apply(1)` → `caller -> apply` high.
-- **Plugin-level skip list** (r.rs:152-183): 26 names that are never recorded at all (§03). This is separate from `r.txt`.
+- **Plugin-level skip list** (r.rs:153-185): 26 names that are never recorded at all (§03). This is separate from `r.txt`.
 - **Namespace-qualified stdlib calls are screened as stdlib since 0.11.1 (WS25).** A call's own `::` qualifier is checked against `STDLIB_MODULES`, whose R row names the base packages (`base`, `stats`, `methods`, `utils`, …; `crates/cgg-core/src/stdlib.rs:139`). Fixture (2026-11-25, `lang-docs/r/a`): `stats::median(1)` → `stdlib_calls median`, `dplyr::filter(1)` → `external_calls filter`. In 0.11.0 (f2) it was external.
 - **`--externals` (0.12.0)** attributes external sites to a library through `library()`/`require()` imports and process-spawn literals (row `r` in `crates/cgg/tests/externals.rs`: `library(dplyr)` then `dplyr::filter(df)` is `third-party` `dplyr`, `system("ls -la")` is `process` `ls`). It never changes an edge.
 - **`--include-stdlib` / `--include-external`** mint `<stdlib>::name` / `<external>::recv::name` leaf nodes (f14: `<stdlib>::sapply`, `<external>::dplyr::filter`, `<external>::x::m`). Skip-listed names (`print`) never appear.
@@ -302,7 +305,8 @@ Synthetic detection evidence comes from test `crates/cgg/tests/detect_prefixes.r
   - untyped `$` duck fan-out (f3, f9);
   - multi-candidate fan-out (f3 `mutate` ×2).
 - **low**: `framework_entry` edges (f5).
-- **No edge**: same-file duplicates (`ambiguous-in-file`, f15), over-cap fan-out (`fanout-cap-exceeded`, f4), and files with no import (`candidates-in-other-files`, f8).
+- **`uncertain` (0.17.0)**: a `medium`/`low` edge in `-t json` carries a cause (`Uncertainty`, `crates/cgg-core/src/graph.rs:68`). For R, fixture `docs-fx/d/r/unc` gives `candidates` (`h()` defined in two unsourced files), `name-only` (`u()`, one candidate), `overloads` (two `dupf` in the caller's file) and `shared-include` (`source("util.R")` two files satisfy, one defining the callee); framework hand-offs carry none.
+- **No edge**: same-file duplicates (`ambiguous-in-file`, f15) when the file has no import; with any import they fall through to cross-file and bind every copy at `medium` (fixture `docs-fx/d/r/dup`: `dupf` ×2 with `library(stats)`, `overloads`), over-cap fan-out (`fanout-cap-exceeded`, f4), and files with no import (`candidates-in-other-files`, f8).
 - **False highs** occur from missing lexical scoping (§07): f7, a call binds to a nested `inner` of another function (still true in 0.13.3: fixture `lang-docs/r/a` `c3 <- function(n = 1) { target() }` binds the `target` nested in `c2` at `high`, not `b.R`'s). The f8c parameter case is fixed (`shadowed-by-local`).
 - **Mermaid `?` marker**: works generically. f3 mermaid renders `go -->|?| mutate` and `go -->|?| greet` for medium-only arrows, and `go -->|3x| filter` for an arrow with a high site.
 - `--guess-unique-names` is Rust-only and has no effect for R (CLAUDE.md).

@@ -22,15 +22,15 @@ All five produce a byte-identical graph from the same input.
 ```bash
 apt-get install -y --no-install-recommends ca-certificates curl
 curl -fsSL -o cgg.tar.gz \
-  https://github.com/NeuralNotwerk/cgg/releases/download/v0.13.3/cgg-v0.13.3-linux-x86_64.tar.gz
+  https://github.com/NeuralNotwerk/cgg/releases/download/v0.17.0/cgg-v0.17.0-linux-x86_64.tar.gz
 mkdir -p /opt/cgg && tar xzf cgg.tar.gz -C /opt/cgg
 install -m755 /opt/cgg/cgg /usr/local/bin/cgg
 ```
 
 `tar` is already in the base image. The binary links **only** `libc`,
 `libgcc_s` and the loader — verified with `ldd` — so there is nothing else
-to install. The tarball also carries `cgg-taint-trace` (Python taint
-tracing over a saved graph; install it the same way), and `cgg.h`,
+to install. The tarball also carries `cgg-taint-trace` (Python, JavaScript
+and TypeScript taint tracing over a saved graph; install it the same way), and `cgg.h`,
 `libcgg.so` and `libcgg.a` for the C ABI.
 
 Each release publishes `linux-x86_64`, `linux-aarch64`, `macos-arm64` and
@@ -77,7 +77,7 @@ apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 . "$HOME/.cargo/env"
 cargo install cgg
-cargo install cgg-taint-trace   # optional: Python taint tracing over the graph
+cargo install cgg-taint-trace   # optional: Python/JS/TS taint tracing over the graph
 ```
 
 Two requirements that are easy to get wrong:
@@ -96,13 +96,13 @@ Two requirements that are easy to get wrong:
 apt-get install -y --no-install-recommends ca-certificates curl git gcc libc6-dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 . "$HOME/.cargo/env"
-git clone --depth 1 --branch v0.13.3 https://github.com/NeuralNotwerk/cgg
+git clone --depth 1 --branch v0.17.0 https://github.com/NeuralNotwerk/cgg
 cd cgg && cargo build --release -p cgg
 ```
 
-Same as crates.io plus `git`. A shallow clone of v0.13.3 transfers about
-6.5 MB (66 MB checked out); most grammars come from crates.io, and the
-Smithy, Kivy, Groovy and Lean 4 grammars are vendored.
+Same as crates.io plus `git`. A shallow clone of v0.17.0 is about 8 MB of
+git objects (77 MB checked out); most grammars come from crates.io, and the
+Smithy, Kivy, Groovy, Lean 4, QL and procedural-SQL grammars are vendored.
 
 Use `-p cgg`, not a bare `cargo build`: the workspace root is a virtual
 manifest, and building everything also builds the Python, C and Node

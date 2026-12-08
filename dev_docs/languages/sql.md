@@ -1,5 +1,7 @@
 # sql
 
+> Re-checked against 0.17.0 (2026-12-08): no SQL-specific change; `-t json` edges below `high` now carry an `uncertain` cause (0.17.0), and SQL has no imports to scope (0.16.1). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04). New catalogue: every claim cites
 > the code or a fixture run with the 0.15.1 binary
 > (`target/release/cgg`). Items marked ❔ were not verified.
@@ -106,7 +108,7 @@ Fixtures for this document are in
   calls bind intra-file, ignoring case (`EXEC dbo.audit_log` →
   `dbo.Audit_Log` high).
 - **Case settling** (`settle_case`, sql.rs:570, run in
-  `crates/cgg/src/lib.rs:920`): a call whose name matches exactly one
+  `crates/cgg/src/lib.rs:923`): a call whose name matches exactly one
   definition spelling of the run ignoring case is rewritten to it.
   `EXEC dbo.target_proc` in `sql2/a.sql` → `dbo.TARGET_PROC` in `b.sql`,
   medium.
@@ -121,6 +123,9 @@ Fixtures for this document are in
   (`Sales.Recalc → Sales.Audit_Log`) and the `--module-scope-calls`
   script call.
 - `--externals`: N/A by design (`crates/cgg/tests/externals.rs:58-61`).
+- Scoped imports (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in
+  `crates/cgg/tests/scoped_imports.rs` gives "SQL has no import
+  mechanism".
 
 ## 05. Type inference & receiver typing
 
@@ -145,19 +150,19 @@ n/a. Client-side templating (`sqlcmd` `:r`, `$(var)`) is not read ❔.
 ## 09. FFI & cross-language links
 
 Embedded SQL (`embedded_sql.rs`, `ffi::link_embedded_sql`
-ffi.rs:370-460), fixture `sql1/app`:
+ffi.rs:382), fixture `sql1/app`:
 
 - `EXEC SQL CALL median_sal(:m);` in `run_median` →
   `run_median -> MEDIAN_SAL` high, `ffi-linker`,
   `Via::Ffi("embedded-sql")`; names compared ignoring case.
 - `EXEC SQL CALL add1(1)` in a `.pgc` file → `pgmain -> add1` high.
 - `EXEC SQL CALL SYSPROC.ADMIN_CMD('x')` binds nothing: `SYSPROC`,
-  `SYSIBM`, `SYSFUN`, `SYSTOOLS` and `SYS` are skipped (ffi.rs:408-411).
+  `SYSIBM`, `SYSFUN`, `SYSTOOLS` and `SYS` are skipped (ffi.rs:414-417).
 - `PREPARE`/`EXECUTE IMMEDIATE` put `dynamic-sql` on the host function
   (`run_dyn`, `pgmain`; `embedded_sql.rs:189-191`).
 - A written schema narrows to procedures qualified by it; copies in
   several directories narrow to the nearest and are never high; over
-  `--fanout-cap` nothing binds (ffi.rs:417-457).
+  `--fanout-cap` nothing binds (ffi.rs:423-463).
 - Integration test: `embedded_sql_hosts_call_procedures`
   (`crates/cgg/tests/sql.rs:106`).
 - Calls from application code (JDBC strings, ORM `callproc`) to SQL
@@ -210,6 +215,11 @@ Fixture `sql1` with `--dead-code --dead-code-format json`:
 - **medium**: case-settled cross-file calls (`dbo.TARGET_PROC`), schema
   mismatches binding several copies (`one.Shared`, `two.Shared`),
   embedded-SQL copies.
+- **`uncertain`** (0.17.0): a `medium` edge in `-t json` carries a cause;
+  for SQL `name-only` (the case-settled `dbo.TARGET_PROC`; an
+  embedded-SQL call narrowed to the nearest of two `P1` copies,
+  `docs-fx/c/sql/emb`) and `candidates` (`one.Shared`, `two.Shared`);
+  0.17.0 re-run of `sql2`.
 
 ## 15. Dynamic use & reflection
 

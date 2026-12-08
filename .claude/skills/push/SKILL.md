@@ -311,6 +311,8 @@ scripts/release.sh --purpose "what this release is for"
 scripts/release.sh --quick                # gates only; no perf, no prose
 scripts/release.sh --skip-ai              # gates + measurements, no prose
 scripts/release.sh --version X.Y.Z --baseline <ref>
+scripts/release.sh --allow-unmerged       # open PRs/fork branches acknowledged; say why
+scripts/release.sh --skip-windows         # no Windows parity (warns)
 ```
 
 Its phases: preflight → gates (unmerged work, build, test, clippy, fmt,

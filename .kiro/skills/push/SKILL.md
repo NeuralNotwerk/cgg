@@ -105,7 +105,7 @@ git log --oneline -- crates/cgg-core/src/stdlib/   # which stdlib lists got clea
 rg -ni 'watch|daemon|notify' crates/cgg/src/cli.rs  # watch mode landed yet?
 
 # The calls read `reg.register(...)`; a `plugin.register` grep returns 0.
-grep -c 'register(' crates/cgg-lang/src/plugins.rs  # 46 languages
+grep -c 'register(' crates/cgg-lang/src/plugins.rs  # 49 languages
 ```
 
 ## 3. Neurosymbolic validation of ALL README claims (mandatory gate)
@@ -311,6 +311,8 @@ scripts/release.sh --purpose "what this release is for"
 scripts/release.sh --quick                # gates only; no perf, no prose
 scripts/release.sh --skip-ai              # gates + measurements, no prose
 scripts/release.sh --version X.Y.Z --baseline <ref>
+scripts/release.sh --allow-unmerged       # open PRs/fork branches acknowledged; say why
+scripts/release.sh --skip-windows         # no Windows parity (warns)
 ```
 
 Its phases: preflight → gates (unmerged work, build, test, clippy, fmt,

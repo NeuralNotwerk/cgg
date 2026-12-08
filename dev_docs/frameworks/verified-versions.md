@@ -18,7 +18,7 @@ only a range or an undefined property, or no lockfile is committed).
 Which shapes the rules read for frameworks whose API changed across
 major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 
-659 rule ids; 337 with a version read.
+660 rule ids; 338 with a version read.
 
 | rule id | language(s) | app | commit | version | read from | other apps |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -428,6 +428,7 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `nats` | go | `app-gochoria-nats` | `a409fbe` | `github.com/nats-io/nats.go` v1.56.0 | `go.mod` | 1 |
 | `neovim-plugin` | lua | `app-oil-neovim` | `d3733d9` | — | — | 0 |
 | `nestjs` | typescript | `app-ghostfolio-nestjs` | `911e123` | `@nestjs/common` 11.1.28 | `package-lock.json` | 5 |
+| `nestjs-middleware` | typescript | `app-ghostfolio-nestjs` | `911e123` | `@nestjs/common` 11.1.28 | `package-lock.json` | 1 |
 | `nestjs-schedule` | typescript | `app-ghostfolio-nestjs` | `911e123` | `@nestjs/schedule` 6.1.3 | `package-lock.json` | 2 |
 | `net-http` | go | `app-gin-photoprism` | `533c7d067` | — | — | 41 |
 | `netty` | java, kotlin | `app-thingsboard-concurrent` | `3e398e1957` | `io.netty:netty-bom` 4.1.135.Final | `pom.xml` | 1 |
@@ -578,7 +579,7 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `slack-bolt` | python | `app-fastapi-dispatch` | `dd2837e` | — | — | 0 |
 | `slick` | scala | `app-nussknacker-flink` | `2e8d326` | — | — | 1 |
 | `slim` | php | `~app-grocy-slim` | `41206cb` | `slim/slim` 4.15.3 | `composer.lock` | 0 |
-| `socket-io` | java, javascript, swift, typescript | `app-insights-feathers` | `025c6b4` | `socket.io` 2.3.0 | `yarn.lock` | 4 |
+| `socket-io` | java, javascript, swift, typescript | `app-waifuvault-tsed` | `dfa07c7` | `socket.io` 4.8.4 | `package-lock.json` | 4 |
 | `solidity-public` | solidity | `solidity-openzeppelin` | `d87a338` | — | — | 2 |
 | `spark` | scala | `~app-jobserver-spark` | `f58280b` | — | — | 0 |
 | `specs2` | scala | `~app-facto-specs2` | `3af5868` | — | — | 0 |

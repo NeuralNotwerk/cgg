@@ -1,12 +1,14 @@
 # kotlin
 
+> Re-checked against 0.17.0 (2026-12-08): inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) now resolves a base by package and import and drops a pair whose parameter counts cannot meet (0.16.1), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0); imports stay file-level. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): data-class members are synthetic `derive:kotlin.data` callables (0.15.0), Ktor trailing lambdas are `handler_at_<line>` route handlers (0.15.1, #26), annotations on `constructor(…)` are carried, `Any`/`Unit`/`Nothing` are `TOP_TYPES`, attribute strings (`@MethodSource`, fault-tolerance fallbacks) root their members, cross-language links reach Kotlin, and the rule count is 84.
 >
 > Revised 2026-11-25 against cgg 0.13.3: Kotlin now records call arity (overload narrowing), callable references as value references, `override` and `abstract` markers, declared return types for call results and class-scoped property types, and has 53 framework rules; the sections below are corrected accordingly. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Kotlin plugin is `KotlinPlugin` in `crates/cgg-lang/src/plugins/kotlin.rs` (1,377 lines including inline tests). It parses `.kt` and `.kts` files with the crates.io grammar `tree-sitter-kotlin-sg` 0.4 (`Cargo.toml:94`, `crates/cgg-lang/Cargo.toml:32`; `tree_sitter_kotlin_sg::LANGUAGE`, kotlin.rs:26-28). Nothing is vendored. It is registered at `crates/cgg-lang/src/plugins.rs:131`.
+The Kotlin plugin is `KotlinPlugin` in `crates/cgg-lang/src/plugins/kotlin.rs` (1,377 lines including inline tests). It parses `.kt` and `.kts` files with the crates.io grammar `tree-sitter-kotlin-sg` 0.4 (`Cargo.toml:99`, `crates/cgg-lang/Cargo.toml:34`; `tree_sitter_kotlin_sg::LANGUAGE`, kotlin.rs:26-28). Nothing is vendored. It is registered at `crates/cgg-lang/src/plugins.rs:150`.
 
-A single recursive `KtWalker` (kotlin.rs:51-579) keeps four stacks:
+A single recursive `KtWalker` (kotlin.rs:51-580) keeps four stacks:
 
 - `scope`: package segments and class/object names, which form the qualified name.
 - `bases`: the supertypes of the enclosing class or object.
@@ -46,15 +48,15 @@ Fixtures cited below live under `<scratch>/parity/kotlin/` (f1 … f10). Each wa
 ## 01. Detection & parsing
 
 - **Extensions `.kt` and `.kts`** (kotlin.rs:15-17). Fixture f8 audit: `./a.kt extension:.kt` and `./build.gradle.kts extension:.kts`. Gradle Kotlin DSL scripts are therefore analyzed as Kotlin.
-- **Shebangs**: none. `shebangs()` is not overridden, so the default `&[]` applies (cgg-lang/src/lib.rs:298-300). A `#!/usr/bin/env kotlin` script without a `.kts` extension is not detected.
+- **Shebangs**: none. `shebangs()` is not overridden, so the default `&[]` applies (cgg-lang/src/lib.rs:665-667). A `#!/usr/bin/env kotlin` script without a `.kts` extension is not detected.
 - **Content detection**: none for Kotlin. `crates/cgg/tests/detect_prefixes.rs:39` uses `import {prefix}.Thing` in a `.kt` file only to exercise the extension path.
 - **Grammar**: a single grammar for both extensions. There is no `ts_language_for` override, so `.kts` uses the same grammar. Script top-level statements parse, but they have no enclosing callable (§02).
-- **Re-parse or fallback**: none. A file with syntax errors is extracted anyway and gets `parse_status = "error"` (generic, cgg/src/lib.rs:457-461).
+- **Re-parse or fallback**: none. A file with syntax errors is extracted anyway and gets `parse_status = "error"` (generic, cgg/src/lib.rs:460-464).
   - Grammar quirk: a **one-line nested class** `class Nested { fun n() {} }` inside another class body makes the file `parse_status: error`, although extraction still yields every node. Evidence: bisect fixture `bis/`, where deleting only line 13 (`class Nested { fun n() {} }`) turns `error` into `ok`.
-  - A **top-level one-line `object X { fun f() = 1 }`** is misparsed by the grammar as an infix expression (`object` `X` `{…}`). The plugin repairs it with `misparsed_object` (kotlin.rs:89-103, 682-698). Test `a_one_line_top_level_object_keeps_its_scope` (kotlin.rs:722).
+  - A **top-level one-line `object X { fun f() = 1 }`** is misparsed by the grammar as an infix expression (`object` `X` `{…}`). The plugin repairs it with `misparsed_object` (kotlin.rs:926, 683-699). Test `a_one_line_top_level_object_keeps_its_scope` (kotlin.rs:1016).
 - **Newline-sensitive call merging (grammar)**: `nested()` followed by a line starting with `(q as Shape).area()` was read as one chained call. In fixture f1, the `(q as Shape).area()` site on line 60 was attributed to line 59 and fanned out at medium.
-- **Depth skip**: shared by every language. A tree deeper than `MAX_TREE_DEPTH` = 4000 is skipped as `SkipReason::TooDeep` (cgg/src/lib.rs:451-456).
-- **Minified handling**: Kotlin does not override `max_line_bytes` (no override in kotlin.rs). The generic rule applies: locals are not collected when any line exceeds 2,000 bytes (cgg/src/lib.rs:159, 480-485).
+- **Depth skip**: shared by every language. A tree deeper than `MAX_TREE_DEPTH` = 4000 is skipped as `SkipReason::TooDeep` (cgg/src/lib.rs:454-459).
+- **Minified handling**: Kotlin does not override `max_line_bytes` (no override in kotlin.rs). The generic rule applies: locals are not collected when any line exceeds 2,000 bytes (cgg/src/lib.rs:161, 483-488).
 - **Test-file classification** (path based, cgg-core/src/testfile.rs):
   - any `src/test/` Maven/Gradle layout (testfile.rs:61-67);
   - names `*Test.kt` / `*Tests.kt` (testfile.rs:103).
@@ -67,10 +69,10 @@ Qualified names are `<package>.<Class…>.<name>`, joined with `.` (kotlin.rs:74
 Supported shapes:
 
 - **Top-level function** `fun topLevel() {}`:
-  - In a file **without** a package it is a `FreeFunction` (kotlin.rs:327-333). Test `top_level_function` (kotlin.rs:788).
+  - In a file **without** a package it is a `FreeFunction` (kotlin.rs:327-333). Test `top_level_function` (kotlin.rs:1082).
   - In a file **with** a package it becomes an `InherentMethod` (JSON kind `method`), because the package is on `scope`. Fixture f1: `com.acme.util.topHelper  method`.
-  - cross_file.rs:3536-3539 documents this and compensates by indexing top-level functions by QN (`top_level_fns`).
-- **Class member** `class Service { fun run() {} }` → `InherentMethod` `com.example.Service.run`. Test `class_methods_with_package` (kotlin.rs:769).
+  - cross_file.rs:3929-3932 documents this and compensates by indexing top-level functions by QN (`top_level_fns`).
+- **Class member** `class Service { fun run() {} }` → `InherentMethod` `com.example.Service.run`. Test `class_methods_with_package` (kotlin.rs:1063).
 - **Class as constructor**: every named `class_declaration` (`class`, `data class`, `enum class`, `value class`, `interface`, `fun interface`, `sealed interface`) emits a `Constructor` def. Its span is the whole class and it carries the class's annotations (kotlin.rs:168-207).
   - Fixture f1: `com.acme.Shape constructor`, `com.acme.Ev constructor`, `com.acme.Pt constructor`.
   - **Partial**: interfaces get a constructor node too, although they cannot be constructed (f1 `com.acme.Shape`, `com.acme.Ev`; still so in 0.13.3 fixture `lang-docs/kotlin/f1`, `p.Svc` kind `constructor`, and at 0.15.1).
@@ -78,41 +80,41 @@ Supported shapes:
 - **Secondary constructor and `init {}` blocks**: no node of their own. Their calls are attributed to the class's `Constructor` node, because its span covers them. Fixture f8: edges `u.Op -> u.Op.compute` from `init { compute() }` (L11) and from `constructor(x: Int) : this() { compute() }` (L12).
 - **Nested and inner classes** `class Op { class Nested { fun n() {} } }` → `u.Op.Nested` (constructor) and `u.Op.Nested.n`. Fixture f8.
 - **Named object** `object Registry { fun lookup() }` → `com.acme.Registry.lookup`. A `ClassDecl` is recorded, but no constructor node is emitted (kotlin.rs:209-231). Fixture f1.
-- **Companion object** (named or unnamed): **transparent**. Its members are filed under the enclosing class (kotlin.rs:232-236). Fixture f1: `com.acme.Square.make`. Fixture f8: `companion object Factory { fun create() }` → `u.Op.create`. cross_file.rs:3647-3655 (`kotlin_import_path`) strips `.Companion.` from imports to match.
-- **Extension function** `fun String.shout()` → `InherentMethod` named `shout`, owner = enclosing scope (the package). The receiver type is **not** in the QN (kotlin.rs:323-333). Fixture f1: `com.acme.util.shout`. Test `extension_function` (kotlin.rs:797).
-  - Extensions are recognised later from the signature text (`is_kotlin_extension`, cross_file.rs:3586-3605; test `kotlin_extension_signatures_are_recognised`, cross_file.rs:8368).
+- **Companion object** (named or unnamed): **transparent**. Its members are filed under the enclosing class (kotlin.rs:232-236). Fixture f1: `com.acme.Square.make`. Fixture f8: `companion object Factory { fun create() }` → `u.Op.create`. cross_file.rs:4041-4049 (`kotlin_import_path`) strips `.Companion.` from imports to match.
+- **Extension function** `fun String.shout()` → `InherentMethod` named `shout`, owner = enclosing scope (the package). The receiver type is **not** in the QN (kotlin.rs:323-333). Fixture f1: `com.acme.util.shout`. Test `extension_function` (kotlin.rs:1091).
+  - Extensions are recognised later from the signature text (`is_kotlin_extension`, cross_file.rs:5026; test `kotlin_extension_signatures_are_recognised`, cross_file.rs:11341).
 - **Generic, `suspend`, `operator`, `infix`, `@JvmStatic` functions** are all ordinary `function_declaration`s. Fixture f1: `com.acme.generic`, `com.acme.later`, `com.acme.Square.plus`. Fixture f8: `u.shl2`, `u.Op.invoke`, `u.Op.get`, `u.Op.component1`, `u.Op.create` with `@JvmStatic`.
 - **Overloads**: two same-QN defs are kept. Fixture f1: `com.acme.overloaded` ×2. Fixture f2: `p.Over.f` ×2.
-- **Abstract and interface members** `interface Shape { fun area(): Double }`, `abstract fun draw()` → `InherentMethod`. Since WS22 a bodiless one is tagged `abstract` (an `external` or `expect` one is not; test `bodiless_interface_and_abstract_members_are_tagged_abstract`, kotlin.rs:1297), so duck-typed fan-out drops it when a concrete candidate survives. 0.13.3 fixture `lang-docs/kotlin/f1`: `p.Svc.go` carries `abstract`.
+- **Abstract and interface members** `interface Shape { fun area(): Double }`, `abstract fun draw()` → `InherentMethod`. Since WS22 a bodiless one is tagged `abstract` (an `external` or `expect` one is not; test `bodiless_interface_and_abstract_members_are_tagged_abstract`, kotlin.rs:1391), so duck-typed fan-out drops it when a concrete candidate survives. 0.13.3 fixture `lang-docs/kotlin/f1`: `p.Svc.go` carries `abstract`.
 - **Local (nested) functions** `fun outer() { fun helper2() {} }` → a node **without the outer function in its QN** (`p.helper2`; still so in 0.13.3, fixture `lang-docs/kotlin/f1` `p.inner`, kind `method`). It can collide with a same-named top-level function. Fixture f2: two `p.helper2` nodes, from a.kt line 19 and b.kt line 2. The intra-file call binds to the nested one (high).
 - **Object-expression members** `object : Svc { override fun go() {} }` → a node QN'd at the **enclosing scope** (`p.go`), with no anonymous owner. Fixture f2.
-- **Visibility** (`vis`) is read from the grammar `visibility_modifier`, defaulting to `Public` (kotlin_vis, kotlin.rs:658-677). Tests `an_annotation_argument_does_not_hide_the_visibility_modifier` (kotlin.rs:1013) and `visibility_defaults_to_public_and_ignores_parameter_names` (kotlin.rs:1031).
+- **Visibility** (`vis`) is read from the grammar `visibility_modifier`, defaulting to `Public` (kotlin_vis, kotlin.rs:659-678). Tests `an_annotation_argument_does_not_hide_the_visibility_modifier` (kotlin.rs:1307) and `visibility_defaults_to_public_and_ignores_parameter_names` (kotlin.rs:1325).
   - Constructor defs set no `vis` (kotlin.rs:193). JSON shows `vis=None` (f1).
 - **Attributes**: annotations via the shared `attrs::collect`, stored verbatim (`@GetMapping("/x")`, `@Composable`, `@JvmStatic`) (kotlin.rs:194, 353; attrs.rs:32-41). Fixture f5.
   - Since WS20 the `override` modifier is recorded as the `override` attribute (`attrs::with_override_marker`; 0.13.3 fixture `lang-docs/kotlin/f1`: `p.SvcA.go[override]`). Other modifiers (`open`, `external`, `suspend`, `operator`) are not attributes. Fixture f5: `w.Nat.nativeCall attrs=` (empty) for `external fun`.
-- **Base types on members**: each method's `DefRecord::base_types` is the enclosing class's or object's supertypes (kotlin.rs:340-342). Test `a_superclass_written_as_a_constructor_call_is_a_base` (kotlin.rs:966).
+- **Base types on members**: each method's `DefRecord::base_types` is the enclosing class's or object's supertypes (kotlin.rs:340-342). Test `a_superclass_written_as_a_constructor_call_is_a_base` (kotlin.rs:1260).
 
 Not supported or partial:
 
 - **Property accessors** `val p: Int get() = …`: no node by default. Under `--property-edges`, `cgg_lang::property_reads` (property_reads.rs:136) makes a getter a `Property` callable and a typed read an edge (0.13.3 fixture `lang-docs/kotlin/f3`: `val size: Int get() = compute()` gives `q.Box.size -> q.Box.compute` and `use -> q.Box.size [high property]`). **Partial**: a `get()` written on the line after the property, the usual layout, is not recognised (same fixture, no `q.Box.size` node). Calls inside them go to the class's constructor node (f8 L9 `u.Op -> u.Op.compute`), or have **no source** at top level.
 - **Extension properties** `val String.ext: Int get() = length`: no node (f8).
-- **Top-level `val lam = { … }` lambdas, `val local = fun() {}` anonymous functions, and all lambdas**: no node. Exception (0.15.1): a trailing lambda passed to a registrar verb of a Kotlin rule (Ktor `get("/x") { … }`, `onCallReceive { … }`) is a `handler_at_<line>` closure (`record_inline_handlers`); bare verbs only in a file importing the rule's `detect` prefix. Fixture: `p.handler_at_8` (`synthetic`), `handler_at_8 -> p.helper`, entry `<framework-entry>::network::ktor::get("/x")`.
+- **Top-level `val lam = { … }` lambdas, `val local = fun() {}` anonymous functions, and all lambdas**: no node. Exception (0.15.1): a trailing lambda passed to a registrar verb of a Kotlin rule (Ktor `get("/x") { … }`, `onCallReceive { … }`) is a `handler_at_<line>` closure (`record_inline_handlers`); bare verbs only in a file importing the rule's `detect` prefix. Fixture: `p.handler_at_8` (`synthetic`), `handler_at_8 -> p.helper`, entry `<framework-entry>::network::ktor::get("/x")`. Since 0.16.0 `-t json` marks such a node `synthetic_kind: "closure"` (fixture `docs-fx/c/kotlin/syn`: `handler_at_4`).
   - Inside a function, their calls are attributed to the enclosing function (f1 L57 `main -> topHelper` from `val local = fun() { topHelper() }`).
   - At top level they are unresolved with `src: null` (`no-candidate-in-file`). Fixture f1, site L32.
 - **Script (`.kts`) top-level statements**: no callable. Calls are `no-enclosing-callable` (f8: `helperK` at build.gradle.kts L3, L4). Script `fun`s get QN without a package (`helperK`, kind `function`).
 - **`typealias`**: nothing recorded (f8).
-- **Delegated members** `class D(val d: Svc) : Svc by d`: there is no node for the delegated `go`. Only `Svc` is recorded as a base (f2; kotlin.rs:611).
-- **Enum entries with bodies**: no nodes. **`data class` members** (`copy`, `componentN`, `equals`, `hashCode`, `toString`) are synthetic `derive:kotlin.data` callables since 0.15.0 (`plugins/generated.rs`; fixture: `usePt -> p.Pt.copy` and `-> p.Pt.component1` high).
+- **Delegated members** `class D(val d: Svc) : Svc by d`: there is no node for the delegated `go`. Only `Svc` is recorded as a base (f2; kotlin.rs:612).
+- **Enum entries with bodies**: no nodes. **`data class` members** (`copy`, `componentN`, `equals`, `hashCode`, `toString`) are synthetic `derive:kotlin.data` callables since 0.15.0 (`plugins/generated.rs`; fixture: `usePt -> p.Pt.copy` and `-> p.Pt.component1` high). Since 0.16.0 `-t json` marks these nodes `synthetic_kind: "generated"` (`docs-fx/c/kotlin/syn`: `D.copy`, `D.component1`, …).
 
 ## 03. Call-site forms
 
-Every `call_expression` is recorded by `record_call` (kotlin.rs:469-526). The callee is either a `simple_identifier` (bare) or a `navigation_expression` (receiver call). Any other callee kind is dropped (kotlin.rs:502).
+Every `call_expression` is recorded by `record_call` (kotlin.rs:470-527). The callee is either a `simple_identifier` (bare) or a `navigation_expression` (receiver call). Any other callee kind is dropped (kotlin.rs:503).
 
 Supported shapes:
 
-- **Bare call** `helper()` → name `helper`, empty receiver. Test `call_expressions` (kotlin.rs:813).
-- **Method call** `obj.run()`, `Obj.run()`, `x?.run()` → receiver `obj` / `Obj` / `x`. Test `plain_receivers_and_bare_calls_are_unchanged` (kotlin.rs:954).
-- **Chained or complex receivers** are rebuilt from the tree by `receiver_text` (kotlin.rs:534-578). Test `a_chained_receiver_is_kept_not_dropped` (kotlin.rs:847):
+- **Bare call** `helper()` → name `helper`, empty receiver. Test `call_expressions` (kotlin.rs:1107).
+- **Method call** `obj.run()`, `Obj.run()`, `x?.run()` → receiver `obj` / `Obj` / `x`. Test `plain_receivers_and_bare_calls_are_unchanged` (kotlin.rs:1248).
+- **Chained or complex receivers** are rebuilt from the tree by `receiver_text` (kotlin.rs:733). Test `a_chained_receiver_is_kept_not_dropped` (kotlin.rs:1141):
   - `other.stream.close()` → `other.stream`
   - `x.a().close()` → `x.a()`
   - `x!!.close()` → `x`
@@ -120,22 +122,22 @@ Supported shapes:
   - `list.map{}.filter{}.close()` → `list.map().filter()`
   - `"s".close()` → `""`
   - `(y).close()` → `y`
-- **Multi-line chains** are recorded without line breaks or comments. Test `a_receiver_chain_is_rebuilt_without_its_line_breaks` (kotlin.rs:888).
-- **`this`, `super` and `super<B>`** → `this` / `super`. Test `this_and_super_receivers_are_kept` (kotlin.rs:895).
-- **Labelled `this@Outer`** → `Outer` when `Outer` is an enclosing scope; otherwise the text (`this@run`). Test `a_this_labelled_with_an_enclosing_class_is_that_class` (kotlin.rs:904). Fixture f1: `this@Square.draw()` → `Square.draw` (high).
+- **Multi-line chains** are recorded without line breaks or comments. Test `a_receiver_chain_is_rebuilt_without_its_line_breaks` (kotlin.rs:1182).
+- **`this`, `super` and `super<B>`** → `this` / `super`. Test `this_and_super_receivers_are_kept` (kotlin.rs:1189).
+- **Labelled `this@Outer`** → `Outer` when `Outer` is an enclosing scope; otherwise the text (`this@run`). Test `a_this_labelled_with_an_enclosing_class_is_that_class` (kotlin.rs:1198). Fixture f1: `this@Square.draw()` → `Square.draw` (high).
 - **Constructor call** `Foo(1)`: a bare call to the class name. It binds to the class `Constructor` node (f1 `main -> com.acme.Square` high; `main -> com.acme.util.Helper` high via import).
-- **Constructed or cast receiver** `Foo(x).m()`, `(x as Foo).m()`, `(x as? Foo)?.m()` → typed receiver `Foo` (`typed_receiver = true`) through `receiver::peel` (kotlin.rs:492-499; receiver.rs:46-51 `constructs_by_call` includes `kotlin`; receiver.rs:180-185 `as_expression`).
-  - Tests `a_constructed_receiver_is_its_type` (kotlin.rs:916) and `kotlin_constructions_across_lines_and_casts` (receiver.rs:561).
+- **Constructed or cast receiver** `Foo(x).m()`, `(x as Foo).m()`, `(x as? Foo)?.m()` → typed receiver `Foo` (`typed_receiver = true`) through `receiver::peel` (kotlin.rs:493-500; receiver.rs:46-51 `constructs_by_call` includes `kotlin`; receiver.rs:180-185 `as_expression`).
+  - Tests `a_constructed_receiver_is_its_type` (kotlin.rs:1210) and `kotlin_constructions_across_lines_and_casts` (receiver.rs:582).
   - Fixture f7: `(x as Svc).go()` and `(x as? Other)?.go()` both resolve high.
-- **Package-qualified call** `kotlinx.coroutines.runBlocking {}` → receiver `kotlinx.coroutines`. Test `a_package_qualified_call_keeps_its_package` (kotlin.rs:941).
+- **Package-qualified call** `kotlinx.coroutines.runBlocking {}` → receiver `kotlinx.coroutines`. Test `a_package_qualified_call_keeps_its_package` (kotlin.rs:1235).
 - **Explicit type arguments** `generic<Int>(1)`, `gen<Svc>()`: recorded under the bare name. Fixture f1: `main -> com.acme.generic` (high). Fixture f7: `r4 -> t.gen` (high).
 - **Trailing-lambda calls** `list.forEach { … }`, `runBlocking { }` are ordinary call expressions. The lambda body is walked, and its calls belong to the enclosing function.
 - **Scope-function implicit receivers**: inside `x.run { m() }`, `x.apply { m() }` and `with(x) { m() }`, a bare call carries receiver `x` with `implicit_receiver = true`.
   - The receiver set is `KOTLIN_RECEIVER_SCOPE_EXTENSIONS` = `run`, `apply` and `KOTLIN_RECEIVER_SCOPE_FUNCTIONS` = `with` (stdlib.rs:25, 29; kotlin.rs:110-142, 250-276).
-  - Test `scope_function_lambdas_give_bare_calls_their_receiver` (kotlin.rs:1047). Fixture f1: `with(q) { draw() }` → `Square.draw` (high) and `q.apply { area() }` → `Square.area` (high).
-- **Unrecoverable receiver**: `dot_call = true` keeps the call from being read as bare (kotlin.rs:508-510).
-- **Arity** (WS28): every call records `RefRecord::arity` (`call_arity`, kotlin.rs:853); a trailing lambda counts as one argument and a spread leaves the count unknown. See §06.
-- **Callable references** (WS26): under `--reference-edges` or `--dead-code`, every `callable_reference` and every navigation through `::` (`::f`, `T::m`, `x::m`, `this::m`, `a.b::m`) is a `value_ref` site (`record_callable_reference`, kotlin.rs:606), resolved as the call through that receiver would be. A class literal (`Foo::class`) is not one; a property reference is dropped when no callable carries the name; `x::m` through an untyped variable binds only through its type. 0.13.3 fixture `lang-docs/kotlin/f1`: `val g = ::top` gives `refs -> p.top [high reference]`.
+  - Test `scope_function_lambdas_give_bare_calls_their_receiver` (kotlin.rs:1341). Fixture f1: `with(q) { draw() }` → `Square.draw` (high) and `q.apply { area() }` → `Square.area` (high).
+- **Unrecoverable receiver**: `dot_call = true` keeps the call from being read as bare (kotlin.rs:509-511).
+- **Arity** (WS28): every call records `RefRecord::arity` (`call_arity`, kotlin.rs:854); a trailing lambda counts as one argument and a spread leaves the count unknown. See §06.
+- **Callable references** (WS26): under `--reference-edges` or `--dead-code`, every `callable_reference` and every navigation through `::` (`::f`, `T::m`, `x::m`, `this::m`, `a.b::m`) is a `value_ref` site (`record_callable_reference`, kotlin.rs:607), resolved as the call through that receiver would be. A class literal (`Foo::class`) is not one; a property reference is dropped when no callable carries the name; `x::m` through an untyped variable binds only through its type. 0.13.3 fixture `lang-docs/kotlin/f1`: `val g = ::top` gives `refs -> p.top [high reference]`.
 
 Not supported:
 
@@ -151,35 +153,36 @@ Import records:
 
 - `import a.b.C` → `ImportRecord{kind:"import", path:"a.b.C", alias:"C"}`.
 - `import a.b.f as g` → alias `g` (record_import, kotlin.rs:358-395).
-- `import a.b.*` → path `a.b.*` (the `identifier` text). Test `imports_captured` (kotlin.rs:804).
+- `import a.b.*` → path `a.b.*` (the `identifier` text). Test `imports_captured` (kotlin.rs:1098).
 
-Package: `package com.acme.util` → `FileFacts::packages = ["com.acme.util"]`, also pushed as the QN prefix (kotlin.rs:146-163). Test `package_is_recorded` (kotlin.rs:831).
+Package: `package com.acme.util` → `FileFacts::packages = ["com.acme.util"]`, also pushed as the QN prefix (kotlin.rs:146-163). Test `package_is_recorded` (kotlin.rs:1125).
 
 Resolution:
 
-- **Import tables**: Kotlin uses the shared Scala/Java/Groovy branch (cross_file.rs:1982-2000). `a.b.*` / `a.b._` → `unqualified_prefixes`; `a.b.C` → `direct_imports[C]`.
-- **Constructors and top-level functions through an import** `import com.example.Foo` + `Foo()`, `import com.example.helper` + `helper()` → `module_aliases` (cross_file.rs:5758-5768). Fixture f1: `main -> com.acme.util.Helper` (high) and `main -> com.acme.util.topHelper` (high).
+- **Import tables**: Kotlin uses the shared Scala/Java/Groovy branch (cross_file.rs:2184-2202). `a.b.*` / `a.b._` → `unqualified_prefixes`; `a.b.C` → `direct_imports[C]`.
+- **Constructors and top-level functions through an import** `import com.example.Foo` + `Foo()`, `import com.example.helper` + `helper()` → `module_aliases` (cross_file.rs:6838-6848). Fixture f1: `main -> com.acme.util.Helper` (high) and `main -> com.acme.util.topHelper` (high).
 - **Star imports** `import s.other.*` + `starFn()` → resolved at medium (fixture f6 L20).
-- **Imported extensions** (`import com.acme.util.shout`, `"x".shout()`) → step 0b. They are **high** when the import names the extension exactly (cross_file.rs:2738-2753). Fixture f1 L40 is high. Test `kotlin_extension_calls_resolve_through_their_scope` (resolve.rs:2974).
-- **Companion-imported extensions** `import okhttp3.HttpUrl.Companion.toHttpUrl` → `kotlin_import_path` strips `.Companion.` (cross_file.rs:3652-3654). Test `a_companion_imported_kotlin_extension_resolves` (resolve.rs:3107).
+- **Imported extensions** (`import com.acme.util.shout`, `"x".shout()`) → step 0b. They are **high** when the import names the extension exactly (cross_file.rs:2950-2965). Fixture f1 L40 is high. Test `kotlin_extension_calls_resolve_through_their_scope` (resolve.rs:5414).
+- **Companion-imported extensions** `import okhttp3.HttpUrl.Companion.toHttpUrl` → `kotlin_import_path` strips `.Companion.` (cross_file.rs:5092). Test `a_companion_imported_kotlin_extension_resolves` (resolve.rs:5547).
 - **External-module refusal** (`heads.rs`):
-  - Each Kotlin `import` binds its local name to its JVM package. It is external unless `vocab.jvm_workspace(pkg)` (heads.rs:509-545, Kotlin arm 538-541).
-  - A dotted receiver whose head is a package root is read by `jvm_package_head` (heads.rs:734, 770-800). Workspace packages come only from declared `package` lines (heads.rs:33-34, 70-74, 142).
+  - Each Kotlin `import` binds its local name to its JVM package. It is external unless `vocab.jvm_workspace(pkg)` (heads.rs:535-571, Kotlin arm 538-541).
+  - A dotted receiver whose head is a package root is read by `jvm_package_head` (heads.rs:934, 828-858). Workspace packages come only from declared `package` lines (heads.rs:33-34, 70-74, 145).
   - Fixture f6: `delay(1)` after `import kotlinx.coroutines.delay` → `<external>::delay`.
   - Fixture f1: `File("a").readText()` → `java.io.File` bucket; `OkHttpClient().newCall()` → `okhttp3.OkHttpClient` bucket.
-  - Test `kotlin_receivers_are_never_read_as_bare_calls` (resolve.rs:2804).
-- **Member beats import**: a bare call to a member of the calling class (or one inherited) is that member, even when the name is imported from outside (cross_file.rs:5348-5375). Test `a_bare_call_to_an_inherited_member_is_that_member` (resolve.rs:3079).
-- **Typed owner anchoring**: a by-name import of a type that names another path is a different type (`anchored`, cross_file.rs:4623-4626).
-- **Owner narrowing**: a qualified JVM receiver type `Response.Builder` narrows same-named owners (`narrow_owner_paths`, cross_file.rs:4847). Test `a_qualified_jvm_receiver_type_narrows_same_named_owners` (cross_file.rs:14374).
-- **Kotlin packages feed Scala's package vocabulary** (libscope.rs:755).
+  - Test `kotlin_receivers_are_never_read_as_bare_calls` (resolve.rs:5244).
+- **Member beats import**: a bare call to a member of the calling class (or one inherited) is that member, even when the name is imported from outside (cross_file.rs:6428-6455). Test `a_bare_call_to_an_inherited_member_is_that_member` (resolve.rs:5519).
+- **Typed owner anchoring**: a by-name import of a type that names another path is a different type (`anchored`, cross_file.rs:5697-5700).
+- **Owner narrowing**: a qualified JVM receiver type `Response.Builder` narrows same-named owners (`narrow_owner_paths`, cross_file.rs:6639). Test `a_qualified_jvm_receiver_type_narrows_same_named_owners` (cross_file.rs:17682).
+- **Kotlin packages feed Scala's package vocabulary** (libscope.rs:815).
 
 Not supported or partial:
 
 - **`not-in-imported-module`**: not applicable. `modules.rs` (`ModuleIndex`) has no Kotlin branch (grep finds no `kotlin` there).
 - **Import alias of an object member** `import u.Q.qf as aliased; aliased()`: **no edge**. Fixture f8: `aliased` is in the `(unattributed)` bucket.
 - **Import alias of an object** `import com.acme.util.Fmt as F; F.fmt()`: unresolved, `candidates-in-other-files` (fixture f1 L41). Both alias gaps remain in 0.13.3 (fixture `lang-docs/kotlin/f2`).
+- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "imports are file-level only".
 - **No manifest reading**: `build.gradle(.kts)`, `settings.gradle` and Android `AndroidManifest.xml` are not read. There is no `manifest.rs` use in kotlin.rs.
-- **No JVM cross-language linking**: `language_family` leaves the JVM family commented out (cgg-core/src/lang_family.rs:32). Kotlin → Java and Java → Kotlin calls in one tree produce **no edges**. Fixture f9:
+- **No JVM cross-language linking**: `language_family` leaves the JVM family commented out (cgg-core/src/lang_family.rs:26). Kotlin → Java and Java → Kotlin calls in one tree produce **no edges**. Fixture f9:
   - `J.sj()`, `x.m()` and `J()` from Kotlin are `no-candidate-in-file` and unattributed;
   - `K.Companion.kf()` and `KUtilKt.top()` from Java are external.
   - CHANGELOG.md:263-264 notes Java findings whose only callers are "in Kotlin (not linked)".
@@ -189,18 +192,18 @@ Not supported or partial:
 
 Supported shapes:
 
-- **Parameters** `fun r2(s: Svc) { s.go() }` → `name: Type` from `signature_hint` (type_hints.rs:1425-1446, `parse_colon_param`; unit test type_hints.rs:2993). Fixture f10 L7: high.
-- **Nullable parameters** `s: Svc?` → `Svc`, via `declared_type` (annotation.rs:167, 173). Unit test `lang_params("kotlin", "fun f(a: Foo?, b: List<Foo>?)")` (type_hints.rs:3426). Fixture f10 L8: high.
-- **Property and local declared types** `val q: Square`, `private var h: Foo?`, `lateinit var e: Svc` → `LocalType` (record_local_type, kotlin.rs:397-444).
+- **Parameters** `fun r2(s: Svc) { s.go() }` → `name: Type` from `signature_hint` (type_hints.rs:1434-1455, `parse_colon_param`; unit test type_hints.rs:3234). Fixture f10 L7: high.
+- **Nullable parameters** `s: Svc?` → `Svc`, via `declared_type` (annotation.rs:167, 173). Unit test `lang_params("kotlin", "fun f(a: Foo?, b: List<Foo>?)")` (type_hints.rs:3667). Fixture f10 L8: high.
+- **Property and local declared types** `val q: Square`, `private var h: Foo?`, `lateinit var e: Svc` → `LocalType` (record_local_type, kotlin.rs:397-445).
   - Nullable is stripped.
   - A nested type `Hpack.Reader` → `Reader`.
   - A package-path type `okio.Buffer` → not typed.
-  - Test `a_nullable_property_is_typed_as_its_type` (kotlin.rs:739). Fixture f7: H4 (`private val d: Svc = Svc()`) and H5 (`lateinit var`) are high.
-- **Constructor-initialised locals** `val x = Foo(…)` → `Foo`, only when the callee is a single capitalised identifier (kotlin.rs:446-466). Fixture f6 L21-22 `late`/`n` are high.
-- **Scoped locals**: a Kotlin local is looked up in the calling function before the file-wide map (type_hints.rs:785-800; CLAUDE.md "C# and Kotlin locals are looked up in the calling function before the file-wide map").
-- **Lambdas and object expressions see the enclosing function's parameter types** (type_hints.rs:700-717, "Kotlin (WS14b)"). The type's trailing `?` is trimmed. Primary-constructor spans (`Constructor` defs) are excluded on purpose.
+  - Test `a_nullable_property_is_typed_as_its_type` (kotlin.rs:1033). Fixture f7: H4 (`private val d: Svc = Svc()`) and H5 (`lateinit var`) are high.
+- **Constructor-initialised locals** `val x = Foo(…)` → `Foo`, only when the callee is a single capitalised identifier (kotlin.rs:447-467). Fixture f6 L21-22 `late`/`n` are high.
+- **Scoped locals**: a Kotlin local is looked up in the calling function before the file-wide map (type_hints.rs:783-798; CLAUDE.md "C# and Kotlin locals are looked up in the calling function before the file-wide map").
+- **Lambdas and object expressions see the enclosing function's parameter types** (type_hints.rs:698-715, "Kotlin (WS14b)"). The type's trailing `?` is trimmed. Primary-constructor spans (`Constructor` defs) are excluded on purpose.
 - **Casts and constructions** (§03): `as`, `as?` and `Foo(…)` give `typed_receiver`.
-- **Implicit receivers**: `settle_implicit_receivers` (type_hints.rs:1373-1406) keeps `x`'s receiver for a bare call in a `run`/`apply`/`with` lambda only when `x`'s type declares that member. Otherwise the call reverts to bare. Test `implicit_receivers_settle_by_the_receivers_members` (type_hints.rs, around line 4160).
+- **Implicit receivers**: `settle_implicit_receivers` (type_hints.rs:2369) keeps `x`'s receiver for a bare call in a `run`/`apply`/`with` lambda only when `x`'s type declares that member. Otherwise the call reverts to bare. Test `implicit_receivers_settle_by_the_receivers_members` (type_hints.rs, around line 4160).
 - **Return types** (WS35): the `signature_hint` now runs to the body, so the declared return type after the parameter list (`fun make(): Tool`) is read through the call-result path (`CALL_RESULT_LANGS`). A bare call types its receiver (`make().work()`) or a `val` local: from the calling class's own member when it is the run's one member, extension or local function of that name (`ReturnTypeIndex::kotlin_scoped`), else from the top-level functions, the calling file's own first, when all agree. Never for an imported name, a name some member, extension or local function also carries, a call in an extension body or scope-function lambda, a type parameter, a container or function type, or `Any`/`Unit`/`Nothing`. 0.13.3 fixture `lang-docs/kotlin/f1`: `make().work()` and `val t = make(); t.work()` both bind `p.Tool.work` at high, beside an unrelated `p.Other.work`.
 - **Class-body and primary-constructor properties** (0.11.1): a property's declared type, or a constructor `val`/`var` parameter's, is a declaration scoped to the class that declares it (`kotlin_property_at`). 0.13.3 fixture `lang-docs/kotlin/f1`: `class H1(private val a: SvcA) { fun f() { a.go() } }` binds `p.SvcA.go` at high.
 
@@ -219,32 +222,33 @@ Not supported or partial:
 
 Supported:
 
-- **Base-class records**: `kotlin_bases` (kotlin.rs:589-626) reads every `delegation_specifier`: bare `I`, `Base()`, `Exception("x")`, `I by impl` and `pkg.Gen<T>()`.
+- **Base-class records**: `kotlin_bases` (kotlin.rs:818) reads every `delegation_specifier`: bare `I`, `Base()`, `Exception("x")`, `I by impl` and `pkg.Gen<T>()`.
   - These go both to `FileFacts::classes` (one `ClassDecl` per class and object, including bodiless ones, kotlin.rs:288-298) and to each member's `base_types`.
-  - Tests `a_superclass_written_as_a_constructor_call_is_a_base` (kotlin.rs:966) and `a_one_line_top_level_object_keeps_its_scope`.
+  - Tests `a_superclass_written_as_a_constructor_call_is_a_base` (kotlin.rs:1260) and `a_one_line_top_level_object_keeps_its_scope`.
 - **Inherited members**: `l.shared()` on a `Leaf` → `Base.shared` (fixture f2 L14, high), through `resolve_via_bases`.
 - **`super.m()`**: resolves through the base chain. Fixture f2: `Leaf.start -> Base.start` through `Mid`, medium.
-  - It is **never high** for Kotlin: `super_owner_may_be_anonymous` (cross_file.rs:4694-4699) exists because an object expression's `super` is recorded against the enclosing class. CHANGELOG.md:57.
-  - Test `super_resolves_through_the_declared_base_chain` (resolve.rs:2862).
+  - It is **never high** for Kotlin: `super_owner_may_be_anonymous` (cross_file.rs:6380) exists because an object expression's `super` is recorded against the enclosing class. CHANGELOG.md:57.
+  - Test `super_resolves_through_the_declared_base_chain` (resolve.rs:5298).
   - A chain leaving the tree is refused as `super-base-out-of-graph` (Kotlin records every class; CLAUDE.md step 3).
-- **`member_of_calling_class`**: a bare call reaches the calling class's own or inherited member before any import (cross_file.rs:5348-5375). Fixture f2 L8: `Leaf.start -> Base.shared` (high).
+- **`member_of_calling_class`**: a bare call reaches the calling class's own or inherited member before any import (cross_file.rs:6428-6455). Fixture f2 L8: `Leaf.start -> Base.shared` (high).
 - **Overrides below a base member**: in f2, `Base.start`'s `draw()` bound to both `Base.draw` and `Square.draw` (fixture f1 L11, medium). This is the override fan-out.
-- **`--dynamic-dispatch` / inheritance fan-out**: `kotlin` is in `INHERITANCE_LANGS` (dispatch.rs:110-123). Fixture f2 `--dynamic-dispatch` produced:
+- **`--dynamic-dispatch` / inheritance fan-out**: `kotlin` is in `INHERITANCE_LANGS` (dispatch.rs:143-158). Fixture f2 `--dynamic-dispatch` produced:
   - `Base.start -> Leaf.start`, `Base.hook -> Leaf.hook`;
   - `Svc.go -> SvcA.go`, `Svc.go -> SvcB.go`;
   - all `low`, `dynamic dispatch:inheritance`.
-- **Extension functions** (step 0b, cross_file.rs:5310-5333):
-  - `expr.ext()` binds to an extension declared in the calling file or imported by name, unless the receiver's known type declares a same-named member (members win, `kotlin_extension_in_scope`, cross_file.rs:3611-3645).
-  - Duck-typed fan-out drops out-of-scope extensions and non-extension top-level functions (`receiver_call_target`, cross_file.rs:3544-3580, 6992-7008).
-  - Tests `kotlin_extension_calls_resolve_through_their_scope`, `kotlin_duck_typing_offers_only_extensions_in_scope` (resolve.rs:2974, 3017).
+  - Since 0.16.1 the base is resolved by package (`class_scope.rs`, dotted space: enclosing type, imports, the file's own package, full names; the bare name only when nothing places it), and a pair whose parameter counts cannot meet is dropped (`ARITY_OVERRIDE_LANGS`, dispatch.rs). Fixture `docs-fx/c/kotlin/inh` (0.17.0, multi-line classes): `a.Shape.draw -> a.Circle.draw` and `b.Shape.draw -> c.Sq.draw` (`import b.Shape`) only; `size(x: Int)` and `size(x: Int, y: Int)` give no edge.
+- **Extension functions** (step 0b, cross_file.rs:6390-6413):
+  - `expr.ext()` binds to an extension declared in the calling file or imported by name, unless the receiver's known type declares a same-named member (members win, `kotlin_extension_in_scope`, cross_file.rs:5051).
+  - Duck-typed fan-out drops out-of-scope extensions and non-extension top-level functions (`receiver_call_target`, cross_file.rs:4993, 8173-8189).
+  - Tests `kotlin_extension_calls_resolve_through_their_scope`, `kotlin_duck_typing_offers_only_extensions_in_scope` (resolve.rs:5457, 3017).
 - **Overload sets**: `kotlin` is in `binds_same_name_set`, so same-file same-QN overloads are one callee, never cap-refused.
 - **Arity narrowing** (WS28): Kotlin is in `OVERLOAD_ARITY_LANGS`; `accepts_arity` keeps the overloads whose parameter list accepts the call's count (defaults and `vararg` read; never empties a set), and a single survivor is `high` when the lookup is otherwise certain. A typed lookup reads the whole overload set even when the count is unknown. 0.13.3 fixture `lang-docs/kotlin/f1`: `overloaded(1)` binds only the one-parameter overload and `overloaded(1, 2)` only the two-parameter one, both high.
 
 Not supported or partial:
 
 - **Same-file member of another class is ambiguous**: a bare `hook()` in `Base.start` with `Base.hook` and `Leaf.hook` both in the file is refused as `ambiguous-in-file`. Intra-file does not prefer the enclosing class's member for Kotlin, as it does for Dart/C++. Fixture f2: two `ambiguous-in-file` records (L3, L8). Still so in 0.13.3 (fixture `lang-docs/kotlin/f4`, with `Leaf` unrelated to `Base`). When the classes are written on one line each (fixture `lang-docs/kotlin/f1`), the call instead binds both `Base.hook` and the unrelated `Leaf.hook` at medium.
-- **`CLASS_RECORDS_ARE_EXACT`** excludes Kotlin (`["java", "csharp"]`, dispatch.rs:130). Member `base_types` are merged into the owner's bases.
-- **Bare-call scope is not restricted** for Kotlin: `bare_call_reaches` documents Kotlin as "unchanged where the bare-name scope depends on types cgg does not have" (cross_file.rs:4083-4085).
+- **`CLASS_RECORDS_ARE_EXACT`** excludes Kotlin (`["java", "csharp"]`, dispatch.rs:165). Member `base_types` are merged into the owner's bases.
+- **Bare-call scope is not restricted** for Kotlin: `bare_call_reaches` documents Kotlin as "unchanged where the bare-name scope depends on types cgg does not have" (cross_file.rs:4923-4925).
 - **Object-expression methods** have no anonymous owner (they are QN'd at the enclosing scope, f2 `p.go`). Calls through the object variable fan out (f2 L3: `o.go()` → `Svc.go`, `SvcA.go`, `SvcB.go`, medium).
 - **Interface members are tagged `abstract`** since WS22 (§02), and are dropped in favour of a concrete candidate.
 - **`impls` signal not declared**: the dead-code table reports `dispatch: none` for Kotlin (fixture f4 capabilities). Every finding carries `language-lacks-dispatch-model`.
@@ -259,14 +263,14 @@ Supported:
   - Functions: `function_declaration`, `lambda_literal`, `anonymous_function`, `secondary_constructor`.
   - Blocks: `statements`, `for_statement`, `control_structure_body`.
   - Patterns: `multi_variable_declaration`.
-  - Tests `dart_ocaml_lua_python_rust_kotlin_swift_scala_zig` (locals.rs:840; `fun f(a: Int) { val k = 1; xs.map { e -> e } }` binds `a`, `k`, `e`) and `a_declaration_is_not_in_scope_in_its_own_initializer` (Kotlin case `val now = now()`).
+  - Tests `dart_ocaml_lua_python_rust_kotlin_swift_scala_zig` (locals.rs:3975; `fun f(a: Int) { val k = 1; xs.map { e -> e } }` binds `a`, `k`, `e`) and `a_declaration_is_not_in_scope_in_its_own_initializer` (Kotlin case `val now = now()`).
 - **`shadowed-by-local`**: a bare call through a parameter or local is never another file's function. Fixture f6: `fun shad(target: () -> Unit) { target() }` and `val target = { 1 }; target()` → both `shadowed-by-local`.
-- **Lexical narrowing of nested definitions**: `kotlin` is in `lexically_scoped` (intra_file.rs:120-138). A class span (Kotlin `Constructor` def) is not treated as a lexical scope (intra_file.rs:369-376). Unit test at intra_file.rs:1207-1217 ("a Kotlin member is not a local of its class's constructor span").
+- **Lexical narrowing of nested definitions**: `kotlin` is in `lexically_scoped` (intra_file.rs:121-139). A class span (Kotlin `Constructor` def) is not treated as a lexical scope (intra_file.rs:372-379). Unit test at intra_file.rs:1243-1253 ("a Kotlin member is not a local of its class's constructor span").
 - **External-head shadowing**: a receiver headed by a local is not an import (heads.rs, `shadows_receiver_head`).
 
 Not supported:
 
-- **Positional shadowing**: OCaml/F#/Lua only (intra_file.rs:405).
+- **Positional shadowing**: OCaml/F#/Lua only (intra_file.rs:408).
 - **Conditional definitions** (`DefRecord::conditional`): PHP only. Not applicable to Kotlin.
 - **Nested functions carry no parent in their QN** (§02). Two local functions of the same name in different functions of one file share a QN, and only lexical narrowing tells them apart.
 
@@ -281,7 +285,7 @@ Not applicable. Kotlin has no macros or preprocessor.
 
 ## 09. FFI & cross-language links
 
-- **JNI**: not supported for Kotlin. `ffi::classify_ffi` keys `native` / `jniexport` attributes (ffi.rs:664, 668), but Kotlin declares native methods with the `external` modifier, which the plugin does not record as an attribute. Fixture f5: `w.Nat.nativeCall attrs=` (empty), and no FFI edge.
+- **JNI**: not supported for Kotlin. `ffi::classify_ffi` keys `native` / `jniexport` attributes (ffi.rs:674, 678), but Kotlin declares native methods with the `external` modifier, which the plugin does not record as an attribute. Fixture f5: `w.Nat.nativeCall attrs=` (empty), and no FFI edge.
 - **PyO3, wasm-bindgen, napi, P/Invoke, `extern "C"`, asm**: not applicable.
 - **Descriptor links** (`descriptor::link_descriptors`) are language-agnostic: a Protobuf rpc links to a method whose owner or a declared base names the service (`_` ignored); since 0.14.0 generated files, `*Client`/`*Stub`/`Unimplemented*`/mock owners and message types are never targets. Fixture f5: `g.Greeter.SayHello -> w.GreeterImpl.sayHello` (low, `descriptor-linker`).
 - **Cross-language links** (0.14.0–0.15.1): `kotlin-js-export` `@JsExport` entries (kind `ffi`; fixture: `<framework-entry>::ffi::kotlin-js-export::w.exported`), `react-native` `@ReactMethod`, Flutter method-channel handlers (fixture: Dart `P::level -> x.MainActivity.configure`, `dispatch:flutter-method-channel`), and client/server links from HTTP clients (RestTemplate, Ktor client, Retrofit), gRPC stubs, queues, STOMP and the Socket.IO client (`dispatch`, `low`, resolver `channel`).
@@ -294,7 +298,7 @@ Rules are keyed `(id, language)` and matched against `rule.language == "kotlin"`
 
 **0.15.1 update.** There are now **84 Kotlin rules**. New since 0.13.3: `react-native` (ffi), `spring-di`, `bukkit`, `forge-events`, `libgdx`, `jda`, `netty`, `quartz`, `bpmn-delegates`, `rocketmq`, `xxl-job`, `log4j-plugins`, `spring-websocket`, `spring-message-mapping` (which now holds `MessageMapping`/`SubscribeMapping`), `dgs`, `spring-graphql`, `temporal`, `grpc-kotlin`, `fault-tolerance`, `spring-ai`, `spring-ai-hooks`, `langchain4j`, `langchain4j-agentic`, `langchain4j-hooks`, `koog` (tool), `intellij-platform`, `androidx-paging`, `room`, `kotlinx-serialization`, `flink` and `kotlin-js-export` (ffi). Annotations written on `constructor(…)` apply to the class's constructor node (0.15.1), which matters for `jsr330-inject`/`spring-di`.
 
-**0.13.3 update.** `cgg-core/src/frameworks/rules.rs` then had **53 Kotlin rules** (counted by `language: "kotlin"`). WS24 added Kotlin copies of 23 Java rules: `spring-jobs`, `spring-messaging`, `jakarta-rs`, `micronaut`, `akka`, `java-concurrent`, `servlet`, `java-closeable`, `jsr250-lifecycle`, `spring-context`, `jsr330-inject`, `gradle-services`, `gradle-model-rules`, `jackson`, `moshi`, `junit-sources`, `testng`, `caliper`, `jpa-mapping`, `hibernate-listeners`, `storm`, `javafx` and `swing`. The Android `activity`, `fragment`, `service`, `contentprovider` and `application` rules now carry `base_types` and match by supertype (e.g. `android-activity` at rules.rs:4049); their stale "does not record class supertypes" gap text is gone (an `rg` for it finds nothing). Spring gained `@MessageMapping` (moved to `spring-message-mapping` since), `@ExceptionHandler`, `@InitBinder` and `@ModelAttribute`; `junit` gained the JUnit 3 `TestCase` base. In Java and Kotlin an annotation now belongs to a rule only in a file importing from the rule's packages, or written qualified (`IMPORT_SCOPED_ATTRIBUTES`; `.kts` scripts exempt). The table below is the 0.11.0 list of 30, with 0.11.0 line numbers; its "gap only" marks for the Android lifecycle rules are superseded:
+**0.13.3 update.** `cgg-core/src/frameworks/rules.rs` then had **53 Kotlin rules** (counted by `language: "kotlin"`). WS24 added Kotlin copies of 23 Java rules: `spring-jobs`, `spring-messaging`, `jakarta-rs`, `micronaut`, `akka`, `java-concurrent`, `servlet`, `java-closeable`, `jsr250-lifecycle`, `spring-context`, `jsr330-inject`, `gradle-services`, `gradle-model-rules`, `jackson`, `moshi`, `junit-sources`, `testng`, `caliper`, `jpa-mapping`, `hibernate-listeners`, `storm`, `javafx` and `swing`. The Android `activity`, `fragment`, `service`, `contentprovider` and `application` rules now carry `base_types` and match by supertype (e.g. `android-activity` at rules.rs:4077); their stale "does not record class supertypes" gap text is gone (an `rg` for it finds nothing). Spring gained `@MessageMapping` (moved to `spring-message-mapping` since), `@ExceptionHandler`, `@InitBinder` and `@ModelAttribute`; `junit` gained the JUnit 3 `TestCase` base. In Java and Kotlin an annotation now belongs to a rule only in a file importing from the rule's packages, or written qualified (`IMPORT_SCOPED_ATTRIBUTES`; `.kts` scripts exempt). The table below is the 0.11.0 list of 30, with 0.11.0 line numbers; its "gap only" marks for the Android lifecycle rules are superseded:
 
 | id | line | kind | node | trigger |
 | --- | --- | --- | --- | --- |
@@ -352,11 +356,11 @@ Missing compared with Java:
 
 ## 11. Test harness entries
 
-- **`junit`** (rules.rs:7495, kind `test`):
+- **`junit`** (rules.rs:7523, kind `test`):
   - detect `org.junit`, `kotlin.test`, `junit.framework`;
   - attributes `Test`, `BeforeTest`, `AfterTest`, `BeforeClass`, `AfterClass`, `ParameterizedTest`, `RepeatedTest`, `TestFactory`, `TestTemplate`, `BeforeEach`, `AfterEach`, `BeforeAll`, `AfterAll`, `Before`, `After`, `Ignore`.
   - It mints one harness node `<framework-entry>::test::junit` with `entry` edges to each case. Fixture f5: `junit -> w.CtlTest.setUp`, `junit -> w.CtlTest.works`. Dead-code roots: `framework:test-harness`, kind `test-entry`.
-- **`jmh`** (rules.rs:9445) and **`cucumber`** (rules.rs:9521) are also kind `test` (annotation based); since WS24 so are Kotlin `testng` and `caliper`, and `junit` also matches the JUnit 3 `TestCase` base with `test*`/`setUp`/`tearDown`.
+- **`jmh`** (rules.rs:9473) and **`cucumber`** (rules.rs:9549) are also kind `test` (annotation based); since WS24 so are Kotlin `testng` and `caliper`, and `junit` also matches the JUnit 3 `TestCase` base with `test*`/`setUp`/`tearDown`.
 - **Annotation vs naming**: all Kotlin test rules are annotation based. The built-in name rule `is_test_name` falls to the default `test_` / `Test` prefix for Kotlin (deadcode/roots.rs:975-988). Kotlin backtick names (`` fun `does a thing`() ``) without `@Test` are not tests (fixture f5: `` w.CtlTest.`backtick name` `` reported).
 - **Built-in `TEST_ATTRS`** includes `Test` (roots.rs:211-225), so `@Test` is also a `builtin:test-attr` root without the junit import.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: Python/PHP/Ruby only (rules.rs `TEST_CLASS_MEMBERS_ARE_ROOTS`). Kotlin test-class helpers stay reportable (fixture f5: `w.CtlTest.helperT`).
@@ -406,7 +410,7 @@ Not supported:
   - **Gap**: `T.run`/`apply` with a non-identifier receiver (`make().apply { }`) gives no implicit receiver (kotlin.rs:112-120 accepts only a `simple_identifier`; test case `with(make()) { other() }` → `("other", "", false)`). Other receiver lambdas (`buildString { append() }`, `also`, DSL builders) are not modelled.
 - **`CAST_INTRINSICS`**: none for Kotlin (stdlib.rs:35-46). Kotlin casts are syntax (`as`/`as?`) and are handled in `receiver.rs`.
 - **`CONSTRUCTING_METHODS`**: Ruby `new` and Objective-C `alloc` only (stdlib.rs:59-60). Kotlin constructs by call (`constructs_by_call`, receiver.rs:46-51).
-- **Implicit packages**: there is no Kotlin analogue of `SCALA_IMPLICIT_PACKAGES` for the screen. `IMPLICIT_IMPORTS` has `("kotlin", KOTLIN_DEFAULT)` since 0.14.0, read only as framework evidence; the default imports are otherwise not modelled. A dotted `kotlin.x.y()` head counts as a package only when `stdlib_names("kotlin")` contains it, or the file or tree names it (heads.rs:788-797).
+- **Implicit packages**: there is no Kotlin analogue of `SCALA_IMPLICIT_PACKAGES` for the screen. `IMPLICIT_IMPORTS` has `("kotlin", KOTLIN_DEFAULT)` since 0.14.0, read only as framework evidence; the default imports are otherwise not modelled. A dotted `kotlin.x.y()` head counts as a package only when `stdlib_names("kotlin")` contains it, or the file or tree names it (heads.rs:846-855).
 - **No `rust_types`-like wrapper table** for Kotlin (`Lazy`, `Deferred`, `StateFlow`, `MutableState` are not seen through).
 
 ## 14. Confidence & certainty
@@ -414,18 +418,20 @@ Not supported:
 Paths that yield `high` for Kotlin:
 
 - A single in-file candidate (intra-file). Fixtures f1, f6.
-- An import naming the callable's full path, with `qn_carries_module("kotlin")` true (cross_file.rs:4775-4780, 5758-5768). Fixture f1: `main -> util.Helper`, `main -> util.topHelper`.
-- An imported extension named by a direct import (cross_file.rs:2738-2753). Fixture f1 L40.
-- A typed receiver from a declaration, cast or construction that names one class (`OwnerFacts`), with JVM anchoring through imports (`anchored`, cross_file.rs:4623-4626). Fixtures f7 (`as`/`as?`, `lateinit`, `private val d: Svc = Svc()`) and f10 (typed parameters).
+- An import naming the callable's full path, with `qn_carries_module("kotlin")` true (cross_file.rs:5849-5854, 6838-6848). Fixture f1: `main -> util.Helper`, `main -> util.topHelper`.
+- An imported extension named by a direct import (cross_file.rs:2950-2965). Fixture f1 L40.
+- A typed receiver from a declaration, cast or construction that names one class (`OwnerFacts`), with JVM anchoring through imports (`anchored`, cross_file.rs:5697-5700). Fixtures f7 (`as`/`as?`, `lateinit`, `private val d: Svc = Svc()`) and f10 (typed parameters).
 - The caller's own class or an inherited member when exactly one ancestor declares it (fixture f2 `Leaf.start -> Base.shared`).
 
 Forced to medium or low:
 
-- `super` calls are never certain for Kotlin (`super_owner_may_be_anonymous`, cross_file.rs:4694-4699; CHANGELOG.md:57).
+- `super` calls are never certain for Kotlin (`super_owner_may_be_anonymous`, cross_file.rs:5768-5773; CHANGELOG.md:57).
 - Overload sets bind every surviving overload at medium when more than one survives arity narrowing.
 - Duck-typed by-name fan-out is medium: lambda parameters, smart casts, untyped call results.
 - Inheritance fan-out (`--dynamic-dispatch`) is low.
 - Framework entries, descriptor links and exit nodes are low.
+
+- **`uncertain`** (0.17.0): a `medium`/`low` edge in `-t json` carries a cause; for Kotlin `overloads` (fixture `docs-fx/c/kotlin/ov`: `a.f(1)` over `f(x: Int)`/`f(s: String)`), `candidates` (`cand`: `it.work()` in a lambda → `A.work`, `B.work`), `name-only` (`docs-fx/c/kotlin/unc3`: `Util.go()` with two `Util` copies), and `guessed-type` where a weak type binds; `dynamic`/entry/descriptor edges carry none.
 
 Mermaid labels an edge with no high site with a leading `?` (fixture f2: `N19 -->|?2x| N16`).
 
@@ -461,14 +467,14 @@ Found while cataloguing (fixtures):
 - `external` is not recorded, so there is no JNI FFI classification (f5). `override` is recorded since WS20 (§12).
 - Interfaces get a constructor node (f1, f2; still so in 0.13.3). Interface members are `abstract` since WS22.
 - Nested local functions and object-expression members are QN'd at the enclosing scope, which allows QN collisions (f2).
-- In a packaged file, top-level functions are `InherentMethod` (kind `method`), not `FreeFunction` (f1; cross_file.rs:3536-3539).
+- In a packaged file, top-level functions are `InherentMethod` (kind `method`), not `FreeFunction` (f1; cross_file.rs:3929-3932).
 - `.kts` script top-level statements are `no-enclosing-callable` (f8).
 - No Kotest/Spek rules; no `*IT.kt`/`androidTest` test-path recognition (testfile.rs:103).
 - No reflection or `dynuse` screens (dynuse.rs:26-55).
-- Grammar: a one-line nested class body marks the file `parse_status: error` (bisect fixture). A newline before `(` can merge two statements into one call (f1 L59/60). In 0.13.3 fixture `lang-docs/kotlin/f2`, a one-line `class Op { companion object Factory { fun create() {} } }` lost the class: its member became `u.create` and no `u.Op` node was made; written over several lines it is `u.Op.create`.
+- Grammar: a one-line nested class body marks the file `parse_status: error` (bisect fixture). A newline before `(` can merge two statements into one call (f1 L59/60). In 0.13.3 fixture `lang-docs/kotlin/f2`, a one-line `class Op { companion object Factory { fun create() {} } }` lost the class: its member became `u.create` and no `u.Op` node was made; written over several lines it is `u.Op.create`. Still so at 0.17.0 for a top-level class: `class A { fun f(x: Int) {} fun f(s: String) {} fun g() { f(1) } }` on one line is `parse_status: error` and yields `A`, `A.f` (one overload) and a top-level `g` (fixture `docs-fx/c/kotlin/oneline`).
 - `--property-edges` misses a Kotlin `get()` written on its own line (§02).
 
-Ignored tests: none for Kotlin; the workspace's three `#[ignore]` tests are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`).
+Ignored tests: none for Kotlin; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 
 ## Summary scorecard
 
@@ -479,7 +485,7 @@ Ignored tests: none for Kotlin; the workspace's three `#[ignore]` tests are temp
 | 03. Call-site forms | partial | bare, chained, cast and constructed receivers, generics, scope-function receivers, arity and `::` value refs; no operators, infix calls or registrar args |
 | 04. Imports & module resolution | partial | JVM imports, star imports, external-head refusal, extension imports; aliases of objects fail; no Java↔Kotlin linking |
 | 05. Type inference & receiver typing | partial | params, declared and constructed locals, class-scoped and constructor properties, call results by declared return type, casts, enclosing params in lambdas; no lambda params or smart casts |
-| 06. Inheritance, dispatch & overloading | partial | bases recorded, super, inherited members, extensions, inheritance fan-out, arity narrowing; same-file member ambiguity |
+| 06. Inheritance, dispatch & overloading | partial | bases recorded, super, inherited members, extensions, inheritance fan-out (package-resolved bases, arity pruning since 0.16.1), arity narrowing; same-file member ambiguity |
 | 07. Scoping & shadowing | full | locals table, shadowed-by-local, lexical narrowing; positional and conditional shadowing n/a |
 | 08. Macros, preprocessor & codegen | n/a | no macros; data-class members synthesised; kapt/KSP codegen not modelled |
 | 09. FFI & cross-language links | partial | descriptor, JS export, React Native, Flutter channel and client-server links; `external fun` (JNI) not classified; no Java interop |

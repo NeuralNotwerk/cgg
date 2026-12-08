@@ -12,9 +12,9 @@ Only four channels exist: crates.io, PyPI, npm and GitHub Releases. See
 
 | Target | Artifact | Status | Blocked on |
 | --- | --- | --- | --- |
-| crates.io | 6 Rust crates | **published** | nothing |
+| crates.io | 7 Rust crates | **published** | nothing |
 | PyPI | `cgg-callgraphgenerator` wheel + sdist | **published** | nothing |
-| GitHub Releases (source) | auto tarballs | shipping (31 `v*` tags) | nothing |
+| GitHub Releases (source) | auto tarballs | shipping (39 `v*` tags) | nothing |
 | GitHub Releases (binaries) | CLI + `libcgg` + `cgg.h` | **published** | nothing |
 | npm | `cgg-callgraphgenerator` + 5 platform packages | **published** | nothing |
 
@@ -34,7 +34,7 @@ the job runs. Run it locally if the job is disabled or the token is
 missing.
 
 ```bash
-git tag --list 'v*'                                    # newest: v0.13.3
+git tag --list 'v*'                                    # newest: v0.17.0
 gh api repos/NeuralNotwerk/cgg/releases --paginate \
   -q '.[] | "\(.tag_name) assets=\(.assets | length)"' # v0.8.2 onward: 4;
                                                        # v0.6.4-v0.8.1: 3;
@@ -50,7 +50,7 @@ linux-aarch64 archive joined at v0.8.2.
 ## 0aa. Provisioning a machine: `scripts/setup-release-host.sh`
 
 Releases and full testing run from a dedicated host, because
-`scripts/release.sh` gates on things a laptop does not have: the 282-repo
+`scripts/release.sh` gates on things a laptop does not have: the ~500-repo
 benchmark corpus (`$CGG_BENCH_DIR`, default `/storage/cgg-test_repos`)
 behind the corpus A/B and the framework-coverage table, plus `uv` and
 `node` for the `cgg-py` and `cgg-node` suites that `cargo test` does not
@@ -135,9 +135,8 @@ in the CHANGELOG that this script did not produce.
 
 ## 1. crates.io — published
 
-The six pipeline crates have been live since 0.13.3; `cgg-taint-trace`
-joins them at 0.16.0, its first release, so the new-crate rate limit
-below applies to it once.
+The six pipeline crates have been live since 0.13.3 and `cgg-taint-trace`
+since 0.16.0; all seven are at 0.17.0.
 
 ```bash
 # crates.io rejects curl's default User-Agent; -A is not optional here.
@@ -219,7 +218,7 @@ Live: <https://pypi.org/project/cgg-callgraphgenerator/>
 pip install cgg-callgraphgenerator
 ```
 
-0.13.3 carries the full set the matrix builds — five abi3 wheels
+Every release since 0.13.3 carries the full set the matrix builds — five abi3 wheels
 (`manylinux_2_17_x86_64`, `manylinux_2_28_aarch64`, `macosx_10_12_x86_64`,
 `macosx_11_0_arm64`, `win_amd64`) plus an sdist. Earlier releases are
 thinner: 0.6.2 and 0.6.3 went up by hand and carry one Linux wheel and no
@@ -301,7 +300,7 @@ does not exist yet.
 **104 MB**, essentially all of it `cgg/_cgg.abi3.so` at 103.9 MB. PyPI's
 limit applies to the uploaded file, which is the 10.1 MB one, and the
 default cap is 100 MiB — so there is an order of magnitude of headroom, but
-the grammars (46 languages now) are what fill it. Add more carefully.
+the grammars (49 languages now) are what fill it. Add more carefully.
 
 ---
 

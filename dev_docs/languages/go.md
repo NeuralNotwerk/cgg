@@ -1,8 +1,10 @@
 # go
 
+> Re-checked against 0.17.0 (2026-12-08): an import binds a walked `vendor/<import path>` package (0.16.1, §04), imports are noted as file-level only (§04), and `medium` edges carry an `uncertain` cause (§14). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): an embedded `Unimplemented<Svc>Server` links a lowercase gRPC server to its rpc, and gRPC client stubs, Wails bindings and HTTP/NATS/Kafka/Temporal producers link client to server (§09); Go has 51 framework rules, with case-sensitive method names and per-file evidence (§10); a `testify-suite` hook rule exists (§11); package-level literals root what they name (§12); the Go stdlib helper tables are listed (§13). Revised 2026-11-25 against cgg 0.13.3: Go now has a locals table, name-first parameter and receiver typing, call-result typing, value references outside registrars, embedded-field and embedded-interface bases, `abstract` interface specs, interface method-set dispatch (`go_iface`) and consumed unreachable regions; the sections below are corrected accordingly. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Go plugin (`GoPlugin`, `crates/cgg-lang/src/plugins/go.rs`, 1,796 lines including inline tests) parses `.go` files with the crates.io grammar `tree-sitter-go` (`tree_sitter_go::LANGUAGE`, go.rs:50-52). Nothing is vendored. A single recursive `Walker` (go.rs:135-923) does the following:
+The Go plugin (`GoPlugin`, `crates/cgg-lang/src/plugins/go.rs`, 1,800 lines including inline tests (0.17.0)) parses `.go` files with the crates.io grammar `tree-sitter-go` (`tree_sitter_go::LANGUAGE`, go.rs:50-52). Nothing is vendored. A single recursive `Walker` (go.rs:137-926) does the following:
 
 - Records free functions, methods (owner = receiver type), interface method specs, `:=`-bound func literals and synthetic `handler_at_<line>` closures for inline route handlers.
 - Records call sites: bare, selector, explicit generic instantiation, and receiver shapes peeled by `crate::receiver::peel`.
@@ -10,19 +12,19 @@ The Go plugin (`GoPlugin`, `crates/cgg-lang/src/plugins/go.rs`, 1,796 lines incl
   - `package-root`: the `package` clause.
   - `package-path`: the file's import path under `go.mod`.
   - `go.mod` module paths into `FileFacts::packages`.
-- Records a small set of local types, and records embedded struct fields and embedded interfaces as `ClassDecl` bases (go.rs:708-764).
-- Records function and method values in value positions as `value_ref` sites (go.rs:363-470) when reference sites are on.
+- Records a small set of local types, and records embedded struct fields and embedded interfaces as `ClassDecl` bases (go.rs:711-767).
+- Records function and method values in value positions as `value_ref` sites (go.rs:365-472) when reference sites are on.
 - Parameters, receivers and locals are collected by the shared locals table (`GO_SPEC`, locals.rs:391).
 
-The plugin declares the signals `test_defs`, `unreachable`, `value_refs` and `visibility` (go.rs:40-48). It does **not** declare `attributes`, `exports`, `impls` or `dyn_uses`, even though it does extract `dyn_uses` (go.rs:114-116). No `resolver_kind` override is declared; resolution uses the generic pipeline. Go-specific branches exist in:
+The plugin declares the signals `test_defs`, `unreachable`, `value_refs` and `visibility` (go.rs:40-48). It does **not** declare `attributes`, `exports`, `impls` or `dyn_uses`, even though it does extract `dyn_uses` (go.rs:116-118). No `resolver_kind` override is declared; resolution uses the generic pipeline. Go-specific branches exist in:
 
 - `cgg-resolve/src/modules.rs`: `ModuleIndex`/`FileModules`, `resolve_go`.
 - `heads.rs`: `go_workspace`, `go_package_name`, external-module refusal.
 - `cross_file.rs`: step 0c, the bare-call reach rule, and `unique_owner_names` keyed per directory.
 - `type_hints.rs`: `go_package_param_types` and scoped package-made locals.
 - `intra_file.rs`: `bare_call_is_never_a_method`.
-- `type_hints.rs`: `go_param_types` (type_hints.rs:2211), the name-first reader for receivers and parameters.
-- `modules.rs`: `go_call_result` (modules.rs:2211), the declared result of a same-package call.
+- `type_hints.rs`: `go_param_types` (type_hints.rs:2491), the name-first reader for receivers and parameters.
+- `modules.rs`: `go_call_result` (modules.rs:2230), the declared result of a same-package call.
 - `go_iface.rs`: Go method sets, `go_interface_fanout` and `go_interface_site_edges` (§06).
 
 Fixtures cited below live under `<scratch>/parity/go/` (f1 … f15). Each was run with `target/release/cgg` 0.11.0 using `-t json -o out.json`, and dumped with `show.py` in the same directory. Unless a fixture says otherwise, it has a `go.mod` (module mode).
@@ -34,7 +36,7 @@ Fixtures cited below live under `<scratch>/parity/go/` (f1 … f15). Each was ru
 - **Content detection**: none for Go.
 - **`go.mod` is read, but not as a source file.** The walker skips it as `unknown-extension` (fixture f1 audit `file_skipped ./go.mod`). The plugin reads it during extraction through `manifest::go_module_info` (manifest.rs:29-63): it walks up to the nearest `go.mod` and reads:
   - the `module` directive;
-  - local `replace … => ./dir` directives (`parse_go_mod`, manifest.rs:152-187; `local_replace` manifest.rs:189+).
+  - local `replace … => ./dir` directives (`parse_go_mod`, manifest.rs:153-188; `local_replace` manifest.rs:190+).
 - **Grammar**: a single grammar. No dialects, so there is no `ts_language_for` override.
 - **Re-parse/fallback**: none. Unlike C#, there is no `#if` blanking. A file with syntax errors is extracted with `parse_status = "error"`, as for every language (cgg/src/lib.rs).
 - **Depth skip**: a tree deeper than `MAX_TREE_DEPTH` = 4000 is skipped as `SkipReason::TooDeep`. This is shared by every language (cgg/src/lib.rs, `cgg_lang::exceeds_depth`).
@@ -46,59 +48,59 @@ Fixtures cited below live under `<scratch>/parity/go/` (f1 … f15). Each was ru
 
 ## 02. Callables extracted
 
-A qualified name is `<package clause>.<name>` for functions and `<package clause>.<ReceiverType>.<name>` for methods (go.rs:293, 340-344). There is **no directory or import path** in the QN. Two packages both named `util` in different directories produce identical QNs. They are told apart by file and directory in `go_lookup` (modules.rs:1358-1374) and `unique_owner_names` (cross_file.rs:4415).
+A qualified name is `<package clause>.<name>` for functions and `<package clause>.<ReceiverType>.<name>` for methods (go.rs:295, 342-346). There is **no directory or import path** in the QN. Two packages both named `util` in different directories produce identical QNs. They are told apart by file and directory in `go_lookup` (modules.rs:1492) and `unique_owner_names` (cross_file.rs:5489).
 
 Supported shapes:
 
-- **Function declaration** `func Plain() {}` → `FreeFunction`, QN `pkg.Plain` (record_function, go.rs:285-311). Test `free_function` (go.rs:1117). Fixture f1 `jobs.NewRunner`.
+- **Function declaration** `func Plain() {}` → `FreeFunction`, QN `pkg.Plain` (record_function, go.rs:287-313). Test `free_function` (go.rs:1557). Fixture f1 `jobs.NewRunner`.
 - **Generic function** `func Generic[T any](x T) T` → `FreeFunction` `jobs.Generic`. Type parameters are not part of the name. Fixture f1.
-- **Method with a value or pointer receiver**, e.g. `func (r *Runner) Run()` or `func (r Runner) step()`, → `InherentMethod` `jobs.Runner.Run`. Pointer and value receivers are treated the same (go.rs:9-11, 461-474). Test `method_qualified_name_has_receiver_type` (go.rs:1127). Fixture f1.
-- **Method on a generic type** `func (m *Map[K, V]) Put(…)` → `jobs.Map.Put`; the type arguments are dropped (`receiver_type_name` `generic_type` arm, go.rs:469-471). Test `generic_receiver_keeps_its_type` (go.rs:987). Fixture f1.
-- **Method with a parenthesized receiver type** `func (r (*T)) M()` is handled by the `parenthesized_type` arm (go.rs:464-468).
+- **Method with a value or pointer receiver**, e.g. `func (r *Runner) Run()` or `func (r Runner) step()`, → `InherentMethod` `jobs.Runner.Run`. Pointer and value receivers are treated the same (go.rs:9-11, 463-476). Test `method_qualified_name_has_receiver_type` (go.rs:1567). Fixture f1.
+- **Method on a generic type** `func (m *Map[K, V]) Put(…)` → `jobs.Map.Put`; the type arguments are dropped (`receiver_type_name` `generic_type` arm, go.rs:471-473). Test `generic_receiver_keeps_its_type` (go.rs:1403). Fixture f1.
+- **Method with a parenthesized receiver type** `func (r (*T)) M()` is handled by the `parenthesized_type` arm (go.rs:466-470).
 - **Receiver with no name** `func (Foo) Quux()` → `z.Foo.Quux`. Fixture f15.
 - **Method on a function type** `type HandlerFunc func(int); func (f HandlerFunc) Serve(x int)` → `w.HandlerFunc.Serve`. Fixture f13.
-- **Interface method specs** `type Doer interface { Do() error }` → `InherentMethod` `jobs.Doer.Do`, with `signature_hint` = the spec text (extract_interface_methods, go.rs:405-456). Fixture f1 `jobs.Doer.Do`, `jobs.Doer.Name`.
-  - Since WS22 they are tagged `abstract` (test `interface_method_specs_are_tagged_abstract`, go.rs:1683), so duck-typed fan-out drops them when a concrete method survives. 0.13.3 fixture `lang-docs/go/f1`: `lib.Shape.Area` carries `abstract`, and `iface(s lib.Shape) { s.Area() }` binds `lib.Shape.Area` at high (typed parameter).
-- **Func literal bound with `:=`** `add := func(a int) int {…}` → `FreeFunction` named after the variable, QN `pkg.add` (go.rs:576-606). Calls inside it are attributed to it. Fixture f1 `main.add`. Fixture f9: `inner := func() { shared() }` gives node `a.inner` with edge `a.inner -> a.shared`.
-- **Inline route handler** `r.POST("/inline", func(c *gin.Context) {…})` → `NamedClosure` `pkg.handler_at_<line>` with attribute `synthetic`, plus a value-ref from the call (extract_inline_handler, go.rs:234-271). It is gated on a registrar verb and on the registration shape. Test `inline_route_handler_gets_a_node` (go.rs:1096). Fixture f5: `svc.handler_at_32` with edge `handler_at_32 -> svc.unexported`.
-- **Visibility**: `Vis::Public` when the first character is uppercase, otherwise `Vis::Internal` (go_vis, go.rs:940-945). This applies to functions, methods, interface members and `:=` literals.
-- **Test role**: `TestMain` → `TestRole::Fixture`. A name of the form `Test|Benchmark|Fuzz|Example` + an uppercase letter → `TestRole::Case` (go_test_role, go.rs:950-963).
+- **Interface method specs** `type Doer interface { Do() error }` → `InherentMethod` `jobs.Doer.Do`, with `signature_hint` = the spec text (extract_interface_methods, go.rs:407-458). Fixture f1 `jobs.Doer.Do`, `jobs.Doer.Name`.
+  - Since WS22 they are tagged `abstract` (test `interface_method_specs_are_tagged_abstract`, go.rs:1686), so duck-typed fan-out drops them when a concrete method survives. 0.13.3 fixture `lang-docs/go/f1`: `lib.Shape.Area` carries `abstract`, and `iface(s lib.Shape) { s.Area() }` binds `lib.Shape.Area` at high (typed parameter).
+- **Func literal bound with `:=`** `add := func(a int) int {…}` → `FreeFunction` named after the variable, QN `pkg.add` (go.rs:578-608). Calls inside it are attributed to it. Fixture f1 `main.add`. Fixture f9: `inner := func() { shared() }` gives node `a.inner` with edge `a.inner -> a.shared`.
+- **Inline route handler** `r.POST("/inline", func(c *gin.Context) {…})` → `NamedClosure` `pkg.handler_at_<line>` with attribute `synthetic`, plus a value-ref from the call (extract_inline_handler, go.rs:236-273). It is gated on a registrar verb and on the registration shape. Test `inline_route_handler_gets_a_node` (go.rs:1536). Fixture f5: `svc.handler_at_32` with edge `handler_at_32 -> svc.unexported`.
+- **Visibility**: `Vis::Public` when the first character is uppercase, otherwise `Vis::Internal` (go_vis, go.rs:943-948). This applies to functions, methods, interface members and `:=` literals.
+- **Test role**: `TestMain` → `TestRole::Fixture`. A name of the form `Test|Benchmark|Fuzz|Example` + an uppercase letter → `TestRole::Case` (go_test_role, go.rs:953-966).
 
 Not supported or partial:
 
 - **Package-level `var F = func(){…}`** is not extracted; only `short_var_declaration` mints a literal node. Fixture f1: `var Hook = func(){}` has no node, and `jobs.Hook()` is unresolved (audit external bucket).
 - **Local `var v = func(){}`** inside a function is not extracted. Fixture f13: there is no node `v`.
-- **Multi-assigned literals** `a, b := func(){}, func(){}` mint **one bogus node named `a, b`**. The var name is the left side's full text (go.rs:517, 585). Fixture f13: node `w.a, b`.
-- **Anonymous func literals** passed to non-registrar calls (`go func(){}()`, `defer func(){}()`, `sort.Slice(x, func…)`, `t.Run("x", func…)`) get **no node**. Their calls are attributed to the enclosing function (go.rs:163-167 only records parameter shadows). This is also disclosed in the `go-runtime` rule gap (rules.rs:7702). Fixture f1: `defer func() { local() }()` gives the edge `main.main -> main.local`.
+- **Multi-assigned literals** `a, b := func(){}, func(){}` mint **one bogus node named `a, b`**. The var name is the left side's full text (go.rs:519, 587). Fixture f13: node `w.a, b`.
+- **Anonymous func literals** passed to non-registrar calls (`go func(){}()`, `defer func(){}()`, `sort.Slice(x, func…)`, `t.Run("x", func…)`) get **no node**. Their calls are attributed to the enclosing function (go.rs:165-169 only records parameter shadows). This is also disclosed in the `go-runtime` rule gap (rules.rs:7702). Fixture f1: `defer func() { local() }()` gives the edge `main.main -> main.local`.
 - **Nested `:=` literals get package-level QNs**. `inner := func(){}` inside `outer` is `pkg.inner`, not `pkg.outer.inner`. A local literal named like a package function produces two nodes with the same QN. Fixture f10: two `t.handler` nodes.
   - Since WS27 a call through the local binds the closure its own declaration defines: 0.13.3 fixture `lang-docs/go/f3` has two `a.check` nodes (`t1`, `t2` each declare `check := func(){}`), and each `check()` binds only its own at high.
-- **Embedded interfaces** (`type ReadWriter interface { Reader; Write(…) }`) record only the explicit `Write` as a callable; since WS23 the embedded `Reader` is recorded as a `ClassDecl` base (go.rs:708-764). 0.13.3 fixture `lang-docs/go/f2`: `r.Fetch()` on `r lib.RW` (RW embeds `Reader`) binds `lib.Reader.Fetch` at medium.
+- **Embedded interfaces** (`type ReadWriter interface { Reader; Write(…) }`) record only the explicit `Write` as a callable; since WS23 the embedded `Reader` is recorded as a `ClassDecl` base (go.rs:711-767). 0.13.3 fixture `lang-docs/go/f2`: `r.Fetch()` on `r lib.RW` (RW embeds `Reader`) binds `lib.Reader.Fetch` at medium.
 - **Struct types, fields and type declarations** are not callables. Struct embedding is recorded as `ClassDecl` bases (same code), so promoted methods resolve through the base chain (§06).
 - **Overloads/clauses**: not applicable (Go has no overloading).
 - **Operators**: Go has no operator overloading. `x.Add(y)` is an ordinary method (fixture f13 `w.Vec.Add`).
 
 ## 03. Call-site forms
 
-All are recorded by `ref_from_call` (go.rs:809-847) and `ref_from_generic_conversion` (go.rs:855-887).
+All are recorded by `ref_from_call` (go.rs:1225) and `ref_from_generic_conversion` (go.rs:858-890).
 
 - **Bare call** `local()` → `name=local`, no receiver. Fixture f1 `main.main -> main.local` (high, intra-file).
-- **Selector call** `fmt.Println(…)`, `r.Run()`, `s.r.Run()` → `name` = the field; `receiver_hint` = the operand text as written (go.rs:814-828). Test `call_expressions_captured` (go.rs:1168).
+- **Selector call** `fmt.Println(…)`, `r.Run()`, `s.r.Run()` → `name` = the field; `receiver_hint` = the operand text as written (go.rs:817-831). Test `call_expressions_captured` (go.rs:1608).
 - **Peeled receiver shapes** (`crate::receiver::peel("go", …)`, receiver.rs:86-101, 170-178):
   - `(f).M()` → `f`.
   - `Foo{A: 1}.M()` / `(&Foo{}).M()` → typed `Foo`.
   - `o.(*pkg.Foo).M()` → typed `pkg.Foo`.
   - `(*p).M()` → `p` (deref).
-  - These set `RefRecord::typed_receiver` for the literal and assertion forms. Test `go_literals_assertions_and_derefs` (receiver.rs:485-500); integration test `shaped_go_receivers_name_their_type` (crates/cgg/tests/resolve.rs:3155). Fixture f1: `(&Server{}).Handle()`, `Server{}.helper()` and `i.(*Server).Handle()` are all high.
+  - These set `RefRecord::typed_receiver` for the literal and assertion forms. Test `go_literals_assertions_and_derefs` (receiver.rs:505); integration test `shaped_go_receivers_name_their_type` (crates/cgg/tests/resolve.rs:3155). Fixture f1: `(&Server{}).Handle()`, `Server{}.helper()` and `i.(*Server).Handle()` are all high.
 - **Chained call through a package function's result** `jobs.NewRunner().Run()` → receiver `jobs.NewRunner()`, resolved by the callee's declared result type (`go_result_type`, modules.rs). Fixture f1: high to `jobs.Runner.Run`.
-  - Since WS27 a same-package chain `build().Handle()` resolves through `build`'s declared result (`go_call_result`, modules.rs:2211), when some Go function of that name declares one. 0.13.3 fixture `lang-docs/go/f1`: `build().Handle()` binds `a.Server.Handle` at high.
+  - Since WS27 a same-package chain `build().Handle()` resolves through `build`'s declared result (`go_call_result`, modules.rs:2212), when some Go function of that name declares one. 0.13.3 fixture `lang-docs/go/f1`: `build().Handle()` binds `a.Server.Handle` at high.
 - **Method expression** `(*l2.Derived).Own(d)` → high to `lib.Derived.Own` (fixture f6).
 - **Explicit generic instantiation**:
-  - `jobs.Generic[int](3)` (parsed as `type_conversion_expression`) and `jobs.Pair[int, string](1, "a")` (an `index_expression` callee) are recorded under the bare function name. A selector head qualifies only when it is an imported package (go.rs:184-190, 832, 855-923).
-  - Tests `explicit_instantiation_calls_are_recorded` (go.rs:1204) and `indexed_function_values_are_not_instantiations` (go.rs:1227).
+  - `jobs.Generic[int](3)` (parsed as `type_conversion_expression`) and `jobs.Pair[int, string](1, "a")` (an `index_expression` callee) are recorded under the bare function name. A selector head qualifies only when it is an imported package (go.rs:186-192, 835, 858-926).
+  - Tests `explicit_instantiation_calls_are_recorded` (go.rs:1644) and `indexed_function_values_are_not_instantiations` (go.rs:1667).
   - Fixture f1: both are high.
 - **Type conversions** `int(x)`, `MyType(x)` are recorded as calls named after the type. They land in the stdlib bucket, or find no callable (fixture f7: `int` in `stdlib_calls`).
 - **`go f()` / `defer f()`** are ordinary call expressions. Fixture f6: `go Worker()` gives the edge `app.Run -> lib.Worker`.
-- **Registrar arguments**: on a call whose last callee segment is a Go registrar verb (`ctx.is_registrar_verb`, language-scoped: lib.rs:395-406 test `the_registrar_gate_is_scoped_to_one_language`), `registrar::capture` (registrar.rs:424-500) records:
+- **Registrar arguments**: on a call whose last callee segment is a Go registrar verb (`ctx.is_registrar_verb`, language-scoped: cgg-lang/src/lib.rs:779 test `the_registrar_gate_is_scoped_to_one_language`), `registrar::capture` (registrar.rs:424-500) records:
   - identifier arguments as value refs (`VALUE_REF_HINT`);
   - later string arguments as string refs;
   - the route.
@@ -106,52 +108,54 @@ All are recorded by `ref_from_call` (go.rs:809-847) and `ref_from_generic_conver
 - **Arity**: not recorded. The Go plugin never sets `RefRecord::arity`, and Go is not in `OVERLOAD_ARITY_LANGS`.
 - **Keyword args / paren-less / implicit receiver / invocant**: not applicable, never set.
 
-- **Function and method values** (WS26): under `--reference-edges` or `--dead-code`, a function or method value in an argument outside registrar verbs, a composite-literal value (struct field values, map and slice elements), an `=`/`:=`/`var` right-hand side or a `return` is a `value_ref` site, bare, through the package or through a variable (go.rs:363-470). A name a parameter or local in scope binds is pruned through the locals table. A method value through an untyped variable never fans out by name. 0.13.3 fixtures `lang-docs/go/f1` and `f3`: `sortSlice(nil, less)` gives `UseLess -> lib.less [high reference]`, and `map[string]func(){"k": mk}` gives `vals -> a.mk [high reference]`.
+- **Function and method values** (WS26): under `--reference-edges` or `--dead-code`, a function or method value in an argument outside registrar verbs, a composite-literal value (struct field values, map and slice elements), an `=`/`:=`/`var` right-hand side or a `return` is a `value_ref` site, bare, through the package or through a variable (go.rs:365-472). A name a parameter or local in scope binds is pruned through the locals table. A method value through an untyped variable never fans out by name. 0.13.3 fixtures `lang-docs/go/f1` and `f3`: `sortSlice(nil, less)` gives `UseLess -> lib.less [high reference]`, and `map[string]func(){"k": mk}` gives `vals -> a.mk [high reference]`.
 - **Member-read aliases**: `f := s.Load; f()` is rewritten to `s.Load()` (`cgg_lang::member_aliases`). 0.13.3 fixture `lang-docs/go/f3`: with `s *S`, `f()` binds `a.S.Load` at high.
 
 Not supported:
 
 - **Package-level `var F = f` aliases** are not followed: in fixture `lang-docs/go/f3`, `var New = mk` at top level is a value reference with no enclosing callable (`no-enclosing-callable`), and `New()` binds nothing.
-- **Callee shapes other than identifier, selector or index** are dropped: `func(){}()`, `getF()()`, `(f)()`, `fns[i]()` with a non-type index (go.rs:833 `_ => return None`; go.rs:897-911).
+- **Callee shapes other than identifier, selector or index** are dropped: `func(){}()`, `getF()()`, `(f)()`, `fns[i]()` with a non-type index (go.rs:836 `_ => return None`; go.rs:900-914).
 - **Calls through struct fields of func type** (`s.cb()`) are read as method calls named `cb` (from the selector shape). They never bind to the function stored in the field.
 
 ## 04. Imports & module resolution
 
 Plugin side:
 
-- **Import forms**: `import "fmt"`, grouped `import (…)`, aliased `al "path"`, dot `. "path"`, blank `_ "path"`. Each spec becomes `ImportRecord{kind:"import", path, alias}` (go.rs:364-403). Test `imports_captured` (go.rs:1146).
+- **Import forms**: `import "fmt"`, grouped `import (…)`, aliased `al "path"`, dot `. "path"`, blank `_ "path"`. Each spec becomes `ImportRecord{kind:"import", path, alias}` (go.rs:366-405). Test `imports_captured` (go.rs:1586).
 - **Synthetic records**:
-  - `package-root` (path = package clause; go.rs:75-81; test `package_root_marker_emitted` go.rs:1187).
-  - `package-path` (alias = `module` + relative directory; go.rs:96-109, manifest.rs:37-57).
-- **`FileFacts::packages`** = the nearest `go.mod`'s `module` plus every locally `replace`d module (go.rs:86-87, manifest.rs:18-28).
+  - `package-root` (path = package clause; go.rs:75-82; test `package_root_marker_emitted` go.rs:1627).
+  - `package-path` (alias = `module` + relative directory; go.rs:97-111, manifest.rs:37-57).
+- **`FileFacts::packages`** = the nearest `go.mod`'s `module` plus every locally `replace`d module (go.rs:87-88, manifest.rs:18-28).
 
 Resolver side:
 
-- **Workspace vocab** (heads.rs:117-125): every Go file's `packages` plus every directory suffix of every Go file's directory (`go_dir_suffixes`).
-- **`go_workspace(path, file_has_module)`** (heads.rs:270-293): an import path is the workspace's when it matches one of these:
+- **Workspace vocab** (heads.rs:120-128): every Go file's `packages` plus every directory suffix of every Go file's directory (`go_dir_suffixes`).
+- **`go_workspace(path, file_has_module)`** (heads.rs:287-310): an import path is the workspace's when it matches one of these:
   - it equals or lies under a `go.mod` module;
   - it equals a directory suffix;
   - in GOPATH mode (no `go.mod`), its last segment names a tree directory.
-- **Package name implied by a path** (`go_package_name`, heads.rs:1010-1027): drops a `/vN` or `.vN` major version and a `go-` prefix. Test `go_package_names` (heads.rs:1097): `github.com/go-redis/redis/v8` → `redis`, `gopkg.in/yaml.v3` → `yaml`. An unaliased import binds both the raw last segment and the implied name (heads.rs:487-505; `go_import_names`, modules.rs).
-- **External-module refusal** (heads.rs:665): a receiver headed by a name bound to an external import is recorded as `external-module` and never name-matched.
+- **Package name implied by a path** (`go_package_name`, heads.rs:1177): drops a `/vN` or `.vN` major version and a `go-` prefix. Test `go_package_names` (heads.rs:1299): `github.com/go-redis/redis/v8` → `redis`, `gopkg.in/yaml.v3` → `yaml`. An unaliased import binds both the raw last segment and the implied name (heads.rs:513-531; `go_import_names`, modules.rs).
+- **External-module refusal** (heads.rs:691): a receiver headed by a name bound to an external import is recorded as `external-module` and never name-matched.
   - Fixture f1: `uuid.New()` (`github.com/google/uuid`) goes to the external bucket.
   - Fixture f8: `pkg.Do2()` gives `external-module github.com/ext/pkg`, although a workspace `Do2` exists.
   - Tests `go_call_into_a_module_outside_go_mod_is_external` (crates/cgg/tests/resolve.rs:2690), `go_import_outside_every_module_is_external`, `go_stdlib_import_named_like_a_workspace_directory_is_external` (cross_file.rs tests).
-- **Module-scoped lookup, step 0c** (cross_file.rs:5388-5420 → `FileModules::resolve` → `resolve_go`, modules.rs:1987-2084):
+- **Walked `vendor/` packages** (0.16.1): when `vendor/` is walked (`--allow-dir vendor`), an import binds to the package at `vendor/<import path>` although no `go.mod` covers it. Fixture `docs-fx/a/go/f1`: `lib.Do()` through `import "github.com/ext/lib"` binds `vendor/github.com/ext/lib`'s `Do` at high; without the flag the directory is not walked and nothing binds. Runs that do not walk `vendor/` are unchanged.
+- **Imports are file-level only**, so none is scoped to a function (the `go` row of `SCOPED_IMPORTS_NA`, `crates/cgg/tests/scoped_imports.rs`).
+- **Module-scoped lookup, step 0c** (cross_file.rs:6468-6500 → `FileModules::resolve` → `resolve_go`, modules.rs:1988-2085):
   - **Bare call**: looked up in the caller's own package. These are files in the same directory with the same `package` clause (`go_same_package`, modules.rs:1335-1354) and the result is `certain:true`. Fixture f9: `three -> a.shared` (in `a2.go`) is high. Test `go_bare_call_binds_in_its_own_package_first`, `go_bare_call_stays_in_its_package`.
-  - **`pkg.F()`** with the package itself as receiver: looked up in that package's files. A miss is a refusal, `not-in-imported-module`, recorded only when some callable carries the name (cross_file.rs:2810-2827).
+  - **`pkg.F()`** with the package itself as receiver: looked up in that package's files. A miss is a refusal, `not-in-imported-module`, recorded only when some callable carries the name (cross_file.rs:3087-3105).
     - Fixture f6: `l2.Run()` gives `not-in-imported-module ex.com/x/lib`.
     - Fixture f1: `jobs.Missing()` names nothing anywhere and is only bucketed (audit `external_calls`, screen `external`).
   - **`pkg.T` typed receiver**: `T.method`, else through `bases(...)` (certain:false).
   - **`pkg.NewX().M()`**: through `go_result_type` of the callee, following another package via the callee file's imports (`go_imports`).
-  - **Package files** (`go_files`, modules.rs:1246-1290): found by exact `package-path` first, else by a unique directory-suffix match. Several matching directories yield nothing. **Files whose package clause ends in `_test` are excluded.** Fixture f8: `util_test.Do2` is not chosen for `util.Do2()`.
+  - **Package files** (`go_files`, modules.rs:1351): found by exact `package-path` first, else by a unique directory-suffix match. Several matching directories yield nothing. **Files whose package clause ends in `_test` are excluded.** Fixture f8: `util_test.Do2` is not chosen for `util.Do2()`.
   - Test `go_import_path_decides_between_same_named_packages`.
-- **Module mode**: an import path no `go.mod` of the tree covers and no `package-path` names is external, even if a directory shares its name (modules.rs:2014-2022).
+- **Module mode**: an import path no `go.mod` of the tree covers and no `package-path` names is external, even if a directory shares its name (modules.rs:2015-2023).
 - **GOPATH mode** (no `go.mod`): the import is resolved by directory name (fixture f8: `src/cmd/m.go` `util.Do2()` and `weird.W()` both high, the latter with package clause `notweird`).
 - **Package clause ≠ directory**: handled; the lookup uses the file's `package-root` (fixture f8 `weird.W()` → `notweird.W`).
-- **Aliased import** `j2 "…/jobs"; j2.SpawnJob()` → high (fixture f1). Test `go_aliased_import_resolves` (resolve.rs:360).
+- **Aliased import** `j2 "…/jobs"; j2.SpawnJob()` → high (fixture f1). Test `go_aliased_import_resolves` (resolve.rs:492).
 - **Dot import** `. "ex.com/x/lib"; Helper()` → **medium** by-name. The Go bare-call reach rule allows any directory when the file has a `.` alias. Fixture f6.
-- **Blank import** `_ "embed"` binds nothing (heads.rs:493-498, modules.rs `go_import_names`).
+- **Blank import** `_ "embed"` binds nothing (heads.rs:519-524, modules.rs `go_import_names`).
 - **Re-exports**: not applicable. Go has none; type aliases (`type A = b.T`) are not followed.
 - **Not covered: package-variable function aliases**. `var New = sdk.New` is called as `pkg.New()`, defines no callable, and is refused or bucketed (CHANGELOG.md:1320-1321).
 - **Partial: an external dot import leaks.** `import . "github.com/onsi/ginkgo"; Describe()` binds to a workspace `b.Describe` in another directory at medium (fixture f14; still so in 0.13.3 fixture `lang-docs/go/f2`). The dot alias opens the any-directory rule without checking that the dot-imported package is the workspace's.
@@ -161,21 +165,21 @@ Resolver side:
 
 Plugin-recorded local types (`FileFacts::local_types`):
 
-- **`var x T`** (single spec, single name, uppercase unqualified type, leading `*` stripped) → `x: T` (record_var_type, go.rs:480-508). Fixture f4: `var v Server; v.Zap()` is high.
-- **`x := NewFoo()` / `newFoo()`** → `x: Foo`. This is a naming-convention heuristic on the callee name (go.rs:608-639). Fixture f4: `n := NewServer(); n.Zap()` is high. Fixture f9: `x := NewB()` is high.
-- **Package-made values** (go.rs:521-551, 734-774) are typed as written:
+- **`var x T`** (single spec, single name, uppercase unqualified type, leading `*` stripped) → `x: T` (record_var_type, go.rs:482-510). Fixture f4: `var v Server; v.Zap()` is high.
+- **`x := NewFoo()` / `newFoo()`** → `x: Foo`. This is a naming-convention heuristic on the callee name (go.rs:610-641). Fixture f4: `n := NewServer(); n.Zap()` is high. Fixture f9: `x := NewB()` is high.
+- **Package-made values** (go.rs:523-553, 737-777) are typed as written:
   - `r := jobs.NewRunner()` → `jobs.NewRunner()`;
   - `r, err := jobs.Open(p)` → `jobs.Open()` (first name only);
   - `w := &jobs.Runner{}` / `jobs.Runner{}` → `jobs.Runner`.
   - Each is in scope from the end of the statement to the end of the enclosing block (an untyped closing entry).
-  - Tests `package_made_local_starts_after_its_statement` (go.rs:1041), `values_made_through_a_package_are_typed_as_written` (go.rs:1058), `go_package_made_locals_respect_declaration_and_block` and `go_package_made_locals_are_scoped_to_their_function` (type_hints.rs tests).
+  - Tests `package_made_local_starts_after_its_statement` (go.rs:1457), `values_made_through_a_package_are_typed_as_written` (go.rs:1474), `go_package_made_locals_respect_declaration_and_block` and `go_package_made_locals_are_scoped_to_their_function` (type_hints.rs tests).
   - Fixture f1: `r.Run()`, `o.Do()` and `w.Run()` are high.
-- **Package-qualified parameters** `func f(r *jobs.Runner, d jobs.Doer)` → `r: jobs.Runner`, `d: jobs.Doer`. Grouped names `a, b T` take the next type (`go_package_param_types`, type_hints.rs:1489-1530). Fixture f1: `useParam` gives `r.Run()` → `jobs.Runner.Run` (high) and `d.Do()` → `jobs.Doer.Do` (high).
+- **Package-qualified parameters** `func f(r *jobs.Runner, d jobs.Doer)` → `r: jobs.Runner`, `d: jobs.Doer`. Grouped names `a, b T` take the next type (`go_package_param_types`, type_hints.rs:1498-1539). Fixture f1: `useParam` gives `r.Run()` → `jobs.Runner.Run` (high) and `d.Do()` → `jobs.Doer.Do` (high).
 - **Typed receiver shapes** from peel (§03): composite literals and type assertions.
-- **Receivers and same-package parameters** (WS23): `go_param_types` (type_hints.rs:2211) reads the receiver and every parameter name-first, skipping predeclared types (`GO_PREDECLARED_TYPES`), type parameters and composite types. A bare type binds within the caller's package (directory). A `:=` in an inner block, an `if`/`for`/`switch` header or a func literal's own parameter hides the parameter there. 0.13.3 fixture `lang-docs/go/f1`: `func viaParam(q *Server) { q.Zap() }` binds `a.Server.Zap` at high, and `func (s *Server) Zap() { s.zip() }` binds `a.Server.zip` at high. Func-literal parameters are typed the same way (fixture `lang-docs/go/f2`: `f := func(a A) { a.Zork() }` binds `a.A.Zork` at high).
-- **Same-package call results** (WS27 follow-up): `x := f(…)`, `x, err := f(…)` and `f(…).M()` take the result type `f` declares (`go_call_result`, modules.rs:2211), only when some Go function `f` declares one, and never for builtins, a parameter or local called as a function value, or a single-name `v := NewFoo()`, which keeps its `Foo` reading. 0.13.3 fixture `lang-docs/go/f1`: `x := build(); x.Zap()` binds `a.Server.Zap` at high.
+- **Receivers and same-package parameters** (WS23): `go_param_types` (type_hints.rs:2491) reads the receiver and every parameter name-first, skipping predeclared types (`GO_PREDECLARED_TYPES`), type parameters and composite types. A bare type binds within the caller's package (directory). A `:=` in an inner block, an `if`/`for`/`switch` header or a func literal's own parameter hides the parameter there. 0.13.3 fixture `lang-docs/go/f1`: `func viaParam(q *Server) { q.Zap() }` binds `a.Server.Zap` at high, and `func (s *Server) Zap() { s.zip() }` binds `a.Server.zip` at high. Func-literal parameters are typed the same way (fixture `lang-docs/go/f2`: `f := func(a A) { a.Zork() }` binds `a.A.Zork` at high).
+- **Same-package call results** (WS27 follow-up): `x := f(…)`, `x, err := f(…)` and `f(…).M()` take the result type `f` declares (`go_call_result`, modules.rs:2212), only when some Go function `f` declares one, and never for builtins, a parameter or local called as a function value, or a single-name `v := NewFoo()`, which keeps its `Foo` reading. 0.13.3 fixture `lang-docs/go/f1`: `x := build(); x.Zap()` binds `a.Server.Zap` at high.
 
-Resolver handling (`propagate_types_with_returns`, type_hints.rs:405-483, 772-783):
+Resolver handling (`propagate_types_with_returns`, type_hints.rs:720):
 
 - Go's own readings (`var T`, `New*`) are **file-wide, last write wins** (`local_type_map`).
 - Only package-made values are looked up where they are in scope (`RustLets::visible` + `go_package_made`).
@@ -195,14 +199,14 @@ Not supported or partial:
 
 ## 06. Inheritance, dispatch & overloading
 
-- **Base records** (WS23): embedded struct fields and embedded interfaces are recorded as `ClassDecl` bases (go.rs:708-764). The plugin header comment (go.rs:19-21) still says embedding is not modeled; it is stale.
+- **Base records** (WS23): embedded struct fields and embedded interfaces are recorded as `ClassDecl` bases (go.rs:711-767). The plugin header comment (go.rs:19-21) still says embedding is not modeled; it is stale.
 - **Promoted methods via embedding**: `d := &l2.Derived{}; d.Hello()` (`Hello` on embedded `Base`) now reaches `Base.Hello` through the base chain. 0.13.3 fixture `lang-docs/go/f1`: `promo -> lib.Base.Hello` at medium (a base-chain lookup is never `high`).
-- **Interface → implementation** (WS31, `cgg_resolve::go_iface`): Go is still **not** in `INHERITANCE_LANGS`; instead `go_iface` reads Go method sets (an interface's declared methods plus those of embedded interfaces; a named type's value- and pointer-receiver methods plus those promoted through embedded fields), keyed by package directory, with qualified embeds found through the file's imports and standard-library interfaces in `cgg_core::stdlib::GO_STDLIB_INTERFACES` (stdlib.rs:573).
+- **Interface → implementation** (WS31, `cgg_resolve::go_iface`): Go is still **not** in `INHERITANCE_LANGS`; instead `go_iface` reads Go method sets (an interface's declared methods plus those of embedded interfaces; a named type's value- and pointer-receiver methods plus those promoted through embedded fields), keyed by package directory, with qualified embeds found through the file's imports and standard-library interfaces in `cgg_core::stdlib::GO_STDLIB_INTERFACES` (stdlib.rs:808).
   - Under `--dynamic-dispatch` (and `--dead-code`), `go_interface_fanout` (go_iface.rs:381) adds a `low` `dyn` edge, resolver `dispatch:go-interface`, from each interface method declaration to the same-named method of every satisfying type (by name and, where both signatures show it, parameter count). 0.13.3 fixture `lang-docs/go/f1`: `lib.Shape.Area -> lib.Sq.Area` and `-> lib.Circ.Area`; fixture `lang-docs/go/f2`: `RW.Store -> T.Store` and the embedded `Reader.Fetch -> T.Fetch`.
   - An interface that only repeats a standard-library one fans out to nothing (in fixture `lang-docs/go/f2`, a local `Reader { Read() }` got no `dyn` edges until renamed).
-  - Under `--dead-code` only, `go_interface_site_edges` (go_iface.rs:424) links an unresolved method call (cap-exceeded or candidates elsewhere) to the declarations of that method in in-tree interfaces of the calling package or a package it imports.
+  - Under `--dead-code` only, `go_interface_site_edges` (go_iface.rs:425) links an unresolved method call (cap-exceeded or candidates elsewhere) to the declarations of that method in in-tree interfaces of the calling package or a package it imports.
   - The default graph is unchanged: a call through a typed interface binds to the interface declaration only (fixture f1: `d.Do()` → `jobs.Doer.Do`, high).
-- **super/base calls, `member_of_calling_class`, `overrides_below`**: not applicable. Go has no inheritance, and a bare call never reaches a method (`bare_call_is_never_a_method` includes `"go"`, intra_file.rs:49-54; cross_file.rs:4154-4158 `!member`).
+- **super/base calls, `member_of_calling_class`, `overrides_below`**: not applicable. Go has no inheritance, and a bare call never reaches a method (`bare_call_is_never_a_method` includes `"go"`, intra_file.rs:50-55; cross_file.rs:5000-5004 `!member`).
 - **Extension methods / mixins / traits**: not applicable.
 - **Overloading / arity narrowing**: not applicable; Go is not in `OVERLOAD_ARITY_LANGS`.
 - **Generic specialization narrowing** (`narrow_specializations`): not exercised. Go owners are recorded without type arguments.
@@ -212,10 +216,10 @@ Not supported or partial:
 - **`FileFacts::locals`** (WS27): Go has a locals spec (`GO_SPEC`, locals.rs:391). Parameters, receivers, named results, `:=`, `var`/`const`, `for`/`range`, `if`/`switch` initializers, type-switch and `select` bindings are locals, each in scope from the end of its own statement to the end of its block, case clause or `if`/`for`/`switch` (so `x := x()` still calls the function). The parameters of a `func(x T)` type are not bindings. A bare call through one is `shadowed-by-local`.
   - 0.13.3 fixture `lang-docs/go/f1`: `func run(cb func()) { cb() }` and `for _, step := range fs { step() }` are both `shadowed-by-local`; fixture f10 had bound them to package functions at high.
 - **Go's own import-shadowing model** (a substitute for locals that covers only names an import binds):
-  - A parameter or receiver named like an import binding shadows it for the function body. It is typed when the parameter type is package-qualified, else `<local>` (record_param_shadows, go.rs:647-691).
-  - A `:=` local named like an import shadows it to the end of its block (go.rs:553-575).
-  - `FileModules` turns these into `go_shadow` spans (modules.rs:1561-1590), and `resolve_go` defers inside them (modules.rs:2005-2012).
-  - Tests `a_parameter_shadowing_an_import_is_scoped_to_the_body` (go.rs:1005), `go_local_shadowing_an_import_alias_is_not_refused` (cross_file.rs tests).
+  - A parameter or receiver named like an import binding shadows it for the function body. It is typed when the parameter type is package-qualified, else `<local>` (record_param_shadows, go.rs:650-694).
+  - A `:=` local named like an import shadows it to the end of its block (go.rs:555-577).
+  - `FileModules` turns these into `go_shadow` spans (modules.rs:1562-1591), and `resolve_go` defers inside them (modules.rs:2006-2013).
+  - Tests `a_parameter_shadowing_an_import_is_scoped_to_the_body` (go.rs:1421), `go_local_shadowing_an_import_alias_is_not_refused` (cross_file.rs tests).
 - **Lexical narrowing of nested definitions**: a `name := func(…){…}` closure is visible by name only inside its function, and a call through the local binds the closure its own declaration defines (§02; 0.13.3 fixture `lang-docs/go/f3`). From another file such a closure is never a bare-name candidate (`cross_file::nested_function_ids`, WS33).
 - **Positional shadowing**: not applicable or not implemented.
 - **Block scope**: tracked for every local through the locals table (above). Receiver *types* remain file-wide for `var`/`New*` readings (§05).
@@ -237,7 +241,7 @@ Not supported or partial:
   - A C call to `GoCallback()` binds to the C prototype in `native.c` (intra-file), not to the Go `//export GoCallback` function.
 - **Protobuf descriptor → Go** (`descriptor::link_descriptors`, descriptor.rs): an rpc links to a Go method when the method name matches case-insensitively **and** the owner, or a struct it embeds (`UnimplementedGreeterServer`; Go embedded fields are bases, 0.14.0), names the service (`GreeterServer`, `GreeterImpl`, …).
   - Fixture f7: `hello.Greeter.SayHello -> main.GreeterServer.SayHello [low descriptor]`. 0.15.1 fixture: `type server struct{ pb.UnimplementedGreeterServer }` gives `hello.Greeter.SayHello -> main.server.SayHello` descriptor low. A lowercase `server` that embeds nothing is not linked.
-  - Tests `rpc_links_to_a_conventionally_named_implementation` and `a_bare_method_name_match_is_not_enough` (descriptor.rs:450/482), integration test `a_proto_rpc_links_to_its_go_implementation` (crates/cgg/tests/frameworks.rs:1520).
+  - Tests `rpc_links_to_a_conventionally_named_implementation` and `a_bare_method_name_match_is_not_enough` (descriptor.rs:484/482), integration test `a_proto_rpc_links_to_its_go_implementation` (crates/cgg/tests/frameworks.rs:1520).
 - **Client↔server (0.15.1)**, `Via::Dispatch`, low, resolver `channel`:
   - gRPC stub calls → `.proto` rpcs: `c := pb.NewGreeterClient(conn); c.SayHello(…)` gives `client.Call -> hello.Greeter.SayHello` `dispatch(grpc)` (fixture).
   - Wails frontend bindings → bound struct methods: a JS `Greet` import from `wailsjs/go/main/App` gives `go -> main.App.Greet` `dispatch(wails)` plus a `<framework-entry>::ffi::wails::main.App.Greet` entry (fixture).
@@ -328,7 +332,7 @@ None of these rules sets `attributes`, `base_types` or `string_targets` (all `fa
   - Fixture f5: entries for `TestA`, `Test_under`, `BenchmarkB`, `FuzzF`, `ExampleE` and `TestMain`. **`Example` (bare) and `Testing` are not entered.**
   - Fixture f11: a `_test.go` file **not** importing `testing` got no harness node. Its `TestOther` was rooted only by `builtin:test-name`.
 - **Test file classification**: `*_test.go` (testfile.rs:110).
-- **Plugin `TestRole`**: `Case` needs an uppercase letter after the prefix; `TestMain` is a `Fixture` (`go_test_role`, go.rs:1363-1375).
+- **Plugin `TestRole`**: `Case` needs an uppercase letter after the prefix; `TestMain` is a `Fixture` (`go_test_role`, go.rs:1366-1378).
   - `Test_under` gets **no** `TestRole`, although `go test` runs it. It is still entered by the harness rule's `Test*` pattern (fixture f5).
 - **Dead-code name roots** (`is_test_name`, roots.rs:1278-1297): Go follows `go test`'s rule: `Test`, `Benchmark`, `Fuzz` or `Example` followed by anything but a lowercase letter, or a bare `Example`. There is **no file gating**.
   - 0.13.3 fixture `lang-docs/go/f2`: `Example` is a `builtin:test-name` root; `Testing` and `Fuzzy` are not roots; `Test_under` is entered by the harness.
@@ -407,7 +411,9 @@ What can yield `high` for Go:
 - **Typed receiver shapes**: composite literal, type assertion and method expression (fixtures f1, f6).
 - **Same-file typed locals**: `var x T`, `x := NewT()` (fixtures f4, f9).
 
-Owner uniqueness for Go is judged per directory (`unique_owner_names`, cross_file.rs:4415). Go is not in `qn_carries_module` (cross_file.rs:4772-4777), so a bare owner path is certain only through `cert.owner` + `cert.anchored`. A Go free function reached as `form.F()` through a local named like the caller's own package is never certain (cross_file.rs:6119-6136; CHANGELOG.md:85).
+Owner uniqueness for Go is judged per directory (`unique_owner_names`, cross_file.rs:6065). Go is not in `qn_carries_module` (cross_file.rs:6455), so a bare owner path is certain only through `cert.owner` + `cert.anchored`. A Go free function reached as `form.F()` through a local named like the caller's own package is never certain (cross_file.rs:8238-8256, `written_path`; CHANGELOG.md:4292).
+
+Since 0.17.0 a `medium`/`low` edge in `-t json` carries an `uncertain` cause (`Uncertainty`, `crates/cgg-core/src/graph.rs`): for Go, duck-typed fan-out on an untyped receiver (a field, a `range` variable) and build-tag twins give `candidates`, and a receiver whose type is a guess gives `guessed-type` (fixture `docs-fx/a/go/f2`: `z *thing` with `type thing = A` fans out to every `Zap` as `guessed-type`, the alias not being followed); under `--dead-code`, sites in unreachable regions give `unreachable`.
 
 What forces `medium`:
 
@@ -429,7 +435,7 @@ Framework entry edges are `low`; descriptor edges are `low`. The mermaid `?` mar
 
 ## 15. Dynamic use & reflection
 
-- **Reflection by literal name**: `reflect.Value.MethodByName("m")` and `FieldByName("f")` record a `DynUse` (dynuse.rs:55; extracted only under dead-code signals, go.rs:114-116). The effect is suppression only: same-named findings are capped at medium, and no edge is created (fixture f5, `svc.reflected`).
+- **Reflection by literal name**: `reflect.Value.MethodByName("m")` and `FieldByName("f")` record a `DynUse` (dynuse.rs:55; extracted only under dead-code signals, go.rs:116-118). The effect is suppression only: same-named findings are capped at medium, and no edge is created (fixture f5, `svc.reflected`).
 - **Not covered**:
   - `reflect.ValueOf(x).Method(i)`;
   - `Call` on method sets;

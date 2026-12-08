@@ -64,7 +64,8 @@ three.
 | `cgg_graph_free(g)` / `cgg_string_free(s)` | Release. NULL is a no-op. |
 
 Seven exported symbols in all (the last row is two). Everything else rides
-in the options JSON — see `cgg.h` for the full key list.
+in the options JSON, whose keys are the fields of `cgg::RunOptions`
+(`crates/cgg/src/options.rs`); `cgg.h` lists the common ones.
 
 ## Rules
 

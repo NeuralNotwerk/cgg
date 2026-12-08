@@ -1,10 +1,12 @@
 # hcl
 
+> Re-checked against 0.17.0 (2026-12-08): no plugin change since 0.15.1; still no `medium` edge, so no `uncertain` cause arises (§14); the depth-guard and ignored-test citations are corrected. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.11.0 and every gap still holds (the false `high` label edge re-confirmed); the only Terraform rule is Go's provider-side `terraform-plugin-framework` (0.14.0), `tests/externals.rs` has an HCL row, and citations and the `dynuse` list are refreshed.
 >
 > Revised 2026-11-25 against cgg 0.13.3: the plugin is unchanged since 0.11.0; `*.tftest.hcl` is now classified as a test file, the locals language list is longer, and the false `high` intra-file label edge and the stdlib gaps were re-confirmed. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) covers Terraform, Terragrunt, Packer, Nomad and other HCL dialects. The grammar is the crates.io `tree-sitter-hcl` crate (`Cargo.toml:102`, `tree-sitter-hcl = "1.1"`; `crates/cgg-lang/Cargo.toml:40`). Nothing is vendored. It is registered at `crates/cgg-lang/src/plugins.rs:142`. The module doc says it does "dependency graph extraction": HCL has no user-defined functions, so a **labelled block** (`resource "t" "n"`, `module "m"`, `variable "v"`, …) becomes a definition and a **`function_call`** node becomes a reference (`hcl.rs:1-3`). The `LanguagePlugin` trait has no `resolver_kind` method (`grep resolver_kind crates` finds nothing, so CLAUDE.md is stale on this point). The plugin does not override `signals()` (default all-false, `crates/cgg-lang/src/lib.rs:304`), `max_line_bytes()` (None) or `ts_language_for()`. Every HCL file goes through the generic intra-file and cross-file resolvers, and HCL has no language-specific code anywhere in `cgg-resolve` or `cgg-core` except two entries: the `hcl.txt` stdlib table (`crates/cgg-core/src/stdlib.rs:203,244`) and the `SCRIPT_DRIVEN` dead-code class (`crates/cgg-resolve/src/deadcode/caps.rs:31`).
+The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) covers Terraform, Terragrunt, Packer, Nomad and other HCL dialects. The grammar is the crates.io `tree-sitter-hcl` crate (`Cargo.toml:102`, `tree-sitter-hcl = "1.1"`; `crates/cgg-lang/Cargo.toml:40`). Nothing is vendored. It is registered at `crates/cgg-lang/src/plugins.rs:161`. The module doc says it does "dependency graph extraction": HCL has no user-defined functions, so a **labelled block** (`resource "t" "n"`, `module "m"`, `variable "v"`, …) becomes a definition and a **`function_call`** node becomes a reference (`hcl.rs:1-3`). The `LanguagePlugin` trait has no `resolver_kind` method (`grep resolver_kind crates` finds nothing, so CLAUDE.md is stale on this point). The plugin does not override `signals()` (default all-false, `crates/cgg-lang/src/lib.rs:677`), `max_line_bytes()` (None) or `ts_language_for()`. Every HCL file goes through the generic intra-file and cross-file resolvers, and HCL has no language-specific code anywhere in `cgg-resolve` or `cgg-core` except two entries: the `hcl.txt` stdlib table (`crates/cgg-core/src/stdlib.rs:203,244`) and the `SCRIPT_DRIVEN` dead-code class (`crates/cgg-resolve/src/deadcode/caps.rs:27`).
 
 ## 01. Detection & parsing
 
@@ -20,9 +22,9 @@ The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) co
 - **Grammar**: a single grammar, `tree_sitter_hcl::LANGUAGE` (`hcl.rs:23-25`). There is no per-file dialect choice.
 - **Re-parse or fallback**: none. A file with a syntax error got `parse_status: "error"`, and no definitions were recovered from it. In fixture `d/broken.tf`, an unclosed `resource "a" "b" { x = upper(` gave 0 callables.
 - **Skip conditions** are the generic ones:
-  - Depth cap: `cgg_lang::exceeds_depth` against `MAX_TREE_DEPTH = 4000` gives `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:155,451-454`; `crates/cgg-lang/src/parser.rs:112`).
+  - Depth cap: `cgg_lang::exceeds_depth` against `MAX_TREE_DEPTH = 4000` gives `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:158, 569-574`; `crates/cgg-lang/src/parser.rs:112`).
   - No `max_line_bytes` override, so there is no `LongLine` skip.
-  - The minified-line rule (`MINIFIED_LINE_BYTES = 2000`, `lib.rs:159`) only gates locals collection, and HCL has no locals (see 07).
+  - The minified-line rule (`MINIFIED_LINE_BYTES = 2000`, `lib.rs:161`) only gates locals collection, and HCL has no locals (see 07).
 
 ## 02. Callables extracted
 
@@ -84,13 +86,14 @@ The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) co
 
 ## 04. Imports & module resolution
 
+- Nothing is block-scoped (the `hcl` row of `SCOPED_IMPORTS_NA`, `crates/cgg/tests/scoped_imports.rs`: "no import mechanism").
 - **None.** The plugin records no `imports`, `packages`, re-exports or aliases (`hcl.rs` never touches `FileFacts::imports`/`packages`).
-- **Effect on cross-file resolution**: cross-file step 1d (global by-simple fallback) runs only when the file `has_imports` (`crates/cgg-resolve/src/cross_file.rs:6015-6022`). HCL files never have imports, so a name never binds across files.
-  - Fixture b: `myfn(1)` in `b.tf`, with `resource "null_resource" "myfn"` in `a.tf`, is unresolved with reason `candidates-in-other-files {candidates: 1}` (`cross_file.rs:2869-2886`).
+- **Effect on cross-file resolution**: cross-file step 1d (global by-simple fallback) runs only when the file `has_imports` (`crates/cgg-resolve/src/cross_file.rs:7103-7110`). HCL files never have imports, so a name never binds across files.
+  - Fixture b: `myfn(1)` in `b.tf`, with `resource "null_resource" "myfn"` in `a.tf`, is unresolved with reason `candidates-in-other-files {candidates: 1}` (`cross_file.rs:3149-3166`).
   - This matches the CHANGELOG and skill note that HCL "genuinely yields" no cross-file edges (`CHANGELOG.md:5471`; `skills/cgg/SKILL.md:501`). The README language table shows `—` for both import and type columns (`README.md:505`).
 - **Terraform `module` `source`**, Terragrunt `include`/`find_in_parent_folders`/`dependency`, `terraform_remote_state` and `templatefile` paths are not resolved to files (fixture a).
 - **Not applicable**: `heads.rs` external-module refusal (`WorkspaceVocab`/`FileHeads` cover Python/JS/TS/Go/Java/Kotlin/C#/C++ per CLAUDE.md), `modules.rs` `not-in-imported-module`, manifest reading, `libscope.rs`. A grep for `hcl` in `crates/cgg-resolve/src` finds only `deadcode/caps.rs`.
-- **Unrelated mention**: `cross_file.rs:1478` mentions terraform-provider-aws only as a performance anecdote about the include index for Go-heavy repos.
+- **Unrelated mention**: `cross_file.rs:1634` mentions terraform-provider-aws only as a performance anecdote about the include index for Go-heavy repos.
 
 ## 05. Type inference & receiver typing
 
@@ -151,7 +154,7 @@ The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) co
   - `roots 0 discovered · root-reachability disabled:no-roots-found`
   - signal row `hcl  3 files  4 callables  script-driven  vis no  attrs no  refs no  disp no  reach 0%`
   - `findings 0 shown (high) · 4 withheld (low)`
-- No visibility, attributes, exports, value refs, dyn uses, unreachable-code or impls signals (`signals()` default, `crates/cgg-lang/src/lib.rs:304-306`).
+- No visibility, attributes, exports, value refs, dyn uses, unreachable-code or impls signals (`signals()` default, `crates/cgg-lang/src/lib.rs:677-679`).
 - There are no public or exported roots. In practice every HCL block is "unreferenced" because references (`var.x`, `aws_x.y.id`) are never recorded (see 03), so withholding is the only honest outcome.
 
 ## 13. Builtins & stdlib tables
@@ -166,7 +169,7 @@ The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) co
 ## 14. Confidence & certainty
 
 - **`high`** is reachable only through the generic intra-file linker: a same-file block whose simple name equals the called function name. As shown in 07 this is always a **false** edge (fixture c: three `high` `intra-file` edges to `resource::null_resource::myfn`; re-confirmed in 0.13.3 with fixture `lang-docs/hcl/c`). No other path yields `high`.
-- **`medium`**: none observed. Cross-file never binds (04).
+- **`medium`**: none observed. Cross-file never binds (04), so no HCL edge carries the 0.17.0 `uncertain` cause (`-t json`), which is set only below `high`.
 - **`low`**: only synthetic exit-node edges (`--include-stdlib` / `--include-external`; fixtures a and c).
 - **Mermaid `?` marker**: does not appear on the false intra-file edges, because they are `high`. Exit-node edges carry it (generic behaviour, not separately verified for HCL).
 
@@ -190,7 +193,7 @@ The HCL plugin (`HclPlugin`, `crates/cgg-lang/src/plugins/hcl.rs`, 188 lines) co
 - **Performance history**: `hcl-terraform-aws` (mostly Go) repeatedly timed out or was excluded in corpus runs (`CHANGELOG.md:794,919,1221,1237,1356`), and a reverted index left "`hcl` is 49s instead of 17s" (`CHANGELOG.md:3895-3900`). These concern the Go side, not the HCL plugin.
 - **Unit tests are minimal**: three tests in `hcl.rs:162-187` (`plugin_loads`, `extracts_blocks`, `extracts_module_blocks`), which assert only that definitions are non-empty. The only integration coverage is the `--externals` row in `crates/cgg/tests/externals.rs` (module sources and providers) and the skip in `detect_prefixes.rs`; there are no graph fixtures.
 - **Benchmark**: `terraform-vpc` reports `1,779 | 0 | —` (callables, edges, cross-file; `README.md:~2185` at 0.15.1). Zero edges in a real module confirms the extraction gap.
-- No ignored tests and no `gap_for()` entry for HCL (grep); the workspace's three `#[ignore]` tests are template-rewrite tests.
+- No ignored tests and no `gap_for()` entry for HCL (grep); the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests and one micro-benchmark tests.
 
 ## Summary scorecard
 

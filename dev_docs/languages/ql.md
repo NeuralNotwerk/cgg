@@ -1,5 +1,7 @@
 # ql
 
+> Re-checked against 0.17.0 (2026-12-08) by fixture: a receiver typed with a bare class name from another file is refused (§05, §16), the `uncertain` causes are listed (§14) and imports are not block-scoped (§04).
+>
 > Written for the plugin's first release (0.17.0, PR #31 with maintainer fixups). Claims are checked against the plugin's unit tests (`crates/cgg-lang/src/plugins/ql.rs`, `tests::*`), the integration tests `ql_*` in `crates/cgg/tests/resolve.rs` and `ql_qualified_super_is_identical_every_run_and_thread_count` in `crates/cgg/tests/determinism.rs`, and measured over the `.ql`/`.qll` files of github/codeql at 30795091 (no CodeQL execution). No category matrix under `matrix/` has a QL row yet.
 
 The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's query language: `.ql` queries and `.qll` libraries. The grammar is tree-sitter/tree-sitter-ql at d9d6c85, vendored in `crates/cgg-lang/vendor/ql` (provenance and refresh steps in its `PROVENANCE.md`): the crates.io 0.23.1 predates current QL syntax. One recursive walker records callables, predicate calls, variable declarations and imports. Before it, cgg analyzed no QL at all: `shared/dataflow` was 0 of 100 files (all `unknown-extension`); it is now its 12 `.qll` files, 2,051 callables and 2,893 edges (17 cross-file: most of its calls go through module parameters, whose signatures are not concrete predicates), `java/ql/lib` is 495 files, 7,911 callables and 9,099 edges (4,138 cross-file), and the whole CodeQL tree (13,479 `.ql`/`.qll` files) 105,667 callables and 134,443 edges, 59% `high`, in 12.1 s at `--jobs 1`.
@@ -36,17 +38,19 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 - `import a.b.C` (and `import a.b.C as D`, `private import …`) is an `include` of the file `a/b/C.qll`, the path relative to the importer, else the files whose path ends with it, narrowed to those sharing the longest directory prefix with the importer; several copies none of which is nearer than the analyzed root (every language's `Config.qll`) are none of them, and so is a one-segment `import X` matching only another pack's file when some file declares a module `X` (`import Aliases`). An `import M` naming a module, module parameter or import alias the file declares (`import Input`, `import SsaImplCommon::Make<…>`) is that module, not a file (import kind `ql-local-module`). QL re-exports what a file imports, so the whole import closure is in scope: it is computed once per run (`QlScope`, strongly-connected components over the import graph, a bitset per file), and every QL candidate — bare, qualified, typed or inherited — must be in the caller's file or its closure. This makes a `private import` visible further than QL does.
 - `import X::Inner` imports `X.qll` and binds `Inner`; `import M<P>` imports `M`.
 - **Aliases are resolved, not just parsed.** `import a.b.C as D` makes `D::p()` the exact path of `C`'s `p`. The alias (or the `::Inner` name) is bound to the file stem, and a missing target is attributed external rather than matched onto a same-named predicate elsewhere. A `module Impl = Make<Input>;` module alias is recorded too, so `Impl::C.super.m()` reaches `Make`'s `C` and its bases.
+- **Not scoped to a block.** `import` is module-level, never inside a predicate, and one inside a nested `module` is read file-wide (the `ql` row of `SCOPED_IMPORTS_NA`, `crates/cgg/tests/scoped_imports.rs`).
 - **Packs are not resolved.** A module of a CodeQL pack outside the tree (`import java` with no `java.qll` present) binds nothing and is reported as a `third-party` library; `qlpack.yml` is a manifest and cgg reads none.
 
 ## 05. Type inference & receiver typing
 
 - **Declared variables:** every `varDecl` (`Expr e`) — parameters, `from` variables, quantified variables, fields — records a local type in the callable declaring it. `s.describe()` with `Sink s` binds to `Sink::describe` (`high`, integration test).
+- **A bare type declared in another file is refused** (0.17.0): with `import A` and `Mid m`, where `A.qll` declares `class Mid`, `m.who()` is recorded `external-module` (module `Mid`) and binds nothing, because the receiver head is read as a pack module the tree does not hold (`heads.rs`, the `lang == "ql"` arm). Writing the type qualified (`A::Mid m`) binds, and so does a type the calling file declares. Fixture `docs-fx/a/ql/f3`.
 - `result` has the predicate's declared result type (`Expr getE() { result.getKind() … }`), and casts type their receiver (§03). `this` inside a class is the calling class (`member_of_calling_class`).
 - A typed lookup that finds members outside the import closure keeps those in it; when none is in it, the same qualified name in a file the caller sees; when neither, nothing. Over `--fanout-cap` it is refused (`fanout-cap-exceeded`).
 
 ## 06. Inheritance, dispatch & overloading
 
-- Class bases are recorded as `ClassDecl` with their written qualifier, read through a sorted index (`QlBasePaths`) so the walk is deterministic. A subclass-typed receiver reaches an inherited member. `super.p()` binds every base that declares `p` at the nearest level, dropping a base that is an ancestor of another candidate's class; two unrelated bases make it `medium`. `X.super.p()` is `X`'s own `p` if `X` declares one, else the nearest declaring ancestor of `X`, resolved to the class at `X`'s path in the caller's file or import closure; over the cap it is refused. `ql` is in the dead-code inheritance set. Virtual dispatch over subclasses is not modelled beyond what `--dynamic-dispatch` does for every language.
+- Class bases are recorded as `ClassDecl` with their written qualifier, read through a sorted index (`QlBasePaths`) so the walk is deterministic. A subclass-typed receiver reaches an inherited member when its type is declared in the calling file or written qualified (`B::Container c`; §05). `super.p()` binds every base that declares `p` at the nearest level, dropping a base that is an ancestor of another candidate's class; two unrelated bases make it `medium`. `X.super.p()` is `X`'s own `p` if `X` declares one, else the nearest declaring ancestor of `X`, resolved to the class at `X`'s path in the caller's file or import closure; over the cap it is refused. `ql` is in the dead-code inheritance set. Virtual dispatch over subclasses is not modelled beyond what `--dynamic-dispatch` does for every language.
 - **Overloading:** QL is in `OVERLOAD_ARITY_LANGS` and `binds_same_name_set`; one file's same-named predicates are one overload set, narrowed by arity.
 
 ## 07. Scoping & shadowing
@@ -80,6 +84,7 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 ## 14. Confidence & certainty
 
 - Generic. Same-file and import-bound unique names are `high`; fan-out among same-named predicates is `medium`.
+- Since 0.17.0 a `medium`/`low` edge in `-t json` carries an `uncertain` cause (`Uncertainty`, `crates/cgg-core/src/graph.rs`). For QL the usual one is `candidates` (a bare `help(x)` with `help` in two imported files binds both at `medium`, fixture `docs-fx/a/ql/f3`); `overloads` arises when arity does not narrow a same-file set.
 
 ## 15. Dynamic use & reflection
 
@@ -93,7 +98,8 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 4. No category-matrix rows in `dev_docs/matrix/` yet.
 5. A paren-less field read `x.f` is not a call.
 6. `import M<P>` records `M` only; a call through `P`'s members is not resolved.
-7. On the full CodeQL tree about 40% of edges are `medium`, mostly calls through an untyped chained receiver or a module parameter's signature, which name-match within the import closure.
+7. A receiver typed with a bare class name declared in another in-tree file is refused as `external-module` (§05); only a qualified type or one the calling file declares binds.
+8. On the full CodeQL tree about 40% of edges are `medium`, mostly calls through an untyped chained receiver or a module parameter's signature, which name-match within the import closure.
 
 ## Summary scorecard
 
@@ -103,7 +109,7 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 | 02. Callables extracted | full | classless, member and characteristic predicates, newtype branches, `select`, predicate aliases; module-qualified names |
 | 03. Call-site forms | partial | `p()`, `M::p()`, `x.p()`, `this.p()`, `super.p()`, casts, arity; no aggregates without a body |
 | 04. Imports & module resolution | partial | in-tree imports and aliases transitive, every candidate import-scoped; packs external; `private` re-exported |
-| 05. Type inference & receiver typing | partial | declared variables, `result`, casts |
+| 05. Type inference & receiver typing | partial | declared variables, `result`, casts; a bare type from another file is refused |
 | 06. Inheritance, dispatch & overloading | partial | bases, `super`, qualified super, arity overloads; no virtual fan-out |
 | 07. Scoping & shadowing | partial | innermost enclosing module; import closure |
 | 08. Macros, preprocessor & codegen | n/a | |
@@ -114,4 +120,4 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 | 13. Builtins & stdlib tables | none | |
 | 14. Confidence & certainty | partial | generic |
 | 15. Dynamic use & reflection | n/a | |
-| 16. Known gaps & limitations | n/a | seven listed above |
+| 16. Known gaps & limitations | n/a | eight listed above |

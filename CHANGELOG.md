@@ -2,10 +2,11 @@
 
 All notable changes to `cgg` are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this project is
-pre-1.0. A minor release (0.x.0) may change the default graph, including
-removing edges a better resolver shows were wrong, and says what changed
-under *Compatibility*. A patch release (0.x.y) fixes bugs and does not
-otherwise change the default graph.
+pre-1.0. A minor release (0.x.0) adds a wholly new feature or parsing
+method (a language, a grammar, a parse mechanism). A patch release (0.x.y)
+fixes bugs or tunes existing resolution. Either may change the default
+graph, including removing edges a better resolver shows were wrong, and
+says what changed under *Compatibility*.
 
 ## [0.17.0] - 2026-12-08
 

@@ -1,5 +1,7 @@
 # 08. Macros, preprocessor & codegen
 
+> **Re-checked against 0.17.0 on 2026-12-08.** Added row 49, QL (new in 0.17.0), from `ql.rs` and fixtures `target/scratch/docs-fx2/m06-11/ql08`, `ql08b` (cgg 0.17.0). `git diff v0.15.1 3f20d070` touches `c_macro.rs` only by an iterator refactor (`rfind`), so the C/C++ rows stand. No other row was re-run at 0.17.0.
+>
 > **Re-checked against 0.15.1 on 2026-12-04.** Fixtures `target/scratch/matrix-audit/fx/m08/*` and `fx/jsx` (cgg 0.15.1) updated the Gen column for Java, Kotlin, C#, Scala, Groovy and ObjC (generated members are synthetic `derive:<lang>.<origin>` targets since 0.15.0), the JS/TS JSX notes, the ObjC row, the C/C++ function-defining framework macros (0.14.0), and gaps 1 and 13. Apex and SQL rows added. Not re-run at 0.15.1: the Haskell, Erlang, Julia, OCaml, Clojure, Nix, Starlark, R, Perl, Lean, Kivy, Verilog, VHDL, asm, HCL, CMake and IDL rows; whether the view-template rewrites (JSP, Razor, HAML, ERB, EEx, Jinja, 0.15.0) belong in the Gen column of Java, C#, Ruby, Elixir and Python is left open.
 >
 > **Earlier re-check against 0.13.3 (2026-11-25).** Written against 0.11.0; code line numbers refer to that snapshot. Re-ran the 0.11.0 fixtures `rs`, `rs2`, `c`, `c2`, `cpp2`, `objc`, `hs`, `erl` and `cm` with cgg 0.13.3 (`scratchpad/matrix-docs/m08/`): all unchanged except `cm`, because `CMakeLists.txt` is now detected by name (0.11.1). Rows for C, C++, Clojure, Starlark and CMake carry 0.13.3 notes from CHANGELOG/CLAUDE.md and fixtures. Other rows were not re-run.
@@ -15,7 +17,7 @@
 
 Ordinary generics (type arguments stripped from call names) are category 03. Runtime `eval`/`load`/reflection is category 15. Rooting through attributes is category 12.
 
-**Sources.** Section `## 08. Macros, preprocessor & codegen` and Summary-scorecard row 08 of all 46 (now 48) `dev_docs/languages/<lang>.md`. I re-read the shared machinery: `crates/cgg-lang/src/plugins/c_macro.rs`, `rust.rs:1448-1852`, `c.rs:120-135`, `cpp.rs:200-210, 627-679`, `crates/cgg/src/lib.rs:524-533`, `crates/cgg-resolve/src/deadcode/roots.rs:616-705`, `type_hints.rs:172-195`, `csharp.rs:66, 678-729`, `elixir.rs:236, 323-328`, `clojure.rs:108-109, 218-222`. All fixtures below ran with `target/release/cgg` 0.11.0 under `<scratch>/parity/matrix-08/`.
+**Sources.** Section `## 08. Macros, preprocessor & codegen` and Summary-scorecard row 08 of all 46 (now 49) `dev_docs/languages/<lang>.md`. I re-read the shared machinery: `crates/cgg-lang/src/plugins/c_macro.rs`, `rust.rs:1448-1852`, `c.rs:120-135`, `cpp.rs:200-210, 627-679`, `crates/cgg/src/lib.rs:524-533`, `crates/cgg-resolve/src/deadcode/roots.rs:616-705`, `type_hints.rs:172-195`, `csharp.rs:66, 678-729`, `elixir.rs:236, 323-328`, `clojure.rs:108-109, 218-222`. All fixtures below ran with `target/release/cgg` 0.11.0 under `<scratch>/parity/matrix-08/`.
 
 | fixture | input (abridged) | result |
 | --- | --- | --- |
@@ -114,6 +116,7 @@ Ordinary generics (type arguments stripped from call names) are category 03. Run
 | 46 | lean | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | ⬜ | — | ⬜? | ⬜ | `macro`/`syntax`/`elab`/`notation` produce no callable (`lean.rs:22-26`), so `dbl 3` goes to external with no edge to `double`. A `macro …` command parses with an error. `deriving` generates nothing. `attribute [simp] b` is not captured. |
 | 47 | apex | — | — | — | — | — | — | — | — | — | ⬜ | — | — | — | ⬜ | No preprocessor or macros. Salesforce-generated code (managed packages, Visualforce controllers' implicit getters) is not modelled; Visualforce `{!name}` expressions do reach `getName` accessors as entries (matrix 10). |
 | 48 | sql | — | — | — | — | — | — | — | — | — | ⬜ | — | — | — | ⬜ | No macros. Dynamic SQL (`EXECUTE IMMEDIATE`, `EXEC(@sql)`, `sp_executesql`) is only flagged `dynamic-sql` on the body, never resolved; embedded `EXEC SQL` in C/C++ hosts is blanked before parsing (0.15.0). |
+| 49 | ql | — | — | — | — | — | — | — | — | — | — | 🟡 | — | — | — | No macros, preprocessor or codegen. Aliases: a predicate alias `predicate p = q/1;` is a callable that calls reach (`use -> p` high), but no edge runs from `p` to `q`; a module alias `module N = M;` is followed for `N::C.super.m()` (`ql_golden_resolver_edges_and_forbidden_pairs`: `UseAlias::D::t -> AliasMod::Make::Root::t`), while `N::r()` is unresolved, `candidates-in-other-files`, in one file or two (fixtures `ql08`, `ql08b`). |
 
 ### Per-cell evidence for the non-trivial rows
 

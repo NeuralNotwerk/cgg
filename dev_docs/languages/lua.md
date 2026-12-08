@@ -1,8 +1,10 @@
 # lua
 
+> Re-checked against 0.17.0 (2026-12-08): a `local m = require(…)` inside a function or other block binds `m` there only (0.16.1), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): registrar-handed anonymous functions (busted `describe`/`it`) are `handler_at_<line>` callables, Lua registrar arguments are captured, and seven Lua rules now exist (kong, apisix-plugin and neovim-plugin enumerate, luanti and love2d root, busted is a test harness; all 0.14.0). Revised 2026-11-25 against cgg 0.13.3: function values are value references (WS26), file-scope `local`s are bindings and member aliases of a required module resolve through it, a module's returned table names its functions, `_spec.lua`/`_test.lua` are test files, and shebang detection names `luajit`. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Lua plugin (`crates/cgg-lang/src/plugins/lua.rs`, 640 lines, `LuaPlugin`, id `"lua"`) is a small hand-written tree-sitter walker over the `tree-sitter-lua` crate (`Cargo.toml:98`, `tree-sitter-lua = "0.5"`, bound as `tree_sitter_lua::LANGUAGE`, lua.rs:21-23; nothing is vendored). It extracts named functions (global, `local`, table-field, colon-method, assigned and named-table-literal functions), records every `function_call` as either a bare or a receiver-split call, and turns `require(...)` into an `ImportRecord { kind: "require" }` with the bound local name as alias (lua.rs:286-312). There is no per-plugin resolver kind: `resolver_kind` no longer exists in `cgg-lang` (grep finds no occurrence), so every Lua file goes through the shared resolver. Resolution is the generic intra-file / cross-file pipeline plus Lua-specific pieces: lexical narrowing and positional shadowing in `intra_file.rs`, the `ModuleIndex`/`FileModules` require resolver in `cgg-resolve/src/modules.rs` (`resolve_lua`, modules.rs:1650-1708), and a parameter/local table in `cgg-lang/src/locals.rs` (`LUA_SPEC`, locals.rs:206-219). It also records `FileFacts::module_returns` (the `key = name` fields of a returned table literal, lua.rs:73) and `FileFacts::member_aliases` (`local f = m.b`, lua.rs:107), and, when `ExtractCtx::reference_sites` is set (`--reference-edges` or `--dead-code`), function values as `value_ref` sites (lua.rs:143, 220-260). It reads no attributes, no visibility, no classes/bases, no types and no dynamic-use literals; since 0.14.0 it captures registrar arguments and mints anonymous functions handed to a registrar verb as `handler_at_<line>` callables.
+The Lua plugin (`crates/cgg-lang/src/plugins/lua.rs`, 761 lines at 0.17.0, `LuaPlugin`, id `"lua"`) is a small hand-written tree-sitter walker over the `tree-sitter-lua` crate (`Cargo.toml:98`, `tree-sitter-lua = "0.5"`, bound as `tree_sitter_lua::LANGUAGE`, lua.rs:21-23; nothing is vendored). It extracts named functions (global, `local`, table-field, colon-method, assigned and named-table-literal functions), records every `function_call` as either a bare or a receiver-split call, and turns `require(...)` into an `ImportRecord { kind: "require" }` with the bound local name as alias (lua.rs:286-312). There is no per-plugin resolver kind: `resolver_kind` no longer exists in `cgg-lang` (grep finds no occurrence), so every Lua file goes through the shared resolver. Resolution is the generic intra-file / cross-file pipeline plus Lua-specific pieces: lexical narrowing and positional shadowing in `intra_file.rs`, the `ModuleIndex`/`FileModules` require resolver in `cgg-resolve/src/modules.rs` (`resolve_lua`, modules.rs:1665-1723), and a parameter/local table in `cgg-lang/src/locals.rs` (`LUA_SPEC`, locals.rs:219). It also records `FileFacts::module_returns` (the `key = name` fields of a returned table literal, lua.rs:73) and `FileFacts::member_aliases` (`local f = m.b`, lua.rs:107), and, when `ExtractCtx::reference_sites` is set (`--reference-edges` or `--dead-code`), function values as `value_ref` sites (lua.rs:143, 220-260). It reads no attributes, no visibility, no classes/bases, no types and no dynamic-use literals; since 0.14.0 it captures registrar arguments and mints anonymous functions handed to a registrar verb as `handler_at_<line>` callables.
 
 Fixtures used for this document live in `<scratch>/parity/lua/` (`p1/` general shapes + module resolution + dead code, `p2/` frameworks + table/assignment shapes + skips, `p3/` shadowing + shebang), run with `cgg 0.11.0` (`target/release/cgg`).
 
@@ -13,9 +15,9 @@ Fixtures used for this document live in `<scratch>/parity/lua/` (`p1/` general s
 - **Content detection**: none. No header heuristic for Lua in `crates/cgg-lang/src/detect.rs` (grep for `lua` there finds nothing).
 - **Not detected**: `.luau` (Roblox Luau), `.nse` (Nmap scripts), `.rockspec`, `.p8` (PICO-8), `.wlua`, `.luacheckrc`/`.busted` config files, Lua embedded in other files (nginx `*_by_lua_block`, Neovim `vim.cmd` heredocs, Redis `EVAL` strings). Evidence: `extensions()` lists `.lua` only (lua.rs:16).
 - **Grammar**: single grammar, `tree_sitter_lua::LANGUAGE` (lua.rs:22). No per-file grammar choice (`ts_language_for` not overridden).
-- **Re-parse / fallback**: none. A file with parse errors is still extracted; `parse_status` is `"error"` (`crates/cgg/src/lib.rs:457-461`). No `#if`-style re-parse as C# has.
-- **Depth skip**: a tree deeper than `MAX_TREE_DEPTH` (4000) is skipped as `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:451-456`). Fixture `p2/deep.lua` (5000 nested parens) → `file_skipped ... {'kind': 'too-deep', 'detail': 4000}`.
-- **Minified files**: any line over 2,000 bytes (`MINIFIED_LINE_BYTES`, `crates/cgg/src/lib.rs:159`) disables `locals::collect` for the file (lib.rs:480-487); callables and calls are still extracted. Fixture `p2/min.lua` (one 3.2 KB line) → analysed, `parse_status ok`.
+- **Re-parse / fallback**: none. A file with parse errors is still extracted; `parse_status` is `"error"` (`crates/cgg/src/lib.rs:460-464`). No `#if`-style re-parse as C# has.
+- **Depth skip**: a tree deeper than `MAX_TREE_DEPTH` (4000) is skipped as `SkipReason::TooDeep` (`crates/cgg/src/lib.rs:454-459`). Fixture `p2/deep.lua` (5000 nested parens) → `file_skipped ... {'kind': 'too-deep', 'detail': 4000}`.
+- **Minified files**: any line over 2,000 bytes (`MINIFIED_LINE_BYTES`, `crates/cgg/src/lib.rs:162`) disables `locals::collect` for the file (`crates/cgg/src/lib.rs:821-825`); callables and calls are still extracted. Fixture `p2/min.lua` (one 3.2 KB line) → analysed, `parse_status ok`.
 
 ## 02. Callables extracted
 
@@ -24,8 +26,8 @@ All definitions go through `record_def` (bare name, `DefVariant::FreeFunction`, 
 Supported:
 
 - **Global function declaration** `function f() end` → simple `f`, qn `f`, kind `function` (lua.rs:64-69 → `record_named_def` identifier arm, lua.rs:150-155). Fixture p1: `run2`, `helper_str`, `unused_global`.
-- **Local function** `local function f() end` → simple `f`, qn `f`, `FreeFunction` (lua.rs:111-121). Fixture p1: `outer`, `unused_local`; test `extracts_definitions` (lua.rs:388).
-- **Table-field function** `function M.f() end` → simple `f`, qn `M.f`, `InherentMethod` / kind `method` (lua.rs:156-164). Fixture p1 `M.decode`, `M.helper`; unit test `table_functions_are_named_by_their_field_and_calls_split_their_receiver` (lua.rs:346) asserts `("f","M.f")`.
+- **Local function** `local function f() end` → simple `f`, qn `f`, `FreeFunction` (lua.rs:111-121). Fixture p1: `outer`, `unused_local`; test `extracts_definitions` (lua.rs:665).
+- **Table-field function** `function M.f() end` → simple `f`, qn `M.f`, `InherentMethod` / kind `method` (lua.rs:156-164). Fixture p1 `M.decode`, `M.helper`; unit test `table_functions_are_named_by_their_field_and_calls_split_their_receiver` (lua.rs:623) asserts `("f","M.f")`.
 - **Nested table path** `function M.sub.deep() end` → simple `deep`, qn `M.sub.deep` (fixture p1). `function obj.a.b:c() end` → simple `c`, qn `obj.a.b:c` (fixture p2).
 - **Colon method** `function M:encode(x) end` → simple `encode`, qn `M:encode` (the `:` is kept in the qn; `method_index_expression` arm, lua.rs:156-160). Unit test asserts `("h","M:h")`.
 - **Assigned function** `M.a = function() end`, `local f = function() end`, `f = function() end` → named by the assignment target (lua.rs:71-93). Target an identifier → `FreeFunction` (fixture p1: `cb` from `local cb = function() ... end`); target a dot/method index → `InherentMethod` (fixture p1 `M.assigned`; unit test `("a","M.a")`).
@@ -67,28 +69,29 @@ Not supported / partial:
 - **Dynamic index calls** `_G["dynamic"]()`, `t[k]()` → the whole text is recorded as the call name (`_G["dynamic"]`) with empty receiver (lua.rs:281, since the callee is a `bracket_index_expression`). Fixture p1 line 59: external bucket, name `_G["dynamic"]`.
 - **Registrar arguments** (since 0.14.0): a call whose callee is a registrar verb of a Lua rule has its argument slots captured as value/string refs (`registrar::capture`), and its anonymous-function arguments minted as `handler_at_<line>`. (Before 0.14.0 Lua was deliberately left out, CHANGELOG.md 0.11.x.)
 - **Arity** not recorded (Lua has no overloads; not needed by any narrowing).
-- **Explicit generics / operator calls / call-operator (`__call`)**: not applicable or not modelled; `call_operator_names` has no Lua entry (cross_file.rs:394-400).
+- **Explicit generics / operator calls / call-operator (`__call`)**: not applicable or not modelled; `call_operator_names` has no Lua entry (cross_file.rs:438).
 - **Method references, paren-less calls**: not applicable to Lua syntax.
 
 ## 04. Imports & module resolution
 
 Supported:
 
-- **`require` forms**: `local m = require("a.b")`, `m = require "a.b"`, `require('a')`. The argument's first named child is unquoted (`'`/`"`) as the path (lua.rs:292-298); the alias is the identifier the call is assigned to when the call is the whole value at that position (`require_binding`, lua.rs:192-205). Unit test asserts `("util","util")`. CHANGELOG.md:5037-5040 records the fixed bug where every require was recorded as `"("`.
-- **Module file index** (`ModuleIndex::lua_by_last`, modules.rs:183-186, 253-265): each Lua file's path segments become its module path; `a/b.lua` and `a/b/init.lua` are both `a.b`. `lua_files` (modules.rs:1282-1306) returns every file whose module path ends with the require's dotted (or `/`-separated) segments.
-- **Calls through a require-bound name** (`resolve_lua`, modules.rs:1650-1708; dispatched from cross_file.rs step 0c, cross_file.rs:5388): `util.f()` / `util:f()` binds only to a member of a single-level table in the required file (`lua_members`, modules.rs:1308-1330: qn `X.f` or `X:f`, owner without `.`/`:`). Fixture p1: `util.decode` → `M.decode` **high**, `util:encode` → `M:encode` **high**, `pkg.run` (`require "lib.pkg"` → `lib/pkg/init.lua`) → `P.run` **high**. Test `cross_file::tests::lua_calls_through_a_require_bind_in_the_required_file_only` (cross_file.rs:11736).
-- **Vendored copies**: several files providing the module narrow to the one sharing the longest directory prefix with the caller; a tie is `Scoped::Ambiguous` (modules.rs:1676-1707).
-- **External-module refusal**: a require naming no file in the tree → `Scoped::External(module)` → `external-module` (modules.rs:1668-1670). Fixture p1 `cjson.encode` → external bucket, `{'stage': 'external-module', 'detail': {'module': 'cjson'}}`.
-- **Not-in-imported-module refusal**: the module's file exists but provides no such member → `Scoped::Refused` (modules.rs:1692-1694). In the unit test this is asserted as `refused("util")`; in fixture p1 `util.missing()` lands in the external bucket with reason `no-candidate-in-file` (the CLI audit did not show `not-in-imported-module`; the reconciliation step may rewrite it — unverified which).
-- **Conflicting requires**: a local name bound by two different requires is dropped from the map (modules.rs:1434-1450).
-- **Locals shadow the receiver head**: step 0c is skipped when `heads.locals.shadows_receiver_head(r)` (cross_file.rs:5389).
+- **`require` forms**: `local m = require("a.b")`, `m = require "a.b"`, `require('a')`. The argument's first named child is unquoted (`'`/`"`) as the path (lua.rs:292-298); the alias is the identifier the call is assigned to when the call is the whole value at that position (`require_binding`, lua.rs:352). Unit test asserts `("util","util")`. CHANGELOG.md:5037-5040 records the fixed bug where every require was recorded as `"("`.
+- **Module file index** (`ModuleIndex::lua_by_last`, modules.rs:183-186, 253-265): each Lua file's path segments become its module path; `a/b.lua` and `a/b/init.lua` are both `a.b`. `lua_files` (modules.rs:1405) returns every file whose module path ends with the require's dotted (or `/`-separated) segments.
+- **Calls through a require-bound name** (`resolve_lua`, modules.rs:1799; dispatched from cross_file.rs step 0c, cross_file.rs:6468): `util.f()` / `util:f()` binds only to a member of a single-level table in the required file (`lua_members`, modules.rs:1430: qn `X.f` or `X:f`, owner without `.`/`:`). Fixture p1: `util.decode` → `M.decode` **high**, `util:encode` → `M:encode` **high**, `pkg.run` (`require "lib.pkg"` → `lib/pkg/init.lua`) → `P.run` **high**. Test `cross_file::tests::lua_calls_through_a_require_bind_in_the_required_file_only` (cross_file.rs:15043).
+- **Scoped `require`** (0.16.1): a `local m = require(…)` whose declaration sits in a `block` (a function body, `do`, `if`, …) carries that block's span as its `ImportRecord::scope` and binds `m` there only; a global assignment or a chunk-level `local` binds the file (lua.rs:518-533). Fixture (0.17.0, `b/lua/scoped`, the `scoped_imports.rs` row): `a` (`local x = require("m")`) → `M.f` high, `b` (`local x = require("n")`) → `N.f` high, no cross edges.
+- **Vendored copies**: several files providing the module narrow to the one sharing the longest directory prefix with the caller; a tie is `Scoped::Ambiguous` (modules.rs:1691-1722).
+- **External-module refusal**: a require naming no file in the tree → `Scoped::External(module)` → `external-module` (modules.rs:1683-1685). Fixture p1 `cjson.encode` → external bucket, `{'stage': 'external-module', 'detail': {'module': 'cjson'}}`.
+- **Not-in-imported-module refusal**: the module's file exists but provides no such member → `Scoped::Refused` (modules.rs:1707-1709). In the unit test this is asserted as `refused("util")`; in fixture p1 `util.missing()` lands in the external bucket with reason `no-candidate-in-file` (the CLI audit did not show `not-in-imported-module`; the reconciliation step may rewrite it — unverified which).
+- **Conflicting requires**: a local name bound by two different requires is dropped from the map (modules.rs:1448-1464).
+- **Locals shadow the receiver head**: step 0c is skipped when `heads.locals.shadows_receiver_head(r)` (cross_file.rs:6469).
 - **Include-style reach**: a `require` import also makes the definitions of the required file reachable for the name-based steps. Since 0.11.1 (include-style import fix) a call binds the copy in the file the `require` names, and a require path several files share expands to each at `medium`. CLAUDE.md states a `local function` is never in a requiring file's scope, but fixture `lang-docs/lua/b` (0.13.3) still binds a bare `hidden()` in a requiring file to the required file's `local function hidden` at **medium** (`cross-file:imports`); without the `require` it is `candidates-in-other-files`.
 - **Returned table fields** (`FileFacts::module_returns`, 0.11.1): `return { check = check_phase }` makes `m.check(…)` reach `check_phase` in a requiring file (fixture `lang-docs/lua/a`: `ret.a()` high).
 - **Member aliases** (`FileFacts::member_aliases`): a file-scope `local f = m.b` (`m` a `require`) makes `f(…)` the call `m.b(…)`; it stays `shadowed-by-local` when that binds nothing (§03).
 
 Not supported / partial:
 
-- **Deeper path through a module** `util.sub.deep()` → `resolve_lua` returns `None` when `rh != head` (modules.rs:1671-1673), so the site falls through to by-name matching. Fixture p1: `util.sub.deep()` → `M.sub.deep` **medium** via `cross-file:imports` (correct target, by name).
+- **Deeper path through a module** `util.sub.deep()` → `resolve_lua` returns `None` when `rh != head` (modules.rs:1686-1688), so the site falls through to by-name matching. Fixture p1: `util.sub.deep()` → `M.sub.deep` **medium** via `cross-file:imports` (correct target, by name).
 - **Module returning a literal table** — nothing to bind (see §02); calls are external/unresolved.
 - **`package.path` / `package.cpath`, `package.loaded`, `package.preload`, `dofile`, `loadfile`** — not read (only `require` is matched, lua.rs:287).
 - **Global modules** (a module that sets a global table instead of returning one, e.g. `module("x", package.seeall)`, or `_G.M = M`) — no binding; calls reach it only by name.
@@ -102,7 +105,7 @@ Not supported / partial:
 - **None for Lua.** `type_hints.rs`, `closure_types.rs` and `receiver.rs` contain no Lua handling (grep for `lua` finds nothing). The plugin records no `local_types`, `arg_type`, `scoped_types`, `class_fields`, `typed_receiver`, `weak_receiver_type` or `implicit_receiver`.
 - **Constructed locals are not typed**: `local a = Animal.new("x"); a:speak()` binds `Animal:speak` only by name, at **medium** (fixture p1 line 37, `cross-file:imports`).
 - **`self` is not typed** to the method's table: `self:sound()` inside `Animal:speak` with `Animal:sound` and `Dog:sound` in the file → `ambiguous-in-file` plus `candidates-in-other-files` (fixture p1 line 16). Where only one same-named member exists in the file (`self:helper2()` in `M:encode`) it binds **high** by uniqueness (fixture p1 line 12).
-- **Receiver narrowing by text**: intra-file keeps candidates whose qn segments (split on `:` and `.`) include the receiver hint (intra_file.rs:567-571), so `M.f()` narrows to `M.*` definitions in the same file. This is textual, not typed.
+- **Receiver narrowing by text**: intra-file keeps candidates whose qn segments (split on `:` and `.`) include the receiver hint (intra_file.rs:570-574), so `M.f()` narrows to `M.*` definitions in the same file. This is textual, not typed.
 - **Casts/constructions/wrappers/nullability/`declared_type`**: not applicable (no type annotations in Lua; LuaLS `---@type` / `---@param` annotation comments are not read).
 
 ## 06. Inheritance, dispatch & overloading
@@ -110,18 +113,18 @@ Not supported / partial:
 - **Base-class records**: none. The plugin records no `classes`/`base_types`; `setmetatable(Dog, { __index = Animal })` is not interpreted. Fixture p1: `Dog` "inherits" `Animal`, but nothing links them.
 - **super/base calls**: no Lua syntax; `Base.method(self, …)` is an ordinary dot call resolved by name.
 - **`member_of_calling_class`, `overrides_below`, `resolve_via_bases`**: not reached for Lua (no owner/base facts).
-- **`INHERITANCE_LANGS`** (dispatch.rs:110-123) does not include `lua`, so `inheritance_fanout` never runs; `--dynamic-dispatch` adds nothing (no `trait_impl_target`). Fixture p1 with `--dynamic-dispatch` → no `dyn` edges.
-- **Overloading**: `OVERLOAD_ARITY_LANGS` (type_hints.rs:2357: java, scala, cpp, csharp, groovy, swift, kotlin, typescript); not applicable to Lua.
+- **`INHERITANCE_LANGS`** (dispatch.rs:143) does not include `lua`, so `inheritance_fanout` never runs; `--dynamic-dispatch` adds nothing (no `trait_impl_target`). Fixture p1 with `--dynamic-dispatch` → no `dyn` edges.
+- **Overloading**: `OVERLOAD_ARITY_LANGS` (type_hints.rs:2635: java, scala, cpp, csharp, groovy, swift, kotlin, typescript); not applicable to Lua.
 - **Mixins/traits/extension methods**: not modelled.
 - **Receiver calls keep methods** (0.13.0): Lua is in `RECEIVER_METHOD_LANGS`, so a duck-typed `x.m()` whose candidates mix table members (`InherentMethod`) and free functions keeps the members, and a site's set is narrowed facade/delegatee-wise (a candidate that calls another through a `high` edge keeps the site) (CHANGELOG.md 0.13.0 "Receiver calls reach methods"; not re-run here).
-- **Bare call vs member**: a bare call never reaches a table member (`bare_call_is_never_a_method`, intra_file.rs:49-53; cross_file.rs:4137-4139 treats Lua like Python/JS: `!member`). Test `intra_file::tests::a_lua_bare_call_never_reaches_a_table_member` (intra_file.rs:1546).
+- **Bare call vs member**: a bare call never reaches a table member (`bare_call_is_never_a_method`, intra_file.rs:50-54; cross_file.rs:4983-4985 treats Lua like Python/JS: `!member`). Test `intra_file::tests::a_lua_bare_call_never_reaches_a_table_member` (intra_file.rs:2230).
 
 ## 07. Scoping & shadowing
 
-- **`FileFacts::locals`** supported via `LUA_SPEC` (locals.rs:507), including file-scope `local`s since 0.11.1 (except same-named member aliases of a call result and value-less declarations; `local log = ngx.log` now shadows a bare `log(…)`): `parameters` names (`Scope::Param`), `variable_list` names of `assignment_statement` and `for_generic_clause` declared after their value (`Scope::Decl`), `for_numeric_clause` names (`Scope::Own`); function nodes `function_declaration`/`function_definition`; blocks `block`/`for_statement`. Tests `locals::tests::a_declaration_is_not_in_scope_in_its_own_initializer` (Lua case locals.rs:757) and `dart_ocaml_lua_python_rust_kotlin_swift_scala_zig` (locals.rs:840, Lua case 865: binds `a,b,k,i,v`, not `f,g,t`). Skipped for minified files (§01).
+- **`FileFacts::locals`** supported via `LUA_SPEC` (locals.rs:507), including file-scope `local`s since 0.11.1 (except same-named member aliases of a call result and value-less declarations; `local log = ngx.log` now shadows a bare `log(…)`): `parameters` names (`Scope::Param`), `variable_list` names of `assignment_statement` and `for_generic_clause` declared after their value (`Scope::Decl`), `for_numeric_clause` names (`Scope::Own`); function nodes `function_declaration`/`function_definition`; blocks `block`/`for_statement`. Tests `locals::tests::a_declaration_is_not_in_scope_in_its_own_initializer` (Lua case locals.rs:3838) and `dart_ocaml_lua_python_rust_kotlin_swift_scala_zig` (locals.rs:3975, Lua case 865: binds `a,b,k,i,v`, not `f,g,t`). Skipped for minified files (§01).
 - **shadowed-by-local**: a bare call through a parameter/local is never another file's function (pipeline-wide rule). Fixture p1 `local f = outer; f()` → unresolved, not bound elsewhere.
-- **Lexical narrowing** of nested definitions: `lexically_scoped` includes `lua` (intra_file.rs:120-136). Fixture p2: `p → h` (line 16) and `q → h` (line 17) each bind their own nested `h` at high.
-- **Positional shadowing**: Lua is in the OCaml/F#/Lua rule — among several same-scope candidates the last one declared before the site wins (intra_file.rs:400-416). Fixture p3: `g → f@1` and `h → f@3`, both high.
+- **Lexical narrowing** of nested definitions: `lexically_scoped` includes `lua` (intra_file.rs:121-137). Fixture p2: `p → h` (line 16) and `q → h` (line 17) each bind their own nested `h` at high.
+- **Positional shadowing**: Lua is in the OCaml/F#/Lua rule — among several same-scope candidates the last one declared before the site wins (intra_file.rs:403-419). Fixture p3: `g → f@1` and `h → f@3`, both high.
 - **Gap — use before a local declaration inside the same function**: lexical narrowing prefers the innermost definition before the positional rule runs, and does not check that the nested definition is declared before the site. Fixture p3: in `run`, `outer()` at line 7 (before `local outer = function` at line 8) binds to the line-8 local at **high**; the correct target is the file-level `outer` (line 5). Same in p1 (line 47 and the `cb` closure at line 49 both bind the later local `outer`), which then makes the real `outer` (and its `inner`) a dead-code finding.
 - **Conditional definitions** (`if x then function f() end else function f() end end`): no `DefRecord::conditional` for Lua; both definitions are recorded (inferred from code; not run).
 - **Global vs local functions**: not distinguished in visibility (both empty, lua.rs:226, 247).
@@ -138,7 +141,7 @@ Not supported / partial:
 
 ## 10. Frameworks & entry points
 
-Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven rows, rules.rs:8364-8635 at 0.15.1; no rule lists several languages):
+Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven rows, rules.rs:8392-8663 at 0.15.1; no rule lists several languages):
 
 | rule id | kind | trigger | enumerates? |
 | --- | --- | --- | --- |
@@ -152,16 +155,16 @@ Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven
 
 - Fixture 0.15.1 (`fx-E/lua`) with `--framework-coverage`: "kong (network, 1 entry) · neovim-plugin (public, 1 entry) · love2d (lifecycle, 2 entries) · busted (test, 2 entries)"; entries `<framework-entry>::network::kong::XHandler:access` and `<framework-entry>::public::neovim-plugin::M.setup`. `crates/cgg/tests/detect_prefixes.rs` synthesises `local _x = require("<prefix>")` for every Lua detect prefix.
 - Kong's nested route tables (`["/path"] = { GET = function … }`) are still not callables (unverified at 0.15.1).
-- `method_paths_for` has Lua arms (kong, apisix, neovim; rules.rs:28379-28383). `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`: no Lua arms (not re-grepped at 0.15.1).
+- `method_paths_for` has Lua arms (kong, apisix, neovim; rules.rs:28407-28411). `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for`, `self_module_markers_for`: no Lua arms (not re-grepped at 0.15.1).
 - **Registrar verbs**: only `busted` (test-file gated); Lua registrar calls mint inline-function handlers `handler_at_<line>`.
 - **Frameworks with no rule at all** (unsupported): Lapis, Defold (`init/update/on_message`), Roblox/Luau, Corona/Solar2D, WoW addons, Hammerspoon, AwesomeWM, Redis scripts, Pandoc filters.
 
 ## 11. Test harness entries
 
-- **`busted`** (kind `test`, rules.rs:8583, since 0.14.0): `describe`/`it`/… callbacks in `*_spec.lua` or a file requiring `busted`/`luassert` become `handler_at_<line>` closures, entered from one `<framework-entry>::test::busted` node; their calls bind normally (fixture 0.15.1 `spec/util_spec.lua`: `handler_at_2`, `handler_at_3`, and `handler_at_3 -> M.decode` high, `cross-file:imports`). No LuaUnit, Telescope or `plenary.busted` rule.
+- **`busted`** (kind `test`, rules.rs:8611, since 0.14.0): `describe`/`it`/… callbacks in `*_spec.lua` or a file requiring `busted`/`luassert` become `handler_at_<line>` closures, entered from one `<framework-entry>::test::busted` node; their calls bind normally (fixture 0.15.1 `spec/util_spec.lua`: `handler_at_2`, `handler_at_3`, and `handler_at_3 -> M.decode` high, `cross-file:imports`). No LuaUnit, Telescope or `plenary.busted` rule.
 - **Name-based test roots**: `is_test_name` default arm — names starting `test_` or `Test` (roots.rs:975-990). Fixture p1: `test_something` → root `builtin:test-name` (`test-entry`). This is LuaUnit-shaped (`function TestX:testFoo()` simple name `testFoo` does **not** match: lowercase `test` without underscore; inferred from the code).
 - **Test-file classification**: `*_spec.lua` and `*_test.lua` are test files by name since 0.11.1 (`testfile.rs:134`), plus the generic `TEST_DIRS`. Fixture `lang-docs/lua/a` (0.13.3): `spec/foo_spec.lua` and top-level `bar_test.lua` → `test_role: file-name`.
-- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** = `["python","php","ruby"]` (rules.rs:11806): Lua not included.
+- **`TEST_CLASS_MEMBERS_ARE_ROOTS`** = `["python","php","ruby"]` (rules.rs:27971): Lua not included.
 
 ## 12. Dead-code analysis
 
@@ -170,7 +173,7 @@ Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven
   - `toplevel:invocation` — a callable whose simple name matches a call at file top level (roots.rs:552-614). Fixture p1: `run()` at main.lua:70 roots `run`. **Gap**: the match is by `(language, simple_name)` across the whole tree, so the same top-level `run()` also roots the unrelated `P.run` in `lib/pkg/init.lua` (fixture p1 root list). **Gap**: only intra-file `NoEnclosingCallable` records count, so a top-level call through a module (`util.decode()` in a spec file, external bucket) roots nothing.
   - `builtin:main` — a callable named `main` (`UNIVERSAL_ENTRY`, roots.rs:20); no Lua-specific `LANG_ENTRY`/`LIFECYCLE` entry.
   - `builtin:test-name` — §11.
-  - `builtin:lifecycle` dunders: Lua is in `DUNDER_LANGS` (roots.rs:160-161), but `is_dunder` requires a `__` prefix **and** suffix (roots.rs:967-969), so Lua metamethods (`__index`, `__call`, `__tostring`, `__gc`) never match. `CONVENTIONAL_METHODS` (`initialize`, `to_s`, …, roots.rs:162-170) applies by name.
+  - `builtin:lifecycle` dunders: Lua is in `DUNDER_LANGS` (roots.rs:218), but `is_dunder` requires a `__` prefix **and** suffix (roots.rs:967-969), so Lua metamethods (`__index`, `__call`, `__tostring`, `__gc`) never match. `CONVENTIONAL_METHODS` (`initialize`, `to_s`, …, roots.rs:162-170) applies by name.
 - **Not roots (gaps)**: the table a module `return`s is not an export (no `ExportRecord`s; `exports: none`), so a library's public API with no in-tree caller reads as dead; global functions are not public; framework callbacks outside the rules (OpenResty `*_by_lua` directives, Lapis, Defold, …) are not rooted. LÖVE (`love2d`) and Luanti callbacks are root marks, and Kong/APISIX phases and Neovim `setup` are entries (§10).
 - **Confidence caps**: `implements-external-contract`, `macro-generated` and `reflection` never apply (no overrides, macros or dynuse for Lua). Unresolved same-name sites lower findings to `low` (`ambiguous-site-in-same-file` evidence; fixture p1 `Animal:sound`, `Dog:sound`).
 - **False findings observed in fixture p1** (0.11.0): `run2` (passed to `pcall`; fixed by WS26 value references), `dynamic` (called via `_G["dynamic"]`), `cb` (stored in a local), `outer`/`inner` (mis-bound, §07; still reproduced on 0.13.3, fixture `lang-docs/lua/a`).
@@ -186,11 +189,12 @@ Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven
 
 ## 14. Confidence & certainty
 
-- **high** observed for: intra-file single-candidate bare calls (`run → helper_str`, `outer → inner`), intra-file receiver-narrowed member calls (`M.decode → M.helper`), the positional/lexical picks (§07), and require-bound module members (`resolve_lua` returns `Scoped::Bound { certain: true }`, modules.rs:1702-1705; fixture p1 `util.decode`, `util:encode`, `pkg.run`, all `cross-file:imports` high).
+- **high** observed for: intra-file single-candidate bare calls (`run → helper_str`, `outer → inner`), intra-file receiver-narrowed member calls (`M.decode → M.helper`), the positional/lexical picks (§07), and require-bound module members (`resolve_lua` returns `Scoped::Bound { certain: true }`, modules.rs:1799; fixture p1 `util.decode`, `util:encode`, `pkg.run`, all `cross-file:imports` high).
 - **medium**: by-name cross-file matches with an untyped or deeper receiver (`a:speak()` → `Animal:speak`, `util.sub.deep()` → `M.sub.deep`, `obj.a.b:c()` in fixture p2). Mermaid marks these with `?` (fixture p1: `N15 -->|?| N9`, `N15 -->|?| N5`).
 - No typed-receiver (`OwnerFacts`) path exists for Lua, so a member call through a variable is never high unless the name is unique in the calling file.
 - **False high** observed: the use-before-local-declaration mis-binding (§07) is emitted at high.
-- `unique_owner_names` treats Lua owner paths as per-file (cross_file.rs:4391).
+- **`uncertain` cause**: since 0.17.0 a `medium`/`low` edge in `-t json` carries an `uncertain` cause (`Uncertainty`, `cgg-core/src/graph.rs:68`). For Lua, fixtures (0.17.0, `b/lua/unc`, `b/lua/lb`) give `candidates` (a bare name two required copies define), `shared-include` (a `require` path two files share, only one defining the name), `name-only` and `out-of-scope` (another function's nested `local function`).
+- `unique_owner_names` treats Lua owner paths as per-file (cross_file.rs:6065).
 
 ## 15. Dynamic use & reflection
 
@@ -215,8 +219,8 @@ Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven
   9. Inline `require("m").f()` and deeper `m.sub.f()` are not module-scoped.
   10. No Lua dynuse, no visibility (`local function` ≠ private), no exports, `loadstring` missing from stdlib (the busted test harness exists since 0.14.0).
   11. `.luau`, `.nse`, `.rockspec` not detected.
-  12. A requiring file's bare call reaches the required file's `local function` at medium (fixture `lang-docs/lua/b`), contrary to CLAUDE.md.
-- **Tests that are weak**: `extracts_references` (lua.rs:395-400) asserts nothing ("just verify extraction works"). No ignored Lua tests (grep `#[ignore]` near Lua tests finds none; unverified across all crates).
+  12. A requiring file's bare call reaches the required file's `local function` at medium (fixture `lang-docs/lua/b`; still at 0.17.0, `b/lua/lb`: `run -> hidden` medium `name-only`), contrary to CLAUDE.md.
+- **Tests that are weak**: `extracts_references` (lua.rs:672) asserts nothing ("just verify extraction works"). No ignored Lua tests (grep `#[ignore]` near Lua tests finds none; unverified across all crates).
 
 ## Summary scorecard
 
@@ -225,7 +229,7 @@ Rules with `language: "lua"` in `crates/cgg-core/src/frameworks/rules.rs` (seven
 | 01. Detection & parsing | partial | `.lua` + `lua`/`luajit` shebangs; no `.luau`/`.nse`; depth/minified gates apply |
 | 02. Callables extracted | partial | named, local, table-field, colon, assigned and named-table-literal functions; anonymous fns missing except registrar handlers (`handler_at_<line>`); returned literal tables missing; nested qns unscoped |
 | 03. Call-site forms | partial | bare/dot/colon/string/table-arg calls, value refs, member aliases; no arity, chained/dynamic-index calls unresolved |
-| 04. Imports & module resolution | partial | `require` → file via module path incl. `init.lua`, high binding, returned-table fields, member aliases, external refusal; no deeper paths, inline require, package.path |
+| 04. Imports & module resolution | partial | `require` → file via module path incl. `init.lua`, high binding, block-scoped `local` requires (0.16.1), returned-table fields, member aliases, external refusal; no deeper paths, inline require, package.path |
 | 05. Type inference & receiver typing | none | no locals/self/constructor typing; textual receiver narrowing only |
 | 06. Inheritance, dispatch & overloading | none | no metatable inheritance, not in INHERITANCE_LANGS; bare calls never reach members |
 | 07. Scoping & shadowing | partial | LUA_SPEC locals, lexical + positional shadowing; use-before-local mis-binds at high |

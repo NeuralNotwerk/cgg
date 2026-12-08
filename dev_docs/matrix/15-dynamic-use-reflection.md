@@ -1,6 +1,8 @@
 # 15. Dynamic use & reflection
 
-> **Re-checked against 0.15.1 on 2026-12-04.** New `--dead-code` fixtures under `target/scratch/matrix-audit/fx-15/<dir>/` re-ran Erlang (`rpc:call`, `erlang:apply`), Elixir, Kotlin (`@MethodSource`, `getMethod`), Ruby (`instance_method`, `__send__`, `require`, `const_get`, `method_missing`), Perl (`AUTOLOAD`, `can`), Python (`__getattr__`, `__import__`), PHP, Groovy, C, Clojure, ObjC (KVC, macro arg), TS, Swift and OpenAPI `operationId`; the allowlist (`dynuse.rs:26-85`, byte-for-byte the 0.13.3 list) and the root tables were re-read. Apex and SQL (0.15.0) gained rows from code reading. Still unverified: ObjC `NSClassFromString`, Erlang `code:load_file`, F# and Groovy `getClass().getMethod`, the Rust/C/C++ macro-arg screens, the Verilog UVM factory, and the Lean, Nix, CMake and R rows (no relevant change found in CHANGELOG since 0.13.3). Most `file:line` citations are 0.11.0 locations (`deadcode/mod.rs:617-637` is now ~741-771, `facts.rs:165` ~203, `caps.rs:44-67` ~50-74, `rules.rs:11719-11861` ~27705-27995, `is_identifier_shaped` `dynuse.rs:87-96`; callers now java.rs:83, javascript.rs:77, ruby.rs:59, php.rs:55, go.rs:116, csharp.rs:86, typescript.rs:90, python.rs:125); every cited symbol still exists.
+> **Re-checked against 0.17.0 on 2026-12-08.** QL (0.17.0) gained a row: it has no runtime reflection, and `ql.rs` does not call `dynuse::extract`. The callers of `dynuse::extract` are still the same eight plugins (`grep -rln dynuse::extract crates/cgg-lang/src`), and `BLIND_SPOTS` still names five languages (`caps.rs:50-74`). Counts below are over 49 languages. Every other cell is the 0.15.1 reading.
+>
+> **Earlier: re-checked against 0.15.1 on 2026-12-04.** New `--dead-code` fixtures under `target/scratch/matrix-audit/fx-15/<dir>/` re-ran Erlang (`rpc:call`, `erlang:apply`), Elixir, Kotlin (`@MethodSource`, `getMethod`), Ruby (`instance_method`, `__send__`, `require`, `const_get`, `method_missing`), Perl (`AUTOLOAD`, `can`), Python (`__getattr__`, `__import__`), PHP, Groovy, C, Clojure, ObjC (KVC, macro arg), TS, Swift and OpenAPI `operationId`; the allowlist (`dynuse.rs:26-85`, byte-for-byte the 0.13.3 list) and the root tables were re-read. Apex and SQL (0.15.0) gained rows from code reading. Still unverified: ObjC `NSClassFromString`, Erlang `code:load_file`, F# and Groovy `getClass().getMethod`, the Rust/C/C++ macro-arg screens, the Verilog UVM factory, and the Lean, Nix, CMake and R rows (no relevant change found in CHANGELOG since 0.13.3). Most `file:line` citations are 0.11.0 locations (`deadcode/mod.rs:617-637` is now ~741-771, `facts.rs:165` ~203, `caps.rs:44-67` ~50-74, `rules.rs:11719-11861` ~27705-27995, `is_identifier_shaped` `dynuse.rs:87-96`; callers now java.rs:83, javascript.rs:77, ruby.rs:59, php.rs:55, go.rs:116, csharp.rs:86, typescript.rs:90, python.rs:125); every cited symbol still exists.
 >
 > **Earlier: re-checked against 0.13.3 (2026-11-25).** Written against 0.11.0 (2026-10-17); line numbers refer to that snapshot. At 0.13.3 the allowlist was re-read from `dynuse.rs`, and new `--dead-code` fixtures (`<scratch>/matrix-docs/m15/`) re-ran Java, C#, Python, Ruby, PHP, Erlang, Objective-C, Swift and Clojure. Rows whose cells changed say so in their notes; every other cell is unverified since 0.11.0. Several forms the 0.11.0 matrix graded ⬜ are now **value references** (0.11.1, WS26/WS30; CLAUDE.md), which root the named target outright instead of screening it: Ruby `method(:m)`, Swift `#selector(m)`, Objective-C `@selector`/`NSSelectorFromString(@"…")`, Erlang `apply`/`spawn` M-F-A, Clojure `#'f`, PHP array callables at `PHP_CALLABLE_ARG_FUNCS` positions.
 
@@ -154,8 +156,9 @@ All fixtures are under `<scratch>/parity/matrix-15/`, run with `target/release/c
 | lean | ⬜ | — | ⬜ | — | — | — | ⬜ | — | ⬜ | `evalConst`, `Environment.find?`, quoted names `` `foo `` and `#eval`/`run_cmd` are unrecorded. `macro_rules` quoted bodies do not reach `foo` (lean.md §15 p2) |
 | apex | ⬜ | ⬜ | ❔ | — | — | — | ⬜ | — | ⬜ | Added 0.15.0. No `apex` row in `dynuse.rs`, so `Type.forName('X')` and `Callable.call('m', …)` give no screen (code read; no fixture). Database queries (`Database.query`) are not modelled |
 | sql | — | — | 🟡 | — | — | — | 🟡 | — | ⬜ | Added 0.15.0. `EXECUTE IMMEDIATE`, `PREPARE … FROM`, `EXEC(@sql)`, `sp_executesql` and PL/pgSQL `EXECUTE` put `dynamic-sql` (`dynamic-sql:parameter`) on the body as an attribute; the statement is never resolved and the dead-code pass does not read the attribute (CLAUDE.md, code read) |
+| ql | — | — | — | — | — | — | — | — | ⬜ | Added 0.17.0. A declarative query language with no reflection, string dispatch or dynamic loading; `import` is static and resolved (matrix 04). Predicate references passed as module arguments (`M<q/1>`) and predicate aliases (`predicate p = q/1;`) are static, not reflection, and make no edge (fixture `docs-fx2/m12-17/qlv` with `--reference-edges`: only `select -> p`). No blind spot is disclosed |
 
-Counts across the 48 languages at 0.15.1 (the 0.11.0 block disagreed with the table even then):
+Counts across the 49 languages at 0.17.0 (unchanged from 0.15.1, since the QL row adds no mark; the 0.11.0 block disagreed with the table even then):
 
 - **member**: ✅ 5 (python, go, java, csharp, ruby), 🟡 3 (swift, php, objc).
 - **type**: ✅ 2 (java, csharp).
@@ -167,7 +170,7 @@ Counts across the 48 languages at 0.15.1 (the 0.11.0 block disagreed with the ta
 - **magic**: 🟡 2 (python, perl).
 - **disclosed**: ✅ 4 (rust, python, javascript, typescript), 🟡 kivy.
 
-Only 8 of 48 plugins run `dynuse::extract` at all.
+Only 8 of 49 plugins run `dynuse::extract` at all.
 
 ## Parity gaps
 
