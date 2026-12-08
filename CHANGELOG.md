@@ -11,6 +11,21 @@ otherwise change the default graph.
 
 ### Added
 
+- **QL, CodeQL's query language (49th language).** `.ql` queries and
+  `.qll` libraries: classless, member and characteristic predicates,
+  `newtype` branches, predicate aliases and each query's `select` are
+  callables, named by file and enclosing `module`; `import a.b.C [as D]`
+  is followed transitively, `M::p()`, `x.p()`, `this.p()`, casts
+  (`x.(T).p()`, `((T)x).p()`), `result`'s declared type, arity
+  overloads, `super.p()` and `X.super.p()` resolve, an unqualified call
+  binds the innermost enclosing module's declaration, and every
+  candidate must be in the caller's import closure. Thanks to
+  @cybersharkvin (#31). The grammar is tree-sitter-ql at d9d6c85,
+  vendored (`crates/cgg-lang/vendor/ql`), because the crates.io 0.23.1
+  predates current QL syntax. On the 13,482 `.ql`/`.qll` files of
+  github/codeql: 105,667 callables, 134,443 edges (59% `high`),
+  12.1 s at `--jobs 1`, scaling linearly (2.5 s / 5.7 s / 12.1 s at
+  25 / 50 / 100% of the files). No other language's graph changes.
 - **`--path-from` / `--path-to`: one directed call path between two
   callables** (#37, thanks @cybersharkvin). `--filter … -n` answers with
   a two-way neighbourhood; this answers "does A reach B, and how?" with
@@ -270,47 +285,6 @@ definitions under `open … in` that were dropped before.
 Thanks to @robertelee78 (Go vendored packages, #41) and @cybersharkvin
 (the span index in #38, taint roles in #32, C include roots and rollup
 nesting in #30, the package-qualified Java hierarchy in #36).
-
-### Added
-
-- **QL, CodeQL's query language** (`.ql`, `.qll`; language id `ql`, the
-  49th plugin). Classless, member and characteristic predicates,
-  `newtype` branches and a query's `select` clause are callables, named
-  by file and `module` (`DataFlow::Node::getType`); `p()`, `M::p()`,
-  `x.p()` (typed by the variable's declaration), `this.p()` and
-  `super.p()` are calls; a qualified `X.super.p()` reaches `X`'s
-  ancestor even when `X`'s short name is the caller's own, class bases
-  feed the generic inheritance chain, and `import a.b.C` /
-  `import a.b.C::Inner` / `import a.b.C as D` bind the in-tree
-  `a/b/C.qll` transitively, as QL re-exports imports. A pack import
-  outside the tree is attributed external, never name-matched onto a
-  lookalike in the tree. The pinned `tree-sitter-ql` 0.23.1 predates
-  `overlay[…]`, a bare header `module;` and the `private`/`override`/
-  `abstract`/`pragma`/`signature` keywords, so most current pack files
-  are error trees; extraction recovers definitions and calls there but
-  the damaged regions are unverified. Unqualified calls are not narrowed
-  to the nearest enclosing module, so same-named predicates of sibling
-  modules can fan out at medium confidence.
-
-### Performance
-
-Scope and pins: grammar `tree-sitter-ql = 0.23.1`, CodeQL CLI 2.27.6,
-`semmle/code/java` from pack build `ddc0325ff08acb437bfaf503904ab96360fb169a`
-(`scratchpad/codeql-bundle/bench/tools/codeql-packs/codeql/java-queries/1.12.2/.codeql/libraries/codeql/java-all/9.3.6/semmle/code/java`,
-450 files), release `cgg` built from `877ea45` (before, SHA-256
-`dc073d30…0260270`) and the QL candidate. Apple-silicon macOS (18 cores),
-five timed CLI invocations per side after warmup,
-`--no-graph`, wall clock from `/usr/bin/time -p`; shared machine, load
-average 13.5/12.1/8.6 during the run.
-
-- **Before:** 0 of 450 files analyzed (all `unknown-extension`), 0
-  callables, 0 edges; median **0.05 s** (0.05–0.07 s).
-- **After:** 450 of 450 analyzed, 7,161 callables, 9,125 edges (4,740
-  cross-file); median **0.18 s** (0.18–0.19 s).
-
-This is an absolute cost, not a speedup: QL had no prior graph. Source
-was in page cache; the corpus is not a previously timed benchmark and
-the load was not controlled.
 
 ## [0.16.0] - 2026-12-04
 

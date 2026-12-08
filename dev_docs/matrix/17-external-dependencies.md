@@ -119,7 +119,6 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 46 | lean | `import` | `IO.Process` | `@[extern]`, `Lean.loadDynlib` | — | `Init`/`Lean`/`Std` are stdlib |
 | 47 | apex | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Platform namespaces (`System`, `Database`, `Schema`) are built in and not screened, so every call leaving the tree is `unattributed` (0.15.1 fixture: 7 of 7 sites) |
 | 48 | sql | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Builtins and `sys.`/`SYSPROC.` system procedures (`stdlib/sql.txt`) are `stdlib` (library `sql`, `stdlib-screen`); `xp_cmdshell` and `ADMIN_CMD` count as stdlib, not process; an unknown schema-qualified procedure is `unattributed` (0.15.1 fixture) |
-
 | 49 | ql | `import a.b.C` / `as D` / `::Inner` → `a/b/C.qll` (side channel) | — | — | — | In-tree file/alias is internal; a module no in-tree file provides is `third-party` (library = module head). `qlpack.yml` is not read |
 
 ## Known gaps

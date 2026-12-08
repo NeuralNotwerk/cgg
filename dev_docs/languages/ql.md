@@ -1,13 +1,13 @@
 # ql
 
-> Written for the plugin's first version (unreleased, after 0.16.0). Claims are checked against the plugin's unit tests (`crates/cgg-lang/src/plugins/ql.rs`, `tests::*`), the frozen golden oracle `four-pr-packets/oracles/02-ql-pairs.md` and the integration test `ql_golden_resolver_edges_and_forbidden_pairs` (`crates/cgg/tests/resolve.rs`), and classified over the pinned CodeQL 2.27 java library (`semmle/code/java`, no CodeQL execution). No category matrix under `matrix/` has a QL row yet.
+> Written for the plugin's first release (0.17.0, PR #31 with maintainer fixups). Claims are checked against the plugin's unit tests (`crates/cgg-lang/src/plugins/ql.rs`, `tests::*`), the integration tests `ql_*` in `crates/cgg/tests/resolve.rs` and `ql_qualified_super_is_identical_every_run_and_thread_count` in `crates/cgg/tests/determinism.rs`, and measured over the `.ql`/`.qll` files of github/codeql at 30795091 (no CodeQL execution). No category matrix under `matrix/` has a QL row yet.
 
-The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's query language: `.ql` queries and `.qll` libraries. The grammar is the crates.io crate `tree-sitter-ql` 0.23.1, loaded as `tree_sitter_ql::LANGUAGE`; nothing is vendored. One recursive walker records callables, predicate calls, variable declarations and imports. Before it, cgg analyzed no QL at all: `shared/dataflow` was 0 of 100 files (all `unknown-extension`); it is now its 12 `.qll` files, 2,051 callables and 5,484 edges (1,659 cross-file), and `java/ql/lib` is 497 files, 7,902 callables and 50,821 edges.
+The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's query language: `.ql` queries and `.qll` libraries. The grammar is tree-sitter/tree-sitter-ql at d9d6c85, vendored in `crates/cgg-lang/vendor/ql` (provenance and refresh steps in its `PROVENANCE.md`): the crates.io 0.23.1 predates current QL syntax. One recursive walker records callables, predicate calls, variable declarations and imports. Before it, cgg analyzed no QL at all: `shared/dataflow` was 0 of 100 files (all `unknown-extension`); it is now its 12 `.qll` files, 2,051 callables and 2,896 edges (20 cross-file: most of its calls go through module parameters, whose signatures are not concrete predicates), `java/ql/lib` is 495 files, 7,911 callables and 9,105 edges (4,144 cross-file), and the whole CodeQL tree (13,479 `.ql`/`.qll` files) 105,667 callables and 145,296 edges, 55% `high`, in 12.5 s at `--jobs 1`.
 
 ## 01. Detection & parsing
 
 - **Extensions `.ql`, `.qll`.** No file names, shebangs or content detection.
-- **One grammar**, no dialects: `tree-sitter-ql` 0.23.1, pinned exactly (`=0.23.1`). The crate predates `overlay[…]`, a bare header `module;` and the `private` / `override` / `abstract` / `pragma[…]` / `signature` keywords. On the pinned CodeQL 2.27 `semmle/code/java` tree (450 analyzed `.qll` files) 366 are `error` trees (81.3%), 84 parse clean; 7,161 callables and 9,125 edges (4,740 cross-file) come out of the 450. Extraction runs on the error-recovered tree: 345 of the 366 errors still yield definitions (**recovered**, 94.3% of errors); 21 yield none (**failing**, 5.7% of errors). This is grammar recovery, not an edge-accuracy claim: the 16-file integration fixture is exact-edge-tested, the 84 clean files are the supported syntax class, and no per-file corpus edge oracle exists.
+- **One grammar**, no dialects: the vendored d9d6c85 grammar (ABI 15, no scanner). It reads `overlay[…]`, a bare header `module;`, `private`/`override`/`abstract`/`pragma[…]`/`signature`, `instanceof` and parameterised modules; the crates.io 0.23.1 it replaced left 20% of the CodeQL tree as error trees.
 - **Skip conditions:** only the generic ones.
 
 ## 02. Callables extracted
@@ -27,11 +27,13 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 - **`p(x)`:** `call_or_unqual_agg_expr` with an `aritylessPredicateExpr` and a `call_body`; a bare reference.
 - **`M::p(x)`:** the qualifier is the receiver hint (`DataFlow`), with any `<…>` instantiation cut.
 - **`x.p()`, `this.p()`, `super.p()`, `X.super.p()`:** `qualified_expr`; the receiver is the variable's text, `this`, or the whole `super_ref` (`super`, `X.super`). The qualifier is kept so a base whose short name collides with the caller's own is still chosen correctly. A receiver that is an expression (`f().p()`) is recorded with `dot_call` and no hint.
-- **Not recorded:** aggregates without a call body (`count(…)`), casts `x.(T)`, `instanceof` tests, and a paren-less field read `x.f` (this grammar has no rule for it).
+- **Casts:** `x.(T).p()` and `((T)x).p()` are typed receivers of `T` (`<…>` cut); a chained receiver (`a.b().p()`) is a `dot_call` with the receiver's text, and each call of a chain has its own site (the member's name).
+- **Arity:** every call records its argument count; predicates are overloaded by arity, so `p(x)` binds only overloads of one parameter.
+- **Not recorded:** aggregates without a call body (`count(…)`), `instanceof` tests, and a paren-less field read `x.f`.
 
 ## 04. Imports & module resolution
 
-- `import a.b.C` (and `import a.b.C as D`, `private import …`) is an `include` of the file `a/b/C.qll`, resolved like a C include: the path beside the importer, else the files sharing its last segment whose path ends with it. QL re-exports what a file imports, so includes are followed transitively (depth 8); this makes a `private import` visible one file further than QL does.
+- `import a.b.C` (and `import a.b.C as D`, `private import …`) is an `include` of the file `a/b/C.qll`, the path relative to the importer, else the files whose path ends with it, narrowed to those sharing the longest directory prefix with the importer; several copies none of which is nearer than the analyzed root (every language's `Config.qll`) are none of them. An `import M` naming a module or module parameter the file declares (`import Input`) is that module, not a file (import kind `ql-local-module`). QL re-exports what a file imports, so the whole import closure is in scope: it is computed once per run (`QlScope`, strongly-connected components over the import graph, a bitset per file), and every QL candidate — bare, qualified, typed or inherited — must be in the caller's file or its closure. This makes a `private import` visible further than QL does.
 - `import X::Inner` imports `X.qll` and binds `Inner`; `import M<P>` imports `M`.
 - **Aliases are resolved, not just parsed.** `import a.b.C as D` makes `D::p()` the exact path of `C`'s `p`. The alias (or the `::Inner` name) is bound to the file stem, and a missing target is attributed external rather than matched onto a same-named predicate elsewhere. A `module Impl = Make<Input>;` module alias is recorded too, so `Impl::C.super.m()` reaches `Make`'s `C` and its bases.
 - **Packs are not resolved.** A module of a CodeQL pack outside the tree (`import java` with no `java.qll` present) binds nothing and is reported as a `third-party` library; `qlpack.yml` is a manifest and cgg reads none.
@@ -39,15 +41,17 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 ## 05. Type inference & receiver typing
 
 - **Declared variables:** every `varDecl` (`Expr e`) — parameters, `from` variables, quantified variables, fields — records a local type in the callable declaring it. `s.describe()` with `Sink s` binds to `Sink::describe` (`high`, integration test).
-- Return types (`result`), `this`'s type inside a class, and types through casts are not recorded.
+- `result` has the predicate's declared result type (`Expr getE() { result.getKind() … }`), and casts type their receiver (§03). `this` inside a class is the calling class (`member_of_calling_class`).
+- A typed lookup that finds members outside the import closure keeps those in it; when none is in it, the same qualified name in a file the caller sees; when neither, nothing. Over `--fanout-cap` it is refused (`fanout-cap-exceeded`).
 
 ## 06. Inheritance, dispatch & overloading
 
-- Class bases are recorded as `ClassDecl` with their written qualifier. A subclass-typed receiver reaches an inherited member, `super.p()` takes the first base, and `X.super.p()` takes the first `p` up `X` — filtered to the class declared at that path, so two bases sharing a short name do not cross. `ql` is in the dead-code inheritance set. QL's virtual dispatch over subclasses is not modelled beyond what `--dynamic-dispatch` does for every language. Predicates are not overloaded by arity in the resolver.
+- Class bases are recorded as `ClassDecl` with their written qualifier, read through a sorted index (`QlBasePaths`) so the walk is deterministic. A subclass-typed receiver reaches an inherited member. `super.p()` binds every base that declares `p` at the nearest level, dropping a base that is an ancestor of another candidate's class; two unrelated bases make it `medium`. `X.super.p()` is `X`'s own `p` if `X` declares one, else the nearest declaring ancestor of `X`, resolved to the class at `X`'s path in the caller's file or import closure; over the cap it is refused. `ql` is in the dead-code inheritance set. Virtual dispatch over subclasses is not modelled beyond what `--dynamic-dispatch` does for every language.
+- **Overloading:** QL is in `OVERLOAD_ARITY_LANGS` and `binds_same_name_set`; one file's same-named predicates are one overload set, narrowed by arity.
 
 ## 07. Scoping & shadowing
 
-- **An unqualified call is not narrowed to the nearest enclosing module.** QL resolves `fwdFlow(…)` inside `module Stage1` to `Stage1`'s predicate; cgg sees every same-named predicate of the file and its includes, so sibling modules' `fwdFlow` fan out at `medium`. Seen throughout `DataFlowImplStage1.qll`.
+- **An unqualified call takes the innermost enclosing declaration.** Inside `module Stage1`, `fwdFlow(…)` binds `Stage1`'s predicate, not a sibling module's; a name the module does not declare reaches the next enclosing one. Across files, a bare call reaches only top-level predicates (or the members of a module alias) of files in the import closure.
 
 ## 08. Macros, preprocessor & codegen
 
@@ -83,26 +87,25 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 
 ## 16. Known gaps & limitations
 
-1. No nearest-module narrowing of unqualified calls (§07).
-2. Pack imports outside the tree bind nothing; they are attributed external (§04).
-3. `private import` is re-exported (§04).
-4. `result` and `this` are untyped (§05).
-5. Built-in predicates have no table (§13).
-6. No category-matrix rows in `dev_docs/matrix/` yet.
-7. Modern syntax is recovered, not parsed: `overlay[…]`, bare `module;`, `private`/`override`/`abstract`/`pragma`/`signature` (§01). A paren-less field read `x.f` is not a call at all.
-8. `import M<P>` records `M` only; a call through `P`'s members is not resolved.
+1. Pack imports outside the tree bind nothing; they are attributed external (§04).
+2. `private import` is re-exported (§04).
+3. Built-in predicates have no table (§13).
+4. No category-matrix rows in `dev_docs/matrix/` yet.
+5. A paren-less field read `x.f` is not a call.
+6. `import M<P>` records `M` only; a call through `P`'s members is not resolved.
+7. On the full CodeQL tree about half of all edges are `medium`, mostly calls through an untyped chained receiver or a module parameter's signature, which name-match within the import closure.
 
 ## Summary scorecard
 
 | section | support | note |
 | --- | --- | --- |
-| 01. Detection & parsing | partial | `.ql`, `.qll`; 81.3% of the pinned corpus is an error tree (recovered) |
+| 01. Detection & parsing | full | `.ql`, `.qll`; vendored current grammar |
 | 02. Callables extracted | full | classless, member and characteristic predicates, newtype branches, `select`, predicate aliases; module-qualified names |
-| 03. Call-site forms | partial | `p()`, `M::p()`, `x.p()`, `this.p()`, `super.p()`; no casts, aggregates without a body |
-| 04. Imports & module resolution | partial | in-tree imports and aliases transitive; packs external; `private` re-exported |
-| 05. Type inference & receiver typing | partial | declared variables only |
-| 06. Inheritance, dispatch & overloading | partial | bases and qualified super; no virtual fan-out |
-| 07. Scoping & shadowing | minimal | no module-scope narrowing |
+| 03. Call-site forms | partial | `p()`, `M::p()`, `x.p()`, `this.p()`, `super.p()`, casts, arity; no aggregates without a body |
+| 04. Imports & module resolution | partial | in-tree imports and aliases transitive, every candidate import-scoped; packs external; `private` re-exported |
+| 05. Type inference & receiver typing | partial | declared variables, `result`, casts |
+| 06. Inheritance, dispatch & overloading | partial | bases, `super`, qualified super, arity overloads; no virtual fan-out |
+| 07. Scoping & shadowing | partial | innermost enclosing module; import closure |
 | 08. Macros, preprocessor & codegen | n/a | |
 | 09. FFI & cross-language links | none | |
 | 10. Frameworks & entry points | none | |
@@ -111,4 +114,4 @@ The QL plugin (`QlPlugin`, `crates/cgg-lang/src/plugins/ql.rs`) covers CodeQL's 
 | 13. Builtins & stdlib tables | none | |
 | 14. Confidence & certainty | partial | generic |
 | 15. Dynamic use & reflection | n/a | |
-| 16. Known gaps & limitations | n/a | eight listed above |
+| 16. Known gaps & limitations | n/a | seven listed above |
