@@ -11,6 +11,47 @@ otherwise change the default graph.
 
 ### Fixed
 
+- **An import written inside a function or block applies only there.**
+  A Python `from m import f` inside one function used to bind every bare
+  `f()` in the file, at `high`; two functions importing different `f`s
+  both bound the last. Imports now carry the span they are visible in,
+  and a call sees the file's top-level imports plus the scoped ones
+  enclosing it. Fixed for Python (function-level imports), Rust (block
+  `use`), Scala (block and template imports), Elixir (`import`/`alias`
+  in a definition or `fn`), JavaScript and TypeScript (`require` in a
+  block or function), Lua (`local x = require` in a function), OCaml
+  (`let open` and `M.(…)`), C++ (block-scope namespace aliases),
+  Fortran (`use` in a procedure or `block`), Zig (`@import` in a
+  function), PowerShell (dot-source in a function) and Lean (`open … in`,
+  whose definitions were also being dropped). Every other plugin carries
+  a reason in `crates/cgg/tests/scoped_imports.rs`.
+- **C-family `#include` picks the right copy of a header.** When several
+  files match an include path, the copy under an include root that is an
+  ancestor of the including file wins over nearer roots beside or below
+  it, and test or mock copies and another program's private copy rank
+  last. Only a sole match or a single best ancestor root is `high`; any
+  other pick among copies, and anything reached only through one, is
+  `medium`. waybar's libc `open()` bound to `sway::Ipc::open` at `high`;
+  zig's musl and wasi sources each bound the other's `internal/`
+  headers.
+- **`--rollup` nests a group inside its parent** instead of minting a
+  phantom group named for both (`pkg.top::outer`).
+- **Inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) resolves a
+  base by its package, namespace or module**, not by its simple name, in
+  Java, Kotlin, Groovy, C#, Scala, PHP, Ruby, TypeScript, JavaScript,
+  Python, Dart and Solidity: through the enclosing type and the member
+  types it inherits (`Outer.Inner`), imports, the file's own package or
+  namespace (C# file-scoped namespaces included), wildcards and fully
+  qualified names, falling back to the name when nothing resolves.
+  Overrides are pruned by parameter count in Kotlin, C#, Scala, Groovy,
+  Swift and Solidity when both members write a parameter list, and in
+  Java by proved parameter erasure (a primitive array may stand for a
+  type variable). Same-named classes in other namespaces no longer
+  receive each other's overrides.
+- **Go: an import binds to a walked `vendor/<import path>` package.**
+  With `--allow-dir vendor`, a call into a vendored dependency was filed
+  as external because no `go.mod` covers `vendor/`; runs that do not walk
+  `vendor/` are unchanged.
 - **`cgg-taint-trace` evaluates an edge by what it is, not by its byte
   offset.** Every `Via` now has an explicit role: only a `Direct` edge (or
   an ambiguous `Dynamic` edge matched at the callee expression) is an
@@ -34,6 +75,22 @@ otherwise change the default graph.
   attribute, not an enclosing field. `requests.post(url, body)` used to reach a Flask route's second
   path variable; a poisoned registrar argument used to enter the callback;
   a dynamic declaration fan-out used to run as a call.
+
+### Changed
+
+- Lexical owners are found through a span index instead of a scan, with
+  the same smallest-span and tie rules.
+- Debug builds check graph invariants on every graph they make (both
+  ends of an edge are callables, a call site lies inside its caller,
+  spans are ordered, entry and exit edges have the right ends), so every
+  test fixture is also a consistency test; release builds skip it.
+- The workspace passes clippy on Rust 1.100.
+
+### Contributors
+
+Thanks to @robertelee78 (Go vendored packages, #41) and @cybersharkvin
+(span index #38, taint roles #32, C include roots and rollup nesting
+#30, package-qualified Java hierarchy #36).
 
 ## [0.16.0] - 2026-12-04
 
