@@ -963,7 +963,19 @@ impl Pass {
                                     .to_string(),
                             );
                         }
-                        let last = module
+                        // A QL import is recorded as its file (`a/b/M.qll`,
+                        // `a/b/M.qll::Inner`): it binds the module's name.
+                        let named = if lang == "ql" {
+                            module
+                                .split("::")
+                                .next()
+                                .unwrap_or(&module)
+                                .trim_end_matches(".qll")
+                                .to_string()
+                        } else {
+                            module.clone()
+                        };
+                        let last = named
                             .rsplit([':', '.', '/', '\\'])
                             .find(|s| !s.is_empty() && *s != "*")
                             .unwrap_or(&module)

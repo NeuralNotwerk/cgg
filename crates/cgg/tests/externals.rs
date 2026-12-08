@@ -953,6 +953,11 @@ const SCOPED_NA: &[(&str, &str)] = &[
         "powershell",
         "dot-sourcing names an in-tree script; external commands are attributed by name",
     ),
+    (
+        "perl",
+        "a bare function a `use M qw(f)` imports is not attributed, file-level or scoped; \
+         only a call written `Pkg::f` or through a constructed object is",
+    ),
 ];
 
 const SCOPED_ROWS: &[ScopedRow] = &[
@@ -1108,6 +1113,63 @@ const SCOPED_ROWS: &[ScopedRow] = &[
         expect: &[("a", "Mathlib"), ("b", "Batteries")],
         forbid: &[("a", "Batteries"), ("b", "Mathlib")],
     },
+    ScopedRow {
+        lang: "csharp",
+        files: &[(
+            "main.cs",
+            "namespace A {\n  using Newtonsoft.Json;\n  class X { void a() { JsonConvert.SerializeObject(1); } }\n}\n\
+             namespace B {\n  using Utf8Json;\n  class Y { void b() { JsonConvert.SerializeObject(1); } }\n}\n",
+        )],
+        expect: &[("A.X.a", "Newtonsoft.Json"), ("B.Y.b", "Utf8Json")],
+        forbid: &[("A.X.a", "Utf8Json"), ("B.Y.b", "Newtonsoft.Json")],
+    },
+    ScopedRow {
+        lang: "php",
+        files: &[(
+            "main.php",
+            "<?php\nnamespace A;\nuse GuzzleHttp\\Client;\nfunction a() { $c = new Client(); }\n\
+             namespace B;\nuse Buzz\\Client;\nfunction b() { $c = new Client(); }\n",
+        )],
+        expect: &[("a", "GuzzleHttp\\Client"), ("b", "Buzz\\Client")],
+        forbid: &[("a", "Buzz\\Client"), ("b", "GuzzleHttp\\Client")],
+    },
+    ScopedRow {
+        lang: "clojure",
+        files: &[(
+            "main.clj",
+            "(ns a (:require [cheshire.core :refer [generate-string]]))\n(defn ga [] (generate-string 1))\n\
+             (ns b (:require [jsonista.core :refer [generate-string]]))\n(defn gb [] (generate-string 1))\n",
+        )],
+        expect: &[("a/ga", "cheshire"), ("b/gb", "jsonista")],
+        forbid: &[("a/ga", "jsonista"), ("b/gb", "cheshire")],
+    },
+    ScopedRow {
+        lang: "fsharp",
+        files: &[(
+            "main.fs",
+            "module Main\n\
+             module Inner1 =\n    open Newtonsoft.Json\n    let a () = JsonConvert.SerializeObject(1)\n\
+             module Inner2 =\n    open Thoth.Json.Net\n    let b () = JsonConvert.SerializeObject(1)\n",
+        )],
+        expect: &[
+            ("Main.Inner1.a", "Newtonsoft.Json"),
+            ("Main.Inner2.b", "Thoth.Json"),
+        ],
+        forbid: &[
+            ("Main.Inner1.a", "Thoth.Json"),
+            ("Main.Inner2.b", "Newtonsoft.Json"),
+        ],
+    },
+    ScopedRow {
+        lang: "ql",
+        files: &[(
+            "main.ql",
+            "module A {\n  import semmle.M\n  predicate a() { M::getType() = 1 }\n}\n\
+             module B {\n  import codeql.M\n  predicate b() { M::getType() = 1 }\n}\n",
+        )],
+        expect: &[("main::A::a", "semmle"), ("main::B::b", "codeql")],
+        forbid: &[("main::A::a", "codeql"), ("main::B::b", "semmle")],
+    },
 ];
 
 /// `(caller, library)` for every attributed site's caller.
@@ -1194,6 +1256,12 @@ fn every_language_with_scoped_imports_has_a_scoped_row_or_a_reason() {
         "zig",
         "powershell",
         "lean",
+        "csharp",
+        "php",
+        "perl",
+        "clojure",
+        "fsharp",
+        "ql",
     ];
     let src = include_str!("scoped_imports.rs");
     for l in SCOPED_LANGS {
@@ -1202,9 +1270,13 @@ fn every_language_with_scoped_imports_has_a_scoped_row_or_a_reason() {
             "scoped_imports.rs has no row for {l}: update SCOPED_LANGS"
         );
     }
-    let rows = src.matches("        lang: \"").count();
+    let langs: std::collections::BTreeSet<&str> = src
+        .split("        lang: \"")
+        .skip(1)
+        .filter_map(|r| r.split('"').next())
+        .collect();
     assert_eq!(
-        rows,
+        langs.len(),
         SCOPED_LANGS.len(),
         "scoped_imports.rs rows changed: update SCOPED_LANGS"
     );
