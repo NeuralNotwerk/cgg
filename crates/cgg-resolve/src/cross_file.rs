@@ -7728,7 +7728,8 @@ fn try_resolve_ref(
     {
         match scoped {
             crate::modules::Scoped::Bound { cids, certain } => {
-                *module_certain = certain;
+                *module_certain = certain
+                    && (cids.len() == 1 || one_method(graph, &cids, fanout_cap.max(1)));
                 return Some(cids);
             }
             crate::modules::Scoped::External(module) => {

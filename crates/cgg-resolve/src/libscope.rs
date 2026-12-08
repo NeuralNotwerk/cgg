@@ -1075,7 +1075,16 @@ impl<'a> LibIndex<'a> {
             Some((h, r)) => (h, Some(r)),
             None => (rh, None),
         };
-        let im = self.scala_imports.get(&file)?.at(r.site_byte);
+        // Most receivers name no import: settle that without building the
+        // scoped view (`at` copies the file's table when a block or body
+        // import is around the site).
+        let table = self.scala_imports.get(&file)?;
+        if !table.exact.contains_key(head)
+            && !table.scoped.iter().any(|(_, p)| p.contains(head))
+        {
+            return None;
+        }
+        let im = table.at(r.site_byte);
         let target = im.exact.get(head)?;
         let here: &[usize] = self.scala_file_types.get(&file).map_or(&[], Vec::as_slice);
         if here
@@ -1112,27 +1121,32 @@ impl<'a> LibIndex<'a> {
         let mut other: Vec<CallableId> = Vec::new();
         let mut guessed = false;
         let mut pguessed = false;
+        // Types of the chosen kind that declare the member: two copies of
+        // one fully qualified type (a source tree per Scala version) are
+        // a guess between them; a companion of the other kind is not.
+        let (mut ptypes, mut otypes) = (0usize, 0usize);
         for &t in types {
             let Some((cids, g)) = self.scala_member(t, &r.name) else {
                 continue;
             };
             let is_object = self.scala_types[t].kind == "object";
-            let (into, flag) = if is_object == want_object {
-                (&mut preferred, &mut pguessed)
+            let (into, flag, count) = if is_object == want_object {
+                (&mut preferred, &mut pguessed, &mut ptypes)
             } else {
-                (&mut other, &mut guessed)
+                (&mut other, &mut guessed, &mut otypes)
             };
             *flag |= g;
+            *count += 1;
             for c in cids {
                 if !into.contains(&c) {
                     into.push(c);
                 }
             }
         }
-        let (cids, guessed) = if preferred.is_empty() {
-            (other, guessed)
+        let (cids, guessed, owners) = if preferred.is_empty() {
+            (other, guessed, otypes)
         } else {
-            (preferred, pguessed)
+            (preferred, pguessed, ptypes)
         };
         if cids.is_empty() {
             // The imported type is the tree's and declares no such member
@@ -1141,7 +1155,9 @@ impl<'a> LibIndex<'a> {
             return Some(Scoped::External(target.clone()));
         }
         Some(Scoped::Bound {
-            certain: !guessed && cids.len() == 1 && types.len() == 1,
+            // One type: its overloads of the name are one callee, which
+            // the caller narrows by arity.
+            certain: !guessed && owners == 1,
             cids,
         })
     }
