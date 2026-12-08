@@ -1,5 +1,7 @@
 # javascript
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): an assigned `x = require('m')` is scoped to the function local or parameter it writes (§04). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
+>
 > Re-checked against 0.17.0 (2026-12-08): a `require` bound inside a function or block applies only there (0.16.1), inheritance fan-out resolves a base through the file's imports before falling back to its name (0.16.1; not when the analyzed root is written `.`/`./x`, §16), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): JSX elements naming a component are calls (0.15.0), a named function handed to a registrar is the only node minted, Express route-less `use`, Koa, Socket.IO and Next.js file routes enumerate, the harness rules are listed correctly, client/server channels link JS clients to servers, and the rule count is 70.
@@ -139,7 +141,7 @@ Import records written by the plugin:
   - `const m = require('./m')` → `import` alias `m`.
   - `const { a, b: c } = require('./m')` → `from-import` `a, c` (try_record_require, javascript.rs:565-648). **Partial**: for `b: c` only the local name `c` is kept, not the `orig as local` pair.
   - **Scoped** (0.16.1): a `const`/`let` `require` inside a block carries that block's span as its `ImportRecord::scope`, a `var` one the enclosing function's (`try_record_require`, javascript.rs:1143-1153); a module-level `require` binds the whole file. Fixture (0.17.0, `b/javascript/scoped`, the `scoped_imports.rs` row): `a` (`const x = require('./m'); x.f()`) → `m.js` `f` high, `b` (`var x = require('./n')`) → `n.js` `f` high, no cross edges.
-  - Assigned `x = require('m')` → `import` (javascript.rs:521-563; test `export_from_and_assigned_require_are_imports` javascript.rs:2397).
+  - Assigned `x = require('m')` → `import` (javascript.rs:521-563; test `export_from_and_assigned_require_are_imports`). Since 0.17.1 it is scoped to the binding it writes: when the innermost declaration of `x` around it is a function's local or parameter (`let x; try { x = require('m') } catch …`), the import holds over that local's binding span and the local is the import's binding, not a shadow of it (`scope::FileLocals`); an assignment to a module-level or undeclared name writes the outer binding and stays file-wide. Row `javascript` (second) of `crates/cgg/tests/scoped_imports.rs`; fixture `target/scratch/fx0171docs/sc/js`: `a` → `m.js` `f`, `b` → `n.js` `f`, and `d` (through module-level `g` assigned in `c`) → `m.js` `f`, all high.
 - **Re-exports** (record_reexport, javascript.rs:802-840; test `es_reexports_are_recorded` javascript.rs:2213): `export * from`, `export * as ns from` and `export { a, b as c, default as D } from` become `re-export` records, plus a plain `import` record.
 - **Local exports** (record_local_export, javascript.rs:872-921) become `local-export` records:
   - `export { run as go }`.

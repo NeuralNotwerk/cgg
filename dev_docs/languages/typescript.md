@@ -1,5 +1,7 @@
 # typescript
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): an assigned `x = require('m')` is scoped to the function local or parameter it writes (§04). Evidence: the `typescript` rows of `crates/cgg/tests/scoped_imports.rs`.
+>
 > Re-checked against 0.17.0 (2026-12-08): `nestjs-middleware` shipped in 0.16.0 (87 rules), synthetic nodes carry `synthetic_kind` (0.16.0), a `require` bound inside a function or block applies only there (0.16.1), inheritance fan-out resolves a base through the file's imports before its name (0.16.1; not under a `.`/`./x` root, §16), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): `this.<field>` receivers are typed from typed fields, parameter properties, `new T()` initializers and `inject(T)` (0.15.0), JSX elements naming a component are calls (0.15.0), Next.js, Koa, Socket.IO and tRPC enumerate and GraphQL resolver maps are entered, client/server channels link TS clients to servers, tsconfig `paths` targets are read, and the rule count is 86.
@@ -149,7 +151,7 @@ Calls are recorded by `record_call` (javascript.rs:1911) for `call_expression` a
 - `import type { T } from './t'` → same as a value import. Test: `import_from_captured` (typescript.rs:317).
 - `import x = require('./m')` → `import`, alias `x`. Test: `import_equals_require_binds_the_module` (typescript.rs:174). Fixture f15: `lib.cjsFn()` is `high`.
 - `const x = require('m')` / `const {a, b: c} = require('m')` / `x = require('m')` (CommonJS, javascript.rs:521, 565).
-- **Scoped `require`** (0.16.1, shared JS walker): a `const`/`let` `require` inside a block binds only in that block, a `var` one in its function (`try_record_require`, javascript.rs:1143-1153); a module-level one binds the file. Fixture (0.17.0, `b/typescript/scoped`, the `scoped_imports.rs` row): `a` → `m.ts` `f` high, `b` → `n.ts` `f` high, no cross edges.
+- **Scoped `require`** (0.16.1, shared JS walker): a `const`/`let` `require` inside a block binds only in that block, a `var` one in its function (`try_record_require`, javascript.rs:1143-1153); a module-level one binds the file. Fixture (0.17.0, `b/typescript/scoped`, the `scoped_imports.rs` row): `a` → `m.ts` `f` high, `b` → `n.ts` `f` high, no cross edges. Since 0.17.1 an assigned `x = require('m')` is scoped to the function local or parameter it writes (javascript.md §04; second `typescript` row of `scoped_imports.rs`).
 - **Re-exports.**
   - `export * from`, `export * as ns from` and `export { a as b } from` → `re-export` (plus an `import` record) (`record_reexport`, javascript.rs:802).
   - `export { a, b as c }` and `export default foo|function foo|class|new Api()` → `local-export`.

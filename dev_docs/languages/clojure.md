@@ -1,5 +1,7 @@
 # clojure
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): in a file with several `ns` forms each form's requires hold to the next, and a second `ns` form naming the same namespace keeps its aliases (scoped imports, §07). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
+>
 > Re-checked against 0.17.0 (2026-12-08): no Clojure plugin change; Clojure is NA for the 0.16.1 scoped imports, and since 0.17.0 `-t json` edges below `high` carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): keyword flags in name metadata are attributes, so ClojureScript `^:export` functions are `cljs-export` entries and shadow-cljs reload hooks are roots, re-frame registrations enumerate, `#'f` is noted as a value reference rather than unscreened reflection, and the both-branches `#?` edges were re-confirmed. Revised 2026-11-25 against cgg 0.13.3: name metadata, protocol/type methods, multimethods, `letfn`, `#_`, `#(…)`, value references, the locals table, `:refer` scoping, `import-vars`, schema `defn`s and external-contract roots now work, so the stale gaps, fixture results and scorecard were corrected. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
@@ -130,7 +132,7 @@ Fixtures cited below live under `<scratch>/parity/clojure/` (p1 … p5). Each wa
 - **Lexical narrowing: `letfn` only.** A `letfn` function is visible where the form's binding of the name covers the site (`intra_file::clojure_letfn_visible`, intra_file.rs:1065). p1: `run -> run.loc` `high`, `run.loc -> inner` `high`.
 - **Positional shadowing: no.** That list is ocaml/fsharp/lua only. A later `(defn dup …)` does not shadow an earlier one (§06; 0.13.3 p2: `(dup)` with two `defn dup` is `ambiguous-in-file`).
 - **`bare_call_is_never_a_method`: not listed** (intra_file.rs:50-55). This has no effect, because Clojure defs carry no owners.
-- **Scoped imports (0.16.1): n/a.** `SCOPED_IMPORTS_NA` (`crates/cgg/tests/scoped_imports.rs`): "`require` inside a function loads the namespace globally at run time".
+- **Scoped imports (0.17.1).** In a file with several `ns` forms, each form's requires, aliases and `:refer`s hold from that form to the next (clojure.rs); a second `ns` form naming the same namespace re-enters it and keeps its aliases. A `require` inside a function still loads globally. Rows `clojure` (two) of `crates/cgg/tests/scoped_imports.rs`; fixture `target/scratch/fx0171docs/sc/clj`: `a/ga` → `m/f`, `b/gb` → `n/f`, high, no cross edges. Through 0.17.0 Clojure was listed in `SCOPED_IMPORTS_NA`.
 - **No conditional definitions.** `(when x (defn …))` would still be extracted, and `DefRecord::conditional` is never set (unverified by fixture; the walker extracts any matching list at any depth, clojure.rs:65-79).
 - **Forward references** through `declare` work, because resolution is file-wide: `(declare later)` + `calls-later -> later` `high` (p1). `declare` itself becomes a ref.
 

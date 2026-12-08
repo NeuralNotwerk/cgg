@@ -1,5 +1,20 @@
 # 17. External dependencies (`--externals`)
 
+> 0.17.1 (`integrate/0171`, 2026-12-08), from the commit messages and
+> the `crates/cgg/tests/externals.rs` rows they added: a site is
+> attributed only through the imports visible at it (a function-local
+> import no longer binds its name in every function; one context per set
+> of scoped imports, a scoped binding shadowing a module-level one), and
+> the audit's stdlib/external buckets and `unresolved_by_module` read
+> scoped imports the same way; Scala import selectors
+> (`a.b.{x, y => z}`, wildcard selectors, backquoted segments) bind as the
+> resolver reads them; a C++ `namespace x = a::b;` binds `x` and is
+> named by its top namespace (`std` aliases stay the standard library,
+> and an alias is the tree's only when its definitions open that
+> namespace); `<experimental/…>`/`<tr1/…>` are ISO C++ headers; QL
+> primitive-type members are the library `ql-builtins` and a QL import
+> binds its module name. Rows were not re-run.
+>
 > Re-checked against 0.17.0 on 2026-12-08: the QL row against the
 > `ql` row of `crates/cgg/tests/externals.rs` (expects `third-party`
 > `semmle`, forbids the in-tree `Local`) and fixture
@@ -127,7 +142,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 46 | lean | `import` | `IO.Process` | `@[extern]`, `Lean.loadDynlib` | — | `Init`/`Lean`/`Std` are stdlib |
 | 47 | apex | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Platform namespaces (`System`, `Database`, `Schema`) are built in and not screened, so every call leaving the tree is `unattributed` (0.15.1 fixture: 7 of 7 sites) |
 | 48 | sql | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Builtins and `sys.`/`SYSPROC.` system procedures (`stdlib/sql.txt`) are `stdlib` (library `sql`, `stdlib-screen`); `xp_cmdshell` and `ADMIN_CMD` count as stdlib, not process; an unknown schema-qualified procedure is `unattributed` (0.15.1 fixture) |
-| 49 | ql | `import a.b.C` / `as D` / `::Inner` → `a/b/C.qll` (side channel) | — | — | — | In-tree file/alias is internal; a module no in-tree file provides is `third-party` (library = module head: `import java` → `java`). `qlpack.yml` is not read. Member predicates of built-in types (`s.length()`, `n.abs()`) and of pack types (`e.getLocation()` with `import java`) are `unattributed`; `s.toString()` on a `string` is refused `external-module` by the resolver and so reported as a third-party library named `string` (fixture `ql13`, 0.17.0) |
+| 49 | ql | `import a.b.C` / `as D` / `::Inner` → `a/b/C.qll` (side channel) | — | — | — | In-tree file/alias is internal; a module no in-tree file provides is `third-party` (library = module head: `import java` → `java`). `qlpack.yml` is not read. Member predicates of built-in types (`s.length()`, `n.abs()`) and of pack types (`e.getLocation()` with `import java`) are `unattributed`; `s.toString()` on a `string` was refused `external-module` by the resolver and so reported as a third-party library named `string` (fixture `ql13`, 0.17.0). Since 0.17.1 a primitive's member is a stdlib call of library `ql-builtins` (`STDLIB_LIBRARY_NAMES`), and `import semmle.M` … `M::f()` is attributed to semmle's `M` (a QL import binds its module name) |
 
 ## Known gaps
 
@@ -144,3 +159,9 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
   run-wide, this pass per project directory, so the two can disagree
   (CHANGELOG 0.15.0).
 - No dependency manifest is read, by design.
+- Open at 0.17.1: an OCaml module nested in a file and reached through
+  `open` is attributed as third-party; Scala `io.*` packages are counted
+  internal when the tree has a directory of that name (tree-name
+  matching); and the sole-wildcard / sole-header guesses grow more
+  confident as fewer imports are visible at a site, which scoped
+  visibility makes more common (BACKLOG.md).

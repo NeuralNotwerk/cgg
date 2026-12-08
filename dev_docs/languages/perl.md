@@ -1,5 +1,7 @@
 # perl
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): in a file declaring several packages a `use` imports into the package in force, up to the next `package` or the end of a `package P { … }` block (scoped imports, §07). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
+>
 > Re-checked against 0.17.0 (2026-12-08): no Perl plugin change; Perl is NA for the 0.16.1 scoped imports, and since 0.17.0 `-t json` edges below `high` carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): a bareword before `=>` routes an inline handler and `$app->plugin(Name => …)` is a `perl-plugin` import (0.14.0), `moose-lifecycle`, `irssi` and `minion` rules were added (8 in all), `DESTROY`/`AUTOLOAD`/`import`/`CLONE`/tie methods are lifecycle roots, and proto rpcs and other languages' HTTP clients link to Perl. Revised 2026-11-25 against cgg 0.13.3: shebang detection is no longer a substring match (no `sh` hijack), `*.t` files are test files, and `POSIX::floor`-style qualified core-module calls are screened as stdlib (all 0.11.1). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
@@ -258,7 +260,7 @@ CHANGELOG.md:681-686 describes the same behaviour.
 - **Block package scope**: `package X { … }` leaks to the rest of the file (§02, f10).
 - **Conditional definitions** (`DefRecord::conditional`): never set. `if (...) { *f = sub {…} }` defines nothing, and two `sub dup` copies make the call `ambiguous-in-file` (f10).
 - **`local`/`our` dynamic scoping, `no strict 'refs'` symbol-table manipulation**: not modelled.
-- **Scoped imports (0.16.1)**: not applicable. `SCOPED_IMPORTS_NA` (`crates/cgg/tests/scoped_imports.rs`): "`use` imports into the package at compile time, package-wide".
+- **Scoped imports (0.17.1)**: in a file declaring several packages, a `use` imports into the package in force, up to the next `package` statement or the end of a `package P { … }` block; a block package does not end the package around it, and its body does not see the outer package's `use`s. Row `perl` of `crates/cgg/tests/scoped_imports.rs`; fixture `target/scratch/fx0171docs/sc/perl`: `A::a`/`C::c` (`use M qw(f)`) → `M::f`, `B::b`/`D::d` (`use N qw(f)`) → `N::f`, all high, no cross edges. Through 0.17.0 Perl was listed in `SCOPED_IMPORTS_NA` and a `use` was file-wide. The naming of subs after a block package (§02) is unchanged.
 
 ## 08. Macros, preprocessor & codegen
 

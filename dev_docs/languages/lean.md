@@ -1,5 +1,7 @@
 # lean
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): an `open` inside `section … end` / `namespace … end` holds until that `end` (scoped imports, §04). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
+>
 > Re-checked against 0.17.0 (2026-12-08): `open … in <command>` definitions, previously dropped, are extracted and the namespace is open in that command only (0.16.1), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): since 0.14.0 Lean attributes reach rule tables (`attribute_key` strips `@[`): `lean-ffi` makes `@[export]`/`@[extern]` declarations FFI entries, `lean-attributes` roots `@[init]`/`@[implemented_by]`/`@[csimp]`/elaborator attributes, `@[test]` is a builtin test root, and `@[implemented_by f]` records a value reference. Framework/dead-code citations were re-located.
@@ -123,7 +125,7 @@ References are recorded only by `record()` (`lean.rs:512-587`). In term mode (`b
   | `p2` `callB` | `B.foo 3` with B never imported | `B.foo` **high**. A qualified path binds whether or not it is imported. |
 
 - **Current namespace not implicitly opened**: inside `namespace B`, a bare `go` does **not** resolve to `B.go` (fixture `imp/ns_same`: unresolved). This is a gap: Lean resolves it.
-- **`open … in <command>`** (0.16.1): the `open` record carries the `open` node's span as its `ImportRecord::scope` (lean.rs:320-322), so the namespace is open in that command only. Fixture (0.17.0, `b/lean/scoped`, the `scoped_imports.rs` row): `open M in def a … := f x` → `M.f` high, `open N in def b …` → `N.f` high, no cross edges; `def c … := f x` with no open in scope reaches both at medium (`candidates`).
+- **`open … in <command>`** (0.16.1): the `open` record carries the `open` node's span as its `ImportRecord::scope` (lean.rs:320-322), so the namespace is open in that command only. Since 0.17.1 an `open` inside `section … end` or `namespace … end` holds until that `end` (row `lean` (second) of `crates/cgg/tests/scoped_imports.rs`; fixture `target/scratch/fx0171docs/sc/lean`: `a` in a `section` with `open M` → `M.f` high, `Foo.b` in `namespace Foo` with `open N` → `N.f` high, `c` after both reaches each at `medium`, `candidates`). Fixture (0.17.0, `b/lean/scoped`, the `scoped_imports.rs` row): `open M in def a … := f x` → `M.f` high, `open N in def b …` → `N.f` high, no cross edges; `def c … := f x` with no open in scope reaches both at medium (`candidates`).
 - **`export A (foo)`, `open A (x y)`, `open A renaming …`, `open A hiding …`**: no dedicated handling (unverified for the selective forms).
 - **Aliases**: `ImportRecord.alias` is always empty (`lean.rs:302`).
 - **`FileFacts::packages`**: not set by the Lean plugin (no `packages` in `lean.rs`).

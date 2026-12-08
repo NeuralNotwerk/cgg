@@ -200,7 +200,7 @@ The "Evidence" column gives the category file and its gap number, as `05 #1` = [
 | 26 | WS23 | 2103 | closed |
 | 27 | WS27 | 2462 | **partly closed.** Go first, then C#, C, C++, Groovy, R, Julia, Haskell, Fortran, F#, Solidity, Starlark, Nix and Clojure (25 languages have locals at 0.15.1). Perl has no locals collector (`locals.rs` has no Perl arm) |
 | 28 | WS23 | 2115 | closed |
-| 29 | WS28 | 2876 | **partly closed.** `OVERLOAD_ARITY_LANGS` is Java, Scala, C++, C#, Groovy, Swift, Kotlin and TypeScript. Solidity, F#, Julia and PowerShell, also named by the gap, are not in it. The cross-file `high` for an overload set narrowed to one is at CHANGELOG line 2895 |
+| 29 | WS28 | 2876 | **partly closed.** `OVERLOAD_ARITY_LANGS` is Java, Scala, C++, C#, Groovy, Swift, Kotlin and TypeScript, plus QL (0.17.0) and Apex and Solidity (0.17.1; Solidity records no argument count, so its sets expand whole without narrowing). F#, Julia and PowerShell, also named by the gap, are not in it. The cross-file `high` for an overload set narrowed to one is at CHANGELOG line 2895 |
 | 30 | WS24 | 2161 | closed. `rules.rs`: `jest`, `vitest`, `playwright`, `mocha`, `node-test` and `js-test-globals` enumerate |
 
 The "Just below the line" and "Larger structural items" lists were re-checked only where marked with a 0.15.1 note.

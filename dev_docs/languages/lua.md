@@ -114,7 +114,7 @@ Not supported / partial:
 - **super/base calls**: no Lua syntax; `Base.method(self, …)` is an ordinary dot call resolved by name.
 - **`member_of_calling_class`, `overrides_below`, `resolve_via_bases`**: not reached for Lua (no owner/base facts).
 - **`INHERITANCE_LANGS`** (dispatch.rs:143) does not include `lua`, so `inheritance_fanout` never runs; `--dynamic-dispatch` adds nothing (no `trait_impl_target`). Fixture p1 with `--dynamic-dispatch` → no `dyn` edges.
-- **Overloading**: `OVERLOAD_ARITY_LANGS` (type_hints.rs:2635: java, scala, cpp, csharp, groovy, swift, kotlin, typescript); not applicable to Lua.
+- **Overloading**: `OVERLOAD_ARITY_LANGS` (type_hints.rs:2651 at 0.17.1: java, apex, solidity, scala, cpp, csharp, groovy, swift, kotlin, typescript, ql); not applicable to Lua.
 - **Mixins/traits/extension methods**: not modelled.
 - **Receiver calls keep methods** (0.13.0): Lua is in `RECEIVER_METHOD_LANGS`, so a duck-typed `x.m()` whose candidates mix table members (`InherentMethod`) and free functions keeps the members, and a site's set is narrowed facade/delegatee-wise (a candidate that calls another through a `high` edge keeps the site) (CHANGELOG.md 0.13.0 "Receiver calls reach methods"; not re-run here).
 - **Bare call vs member**: a bare call never reaches a table member (`bare_call_is_never_a_method`, intra_file.rs:50-54; cross_file.rs:4983-4985 treats Lua like Python/JS: `!member`). Test `intra_file::tests::a_lua_bare_call_never_reaches_a_table_member` (intra_file.rs:2230).

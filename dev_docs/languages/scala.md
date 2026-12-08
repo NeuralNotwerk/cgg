@@ -1,5 +1,7 @@
 # scala
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): a call through a type or object an explicit import names (`import p.Util` … `Util.f()`, renamed selectors too) binds that package's type's member, up its bases, or is external when neither the import nor its package is in the tree (`LibIndex::resolve_scala_receiver`); certainty counts only the types of the kind the call picked (an object and its companion class share a name), copies of a path read packages before distance, and `--externals` reads import selectors the way the resolver does (§04). Evidence: test `scala_explicit_import_binds_only_that_package_type` (`crates/cgg/tests/resolve.rs`); re-runs of `docs-fx/c/scala/scoped2`, `scoped3`; fixture `target/scratch/fx0171docs/scala`.
+>
 > Re-checked against 0.17.0 (2026-12-08): an `import` in a block or a class, object or trait body now applies only there (0.16.1), inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) resolves a base by package and import and drops a pair whose parameter counts cannot meet (0.16.1), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): case-class members are synthetic `derive:scala.case` callables (0.15.0), `val`/`var` fields and class parameters type their receivers at `high` (0.15.1) while locals stay untyped, ZIO Test, `@main`, Scala.js exports, Slick, Flink and LangChain4j rules exist (18 rules), `@native` classifies as a JNI import, and gRPC stub and HTTP client links reach Scala.
@@ -177,7 +179,7 @@ Not supported, or only partly:
   - Fixture f3, with directories that mirror the package (`src/main/scala/org/y/core/Svc.scala`): `s.handle(1)` → `high`.
   - Fixture f2, with directories that do not (`a/Base.scala` for `org.x.a`): `a.speak()` → `medium`.
 - **Not supported, or only partly:**
-  - **Renamed-import receivers are not followed.** `import com.ex.util.{Tools => T}; T.tool()` ended as external plus `candidates-in-other-files` (fixture f1 L45), while `Other.go()` from the same selector bound `high`.
+  - ~~Renamed-import receivers are not followed~~ (fixture f1 L45, through 0.17.0). At 0.17.1 `import com.ex.util.{Tools => T, Other}; T.tool()` binds `Tools::tool` `high`, as `Other.go()` does (fixture `target/scratch/fx0171docs/scala`).
   - **Scala 3 top-level defs are unreachable from other files, even when imported explicitly.** Fixture f8: `import p._; top3(1)` and `import p.top3; top3(1)` are both `candidates-in-other-files` (still so on 0.13.3, `<scratch>/lang-docs/scala/f2`). Only a file named `package.scala` qualifies (cross_file.rs:5030-5037, whose comment reads "Scala 2 has no top-level `def`").
   - **Scala → Java calls in the same tree do not resolve.** The JVM language family is commented out (crates/cgg-core/src/lang_family.rs:32).
     - Fixture f6: `j.jm()` with `j: org.v.J` (a Java class in the tree) and `J.js()` were both `no-candidate-in-file`, and the Java methods became dead-code findings.
@@ -433,7 +435,7 @@ Found while cataloguing (fixtures):
 - Paren-less access through a local `val` binds nothing, or binds wrong (fixtures f5, f5b).
 - `*Suite.scala` is not a test-file name (testfile.rs:118).
 - libscope's `scala_import` does not split multi-clause imports, while heads.rs does (libscope.rs:2540 vs heads.rs:1035-1036). This is from code reading, not run.
-- An object called through an explicit import is not narrowed to the imported package: with `p.Util` and `q.Util` both declaring `f`, `import p.Util; Util.f()` binds `q`'s `Util::f` (`medium`, `name-only`), also when the directories mirror the packages (0.17.0 fixtures `docs-fx/c/scala/scoped2`, `scoped3`; the same on a 0.16.1 build).
+- ~~An object called through an explicit import is not narrowed to the imported package~~: through 0.17.0, with `p.Util` and `q.Util` both declaring `f`, `import p.Util; Util.f()` bound `q`'s `Util::f` (`medium`, `name-only`; fixtures `docs-fx/c/scala/scoped2`, `scoped3`). Since 0.17.1 it binds `p`'s `Util::f` at `high` in both fixtures (`LibIndex::resolve_scala_receiver`). An object-member import (`import p.Util._`) checks the package through the tree's type declarations, not a substring of the file path.
 - The stale "records no base types and no annotations" claim in the `play-mvc` and `akka-scala` gap prose (section 10).
 
 Ignored tests: none for Scala; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
@@ -445,7 +447,7 @@ Ignored tests: none for Scala; the workspace's seven `#[ignore]` tests (0.17.0) 
 | 01 Detection & parsing | full | `.scala`/`.sc`, `scala` shebang, one grammar handles Scala 2 and 3; `.sbt` not detected |
 | 02 Callables extracted | partial | defs, abstract decls, primary and aux ctors, operators, overloads, `override`; no class, `val`-function or lambda callables; Scala 3 enum/given/extension members ownerless; no visibility |
 | 03 Call-site forms | partial | bare, member, generic, cast/new receivers, constructions, `this(…)`/`extends Base(x)`, arity, paren-less, method values; curried calls mangled, infix/prefix ops and `apply` sugar missing |
-| 04 Imports & module resolution | partial | selectors, wildcards, renames, implicit packages, external refusal, block/template-scoped imports (0.16.1); renamed receivers, objects of the same name in two packages, Scala 3 top-level defs and Scala→Java unresolved |
+| 04 Imports & module resolution | partial | selectors, wildcards, renames, implicit packages, external refusal, block/template-scoped imports (0.16.1), explicit-import and renamed receivers narrowed to the imported package (0.17.1); Scala 3 top-level defs and Scala→Java unresolved |
 | 05 Type inference & receiver typing | partial | params, `T \| Null`, typed lambdas/patterns, callback settling, field typing (0.15.1); no local typing; no implicit conversions |
 | 06 Inheritance, dispatch & overloading | partial | bases via imports, inherited bare calls, super, inheritance fan-out (package-resolved bases, arity pruning since 0.16.1), arity overloads; no linearization, no extension methods |
 | 07 Scoping & shadowing | partial | locals table, shadowed-by-local, lexical nesting; same-file cross-object bare calls bind falsely at high |

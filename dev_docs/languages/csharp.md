@@ -1,5 +1,7 @@
 # csharp
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): a `using` inside one of several `namespace N { … }` blocks of a file is that namespace's (scoped imports, §04/§07). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
+>
 > Re-checked against 0.17.0 (2026-12-08): inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) now resolves a base by namespace (file-scoped namespaces included), `using` and full name, and drops a pair whose parameter counts cannot meet (0.16.1); `-t json` edges below `high` carry an `uncertain` cause (0.17.0); `using` stays file- or namespace-level. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): Razor `.cshtml` views are read as C# and positional records mint synthetic members (0.15.0), a field's declared type types `_f.M()` and method groups through a variable are value refs as call arguments (0.14.0), `aspnet-mvc` enters public instance methods only (0.15.0), `grpc-dotnet` enters `$.$Base` service classes, Reqnroll and .NET DI (`csharp-di`) are read, and gRPC/SignalR clients link to their servers (0.15.1). Rule counts and the fixes are re-checked; most `rules.rs`/`ffi.rs`/`roots.rs` line numbers have drifted and are not all updated.
@@ -204,7 +206,7 @@ All call sites come from `invocation_expression` (csharp.rs:267-286, `ref_from_i
   - Test: `csharp_fully_qualified_system_receiver_is_external` (cross_file.rs:14817).
   - Fixture f1: `System.IO.File.ReadAllText` went to stdlib; `JsonConvert.SerializeObject` (with `using Newtonsoft.Json`) went to external.
 - **Member of the calling class beats an import** for bare names (cross_file.rs:6433-6459, Java/Kotlin/Scala/C#).
-- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "`using` directives are file- or namespace-level only".
+- **Scoped imports** (0.17.1): a `using` inside one of several `namespace N { … }` blocks of a file is that namespace's (`ImportRecord::scope`, csharp.rs), so two namespaces of one file each see their own. Row `csharp` of `crates/cgg/tests/scoped_imports.rs`; fixture `target/scratch/fx0171docs/sc/cs`: `A.X.a` (`using M;`) → `M.U.F`, `B.Y.b` (`using N;`) → `N.U.F`, no cross edges (both `medium`, `name-only`). Through 0.17.0 C# was listed in `SCOPED_IMPORTS_NA` ("`using` directives are file- or namespace-level only") and every `using` was file-wide.
 - **Not applicable to C#**: `not-in-imported-module` and `ModuleIndex` (modules.rs) cover JS/TS/Python/Go/Erlang/Lua; `using` names namespaces, not files. There is no `manifest.rs` reading: `.csproj` `RootNamespace`, `PackageReference` and project references are ignored. `extern alias` is not read (`grep extern csharp.rs` finds nothing).
 - **Copies of a class** in several directories narrow to the caller's nearest copy (`nearest_class_copies`, cross_file.rs:543; listed for Java/C# in CLAUDE.md). `unique_owner_names` keys C# owners by directory (cross_file.rs:6065). Test: `class_copies_narrow_to_the_callers_copy` (cross_file.rs:16606) uses C# facts.
 

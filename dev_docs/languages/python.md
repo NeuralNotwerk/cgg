@@ -1,5 +1,7 @@
 # python
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): a receiver typed through an import alias (`import p.m as mm; t = mm.Tool()`) narrows to the aliased module (§05), and an import in a class body binds the class's own statements, not its methods (§04).
+>
 > Re-checked against 0.17.0 (2026-12-08): an import inside a `def` binds only in that function (0.16.1), inheritance fan-out resolves a base through the file's imports and own module before falling back to its name (0.16.1), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): Jinja/Django templates and SSM documents are read as Python, attribute value refs through a variable are reference edges, the stale from-import audit record is gone, OpenAPI `operationId` and client/server channels link into Python, tornado and starlette enumerate, the rule count is 98, and `behave`/`pytest-bdd`/`cocotb` are test rules.
@@ -89,7 +91,7 @@ Supported (`ref_from_call`, `python.rs:1058`; walker `python.rs:279-325`):
 
 Not supported / partial:
 
-- **Arity is not recorded**: Python is not in `OVERLOAD_ARITY_LANGS` (`type_hints.rs:2635`: java, scala, cpp, csharp, groovy, swift, kotlin, typescript). Fixture f2: `z.f(1)` binds all three `Proc.f` overloads.
+- **Arity is not recorded**: Python is not in `OVERLOAD_ARITY_LANGS` (`type_hints.rs:2651` at 0.17.1: java, apex, solidity, scala, cpp, csharp, groovy, swift, kotlin, typescript, ql). Fixture f2: `z.f(1)` binds all three `Proc.f` overloads.
 - **Subscript-dispatched calls** `handlers["a"]()` record no reference (fixture f2: no edge to `worker` from that call).
 - **Operator dunders** `x + y` → `__add__`, `x[k]` → `__getitem__`, `len(x)` → `__len__`, and context managers (`with X() as y` → `__enter__`/`__exit__`) create no edges. Fixture f17: `ops` produces no edges to `X.__add__`/`__getitem__`/`__len__`. The dead-code dunder root rule covers liveness instead (section 12).
 - **Paren-less calls**: Python has no paren-less call syntax, so `RefRecord::paren_less` does not apply.
@@ -123,7 +125,7 @@ Supported:
   - Fixture f11: `from requests import get; get()` is likewise `external-module`.
   - `--include-external` mints `<external>::requests::get`.
 - **Stdlib screen**: `os.getcwd()`, `print`, `len`, `super`, `getattr` and similar land in `stdlib_calls` (fixtures f1, f11). `--include-stdlib` mints `<stdlib>::os::getcwd` (fixture f11).
-- **Function-level imports** (0.16.1): an `import`/`from … import` inside a `def` carries that function's span as its scope (`import_scope(node, &["function_definition"])`, `python.rs:1029`; `plugins.rs:86`), so it binds only calls inside that function. A module-level import still binds every function. Fixture (0.17.0, `b/python/scoped`, the `scoped_imports.rs` row): `a` (`from m import f`) → `m.f` high, `b` (`from n import f`) → `n.f` high, no cross edges; `c`, which imports nothing, still reaches both `f`s at medium (`candidates`) through the by-name fallback of a file that imports something.
+- **Function-level imports** (0.16.1): an `import`/`from … import` inside a `def` carries that function's span as its scope (`import_scope(node, &["function_definition"])`, `python.rs:1029`; `plugins.rs:86`), so it binds only calls inside that function. A module-level import still binds every function. Fixture (0.17.0, `b/python/scoped`, the `scoped_imports.rs` row): `a` (`from m import f`) → `m.f` high, `b` (`from n import f`) → `n.f` high, no cross edges; `c`, which imports nothing, still reaches both `f`s at medium (`candidates`) through the by-name fallback of a file that imports something. Since 0.17.1 an import in a class body binds the class namespace (one record per stretch of the body): class statements, decorators, defaults and annotations see it, method and nested-class bodies do not (second `python` row of `scoped_imports.rs`; fixture `target/scratch/fx0171docs/sc/py`: with `from n import f` at module level and `from m import f` in `class C`, both `C.meth` and `top` bind `n.f` high).
 - **`if TYPE_CHECKING:` imports** are parsed like any import (fixture f2: no error). The walker records every `import_statement` wherever it sits (`python.rs:275-278`).
 
 Not supported / partial:
@@ -145,7 +147,7 @@ Not supported / partial:
 
 Supported:
 
-- **Constructor assignment**: `x = Foo(…)` and `x = mod.Foo(…)` with a capitalised callee become `LocalType` (`infer_assignment_type`, `python.rs:552-595`). The `mod.Foo()` form is also pushed to `module_typed_locals`, which makes it a weak receiver type, never high (`python.rs:584-588`). Fixtures f3, f14: `y = base.Plain2(); y.inh3()` is medium.
+- **Constructor assignment**: `x = Foo(…)` and `x = mod.Foo(…)` with a capitalised callee become `LocalType` (`infer_assignment_type`, `python.rs:552-595`). The `mod.Foo()` form is also pushed to `module_typed_locals`, which makes it a weak receiver type, never high (`python.rs:584-588`). Fixtures f3, f14: `y = base.Plain2(); y.inh3()` is medium. Since 0.17.1 the module is also read through an import alias: `import p.m as mm; t = mm.Tool(); t.work()` narrows to the module `mm` binds, as the unaliased spelling already did (namespace packages and regular ones alike). Fixture `target/scratch/fx0171docs/pyal` (`p/m.py` and `q/m.py` both declare `Tool.work`): `run -> p.m.Tool.work` only, `medium` (`guessed-type`); test `python_constructor_through_an_import_alias_types_its_own_module` (`crates/cgg/tests/resolve.rs`).
 - **Instance fields**: `self.x = Foo()` in any method types `self.x` in every method of the class (`emit_instance_field_types`, `python.rs:930`). A field assigned two different types is left untyped (`python.rs:614-636`). Tests `self_field_constructor_is_copied_onto_every_method`, `a_field_assigned_two_types_is_left_untyped_unless_annotated`. Fixture f4: `self.l.kw()` → `L.kw` high.
 - **Class-level annotation** `x: Foo` and in-method `self.m: Foo = None` type the field, and win over assignments (`scan_class_annotations` `python.rs:1302`, `record_annotated_self_field` `:643-680`). Tests `class_annotation_is_an_instance_field_type`, `nested_class_does_not_share_instance_field_types_with_same_named_outer`. Fixture f4: `self.k.kw()` and `self.m.kw()` → `K.kw` high.
 - **Annotations through `declared_type`** (`annotation_type_stem`, `python.rs:1008-1019`; `cgg_core::declared_type`, `annotation.rs:30, 74`):

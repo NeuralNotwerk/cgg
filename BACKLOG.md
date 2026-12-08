@@ -5,9 +5,10 @@ Each bullet says what is left as of 0.15.1 (audited 2026-12-04 against
 `a2eda0af`); finished items were removed and live in the git history and
 `CHANGELOG.md`. Items 0.16.1 and 0.17.0 finished were removed or narrowed,
 and the bullets those releases left open added, on 2026-12-08 against
-`3f20d070`. When an item ships, delete its bullet here and describe it
-in `CHANGELOG.md`. Within each section the most impactful items come
-first.
+`3f20d070`; the 0.17.1 fixes on `integrate/0171` (`859e89af`) removed
+or narrowed theirs and added the gaps they left, the same day. When an
+item ships, delete its bullet here and describe it in `CHANGELOG.md`.
+Within each section the most impactful items come first.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
 (`0.x.0`); a fix to an existing parser or resolver is a patch.
@@ -17,6 +18,10 @@ and `APPS` claims in `scripts/benchmark.sh`.
 
 ## Wrong or overconfident edges (fix first)
 
+- **Java/C# interface-typed receiver binding a lone in-file implementation.**
+  A receiver typed by an interface may bind the one implementation in the
+  calling file at `high` rather than the declaration; unmeasured, so check
+  on the corpus before deciding it is wrong.
 - **Go `n := NewServer()` typed by name.** The `New*` heuristic (`go.rs` ~983)
   wins over the declared result; prefer `NewServer`'s result type via
   `ReturnTypeIndex::with_go_results` so `n.Zap()` binds the right owner.
@@ -239,6 +244,17 @@ first touch.
 - **`--externals` attribution errors.** A glob `use x::prelude::*` must not
   claim std `Vec` methods; PowerShell `Start-Process` should be kind `process`,
   not `stdlib`; `--include-external` leaves must not embed receiver expressions.
+- **`--externals` guesses grow surer with fewer visible imports.** Since
+  0.17.1 a site sees only the imports visible at it, so the sole-wildcard and
+  sole-header guesses fire more often and at higher confidence than the
+  evidence warrants; discount them when scoped imports narrowed the set.
+- **`--externals` tree-name matching.** Scala `io.*` packages count as
+  internal when the tree has a directory of that name; read declared
+  packages, not path segments. An OCaml module nested in a file and reached
+  through `open` is attributed third-party; index nested modules.
+- **cgg-node lacks six `RunOptions`.** No docs-check covers Node (or the C
+  ABI) the way check 8 covers Python keywords; add the missing options and a
+  parity check.
 - **Path gates for registrars.** Ungated: Rails `config/routes*`,
   Next.js/Remix/SvelteKit/Astro route files, Jenkins `vars/*.groovy`,
   `build.zig`, Dash `layout`, GMod `GM:`, Rack/Sidekiq middleware, Grails.
@@ -496,6 +512,11 @@ first touch.
 
 ### JavaScript and TypeScript
 
+- **`new ns.T()` fans out.** A construction through a namespace import is not
+  read as the module's `T`, so the call fans out by name; bind it like
+  `ns.f()`.
+- **TS `namespace` `import x = A.B`.** The `import =` alias inside a
+  `namespace` is not resolved; read it as an alias of `A.B`.
 - **JS/TS coincidental roots in vendored code.** Some JS/TS root rules match by
   coincidence in vendored files and hide findings there; identify them and gate
   by file evidence or by excluding vendored files.
@@ -704,6 +725,9 @@ first touch.
 
 ### Kotlin
 
+- **`fun f() = 1 fun g()` on one line.** 0.17.1 separates a declaration
+  after a `}`, not after an expression body, so the second member is still
+  lost.
 - **`operator fun` members have no caller.** Bind operator syntax (`by` →
   `getValue`, `p()` → `invoke`, `+` → `plus`), or root an `operator` marker in
   `kotlin-runtime` exempt from `IMPORT_SCOPED_ATTRIBUTES`.
@@ -859,6 +883,8 @@ first touch.
 
 ### Rust
 
+- **`use` inside an inline `mod`.** A `use` written inside `mod m { … }` is
+  not read as that module's import; scope it to the module.
 - **Rust detection reads only `use`.** Count the first segment of a scoped
   attribute or path (`tauri::`, `shuttle_runtime::`, `cortex_m_rt::`) as
   evidence; move `interrupt`/`exception`/`pre_init` to a marker-only row.
@@ -944,6 +970,9 @@ first touch.
 
 ### PHP
 
+- **PHP copies narrow by distance only.** `qn_copies_near` (0.17.1) reads
+  packages before distance, but not PHP namespaces, so copies are settled
+  by directory distance; read the namespace as the package.
 - **Registrar arguments (PHP).** Emit the class for `X::class` arguments
   (Laravel `Route::get/resource`, Slim), add `__invoke` to `laravel.methods`; in
   keyed arrays read only `=>` values (`'callback' => 'f'`, `'uses' => …`).
@@ -983,6 +1012,9 @@ first touch.
 
 ### Scala
 
+- **`heads::scala_import_bindings` drops backquoted paths.** An import with a
+  backquoted segment (``a.`type`.{B}``) binds nothing in the resolver, though
+  the externals pass reads it since 0.17.1.
 - **Effect-app `run` is unrooted.** Add cli rows for cats-effect
   `IOApp`/`IOApp.Simple`/`ResourceApp` and ZIO `ZIOAppDefault`/`ZIOApp` (`run`),
   and feral `IOLambda` in `aws-lambda` (watchlistarr: 98 to 43 candidates).
@@ -1019,9 +1051,9 @@ first touch.
 
 ### Swift
 
-- **Swift constructed locals.** `let m = Motor(); m.start()` leaves `m` untyped
-  (`swift.rs` records no `LocalType`); type a `let`/`var` initialised by a
-  construction.
+- **Swift call-result locals.** `let x = mk()` (or `Engine.shared()`) leaves
+  `x` untyped; annotated and constructed locals are typed since 0.17.1. Type
+  it from the callee's declared return type.
 - **UIKit, AppKit and WatchKit hooks.** Scene/view-controller hooks
   (`scene(_:willConnectTo:)`, `viewIsAppearing`, `prepare(for:sender:)`),
   WatchKit `awake`, delegate names (`windowWillClose`) in base-typed rows.
@@ -1093,6 +1125,9 @@ first touch.
 
 ### C++
 
+- **libcxx → libcxxabi `std::terminate` lost.** Component scoping (0.17.1)
+  refuses the by-name binding between the two separately licensed libraries
+  (0.17.1 A/B); decide whether to recognise the pair or accept the loss.
 - **`GENERATED_BODY()` recorded as an attribute.** `AMy::Fire` carries
   `GENERATED_BODY()` as an attribute; only `UFUNCTION`/`UPROPERTY` should.
 - **gtest and gMock gaps.** `GTEST_TEST`/`GTEST_TEST_F`, `testing::Environment`
@@ -1134,6 +1169,14 @@ first touch.
 
 ### C
 
+- **musl `weak_alias` is not modelled.** `weak_alias(__f, f)` defines `f`;
+  record it as an alias definition so calls to `f` reach `__f` instead of
+  binding nothing (or, before 0.17.1, a sibling libc's copy).
+- **musl header-macro edges.** About 17 musl edges through header macros are
+  still open after 0.17.1 (A/B); find whether each is a missing expansion
+  or a wrong binding.
+- **FFI-to-asm into musl `libc.S`.** The C → asm edges into musl's `libc.S`
+  are open after 0.17.1 (A/B); check the asm pass's symbol naming there.
 - **Include ranking's program-directory rule.** `nearest_include_root`
   (`cross_file.rs`) treats any directory holding a non-header file that defines
   `main` as a program, and for an includer in a program directory ranks a
@@ -1319,7 +1362,8 @@ first touch.
   `TestCaseSource`/`MemberData`/`ClassData` to `member_sources_for`.
 - **F# module header after a parse error.** When an F# file fails to parse, its
   `module X.Y` header should still enclose the later declarations; today they
-  keep bare names and module-qualified calls fall back to by-name.
+  keep bare names and module-qualified calls fall back to by-name
+  (app-grace-orleans lost 22 `high` edges to this in the 0.17.1 A/B).
 - **F# dotted module abbreviations and `open` scope.** Resolve `module U =
   A.B.C` with a dotted target, and limit bare calls after `open` to the modules
   actually opened plus the file's own.
@@ -1424,6 +1468,9 @@ first touch.
 
 ### Perl
 
+- **Subs after a `package P { … }` block get the wrong name.** The plugin
+  never pops the block's package, so a later `sub f` is `P::f` instead of the
+  outer package's (scoped imports already read the block correctly).
 - **Parse errors swallow routes.** Blank `-flag` import words and anonymous-sub
   signatures in `parse_source`; rescan route lines on parse error (perlmaven 6
   of 23 routes; Ravada fails 78 of 237 files).
@@ -1489,9 +1536,16 @@ first touch.
 
 ### Julia
 
-- **Julia imports and includes.** Record `using X: a`, `import X: a`, `import X
-  as Y`, `using ..X` (so `using Genie: route` detects); follow `include("x.jl")`
-  so included files keep the module prefix.
+- **Julia `include("x.jl")`.** Follow it so included files keep the module
+  prefix (selected, aliased and relative imports are recorded since 0.17.1).
+- **Julia `Foo.f()` qualified calls are unresolved.** Bind a module-qualified
+  call to the function of that module (in the file, or through `using`/
+  `import`); today it never binds.
+- **Julia `export` lists are not tracked.** `using M` brings every name M
+  declares into scope; read `export` so only exported names come in.
+- **Julia `import Foo` still reaches the by-name fallback.** `import M` binds
+  only `M`, but a bare call after it still binds by name at `medium` through
+  step 1d; refuse it when the name is not imported.
 - **Callable-struct methods (`flux`).** Record `function (m::T)(x)` and
   `(m::T)(x) = …` as methods of `T` with a call-operator marker so step 7 binds
   `model(x)`.
@@ -1575,6 +1629,8 @@ first touch.
 
 ### Lua
 
+- **Lua copies narrow by distance only.** As for PHP: no package is read for
+  Lua, so copies of a module are settled by directory distance.
 - **String-keyed and returned table fields are not callables.** Mint them for
   `["/x"] = { GET = function … }` and returned-table fields (Kong Admin API,
   Lapis `respond_to`), then a path-gated kong row.
@@ -1689,9 +1745,12 @@ first touch.
 - **`bazel` can enumerate once capture lands.** Registrars `rule`, `aspect`,
   `repository_rule`, `module_extension`, `macro`, `provider`…; a test rule for
   `unittest.make`/`analysistest.make`/`analysis_test`.
-- **Starlark package-relative `load` labels.** `load(":a.bzl", "f")` and
-  `load("//:a.bzl", "f")` both become `/a.bzl`; resolve them to the right `.bzl`
-  file.
+- **Starlark `load` imports the whole file.** Every definition of the loaded
+  file becomes visible, not just the listed names; aliased names
+  (`h2 = "f"`) are lost. Bind the listed names under their local names.
+- **`@own-repo` labels are external.** A label naming the tree's own
+  repository by name (`@myrepo//pkg:f.bzl`) binds nothing; read the
+  repository's name from `MODULE.bazel`/`WORKSPACE`.
 - **`bazel` detection.** `detect_paths` `MODULE.bazel`, `WORKSPACE(.bazel)`,
   `BUILD.bazel`, `REPO.bazel` (not bare `BUILD`), missing `@rules_*` prefixes;
   make `+` a cut in `prefix_keys` (`@@rules_python+//…`).
@@ -1770,9 +1829,11 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
   implementations (not even with `--dynamic-dispatch`), so an implementing
   `Svc.work` is reported dead; `global` members read as `internal`.
 - **Apex resolution.** Calls are case-sensitive (`Util.FMT()` misses
-  `Util.fmt`; Apex is case-insensitive); no arity, so overloads all bind at
-  `medium`; a bare call to an inherited member stays unresolved; `this.field`
-  and call-result receivers fan out; no locals table.
+  `Util.fmt`; Apex is case-insensitive); overloads of one argument count bind
+  together at `medium` and `new C(…)` from another class is unresolved
+  (`candidates-in-other-files`); a bare call to an inherited member stays
+  unresolved; `this.field` and call-result receivers fan out; no locals
+  table.
 - **Apex extraction and roots.** Property getters are not callables (a call
   inside one becomes a top-level root); `testMethod` is not a test marker; no
   stdlib table or reflection screen.
@@ -1839,6 +1900,16 @@ Found writing `dev_docs/languages/apex.md` (2026-12-04).
 - **Lake files, Lean `elab`/`macro`, KV entries, `ENTRY()`.** `lakefile.lean`
   callables (`lean_exe`, `script`, `@[test_driver]`), Lean
   `elab`/`macro`/`syntax` (158 in batteries), KV entry nodes, linker `ENTRY()`.
+
+### QL
+
+- **`DataFlow::Node` re-export gap.** Names a module re-exports through its
+  own imports (`DataFlow::Node`) are not always reached.
+- **QL module aliases are per file, and nested ones are ignored.** A
+  `module N = M<…>;` is read only in its file, and one written inside a
+  module is not recorded.
+- **Predicate-parameter shadowing ignores arity.** A predicate parameter
+  (`pick/1 q`) shadows every `q(…)` in its module, of any arity.
 
 ## Client ↔ server links
 
