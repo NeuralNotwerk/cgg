@@ -112,7 +112,7 @@ Verification: the fixtures cited below are under `<scratch>/parity/erlang/` (f1�
 - **Arity mismatch falls back to every arity.** When no candidate has the call's arity, all arities stay ("if that leaves nothing … every function stays", `intra_file.rs:894-897`):
   - Fixture f7: `f(1, 2, 3)` with only f/1 and f/2 bound to **both** at medium. With `--fanout-cap 0` it became `fanout-cap-exceeded {candidates: 2}`.
   - Fixture f2: `a:t(X, X)` with only `t/1` bound to `t/1` at **high**, a false high.
-- **Clause-language arity sets stay capped.** They are not exempt like `one_method` overload sets (CLAUDE.md, cross_file step 3). Erlang is not in `OVERLOAD_ARITY_LANGS` (`type_hints.rs:2635`: java, scala, cpp, csharp, groovy, swift, kotlin, typescript).
+- **Clause-language arity sets stay capped.** They are not exempt like `one_method` overload sets (CLAUDE.md, cross_file step 3). Erlang is not in `OVERLOAD_ARITY_LANGS` (`type_hints.rs:2651` at 0.17.1: java, apex, solidity, scala, cpp, csharp, groovy, swift, kotlin, typescript, ql).
 - **Arity narrowing is not applied on the `-import` path** (fixture f3, §04).
 - **Base classes, super/base, `member_of_calling_class`, `overrides_below`, interface/trait impls, extension methods, mixins: not applicable.** Erlang has no classes.
 - **`-behaviour` is not modelled as an interface/implementation pair.** There is no `trait_impl_target`, so `--dynamic-dispatch` adds nothing. Erlang is not in `INHERITANCE_LANGS` (`dispatch.rs:143`). Fixture f7 with `--dynamic-dispatch --reference-edges` produced the same edge set.

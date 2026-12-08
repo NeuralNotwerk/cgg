@@ -1,5 +1,7 @@
 # ocaml
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): a `let open M in e` / `M.(e)` no longer also records M as a file-wide `module-use`, so a sibling function's bare call is not read through it (§04).
+>
 > Re-checked against 0.17.0 (2026-12-08): `let open M in e` and an `open` inside `struct … end` are scoped to `e` and the structure, and a local open `M.(e)` now records an `open` scoped to `e` (0.16.1); `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): a `mirage` rule now enumerates MirageOS `start` and a disclosure-only `jane-street-command` rule exists (0.14.0), and `external` is listed in the `--externals` inventory; the plugin is unchanged and `B.foo`/`let ()` gaps were re-confirmed by fixture. Revised 2026-11-25 against cgg 0.13.3: function values are now reference sites, argument-less non-function bindings are data members, punned record fields are locals, and the wrong `high` edge from a parameter to another function's local `let` is gone, so those passages, fixture results and the scorecard were corrected; module qualification and `M.f` resolution are still missing. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
@@ -89,7 +91,7 @@ Supported:
 - **Local open `M.(e)`, `M.[e]`, `M.{e}`** (0.16.1): a `local_open_expression` records `open M` scoped to `e` (ocaml.rs:98-117). Fixture (0.17.0, `b/ocaml/scoped`, the `scoped_imports.rs` row): `a` (`let open M in f ()`) → `f@m.ml`, `b` (`let open N in`) → `f@n.ml`, `d` (`M.(f ())`) → `f@m.ml`, `e` (`N.(f ())`) → `f@n.ml`, all medium `name-only` with no cross edges; `c`, with no open in scope, reaches both at medium (`candidates`).
 - **Copies narrowing** — same-named definitions in several files with no evidence for one bind nothing (`narrow_copies`, cross_file.rs:5468; test `copies_of_a_name_need_evidence` second half, cross_file.rs:16028: two same-directory `k`).
 - **Bare name with no `open`** → not bound across files (`candidates-in-other-files`), even when globally unique (fixture f4 `bar → foo`, 1 candidate). This matches OCaml semantics.
-- **`module-use` records** — top module of every `value_path`/`constructor_path`/`field_path`/`type_constructor_path`/`module_path`, once per file (ocaml.rs:72-84, 159-200; test `qualified_names_record_their_top_module_once`, ocaml.rs:491). Used only for framework detection; "the resolver ignores the kind" (ocaml.rs:75-76).
+- **`module-use` records** — top module of every `value_path`/`constructor_path`/`field_path`/`type_constructor_path`/`module_path`, once per file (ocaml.rs:72-84, 159-200; test `qualified_names_record_their_top_module_once`, ocaml.rs:491). Used only for framework detection; "the resolver ignores the kind" (ocaml.rs:75-76). Since 0.17.1 the module a `let open M in e` or `M.(e)` opens is not also recorded as a file-level `module-use` (the walk skips the opened path), because every OCaml import feeds cross-file's unqualified prefixes and the externals pass's wildcards, which made the module open file-wide after all; a file-level `open M` keeps its own `open` record (test `an_opened_module_is_not_also_a_file_wide_module_use`, ocaml.rs).
 
 Not supported / partial:
 

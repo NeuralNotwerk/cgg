@@ -1,5 +1,7 @@
 # swift
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): the plugin records `let x: T`, `let x = T(…)` and `T.init(…)` locals, read from the calling function's scope, so annotated and constructed locals type their receiver (`high`), and `let engine = Motor(); engine.start()` binds `Motor.start` instead of following a guess from the variable's name (§05, §14, §16). A local from a call's result (`let y = Engine.shared()`, `let x = mk()`) is still untyped. Fixture `target/scratch/fx0171docs/swift`; test `swift_constructed_and_annotated_locals_type_their_receiver` (`crates/cgg/tests/resolve.rs`).
+>
 > Re-checked against 0.17.0 (2026-12-08): inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) drops a pair whose parameter counts cannot meet (0.16.1) but still keys classes by bare name, and `-t json` edges below `high` carry an `uncertain` cause (0.17.0); imports stay file-level. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): stored properties type a receiver (0.15.1, §05), Socket.IO `on`/`once` closures are registrar handlers (§02–§03), Swift has 22 framework rules incl. Vapor, ArgumentParser, SwiftNIO and Foundation Models (§10), cross-language links through React Native, Flutter, Socket.IO, HTTP and gRPC clients plus the protobuf descriptor link (§09), `#selector` is a value reference, not reflection (§15), and cross-file static/construction calls on a one-file type are `high` (§14). Revised 2026-11-25 against cgg 0.13.3: Swift now binds `T(…)` constructions to `init`, records call arity and argument labels (overload narrowing), function values and `#selector` as value references, the `override` marker, `Lambda.run` registrar closures and member-read aliases; the sections below are corrected accordingly. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
@@ -186,7 +188,7 @@ Partially supported or not supported:
 
 ## 05. Type inference & receiver typing
 
-Swift appears in the type-hint tally list (type_hints.rs:341-355). The plugin writes `local_types` only for stored properties (`self.<field>`, through `plugins::record_member_fields`, 0.15.1); no `class_fields`, `scoped_types` or `type_spans`, so other typing comes only from signature text and receiver shapes.
+Swift appears in the type-hint tally list (type_hints.rs:341-355). The plugin writes `local_types` for stored properties (`self.<field>`, through `plugins::record_member_fields`, 0.15.1) and, since 0.17.1, for `let x: T`, `let x = T(…)` and `T.init(…)` locals of the calling function; no `class_fields`, `scoped_types` or `type_spans`, so other typing comes only from signature text and receiver shapes.
 
 Supported:
 
@@ -207,9 +209,8 @@ Supported:
 
 Not supported (fixture evidence; each re-checked in 0.13.3 fixture `lang-docs/swift/f1` unless noted):
 
-- **Local annotations** `let e: Engine = …; e.start()`: untyped; fanned out to `Engine.start` + `Motor.start` at medium (f4 L34; `calls()` L78 the same).
-- **Local constructions** `var x = Engine(); x.stop()`: untyped, medium fan-out (f4 L36).
-- **Local from a static or instance return type** `let y = Engine.shared(); y.start()` and `let z = y.clone()`: untyped, medium fan-out (f4 L38, L40). f5: `let x = make()` (returns `Int`), then `x.go()` → `fanout-cap-exceeded` 6.
+- ~~Local annotations~~ and ~~local constructions~~: typed since 0.17.1 (`let x: T`, `let x = T(…)`, `let x = T.init(…)`, read from the calling function's scope). fixture `target/scratch/fx0171docs/swift`: `let e: Engine = …; e.start()`, `var x = Engine(); x.stop()` and `let w = Engine.init(); w.stop()` bind `Engine`'s member `high` with a competing `Motor`. Through 0.17.0 they fanned out at medium (f4 L34, L36).
+- **Local from a static or instance return type** `let y = Engine.shared(); y.start()` and `let z = y.clone()`: untyped, medium fan-out (f4 L38, L40; still so in 0.17.1, fixture `target/scratch/fx0171docs/swift`: `y.start()` → `Engine.start` + `Motor.start` medium, `candidates`). f5: `let x = make()` (returns `Int`), then `x.go()` → `fanout-cap-exceeded` 6.
 - **`if let` / `guard let` bindings** `if let o = Optional(m) { o.start() }`: untyped (f4 L41, L43).
 - **Closure parameters** `arr.forEach { (e: Engine) in e.stop() }`: untyped, medium fan-out (f4 L50). `$0.start()` → unresolved `candidates-in-other-files` (f4 L49). Swift is not in `closure_types.rs` and is not in `CALLBACK_TYPE_CONSTRUCTORS` (stdlib.rs:728).
 - **Aliases** `let k = m; k.stop()`: untyped (f4 L53). `typealias W = Widget` with `x: W` → `x.render()` unresolved (f8 L28).
@@ -432,12 +433,12 @@ Observed `high` paths for Swift:
 
 Forced to `medium`:
 
-- every duck-typed fan-out (untyped locals, even annotated ones such as `let t: Svc = Svc(); t.run()`, closures; f4);
+- every duck-typed fan-out (untyped locals, such as one from a call's result, closures; f4); an annotated or constructed local is typed since 0.17.1;
 - cross-file static and construction calls on a type whose members span several files (an `extension` elsewhere): Swift QNs carry no module, so owner uniqueness is per file (`unique_owner_names`); a type declared in one file binds `high`;
 - overload sets with more than one survivor (f6);
 - the step 1d by-name fallback (f2, f13).
 
-**Wrong edge from the naming heuristic**: `let engine = Motor(); engine.start()` bound to **`Engine.start` at high** (f10 L6). `find_constructor_assignments` maps `engine` → `Engine` by name, and the actual local type is never read. In 0.13.3 (fixture `lang-docs/swift/f1`) the wrong edge remains but at **medium**.
+**Wrong edge from the naming heuristic**: `let engine = Motor(); engine.start()` bound to **`Engine.start` at high** (f10 L6). `find_constructor_assignments` maps `engine` → `Engine` by name, and the actual local type is never read. In 0.13.3 (fixture `lang-docs/swift/f1`) the wrong edge remains but at **medium**. Fixed in 0.17.1: the constructed local's own type wins (fixture `target/scratch/fx0171docs/swift`: `let engine = Motor(); engine.start()` → `Motor.start` high only).
 
 There is no `low` call edge for Swift except dispatch, entry and exit edges.
 
@@ -471,8 +472,8 @@ Found while cataloguing (fixture evidence):
 
 1. Fixed (WS21): `Foo(...)` binds `Foo.init` at medium; a type with no `init` is `class-without-explicit-init`.
 2. **Cross-file bare calls fail in files without an `import`**, and for names with more than 3 definitions. They resolve only through the step 1d fallback. (f2, f1; 0.15.1: `helperInB()` with no `import` is `candidates-in-other-files`)
-3. **No local, return-type, `if let`/`guard let` or closure-parameter typing.** Parameters, casts, constructions and (since 0.15.1, partly closed) stored properties type a receiver; an annotated local, a return-type local and `if let`/`guard let` bindings still fan out at medium. (f4, f10; 0.15.1 fixture)
-4. **Wrong edge**: a local whose name equals another type's lowercased name is typed as that type (f10; `high` in 0.11.0, `medium` in 0.13.3; at 0.17.0 `let engine = Motor(); engine.start()` binds both `Engine.start` and `Motor.start` at `medium`, `candidates`, fixture `docs-fx/c/swift/g`).
+3. **No return-type, `if let`/`guard let` or closure-parameter typing.** Parameters, casts, constructions, stored properties (0.15.1) and annotated or constructed locals (0.17.1) type a receiver; a return-type local (`let x = mk()`) and `if let`/`guard let` bindings still fan out at medium. (f4, f10; fixture `target/scratch/fx0171docs/swift`)
+4. ~~Wrong edge: a local whose name equals another type's lowercased name is typed as that type~~ (f10; `high` in 0.11.0, `medium` in 0.13.3; at 0.17.0 both `Engine.start` and `Motor.start` at `medium`, fixture `docs-fx/c/swift/g`): since 0.17.1 a constructed local is typed by its construction (`Motor.start` high, fixture `target/scratch/fx0171docs/swift`). The name heuristic still applies to a local with no recorded type.
 5. Fixed (WS28): overloads narrow by arity and labels, and typed lookups read the whole set.
 6. **Properties, accessors, observers, subscripts, `deinit`, closures and top-level code are not callables.** Their calls are `no-enclosing-callable` (computed properties are getter callables under `--property-edges`). (f1, f8)
 7. **Not recorded**: implicit member calls (`.shared()`), operator and subscript uses, key paths, optional-chained casts (`(x as? T)?.m()` → receiver `(`). (f4, f8) Function values and `#selector` are references since WS26.
@@ -502,7 +503,7 @@ Ignored tests: `grep -n '#\[ignore' crates/cgg-lang/src/plugins/swift.rs` finds 
 | 02. Callables extracted | partial | funcs, methods, inits, operators, protocol requirements, extensions; no properties, accessors, subscripts, deinit, closures or top-level; no visibility or attributes |
 | 03. Call-site forms | partial | bare, member, chained and trailing-closure calls; casts and parens peeled; constructions bind `init`; arity, labels, value refs, `#selector`, registrar closures (`Lambda.run`, Socket.IO `on`); implicit members, operators and subscripts not recorded |
 | 04. Imports & module resolution | minimal | `import X` recorded; cross-file bare calls only by the ≤3-candidate fallback and only in files with an import; no packages, manifests or heads.rs refusal |
-| 05. Type inference & receiver typing | minimal | parameter annotations (with `?`/`!`/`Optional`), cast/construction receivers and stored properties (0.15.1); locals, returns and closures untyped; name-coincidence wrong edge |
+| 05. Type inference & receiver typing | partial | parameter annotations (with `?`/`!`/`Optional`), cast/construction receivers, stored properties (0.15.1), annotated and constructed locals (0.17.1); return-type locals and closures untyped |
 | 06. Inheritance, dispatch & overloading | partial | bases on methods and inits; inherited and `super` through typed receivers; protocol dispatch fan-out (arity-pruned since 0.16.1, still keyed by bare name); arity and label narrowing; method-less types lose bases |
 | 07. Scoping & shadowing | full | `SWIFT_SPEC` locals, shadowed-by-local and lexical nesting work; no positional shadowing (by design) |
 | 08. Macros, preprocessor & codegen | none | `#if` branches all extracted; Swift macros and property wrappers invisible |

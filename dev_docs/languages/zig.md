@@ -1,5 +1,7 @@
 # zig
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): function-local `@import` binds of one name that disagree are no longer dropped; the innermost block binding the name at the call site is read (§04). Evidence: the `zig` rows of `crates/cgg/tests/scoped_imports.rs`.
+>
 > Re-checked against 0.17.0 (2026-12-08): an `@import` (or `@import(…).member`) bound inside a function applies only to that block (0.16.1), and `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): `zig-httpz` and `zig-websocket` hook rules enumerate entries (§10), `weak_receiver_type` does not arise for Zig (§14), the README type-inference row is fixed and `@cInclude` headers reach the `--externals` inventory (§16). Revised 2026-11-25 against cgg 0.13.3: function values are now recorded as value references (WS26), `_test.zig` files are test files, the dead-code `refs` signal is observed, and `--externals` tables exist for Zig. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
@@ -90,7 +92,7 @@ Import records produced (zig.rs, manifest.rs):
 - **`const NAME = @import("x.zig").a.b;`** (file-level or in a function) → `kind: "import-member", path: "x.zig#a.b"` (zig.rs:607-629, `import_member` :56-66). Test `import_names_and_build_modules`. Function-local form: zig.rs:236-241 (CHANGELOG.md:678).
 - **`const NAME = a.b.c;`** at file level (plain dotted path, ≥2 segments) → `kind: "alias", path: "a.b.c"` (zig.rs:630-654). Test `a_member_alias_is_recorded` (zig.rs:990): `const n = link.items[0]` is not one.
 - **`build.zig` `addModule("pkg", .{ .root_source_file = b.path("src/main.zig") })`** → `kind: "zig-module"` (manifest.rs:93-134).
-- **Function-local imports are scoped** (0.16.1): an `@import` or `import-member` binding written inside a function carries its `block`'s span as `ImportRecord::scope` and binds only there (zig.rs:376-381, 824-828); a file-level one binds the file. Fixture (0.17.0, `b/zig/scoped`, the `scoped_imports.rs` row): `a` (`const x = @import("m.zig"); x.f()`) → `m.zig` `f` high, `b` (`@import("n.zig")`) → `n.zig` `f` high, no cross edges.
+- **Function-local imports are scoped** (0.16.1; since 0.17.1 function-local `@import` binds of one name that disagree are no longer dropped: `LibIndex::zig_bind` reads the innermost block binding the name at the call site, through `zig_walk`, `zig_type` and `zig_generic_call` for the caller's own file; the agreed-binding fallback for site-less lookups is unchanged; rows `zig` of `crates/cgg/tests/scoped_imports.rs`, including `x.sub.g()` through two different imports): an `@import` or `import-member` binding written inside a function carries its `block`'s span as `ImportRecord::scope` and binds only there (zig.rs:376-381, 824-828); a file-level one binds the file. Fixture (0.17.0, `b/zig/scoped`, the `scoped_imports.rs` row): `a` (`const x = @import("m.zig"); x.f()`) → `m.zig` `f` high, `b` (`@import("n.zig")`) → `n.zig` `f` high, no cross edges.
 
 Resolution (`LibIndex`, libscope.rs):
 

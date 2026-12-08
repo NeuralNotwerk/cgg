@@ -1,5 +1,7 @@
 # fsharp
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): an `open` in a nested `module Inner =` or under one of several `namespace`s holds only there (scoped imports, §04). Evidence: `crates/cgg/tests/scoped_imports.rs` and fixtures under `target/scratch/fx0171docs/sc/`.
+>
 > Re-checked against 0.17.0 (2026-12-08): no F#-specific change; `-t json` edges below `high` now carry an `uncertain` cause (0.17.0), `open` stays module- or namespace-level, and F# is still outside the 0.16.1 inheritance fan-out. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): generic `inherit` and `interface I with` are bases (0.14.0), an `inherit`-based gRPC service class is descriptor-linked, the .NET twins of 26 rules include F# (`grpc-dotnet`, `aws-lambda`, `orleans`, `reqnroll`, …), and a bare call after one `open` binds `high`. Most `rules.rs` line numbers have drifted and are updated only where noted.
@@ -141,7 +143,7 @@ Not supported or partial:
   - **Bug at 0.13.3**: an abbreviation whose target is a dotted path does not resolve. n2/n3: `module U = Acme.Core.Util` then `U.format 2`, and `module M = A.B.Mod` then `M.h 1`, are both `candidates-in-other-files` (1 candidate), while the same call written in full binds `high`.
 - **Bare calls after `open`**: still name-based. 0.13.3 n1: with only `open Acme.Core`, `only ()` fans out at `medium` to both `Acme.Core.Util.only` and the never-opened top-level module `Other.only`, a wrong edge.
 - **`open type X`** is accepted by the grammar (grammar.js:284). The plugin reads only the `long_identifier`, so it is recorded like a plain `open` (unverified by fixture).
-- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "`open` is module- or namespace-level only, never inside a function".
+- **Scoped imports** (0.17.1): an `open` inside a nested `module Inner =` holds to the end of that module, and one under one of several `namespace`s to the end of that namespace (`ImportRecord::scope`, fsharp.rs); `LibIndex::resolve_fsharp` reads the open contexts by site. Row `fsharp` of `crates/cgg/tests/scoped_imports.rs`, tests `an_open_in_a_nested_module_is_that_modules` and `an_open_under_one_of_several_namespaces_is_that_namespaces`; fixture `target/scratch/fx0171docs/sc/fs`: `Main.Inner1.a` (`open M`) → `M.f` high, `Main.Inner2.b` (`open N`) → `N.f` high, and `Main.c`, outside both, reaches each only at `medium` (`candidates`). Through 0.17.0 F# was listed in `SCOPED_IMPORTS_NA` and every `open` was file-wide.
 - **`#load "x.fsx"` / `#r "nuget: …"`** (`fsi_directive_decl`): not recorded (no handler).
 - **Namespace / package records**: `FileFacts::packages` holds the file's `namespace`/`module` names (fsharp.rs:171-192).
 - **Manifest reading**: none. `.fsproj` compile order and `paket.dependencies` are not read; `manifest.rs` has no F# entry.

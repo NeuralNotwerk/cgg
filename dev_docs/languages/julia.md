@@ -1,5 +1,7 @@
 # julia
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): `using M` and `using .M` now bring M's names into scope, `import M` binds only the module name, and selected (`using M: f`, `import M: f`), aliased (`import M.f as g`, `using M: f as g`) and relative imports are recorded and bound (§04, §16). Fixtures `target/scratch/fx0171docs/jl`, `jl2`; test `julia_using_brings_a_module_into_scope_and_import_does_not` (`crates/cgg/tests/resolve.rs`). Module-qualified calls still do not bind, `export` lists are not read, and a bare call after `import M` still reaches the by-name fallback at `medium`.
+>
 > Re-checked against 0.17.0 (2026-12-08): no Julia-specific change; `-t json` edges below `high` now carry an `uncertain` cause (0.17.0), and `using`/`import` stay module-level for 0.16.1 scoped imports. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): since 0.14.0 `M.f(x) = …` short forms are definitions, functions passed as values are reference sites, registrar arguments are captured and registrar closures and `do` blocks are `handler_at_<line>` callables, `genie` enumerates and `oxygen`/`http-jl`/`franklin` rules exist, and methods extending an external generic are dead-code roots. Revised 2026-11-25 against cgg 0.13.3: Julia now has a locals table (parameters, lambda/`do` parameters and function-body locals shadow functions, `shadowed-by-local`), another file's nested functions are no longer bare-name candidates, and `runtests.jl` is a test file by name. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
@@ -91,26 +93,23 @@ Not supported:
 
 ## 04. Imports & module resolution
 
-`record_import` (`julia.rs:464`) records one `ImportRecord` per direct `identifier`/`dotted_identifier`/`scoped_identifier` child of a `using_statement` or `import_statement`. The kind is `"using"` when the statement text starts with `using`, otherwise `"import"`. The alias is the last dotted segment.
+`record_import` (`julia.rs:469`) records one `ImportRecord` per `identifier`/`dotted_identifier`/`scoped_identifier`/`import_path` child of a `using_statement` or `import_statement` (kind `"using"` or `"import"`, alias the last dotted segment). Since 0.17.1 it also records `import_alias` children (`import A.f as g`, kind `import` with alias `g`) and, for a `selected_import` (`using M: f, g as h`, `import M: f`), one `import-name` record `M.f` per listed name, aliased to the local name; `using M: …` does not bind `M` itself. Relative paths (`using .A`, `..A`) are recorded with their dots, which the resolver strips. Tests: `using_and_import_keep_their_own_kinds` (`julia.rs:801`), `relative_selected_and_aliased_imports_are_recorded` (`julia.rs:819`).
 
-Supported:
+Supported (0.17.1; fixtures `target/scratch/fx0171docs/jl`, `jl2`):
 
-- **`import A`.** Kind `import` goes through the `"import"` arm, whose Julia branch (`cross_file.rs:2265-2279`) pushes the path to `unqualified_prefixes` and maps the last segment into `module_aliases`. Fixture `q` (`import A`, then `fa(1)` in another file): `main -> A.fa high cross-file:imports`.
-- **Step 1c scoped lookup.** Imported module paths become lowercase path fragments matched against file paths (`cross_file.rs:2394-2420`, `ScopedSimple::get_capped` at `cross_file.rs:150-174`). Fixture p3: `Mylib.foo` and `bar` bound `medium cross-file:imports`.
-- **Step 1d global fallback.** When the file has any import record and the bare name has 3 or fewer workspace candidates and is not in the stdlib list, the call binds by name (`cross_file.rs:7106-7184`). This is why fixture p3 bound `foo` even though `using Mylib` itself contributes nothing.
-- **Test.** `using_and_import_keep_their_own_kinds` (`julia.rs:722`) checks the extracted records only.
+- **`using A` / `using .A`.** The `"using" if lang == "julia"` arm (`cross_file.rs:2642`) pushes the module path to `unqualified_prefixes` and maps its last segment into `module_aliases`, so a bare call reaches the module's names. Exports are not tracked: every name the module declares counts. Fixture `jl`: `using A` + `fa(1)` → `m1 -> A.fa high cross-file:imports`; `jl2`: `using .A` + `fa(1)` → `high`, while a file with no `using` gets no edge. Through 0.17.0 `using` bound nothing.
+- **`import A`.** The Julia branch of the `"import"` arm (`cross_file.rs:2594`) binds only the module name (`module_aliases`); `import A.f` also puts `f` in `direct_imports`. A bare `fb(1)` after `import A` is not bound through the import; it still reaches the step 1d by-name fallback (fixture `jl`: `m2 -> A.fb medium cross-file:imports`, `uncertain: name-only`). Through 0.17.0 `import A` fed `unqualified_prefixes` and gave `high`.
+- **Selected and aliased imports.** The `"import-name" if lang == "julia"` arm (`cross_file.rs:2652`) puts the listed name under its local name in `direct_imports`. Fixture `jl`: `import A: fc` + `fc(1)`, `using A: fb as bb` + `bb(2)`, `import A.fa as g` + `g(3)` all bind `high`, `cross-file:imports`.
+- **Step 1c scoped lookup.** Imported module paths become lowercase path fragments matched against file paths (`ScopedSimple::get_capped`). Fixture p3: `Mylib.foo` and `bar` bound `medium cross-file:imports`.
+- **Step 1d global fallback.** When the file has any import record and the bare name has 3 or fewer workspace candidates and is not in the stdlib list, the call binds by name at `medium`.
+- **Test.** `julia_using_brings_a_module_into_scope_and_import_does_not` (`crates/cgg/tests/resolve.rs:10628`).
 
 Not supported or partial:
 
-- **`using A` contributes nothing to resolution.** Kind `"using"` matches no arm: the only `using` arm is `"using" if lang == "csharp"` (`cross_file.rs:1921`), and the rest fall to `_ => {}` (`cross_file.rs:2362`). Fixture `q`: `using A` + `fa(1)` gives no edge (`candidates-in-other-files`). The idiomatic Julia import form is therefore inert unless some other import exists in the file.
-- **`import A: fa`, `using LinearAlgebra: norm`.** These are `selected_import` children, which `record_import` does not descend into, so no record is made (fixture `q`: no edge; fixture p6 `import Base: show` did not even trigger framework detection).
-- **Relative imports** `using .A` / `using ..A` (`import_path` node) record nothing (fixture `q`).
-- **Aliased imports** `import A.fa as alias_fa` (`import_alias` node) record nothing; `alias_fa(4)` is external (fixture p2).
-- **Multiple modules** `using A, B`. Recorded as two `using` records, still inert (fixture `q`).
 - **`include("util.jl")`.** Not an import. It is recorded as a call to `include`, screened stdlib (fixture p1 line 5). Functions in included files do not bind from the including file without some import (fixture p1: `helper` gives `candidates-in-other-files`).
-- **`export`.** Not recorded; it plays no part in resolution or in dead-code roots (fixture p1: an exported `area` is not a root).
+- **`export`.** Not recorded; it plays no part in resolution or in dead-code roots (fixture p1: an exported `area` is not a root). `using M` therefore brings every name M declares into scope, exported or not.
 - **Module-qualified calls never bind.** `A.fa(3)` (see §03). There is no `ModuleIndex` / `not-in-imported-module` handling for Julia (`modules.rs` has no `julia`).
-- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "`using`/`import` are allowed only at module top level".
+- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "`using`/`import` are allowed only at module top level, and no bare call is bound through `using` (exports are not read): a module's scope would decide nothing".
 - **No `FileFacts::packages`, no manifest reading** (`Project.toml` is not read; no `julia` in `plugins/manifest.rs`).
 - **No `heads.rs` external-module refusal.** Julia is not among the `WorkspaceVocab` languages (CLAUDE.md lists Python/JS/TS/Go/Java/Kotlin/C#/C++; grep finds no `julia` in `heads.rs`). Names not found are screened stdlib or external by name list only.
 - **Bare names cross module boundaries.** Fixture p4: bare `deep(4)` in module `Outer` binds `high` to `Outer.Inner.deep` with no `using .Inner`. Intra-file lookup ignores module membership.
@@ -199,7 +198,7 @@ Rules with `language: "julia"` in `crates/cgg-core/src/frameworks/rules.rs`. Det
 - **Roots seen:** `framework:rule` (julia-base-dispatch), `framework:entry-node` (julia-module-init and the route rules), `builtin:test-name` (fixture p1 `roots`), `julia:external-generic` (a method `M.f` extending a generic of an imported module the tree does not define, or `Base`/`Core`; fixture 0.15.1 `Geo.Plots.plot`, `deadcode::roots::julia_external_generics`, 0.14.0) and `toplevel:invocation`.
 - **No public or exported roots.** `export` is not recorded and visibility is always empty (`julia.rs:214`).
 - **Evidence kinds.** Fixture p1 findings carry `language-lacks-attributes` and `language-lacks-dispatch-model`, plus `ambiguous-site-in-same-file`, which lowers the `area` methods to `low`.
-- **False findings.** Functions passed as values are credited since 0.14.0 (fixture 0.15.1: `Geo.apply → Geo.inner` is a `reference` edge, high). Functions reached only through `using` from another file remain findings (`helper`, `Utils.tool`, `do_stuff`).
+- **False findings.** Functions passed as values are credited since 0.14.0 (fixture 0.15.1: `Geo.apply → Geo.inner` is a `reference` edge, high). Functions reached only through `using` from another file were findings through 0.17.0 (`helper`, `Utils.tool`, `do_stuff`); since 0.17.1 a bare call through `using M` is an edge (§04), so they are reached (fixture `fx0171docs/jl`: only the three callers are withheld, `reachable-only-from-dead-code`).
 - **Not applicable to Julia:** `implements-external-contract`, `macro-generated` and reflection caps (none produced).
 - **No unreachable-code detection** (`unreachable: false`).
 
@@ -214,7 +213,7 @@ Rules with `language: "julia"` in `crates/cgg-core/src/frameworks/rules.rs`. Det
 ## 14. Confidence & certainty
 
 - **`high` from intra-file single candidates.** Fixture p4: `caller -> fast/gg/kw/f1/f2/Inner.deep` high; `a1 -> loc` high. This includes wrong highs: a bare call into a nested module never brought in with `using` (fixture p4 `deep(4)`). A constructor calling its own name also binds high to itself (fixture p1 `Geo.Circle -> Geo.Circle` high, `Circle(r::Int) = Circle(Float64(r))`): the intended target, the default struct constructor, is not a node.
-- **`high` from `import A` + bare call to a unique `A.f`.** Fixture `q`: `main -> A.fa high cross-file:imports`.
+- **`high` from `using A` (or a selected/aliased import) + bare call to a unique `A.f`** since 0.17.1 (fixture `fx0171docs/jl`: `m1 -> A.fa high cross-file:imports`). Through 0.17.0 this came from `import A` (fixture `q`); since 0.17.1 `import A` + a bare call is the by-name fallback at `medium`.
 - **`medium`:** multiple-dispatch sets (every method), step 1c/1d by-name cross-file matches (fixture p3). The framework entry edge is `low`.
 - **`uncertain`** (0.17.0): a `medium`/`low` edge in `-t json` carries a cause; for Julia `overloads` (a same-file method set: fixture `docs-fx/c/julia/unc`, `g -> f` ×2), `candidates` (step 1d over two files: `m -> h` in `b.jl` and `c.jl`, with `import Foo`) and `name-only` (one candidate: `n -> only1`); and `out-of-scope` (a nested function reached through a local bound from its parent's call: `oos`, `inner = mk(); inner()` → `inner` medium). Entry edges carry none.
 - **No `CertainCtx` typed-receiver or `OwnerFacts` path.** No receivers.
@@ -230,8 +229,8 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 
 ## 16. Known gaps & limitations
 
-- **`using M` is inert in cross-file resolution.** The kind `"using"` reaches no Julia arm (`cross_file.rs:1921,2362`); only `import M` feeds `unqualified_prefixes` (`cross_file.rs:2265-2279`). Fixture `q`.
-- **`selected_import` (`import A: f`, `using A: f`), `import_path` (`using .A`) and `import_alias` (`import A.f as g`) are never recorded** (`julia.rs:228-231` only accepts `identifier`/`dotted_identifier`/`scoped_identifier`). This also blocks framework detection (fixture p6).
+- ~~`using M` is inert in cross-file resolution~~ and ~~selected, relative and aliased imports are never recorded~~: fixed in 0.17.1 (§04). `export` lists are still not read, so `using M` reaches every name M declares.
+- **`import M` still reaches the by-name fallback.** A bare call after `import M` (which binds only `M`) binds by name at `medium` through step 1d (fixture `fx0171docs/jl`, `m2 -> A.fb`).
 - **Module-qualified calls (`Mod.f(x)`) never bind**, not even within one file (fixtures p1, p2, p4). README benchmark: `Flux.jl | julia | 490 | 1,001 | 0%` cross-file (`README.md:1334`).
 - **`include("file.jl")` is not followed.** That is the main way Julia packages assemble a module from files (fixture p1); the `julia-test` gap (`rules.rs:6410`) says the same.
 - **Macro definitions are not extracted** (no `name` field in grammar 0.23.1), and the macro head is recorded as a self-named external call (`julia.rs:116-125`, fixture p1).
@@ -256,7 +255,7 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 | 01 Detection & parsing | full | `.jl` + `julia` shebang; single grammar; depth gate, no long-line skip; no content sniffing |
 | 02 Callables extracted | partial | long and short form, `where`/return-typed, dispatch methods, modules; no macros, functors or operator short forms, or types; `M.f(x)=` extracted (0.14.0); lambdas only as registrar handlers |
 | 03 Call-site forms | partial | bare, `Foo{T}()`, do-block and macro-arg calls; qualified calls kept as one dotted name; value refs and registrar arguments since 0.14.0; no broadcast, infix or pipe |
-| 04 Imports & module resolution | minimal | only `import M` feeds resolution; `using`, `import M: f`, `using .M`, aliases and `include` are ignored |
+| 04 Imports & module resolution | partial | `using M`/`using .M` bring M's names into scope, `import M: f` and aliases bind the names listed (0.17.1); `export` and `include` ignored, `M.f()` unbound |
 | 05 Type inference & receiver typing | none | no receivers, types or argument types recorded |
 | 06 Inheritance, dispatch & overloading | minimal | same-file dispatch methods bind as one set (medium); no type hierarchy, arity or dispatch narrowing |
 | 07 Scoping & shadowing | partial | lexical narrowing of nested defs; locals table with `shadowed-by-local`; module boundaries ignored |
@@ -268,4 +267,4 @@ None. The Julia plugin does not call `dynuse::extract` (only java, ruby, go, jav
 | 13 Builtins & stdlib tables | partial | 248-name `julia.txt`, reference-seeded; no type or cast tables |
 | 14 Confidence & certainty | partial | high only from single-candidate intra-file or `import M`; some wrong highs (module boundary) |
 | 15 Dynamic use & reflection | none | no dynuse; `getfield`/`eval` are plain calls |
-| 16 Known gaps & limitations | n/a | see list: `using` inert, qualified calls unbound, macros and functors missing, `include` not followed |
+| 16 Known gaps & limitations | n/a | see list: `export` unread, qualified calls unbound, macros and functors missing, `include` not followed |

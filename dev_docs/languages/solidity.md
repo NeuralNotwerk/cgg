@@ -1,5 +1,7 @@
 # solidity
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): the plugin records `T x` locals and state variables of a user-defined type, read from the calling function's scope, so `V1 v = new V1(); v.dep()` and a `V1 st;` state variable's `st.dep()` bind `V1.dep` (`high`) instead of fanning out by name; Solidity joined the whole-overload-set expansion, so a typed receiver reaches every overload of the set (still at `medium`, there is no arity) rather than one (§05, §06, §16). Fixture `target/scratch/fx0171docs/sol`; tests `solidity_declared_locals_and_state_variables_type_their_receiver` and `solidity_typed_receiver_reaches_the_whole_overload_set` (`crates/cgg/tests/resolve.rs`).
+>
 > Re-checked against 0.17.0 (2026-12-08): the inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) now resolves a contract's bases through its file and imports (0.16.1), so a same-named contract in an unimported file no longer receives the overrides, and an override whose parameter list cannot take the base's argument count is pruned; `-t json` edges below `high` carry an `uncertain` cause (0.17.0). `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04): contracts' `is` lists are `ClassDecl` records and Solidity joins inheritance dispatch (0.14.0), so `super.f()` binds through the bases at `high` and a `virtual` member reaches its in-tree overrides under `--dead-code`/`--dynamic-dispatch`; a `chainlink` rule enters oracle/CCIP callbacks (0.14.0); Foundry `test_*` names are `builtin:test-name` roots. Framework/dead-code citations were re-located; other `file:line` citations may have drifted.
@@ -88,7 +90,7 @@ Supported:
 - **Conversion/cast calls** `IVault(x)`, `Other(x)`, `address(v)` → the type name is recorded as a bare call. It has no callable, so it ends as unresolved `no-candidate-in-file` (fixture f1 `Other`, f2 `IVault`). `address(...)` itself is not recorded: the grammar gives it a primitive-type callee (fixture f2: no `address` site).
 - **Struct construction** `S(1)` → bare call `S`, which becomes an exit node `<external>::S` (fixture f1).
 - **Function-typed values called** `f(3)` and `fn()` → bare calls with no callee, so exit nodes `<external>::f` and `<external>::fn` (fixture f2).
-- **Arity**: not recorded (`RefRecord::arity` is never set). Solidity is also not in `OVERLOAD_ARITY_LANGS` (type_hints.rs:2635).
+- **Arity**: not recorded (`RefRecord::arity` is never set). Since 0.17.1 Solidity is in `OVERLOAD_ARITY_LANGS` (`type_hints.rs:2651`) so that a lookup landing on one overload expands to the whole set; with no argument count nothing narrows it.
 
 Partially supported or garbled:
 
@@ -145,11 +147,10 @@ Supported:
 Not supported:
 
 - **Primitive receivers** (`uint n; n.touch()` with `using AnyLib for *`): `uint` is lowercase, so the receiver is untyped and the site goes to step-5 name fan-out. Fixture f2: `AnyLib.touch` at medium. It is right only by luck of the name.
-- **Local variable types** `Other o = new Other(); o.ping();` → no `local_types` are recorded. The site is fanned out by name: fixture f1 `Other.ping` at medium (unchanged in 0.13.3, `lang-docs/solidity/a`).
-- **State-variable types** `IVault public other; other.peek()` → no `class_fields`. Fixture f2: fanned out to **both** `Vault.peek` and `IVault.peek`.
+- ~~Local variable types~~ and ~~state-variable types~~: since 0.17.1 a `T x` local (`Other o = new Other(); o.ping();`) or a state variable of a user-defined type (`IVault public other; other.peek()`) types its receiver, read from the calling function's scope. Fixture `fx0171docs/sol`: `V1 v = new V1(); v.dep()` and `V1 st; … st.dep()` both bind `V1.dep` `high`, not `V2.dep`. Through 0.17.0 both fanned out by name (fixtures f1, f2).
 - **Casts and constructions** (`IVault(addr).f()`, `new C().f()`): no `typed_receiver`. Solidity has no `CAST_INTRINSICS` or `CONSTRUCTING_METHODS` entries (cgg-core/src/stdlib.rs:35-46, 58). See §03.
 - **Return types, closure parameters (`scoped_types`), implicit receivers, weak receiver types and `declared_type` wrapper tables**: no Solidity entries (grep).
-- **Scoped vs file-wide locals**: the locals table (§07) only shadows; it carries no types.
+- **Scoped vs file-wide locals**: the locals table (§07) only shadows; the local types of 0.17.1 are recorded by the plugin and read from the calling function's scope.
 
 ## 06. Inheritance, dispatch & overloading
 
@@ -157,7 +158,7 @@ Supported:
 
 - **Own-scope bare calls**: a bare call inside a contract or library that declares the name binds to that scope's same-file functions (all overloads) before any import (cross_file.rs:6761-6791). Test `solidity_bare_calls_never_reach_an_imported_library_member` (cross_file.rs:17793). Fixture f1: `hook()` inside `Token` reaches `Token.hook` (medium), not `Base.hook`.
 - **Library members are never bare-reachable from outside their library**: the `library-member` filter (cross_file.rs:3245-3265) applies to receiver-less sites. Fixture f3: `lf(1)` from contract `C` is unresolved, while `L.lf(2)` binds `high`. CHANGELOG.md:180-186.
-- **Overload sets**: Solidity is in `binds_same_name_set` (intra_file.rs:1212), so a same-file, same-QN set is one callee. With no arity, every overload binds at **medium**. Fixture f1: `over(1)` and `over(1, 2)` each bind both `Token.over` overloads at medium.
+- **Overload sets**: Solidity is in `binds_same_name_set` (intra_file.rs:1212), so a same-file, same-QN set is one callee. With no arity, every overload binds at **medium**. Fixture f1: `over(1)` and `over(1, 2)` each bind both `Token.over` overloads at medium. Since 0.17.1 a cross-file or typed lookup that lands on one overload expands to the whole set too (fixture `fx0171docs/sol`: `v.over(1)` → both `V1.over`, `overloads`); through 0.17.0 a typed receiver reached one arbitrary overload.
 
 Partial:
 
@@ -314,7 +315,7 @@ Imports:
 Typing, inheritance and dispatch:
 
 1. *Partly fixed (0.14.0):* base contracts are recorded and Solidity joins inheritance dispatch (`virtual` → overrides; `super` through the bases at `high`), but a bare inherited call is not restricted to the bases, and `override` is not read. (Interface members are tagged `abstract` since 0.11.1.)
-2. No local, state-variable, cast or construction typing. Only uppercase-typed parameters are typed. `using L for *` on primitive types relies on name fan-out.
+2. No cast or construction typing (local and state-variable types since 0.17.1). Uppercase-typed parameters, locals and state variables are typed. `using L for *` on primitive types relies on name fan-out.
 3. `using {f, g as +} for T global` (brace form) is not recorded.
 4. No arity, so every overload of a set binds at medium.
 5. The inheritance fan-out's base lookup through an `import` fails when the run's root is `.` (walked paths keep a `./` prefix that the normalised import target lacks), so it falls back to every same-named contract (fixture `docs-fx/d/solidity/inh`: `cgg .` links `y/Shape.sol`'s `Shape.area` to `Circle.area`, `cgg inh` does not; §06). TypeScript shows the same through `./` relative imports (fixture `docs-fx/d/tsdot`).
@@ -345,7 +346,7 @@ Other notes:
 | 02 Callables extracted | partial | functions, modifiers, constructors, library/interface/free functions; no fallback/receive, getters, Yul |
 | 03 Call-site forms | partial | bare/member/qualified/`this`/`super`, `new C()` and constructor-header base calls; modifiers, `is Base(x)`, emit/revert, value refs and arity missing |
 | 04 Imports & module resolution | partial | relative and suffix-matched `import` paths plus `using-for`; no aliases, remappings, transitivity or external-module |
-| 05 Type inference & receiver typing | minimal | uppercase-typed parameters and `using L for T` only; no locals, state vars, casts or constructions |
+| 05 Type inference & receiver typing | partial | uppercase-typed parameters, locals and state variables (0.17.1), `using L for T`; no casts or constructions |
 | 06 Inheritance, dispatch & overloading | partial | own-scope rule, library-member gate, overload sets (medium); contract bases, `super` through the chain and inheritance fan-out (0.14.0), bases placed by file and import and overrides pruned by parameter count (0.16.1); `override` not recorded; bare inherited calls still reach unrelated contracts |
 | 07 Scoping & shadowing | partial | locals table (parameters, block declarations); intra-file binding still crosses contracts (wrong `high`) |
 | 08 Macros, preprocessor & codegen | n/a | the language has none; Yul assembly ignored |

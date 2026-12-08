@@ -1,5 +1,7 @@
 # apex
 
+> 0.17.1 (`integrate/0171`, 2026-12-08): Apex joined `OVERLOAD_ARITY_LANGS` and `binds_same_name_set`. The Java walker already recorded arity, so a typed call now reaches the whole overload set, narrowed by argument count (§03, §06, §16). Fixture `target/scratch/fx0171docs/apex`: `r2.find(1)` → `Repo.find(Integer)` and `r2.find(1, 2)` → `Repo.find(Integer, Integer)`, each `high`; `docs-fx/c/apex/ov2` (two one-argument overloads) now binds both at `medium` (`overloads`) from another class. Test `apex_typed_receiver_reaches_the_overload_set_by_arity` (`crates/cgg/tests/resolve.rs`).
+>
 > Re-checked against 0.17.0 (2026-12-08): no Apex-specific change; `-t json` edges below `high` now carry an `uncertain` cause (0.17.0), and Apex stays outside scoped imports and the 0.16.1 inheritance fan-out. Re-running `apex1` corrected the overload claims: a cross-file typed call binds only the last-declared overload. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
 >
 > Re-checked against 0.15.1 (2026-12-04). New catalogue: every claim cites
@@ -95,14 +97,17 @@ Fixture `apex1`, `apex2` (edge lines as printed by `sh.py`):
 | lowercase receiver | `util.fmt('a')` | `Util.fmt` medium (name match) |
 | platform call | `System.debug`, `Database.query` | external bucket |
 
-- **Arity** is not recorded. A typed call into another class's overload
-  set binds only its **last-declared** overload, at medium: `r2.find(1)`
-  and `r2.find(1, 2)` both bind `Repo.find(Integer a, Integer b)` (line
-  4) and never `find(Integer a)` (0.17.0 re-run of `apex1`; its saved
-  0.15.1 output `_out.json` shows the same, so the earlier "binds both"
-  was wrong). Fixture `docs-fx/c/apex/ov2`: parameter, `new` and cast
-  receivers alike. A call inside the declaring class binds every
-  overload at medium (`A.g` → `A.f@2`, `A.f@3`).
+- **Arity** is recorded by the Java walker, and since 0.17.1 Apex is in
+  `OVERLOAD_ARITY_LANGS`: a typed call into another class's overload set
+  reaches the whole set, narrowed by argument count. Fixture
+  `target/scratch/fx0171docs/apex`: `r2.find(1)` binds
+  `Repo.find(Integer a)` and `r2.find(1, 2)` binds `Repo.find(Integer a,
+  Integer b)`, both high; a bare `find(1)` inside `Repo` binds the
+  one-argument overload, high. Overloads of one count bind together at
+  medium (`docs-fx/c/apex/ov2`: `a.f(1)`, `l.f(2)` and `k.f(3)` each bind
+  `A.f(Integer)` and `A.f(String)`, `uncertain: overloads`). Through 0.17.0
+  a typed call from another class bound only the last-declared overload
+  (`apex1`).
 - **SOQL/SOSL** (`[SELECT Id FROM Account WHERE Name = :q]`) and DML
   statements produce no call records.
 - **Value references**: none (capability row `value_references: none`).
@@ -124,7 +129,8 @@ Fixture `apex1`, `apex2` (edge lines as printed by `sh.py`):
 ## 05. Type inference & receiver typing
 
 Apex is in no resolver language list of `cgg-resolve` (no `"apex"` in
-`type_hints`, `heads.rs`, `OVERLOAD_ARITY_LANGS`, `INHERITANCE_LANGS`).
+`type_hints`, `heads.rs`, `INHERITANCE_LANGS`; since 0.17.1 it is in
+`OVERLOAD_ARITY_LANGS`).
 What types a receiver is the generic Java-walker locals plus the generic
 field and constructor paths:
 
@@ -133,8 +139,8 @@ field and constructor paths:
 - **Field**: `private Repo repo; … repo.save();` → `Repo.save` high.
 - **`this.field`**: `this.repo.save()` → `Repo.save` and `Other.save`,
   both medium (fan-out; the field type is not used).
-- **Cast**: `Repo r2 = (Repo) c; r2.find(1)` → typed to `Repo` (only the
-  last-declared overload, medium; §03).
+- **Cast**: `Repo r2 = (Repo) c; r2.find(1)` → typed to `Repo` (the
+  overload set narrowed by arity since 0.17.1; §03).
 - **Local from a call**: `Repo x = make(); x.save();` → `Repo.save` high
   (declared type of the local).
 - **Call result as receiver**: `make().save()` → `Repo.save` and
@@ -154,9 +160,11 @@ field and constructor paths:
 - **Interface dispatch**: none. `--dynamic-dispatch` adds no edge in
   `apex1` (34 edges with and without), so `IWorker.work` never reaches
   `Svc.work`.
-- **Overloads**: each overload is its own callable; with no arity, a call
-  in the declaring class binds all of them at medium, and a typed call from
-  another class binds only the last-declared one (§03). `new Acct()` over two
+- **Overloads**: each overload is its own callable; since 0.17.1 one
+  class's overloads are one callee narrowed by argument count, in the
+  declaring class or from another (§03). Through 0.17.0 a call in the
+  declaring class bound all of them at medium and a typed call from another
+  class bound only the last-declared one. `new Acct()` over two
   constructors is `ambiguous-in-file` in the audit fixture.
 
 ## 07. Scoping & shadowing
@@ -274,7 +282,8 @@ Fixture `apex1` and `apex2` with `--dead-code --dead-code-format json`:
 - **low**: framework entry edges.
 - **`uncertain`** (0.17.0): a `medium`/`low` edge in `-t json` carries a
   cause; for Apex `overloads` (same-class overload sets), `name-only`
-  (the one-overload cross-file binding, `docs-fx/c/apex/ov2`),
+  (through 0.17.0 the one-overload cross-file binding, `docs-fx/c/apex/ov2`,
+  which since 0.17.1 binds the set as `overloads`),
   `candidates` (`make().save()` → `O.save`, `R.save`, `docs-fx/c/apex/ov`)
   and, under `--dead-code`, `unreachable` (a call after `throw`,
   `docs-fx/c/apex/unr`); entry edges carry none.
@@ -290,9 +299,9 @@ Fixture `apex1` and `apex2` with `--dead-code --dead-code-format json`:
 
 1. Apex is case-insensitive; cgg is not: `Util.FMT()` does not bind
    `Util.fmt` (§03).
-2. No arity: overloads bind together at medium inside their class, and a
-   typed call from another class binds only the last-declared overload,
-   a wrong edge when another one matches (§03, §06).
+2. ~~No arity: a typed call from another class binds only the
+   last-declared overload~~: since 0.17.1 overload sets narrow by argument
+   count (§03, §06); overloads of one count still bind together at medium.
 3. Bare calls to inherited members do not resolve (§06).
 4. No interface dispatch, even under `--dynamic-dispatch` (§06); this
    produces dead-code false positives (§12).
@@ -313,10 +322,10 @@ Fixture `apex1` and `apex2` with `--dead-code --dead-code-format json`:
 | --- | --- | --- |
 | 01. Detection & parsing | full | `.cls` (LaTeX sniffed out), `.trigger`; sfapex 3.0.2 |
 | 02. Callables extracted | partial | methods, constructors, nested classes, triggers, attributes; no property accessors; `global` read as `internal` |
-| 03. Call-site forms | partial | bare, `this.`, static, `super`, delegation, construction receivers; no arity, case-sensitive, no value refs |
+| 03. Call-site forms | partial | bare, `this.`, static, `super`, delegation, construction receivers; arity (overload narrowing since 0.17.1); case-sensitive, no value refs |
 | 04. Imports & module resolution | n/a | no imports in Apex; global owner-name binding |
 | 05. Type inference & receiver typing | partial | typed locals, fields, casts; no return types, no `this.field` |
-| 06. Inheritance, dispatch & overloading | minimal | `super` only; no inherited bare calls, no dispatch, no overload narrowing |
+| 06. Inheritance, dispatch & overloading | minimal | `super` and arity overload narrowing (0.17.1); no inherited bare calls, no dispatch |
 | 07. Scoping & shadowing | none | no locals table |
 | 08. Macros, preprocessor & codegen | n/a | none in the language |
 | 09. FFI & cross-language links | full | Visualforce, Aura (`aura-apex`), LWC (`lwc-apex`, `lwc-wire`) |
