@@ -7,7 +7,7 @@ removing edges a better resolver shows were wrong, and says what changed
 under *Compatibility*. A patch release (0.x.y) fixes bugs and does not
 otherwise change the default graph.
 
-## [Unreleased]
+## [0.17.0] - 2026-12-08
 
 ### Added
 
@@ -141,6 +141,16 @@ otherwise change the default graph.
   value this version does not know, written by a newer cgg, reads back
   as `unknown` (`--from-graph`, `cgg::Graph`, `cgg-taint-trace`, the
   Python and Node modules) rather than failing the document.
+
+- **The default graph changes only where QL files exist, plus one Rust
+  fix.** An A/B against 0.16.1 over all 496 corpus repositories (none
+  excluded) changed two: `ql-codeql` (+134,443 edges, 13,479 QL files
+  now analyzed) and `app-ghcli-cobra` (+25 edges from its
+  `.github/codeql/` queries). The only other change is 9 `medium` Rust
+  edges removed: `.kind()` on a `std::path::Component::Prefix` binding
+  was guessed onto in-tree `AstNode` impls and now resolves as std.
+  A tree holding `.ql`/`.qll` files takes longer to analyze, because
+  they are parsed now (`ql-codeql`: 44 s to 60 s at `--jobs 1`).
 
 ### Contributors
 
