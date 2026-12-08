@@ -1214,6 +1214,7 @@ pub(crate) fn binds_same_name_set(language: &str) -> bool {
         || matches!(
             language,
             "java"
+                | "apex"
                 | "cpp"
                 | "csharp"
                 | "kotlin"

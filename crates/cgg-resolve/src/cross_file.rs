@@ -590,6 +590,49 @@ fn nearest_class_copies(
     Some(first.1)
 }
 
+/// The copies of `cid`'s qualified name a path lookup means. `by_qn`
+/// keeps one callable per qualified name, the one indexed last, so an
+/// exact path (`Util.go()`) written against a class copied into several
+/// directories bound whichever copy came last. A name one file carries
+/// is `cid` itself (an overload set is expanded later); copies in several
+/// files narrow to the group nearest the caller (`nearest_class_copies`),
+/// and a tie is ambiguous (`None`).
+fn qn_copies_near(
+    graph: &Graph,
+    cid: CallableId,
+    multi_file_qns: &std::collections::HashSet<(String, String)>,
+    by_full_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    caller_file: FileId,
+) -> Option<Vec<CallableId>> {
+    let Some(n) = graph.callables.get(&cid) else {
+        return Some(vec![cid]);
+    };
+    if !multi_file_qns.contains(&(n.language.clone(), n.qualified_name.clone())) {
+        return Some(vec![cid]);
+    }
+    let Some(owner) = crate::names::full_owner_from_qn(&n.qualified_name) else {
+        return Some(vec![cid]);
+    };
+    let all: Vec<CallableId> = by_full_owner_method
+        .get(&(n.language.clone(), owner.to_string(), n.simple_name.clone()))
+        .map(|v| {
+            v.iter()
+                .copied()
+                .filter(|c| {
+                    graph
+                        .callables
+                        .get(c)
+                        .is_some_and(|m| m.qualified_name == n.qualified_name)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if all.len() < 2 {
+        return Some(vec![cid]);
+    }
+    nearest_class_copies(graph, &all, caller_file)
+}
+
 /// Java/C#: a bare name is a member of the calling class or one it
 /// inherits before any static import (JLS 15.12.1) — the whole overload
 /// set, wherever in the class's files it is declared.
@@ -7843,10 +7886,18 @@ fn try_resolve_ref(
         if let Some(target) = module_aliases.get(&r.name) {
             // Try target.name (the full path IS the callable)
             if let Some(cid) = lookup_with_reexports(lang, target, by_qn, reexports) {
-                // The import names the callable's full path.
+                // The import names the callable's full path; copies of it
+                // in several files narrow to the nearest, a tie refused.
+                let near = qn_copies_near(
+                    graph,
+                    cid,
+                    multi_file_qns,
+                    by_full_owner_method,
+                    caller_file,
+                )?;
                 *module_certain =
-                    !bare_qns && qn_carries_module(lang) && cert.path(&[cid]);
-                return Some(vec![cid]);
+                    !bare_qns && qn_carries_module(lang) && cert.path(&near);
+                return Some(near);
             }
             // Zig `const assert = std.debug.assert;` (FINDINGS R19): the
             // alias names a declaration of a module, followed through the
@@ -8190,16 +8241,22 @@ fn try_resolve_ref(
             // `helpers.sub.fn`.
             let rest = r.receiver_hint.strip_prefix(first).unwrap_or("");
             let qn = format!("{module}{rest}.{}", r.name);
-            if let Some(cid) = lookup_with_reexports(lang, &qn, by_qn, reexports) {
-                // The exact path the module alias anchors.
-                *module_certain = cert.path(&[cid]);
-                return Some(vec![cid]);
-            }
             // Rust path joiner.
             let qn2 = format!("{module}{}::{}", rest.replace('.', "::"), r.name);
-            if let Some(cid) = lookup_with_reexports(lang, &qn2, by_qn, reexports) {
-                *module_certain = cert.path(&[cid]);
-                return Some(vec![cid]);
+            if let Some(cid) = lookup_with_reexports(lang, &qn, by_qn, reexports)
+                .or_else(|| lookup_with_reexports(lang, &qn2, by_qn, reexports))
+            {
+                // The exact path the module alias anchors; copies of it in
+                // several files narrow to the nearest, a tie refused.
+                let near = qn_copies_near(
+                    graph,
+                    cid,
+                    multi_file_qns,
+                    by_full_owner_method,
+                    caller_file,
+                )?;
+                *module_certain = cert.path(&near);
+                return Some(near);
             }
             // Definitions in some languages don't carry a module prefix,
             // so try the bare name — only when exactly one callable
@@ -8259,8 +8316,17 @@ fn try_resolve_ref(
             let direct_dot = format!("{rh}.{}", r.name);
             if let Some(cid) = lookup_with_reexports(lang, &direct_dot, by_qn, reexports)
             {
-                *module_certain = written_path(cid);
-                return Some(vec![cid]);
+                // Copies of the path in several files: the nearest, a
+                // tie refused, never the copy indexed last.
+                let near = qn_copies_near(
+                    graph,
+                    cid,
+                    multi_file_qns,
+                    by_full_owner_method,
+                    caller_file,
+                )?;
+                *module_certain = near.len() == 1 && written_path(near[0]);
+                return Some(near);
             }
             let direct = format!("{rh}::{}", r.name);
             if let Some(cid) = lookup_with_reexports(lang, &direct, by_qn, reexports) {
@@ -8277,8 +8343,15 @@ fn try_resolve_ref(
                         .get(&(lang.to_string(), rh.to_string(), r.name.clone()))
                         .is_some_and(|v| v.len() > 1);
                 if !several {
-                    *module_certain = written_path(cid);
-                    return Some(vec![cid]);
+                    let near = qn_copies_near(
+                        graph,
+                        cid,
+                        multi_file_qns,
+                        by_full_owner_method,
+                        caller_file,
+                    )?;
+                    *module_certain = near.len() == 1 && written_path(near[0]);
+                    return Some(near);
                 }
             }
             // Step 3b: Rust intra-crate retry — when `mod::fn()` lives
@@ -8325,18 +8398,29 @@ fn try_resolve_ref(
                     let rest = rh.strip_prefix(first).unwrap_or("");
                     let rewritten_colon =
                         format!("{base}{}::{}", rest.replace('.', "::"), r.name);
-                    if let Some(cid) =
-                        lookup_with_reexports(lang, &rewritten_colon, by_qn, reexports)
-                    {
-                        *module_certain = one_import && cert.path(&[cid]);
-                        return Some(vec![cid]);
-                    }
                     let rewritten_dot = format!("{base}{rest}.{}", r.name);
                     if let Some(cid) =
-                        lookup_with_reexports(lang, &rewritten_dot, by_qn, reexports)
+                        lookup_with_reexports(lang, &rewritten_colon, by_qn, reexports)
+                            .or_else(|| {
+                                lookup_with_reexports(
+                                    lang,
+                                    &rewritten_dot,
+                                    by_qn,
+                                    reexports,
+                                )
+                            })
                     {
-                        *module_certain = one_import && cert.path(&[cid]);
-                        return Some(vec![cid]);
+                        // Copies of the imported path in several files
+                        // narrow to the nearest, a tie refused.
+                        let near = qn_copies_near(
+                            graph,
+                            cid,
+                            multi_file_qns,
+                            by_full_owner_method,
+                            caller_file,
+                        )?;
+                        *module_certain = one_import && cert.path(&near);
+                        return Some(near);
                     }
                 }
             }

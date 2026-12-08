@@ -28,6 +28,14 @@ impl LanguagePlugin for KotlinPlugin {
         tree_sitter_kotlin_sg::LANGUAGE.into()
     }
 
+    /// Kotlin needs no separator between declarations (`class A { fun f()
+    /// {} fun g() {} }`), but the grammar does: a declaration that follows
+    /// a `}` on the same line is read as an error, and the members after
+    /// it are lost. The blank before such a declaration is written `;`.
+    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        separate_same_line_declarations(source)
+    }
+
     fn extract(
         &self,
         ctx: &crate::ExtractCtx<'_>,
@@ -969,6 +977,96 @@ fn call_arity(call: Node) -> Option<u32> {
         }
     }
     Some(n)
+}
+
+/// The modifiers a member declaration may open with.
+const DECLARATION_MODIFIERS: &[&[u8]] = &[
+    b"public",
+    b"private",
+    b"protected",
+    b"internal",
+    b"override",
+    b"open",
+    b"final",
+    b"abstract",
+    b"sealed",
+    b"data",
+    b"inner",
+    b"inline",
+    b"suspend",
+    b"const",
+    b"lateinit",
+    b"companion",
+    b"enum",
+    b"annotation",
+    b"operator",
+    b"infix",
+    b"tailrec",
+    b"external",
+    b"expect",
+    b"actual",
+    b"value",
+];
+
+/// The keywords a declaration is introduced by, after its modifiers.
+const DECLARATION_KEYWORDS: &[&[u8]] = &[
+    b"fun",
+    b"val",
+    b"var",
+    b"class",
+    b"interface",
+    b"object",
+    b"init",
+    b"constructor",
+    b"typealias",
+];
+
+/// `source` with the first blank after a `}` written `;` wherever a
+/// declaration (its modifiers, then one of [`DECLARATION_KEYWORDS`])
+/// follows on the same line; `None` when there is none. Same length, so
+/// every offset holds. A `}` in a string or comment only changes text the
+/// grammar reads as a string or comment; `} else`, `} catch` and an
+/// accessor's `} private set` name no declaration and are left alone.
+fn separate_same_line_declarations(source: &[u8]) -> Option<Vec<u8>> {
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out: Option<Vec<u8>> = None;
+    let mut i = 0;
+    while let Some(off) = source[i..].iter().position(|&b| b == b'}') {
+        let close = i + off;
+        i = close + 1;
+        let mut j = i;
+        while j < source.len() && matches!(source[j], b' ' | b'\t') {
+            j += 1;
+        }
+        if j == i {
+            continue;
+        }
+        // Modifiers, then the keyword.
+        let mut k = j;
+        let declares = loop {
+            let start = k;
+            while k < source.len() && is_ident(source[k]) {
+                k += 1;
+            }
+            let word = &source[start..k];
+            if word.is_empty() {
+                break false;
+            }
+            if DECLARATION_KEYWORDS.contains(&word) {
+                break true;
+            }
+            if !DECLARATION_MODIFIERS.contains(&word) {
+                break false;
+            }
+            while k < source.len() && matches!(source[k], b' ' | b'\t') {
+                k += 1;
+            }
+        };
+        if declares {
+            out.get_or_insert_with(|| source.to_vec())[i] = b';';
+        }
+    }
+    out
 }
 
 #[cfg(test)]
