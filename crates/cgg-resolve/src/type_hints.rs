@@ -1627,6 +1627,14 @@ pub fn propagate_types_with_fields(
                         .inspect(|_| scoped_reading = true)
                 })
                 .or_else(|| local_type_map.get(rh).copied())
+        } else if matches!(facts.language.as_str(), "swift" | "solidity") {
+            // Swift and Solidity record only declared and constructed
+            // locals (and Solidity state variables, per function): the
+            // declaration in the calling function, or at file scope, is
+            // the one in scope there, never another function's local of
+            // the name.
+            lookup_local_type(facts, &spans, rref.site_byte, rh)
+                .inspect(|_| scoped_reading = true)
         } else if js {
             // JS/TS (WS23): the declaration in scope at the site, by the
             // plugin's scope-spanned bindings — never another function's
@@ -2642,6 +2650,12 @@ fn param_list_span(sig: &str) -> Option<(usize, usize)> {
 /// its argument labels (`RefRecord::arg_labels`).
 pub(crate) const OVERLOAD_ARITY_LANGS: &[&str] = &[
     "java",
+    // Apex overloads like Java and is extracted by the Java walker, which
+    // sets the arity.
+    "apex",
+    // Solidity overloads too; its plugin records no argument count, so a
+    // call reaches the whole set (see `cross_file`'s expansion).
+    "solidity",
     "scala",
     "cpp",
     "csharp",

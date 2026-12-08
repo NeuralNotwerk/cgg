@@ -176,9 +176,79 @@ impl<'a> SwiftWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            "property_declaration" => {
+                self.record_local_type(node);
+            }
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// `let x: Svc = …`, `let x = Svc(…)`, `let x = Svc.init(…)` written in
+    /// a function (or at file scope): the local's declared or constructed
+    /// type, so `x.m()` binds through `Svc` rather than by name (or by a
+    /// guess from the variable's name). A type's own properties are its
+    /// fields (`record_member_fields`); a declaration binding several
+    /// names, or a value that is not a construction, records nothing.
+    fn record_local_type(&mut self, node: Node) {
+        if node.parent().is_some_and(|p| {
+            matches!(p.kind(), "class_body" | "enum_class_body" | "protocol_body")
+        }) {
+            return;
+        }
+        let mut nc = node.walk();
+        let names: Vec<Node> = node.children_by_field_name("name", &mut nc).collect();
+        let [pat] = names.as_slice() else {
+            return;
+        };
+        let Some(id) = pat.child_by_field_name("bound_identifier") else {
+            return;
+        };
+        let var_name = self.text(id).to_string();
+        let mut tc = node.walk();
+        let annotated = node
+            .named_children(&mut tc)
+            .find(|n| n.kind() == "type_annotation")
+            .and_then(|a| a.child_by_field_name("name"))
+            .and_then(|t| super::field_type("swift", self.text(t), &[]));
+        let constructed = || {
+            let mut vc = node.walk();
+            let v = node.children_by_field_name("value", &mut vc).next()?;
+            if v.kind() != "call_expression" {
+                return None;
+            }
+            let callee = v.named_child(0)?;
+            let ty = match callee.kind() {
+                "simple_identifier" => self.text(callee),
+                // `Svc.init(…)`
+                "navigation_expression" => {
+                    let target = callee.child_by_field_name("target")?;
+                    let suffix = callee
+                        .child_by_field_name("suffix")
+                        .and_then(|s| s.child_by_field_name("suffix"))?;
+                    if target.kind() != "simple_identifier" || self.text(suffix) != "init"
+                    {
+                        return None;
+                    }
+                    self.text(target)
+                }
+                _ => return None,
+            };
+            ty.starts_with(|c: char| c.is_ascii_uppercase())
+                .then(|| ty.to_string())
+        };
+        let Some(type_name) = annotated.or_else(constructed) else {
+            return;
+        };
+        if var_name.is_empty() {
+            return;
+        }
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name,
+            type_name,
+            scope_byte: node.start_byte() as u32,
+            type_module: String::new(),
+        });
     }
 
     /// Value positions, when the run records reference sites: a function

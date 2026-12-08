@@ -112,7 +112,9 @@ impl<'a> SolidityWalker<'a> {
                     }
                     self.in_library.push(node.kind() == "library_declaration");
                     self.bases.push(bases);
+                    let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    self.record_state_variable_types(node, first_def);
                     self.scope.pop();
                     self.in_library.pop();
                     self.bases.pop();
@@ -164,6 +166,18 @@ impl<'a> SolidityWalker<'a> {
                 self.record_call(node);
                 self.walk_children(node);
                 return;
+            }
+            // `V1 v = new V1();`, `(V1 p, uint q) = f();`: a local of a
+            // contract, interface or library type.
+            "variable_declaration" => {
+                if let Some((var_name, type_name)) = self.declared_type(node) {
+                    self.facts.local_types.push(cgg_core::LocalType {
+                        var_name,
+                        type_name,
+                        scope_byte: node.start_byte() as u32,
+                        type_module: String::new(),
+                    });
+                }
             }
             // `using L for T;` / `using L for *;`: library `L`'s functions
             // are callable as members of `T` (of every type for `*`),
@@ -267,6 +281,38 @@ impl<'a> SolidityWalker<'a> {
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
+    }
+
+    /// A declaration's name and its user-defined type (`V1 v`, `L.T t`);
+    /// `None` for an elementary, mapping, array or function type.
+    fn declared_type(&self, node: Node) -> Option<(String, String)> {
+        let ty = node.child_by_field_name("type")?;
+        let udt = ty
+            .named_child(0)
+            .filter(|t| t.kind() == "user_defined_type")?;
+        if ty.named_child_count() != 1 {
+            return None;
+        }
+        let type_name: String = self.text(udt).split_whitespace().collect();
+        let name = self.text(node.child_by_field_name("name")?).to_string();
+        (!name.is_empty() && !type_name.is_empty()).then_some((name, type_name))
+    }
+
+    /// A contract's state variables of a user-defined type, as local types
+    /// of each of its own functions (`super::record_member_fields`), so
+    /// `token.transfer()` in a method binds through the variable's type.
+    fn record_state_variable_types(&mut self, contract: Node, first_def: usize) {
+        let Some(body) = contract.child_by_field_name("body") else {
+            return;
+        };
+        let mut c = body.walk();
+        let fields: Vec<(String, String)> = body
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "state_variable_declaration")
+            .filter_map(|n| self.declared_type(n))
+            .collect();
+        let owner = self.scope.join(".");
+        super::record_member_fields(self.facts, first_def, &owner, ".", "", &fields);
     }
 
     /// `contract C is A, B(x)`: `["A", "B"]`, as written.
