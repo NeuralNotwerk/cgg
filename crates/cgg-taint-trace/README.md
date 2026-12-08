@@ -175,19 +175,33 @@ body also marks the file incomplete; it does not prove a supported finding
 wrong.
 
 JS/TS analysis needs a callable in the supplied graph for each function
-body. A parsed definition without a matching graph callable (for example,
-an anonymous test callback absent from the graph) makes the report
+body. The callbacks cgg mints for registrars and test blocks
+(`handler_at_<line>`) count. A parsed definition without a matching graph
+callable (for example, an anonymous callback stored in a variable) makes the report
 `complete: false` with `missing_graph_callable`, once per affected file.
 No callback body or invocation is invented. Module-level statements are
 analyzed separately: a finding in the module body is attributed to
 `$toplevel`, not to one of its declared functions.
 
 Control flow is not path-sensitive, access paths are bounded to three
-segments, unknown external calls pass argument taint to their result, dynamic
-method fan-out is capped at 64 candidates, and closures, decorators and
-higher-order calls are inlined at most three levels deep. Every run's report
-repeats these in `limitations`. A clean report is not proof that no flow
-exists.
+segments (a deeper path widens to its first field), unknown external calls
+pass argument taint to their result, dynamic method fan-out is capped at 64
+candidates, and closures, decorators and higher-order calls are inlined at
+most three levels deep. Every run's report repeats these in `limitations`. A
+clean report is not proof that no flow exists.
+
+When a bounded abstraction fills, the tracer widens instead of dropping facts:
+a parameter's label set merges into "anywhere in that parameter", a
+summary's mutations and hits merge onto the root they hang from, and an
+over-deep path keeps only its first field. Widening keeps the run sound and
+lets large trees converge: without label widening, scrapy takes 81 s instead
+of 31 s and jupyterhub 49 s instead of 26 s, and both reports are lossy. The
+cost is spurious findings, chiefly through "mutated receiver" steps, where a
+tainted field makes a wider part of the object look tainted; label widening
+adds about a hundred such findings on each of those two trees. A report that
+widened says so in `stats.truncations` (`lossy: false`), and the text report
+marks those rows "findings may be spurious". Read such findings' traces before
+acting on them.
 
 The analysis engine was contributed by Vince Ovando (@cybersharkvin) as
 cgg PR #29.

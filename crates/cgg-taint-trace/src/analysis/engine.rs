@@ -2138,7 +2138,11 @@ impl Interner {
     }
 
     /// `base` with the non-empty suffix numbered as `suffix_id`, appended
-    /// and bounded. `ALL_PATH` stays itself.
+    /// and bounded. `ALL_PATH` stays itself. A path that would grow past
+    /// the bound widens to its first segment, which covers every path below
+    /// it: `.a.b.c.d.e` becomes `.a`. Widening to `ALL_PATH` instead made
+    /// one deep field taint the whole object (all of `self`), and on the
+    /// corpus nearly every finding that added was spurious.
     fn join_suffix(&mut self, base: u32, suffix_id: u32) -> u32 {
         if base == ALL_PATH {
             return ALL_PATH;
@@ -2157,7 +2161,12 @@ impl Interner {
                 self.path_widened[base as usize] = true;
                 note(Cap::PathDepth);
             }
-            return ALL_PATH;
+            let mut first = PathKey {
+                len: 1,
+                ..PathKey::default()
+            };
+            first.segments[0] = key.segments[0];
+            return self.intern_path(first);
         }
         self.intern_path(key)
     }
@@ -9694,16 +9703,19 @@ mod tests {
     }
 
     #[test]
-    fn extending_saturated_path_widens_to_anywhere() {
+    fn extending_saturated_path_widens_to_its_first_segment() {
         take_cap_events();
         let mut interner = Interner::new();
         let base_suffix = interner.suffix_id(".one.two.three.four");
         let base = interner.join_suffix(0, base_suffix);
-        let paths = interner.paths.len();
+        assert_eq!(&*interner.path_str(base), ".one.two.three.four");
         let suffix_id = interner.suffix_id(".five");
 
-        assert_eq!(interner.join_suffix(base, suffix_id), ALL_PATH);
-        assert_eq!(interner.join_suffix(base, suffix_id), ALL_PATH);
+        let widened = interner.join_suffix(base, suffix_id);
+        assert_ne!(widened, ALL_PATH);
+        assert_eq!(&*interner.path_str(widened), ".one");
+        let paths = interner.paths.len();
+        assert_eq!(interner.join_suffix(base, suffix_id), widened);
         assert_eq!(interner.paths.len(), paths);
         let events = take_cap_events();
         assert_eq!(events.counts[Cap::PathDepth as usize], 1);

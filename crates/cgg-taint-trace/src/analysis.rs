@@ -801,7 +801,7 @@ pub(crate) fn analyze(
             "cgg.taint.v1 supports Python, JavaScript and TypeScript syntax"
         },
         "control-flow reachability is not path-sensitive",
-        "access paths are bounded to three segments and widen beyond that depth",
+        "access paths are bounded to three segments; a deeper path widens to its first field",
         "unknown external calls conservatively propagate argument taint to their return",
         if report_language == "python" {
             "dynamic Python method fan-out is capped at 64 candidate methods per call site"
