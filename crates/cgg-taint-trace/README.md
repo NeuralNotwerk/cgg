@@ -68,8 +68,9 @@ the source labels a handler returns reach the client call's value
 (`received response from …`), while its parameters still never take the
 client's arguments. A linked call is still the call the rules name, so a
 source, sink or sanitizer selecting it applies either way. An external or
-stdlib result is still modeled as an unknown call carrying its arguments. An `Ffi` family is modeled only when listed
-(`kv-python`); an unknown family is reachability only.
+stdlib result is still modeled as an unknown call carrying its arguments.
+An `Ffi` family is modeled only when listed (`kv-python`); an unknown
+family is reachability only.
 
 ## Rules
 

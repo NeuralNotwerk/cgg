@@ -77,9 +77,10 @@ otherwise change the default graph.
 - **Bounded abstractions widen instead of dropping facts** (#32). A
   full label set merges into "anywhere in that parameter", a summary's
   mutations and hits merge onto their root, and a path past the depth
-  bound keeps only its first field. Widening is sound and much faster:
-  without label widening, scrapy takes 81 s instead of 31 s and the
-  report is lossy. The cost is spurious findings, chiefly through
+  bound keeps only its first field. Widening is sound and much faster.
+  With no widening at all, netbox takes 994 s instead of 426 s. Without
+  label widening alone, scrapy takes 81 s instead of 31 s and the report
+  is lossy. The cost is spurious findings, chiefly through
   "mutated receiver" steps. Widened rows say "findings may be spurious"
   in the report. The contributed version widened an over-deep path to
   the whole value; that added 133 findings on a 15-repository Python
