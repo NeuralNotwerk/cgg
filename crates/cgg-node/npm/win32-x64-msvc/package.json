@@ -1,6 +1,6 @@
 {
   "name": "cgg-callgraphgenerator-win32-x64-msvc",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "cpu": [
     "x64"
   ],

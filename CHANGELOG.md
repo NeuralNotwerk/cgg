@@ -8,6 +8,127 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.17.1] - 2026-12-09
+
+### Fixed
+
+- **The graph no longer depends on where the tree sits on disk.** Step
+  1c matched an import's path fragments as substrings of each file's
+  whole path, directories above the analysis root included, so `import
+  os` matched every file under a directory named `…/repos/…` and a
+  builtin such as `hash(…)`, `list(…)` or `set(…)` bound a project
+  method of that name. Fragments are now matched against the path inside
+  the tree (`FileFacts::tree_path`). This removes most of the Python
+  edges this release drops.
+- **The graph no longer depends on how the root is written.** `cgg ./x`,
+  `cgg x/`, `cgg ../x`, `cgg .` and an absolute path give the same
+  graph and ids. File paths kept the root as typed (`./x/…`), while
+  every consumer that joins a relative import onto a file's directory
+  normalised the result, so relative imports (TS/JS, Python, Solidity
+  bases, C `#include`, Ruby `require_relative`) failed to match under
+  some spellings. The walk now normalises the root once (never through a
+  symlink). AngularJS template entries and the `--externals`
+  `<toplevel>` node hash a root-relative path.
+- **A call through an import alias is no longer also reported as
+  external.** `from m import f as g; g()` (and TS `{ f as g }`, Rust
+  `use m::f as g`, Julia `using A: f as g`) bound `f` and also stayed in
+  the audit's `external_calls`, so `--include-external` drew a phantom
+  `<external>::g` node beside the real edge. Present since before
+  0.17.0.
+- **C family: the by-name fallback stays inside the caller's library.**
+  A bare call that no header of the include closure declares fell to a
+  global by-name match. On zig's bundled libcs, musl's sources bound
+  mingw's and glibc's `pthread_setcancelstate` and kin, and neovim's
+  `xfree` also bound a Coverity model stub. A directory holding a
+  LICENSE/COPYING/COPYRIGHT file is now its own component: the fallback
+  refuses a sibling component unless the caller's includes reach one of
+  its headers, keeps the copies nearest the caller, and is never `high`.
+- **Copies of one qualified name bind the nearest.** A path, an
+  import-anchored name or a module alias that several files carry bound
+  whichever copy was indexed last. It now binds the copy in a package
+  the caller sees, then the nearest, and refuses a tie or an over-cap
+  group. When exactly one copy is a bodiless declaration (a Kotlin
+  `expect` beside its `actual`s), that declaration is the callee.
+- **Imports written inside a block or module are scoped in more
+  languages.** JS/TS `x = require('m')` assigned to a function's local,
+  F# `open` in a nested module or one of several namespaces, Lean `open`
+  in a `section`/`namespace`, Zig function-local `@import`s, a Python
+  import in a class body, C# `using` in one of several namespaces, PHP
+  `use` under one of several namespaces, QL `import` in a `module`, Perl
+  `use` per `package`, and Clojure imports per `ns` form now bind only
+  where they are in force. `--externals` and the audit's
+  stdlib/external buckets read them the same way, and an OCaml `let open
+  M` is no longer also recorded as a file-wide module use.
+- **Starlark `load` labels are read as Bazel labels**: `//pkg:f.bzl`
+  under the workspace root, `//:f.bzl` and `:f.bzl` relative to the root
+  and the loading file's package. `//:x` and `:x` labels bound nothing.
+- **Julia `using` and `import`.** `using M` brings M's names into scope;
+  `import M: f`, `using M: f as g` and `import M.f as g` bind the names
+  listed. `using` used to bind nothing, and relative, selected and
+  aliased imports were not recorded.
+- **Scala calls through an imported type** (`import p.Util; Util.f()`)
+  bind that package's type, with certainty counted per kind (an object
+  and its companion class are one callee). Import selectors
+  (`{A => B, _}`) and backquoted segments are read under `--externals`.
+- **Typed locals in Swift and Solidity; overload sets in Apex and
+  Solidity.** Swift `let x: T`, `let x = T(…)` and `T.init(…)` and
+  Solidity `T x` locals and state variables type their receiver, so
+  `m.start()` binds `Motor.start` instead of fanning out by name. Apex
+  and Solidity overload sets are narrowed by argument count.
+- **Kotlin members after a `}` on the same line** (`class A { fun f() {}
+  fun g() {} }`) are no longer lost.
+- **Python: a receiver constructed through an import alias**
+  (`import p.m as mm; mm.Tool().work()`) narrows to that module.
+- **QL.** Types and modules named apart from their files resolve;
+  signature members are abstract, and signature predicates and classes
+  are types, not callables; module aliases of instantiations and class
+  aliases are followed; per-predicate local types are read; a call on a
+  primitive (`s.length()`) is the language's own (`ql-builtins` under
+  `--externals`, which also binds `import semmle.M` … `M::f()` to
+  `semmle`); a signature-typed receiver is never `high`.
+- **C++ namespace aliases under `--externals`** are named by their top
+  namespace (`namespace fs = std::filesystem` is `std`), and are the
+  tree's only when its own definitions open that namespace.
+
+### Changed
+
+- **Output paths for a relative root are written without `./`.** `cgg
+  ./x` prints `x/a.ts` and `cgg .` prints `a.ts`, where 0.17.0 printed
+  `./x/a.ts` and `./a.ts`. Ids were already independent of the spelling
+  and do not change; an absolute root's paths do not change.
+
+### Compatibility
+
+- **The default graph changes, because each fix removes wrong edges or
+  adds missing ones.** An A/B against 0.17.0 over all 496 corpus
+  repositories changed 208. One, zig-zig, was not compared: 0.17.0
+  exceeds the 60 s cap on it and 0.17.1 does not. Over the 495 compared:
+  34,936 edges dropped and 69,887 added (of 13.2M), 10,041 edges went
+  from `medium` to `high` and 424 from `high` to `medium`, and callables
+  went from 5,550,203 to 5,550,101 (-103 QL signature members, which are
+  types, +1 Kotlin member). `--dead-code` `high` findings are unchanged
+  (1,787). By language:
+  - **QL**: 46,387 added, 1,037 dropped (types, modules and aliases now
+    resolve).
+  - **C**: 6,695 dropped, none added (second bindings in other libraries
+    and stubs: neovim's Coverity model, zig's sibling libcs, picorv32's
+    two firmwares). **C++**: 345 edges `high` to `medium`.
+  - **Scala**: 4,025 dropped, 3,618 added, 5,152 `medium` to `high`.
+  - **Swift**: 4,412 dropped, 2,373 added, 3,325 `medium` to `high`.
+  - **Kotlin**: 4,260 dropped, 4,154 added (calls moving to an `expect`
+    declaration from one platform's `actual`).
+  - **Apex**: 3,994 dropped, 5,800 added, 1,260 `medium` to `high`.
+  - **Java** 3,464 dropped and 1,726 added, **C#** 1,580 and 1,306
+    (nearest copy), **Python** 3,392 and 1,003 (path substrings),
+    **Julia** 936 added, **Solidity** 436 and 814, **Lua** 454 and 781.
+- `--externals` attribution changes wherever a scoped import used to be
+  read file-wide; on codeql, QL types of the tree are no longer reported
+  as third-party libraries.
+
+### Performance
+
+<!-- release.sh compare-release: filled in before tagging -->
+
 ## [0.17.0] - 2026-12-08
 
 ### Added
