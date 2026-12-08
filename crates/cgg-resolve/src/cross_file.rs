@@ -691,9 +691,30 @@ fn qn_copies_near(
             return Some(all);
         }
     }
-    let near = nearest_class_copies(graph, &all, scope.caller_file)?;
-    (near.len() <= scope.fanout_cap || one_method(graph, &near, scope.fanout_cap))
-        .then_some(near)
+    // Copies distance cannot settle: when exactly one of them is a
+    // bodiless declaration (a Kotlin `expect`, an interface stub beside
+    // its platform bodies), that declaration is the one callee.
+    let declaration = || {
+        let decls: Vec<CallableId> = all
+            .iter()
+            .copied()
+            .filter(|c| {
+                graph
+                    .callables
+                    .get(c)
+                    .is_some_and(|m| m.attributes.iter().any(|a| a == "abstract"))
+            })
+            .collect();
+        (decls.len() == 1).then_some(decls)
+    };
+    let Some(near) = nearest_class_copies(graph, &all, scope.caller_file) else {
+        return declaration();
+    };
+    if near.len() <= scope.fanout_cap || one_method(graph, &near, scope.fanout_cap) {
+        Some(near)
+    } else {
+        declaration()
+    }
 }
 
 /// Java/C#: a bare name is a member of the calling class or one it

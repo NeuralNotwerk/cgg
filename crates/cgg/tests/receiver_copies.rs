@@ -293,3 +293,31 @@ fn kotlin_members_on_one_line_without_separators_are_extracted() {
         "{e:#?}"
     );
 }
+
+#[test]
+fn kotlin_expect_declaration_takes_a_call_its_platform_copies_tie_on() {
+    let e = edges(&[
+        (
+            "m/src/commonMain/kotlin/u/Console.kt",
+            "package u\nexpect object Console {\n  fun log(message: String)\n}\n",
+        ),
+        (
+            "m/src/jvmMain/kotlin/u/Console.jvm.kt",
+            "package u\nactual object Console {\n  actual fun log(message: String) {}\n}\n",
+        ),
+        (
+            "m/src/iosMain/kotlin/u/Console.ios.kt",
+            "package u\nactual object Console {\n  actual fun log(message: String) {}\n}\n",
+        ),
+        (
+            "app/src/main/kotlin/a/App.kt",
+            "package a\nimport u.Console\nclass App {\n  fun run() { Console.log(\"x\") }\n}\n",
+        ),
+    ]);
+    let hits: Vec<_> = e
+        .iter()
+        .filter(|(s, d, ..)| s.ends_with("App.run") && d.ends_with("Console.log"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{e:#?}");
+    assert!(format!("{:?}", hits[0]).contains("commonMain"), "{e:#?}");
+}
