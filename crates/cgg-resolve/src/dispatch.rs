@@ -385,6 +385,7 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                     };
                     if overrides_are_incompatible(
                         lang,
+                        &d.simple_name,
                         &d.signature_hint,
                         &p.signature_hint,
                     ) {
@@ -427,9 +428,19 @@ pub(crate) const ARITY_OVERRIDE_LANGS: &[&str] =
 /// differs only between bare names, which a type variable may be
 /// substituted to. [`ARITY_OVERRIDE_LANGS`]: the counts the two lists
 /// accept (defaults and varargs read) do not meet.
-fn overrides_are_incompatible(language: &str, child: &str, parent: &str) -> bool {
+fn overrides_are_incompatible(
+    language: &str,
+    name: &str,
+    child: &str,
+    parent: &str,
+) -> bool {
     if ARITY_OVERRIDE_LANGS.contains(&language) {
-        return crate::type_hints::arity_ranges_disjoint(child, parent);
+        // A member with no parameter list of its own (a Scala paren-less
+        // `def`, a property) has a signature whose first parenthesis is in
+        // its body; it proves nothing.
+        return names_param_list(child, name)
+            && names_param_list(parent, name)
+            && crate::type_hints::arity_ranges_disjoint(child, parent);
     }
     if language != "java" {
         return false;
@@ -447,6 +458,53 @@ fn overrides_are_incompatible(language: &str, child: &str, parent: &str) -> bool
         .iter()
         .zip(parent.iter())
         .any(|(c, p)| c.text != p.text && c.proves_distinct(p))
+}
+
+/// Whether `sig` writes `name` (its last segment) followed by a
+/// parameter list, type parameters (`<…>`, `[…]`) allowed between.
+fn names_param_list(sig: &str, name: &str) -> bool {
+    let name = name.rsplit(['.', ':']).next().unwrap_or(name);
+    if name.is_empty() {
+        return false;
+    }
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut from = 0;
+    while let Some(i) = sig[from..].find(name) {
+        let at = from + i;
+        from = at + name.len();
+        if sig[..at].chars().next_back().is_some_and(is_ident) {
+            continue;
+        }
+        let mut rest = sig[from..].trim_start();
+        if rest.starts_with(is_ident) {
+            continue;
+        }
+        for (open, close) in [('<', '>'), ('[', ']')] {
+            if rest.starts_with(open) {
+                let mut depth = 0usize;
+                let mut end = None;
+                for (j, c) in rest.char_indices() {
+                    if c == open {
+                        depth += 1;
+                    } else if c == close {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(j + c.len_utf8());
+                            break;
+                        }
+                    }
+                }
+                match end {
+                    Some(e) => rest = rest[e..].trim_start(),
+                    None => return false,
+                }
+            }
+        }
+        if rest.starts_with('(') {
+            return true;
+        }
+    }
+    false
 }
 
 /// The Scala and Dart plugins record every function as a free function,
@@ -964,6 +1022,20 @@ mod tests {
             .iter()
             .map(|e| (e.src.as_u64(), e.dst.as_u64()))
             .collect()
+    }
+
+    #[test]
+    fn a_member_without_its_own_parameter_list_is_not_arity_pruned() {
+        let parent = "protected def conf: SparkConf = new SparkConf()";
+        let child = "override def conf: SparkConf = super.conf .set(A, B.toString)";
+        assert!(!overrides_are_incompatible("scala", "conf", child, parent));
+        let parent = "def f(a: Int): Int";
+        let child = "override def f[T](a: Int, b: Int): Int";
+        assert!(overrides_are_incompatible("scala", "f", child, parent));
+        let parent = "public virtual string Name => Make(a, b);";
+        let child = "public override string Name => \"x\";";
+        assert!(!overrides_are_incompatible("csharp", "Name", child, parent));
+        assert!(!names_param_list("fun af(x: Int)", "f"));
     }
 
     #[test]
