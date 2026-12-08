@@ -457,3 +457,76 @@ fn every_registered_language_has_a_row_or_a_reason() {
         .collect();
     assert!(missing.is_empty(), "no scoped-imports row for: {missing:?}");
 }
+
+/// The audit reads a function-local import only at the sites it is
+/// visible at: the stdlib/external buckets (`import os as q` in `a`
+/// makes `q.getcwd()` stdlib in `a`, not in `b`) and the
+/// unresolved-by-module tally (`requests` in `a`, `httpx` in `b`, nothing
+/// in `c`).
+#[test]
+fn the_audit_reads_a_scoped_import_only_where_it_is_visible() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "m.py",
+        "def a():\n    import os as q\n    q.getcwd()\n\
+         def b():\n    q.getcwd()\n\
+         def c():\n    import requests\n    requests.get('u')\n\
+         def d():\n    import httpx as requests\n    requests.get('u')\n\
+         def e():\n    requests.get('u')\n",
+    );
+    let out_dir = tempfile::TempDir::new().unwrap();
+    let out = out_dir.path().join("g.json");
+    let run = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(tmp.path())
+        .args(["-t", "json", "-q", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let audit: serde_json::Value = serde_json::from_slice(
+        &fs::read(out_dir.path().join("g.json.audit.json")).unwrap(),
+    )
+    .unwrap();
+    let events = audit.as_array().unwrap();
+    let lines = |bucket: &str| -> Vec<u64> {
+        events
+            .iter()
+            .filter(|e| e["event"] == "file_analyzed")
+            .flat_map(|e| {
+                let r = if e["record"].is_object() {
+                    &e["record"]
+                } else {
+                    e
+                };
+                r[bucket].as_array().cloned().unwrap_or_default()
+            })
+            .filter(|c| c["name"] == "getcwd")
+            .map(|c| c["site_line"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(lines("stdlib_calls"), [3], "{audit}");
+    assert!(!lines("external_calls").is_empty(), "{audit}");
+    let modules: Vec<(String, u64)> = events
+        .iter()
+        .filter(|e| e["event"] == "unresolved_by_module")
+        .flat_map(|e| e["modules"].as_array().cloned().unwrap_or_default())
+        .map(|m| {
+            (
+                m["module"].as_str().unwrap().to_string(),
+                m["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    for (module, count) in [("requests", 1), ("httpx", 1)] {
+        assert!(
+            modules.contains(&(module.to_string(), count)),
+            "{module}: {modules:?}"
+        );
+    }
+}

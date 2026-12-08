@@ -68,6 +68,11 @@ pub struct ClassifyResult {
 pub struct FileAliases {
     pub import_aliases: HashMap<String, String>,
     pub from_imports: HashMap<String, String>,
+    /// Imports written inside a function or block
+    /// ([`crate::ImportRecord::scope`]): each scope's own table, innermost
+    /// (shortest span) first. They apply only to a call inside their
+    /// span, where they shadow the module-level tables above.
+    pub scoped: Vec<((u32, u32), FileAliases)>,
 }
 
 impl FileAliases {
@@ -77,16 +82,56 @@ impl FileAliases {
     /// (Python primarily; other plugins are tolerated — bogus entries
     /// just produce inert map keys).
     pub fn from_facts(facts: &FileFacts) -> Self {
-        let mut import_aliases = HashMap::new();
-        let mut from_imports = HashMap::new();
+        let mut out = Self::default();
+        let mut scoped: HashMap<(u32, u32), FileAliases> = HashMap::new();
         for imp in &facts.imports {
+            match imp.scope {
+                None => out.add(imp),
+                Some(span) => scoped.entry(span).or_default().add(imp),
+            }
+        }
+        out.scoped = scoped.into_iter().collect();
+        out.scoped
+            .sort_by_key(|((start, end), _)| (end.saturating_sub(*start), *start, *end));
+        out
+    }
+
+    /// The module a receiver name `rh` is bound to at byte `site`: an
+    /// import scoped around the site first (innermost first), then the
+    /// module-level ones.
+    pub fn import_alias(&self, rh: &str, site: u32) -> Option<&str> {
+        self.visible(site)
+            .find_map(|t| t.import_aliases.get(rh))
+            .map(String::as_str)
+    }
+
+    /// The module a bare name is `from`-imported from at byte `site`.
+    pub fn from_import(&self, name: &str, site: u32) -> Option<&str> {
+        self.visible(site)
+            .find_map(|t| t.from_imports.get(name))
+            .map(String::as_str)
+    }
+
+    /// The tables in force at `site`, innermost first.
+    fn visible(&self, site: u32) -> impl Iterator<Item = &FileAliases> {
+        self.scoped
+            .iter()
+            .filter(move |((start, end), _)| *start <= site && site < *end)
+            .map(|(_, t)| t)
+            .chain(std::iter::once(self))
+    }
+
+    fn add(&mut self, imp: &crate::ImportRecord) {
+        let import_aliases = &mut self.import_aliases;
+        let from_imports = &mut self.from_imports;
+        {
             match imp.kind.as_str() {
                 "import" => {
                     // `import a.b` → bind "a" (the head receiver) to "a.b".
                     // `import a.b as c` → bind "c" to "a.b".
                     let path = imp.path.trim();
                     if path.is_empty() {
-                        continue;
+                        return;
                     }
                     if !imp.alias.is_empty() {
                         import_aliases
@@ -100,7 +145,7 @@ impl FileAliases {
                     // `from m import X, Y as Z` → X→m, Z→m.
                     let module = imp.path.trim();
                     if module.is_empty() {
-                        continue;
+                        return;
                     }
                     for item in imp.alias.split(',') {
                         let item = item.trim();
@@ -121,11 +166,14 @@ impl FileAliases {
                 _ => {}
             }
         }
-        Self {
-            import_aliases,
-            from_imports,
-        }
     }
+}
+
+/// A file's alias tables as seen from one call site.
+#[derive(Clone, Copy)]
+struct AliasView<'a> {
+    file: &'a FileAliases,
+    site: u32,
 }
 
 /// Verdict for a single call.
@@ -152,7 +200,13 @@ pub fn classify_external(
     let modules = stdlib::stdlib_modules(language);
     let mut result = ClassifyResult::default();
     for mut call in unresolved {
-        let file_aliases = aliases.and_then(|m| m.get(&call.file));
+        let file_aliases =
+            aliases
+                .and_then(|m| m.get(&call.file))
+                .map(|file| AliasView {
+                    file,
+                    site: call.site_byte,
+                });
         match classify_one(&call, known_names, stdlib, modules, file_aliases) {
             Verdict::Unresolved => result.unresolved.push(call),
             Verdict::Stdlib => {
@@ -258,7 +312,7 @@ fn classify_one(
     known_names: &HashSet<&str>,
     stdlib: Option<&HashSet<&str>>,
     modules: &[&str],
-    aliases: Option<&FileAliases>,
+    aliases: Option<AliasView<'_>>,
 ) -> Verdict {
     if !call.receiver_hint.is_empty() {
         return classify_parts(
@@ -329,7 +383,7 @@ fn classify_parts(
     known_names: &HashSet<&str>,
     stdlib: Option<&HashSet<&str>>,
     modules: &[&str],
-    aliases: Option<&FileAliases>,
+    aliases: Option<AliasView<'_>>,
 ) -> Verdict {
     let is_self_receiver = rh == "self" || rh == "Self" || rh == "cls" || rh == "this";
 
@@ -360,7 +414,7 @@ fn classify_parts(
             // (b) Receiver hint is a local alias for a stdlib module
             //     (`import typing as t` → check `typing`).
             if let Some(a) = aliases
-                && let Some(resolved) = a.import_aliases.get(rh)
+                && let Some(resolved) = a.file.import_alias(rh, a.site)
                 && module_is_stdlib(resolved, std, modules, false)
             {
                 return Verdict::Stdlib;
@@ -384,7 +438,7 @@ fn classify_parts(
             //     positive evidence the call really is stdlib, so this
             //     rule applies even when the project also defines `name`.
             if let Some(a) = aliases
-                && let Some(source) = a.from_imports.get(name)
+                && let Some(source) = a.file.from_import(name, a.site)
                 && module_is_stdlib(source, std, modules, false)
             {
                 return Verdict::Stdlib;
@@ -405,7 +459,7 @@ fn classify_parts(
             //     edges through receivers whose type we simply couldn't
             //     infer.
             let receiver_aliases_stdlib = aliases
-                .and_then(|a| a.import_aliases.get(rh))
+                .and_then(|a| a.file.import_alias(rh, a.site))
                 .map(|resolved| module_is_stdlib(resolved, std, modules, false))
                 .unwrap_or(false);
             if receiver_aliases_stdlib || known_names.is_empty() {
@@ -551,6 +605,7 @@ mod tests {
                 .into_iter()
                 .collect(),
             from_imports: Default::default(),
+            scoped: Vec::new(),
         };
         assert_eq!(
             classify_one(
@@ -558,7 +613,10 @@ mod tests {
                 &known,
                 Some(&std),
                 &[],
-                Some(&aliases)
+                Some(AliasView {
+                    file: &aliases,
+                    site: 0
+                })
             ),
             Verdict::Stdlib
         );
@@ -569,6 +627,7 @@ mod tests {
         let std = names(&["typing"]);
         let known = names(&["TypeVar"]);
         let aliases = FileAliases {
+            scoped: Vec::new(),
             import_aliases: Default::default(),
             from_imports: [("TypeVar".to_string(), "typing".to_string())]
                 .into_iter()
@@ -580,7 +639,10 @@ mod tests {
                 &known,
                 Some(&std),
                 &[],
-                Some(&aliases)
+                Some(AliasView {
+                    file: &aliases,
+                    site: 0
+                })
             ),
             Verdict::Stdlib
         );
@@ -804,12 +866,63 @@ mod tests {
                 &known,
                 Some(&std),
                 &[],
-                Some(&aliases)
+                Some(AliasView {
+                    file: &aliases,
+                    site: 0
+                })
             ),
             Verdict::Unresolved
         );
         // Kotlin `String::class.asClassName()`: a class literal is a value.
         assert!(!module_is_stdlib("String::class", &std, &[], true));
         assert!(module_is_stdlib("String", &std, &[], true));
+    }
+
+    #[test]
+    fn scoped_imports_apply_only_inside_their_span() {
+        // `def a(): import typing as t` / `def b(): t.cast()`: `b` does
+        // not see `a`'s import; and a scoped `from os import getcwd`
+        // makes `getcwd()` stdlib only inside its function.
+        let mut f = FileFacts::new(FileId::new(0), "x.py".into(), "python");
+        f.imports.push(crate::ImportRecord {
+            kind: "import".into(),
+            path: "typing".into(),
+            alias: "t".into(),
+            site_line: 2,
+            site_byte: 10,
+            scope: Some((5, 50)),
+        });
+        f.imports.push(crate::ImportRecord {
+            kind: "from-import".into(),
+            path: "os".into(),
+            alias: "getcwd".into(),
+            site_line: 2,
+            site_byte: 60,
+            scope: Some((55, 90)),
+        });
+        let aliases = FileAliases::from_facts(&f);
+        assert!(aliases.import_aliases.is_empty() && aliases.from_imports.is_empty());
+        assert_eq!(aliases.import_alias("t", 20), Some("typing"));
+        assert_eq!(aliases.import_alias("t", 70), None);
+        assert_eq!(aliases.from_import("getcwd", 70), Some("os"));
+        assert_eq!(aliases.from_import("getcwd", 20), None);
+        let known = names(&["getcwd", "cast"]);
+        let mut map = HashMap::new();
+        map.insert(FileId::new(0), aliases);
+        let at = |name: &str, rh: &str, byte: u32| {
+            let mut c = mk_call(name, rh);
+            c.site_byte = byte;
+            c
+        };
+        let r = classify_external(
+            vec![at("getcwd", "", 70), at("getcwd", "", 20)],
+            &known,
+            "python",
+            Some(&map),
+        );
+        assert_eq!(r.stdlib.len(), 1);
+        assert_eq!(r.stdlib[0].site_byte, 70);
+        assert_eq!(r.unresolved.len(), 1);
+        assert_eq!(r.unresolved[0].site_byte, 20);
     }
 }

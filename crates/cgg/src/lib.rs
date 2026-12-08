@@ -3894,36 +3894,64 @@ fn group_unresolved_by_module(
     // Per-file lookup tables, built once. Scanning a file's import list
     // per unresolved call is O(calls x imports), which on a JavaScript
     // tree with a quarter-million unresolved calls was ~4% of the run.
+    #[derive(Default)]
     struct FileIndex {
         by_head: HashMap<String, String>,
         by_name: HashMap<String, String>,
+        /// Imports written in a function or block
+        /// (`ImportRecord::scope`): each scope's own index, innermost
+        /// first, consulted only for a call inside the span.
+        scoped: Vec<((u32, u32), FileIndex)>,
+    }
+    impl FileIndex {
+        fn add(&mut self, imp: &cgg_core::ImportRecord) {
+            let last = imp.path.rsplit(['.', '/', ':']).next().unwrap_or(&imp.path);
+            for key in [imp.alias.as_str(), imp.path.as_str(), last] {
+                if !key.is_empty() {
+                    self.by_head
+                        .entry(key.to_string())
+                        .or_insert_with(|| imp.path.clone());
+                }
+            }
+            if imp.kind == "from-import" {
+                for n in imp.alias.split(',') {
+                    let n = n.split_whitespace().next_back().unwrap_or("").trim();
+                    if !n.is_empty() {
+                        self.by_name
+                            .entry(n.to_string())
+                            .or_insert_with(|| imp.path.clone());
+                    }
+                }
+            }
+        }
+        /// The module `head` (else the bare `name`) is imported from at
+        /// byte `site`: the innermost scoped import around the site
+        /// first, then the module-level ones.
+        fn module_at(&self, head: &str, name: &str, site: u32) -> Option<&str> {
+            self.scoped
+                .iter()
+                .filter(|((start, end), _)| *start <= site && site < *end)
+                .map(|(_, t)| t)
+                .chain(std::iter::once(self))
+                .find_map(|t| t.by_head.get(head).or_else(|| t.by_name.get(name)))
+                .map(String::as_str)
+        }
     }
     let index: HashMap<FileId, FileIndex> = facts
         .iter()
         .map(|f| {
-            let mut by_head: HashMap<String, String> = HashMap::new();
-            let mut by_name: HashMap<String, String> = HashMap::new();
+            let mut idx = FileIndex::default();
+            let mut scoped: BTreeMap<(u32, u32), FileIndex> = BTreeMap::new();
             for imp in &f.imports {
-                let last = imp.path.rsplit(['.', '/', ':']).next().unwrap_or(&imp.path);
-                for key in [imp.alias.as_str(), imp.path.as_str(), last] {
-                    if !key.is_empty() {
-                        by_head
-                            .entry(key.to_string())
-                            .or_insert_with(|| imp.path.clone());
-                    }
-                }
-                if imp.kind == "from-import" {
-                    for n in imp.alias.split(',') {
-                        let n = n.split_whitespace().next_back().unwrap_or("").trim();
-                        if !n.is_empty() {
-                            by_name
-                                .entry(n.to_string())
-                                .or_insert_with(|| imp.path.clone());
-                        }
-                    }
+                match imp.scope {
+                    None => idx.add(imp),
+                    Some(span) => scoped.entry(span).or_default().add(imp),
                 }
             }
-            (f.file, FileIndex { by_head, by_name })
+            idx.scoped = scoped.into_iter().collect();
+            idx.scoped
+                .sort_by_key(|((start, end), _)| end.saturating_sub(*start));
+            (f.file, idx)
         })
         .collect();
 
@@ -3947,10 +3975,7 @@ fn group_unresolved_by_module(
                         .split(['.', ':'])
                         .find(|s| !s.is_empty())
                         .unwrap_or("");
-                    idx.by_head
-                        .get(head)
-                        .or_else(|| idx.by_name.get(&u.name))
-                        .map(String::as_str)
+                    idx.module_at(head, &u.name, u.site_byte)
                 })
                 .unwrap_or("(unattributed)");
             *counts.entry(module).or_default() += 1;
