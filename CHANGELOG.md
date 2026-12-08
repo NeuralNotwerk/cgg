@@ -118,6 +118,26 @@ otherwise change the default graph.
 - The Go vendor fix changes nothing unless `vendor/` is walked
   (`--allow-dir vendor`).
 
+### Performance
+
+Paired corpus comparison against v0.16.0 (`scripts/compare-release.py`,
+`--jobs 1`, 495 repositories, none excluded by the time budget; load
+average about 2).
+
+| | v0.16.0 | 0.16.1 | Delta |
+| --- | --- | --- | --- |
+| Total wall time | 535.3 s | 528.3 s | -1.3% |
+| Median per-repo delta | | | +0.3% |
+| Repos faster | | | 230 of 495 |
+| Repos with an unchanged graph (441) | | | -1.2% |
+| Callables | 5,499,045 | 5,499,058 | +13 |
+| Edges | 13,085,580 | 13,081,330 | -4,250 |
+
+No repository is outside the runway of max(10%, 1 s); the largest
+slowdowns are app-deerflow-langchain (5.11 s to 5.38 s) and
+app-iotsharp-cap (2.67 s to 2.93 s). The 13 new callables are Lean
+definitions under `open … in` that were dropped before.
+
 ### Contributors
 
 Thanks to @robertelee78 (Go vendored packages, #41) and @cybersharkvin
