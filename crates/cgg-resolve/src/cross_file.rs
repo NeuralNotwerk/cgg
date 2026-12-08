@@ -1892,10 +1892,17 @@ pub fn resolve(
         .collect();
     let mut files_by_lang: HashMap<&str, Vec<(FileId, String)>> = HashMap::new();
     for f in facts {
+        // Inside the tree only: a fragment (`os` of `import os`) must not
+        // match a directory the tree merely sits in (`~/repos/`).
+        let path = if f.tree_path.is_empty() {
+            f.path.to_string_lossy().to_ascii_lowercase()
+        } else {
+            f.tree_path.to_ascii_lowercase()
+        };
         files_by_lang
             .entry(f.language.as_str())
             .or_default()
-            .push((f.file, f.path.to_string_lossy().to_ascii_lowercase()));
+            .push((f.file, path));
     }
     let scoped_index: HashMap<&str, ScopedIndex> = files_by_lang
         .iter()

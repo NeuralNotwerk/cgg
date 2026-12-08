@@ -915,9 +915,15 @@ fn join_rel(dir: &str, rel: &str) -> Option<String> {
     for part in rel.split('/') {
         match part {
             "" | "." => {}
-            ".." => {
-                segs.pop()?;
-            }
+            // Climbing past a leading `..` (a root given as `../x`)
+            // keeps it; climbing past an absolute root is no path.
+            ".." => match segs.last() {
+                Some(s) if *s != ".." => {
+                    segs.pop();
+                }
+                _ if root.is_empty() => segs.push(".."),
+                _ => return None,
+            },
             p => segs.push(p),
         }
     }
@@ -2314,8 +2320,17 @@ fn normalize_js_path(p: &std::path::Path) -> std::path::PathBuf {
     for c in p.components() {
         match c {
             std::path::Component::CurDir => {}
+            // A leading `..` (a root given as `../x`) must stay: popping
+            // nothing dropped it, so the path matched no file.
             std::path::Component::ParentDir => {
-                out.pop();
+                if matches!(
+                    out.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) {
+                    out.pop();
+                } else {
+                    out.push("..");
+                }
             }
             other => out.push(other.as_os_str()),
         }

@@ -176,7 +176,7 @@ pub fn walk(cfg: &WalkConfig) -> Result<WalkOutcome> {
         .collect::<Result<_>>()?;
 
     for (root, canon) in cfg.roots.iter().zip(canonical_roots.iter()) {
-        walk_one(root, canon, cfg, &mut out)?;
+        walk_one(&walk_root(root), canon, cfg, &mut out)?;
     }
 
     // One normalization point for every path cgg reports: everything
@@ -192,6 +192,46 @@ pub fn walk(cfg: &WalkConfig) -> Result<WalkOutcome> {
     Ok(out)
 }
 
+/// The root the walker composes file paths from: `root` with `x/..`
+/// pairs folded (`/a/b/../x` walks as `/a/x`) when that names the same
+/// directory, which it does unless a folded segment is a symlink.
+///
+/// Every consumer that joins a relative import onto a file's directory
+/// folds `..` lexically, so a file path still holding `b/..` matched no
+/// import. A leading `..` (`../x`) has nothing to fold into and stays;
+/// `.` segments are dropped later, by [`portable_path`]. Callers that
+/// strip the root back off a file path (stable ids) must strip this form.
+pub fn walk_root(root: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut clean = PathBuf::new();
+    for c in root.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(clean.components().next_back(), Some(Component::Normal(_))) {
+                    clean.pop();
+                } else if !matches!(
+                    clean.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    clean.push("..");
+                }
+            }
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        clean.push(".");
+    }
+    if clean == root {
+        return clean;
+    }
+    match (fs::canonicalize(&clean), fs::canonicalize(root)) {
+        (Ok(a), Ok(b)) if a == b => clean,
+        _ => root.to_path_buf(),
+    }
+}
+
 /// The path as cgg reports it: `/`-separated on every platform.
 ///
 /// On Windows the walker yields native `\` paths, so the same tree gave
@@ -202,8 +242,18 @@ pub fn walk(cfg: &WalkConfig) -> Result<WalkOutcome> {
 /// form that does not accept `/` (std re-adds it internally for long
 /// paths). `\\?\UNC\…` and device paths are left untouched.
 ///
-/// Elsewhere this is the identity: `\` is an ordinary file-name byte on
-/// Unix and must not be rewritten.
+/// Elsewhere `\` is an ordinary file-name byte and must not be rewritten.
+///
+/// On every platform the path is also cleaned of `.` segments and doubled
+/// or trailing separators (`./x/a.ts`, `x//a.ts` and `x/./a.ts` all become
+/// `x/a.ts`); `..` is kept, since resolving it lexically is wrong through a
+/// symlink. The walker composes file paths from the root as typed, and
+/// every consumer that joins a relative import onto a file's directory
+/// normalizes the result, so `cgg ./x` gave file paths no normalized import
+/// path could ever equal: a relative import resolved to nothing and the
+/// resolver fell back to every same-named definition. Cleaning here, at the
+/// one point every reported path passes through, makes the root's spelling
+/// irrelevant to the graph.
 pub fn portable_path(path: &Path) -> PathBuf {
     if cfg!(windows) {
         match path.to_str() {
@@ -211,8 +261,30 @@ pub fn portable_path(path: &Path) -> PathBuf {
             None => path.to_path_buf(),
         }
     } else {
-        path.to_path_buf()
+        // On Unix `components()` already folds doubled, trailing and
+        // interior `.` separators; only a leading `.` survives it.
+        path.components()
+            .filter(|c| !matches!(c, std::path::Component::CurDir))
+            .collect()
     }
+}
+
+/// `s` (already `/`-separated) without `.` segments or empty ones, keeping
+/// a leading `/` or `//` (UNC). The string twin of the Unix component
+/// cleanup in [`portable_path`], so it is tested on every host.
+fn drop_cur_dirs(s: &str) -> String {
+    let lead = if s.starts_with("//") {
+        "//"
+    } else if s.starts_with('/') {
+        "/"
+    } else {
+        ""
+    };
+    let body: Vec<&str> = s
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect();
+    format!("{lead}{}", body.join("/"))
 }
 
 /// The string half of [`portable_path`] for a Windows path, kept
@@ -231,7 +303,7 @@ pub fn portable_windows_str(s: &str) -> String {
         Some(_) => return s.to_string(),
         None => s,
     };
-    s.replace('\\', "/")
+    drop_cur_dirs(&s.replace('\\', "/"))
 }
 
 fn walk_one(
@@ -508,7 +580,9 @@ mod tests {
             "C:/Users/me/repo/lib/one.sh"
         );
         assert_eq!(p(r"repo\src\main.rs"), "repo/src/main.rs");
-        assert_eq!(p(r".\src\main.rs"), "./src/main.rs");
+        assert_eq!(p(r".\src\main.rs"), "src/main.rs");
+        assert_eq!(p(r"repo\.\src\\main.rs"), "repo/src/main.rs");
+        assert_eq!(p(r"..\repo\a.rs"), "../repo/a.rs");
         assert_eq!(p("already/portable.rs"), "already/portable.rs");
         // A verbatim drive path drops its prefix: verbatim forbids `/`.
         assert_eq!(p(r"\\?\C:\repo\a.rs"), "C:/repo/a.rs");
@@ -524,6 +598,21 @@ mod tests {
     fn a_backslash_is_a_file_name_byte_on_unix() {
         let p = Path::new(r"dir/odd\name.rs");
         assert_eq!(portable_path(p), p);
+    }
+
+    #[test]
+    fn the_root_spelling_does_not_reach_the_path() {
+        for (given, want) in [
+            ("./x/a.ts", "x/a.ts"),
+            ("x/./a.ts", "x/a.ts"),
+            ("x//a.ts", "x/a.ts"),
+            ("../x/a.ts", "../x/a.ts"),
+            ("/abs/./x/a.ts", "/abs/x/a.ts"),
+            (".", ""),
+        ] {
+            assert_eq!(portable_path(Path::new(given)), Path::new(want), "{given}");
+            assert_eq!(drop_cur_dirs(given), want, "{given}");
+        }
     }
 
     fn write(dir: &Path, name: &str, body: &[u8]) {

@@ -298,6 +298,7 @@ fn roots_from_graph(graph: &Graph) -> Vec<crate::stable_ids::IdRoot> {
     vec![crate::stable_ids::IdRoot {
         display,
         prefix: String::new(),
+        name: String::new(),
     }]
 }
 

@@ -358,15 +358,20 @@ pub fn entries(
                         })
                         .map(|c| c.id)
                         .collect();
+                    let label = if t.label.is_empty() {
+                        &t.path
+                    } else {
+                        &t.label
+                    };
                     for h in hits {
                         push(
                             h,
                             TrustKind::Ui,
                             "angularjs-template",
-                            format!("{}:{} {}", t.path, b.line, b.directive),
+                            format!("{}:{} {}", label, b.line, b.directive),
                             format!(
                                 "{}:{} {}=\"{}\"",
-                                t.path, b.line, b.directive, b.expression
+                                label, b.line, b.directive, b.expression
                             ),
                         );
                     }

@@ -628,6 +628,14 @@ pub const ARG_VAR_PREFIX: &str = "=";
 pub struct FileFacts {
     pub file: FileId,
     pub path: PathBuf,
+    /// The path inside the analyzed tree, headed by the root's own
+    /// directory name (`proj/pkg/mod.py`), whatever spelling of the root
+    /// was typed and wherever the tree sits on disk. Set by the driver;
+    /// empty in facts built elsewhere, where readers fall back to
+    /// [`Self::path`]. Read where a resolver matches path *text*, so that
+    /// directories above the root cannot change the graph.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tree_path: String,
     pub language: String,
     pub definitions: Vec<DefRecord>,
     pub references: Vec<RefRecord>,
@@ -1249,6 +1257,7 @@ impl FileFacts {
         Self {
             file,
             path,
+            tree_path: String::new(),
             language: language.into(),
             definitions: Vec::new(),
             references: Vec::new(),

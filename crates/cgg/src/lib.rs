@@ -1045,6 +1045,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 // cgg was invoked. See `stable_ids::id_path`.
                 let relative_path = stable_ids::id_path(&fr.path, &id_roots);
                 let file_id = stable_ids.file(&relative_path);
+                let tree_path = stable_ids::tree_path(&fr.path, &id_roots);
 
                 // Classify test code once, from (path, language), and
                 // record it on both the graph and the audit so the
@@ -1087,6 +1088,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 if let Some(mut facts) = fr.facts {
                     // Fix the file ID (was placeholder 0 during parallel phase).
                     facts.file = file_id;
+                    facts.tree_path = tree_path;
                     // --module-scope-calls: give references outside every
                     // real definition a caller. Before the minting loop,
                     // so the module scope gets a CallableId like any
@@ -1595,7 +1597,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .iter()
         .any(|f| f.view_refs.iter().any(|v| v.kind == "ng-register"))
     {
-        angular_templates(&outcome.candidates)
+        angular_templates(&outcome.candidates, &id_roots)
     } else {
         Vec::new()
     };
@@ -2415,7 +2417,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("post::externals::branches");
         let mut report = inv.report;
         cgg_resolve::externals::fill_branches(&mut report, &graph);
-        graph = externals_graph(graph, &inv.leaves, &mut stable_ids);
+        graph = externals_graph(graph, &inv.leaves, &mut stable_ids, &id_roots);
         graph.settle_synthetic_kinds();
         externals_report = Some(report);
     }
@@ -3268,6 +3270,7 @@ fn build_known_names_of(facts: &[&FileFacts]) -> std::collections::HashSet<Strin
 /// The walked HTML files holding AngularJS bindings, in walk order.
 fn angular_templates(
     candidates: &[cgg_walk::FileCandidate],
+    id_roots: &[stable_ids::IdRoot],
 ) -> Vec<cgg_lang::angularjs::Template> {
     let _s = cgg_core::profile::span("frameworks::angular-templates");
     candidates
@@ -3283,10 +3286,12 @@ fn angular_templates(
             if !cgg_lang::angularjs::is_template_candidate(&bytes) {
                 return None;
             }
-            cgg_lang::angularjs::read_template(
+            let mut t = cgg_lang::angularjs::read_template(
                 &cand.path.to_string_lossy().replace('\\', "/"),
                 &bytes,
-            )
+            )?;
+            t.label = stable_ids::id_path(&cand.path, id_roots);
+            Some(t)
         })
         .collect()
 }
@@ -3613,6 +3618,7 @@ fn externals_graph(
     mut graph: Graph,
     leaves: &[cgg_resolve::externals::LeafSite],
     stable_ids: &mut StableIds,
+    id_roots: &[stable_ids::IdRoot],
 ) -> Graph {
     use cgg_core::ExternalKind;
     let resolver = ResolverId::new("externals");
@@ -3631,7 +3637,20 @@ fn externals_graph(
             Some(id) if graph.callables.contains_key(&id) => id,
             _ => *toplevel.entry(leaf.file).or_insert_with(|| {
                 let qn = format!("<toplevel>::{path}");
-                let id = stable_ids.callable(&lang, &path, None, &qn, "");
+                // The id from the path inside the tree, as every file's:
+                // the displayed path carries the root as typed.
+                let rel = graph
+                    .files
+                    .get(&leaf.file)
+                    .map(|f| stable_ids::id_path(&f.path, id_roots))
+                    .unwrap_or_default();
+                let id = stable_ids.callable(
+                    &lang,
+                    &rel,
+                    None,
+                    &format!("<toplevel>::{rel}"),
+                    "",
+                );
                 graph.add_callable(CallableNode {
                     id,
                     qualified_name: qn,
