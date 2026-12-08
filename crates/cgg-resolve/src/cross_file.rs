@@ -590,19 +590,54 @@ fn nearest_class_copies(
     Some(first.1)
 }
 
+/// What [`qn_copies_near`] reads of the calling file.
+struct CopyScope<'a> {
+    caller_file: FileId,
+    file_pkgs: &'a HashMap<FileId, String>,
+    direct_imports: &'a HashMap<String, Vec<String>>,
+    unqualified_prefixes: &'a [String],
+    fanout_cap: usize,
+}
+
+impl CopyScope<'_> {
+    /// Whether the calling file sees package `pkg`: its own, or one it
+    /// imports a name of or imports whole.
+    fn sees_package(&self, pkg: &str) -> bool {
+        let under = |path: &str| {
+            path == pkg
+                || path
+                    .strip_prefix(pkg)
+                    .is_some_and(|rest| rest.starts_with('.') || rest.starts_with("::"))
+        };
+        self.file_pkgs
+            .get(&self.caller_file)
+            .is_some_and(|p| p == pkg)
+            || self.unqualified_prefixes.iter().any(|p| {
+                let p = p.trim_end_matches(['*', '_']).trim_end_matches(['.', ':']);
+                p == pkg
+            })
+            || self.direct_imports.values().flatten().any(|q| under(q))
+    }
+}
+
 /// The copies of `cid`'s qualified name a path lookup means. `by_qn`
 /// keeps one callable per qualified name, the one indexed last, so an
 /// exact path (`Util.go()`) written against a class copied into several
-/// directories bound whichever copy came last. A name one file carries
-/// is `cid` itself (an overload set is expanded later); copies in several
-/// files narrow to the group nearest the caller (`nearest_class_copies`),
-/// and a tie is ambiguous (`None`).
+/// directories bound whichever copy came last.
+///
+/// A name one file carries is `cid` itself (an overload set is expanded
+/// later). Carriers in files of different packages are distinct
+/// declarations, not copies: only those whose package the caller sees
+/// (its own, or one it imports) remain, and when that settles nothing the
+/// lookup's own answer stands. Copies — one package, or none declared —
+/// narrow to the group nearest the caller (`nearest_class_copies`); a
+/// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
 fn qn_copies_near(
     graph: &Graph,
     cid: CallableId,
     multi_file_qns: &std::collections::HashSet<(String, String)>,
     by_full_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
-    caller_file: FileId,
+    scope: &CopyScope<'_>,
 ) -> Option<Vec<CallableId>> {
     let Some(n) = graph.callables.get(&cid) else {
         return Some(vec![cid]);
@@ -613,7 +648,7 @@ fn qn_copies_near(
     let Some(owner) = crate::names::full_owner_from_qn(&n.qualified_name) else {
         return Some(vec![cid]);
     };
-    let all: Vec<CallableId> = by_full_owner_method
+    let mut all: Vec<CallableId> = by_full_owner_method
         .get(&(n.language.clone(), owner.to_string(), n.simple_name.clone()))
         .map(|v| {
             v.iter()
@@ -630,7 +665,35 @@ fn qn_copies_near(
     if all.len() < 2 {
         return Some(vec![cid]);
     }
-    nearest_class_copies(graph, &all, caller_file)
+    let pkg_of = |c: &CallableId| {
+        graph
+            .callables
+            .get(c)
+            .and_then(|m| scope.file_pkgs.get(&m.file))
+            .map(String::as_str)
+            .unwrap_or("")
+    };
+    let pkgs: std::collections::BTreeSet<&str> = all.iter().map(pkg_of).collect();
+    if pkgs.len() > 1 {
+        let seen: Vec<CallableId> = all
+            .iter()
+            .copied()
+            .filter(|c| {
+                let p = pkg_of(c);
+                !p.is_empty() && scope.sees_package(p)
+            })
+            .collect();
+        if seen.is_empty() || seen.len() == all.len() {
+            return Some(vec![cid]);
+        }
+        all = seen;
+        if all.len() < 2 {
+            return Some(all);
+        }
+    }
+    let near = nearest_class_copies(graph, &all, scope.caller_file)?;
+    (near.len() <= scope.fanout_cap || one_method(graph, &near, scope.fanout_cap))
+        .then_some(near)
 }
 
 /// Java/C#: a bare name is a member of the calling class or one it
@@ -1214,6 +1277,25 @@ pub fn resolve(
     // (WS28), one callee once the call's argument count picks among it,
     // not copies of a name in several files.
     let mut qn_files: HashMap<(String, String), FileId> = HashMap::new();
+    // The package or namespace each file declares first: copies of a
+    // qualified name in files of different packages are distinct
+    // declarations (a qualified name need not carry its package), told
+    // apart by the caller's imports rather than by distance.
+    // Scala records its `package` clauses as imports of their own kind.
+    let file_pkgs: HashMap<FileId, String> = facts
+        .iter()
+        .filter_map(|f| {
+            f.packages
+                .first()
+                .or_else(|| {
+                    f.imports
+                        .iter()
+                        .rfind(|i| i.kind == "scala-package")
+                        .map(|i| &i.path)
+                })
+                .map(|p| (f.file, p.clone()))
+        })
+        .collect();
     let mut multi_file_qns: std::collections::HashSet<(String, String)> =
         std::collections::HashSet::new();
     // Functions nested in another function, in the languages whose bare
@@ -3001,6 +3083,7 @@ pub fn resolve(
                     &scala_wild,
                     &qn_collisions,
                     &multi_file_qns,
+                    &file_pkgs,
                     &overloads,
                     &unique_owners,
                     &mut refused_module,
@@ -3176,6 +3259,7 @@ pub fn resolve(
                                     &scala_wild,
                                     &qn_collisions,
                                     &multi_file_qns,
+                                    &file_pkgs,
                                     &overloads,
                                     &unique_owners,
                                     &mut m2,
@@ -3225,7 +3309,12 @@ pub fn resolve(
                     let cids = if (r.arity.is_some()
                         || matches!(
                             lang.as_str(),
-                            "swift" | "groovy" | "csharp" | "kotlin" | "typescript"
+                            "swift"
+                                | "groovy"
+                                | "csharp"
+                                | "kotlin"
+                                | "typescript"
+                                | "solidity"
                         ))
                         && crate::type_hints::OVERLOAD_ARITY_LANGS
                             .contains(&lang.as_str())
@@ -7075,6 +7164,8 @@ fn try_resolve_ref(
     qn_collisions: &std::collections::HashSet<(String, String)>,
     // Those of them carried in more than one file (not an overload set).
     multi_file_qns: &std::collections::HashSet<(String, String)>,
+    // The package or namespace each file declares first (`FileFacts::packages`).
+    file_pkgs: &HashMap<FileId, String>,
     // `(file, qualified name)` → the overload set it declares.
     overloads: &HashMap<(FileId, &str), Vec<CallableId>>,
     // Owner names one declaration site owns (see `unique_owner_names`).
@@ -7099,6 +7190,13 @@ fn try_resolve_ref(
     // (fork.5).
     fanout_rec: &mut Option<Vec<CallableId>>,
 ) -> Option<Vec<CallableId>> {
+    let copy_scope = CopyScope {
+        caller_file,
+        file_pkgs,
+        direct_imports,
+        unqualified_prefixes,
+        fanout_cap,
+    };
     let cert = CertainCtx {
         graph,
         unique_owners,
@@ -7893,7 +7991,7 @@ fn try_resolve_ref(
                     cid,
                     multi_file_qns,
                     by_full_owner_method,
-                    caller_file,
+                    &copy_scope,
                 )?;
                 *module_certain =
                     !bare_qns && qn_carries_module(lang) && cert.path(&near);
@@ -8253,7 +8351,7 @@ fn try_resolve_ref(
                     cid,
                     multi_file_qns,
                     by_full_owner_method,
-                    caller_file,
+                    &copy_scope,
                 )?;
                 *module_certain = cert.path(&near);
                 return Some(near);
@@ -8323,7 +8421,7 @@ fn try_resolve_ref(
                     cid,
                     multi_file_qns,
                     by_full_owner_method,
-                    caller_file,
+                    &copy_scope,
                 )?;
                 *module_certain = near.len() == 1 && written_path(near[0]);
                 return Some(near);
@@ -8348,7 +8446,7 @@ fn try_resolve_ref(
                         cid,
                         multi_file_qns,
                         by_full_owner_method,
-                        caller_file,
+                        &copy_scope,
                     )?;
                     *module_certain = near.len() == 1 && written_path(near[0]);
                     return Some(near);
@@ -8417,7 +8515,7 @@ fn try_resolve_ref(
                             cid,
                             multi_file_qns,
                             by_full_owner_method,
-                            caller_file,
+                            &copy_scope,
                         )?;
                         *module_certain = one_import && cert.path(&near);
                         return Some(near);

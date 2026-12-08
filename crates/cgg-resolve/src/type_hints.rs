@@ -2645,6 +2645,9 @@ pub(crate) const OVERLOAD_ARITY_LANGS: &[&str] = &[
     // Apex overloads like Java and is extracted by the Java walker, which
     // sets the arity.
     "apex",
+    // Solidity overloads too; its plugin records no argument count, so a
+    // call reaches the whole set (see `cross_file`'s expansion).
+    "solidity",
     "scala",
     "cpp",
     "csharp",

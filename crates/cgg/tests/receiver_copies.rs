@@ -195,6 +195,26 @@ fn solidity_declared_locals_and_state_variables_type_their_receiver() {
 }
 
 #[test]
+fn solidity_typed_receiver_reaches_the_whole_overload_set() {
+    let e = edges(&[(
+        "A.sol",
+        "pragma solidity ^0.8.0;\n\
+         interface IP { function f(uint a) external; function f(uint a, uint b) external; }\n\
+         contract Q { function f(uint a) external {} }\n\
+         contract W { function a(address x) public { IP p = IP(x); p.f(1); } }\n",
+    )]);
+    let to_ip = e
+        .iter()
+        .filter(|(s, d, ..)| s == "W.a" && d == "IP.f")
+        .count();
+    assert_eq!(to_ip, 2, "{e:#?}");
+    assert!(
+        !e.iter().any(|(s, d, ..)| s == "W.a" && d == "Q.f"),
+        "{e:#?}"
+    );
+}
+
+#[test]
 fn swift_constructed_and_annotated_locals_type_their_receiver() {
     let e = edges(&[
         (
