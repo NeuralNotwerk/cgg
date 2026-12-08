@@ -829,6 +829,13 @@ pub(super) enum EdgeRole {
     /// descriptor, a framework entry). Reachability only, no inferred
     /// arguments or return.
     Handoff,
+    /// A request/response channel (`Via::Dispatch` of a protocol in
+    /// `RESPONSE_PROTOCOLS`: an HTTP client request reaching a route, a
+    /// gRPC stub reaching its servicer). Like a hand-off, the client's
+    /// arguments are not the handler's parameters, but what the handler
+    /// returns is the response the client call evaluates to: the source
+    /// labels of the handler's return reach the call's value.
+    Response,
     /// A foreign leaf with no body (an external or stdlib exit node).
     /// Reachability only; the unknown call at the site keeps its
     /// conservative argument-to-result policy.
@@ -851,6 +858,21 @@ pub(super) struct EdgeEntry {
 /// in the KV language.
 const MODELED_FFI: [&str; 1] = ["kv-python"];
 
+/// Channel protocols (`frameworks::channels`, `frameworks::http`) whose
+/// client call evaluates to the handler's reply. Fire-and-forget channels
+/// (queues, events, Celery `delay`, signals) are not listed: their client
+/// call returns a receipt, never the handler's return.
+const RESPONSE_PROTOCOLS: [&str; 8] = [
+    "http",
+    "grpc",
+    "mcp",
+    "trpc",
+    "graphql",
+    "gwt-rpc",
+    "workers-rpc",
+    "aws-lambda",
+];
+
 fn edge_role(via: &Via) -> EdgeRole {
     match via {
         Via::Direct => EdgeRole::Call,
@@ -859,6 +881,9 @@ fn edge_role(via: &Via) -> EdgeRole {
         Via::Property => EdgeRole::Read,
         Via::Ffi(family) if MODELED_FFI.contains(&family.as_str()) => EdgeRole::Mapped,
         Via::Ffi(_) => EdgeRole::Mapping,
+        Via::Dispatch(protocol) if RESPONSE_PROTOCOLS.contains(&protocol.as_str()) => {
+            EdgeRole::Response
+        }
         Via::Descriptor(_) | Via::Dispatch(_) | Via::FrameworkEntry(_) => {
             EdgeRole::Handoff
         }
@@ -931,9 +956,11 @@ fn edge_claims(
         // A registration claims the registrar call it is an argument of,
         // but not an enclosing wrapper call.
         EdgeRole::Registration => !nested && call.start <= site && site < call.end,
-        EdgeRole::Handoff | EdgeRole::Boundary | EdgeRole::Mapping | EdgeRole::Read => {
-            callee.start <= site && site < callee.end
-        }
+        EdgeRole::Handoff
+        | EdgeRole::Response
+        | EdgeRole::Boundary
+        | EdgeRole::Mapping
+        | EdgeRole::Read => callee.start <= site && site < callee.end,
         EdgeRole::Call | EdgeRole::Dynamic | EdgeRole::Mapped => false,
     }
 }
@@ -1119,6 +1146,25 @@ fn call_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
     // callee span, the evaluator applies its conservative external TITO rule.
     out
 }
+/// The handlers a request/response channel edge at this call's callee
+/// reaches: their return is the call's response.
+fn response_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
+    let callee = call
+        .child_by_field_name("function")
+        .map(|node| node.start_byte()..node.end_byte())
+        .unwrap_or_else(|| call.start_byte()..call.end_byte());
+    let mut out = Vec::new();
+    for edge in edges {
+        if edge.role == EdgeRole::Response
+            && callee.contains(&(edge.site as usize))
+            && !out.contains(&edge.dst)
+        {
+            out.push(edge.dst);
+        }
+    }
+    out
+}
+
 fn augment_dynamic_edges(
     graph: &Graph,
     files: &HashMap<FileId, ParsedFile>,
@@ -1705,6 +1751,7 @@ mod tests {
             EdgeRole::Read,
             EdgeRole::Mapping,
             EdgeRole::Handoff,
+            EdgeRole::Response,
             EdgeRole::Boundary,
         ] {
             assert!(!edge_matches(role, 3, span(3), span(0)), "{role:?}");
@@ -1717,6 +1764,7 @@ mod tests {
         let call = 0..20;
         for role in [
             EdgeRole::Handoff,
+            EdgeRole::Response,
             EdgeRole::Boundary,
             EdgeRole::Mapping,
             EdgeRole::Read,
@@ -1773,7 +1821,9 @@ mod tests {
             (Via::Ffi("kv-python".into()), EdgeRole::Mapped),
             (Via::Ffi("future-unknown".into()), EdgeRole::Mapping),
             (Via::Descriptor("grpc".into()), EdgeRole::Handoff),
-            (Via::Dispatch("http".into()), EdgeRole::Handoff),
+            (Via::Dispatch("http".into()), EdgeRole::Response),
+            (Via::Dispatch("grpc".into()), EdgeRole::Response),
+            (Via::Dispatch("celery".into()), EdgeRole::Handoff),
             (Via::FrameworkEntry("flask".into()), EdgeRole::Handoff),
             (Via::External, EdgeRole::Boundary),
             (Via::Stdlib, EdgeRole::Boundary),

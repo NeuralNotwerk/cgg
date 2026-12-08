@@ -404,6 +404,84 @@ fn http_client_arguments_do_not_bind_to_route_parameters() {
     assert!(report.findings.is_empty(), "{:?}", report.findings);
 }
 
+/// A Flask service and a `requests` client of it, linked by cgg's HTTP
+/// channel edges.
+fn http_service(dir: &Path) -> cgg::Graph {
+    fs::write(
+        dir.join("server.py"),
+        "from flask import Flask\n\napp = Flask(__name__)\n\n\
+         def read_secret():\n    return open('/etc/secret').read()\n\n\
+         @app.route('/secret')\n\
+         def secret():\n    return read_secret()\n\n\
+         @app.route('/plain')\n\
+         def plain(name):\n    return name\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("client.py"),
+        "import requests\n\n\
+         def sink(value):\n    pass\n\n\
+         def pull():\n    r = requests.get('http://svc/secret')\n    sink(r)\n\n\
+         def echo(value):\n    r = requests.get('http://svc/plain', value)\n    sink(r)\n\n\
+         def leak(value):\n    requests.post('http://svc/plain', value)\n",
+    )
+    .unwrap();
+    let graph = graph_of(vec![dir.to_path_buf()]);
+    assert!(
+        graph
+            .edges
+            .iter()
+            .filter(|e| matches!(&e.via, cgg::Via::Dispatch(family) if family == "http"))
+            .count()
+            >= 2,
+        "the fixture must carry the HTTP dispatch edges it tests"
+    );
+    graph
+}
+
+#[test]
+fn an_http_response_carries_the_route_return_to_the_client() {
+    let dir = TempDir::new().unwrap();
+    let graph = http_service(dir.path());
+    let report = trace_graph(dir.path(), graph, &["read_secret$"]);
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+    let finding = &report.findings[0];
+    assert!(finding.callable.ends_with("pull"), "{finding:#?}");
+    assert!(
+        finding
+            .trace
+            .iter()
+            .any(|step| step.operation == "received response from server.secret"),
+        "{finding:#?}"
+    );
+}
+
+#[test]
+fn an_http_response_does_not_echo_the_client_arguments() {
+    // `plain` returns its parameter, but the client's argument is not that
+    // parameter: the parameter label of the handler's return stays behind.
+    let dir = TempDir::new().unwrap();
+    let graph = http_service(dir.path());
+    let report = trace_graph(dir.path(), graph, &["echo$@value"]);
+    assert!(report.findings.is_empty(), "{report:#?}");
+}
+
+#[test]
+fn a_linked_client_call_keeps_its_own_source_and_sink() {
+    // The HTTP edge claims the call, but `requests.get` is still the call a
+    // source names, and `requests.post` the call a sink names.
+    let dir = TempDir::new().unwrap();
+    let report = trace_graph(dir.path(), http_service(dir.path()), &["requests\\.get$"]);
+    assert_eq!(report.findings.len(), 2, "{report:#?}");
+    let report = trace_graph_to(
+        dir.path(),
+        http_service(dir.path()),
+        &["leak$@value"],
+        &["requests\\.post$@#1"],
+    );
+    assert_eq!(report.findings.len(), 1, "{report:#?}");
+}
+
 #[test]
 fn a_direct_call_binds_its_argument_when_the_result_is_discarded() {
     let report = analyze_fixture(

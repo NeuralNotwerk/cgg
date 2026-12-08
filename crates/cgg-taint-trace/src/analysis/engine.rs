@@ -28,7 +28,7 @@ use super::{
     MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port, SanitizerSelector, Selector,
     TaintFinding, TaintModel, TaintStep, access_key, access_root_and_suffix,
     call_targets, exact_node, first_named, flow::Kind as FlowKind, param_specs, python,
-    reference_targets, signature_specs, site_claimed, site_silent,
+    reference_targets, response_targets, signature_specs, site_claimed, site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -6877,8 +6877,14 @@ impl<'e, 'a> Frame<'e, 'a> {
         if claimed {
             callee_value.callables.clear();
         }
-        if claimed && site_silent(call, self.edges) {
-            return Value::default();
+        // A silent claim (a hand-off, mapping or read) runs no target and
+        // infers no argument-to-result flow, but the call is still the
+        // call the rules name: its sources, sinks, sanitizers and models
+        // apply, and a request/response channel returns its handler's
+        // reply.
+        let silent = claimed && site_silent(call, self.edges);
+        if silent {
+            graph_targets.clear();
         }
         let untyped_receiver = method.is_some()
             && args.receiver.as_ref().is_some_and(|receiver| {
@@ -6900,7 +6906,8 @@ impl<'e, 'a> Frame<'e, 'a> {
         }
 
         let mut entries = Vec::new();
-        if let Some(value) = self.special_call(
+        if !silent
+            && let Some(value) = self.special_call(
             &written,
             method,
             receiver_node,
@@ -6913,15 +6920,19 @@ impl<'e, 'a> Frame<'e, 'a> {
             return value;
         }
 
-        let mut plans = self.plans(
-            &written,
-            method,
-            receiver_node,
-            is_super,
-            &args,
-            &callee_value,
-            graph_targets,
-        );
+        let mut plans = if silent {
+            Vec::new()
+        } else {
+            self.plans(
+                &written,
+                method,
+                receiver_node,
+                is_super,
+                &args,
+                &callee_value,
+                graph_targets,
+            )
+        };
         if let [plan] = plans.as_mut_slice()
             && (!plan.callee.bound.is_empty() || !plan.callee.bound_keywords.is_empty())
         {
@@ -7017,6 +7028,8 @@ impl<'e, 'a> Frame<'e, 'a> {
             let mut value = Value::from_taint(args.all_taint());
             value.taint.union(&callee_value.all());
             self.apply_value_op(&value, Op::Transform(transform as u16))
+        } else if silent {
+            self.response_value(call, line)
         } else if plans.is_empty() && modeled {
             Value::default()
         } else if plans.is_empty() {
@@ -7095,6 +7108,35 @@ impl<'e, 'a> Frame<'e, 'a> {
         }
         self.resolve_entries(line, entries);
         result
+    }
+
+    /// What a request/response channel call evaluates to: the source
+    /// labels the handlers it reaches return. Their parameter labels stay
+    /// behind, because the client's arguments are not their parameters.
+    fn response_value(&mut self, call: Node<'a>, line: u32) -> Value {
+        let mut out = Taint::default();
+        for id in response_targets(call, self.edges) {
+            self.e.depend(self.unit, Dep::Summary(id));
+            let Some(summary) = self.e.summaries.borrow().get(&id).cloned() else {
+                continue;
+            };
+            let returned = summary.ret.all();
+            if !returned
+                .0
+                .iter()
+                .any(|(label, _)| matches!(label, Label::Real { .. }))
+            {
+                continue;
+            }
+            let name = self.e.qualified(id);
+            let step = self.step(line, format!("received response from {name}"));
+            for (label, witness) in &returned.0 {
+                if matches!(label, Label::Real { .. }) {
+                    out.insert_with(*label, || witness_step(witness, &step));
+                }
+            }
+        }
+        Value::from_taint(out)
     }
 
     fn apply_value_op(&self, value: &Value, op: Op) -> Value {
