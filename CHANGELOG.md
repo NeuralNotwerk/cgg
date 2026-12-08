@@ -22,7 +22,7 @@ otherwise change the default graph.
   candidate must be in the caller's import closure. Thanks to
   @cybersharkvin (#31). The grammar is tree-sitter-ql at d9d6c85,
   vendored (`crates/cgg-lang/vendor/ql`), because the crates.io 0.23.1
-  predates current QL syntax. On the 13,482 `.ql`/`.qll` files of
+  predates current QL syntax. On the 13,479 `.ql`/`.qll` files of
   github/codeql: 105,667 callables, 134,443 edges (59% `high`),
   12.1 s at `--jobs 1`, scaling linearly (2.5 s / 5.7 s / 12.1 s at
   25 / 50 / 100% of the files). No other language's graph changes.
