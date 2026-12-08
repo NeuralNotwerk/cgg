@@ -7,7 +7,7 @@ removing edges a better resolver shows were wrong, and says what changed
 under *Compatibility*. A patch release (0.x.y) fixes bugs and does not
 otherwise change the default graph.
 
-## [Unreleased]
+## [0.16.1] - 2026-12-08
 
 ### Fixed
 
@@ -72,7 +72,8 @@ otherwise change the default graph.
   a call site, and a foreign-source mapping never infers Python arguments.
   A registration inside another call's arguments claims only the registrar,
   not the enclosing call, and a chained attribute read matches only its own
-  attribute, not an enclosing field. `requests.post(url, body)` used to reach a Flask route's second
+  attribute, not an enclosing field. `requests.post(url, body)` used to
+  reach a Flask route's second
   path variable; a poisoned registrar argument used to enter the callback;
   a dynamic declaration fan-out used to run as a call.
 
@@ -86,11 +87,42 @@ otherwise change the default graph.
   test fixture is also a consistency test; release builds skip it.
 - The workspace passes clippy on Rust 1.100.
 
+### Compatibility
+
+- **The default graph changes, because each fix removes wrong edges or
+  wrong certainty.** An A/B against 0.16.0 over all 495 corpus
+  repositories (none excluded) changed 80: 26,396 edges dropped and
+  22,146 added (of 13.0M), 13,453 edges went from `high` to `medium` and
+  952 from `medium` to `high`. By language:
+  - **C/C++** (include roots): 19,087 dropped, 20,193 added, mostly calls
+    moving to the program's own copy of a vendored library (fujinet's
+    libssh/libnfs/libsmb2, zig's musl and wasi, squeezelite's opus);
+    13,233 of
+    the `high` to `medium` moves are here, where several header copies
+    match and none sits under an ancestor include root of the caller.
+  - **JavaScript** (scoped `require`): 6,304 dropped, 5,952 of them in
+    three bundled files (two `.min.js` and a vendored `ace.js`), whose
+    conflicting file-wide aliases used to
+    switch off the `not-in-imported-module` refusal.
+  - **OCaml** (`let open`, `M.(…)`): 581 dropped (another function's open
+    leaking in), 1,365 added.
+  - **Python** 289 dropped and 228 added, **Scala** 121 and 7, **Lua** 4
+    and 8, **Elixir** 8 and 2, **Rust** 2 and 2 (421 Rust edges become
+    `high` where a block `use` names one target), **Lean** 38 added
+    (definitions under `open … in`).
+- **`--dead-code`**: three new `high` findings (each a never-called
+  overload or private method that a cross-namespace inheritance edge had
+  kept alive) and two fewer (`high` findings whose base now resolves).
+  Under `--dynamic-dispatch`, about 199k cross-namespace inheritance edges
+  are removed and 6k added.
+- The Go vendor fix changes nothing unless `vendor/` is walked
+  (`--allow-dir vendor`).
+
 ### Contributors
 
 Thanks to @robertelee78 (Go vendored packages, #41) and @cybersharkvin
-(span index #38, taint roles #32, C include roots and rollup nesting
-#30, package-qualified Java hierarchy #36).
+(the span index in #38, taint roles in #32, C include roots and rollup
+nesting in #30, the package-qualified Java hierarchy in #36).
 
 ## [0.16.0] - 2026-12-04
 
