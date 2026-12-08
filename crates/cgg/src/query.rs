@@ -925,6 +925,7 @@ mod tests {
             via,
             resolver: ResolverId::new("test"),
             weight: 1,
+            uncertain: None,
         });
     }
 
