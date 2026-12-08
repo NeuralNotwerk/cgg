@@ -1412,7 +1412,11 @@ pub fn propagate_types_with_fields(
 
         // Strategy 1: parameter type annotations. A Rust parameter a
         // later `let` re-binds no longer has its declared type there.
+        // QL records its parameters as locals already read through the
+        // module parameters in scope (`P::Ap` is `Sig::Ap`), which the
+        // signature text is not: Strategy 3 reads them.
         if let Some(enc) = enclosing
+            && facts.language != "ql"
             && let Some(&ty) = deref_key
                 .as_deref()
                 .and_then(|k| type_map.get(&(enc.start_byte, k)))

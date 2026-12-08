@@ -10168,6 +10168,16 @@ select s\n",
         ],
         "full edge set"
     );
+    // `t.toString()` on a `string` is a stdlib call: no unresolved record.
+    let prim_site = use_ql_site(&tmp, "t.toString()");
+    assert!(
+        !g["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| { u["site_byte"].as_u64() == Some(prim_site) }),
+        "primitive member left an unresolved record"
+    );
     // The alias site is bound itself, not only the other `describe()`s.
     let use_ql = std::fs::read_to_string(tmp.path().join("q/Use.ql")).unwrap();
     let alias_site = use_ql.find("a.describe()").unwrap() as u64 + 2;
@@ -10204,6 +10214,84 @@ select s\n",
     assert!(
         callables.contains(&("Use::Cfg::cfgp", false)),
         "{callables:?}"
+    );
+}
+
+/// Byte of the callee name of `call` (`recv.name(`) in `q/Use.ql`.
+fn use_ql_site(tmp: &TempDir, call: &str) -> u64 {
+    let src = std::fs::read_to_string(tmp.path().join("q/Use.ql")).unwrap();
+    (src.find(call).unwrap() + call.find('.').unwrap() + 1) as u64
+}
+
+/// A receiver typed by a signature or a module parameter calls whichever
+/// instantiation is applied: an instantiation's body is never `high`.
+/// The signature's own declaration is, when it is the one candidate.
+#[test]
+fn ql_signature_typed_receivers_are_never_high() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Impl.qll",
+        b"signature module StageParam {\n  class Ap {\n    int length();\n  }\n}\n\
+module Stage<StageParam Param> {\n  import Param\n\n  int lowerBound(Ap ap) { result = ap.length() }\n}\n\
+module Stage2Param implements StageParam {\n  class Ap extends boolean {\n    int length() { this = false and result = 0 }\n  }\n}\n\
+module Make<StageParam P> {\n  int viaParam(P::Ap ap) { result = ap.length() }\n}\n",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut edges: Vec<(String, String, String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+                e["uncertain"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    edges.sort();
+    let s = |a: &str, b: &str, c: &str, d: &str| {
+        (a.to_string(), b.to_string(), c.to_string(), d.to_string())
+    };
+    assert_eq!(
+        edges,
+        vec![
+            // `P::Ap` is `StageParam::Ap`: its declaration is the callee.
+            s(
+                "Impl::Make::viaParam",
+                "Impl::StageParam::Ap::length",
+                "high",
+                ""
+            ),
+            // `Ap` is `Param::Ap` through `import Param`: the signature's
+            // declaration or an instantiation's body, never one for sure.
+            s(
+                "Impl::Stage::lowerBound",
+                "Impl::Stage2Param::Ap::length",
+                "medium",
+                "candidates"
+            ),
+            s(
+                "Impl::Stage::lowerBound",
+                "Impl::StageParam::Ap::length",
+                "medium",
+                "candidates"
+            ),
+        ]
     );
 }
 

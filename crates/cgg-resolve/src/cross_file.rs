@@ -2906,6 +2906,17 @@ pub fn resolve(
                     continue;
                 }
 
+                // QL: a member of a primitive (`s.toString()`, `s` a
+                // `string`) is built in. Intra-file already filed the site
+                // in the stdlib bucket (its receiver is a stdlib name), so
+                // no tree predicate is its callee and no record is added.
+                if lang == "ql"
+                    && !r.path_receiver
+                    && cgg_core::stdlib::stdlib_names(&lang)
+                        .is_some_and(|s| s.contains(r.receiver_hint.trim()))
+                {
+                    continue;
+                }
                 let _sp_ref = cgg_core::profile::span("xfile::resolve-ref");
                 let mut capped = 0u32;
                 let mut no_ctor = false;
@@ -7345,17 +7356,6 @@ fn try_resolve_ref(
         )
     {
         return Some(cids);
-    }
-
-    // QL: a member of a primitive (`s.toString()`, `s` a `string`) is
-    // built in; no predicate in the tree is its callee. Left unbound, the
-    // site is filed as stdlib.
-    if lang == "ql"
-        && !r.path_receiver
-        && cgg_core::stdlib::stdlib_names(lang)
-            .is_some_and(|s| s.contains(r.receiver_hint.trim()))
-    {
-        return None;
     }
 
     // Step 0: a call written through a dependency — a module, package,
