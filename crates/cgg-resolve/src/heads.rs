@@ -480,6 +480,17 @@ pub(crate) struct FileHeads {
 
 impl FileHeads {
     pub(crate) fn build(facts: &FileFacts, vocab: &WorkspaceVocab) -> Self {
+        Self::build_with(facts, &facts.imports, vocab)
+    }
+
+    /// [`Self::build`] over `imports` in place of the file's own: a view
+    /// of the file that sees only some of its imports (those visible at a
+    /// set of call sites, [`cgg_core::ImportRecord::scope`]).
+    pub(crate) fn build_with(
+        facts: &FileFacts,
+        imports: &[cgg_core::ImportRecord],
+        vocab: &WorkspaceVocab,
+    ) -> Self {
         let mut h = FileHeads {
             own_defs: facts
                 .definitions
@@ -520,7 +531,7 @@ impl FileHeads {
             };
         match lang {
             "python" => {
-                for imp in &facts.imports {
+                for imp in imports {
                     match imp.kind.as_str() {
                         "import" => {
                             // `import a.b`, `import a.b as c`, `import a, b as c`
@@ -566,7 +577,7 @@ impl FileHeads {
                 }
             }
             "javascript" | "typescript" => {
-                for imp in &facts.imports {
+                for imp in imports {
                     let spec = imp.path.trim();
                     match imp.kind.as_str() {
                         "import" if !imp.alias.trim().is_empty() => {
@@ -594,7 +605,7 @@ impl FileHeads {
             }
             "go" => {
                 let has_module = !facts.packages.is_empty();
-                for imp in facts.imports.iter().filter(|i| i.kind == "import") {
+                for imp in imports.iter().filter(|i| i.kind == "import") {
                     let path = imp.path.trim();
                     let external = !vocab.go_workspace(path, has_module);
                     let alias = imp.alias.trim();
@@ -620,7 +631,7 @@ impl FileHeads {
                         h.jvm_roots.insert(root.to_string());
                     }
                 }
-                for imp in &facts.imports {
+                for imp in imports {
                     let path = imp.path.trim();
                     if let Some(root) = path.split('.').next() {
                         h.jvm_roots.insert(root.to_string());
@@ -661,7 +672,7 @@ impl FileHeads {
                     insert_prefixes(ns, &mut h.cs_visible);
                 }
                 h.cs_visible.extend(vocab.cs_global_usings.iter().cloned());
-                for imp in &facts.imports {
+                for imp in imports {
                     if imp.kind != "using" {
                         continue;
                     }
@@ -691,7 +702,7 @@ impl FileHeads {
                 }
             }
             "scala" => {
-                for imp in &facts.imports {
+                for imp in imports {
                     let path = imp.path.trim();
                     // Only the file's own package names a package root: a
                     // Scala import can start at a value (`import
@@ -723,7 +734,7 @@ impl FileHeads {
                 }
             }
             "solidity" => {
-                for imp in facts.imports.iter().filter(|i| i.kind == "using-for") {
+                for imp in imports.iter().filter(|i| i.kind == "using-for") {
                     h.using_for.push((
                         imp.path.trim().to_string(),
                         imp.alias.trim().to_string(),
@@ -731,8 +742,7 @@ impl FileHeads {
                 }
             }
             "ql" => {
-                for imp in facts
-                    .imports
+                for imp in imports
                     .iter()
                     .filter(|i| matches!(i.kind.as_str(), "include" | "module-alias"))
                 {
@@ -762,7 +772,7 @@ impl FileHeads {
                 }
             }
             "cpp" => {
-                for imp in facts.imports.iter().filter(|i| i.kind == "namespace-alias") {
+                for imp in imports.iter().filter(|i| i.kind == "namespace-alias") {
                     h.cpp_aliases.insert(
                         imp.alias.trim().to_string(),
                         imp.path.trim().to_string(),
@@ -1142,7 +1152,7 @@ fn jvm_package_of(path: &str) -> &str {
 /// a wildcard (`a.b._`, `a.b.*`, `{_}`) and a hiding selector (`D => _`)
 /// bind nothing by name. The plugin keeps the import's text with its
 /// whitespace removed.
-fn scala_import_bindings(path: &str) -> Vec<(String, String)> {
+pub(crate) fn scala_import_bindings(path: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     // `import a.b, c.d`: several imports in one clause.
     for clause in split_top_commas(path) {
@@ -1174,7 +1184,7 @@ fn scala_import_bindings(path: &str) -> Vec<(String, String)> {
 }
 
 /// `s` split at the commas outside every `{…}`.
-fn split_top_commas(s: &str) -> Vec<&str> {
+pub(crate) fn split_top_commas(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
     for (i, c) in s.char_indices() {

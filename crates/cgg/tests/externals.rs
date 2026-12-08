@@ -928,3 +928,295 @@ fn typescript_class_fields_type_this_receivers() {
         );
     }
 }
+
+/// Imports written inside a function or block (`ImportRecord::scope`):
+/// each function's sites are attributed through the imports visible
+/// there, never through a sibling's. One row per language whose plugin
+/// scopes imports and whose externals pass reads them to attribute a
+/// call; `SCOPED_NA` names the others.
+struct ScopedRow {
+    lang: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    /// `(caller, library)`: the caller's sites are attributed to it.
+    expect: &'static [(&'static str, &'static str)],
+    /// `(caller, library)`: the caller's sites are never attributed to it.
+    forbid: &'static [(&'static str, &'static str)],
+}
+
+/// Languages with scoped imports and no scoped row above, and why.
+const SCOPED_NA: &[(&str, &str)] = &[
+    (
+        "fortran",
+        "a `use` is not read as a wildcard import for attribution, file-level or scoped",
+    ),
+    (
+        "powershell",
+        "dot-sourcing names an in-tree script; external commands are attributed by name",
+    ),
+];
+
+const SCOPED_ROWS: &[ScopedRow] = &[
+    ScopedRow {
+        lang: "python",
+        files: &[(
+            "m.py",
+            "def a():\n    import requests\n    requests.get('u')\n\
+             def b():\n    import httpx as requests\n    requests.get('u')\n\
+             def c():\n    requests.get('u')\n",
+        )],
+        expect: &[("m.a", "requests"), ("m.b", "httpx")],
+        forbid: &[
+            ("m.a", "httpx"),
+            ("m.b", "requests"),
+            ("m.c", "requests"),
+            ("m.c", "httpx"),
+        ],
+    },
+    ScopedRow {
+        lang: "rust",
+        files: &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"b2\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub fn a() { use serde_json as j; j::from_str(\"1\"); }\n\
+                 pub fn b() { use simd_json as j; j::from_str(\"1\"); }\n",
+            ),
+        ],
+        expect: &[("b2::a", "serde_json"), ("b2::b", "simd_json")],
+        forbid: &[("b2::a", "simd_json"), ("b2::b", "serde_json")],
+    },
+    ScopedRow {
+        lang: "javascript",
+        files: &[(
+            "main.js",
+            "function a() {\n  const x = require('axios');\n  x.get('u');\n}\n\
+             function b() {\n  const x = require('got');\n  x.get('u');\n}\n\
+             module.exports = { a, b };\n",
+        )],
+        expect: &[("a", "axios"), ("b", "got")],
+        forbid: &[("a", "got"), ("b", "axios")],
+    },
+    ScopedRow {
+        lang: "typescript",
+        files: &[(
+            "main.ts",
+            "export function a() {\n  const x = require('axios');\n  x.get('u');\n}\n\
+             export function b() {\n  const x = require('got');\n  x.get('u');\n}\n",
+        )],
+        expect: &[("a", "axios"), ("b", "got")],
+        forbid: &[("a", "got"), ("b", "axios")],
+    },
+    ScopedRow {
+        lang: "lua",
+        files: &[(
+            "main.lua",
+            "function a()\n  local x = require(\"cjson\")\n  x.encode({})\nend\n\
+             function b()\n  local x = require(\"dkjson\")\n  x.encode({})\nend\n",
+        )],
+        expect: &[("a", "cjson"), ("b", "dkjson")],
+        forbid: &[("a", "dkjson"), ("b", "cjson")],
+    },
+    ScopedRow {
+        lang: "ocaml",
+        files: &[(
+            "main.ml",
+            "let a () = let open Lwt in return ()\n\
+             let b () = Async.(upon ())\n",
+        )],
+        expect: &[("a", "Lwt"), ("b", "Async")],
+        forbid: &[("a", "Async"), ("b", "Lwt")],
+    },
+    ScopedRow {
+        lang: "scala",
+        files: &[(
+            "Main.scala",
+            "package r\nobject Main {\n\
+             \x20 def a(): Unit = { import cats.effect.IO._; println2(\"x\") }\n\
+             \x20 def b(): Unit = { import zio.Console._; println2(\"x\") }\n}\n",
+        )],
+        expect: &[("Main::a", "cats.effect.IO"), ("Main::b", "zio.Console._")],
+        forbid: &[("Main::a", "zio.Console._"), ("Main::b", "cats.effect.IO")],
+    },
+    ScopedRow {
+        // Selectors (`a.b.{C => D, e}`) bind each name they select.
+        lang: "scala",
+        files: &[(
+            "Sel.scala",
+            "package r\nobject Sel {\n\
+             \x20 def a(): Unit = { import org.mockito.Mockito.{mock => mk, times}; mk(1); times(1) }\n\
+             \x20 def b(): Unit = { import org.scalamock.MockFactory.{stub => mk}; mk(1) }\n}\n",
+        )],
+        expect: &[
+            ("Sel::a", "org.mockito.Mockito"),
+            ("Sel::b", "org.scalamock.MockFactory"),
+        ],
+        forbid: &[
+            ("Sel::a", "org.scalamock.MockFactory"),
+            ("Sel::b", "org.mockito.Mockito"),
+        ],
+    },
+    ScopedRow {
+        lang: "elixir",
+        files: &[(
+            "main.ex",
+            "defmodule Main do\n\
+             \x20 def a do\n    alias Jason, as: J\n    J.encode!(%{})\n  end\n\
+             \x20 def b do\n    alias Poison, as: J\n    J.encode!(%{})\n  end\nend\n",
+        )],
+        expect: &[("Main::a", "Jason"), ("Main::b", "Poison")],
+        forbid: &[("Main::a", "Poison"), ("Main::b", "Jason")],
+    },
+    ScopedRow {
+        lang: "cpp",
+        files: &[
+            (
+                "main.cpp",
+                "#include <boost/algorithm/string.hpp>\n#include <absl/strings/str_split.h>\n\
+             void a() { namespace x = boost::algorithm; x::split(); }\n\
+             void b() { namespace x = absl; x::split(); }\n\
+             namespace std { template <> struct hash<int*> {}; }\n\
+             void c() { namespace x = std::filesystem; x::create_directories(\"d\"); }\n\
+             void d() { namespace x = skia::textlayout; x::make(); }\n",
+            ),
+            ("skia/wrap.cpp", "void wrap() {}\n"),
+        ],
+        // `std` stays the standard library in a tree that opens it, and a
+        // directory named like a namespace does not make it the tree's.
+        expect: &[("a", "boost"), ("b", "absl"), ("c", "std"), ("d", "skia")],
+        forbid: &[("a", "absl"), ("b", "boost"), ("c", "boost"), ("c", "absl")],
+    },
+    ScopedRow {
+        lang: "zig",
+        files: &[(
+            "main.zig",
+            "fn a() void {\n    const x = @import(\"zap\");\n    x.start();\n}\n\
+             fn b() void {\n    const x = @import(\"httpz\");\n    x.start();\n}\n",
+        )],
+        expect: &[("a", "zap"), ("b", "httpz")],
+        forbid: &[("a", "httpz"), ("b", "zap")],
+    },
+    ScopedRow {
+        lang: "lean",
+        files: &[(
+            "Main.lean",
+            "open Mathlib in\ndef a (x : Nat) : Nat := f x\n\
+             open Batteries in\ndef b (x : Nat) : Nat := f x\n",
+        )],
+        expect: &[("a", "Mathlib"), ("b", "Batteries")],
+        forbid: &[("a", "Batteries"), ("b", "Mathlib")],
+    },
+];
+
+/// `(caller, library)` for every attributed site's caller.
+fn callers(doc: &serde_json::Value) -> Vec<(String, String)> {
+    doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| {
+            let lib = l["name"].as_str().unwrap().to_string();
+            l["callers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |c| {
+                    (
+                        c["qualified_name"].as_str().unwrap().to_string(),
+                        lib.clone(),
+                    )
+                })
+        })
+        .collect()
+}
+
+fn check_scoped(row: &ScopedRow) -> Result<(), String> {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in row.files {
+        write(tmp.path(), name, body);
+    }
+    let doc = report(tmp.path());
+    let got = callers(&doc);
+    let has = |c: &str, l: &str| got.iter().any(|(gc, gl)| gc == c && gl == l);
+    let mut errs = Vec::new();
+    for (c, l) in row.expect {
+        if !has(c, l) {
+            errs.push(format!("missing {c} -> {l}"));
+        }
+    }
+    for (c, l) in row.forbid {
+        if has(c, l) {
+            errs.push(format!(
+                "{c} attributed to {l} through an import it cannot see"
+            ));
+        }
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{}: {} — got {:?}", row.lang, errs.join("; "), got))
+    }
+}
+
+#[test]
+fn scoped_imports_attribute_only_the_sites_they_are_visible_at() {
+    let failures: Vec<String> = SCOPED_ROWS
+        .iter()
+        .filter_map(|r| check_scoped(r).err())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} languages failed:\n{}",
+        failures.len(),
+        SCOPED_ROWS.len(),
+        failures.join("\n")
+    );
+}
+
+/// The languages `crates/cgg/tests/scoped_imports.rs` has rows for: each
+/// has a scoped row here or a reason in `SCOPED_NA`.
+#[test]
+fn every_language_with_scoped_imports_has_a_scoped_row_or_a_reason() {
+    const SCOPED_LANGS: &[&str] = &[
+        "python",
+        "rust",
+        "scala",
+        "elixir",
+        "javascript",
+        "typescript",
+        "lua",
+        "ocaml",
+        "cpp",
+        "fortran",
+        "zig",
+        "powershell",
+        "lean",
+    ];
+    let src = include_str!("scoped_imports.rs");
+    for l in SCOPED_LANGS {
+        assert!(
+            src.contains(&format!("lang: \"{l}\"")),
+            "scoped_imports.rs has no row for {l}: update SCOPED_LANGS"
+        );
+    }
+    let rows = src.matches("        lang: \"").count();
+    assert_eq!(
+        rows,
+        SCOPED_LANGS.len(),
+        "scoped_imports.rs rows changed: update SCOPED_LANGS"
+    );
+    let missing: Vec<&&str> = SCOPED_LANGS
+        .iter()
+        .filter(|l| {
+            !SCOPED_ROWS.iter().any(|r| r.lang == **l)
+                && !SCOPED_NA.iter().any(|(n, _)| n == *l)
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no scoped externals row for: {missing:?}"
+    );
+}

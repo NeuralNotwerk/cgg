@@ -2838,11 +2838,16 @@ pub fn under_stdlib_root(lang: &str, module: &str) -> bool {
     })
 }
 
+/// Directories of ISO C++ technical-specification headers
+/// (`<experimental/filesystem>`, `<tr1/memory>`).
+pub const ISO_CXX_HEADER_DIRS: &[&str] = &["experimental/", "tr1/"];
+
 /// Whether a C-family header is ISO C/C++ (`Some(false)`), the OS
 /// interface (`Some(true)`), or neither (`None`).
 pub fn c_header_class(header: &str) -> Option<bool> {
     let h = header.trim().trim_matches(['<', '>', '"']);
-    if ISO_C_HEADERS.contains(&h) {
+    if ISO_C_HEADERS.contains(&h) || ISO_CXX_HEADER_DIRS.iter().any(|d| h.starts_with(d))
+    {
         return Some(false);
     }
     if SYSTEM_HEADERS.iter().any(|s| {

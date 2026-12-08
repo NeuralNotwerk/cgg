@@ -92,7 +92,13 @@ impl<'a> OcamlWalker<'a> {
             }
             "open_statement" | "open_module" => {
                 self.extract_import(node);
-                self.walk_children(node);
+                // The opened module's path is the `open` record, scoped
+                // like it: walking it would also file it as a file-wide
+                // `module-use`, opening a `let open M in e`'s `M` beyond
+                // `e`.
+                self.walk_children_except(node, |c| {
+                    matches!(c.kind(), "module_path" | "module_name")
+                });
             }
             // `M.(e)`, `M.[e]`, `M.{e}`: `M` is open in `e` only.
             "local_open_expression" => {
@@ -110,6 +116,11 @@ impl<'a> OcamlWalker<'a> {
                             site_line: (node.start_position().row as u32) + 1,
                             site_byte: node.start_byte() as u32,
                         });
+                        // `M` is the scoped `open` record, not a
+                        // file-wide `module-use`.
+                        let skip = m.id();
+                        self.walk_children_except(node, |c| c.id() == skip);
+                        return;
                     }
                 }
                 self.walk_children(node);
@@ -148,6 +159,21 @@ impl<'a> OcamlWalker<'a> {
         if c.goto_first_child() {
             loop {
                 self.walk(c.node());
+                if !c.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// [`Self::walk_children`], passing over the children `skip` names.
+    fn walk_children_except(&mut self, node: Node, skip: impl Fn(Node) -> bool) {
+        let mut c = node.walk();
+        if c.goto_first_child() {
+            loop {
+                if !skip(c.node()) {
+                    self.walk(c.node());
+                }
                 if !c.goto_next_sibling() {
                     break;
                 }
@@ -499,6 +525,34 @@ mod tests {
             .map(|i| i.path.as_str())
             .collect();
         assert_eq!(uses, ["Alcotest", "Cmdliner"], "{:?}", f.imports);
+    }
+
+    #[test]
+    fn an_opened_module_is_not_also_a_file_wide_module_use() {
+        // `let open M in e` and `M.(e)` open `M` in `e` only: the module
+        // is the scoped `open` record and nothing file-wide.
+        let f = extract(
+            "let a () = let open Lwt in return ()\nlet b () = Async.(upon ())\nopen Core\nlet c () = Fmt.pr \"x\"\n",
+        );
+        let uses: Vec<_> = f
+            .imports
+            .iter()
+            .filter(|i| i.kind == "module-use")
+            .map(|i| i.path.as_str())
+            .collect();
+        assert_eq!(uses, ["Fmt"], "{:?}", f.imports);
+        let opens: Vec<_> = f
+            .imports
+            .iter()
+            .filter(|i| i.kind == "open")
+            .map(|i| (i.path.as_str(), i.scope.is_some()))
+            .collect();
+        assert_eq!(
+            opens,
+            [("Lwt", true), ("Async", true), ("Core", false)],
+            "{:?}",
+            f.imports
+        );
     }
 
     /// WS14b: a call to the name of the non-recursive `let` it sits in
