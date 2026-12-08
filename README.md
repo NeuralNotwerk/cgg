@@ -554,7 +554,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | PHP | require_once/include | params | — | `.php` `.phtml` |
 | Objective-C | #import | — | Message expressions | `.m` `.mm` |
 | R | library(), source(), `tar_source()` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
-| Swift | import Module | params | init → Constructor | `.swift` |
+| Swift | import Module | params, `let x: T`, `let x = T(…)`, `T.init(…)` locals | init → Constructor | `.swift` |
 | Lua | require('mod') | — | Colon method syntax | `.lua` |
 | Dart | import 'file.dart' | params | — | `.dart` |
 | Scala | import pkg.Class | params | Object declarations | `.scala` `.sc` |
@@ -570,7 +570,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | Haskell | import | — | Top-level bindings | `.hs` `.lhs` |
 | OCaml | open, include | — | let/let rec, modules | `.ml` `.mli` |
 | PowerShell | Import-Module, dot-source, using | — | Cmdlets, classes, filters | `.ps1` `.psm1` `.psd1` |
-| Solidity | import "./X.sol" | — | Contracts, libraries, modifiers | `.sol` |
+| Solidity | import "./X.sol" | `T x` locals and state variables | Contracts, libraries, modifiers; overloads narrowed by argument count | `.sol` |
 | F# | open | — | let bindings, members, type defs | `.fs` `.fsi` `.fsx` |
 | Starlark | load("//path:f.bzl", …) | — | def/call/attribute; Bazel/Buck/Pants | `.bzl` `.star` `.bazel`, `BUILD`, `BUILD.bazel`, `WORKSPACE`, `BUCK` |
 | CMake | include(), add_subdirectory() | — | function()/macro()/normal commands | `.cmake`, `CMakeLists.txt` |
@@ -588,7 +588,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(7888 callables, 25975 edges, 6858 cross-file, 890ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(7890 callables, 25980 edges, 6861 cross-file, 916ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -1328,14 +1328,14 @@ gives back the content-derived form described below, which is what you
 want to diff two revisions' diagrams or line one up against `-t json`.
 
 The qualified name is deliberately *not* the id, tempting as it looks. Qualified
-names are not unique — 282 of this repo's own 7,755 callables share one with
-another callable, and 17.7% of callables corpus-wide share `(language, file,
-owner, qualified name)` because C++, C#, Java and Erlang have overloads in
+names are not unique — 282 of this repo's own 7,755 callables (0.17.0) share one
+with another callable, and 17.7% of callables corpus-wide share `(language,
+file, owner, qualified name)` because C++, C#, Java and Erlang have overloads in
 quantity — so naming the nodes would merge distinct functions and silently
 reroute their edges. It is also *larger*: this repo's own graph with each edge's
-ids replaced by the two names is 2,464,688 bytes against 1,089,052 for the hashed
-form it would replace, because a name repeated on every edge costs more than a
-short handle plus one label line.
+ids replaced by the two names is 2,464,688 bytes against 1,089,052 for the
+hashed form it would replace, because a name repeated on every edge costs more
+than a short handle plus one label line.
 
 Everything below describes the **hashed** form: what `-t json`, `-t dot`
 and `-t graphml` use by default, and what `--node-ids hash` restores for
@@ -1394,7 +1394,7 @@ cgg ./src --rollup-by module
 cgg ./src --rollup-by file --rollup 20k
 ```
 
-Measured on `cgg ./crates` (0.17.0):
+Measured on `cgg ./crates` (0.17.0; not re-measured for 0.17.1):
 
 | `--rollup-by` | Nodes | Edges | Est. tokens |
 | ------------- | ----- | ----- | ----------- |
@@ -2269,46 +2269,49 @@ below is regenerated from the same corpus by
 `./scripts/update-readme-stats.sh`. **`Time` is single-shot wall clock on
 one machine** — it is a scale cue, not a benchmark result, and it moves
 with whatever else that machine is doing.
-Measured with cgg 0.17.0 on 2026-12-08, default `--jobs`.
+Callables, edges and cross-file measured with cgg 0.17.1 on 2026-12-09;
+`Time` measured with cgg 0.17.0 on 2026-12-08, default `--jobs` (the
+0.17.1 run shared the machine with other jobs, so its times were not
+kept; the paired release comparison puts 0.17.1 at +2.0% over 0.17.0).
 
 | Project | Language | Callables | Edges | Cross-file | Time |
 | ------- | -------- | --------- | ----- | ---------- | ---- |
 | ripgrep | rust | 2,840 | 8,095 | 53% | 199ms |
-| flask | python | 391 | 278 | 37% | 37ms |
+| flask | python | 391 | 284 | 36% | 37ms |
 | express | javascript | 92 | 110 | 15% | 19ms |
 | zod | typescript | 3,654 | 14,481 | 91% | 249ms |
 | fzf | go | 1,057 | 5,374 | 49% | 167ms |
 | gson | java | 949 | 2,056 | 59% | 50ms |
-| apex-recipes | apex | 757 | 1,318 | 89% | 55ms |
-| tSQLt | sql | 182 | 161 | 83% | 16ms |
-| okio | kotlin | 3,732 | 18,692 | 89% | 185ms |
+| apex-recipes | apex | 757 | 1,480 | 84% | 55ms |
+| tSQLt | sql | 182 | 173 | 84% | 16ms |
+| okio | kotlin | 3,732 | 18,688 | 89% | 185ms |
 | jq | c | 869 | 5,520 | 67% | 83ms |
 | nlohmann/json | cpp | 1,267 | 5,043 | 56% | 141ms |
 | serilog | csharp | 782 | 1,747 | 33% | 87ms |
 | acme.sh | bash | 1,437 | 3,907 | 0% | 108ms |
 | jekyll | ruby | 909 | 1,669 | 52% | 46ms |
-| laravel | php | 13,839 | 16,875 | 47% | 544ms |
+| laravel | php | 13,839 | 16,873 | 47% | 544ms |
 | AFNetworking | objc | 286 | 160 | 3% | 48ms |
 | ggplot2 | r | 946 | 415 | 3% | 62ms |
-| Alamofire | swift | 905 | 983 | 31% | 53ms |
+| Alamofire | swift | 905 | 977 | 31% | 53ms |
 | kong | lua | 3,191 | 6,788 | 56% | 181ms |
 | flame | dart | 2,480 | 1,842 | 57% | 101ms |
-| play | scala | 3,117 | 3,142 | 32% | 319ms |
+| play | scala | 3,117 | 3,134 | 31% | 319ms |
 | terraform-vpc | hcl | 1,779 | 0 | — | 61ms |
 | http.zig | zig | 490 | 836 | 49% | 55ms |
 | gradle | groovy | 8,124 | 16,577 | 62% | 360ms |
-| Flux.jl | julia | 540 | 782 | 0% | 28ms |
-| mojolicious | perl | 1,127 | 1,895 | 38% | 90ms |
+| Flux.jl | julia | 540 | 816 | 4% | 28ms |
+| mojolicious | perl | 1,127 | 1,889 | 38% | 90ms |
 | phoenix | elixir | 1,593 | 1,534 | 24% | 63ms |
 | otp/stdlib | erlang | 17,271 | 23,264 | 22% | 256ms |
 | stdlib | fortran | 335 | 181 | 4% | 34ms |
 | ring | clojure | 243 | 245 | 17% | 15ms |
 | pandoc | haskell | 15,665 | 17,122 | 45% | 430ms |
-| dune | ocaml | 21,224 | 9,205 | 19% | 351ms |
+| dune | ocaml | 21,224 | 9,215 | 19% | 351ms |
 | PowerShellGet | powershell | 62 | 23 | 0% | 41ms |
-| openzeppelin-contracts | solidity | 3,183 | 5,541 | 43% | 96ms |
+| openzeppelin-contracts | solidity | 3,183 | 5,761 | 45% | 96ms |
 | Paket | fsharp | 1,900 | 5,389 | 45% | 208ms |
-| Batteries | lean | 2,340 | 7,473 | 59% | 139ms |
+| Batteries | lean | 2,340 | 7,441 | 59% | 139ms |
 | bazel-skylib | starlark | 93 | 44 | 0% | 10ms |
 | CMake/Modules | cmake | 946 | 865 | 9% | 367ms |
 | home-manager | nix | 1,072 | 1,140 | 29% | 128ms |
@@ -2317,7 +2320,7 @@ Measured with cgg 0.17.0 on 2026-12-08, default `--jobs`.
 | xv6 | asm | 17 | 5 | 0% | 9ms |
 | xv6 (c+asm) | c,asm | 390 | 2,334 | 82% | 42ms |
 | Carvera_Controller | kivy | 642 | 0 | — | 139ms |
-| codeql/shared/dataflow | ql | 2,051 | 2,893 | 0% | 74ms |
+| codeql/shared/dataflow | ql | 2,035 | 3,493 | 7% | 74ms |
 | smithy/protocol-tests | smithy | 827 | 1,374 | 49% | 63ms |
 | grpc-proto | proto | 269 | 314 | 28% | 13ms |
 | graphql-schema | graphql | 1,623 | 5,722 | 0% | 142ms |
@@ -2417,8 +2420,10 @@ know](#adding-a-framework-cgg-does-not-know).
   tree. Calls through values whose type cgg cannot see are counted as
   `unattributed`, which is the larger share in method-heavy languages
   without receiver typing. On the corpus the share of leaving calls named
-  is lowest in F# (~5%), Ruby (~10%), C# (~10%; Razor views add call
-  sites, mostly unattributed), Swift (~13%) and Groovy (~15%); Apex is
+  was lowest, as measured for 0.17.0, in F# (~5%), Ruby (~10%), C# (~10%;
+  Razor views add call sites, mostly unattributed), Swift (~13%) and
+  Groovy (~15%) (0.17.1 scopes F# `open` and C# `using` and types Swift
+  locals; not re-measured); Apex is
   not attributed at all (it has no import mechanism). A program or library
   name built at run time is `<dynamic>`, and
   dependency manifests are never read, so a declared-but-unused

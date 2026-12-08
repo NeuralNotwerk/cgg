@@ -110,8 +110,10 @@ says what changed under *Compatibility*.
 
 - **The default graph changes, because each fix removes wrong edges or
   adds missing ones.** An A/B against 0.17.0 over all 496 corpus
-  repositories changed 208. One, zig-zig, was not compared: 0.17.0
-  exceeds the 60 s cap on it and 0.17.1 does not. Over the 495 compared:
+  repositories changed 208 of the 495 it compared (zig-zig's 0.17.0 run
+  hit the A/B's 60 s cap under load; in the paired timing run, which
+  finishes both in about 37 s, its edges go from 278,359 to 277,692).
+  Over the 495 compared:
   34,936 edges dropped and 69,887 added (of 13.2M), 10,041 edges went
   from `medium` to `high` and 424 from `high` to `medium`, and callables
   went from 5,550,203 to 5,550,101 (-103 QL signature members, which are
@@ -136,7 +138,23 @@ says what changed under *Compatibility*.
 
 ### Performance
 
-<!-- release.sh compare-release: filled in before tagging -->
+Paired corpus comparison against v0.17.0 (`scripts/compare-release.py`,
+`--jobs 1`, 496 repositories, none excluded by the time budget; load
+average 4 to 9 from other jobs on the machine, which a paired run
+cancels).
+
+| | v0.17.0 | 0.17.1 | Delta |
+| --- | --- | --- | --- |
+| Total wall time | 561.2 s | 572.5 s | +2.0% |
+| Median per-repo delta | | | +1.7% |
+| Repos faster | | | 187 of 496 |
+| Repos with an unchanged graph (262) | | | +2.0% |
+| Callables | 5,911,553 | 5,911,451 | -102 |
+| Edges | 13,556,217 | 13,590,444 | +34,227 |
+
+No repository is outside the runway of max(10%, 1 s); the largest
+absolute slowdowns are zig-zig (36.7 s to 37.5 s) and ql-codeql (19.0 s
+to 19.7 s).
 
 ## [0.17.0] - 2026-12-08
 
