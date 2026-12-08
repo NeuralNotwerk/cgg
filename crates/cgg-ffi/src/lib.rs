@@ -596,6 +596,47 @@ mod tests {
         }
     }
 
+    /// The JSON rendering carries each uncertain edge's cause, as the CLI
+    /// and the Python and Node modules do, and never one on a `high` edge.
+    #[test]
+    fn json_carries_the_cause_of_an_uncertain_edge() {
+        let dir = std::env::temp_dir()
+            .join(format!("cgg-ffi-uncertain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, body) in [
+            ("a.py", "class Service:\n    def run(self):\n        pass\n"),
+            ("b.py", "class Service:\n    def run(self):\n        pass\n"),
+            ("c.py", "def main():\n    Service.run()\n"),
+        ] {
+            std::fs::write(dir.join(name), body).unwrap();
+        }
+        let opts =
+            serde_json::json!({ "paths": [dir], "no_entry_nodes": true }).to_string();
+        let (g, err) = analyze(&opts);
+        assert!(!g.is_null(), "analyze failed: {err:?}");
+        let f = CString::new("json").unwrap();
+        let mut err = ptr::null_mut();
+        let doc: serde_json::Value = serde_json::from_str(&take(unsafe {
+            cgg_graph_render(g, f.as_ptr(), &mut err)
+        }))
+        .unwrap();
+        unsafe { cgg_graph_free(g) };
+        std::fs::remove_dir_all(&dir).ok();
+        let edges = doc["edges"].as_array().unwrap();
+        assert!(
+            edges
+                .iter()
+                .any(|e| e["confidence"] == "medium" && e["uncertain"] == "candidates"),
+            "{edges:?}"
+        );
+        assert!(
+            edges
+                .iter()
+                .all(|e| e["confidence"] != "high" || e.get("uncertain").is_none()),
+            "{edges:?}"
+        );
+    }
+
     /// Handles are immutable and shareable; the CLI's own guarantee is
     /// that output does not depend on how the work was scheduled.
     #[test]

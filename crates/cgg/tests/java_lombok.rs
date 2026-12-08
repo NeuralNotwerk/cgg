@@ -378,6 +378,54 @@ fn delegate_fields_expand_into_members() {
     );
 }
 
+/// A delegate method the field's type overloads at the same arity is
+/// forwarded to each overload at `medium`, and the edge says why.
+#[test]
+fn delegate_to_same_arity_overloads_names_its_cause() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/com/ex/Store.java",
+        "package com.ex;\npublic class Store {\n  public void put(String k) { }\n  public void put(int k) { }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/com/ex/Cache.java",
+        "package com.ex;\nimport lombok.experimental.Delegate;\n\
+         public class Cache {\n  @Delegate private final Store store = null;\n}\n",
+    );
+    let g = graph(tmp.path());
+    let cs = callables(&g);
+    let qn = |id: &Value| {
+        cs.iter()
+            .find(|c| c["id"] == *id)
+            .and_then(|c| c["qualified_name"].as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let forwards: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            qn(&e["src"]) == "com.ex.Cache.put" && qn(&e["dst"]) == "com.ex.Store.put"
+        })
+        .map(|e| {
+            (
+                e["confidence"].as_str().unwrap_or("").to_string(),
+                e["uncertain"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    assert!(!forwards.is_empty(), "no forwarding edge");
+    assert!(
+        forwards
+            .iter()
+            .all(|(c, u)| c == "medium" && u == "overloads"),
+        "{forwards:?}"
+    );
+}
+
 /// A delegate type with more methods than the field has bytes still
 /// gives the class every one of them.
 #[test]

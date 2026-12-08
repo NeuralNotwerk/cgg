@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
+use cgg_core::graph::{CallEdge, Confidence, Graph, Uncertainty, Via};
 use cgg_core::ids::{CallableId, ResolverId};
 
 /// Top-level parameters in a signature's first parameter list, if any.
@@ -70,6 +70,16 @@ pub fn delegate_edges(graph: &Graph) -> Vec<CallEdge> {
         } else {
             Confidence::Medium
         };
+        // Several members of one qualified name: one class's overloads
+        // the arity does not narrow, or copies of the class.
+        let uncertain = (confidence != Confidence::High).then(|| {
+            let file = |id: &CallableId| graph.callables.get(id).map(|n| n.file);
+            if same.iter().all(|id| file(id) == file(&same[0])) {
+                Uncertainty::Overloads
+            } else {
+                Uncertainty::Candidates
+            }
+        });
         for dst in same {
             out.push(CallEdge {
                 src: c.id,
@@ -80,7 +90,7 @@ pub fn delegate_edges(graph: &Graph) -> Vec<CallEdge> {
                 via: Via::Direct,
                 resolver: resolver.clone(),
                 weight: 1,
-                uncertain: None,
+                uncertain,
             });
         }
     }
