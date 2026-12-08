@@ -31,6 +31,47 @@ otherwise change the default graph.
   so. Exposed as `path_from`/`path_to` (Python, `RunOptions` JSON) and
   `pathFrom`/`pathTo` (Node). Opt-in: the default graph is unchanged.
 
+- **`uncertain` on edges below `high`** (`-t json`, the C ABI's JSON,
+  `Edge.uncertain` in the Python and Node modules): why an edge is not
+  certain — `guessed-type` (the receiver's type was inferred),
+  `candidates` (one of several callables of the name), `overloads` (one
+  of an overload set the arguments do not narrow), `preprocessor` (one
+  `#if` alternative), `name-only` (bound by name alone), `shared-include`
+  (through an include several files could satisfy), `out-of-scope` (a
+  nested function called from outside it) or `unreachable` (the site
+  never runs). Every `medium`/`low` edge the cross-file, intra-file, FFI,
+  Lombok-delegate, property and Rails-helper resolvers make carries one,
+  in every language; edges whose `via` already says how they were
+  inferred (framework entries, dispatch, descriptors, references,
+  dynamic fan-out, externals) carry none. `--why-live` prints each hop's
+  cause, and `--rollup` keeps a cause only when every folded edge agrees.
+  Mermaid, dot and GraphML output is unchanged. Contributed by
+  @cybersharkvin (#30).
+
+### Fixed
+
+- **Rust: a std enum variant's binding has its std type.**
+  `Component::Prefix(p)`, `IpAddr::V4(a)`, `Entry::Occupied(mut e)` and
+  the other std variants whose payload is one fixed std type bind their
+  identifier in `let`, `if let` and `match` patterns, so `p.kind()` is a
+  std call instead of a by-name guess among the project's `kind`
+  methods. The binding types only where its pattern is in scope. Over
+  every Rust repository in the corpus this removes 9 wrong `medium`
+  edges (codeql's `prefix.kind()` bound to its `AstNode::kind` impls)
+  and changes nothing else. Contributed by @cybersharkvin (#30).
+
+### Compatibility
+
+- **Graph JSON edges may carry `uncertain`.** The schema stays
+  `cgg.graph.v2`; the field is absent when there is no cause, so a graph
+  without one serializes as before, and readers that ignore unknown keys
+  are unaffected. Over the corpus, JSON output grows 1.8% in total
+  (median 1.0% per repository, at most 8.0%). The absence of `uncertain`
+  does not mean an edge is certain: filter on `confidence`. A cause
+  value this version does not know, written by a newer cgg, reads back
+  as `unknown` (`--from-graph`, `cgg::Graph`, `cgg-taint-trace`, the
+  Python and Node modules) rather than failing the document.
+
 ## [0.16.1] - 2026-12-08
 
 ### Fixed
