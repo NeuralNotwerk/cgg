@@ -173,7 +173,9 @@ else
     esac
 fi
 
-if have cargo-deny; then
+# `cargo` finds `cargo-deny` in ~/.cargo/bin even when that directory is
+# not on PATH, so ask cargo rather than the shell.
+if have cargo-deny || cargo deny --version >/dev/null 2>&1; then
     gate "cargo-deny" cargo deny check
 else
     warn "cargo-deny not installed — licence and advisory audit skipped
