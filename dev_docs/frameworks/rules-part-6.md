@@ -10,12 +10,17 @@ pair by pair, in two steps:
   added, of which the three GWT rows (`gwt`, `gwt-uibinder`, `gwt-rpc`)
   are already in [`rules-part-4.md`](rules-part-4.md); 13 pairs changed.
   Line numbers in this section are those of the `v0.15.0` file.
-- **Since 0.15.0** (`main` at f8b235bb, unreleased) against 0.15.0.
+- **Since 0.15.0** (`main` at f8b235bb) against 0.15.0.
   `SPECS` holds 900 `RuleSpec`s with 685 distinct ids over 39 languages.
   31 pairs were added and 17 changed. Line numbers are those of that
-  commit.
+  commit (released as 0.15.1 with the two changes below).
+- **0.15.1 through 0.17.0** (`v0.17.0`, 3f20d070) against f8b235bb.
+  `SPECS` holds 901 `RuleSpec`s with 686 distinct ids over 39
+  languages. 1 pair was added (0.16.0) and 2 changed (0.15.1); 0.16.1
+  and 0.17.0 changed no `RuleSpec` (QL, new in 0.17.0, has no rule).
+  Line numbers are those of `v0.17.0`.
 
-No pair was removed in either step. Parts 1–5 still describe every other
+No pair was removed in any step. Parts 1–5 still describe every other
 row; the rows of parts 1, 3 and 4 that said "cgg has no entry rules"
 for a rule that has them now (`tornado`, `starlette`, `koa`,
 `socket-io`, `trpc`, `ktor`, `graphql-yoga`, `apollo-server`,
@@ -135,7 +140,26 @@ version is "verified" only where
   `context`, `formatError`, `dataSources`, other object types).
   Detected on an app at `@apollo/server` 5.
 
-## Since 0.15.0
+## 0.15.1 through 0.17.0
+
+### Added rows in 0.16.0
+
+| rule id | language | kind | node | triggers | detection-only or enumerating | benchmark app(s) | gap text |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `nestjs-middleware` (rules.rs:3335) | typescript | Network | true | **imports:** `@nestjs/common`, `@nestjs/core`<br>**calls (registrars):** `consumer.apply`<br>**base types:** `NestMiddleware`, `CanActivate`, `NestInterceptor`, `PipeTransform`, `ExceptionFilter`<br>**methods:** `use`, `canActivate`, `intercept`, `transform`, `catch` | enumerating | `app-ghostfolio-nestjs`, `app-immich-nestjs` | — |
+
+### Changed rows in 0.15.1
+
+The changed fields name the values added (+) and removed (−). The rows
+for the same pairs under "Changed rows since 0.15.0" below show the
+f8b235bb values.
+
+| rule id | language | kind | node | triggers (current) | detection-only or enumerating | changed fields | gap text (current) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `azure-functions` (rules.rs:10197) | javascript | Network | true | **imports:** `@azure/functions`, `durable-functions`<br>**calls (registrars):** `app.activity`, `app.orchestration`, `app.entity`, `http`, `timer`, `storageBlob`, `storageQueue`, `serviceBusQueue`, `serviceBusTopic`, `eventHub`, `eventGrid`, `cosmosDB`<br>**side tables:** `CHANNEL_SERVERS` | enumerating | registrars (+`app.activity`, `app.orchestration`, `app.entity`; −`activity`, `orchestration`, `entity`) | cgg binds the `handler` property passed to the v4 model's app.http/app.timer/etc. Every entry reports `network`, though the registrar names the real trigger. The v3 model — `module.exports = async function (context, req)` with a sibling function.json — carries no registration call and is invisible. |
+| `azure-functions` (rules.rs:10233) | typescript | Network | true | **imports:** `@azure/functions`, `durable-functions`<br>**calls (registrars):** `app.activity`, `app.orchestration`, `app.entity`, `http`, `timer`, `storageBlob`, `storageQueue`, `serviceBusQueue`, `serviceBusTopic`, `eventHub`, `eventGrid`, `cosmosDB`<br>**side tables:** `CHANNEL_SERVERS` | enumerating | registrars (+`app.activity`, `app.orchestration`, `app.entity`; −`activity`, `orchestration`, `entity`) | cgg binds the `handler` property passed to the v4 model's app.http/app.timer/etc. Every entry reports `network`, though the registrar names the real trigger. The v3 model, with a sibling function.json, is invisible. |
+
+## Since 0.15.0, through f8b235bb
 
 ### Added rows since 0.15.0
 

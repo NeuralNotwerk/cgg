@@ -65,7 +65,7 @@ touches X, verify Y."
 | A CLI flag that changes the graph | It is routed into `RunOptions` (`crates/cgg/src/options.rs`) **and** exposed as a `cgg-py` keyword argument, with the stub in `crates/cgg-py/python/cgg/_cgg.pyi` updated. `From<&Cli>` destructures with no `..` rest, so the compiler catches the first half; `docs-check.py` check 8 catches the second, unless you list the field in its `PY_DEFERRED_OPTIONS` with a reason. |
 | `crates/cgg/src/lib.rs` public API (`analyze`, `RunOptions`, `RunOutcome`, `Emission`) | `crates/cgg-py/src/lib.rs` still compiles and the parity test in `crates/cgg-py/tests/test_analyze.py` still passes. `CLAUDE.md`'s **cgg (library + binary)** bullet matches. |
 | Anything under `crates/cgg-py/` | `README.md`'s "## Python" section and `crates/cgg-py/README.md` agree, and every measured number in them was re-measured, not carried over. |
-| `LanguagePlugin::extract` signature or `ExtractCtx` | All 46 plugins updated; `CLAUDE.md`'s "Adding a new language" step 2 matches. No new process-global — that is the bug `ExtractCtx` exists to prevent. |
+| `LanguagePlugin::extract` signature or `ExtractCtx` | All 49 plugins updated; `CLAUDE.md`'s "Adding a new language" step 2 matches. No new process-global — that is the bug `ExtractCtx` exists to prevent. |
 | A `Box::leak` / `.leak()` / `mem::forget` anywhere in the pipeline crates | It is in `ALLOWED_LEAKS` in `scripts/docs-check.py` **with a reason that does not depend on the process exiting**. `cgg::analyze` runs in a loop from the library, cgg-py and cgg-ffi. Check 9 fails otherwise. |
 | Anything that writes to stdout/stderr | It is an `Emission` on the transcript (`crates/cgg/src/outcome.rs`), in the right position, with the right `-q` gating. `crates/cgg/tests/cli_surface.rs` asserts on both streams; add a case if the position is new. |
 
@@ -78,14 +78,14 @@ assert a count or a flag from memory.
 # Real CLI surface — the source of truth
 ./target/release/cgg --help
 
-# Count language plugins actually registered (46 at time of writing).
+# Count language plugins actually registered (49 at time of writing).
 # NB: the calls read `reg.register(...)`, so a `plugin.register` grep
 # silently returns zero and "proves" nothing changed.
 grep -c 'register(' crates/cgg-lang/src/plugins.rs
 
 # Benchmark corpus size — parse the array, don't count quoted lines.
 # `grep -c '^    "' scripts/benchmark.sh` counts APPS and everything
-# else too (327), not the 47 REPOS entries.
+# else too (555), not the 50 REPOS entries.
 python3 -c 'import re;t=open("scripts/benchmark.sh").read();m=re.search(r"REPOS=\(\s*\n(.*?)\n\)",t,re.S);print(sum(1 for l in m.group(1).splitlines() if l.strip().startswith(chr(34))))'
 
 # Every consistency invariant at once — the cheapest gate there is

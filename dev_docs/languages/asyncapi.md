@@ -1,10 +1,12 @@
 # asyncapi
 
+> Re-checked against 0.17.0 (2026-12-08): the plugin and `structured.rs` are unchanged; AsyncAPI is NA for the 0.16.1 scoped imports, and cross-file edges now carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): the plugin and `structured.rs` are unchanged since 0.5.0 and every gap still holds; an AWS SSM document is now claimed by `content:ssm`, OpenAPI (not AsyncAPI) joined the descriptor linker in 0.14.0, and detection, descriptor, README and benchmark citations are refreshed.
 >
 > Revised 2026-11-25 against cgg 0.13.3: re-verified the detection, `$ref` and resolution gaps by fixture (all still hold), added the `--externals` `$ref` inventory and stdlib-table entry (0.12.0), and refreshed `detect.rs`, `cross_file.rs` and README citations. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The AsyncAPI plugin (`AsyncApiPlugin`, `crates/cgg-lang/src/plugins/asyncapi.rs`, 170 lines, registered at `crates/cgg-lang/src/plugins.rs:168`) is one of the five interface/descriptor languages. It maps an event/message API document onto the call-graph model: every named channel, operation (AsyncAPI 3), component message, component schema and component parameter becomes a callable node, and every `$ref` pointer becomes a reference from the shape that contains it to the shape the pointer's last segment names. It has no grammar of its own. It parses with the published `tree-sitter-yaml` crate (`tree_sitter_yaml::LANGUAGE`, `asyncapi.rs:36-38`), which also reads JSON because JSON is flow-style YAML. All tree walking lives in the shared helper module `crates/cgg-lang/src/plugins/structured.rs`, which the OpenAPI plugin uses too. The `LanguagePlugin` trait has no `resolver_kind` (grep finds none in `crates/`). Resolution is generic: byte-span containment in `intra_file`, then a global match on simple name in `cross_file` that allows at most 4 candidates (`crates/cgg-resolve/src/cross_file.rs:5930-5941`). Version tested: cgg 0.11.0 (`target/release/cgg`). All fixtures are under `<scratch>/parity/asyncapi/`.
+The AsyncAPI plugin (`AsyncApiPlugin`, `crates/cgg-lang/src/plugins/asyncapi.rs`, 170 lines, registered at `crates/cgg-lang/src/plugins.rs:310`) is one of the five interface/descriptor languages. It maps an event/message API document onto the call-graph model: every named channel, operation (AsyncAPI 3), component message, component schema and component parameter becomes a callable node, and every `$ref` pointer becomes a reference from the shape that contains it to the shape the pointer's last segment names. It has no grammar of its own. It parses with the published `tree-sitter-yaml` crate (`tree_sitter_yaml::LANGUAGE`, `asyncapi.rs:36-38`), which also reads JSON because JSON is flow-style YAML. All tree walking lives in the shared helper module `crates/cgg-lang/src/plugins/structured.rs`, which the OpenAPI plugin uses too. The `LanguagePlugin` trait has no `resolver_kind` (grep finds none in `crates/`). Resolution is generic: byte-span containment in `intra_file`, then a global match on simple name in `cross_file` that allows at most 4 candidates (`crates/cgg-resolve/src/cross_file.rs:7018-7029`). Version tested: cgg 0.11.0 (`target/release/cgg`). All fixtures are under `<scratch>/parity/asyncapi/`.
 
 ## 01. Detection & parsing
 
@@ -18,13 +20,13 @@ Supported:
   info: {title: x}
   ```
 
-  Evidence: test `detect.rs::asyncapi_detects_by_content` (`detect.rs:~1115` at 0.15.1), test `ordinary_yaml_json_stays_unknown` (`detect.rs:1067`), and fixture `detect/plain.yaml`, which was skipped as `unknown-extension`.
+  Evidence: test `detect.rs::asyncapi_detects_by_content` (`detect.rs:~1115` at 0.15.1), test `ordinary_yaml_json_stays_unknown` (`detect.rs:1130`), and fixture `detect/plain.yaml`, which was skipped as `unknown-extension`.
 - **Two matchers** (`sniff_descriptor_head`, `detect.rs:254-295` at 0.15.1; logic unchanged). The first matches a line-leading `key:`, quoted or not, in the first 64 lines (YAML and pretty-printed JSON). The second matches a quoted `"asyncapi"` in the first 2048 bytes of a document that starts with `{` (minified JSON). That 2048-byte window is cut back to a char boundary (test `a_non_ascii_json_head_does_not_panic`). In fixture `json/min.json`, minified JSON with `asyncapi` as the second key was detected.
 - **A leading comment is fine.** Fixture `v2/api.yml` starts with `# comment first` and was detected.
 - **Shebangs: none** (`asyncapi.rs:33-35`). The shebang rule runs before content sniffing (`detect.rs:62-74`).
-- **Parsing.** One grammar, `tree-sitter-yaml`, for both YAML and JSON. There is no `ts_language_for` override, so the trait default applies (`lib.rs:322`). `structured::unwrap` (`structured.rs:18-34`) looks through `flow_node`/`block_node` and skips `anchor`/`tag`/`comment`. Block and flow mappings and pairs are both handled (`structured.rs:50-56`). In fixture `json/api.json`, JSON gave the same defs and edges as YAML.
-- **Depth guard.** The generic `MAX_TREE_DEPTH = 4000` (`crates/cgg/src/lib.rs:155`, checked at `lib.rs:451`) applies. CHANGELOG (around line 2547) lists "the YAML/JSON descriptor languages" among those that overflowed the stack before 0.8.5. A deeper file is skipped as `TooDeep`.
-- **Long-line skip.** `max_line_bytes` is not overridden, so the default `None` applies (no LongLine skip, `lib.rs:309-315`). The `--skip-minified` heuristic covers `.js/.mjs/.cjs/.css` only (`crates/cgg-walk/src/lib.rs:19-22`), so minified AsyncAPI JSON is always analyzed.
+- **Parsing.** One grammar, `tree-sitter-yaml`, for both YAML and JSON. There is no `ts_language_for` override, so the trait default applies (`lib.rs:708`). `structured::unwrap` (`structured.rs:18-34`) looks through `flow_node`/`block_node` and skips `anchor`/`tag`/`comment`. Block and flow mappings and pairs are both handled (`structured.rs:50-56`). In fixture `json/api.json`, JSON gave the same defs and edges as YAML.
+- **Depth guard.** The generic `MAX_TREE_DEPTH = 4000` (`crates/cgg/src/lib.rs:158`, checked at `crates/cgg/src/lib.rs:569-574`) applies. CHANGELOG (around line 2547) lists "the YAML/JSON descriptor languages" among those that overflowed the stack before 0.8.5. A deeper file is skipped as `TooDeep`.
+- **Long-line skip.** `max_line_bytes` is not overridden, so the default `None` applies (no LongLine skip, `crates/cgg-lang/src/lib.rs:681-688`). The `--skip-minified` heuristic covers `.js/.mjs/.cjs/.css` only (`crates/cgg-walk/src/lib.rs:19-22`), so minified AsyncAPI JSON is always analyzed.
 - **Locals.** `locals::collect` returns nothing for asyncapi (`locals.rs:392`, `_ => return None`).
 
 Not supported / partial:
@@ -93,17 +95,17 @@ Not supported / wrong:
 
 ## 04. Imports & module resolution
 
-- **No import statements.** Cross-file linking is a global simple-name lookup over all asyncapi callables (`cross_file.rs:5930-5941`). It binds every candidate when 1 to 4 exist. More than 4 gives `candidates-in-other-files`. The cap is hard-coded and ignores `--fanout-cap`. In fixture `fan` (5 files each declaring `Shared`), the result was unresolved with `{"stage":"candidates-in-other-files","detail":{"candidates":5}}`, and the same with `--fanout-cap 10`.
+- **No import statements.** Cross-file linking is a global simple-name lookup over all asyncapi callables (`cross_file.rs:7018-7029`). It binds every candidate when 1 to 4 exist. More than 4 gives `candidates-in-other-files`. The cap is hard-coded and ignores `--fanout-cap`. In fixture `fan` (5 files each declaring `Shared`), the result was unresolved with `{"stage":"candidates-in-other-files","detail":{"candidates":5}}`, and the same with `--fanout-cap 10`.
 - **`--externals` inventory (0.12.0)**: under `--externals` the shared OpenAPI/AsyncAPI line scan (`scan_lines`, `crates/cgg-lang/src/externals.rs:516`) records each `$ref` whose value does not start with `#` as an `ExternalUse` naming the file or URL before `#`. A 0.13.3 fixture with `$ref: 'common/schemas.yaml#/Thing'` lists `common/schemas.yaml` as `third-party` (also the `asyncapi` row in `crates/cgg/tests/externals.rs`); the `Thing` site itself stays `unattributed`. No resolver reads the scan, so no edge changes.
 - **Cross-file edges are `medium`** with resolver `cross-file:imports`. In fixture `v3`, `schema User -> schema Address` (in `common.yaml`) was medium.
 - **The same file takes precedence.** In fixture `json`, both files declare `M`, and each channel bound only its own file's `M`, intra-file at high.
 - **Not applicable**: `FileFacts::packages`, manifests, `heads.rs` external-module refusal, `modules.rs` `not-in-imported-module`, and workspace vocab. None of these name asyncapi (grep).
 - **Gap**: the `$ref` file path, which is the actual "import", is never used to narrow candidates (section 03).
-- **Gap**: languages are kept separate. The lookup key is `(lang, name)` (`cross_file.rs:5934`), so an AsyncAPI `$ref` never reaches an OpenAPI schema of the same name (inferred from the key; not fixture-tested).
+- **Gap**: languages are kept separate. The lookup key is `(lang, name)` (`cross_file.rs:7022`), so an AsyncAPI `$ref` never reaches an OpenAPI schema of the same name (inferred from the key; not fixture-tested).
 
 ## 05. Type inference & receiver typing
 
-Not applicable. There are no receivers, variables or types. `type_hints` has no asyncapi branch (grep). The only mention is a perf comment noting that `asyncapi-spec` was +82.6% slower under one map strategy (`type_hints.rs:500`).
+Not applicable. There are no receivers, variables or types. `type_hints` has no asyncapi branch (grep). The only mention is a perf comment noting that `asyncapi-spec` was +82.6% slower under one map strategy (`type_hints.rs:498`).
 
 ## 06. Inheritance, dispatch & overloading
 
@@ -112,8 +114,9 @@ Not applicable. There are no receivers, variables or types. `type_hints` has no 
 
 ## 07. Scoping & shadowing
 
-- **Byte containment is the only scoping.** A `$ref` belongs to the named shape whose value span contains it (`structured.rs:5-11`, `push_def` spans at `structured.rs:125-128`).
+- **Byte containment is the only scoping.** A `$ref` belongs to the named shape whose value span contains it (`structured.rs:5-11`, `push_def` spans at `structured.rs:111`).
 - **Nesting**: components are separate top-level maps, so def spans do not nest. A channel's AsyncAPI 2 `publish`/`subscribe` blocks lie inside the channel span (`asyncapi.rs:14-15`; test `channel_ref_falls_inside_channel_def`).
+- **Scoped imports (0.16.1)**: not applicable. `SCOPED_IMPORTS_NA` (`crates/cgg/tests/scoped_imports.rs`): "`$ref` is document-wide".
 - **Not applicable**: `FileFacts::locals` (`locals.rs:392` returns `None`), shadowed-by-local, lexical narrowing, positional shadowing, conditional definitions.
 - **`$ref`s outside every def** (under `servers`, `info`, or a non-extracted component) have `src: null` and are counted in the "(unattributed)" bucket (fixture `v3` audit: `saslScram`).
 
@@ -140,11 +143,11 @@ None. There are no rules of kind `test` for asyncapi, and AsyncAPI has no test-f
 
 ## 12. Dead-code analysis
 
-- **The class is `Descriptor`** (`crates/cgg-resolve/src/deadcode/caps.rs:41`, `DESCRIPTOR`, and its use at `caps.rs:163-164`). Every asyncapi finding is **withheld** with `SuppressionReason::DescriptorLanguage` (`deadcode/mod.rs:807-810`). The reasoning: an unreferenced schema is a wire contract whose consumers live elsewhere. `Evidence::LanguageIsDescriptor` lowers confidence (`deadcode/mod.rs:926`). Test `descriptor_language_findings_are_withheld_with_a_count` (`deadcode/mod.rs:2017`) uses openapi; asyncapi takes the same path through the `DESCRIPTOR` list.
+- **The class is `Descriptor`** (`crates/cgg-resolve/src/deadcode/caps.rs:41`, `DESCRIPTOR`, and its use at `caps.rs:174`). Every asyncapi finding is **withheld** with `SuppressionReason::DescriptorLanguage` (`deadcode/mod.rs:942`). The reasoning: an unreferenced schema is a wire contract whose consumers live elsewhere. `Evidence::LanguageIsDescriptor` lowers confidence (`deadcode/mod.rs:1072`). Test `descriptor_language_findings_are_withheld_with_a_count` (`deadcode/mod.rs:2209`) uses openapi; asyncapi takes the same path through the `DESCRIPTOR` list.
 - **Fixture `alias`** with `--dead-code` reported 0 findings, "4 withheld (descriptor language)" for never-referenced, and "1 withheld" for reachable-only-from-dead-code. Roots: 0, `root-reachability disabled:no-roots-found`.
-- **Signal coverage row**: `asyncapi ... class descriptor, vis no, attrs no, refs no, disp no, reach 0%`. The plugin does not override `signals()`, so every `PluginSignals` field is `false` (`lib.rs:304-306`).
+- **Signal coverage row**: `asyncapi ... class descriptor, vis no, attrs no, refs no, disp no, reach 0%`. The plugin does not override `signals()`, so every `PluginSignals` field is `false` (`lib.rs:693-708`).
 - **No root kinds**: no public/exported roots, no visibility, no confidence caps, no unresolved-doubt handling specific to asyncapi.
-- **No `BLIND_SPOTS` entry** (`caps.rs:44-71`).
+- **No `BLIND_SPOTS` entry** (`caps.rs:50`).
 
 ## 13. Builtins & stdlib tables
 
@@ -157,6 +160,7 @@ None. There are no rules of kind `test` for asyncapi, and AsyncAPI has no test-f
 - **`high`**: a same-file `$ref` with exactly one same-named def, from resolver `intra-file`. Fixture `v3` has 7 high edges and fixture `v2` has all 6 high. This includes the wrong `x.yaml#/.../M` and deep-pointer `A -> name` cases (section 03), so `high` here means "one candidate in this file", not "structurally certain".
 - **`medium`**: every cross-file bind, and every same-file bind where several same-named shapes exist (message and schema both named `UserSignedUp`). These fall through to `cross-file:imports` (fixture `v3`: 6 medium edges, each rendered with the mermaid `?` label).
 - **`low`**: never produced. Descriptor-link low edges do not apply (section 09).
+- **`uncertain`**: Since 0.17.0 a `medium`/`low` edge in `-t json` carries an `uncertain` cause (`Uncertainty`, `crates/cgg-core/src/graph.rs:68`). For AsyncAPI a single cross-file candidate is `name-only` (fixture `docs-fx/d/desc`: `async2.yaml` `d -> M`), several are `candidates` (fixture `docs-fx/d/desc2`).
 - **`CertainCtx`/`OwnerFacts`**: not applicable (no receivers).
 
 ## 15. Dynamic use & reflection
@@ -178,7 +182,7 @@ Gaps found while cataloguing (all fixture-verified unless marked):
 - No descriptor → implementation link. asyncapi is missing from `DESCRIPTOR_LANGUAGES` (`descriptor.rs:~60`; still so at 0.15.1), so handlers serving an AsyncAPI operation look dead in the host language.
 - The cross-file candidate cap is a fixed 4 that ignores `--fanout-cap` (`cross_file.rs:~6011` at 0.15.1; fixture `fan`).
 - There is no qualified name or owner, so `kind` is visible only through `signature_hint`, and nodes are all `function`.
-- No `gap_for()` text, no CHANGELOG follow-up items and no ignored tests for asyncapi were found. The plugin has 4 unit tests (`asyncapi.rs:119-169`) plus 1 detection test (`asyncapi_detects_by_content`, `detect.rs:~1115`). The workspace's three `#[ignore]` tests are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`). No integration fixture under `crates/*/tests` names asyncapi; `crates/cgg/tests/detect_prefixes.rs:94,179` only skips it.
+- No `gap_for()` text, no CHANGELOG follow-up items and no ignored tests for asyncapi were found. The plugin has 4 unit tests (`asyncapi.rs:119-169`) plus 1 detection test (`asyncapi_detects_by_content`, `detect.rs:~1115`). The workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`). No integration fixture under `crates/*/tests` names asyncapi; `crates/cgg/tests/detect_prefixes.rs:94,179` only skips it.
 
 ## Summary scorecard
 

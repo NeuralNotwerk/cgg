@@ -1,10 +1,12 @@
 # groovy
 
+> Re-checked against 0.17.0 (2026-12-08): inheritance fan-out (`--dynamic-dispatch`, `--dead-code`) now resolves a base by package (read off the qualified name, since Groovy records no packages) and imports, and drops a pair whose parameter counts cannot meet (0.16.1); `-t json` edges below `high` carry an `uncertain` cause (0.17.0); imports stay file-level. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): properties get synthetic `getX`/`isX`/`setX` and common `groovy.transform` members are minted (0.15.0), `static {}`/instance `{}` blocks are `<clinit>`/`<instance-init>` callables, typed fields type their receivers (0.15.1), protobuf rpcs link to Groovy implementations, and `grails-quartz` and `hubitat` bring the rule count to 11.
 >
 > Revised 2026-11-30 for cgg 0.14.1: explicit type arguments, script fields after a modifier other than `final` and bodyless untyped methods now parse (vendored grammar refreshed to upstream PR #132). Revised 2026-11-25 against cgg 0.13.3: rewritten for the vendored dekobon grammar (constructors, traits, records, string-named methods, paren-less command calls, method pointers, arity, locals and call-result typing now work; Spock now enumerates). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Groovy plugin is `GroovyPlugin` in `crates/cgg-lang/src/plugins/groovy.rs` (954 lines, 13 inline tests), registered at `crates/cgg-lang/src/plugins.rs:150`. It parses `.groovy` and `.gradle` files (groovy.rs:35-37) with the dekobon/tree-sitter-groovy grammar vendored in `crates/cgg-lang/vendor/groovy` (issue #11; provenance, fork commit and refresh steps in `vendor/groovy/PROVENANCE.md`). `crates/cgg-lang/build.rs:55-64` compiles its `parser.c` and `scanner.c`, with the C symbols renamed `tree_sitter_groovy_dekobon*`; the plugin binds `tree_sitter_groovy_dekobon` through `LanguageFn` (groovy.rs:15-26). The old `tree-sitter-groovy` 0.1 crate and the `groovy_rewrite.rs` source-rewrite layer are gone. `crates/cgg-lang/src/plugins/groovy_next.rs` (test-only) pins the shapes the old crate rejected.
+The Groovy plugin is `GroovyPlugin` in `crates/cgg-lang/src/plugins/groovy.rs` (954 lines, 13 inline tests), registered at `crates/cgg-lang/src/plugins.rs:169`. It parses `.groovy` and `.gradle` files (groovy.rs:35-37) with the dekobon/tree-sitter-groovy grammar vendored in `crates/cgg-lang/vendor/groovy` (issue #11; provenance, fork commit and refresh steps in `vendor/groovy/PROVENANCE.md`). `crates/cgg-lang/build.rs:59-69` compiles its `parser.c` and `scanner.c`, with the C symbols renamed `tree_sitter_groovy_dekobon*`; the plugin binds `tree_sitter_groovy_dekobon` through `LanguageFn` (groovy.rs:15-26). The old `tree-sitter-groovy` 0.1 crate and the `groovy_rewrite.rs` source-rewrite layer are gone. `crates/cgg-lang/src/plugins/groovy_next.rs` (test-only) pins the shapes the old crate rejected.
 
 The grammar reads Groovy's own forms as nodes of their own: `command_chain` (a call without parentheses, whose `receiver` field is the callee), `closure`, `method_pointer_expression` (`.&`), `method_reference_expression` (`::`), `safe_navigation_expression` (`?.`), `spread_dot_expression` (`*.`), `quoted_identifier` (string method names), `trait_declaration` and slashy strings.
 
@@ -16,11 +18,11 @@ The extractor is a single recursive `GroovyWalker` (`walk`, groovy.rs:145-221). 
 The walker records:
 
 - methods, constructors and script-level methods as `DefRecord`s carrying base types and preceding annotations (`record_method`, `record_def`, groovy.rs:235-301);
-- imports (`record_import`, groovy.rs:324-358);
+- imports (`record_import`, groovy.rs:389);
 - call sites from `method_invocation` (`record_invocation`, groovy.rs:360-391), `command_chain` (`record_command`, groovy.rs:393-403) and `object_creation_expression` (`record_construction`, groovy.rs:303-322), with receivers peeled by `crate::receiver::peel("groovy", …)` and an argument count;
-- `this(…)`/`super(…)` constructor delegation (`constructor_delegation`, groovy.rs:464-514);
-- call-result locals for type propagation (`record_call_result_locals`, groovy.rs:516-556);
-- method pointers and method references as value references when `ExtractCtx::reference_sites` is set (`push_pointer`, groovy.rs:558-584).
+- `this(…)`/`super(…)` constructor delegation (`constructor_delegation`, groovy.rs:530);
+- call-result locals for type propagation (`record_call_result_locals`, groovy.rs:582);
+- method pointers and method references as value references when `ExtractCtx::reference_sites` is set (`push_pointer`, groovy.rs:559-585).
 
 Locals come from `locals::collect_groovy` (`crates/cgg-lang/src/locals.rs:1078`). The plugin overrides neither `signals()`, `shebangs()`, `filenames()`, `max_line_bytes()`, `ts_language_for()` nor `resolver_kind`.
 
@@ -62,7 +64,7 @@ Supported shapes (fixture f1 unless stated):
 - **Base types**: the enclosing type's `extends`/`implements` are copied onto every member's `DefRecord::base_types` (groovy.rs:162, 283).
 - **Overloads**: same-file definitions with one qualified name are separate records and one callee (§06).
 - **Initializer blocks** (0.15.0): a class's `static { }` and instance `{ }` blocks are callables `<clinit>` and `<instance-init>`, and lifecycle roots (fixture: `m.Person.<clinit> -> m.Person.boot` high).
-- **Properties** (0.15.0): a field with no access modifier gets synthetic `getX`/`isX`/`setX` callables (`derive:groovy.property`, `plugins/generated.rs`), and `groovy.transform` annotations their generated members (§08). Fixture: `U.u -> m.Person.getName` high.
+- **Properties** (0.15.0): a field with no access modifier gets synthetic `getX`/`isX`/`setX` callables (`derive:groovy.property`, `plugins/generated.rs`), and `groovy.transform` annotations their generated members (§08). Fixture: `U.u -> m.Person.getName` high. Since 0.16.0 `-t json` marks these nodes `synthetic_kind: "generated"` (every `derive:` node, `graph.rs`).
 
 Not supported, or partial:
 
@@ -74,7 +76,7 @@ Not supported, or partial:
 
 ## 03. Call-site forms
 
-Every call becomes a `RefRecord` through `push_call` (groovy.rs:405-462), whose site is the method's name, so the links of a multi-line chain get distinct sites. The callee is an `identifier` or one of `MEMBER_ACCESSES` (groovy.rs:79-84: `field_access`, `safe_navigation_expression`, `safe_chain_dot_expression`, `spread_dot_expression`). `arity` is set for every countable call; named arguments, spreads and an argument list holding an `ERROR` leave it unknown (`uncountable`, groovy.rs:586-592), and a trailing closure counts as one argument.
+Every call becomes a `RefRecord` through `push_call` (groovy.rs:405-463), whose site is the method's name, so the links of a multi-line chain get distinct sites. The callee is an `identifier` or one of `MEMBER_ACCESSES` (groovy.rs:79-84: `field_access`, `safe_navigation_expression`, `safe_chain_dot_expression`, `spread_dot_expression`). `arity` is set for every countable call; named arguments, spreads and an argument list holding an `ERROR` leave it unknown (`uncountable`, groovy.rs:587-593), and a trailing closure counts as one argument.
 
 Supported shapes (fixture f1 unless stated):
 
@@ -86,7 +88,7 @@ Supported shapes (fixture f1 unless stated):
 - **Constructor delegation** `this(1.0)`: binds high to the other `Circle` constructor (line 31), never the one it is written in (`not_def`). `super(…)` is recorded with receiver `super` and the superclass's name and resolves through the base chain. Elsewhere `this(…)` is skipped.
 - **Construction and cast receivers** `new Lib().lm()`, `(b as Circle).init()`: typed, high (lines 44, 53). `as` casts now type the receiver.
 - **Dynamic member names and GString interpolation**: `p."getName"()` and `"${helper(6)}"` both bind high (f8 lines 7, 8).
-- **Method pointers and references** (`this.&init`, `Circle::init`; also `Type.&m`, `obj.&m`): `value_ref` records under `--reference-edges` or `--dead-code`, bound high as `reference` edges (f1 lines 56, 57). A pointer through an untyped receiver never fans out by name (`cross_file.rs:7823`).
+- **Method pointers and references** (`this.&init`, `Circle::init`; also `Type.&m`, `obj.&m`): `value_ref` records under `--reference-edges` or `--dead-code`, bound high as `reference` edges (f1 lines 56, 57). A pointer through an untyped receiver never fans out by name (`cross_file.rs:9051`).
 - **Calls inside closures** (`[1,2].each { helper(it) }`, `doLast { helperFn() }`) are recorded and attributed to the enclosing callable.
 - **Property reads** under `--property-edges`: `p.name` binds high to `Person.getName` through the parameter type (f8 line 6; `cgg_resolve::property_edges`, property_edges.rs:90, reads `getX()`/`isX()` with no parameters as getters).
 
@@ -98,20 +100,21 @@ Not supported, or partial:
 
 ## 04. Imports & module resolution
 
-`record_import` (groovy.rs:324-358) reads the `name` and `alias` fields: `import a.b.C` → (`import`, `a.b.C`, `C`); `import static a.b.U.m` → (`from-import`, `a.b.U.m`, `m`); `import a.b.C as D` → alias `D`; `import static a.b.U.*` → (`from-import`, `a.b.U`, `*`); `import x.y.*` → (`import`, `x.y`, `y`) (test `imports_plain_static_aliased_and_wildcard`).
+`record_import` (groovy.rs:389) reads the `name` and `alias` fields: `import a.b.C` → (`import`, `a.b.C`, `C`); `import static a.b.U.m` → (`from-import`, `a.b.U.m`, `m`); `import a.b.C as D` → alias `D`; `import static a.b.U.*` → (`from-import`, `a.b.U`, `*`); `import x.y.*` → (`import`, `x.y`, `y`) (test `imports_plain_static_aliased_and_wildcard`).
 
 Supported shapes:
 
-- **Single-type import** `import a.Lib`: binds through the shared JVM arm `"scala" | "java" | "kotlin" | "groovy"` (cross_file.rs:2105). f1: `Lib.ls()` and `new Lib().lm()` high.
+- **Single-type import** `import a.Lib`: binds through the shared JVM arm `"scala" | "java" | "kotlin" | "groovy"` (cross_file.rs:2307). f1: `Lib.ls()` and `new Lib().lm()` high.
 - **Static member import** `import static a.Lib.ls`: the bare `ls()` binds high (f1 line 45).
-- **Import anchoring of certainty**: `OwnerFacts` for java, kotlin and groovy requires every candidate's owner path to be imported, or the file to have no imports (cross_file.rs:5151).
-- **Owner path narrowing** by the written qualifier and by nesting (`narrow_owner_paths`, cross_file.rs:5491) and `qn_carries_module` (cross_file.rs:5303) include groovy.
+- **Import anchoring of certainty**: `OwnerFacts` for java, kotlin and groovy requires every candidate's owner path to be imported, or the file to have no imports (cross_file.rs:6231).
+- **Owner path narrowing** by the written qualifier and by nesting (`narrow_owner_paths`, cross_file.rs:6639) and `qn_carries_module` (cross_file.rs:6383) include groovy.
 
 Not supported, or partial:
 
 - **Aliased import** `import a.Lib2 as Aliased`: the plugin records the alias, but the JVM import arm keys `direct_imports` by the path's last segment and never reads `ImportRecord::alias`, so `Aliased.l2()` is `candidates-in-other-files` (f1 line 46).
 - **Wildcard import** `import c.*`: recorded as path `c` with no `*`, so the arm reads it as an import of a class `c` and never reaches its `*` branch. `Lib.ls()` fans out medium to both `a.Lib.ls` and `c.Lib.ls` (f4 line 7).
 - **Static wildcard** `import static a.Lib2.*`: the bare `l2()` binds medium by name (f4 line 8), not through the import.
+- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "imports are file-level only".
 - **Groovy default imports** (`java.lang.*`, `java.util.*`, `groovy.lang.*`, …) are not modelled.
 - **No `FileFacts::packages`**: the package exists only as the qualified-name prefix.
 - **No external-module refusal**: groovy is not in `heads.rs`. A call on an external class goes through name matching: f1 `def o = new Other(); o.go()` with `Other` imported from `org.external` binds **medium to the unrelated workspace `p.A.go`** (line 48); f4 `Thing t = new Thing(); t.ls()` fans out to both `Lib.ls` (line 11).
@@ -124,8 +127,8 @@ Supported:
 
 - **Parameter types** from the signature: `run(Circle c, Base b)` types `c` and `b` (f1 lines 41, 60, high).
 - **Constructions and casts** (`new T()`, `(T) x`, `x as T`) are typed receivers (f1 lines 44, 53).
-- **Declared return types**: groovy is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4005-4006), so `make().speak()` with `static Dog make()` binds **high** (f2 line 20).
-- **Call-result locals**: `def d4 = make()` is recorded as the local type `make()` (`record_call_result_locals`) and retyped from `make`'s declared return type, but as a weak type (type_hints.rs:1066), so `d4.speak()` binds `Dog.speak` at **medium** (f2 line 19).
+- **Declared return types**: groovy is in `TYPE_FIRST_RETURN_LANGS` (type_hints.rs:4539), so `make().speak()` with `static Dog make()` binds **high** (f2 line 20).
+- **Call-result locals**: `def d4 = make()` is recorded as the local type `make()` (`record_call_result_locals`) and retyped from `make`'s declared return type, but as a weak type (type_hints.rs:1069), so `d4.speak()` binds `Dog.speak` at **medium** (f2 line 19).
 - **Untyped fields holding a call result** (`def untypedField = make()`): typed the same way, weak, wherever no local or parameter of the name is in scope (f2 line 23, medium).
 
 Not supported, or partial:
@@ -141,10 +144,10 @@ Supported:
 
 - **Base types** on each member's `base_types` (§02), read by the class hierarchy.
 - **Inherited member through a typed receiver** binds through the base chain.
-- **`super.m()`**: `super.over()` binds `com.ex.Base.over` at **medium** (f1 line 34); never high, through `super_owner_may_be_anonymous` (cross_file.rs:5225-5227).
-- **Inheritance fan-out** (`dispatch::inheritance_fanout`): groovy is in `INHERITANCE_LANGS` (dispatch.rs:148); it runs with `--dynamic-dispatch` and under `--dead-code`.
-- **Arity narrowing**: groovy is in `OVERLOAD_ARITY_LANGS` (type_hints.rs:2357-2366), so `process("a")` and `process("a", "b")` each bind their own overload **high** (f1 lines 38, 39). The whole same-file overload set is read even when the count is unknown (cross_file.rs:2830).
-- **Same-named owners**: groovy is in `SAME_NAME_OWNER_CAP_LANGS` (cross_file.rs:5576-5584) and `RECEIVER_METHOD_LANGS` (cross_file.rs:5560-5574).
+- **`super.m()`**: `super.over()` binds `com.ex.Base.over` at **medium** (f1 line 34); never high, through `super_owner_may_be_anonymous` (cross_file.rs:6380).
+- **Inheritance fan-out** (`dispatch::inheritance_fanout`): groovy is in `INHERITANCE_LANGS` (dispatch.rs:143-158); it runs with `--dynamic-dispatch` and under `--dead-code`. Since 0.16.1 a base is resolved by package (`class_scope.rs`: the package is the qualified name's segments before the first type-like one, `namespace_of`; imports, full names, the bare name only when nothing places it), and a pair whose parameter counts cannot meet is dropped (`ARITY_OVERRIDE_LANGS`). Fixture `docs-fx/c/groovy/inh` (0.17.0): `a.Shape.draw -> a.Circle.draw` only, none from the same-named `b.Shape.draw`, and `size(int x)`/`size(int x, int y)` give no edge.
+- **Arity narrowing**: groovy is in `OVERLOAD_ARITY_LANGS` (type_hints.rs:2635-2645), so `process("a")` and `process("a", "b")` each bind their own overload **high** (f1 lines 38, 39). The whole same-file overload set is read even when the count is unknown (cross_file.rs:3108).
+- **Same-named owners**: groovy is in `SAME_NAME_OWNER_CAP_LANGS` (cross_file.rs:6731) and `RECEIVER_METHOD_LANGS` (cross_file.rs:6640-6654).
 
 Not supported, or partial:
 
@@ -217,9 +220,9 @@ Visibility entries and registrar verbs: none. The plugin records no visibility a
 
 **Stale gap prose** (still present in 0.13.3):
 
-- The `gradle-task` (rules.rs:5999) and `grails` (rules.rs:6061) gap strings say the Groovy plugin records neither annotations nor base types. Both are recorded (groovy.rs:162, 295), and `@TaskAction` and `Plugin<Project>` match.
+- The `gradle-task` (rules.rs:6027) and `grails` (rules.rs:6089) gap strings say the Groovy plugin records neither annotations nor base types. Both are recorded (groovy.rs:162, 295), and `@TaskAction` and `Plugin<Project>` match.
 - The `gradle-task` gap also says the plugin "deliberately skips `closure_expression`". No such kind exists; `closure` nodes are walked but never made callables.
-- The `spock` gap (rules.rs:6036) is current.
+- The `spock` gap (rules.rs:6064) is current.
 
 Not supported:
 
@@ -231,7 +234,7 @@ Not supported:
 
 ## 11. Test harness entries
 
-- **Spock** (`spock` rule, rules.rs:6020-6039, kind `test`): detected by a `spock.lang`/`spock.util`/`spock.mock` import; enters `string-named` methods (feature methods) and the `setup`, `cleanup`, `setupSpec` and `cleanupSpec` fixtures of a `Specification`. Fixture f6 mints `<framework-entry>::test::spock` with entry edges to `FooSpec.setup` and `FooSpec.it computes`, both `test-entry` roots (`framework:test-harness`).
+- **Spock** (`spock` rule, rules.rs:6048-6067, kind `test`): detected by a `spock.lang`/`spock.util`/`spock.mock` import; enters `string-named` methods (feature methods) and the `setup`, `cleanup`, `setupSpec` and `cleanupSpec` fixtures of a `Specification`. Fixture f6 mints `<framework-entry>::test::spock` with entry edges to `FooSpec.setup` and `FooSpec.it computes`, both `test-entry` roots (`framework:test-harness`).
 - **JUnit or TestNG in Groovy**: no groovy rule, so no harness node; `@Test` is rooted only by the generic dead-code `builtin:test-attr` root.
 - **Naming patterns**: Groovy's usual `testSomething` (lower-case `test`, no word boundary) is **not** a test name: f6 `App.testSomething` is reported `never-referenced`.
 - **`TEST_CLASS_MEMBERS_ARE_ROOTS`**: groovy is not listed.
@@ -305,17 +308,19 @@ Paths that yielded **high** in the fixtures:
 - constructions and `this(…)` delegation (f1 lines 31, 49);
 - method pointers (f1 lines 56, 57, `reference`).
 
-`OwnerFacts` for groovy requires every candidate's owner path to be imported, or the file to have no imports (cross_file.rs:5151); `qn_carries_module` anchors exact paths (cross_file.rs:5303).
+`OwnerFacts` for groovy requires every candidate's owner path to be imported, or the file to have no imports (cross_file.rs:6231); `qn_carries_module` anchors exact paths (cross_file.rs:6455).
 
 What forces **medium**:
 
-- `super.m()`: always (`super_owner_may_be_anonymous`, cross_file.rs:5225-5227);
-- weak call-result types for `def x = make()` and untyped fields (type_hints.rs:1066; f2 lines 19, 23);
+- `super.m()`: always (`super_owner_may_be_anonymous`, cross_file.rs:6380);
+- weak call-result types for `def x = make()` and untyped fields (type_hints.rs:1069; f2 lines 19, 23);
 - overload sets where more than one overload survives;
 - by-name fan-out for typed locals, closure parameters and bare inherited names (f2, f1 line 40; fields are typed since 0.15.1);
 - calls under a wildcard import (f4).
 
 **Low**: inheritance dispatch edges and framework-entry edges.
+
+**`uncertain`** (0.17.0): a `medium`/`low` edge in `-t json` carries a cause; for Groovy `overloads` (fixture `docs-fx/c/groovy/unc`: `a.f(v)` over `f(int)`/`f(String)`), `name-only` (`unc3`: `Util.go()` with two `Util` copies), and `candidates`/`guessed-type` where a by-name fan-out or a weak call-result type binds (not reproduced in `unc4`, where `d.run()` and `x.run()` bound nothing); `dynamic` and entry edges carry none.
 
 **False highs observed**:
 
@@ -342,11 +347,11 @@ What forces **medium**:
 8. **Dead code is capped at medium** (class `degraded`, no visibility). No reflection screen, no `testFoo` convention, no Grails or Jenkins roots.
 9. **Detection**: no `.gvy`, `.gy` or `.gsh`, no `groovy` shebang, no `Jenkinsfile` (f5).
 10. **Construction of a class with no declared constructor** leaves an unresolved `no-candidate-in-file` record (f1 line 44 `new Lib()`, f2 lines 8, 12, 14, 16, f6 line 3); Java leaves none for the same shape (f10).
-11. **Stale rule prose**: the `gradle-task` and `grails` gap strings (rules.rs:5999, 6061) still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`. The prose is more wrong than before: `gradle-task-annotations` and `gradle-plugin` now root what it calls invisible.
+11. **Stale rule prose**: the `gradle-task` and `grails` gap strings (rules.rs:6027, 6089) still say the plugin records neither annotations nor base types, and `gradle-task`'s says it skips `closure_expression`. The prose is more wrong than before: `gradle-task-annotations` and `gradle-plugin` now root what it calls invisible.
 
-Ignored tests: none for Groovy; the workspace's three `#[ignore]` tests are template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`).
+Ignored tests: none for Groovy; the workspace's seven `#[ignore]` tests (0.17.0) are six template-rewrite tests (`razor.rs`, `erb.rs`, `eex.rs`, `haml.rs`) and one micro-benchmark (`intra_file.rs`, `enclosing_lookup_linear_vs_index_micro`).
 
-The plugin's 13 inline tests (groovy.rs:594-954) cover method pointers, string-named methods, packages, every call form, continued chains, imports, closures, script functions, empty and malformed input, `abstract` tagging, constructors and call-result locals; `groovy_next.rs` pins the grammar's shapes.
+The plugin's 13 inline tests (groovy.rs:595-955) cover method pointers, string-named methods, packages, every call form, continued chains, imports, closures, script functions, empty and malformed input, `abstract` tagging, constructors and call-result locals; `groovy_next.rs` pins the grammar's shapes.
 
 ## Summary scorecard
 
@@ -357,7 +362,7 @@ The plugin's 13 inline tests (groovy.rs:594-954) cover method pointers, string-n
 | 03 Call-site forms | good | parenthesised and command calls, constructions, `this(…)`/`super(…)`, `?.`/`*.`, quoted names, method pointers, arity, explicit type arguments; no operators or closure-variable calls |
 | 04 Imports & module resolution | partial | single and static imports work; `as` aliases and wildcards broken; no packages, external-module refusal or JVM family |
 | 05 Type inference & receiver typing | partial | parameters, `new`, `(T)`/`as` casts, declared return types, weak call-result locals, fields (0.15.1); no typed locals or closure parameters |
-| 06 Inheritance, dispatch & overloading | partial | bases recorded; arity narrowing; inheritance fan-out; `super` always medium; bare calls unscoped; no `overrides_below` |
+| 06 Inheritance, dispatch & overloading | partial | bases recorded; arity narrowing; inheritance fan-out (package-resolved bases, arity pruning since 0.16.1); `super` always medium; bare calls unscoped; no `overrides_below` |
 | 07 Scoping & shadowing | good | `locals::collect_groovy` parameters, closures, locals; `shadowed-by-local`; no class scoping of bare calls |
 | 08 Macros, preprocessor & codegen | partial | no macros; properties and common `groovy.transform` members synthesised (0.15.0); GORM codegen not modelled |
 | 09 FFI & cross-language links | minimal | proto rpc → Groovy impl only; no FFI; no HTTP/gRPC-stub/channel collectors; Groovy↔Java family disabled |

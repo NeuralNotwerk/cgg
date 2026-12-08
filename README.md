@@ -151,7 +151,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | ---- | ------- | ----------- |
 | `-t` | mermaid | Output format: `mermaid`, `json`, `dot`, `graphml` |
 | `-o` | stdout | Output file (use `-` for stdout) |
-| `--node-ids` | `short` for mermaid, `hash` elsewhere | How nodes are named: `short` numbers them `N0`, `N1`, … in graph order; `hash` uses the content-derived base36 id (`Cu7kwiat260`). A mermaid id repeats on every edge that touches its node, so numbering cuts bytes and cuts tokens further — on this repo's own `crates/`, 727,087 -> 552,545 bytes (**-24.0%**) and 342,491 -> 220,285 tokens (**-35.7%**, measured with `o200k_base`). Use `hash` to diff two revisions' diagrams or line one up against `-t json`. Does not apply to `-t json`, whose ids are the identity `--from-graph` reads back; asking for it there warns rather than silently doing nothing |
+| `--node-ids` | `short` for mermaid, `hash` elsewhere | How nodes are named: `short` numbers them `N0`, `N1`, … in graph order; `hash` uses the content-derived base36 id (`Cu7kwiat260`). A mermaid id repeats on every edge that touches its node, so numbering cuts bytes and cuts tokens further — on this repo's own `crates/`, 1,089,052 -> 828,683 bytes (**-23.9%**) and 515,005 -> 333,202 tokens (**-35.3%**, measured with `o200k_base`). Use `hash` to diff two revisions' diagrams or line one up against `-t json`. Does not apply to `-t json`, whose ids are the identity `--from-graph` reads back; asking for it there warns rather than silently doing nothing |
 | `--locations` | off | Annotate each call with the file and line where it occurs. Mermaid and DOT keep one arrow per caller/callee pair and list every site on it (`-->\|"src/lib.rs:42,88"\|`, `label="src/lib.rs:42,88"`). A `via` tag stays in front (`std src/lib.rs:42`). A rolled-up arrow has no single site and keeps its `Nx` count, as does an edge from a synthetic caller. Does not apply to `-t json`, which already records `site_line` on every edge and the caller's file on the source callable; asking for it there warns rather than changing the document. `--rollup` measures its budget against this rendering |
 | `--filter` | (none) | Regex on qualified names; prefix `glob:` for glob |
 | `--path-from` | (none) | Start of one shortest call path. Requires `--path-to`; each selector must name one qualified name (several different names is an error listing them; copies of one name are one endpoint). Direction is real: `--path-from caller --path-to callee`. Its own query: conflicts with `--filter`, `-n`, `--max-paths`, `--since` and `--report-unreferenced`; `--exclude-*` applies before the walk and `--rollup` after. Reference edges and descriptor-only relations are not calls and are not walked. The output is one real call site per hop, in path order, preferring among the shortest routes the one whose weakest hop is strongest; chords, reverse/cycle edges and competing parallel sites are left out, and a zero-hop answer is the node alone with no self-loop. Works on `--from-graph` too, where a filtered document still warns it was filtered. No path means no path in *this* graph: empty output and a stderr note |
@@ -409,10 +409,11 @@ the vendored Smithy grammar, so this adds no new build requirement, and
 it pulls in nothing at runtime. Two details worth stating outright: the
 build takes **mimalloc v3.3.2** (upstream's recommended line — selected
 by leaving the `v2` feature off), and the `override` feature is **off**,
-so mimalloc serves only Rust's `Global` and the 45 tree-sitter C parsers
-that handle untrusted input keep glibc's hardened allocator.
+so mimalloc serves only Rust's `Global` and the tree-sitter C parsers (42
+grammar crates and 6 vendored grammars) that handle untrusted input keep
+glibc's hardened allocator.
 
-The full dependency tree is **211 packages** (`cargo metadata` over the
+The full dependency tree is **212 packages** (`cargo metadata` over the
 whole workspace — CLI plus the Python, C and Node bindings); the `cgg`
 binary itself links 136 of them (`cargo tree -p cgg -e normal --target all`,
 distinct packages). Every one is permissively licensed —
@@ -536,7 +537,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | Language | Cross-file resolution | Type inference | Notes | Files |
 | -------- | --------------------- | -------------- | ----- | ----- |
 | Rust | pub-use chains, Cargo.toml crate names | params, `Foo::new()` | Module paths from src/ | `.rs` |
-| Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `templates/**/*.html` |
+| Python | from-import, import-as | params, `Foo()`, `self.x = Foo()`, `x: Foo` | `__init__.py` package walk; `.ipynb` supported; Jinja/Django templates read as a function `Jinja_<file>` (rendered, included, macros imported) | `.py` `.pyi` `.ipynb`, templates `.j2` `.jinja` `.jinja2` and `.html` `.htm` `.xml` `.txt` under `templates/` with a template tag |
 | JavaScript | ESM import, CJS require() | `new Foo()` | exports.fn, defineGetter; AngularJS 1.x injection by service name (`dispatch`, low), `$routeProvider`/`$stateProvider` routes and template `ng-click`-style bindings as entries | `.js` `.mjs` `.cjs` `.jsx` |
 | TypeScript | ESM import | params, `new Foo()` | Delegates to JS walker; InversifyJS `@inject` calls to the bound class (`dispatch`, low) | `.ts` `.tsx` `.mts` `.cts` |
 | Go | package imports | params, `var T`, `New*()` | Interface methods, func literals | `.go` |
@@ -552,7 +553,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | Ruby | require/require_relative | — | initialize → Constructor; HAML and ERB views read as a class `Haml_<stem>` / `Erb_<stem>` whose `_render_template` holds the view's Ruby, calling the application's `app/helpers` modules (low, `rails-view-helper`) and the partials `render 'x'` names (`dispatch`, low, `rails-partial`), `!=`/`<%==`/`raw` lines flagged `unencoded-output` | `.rb` `.rake` `.gemspec`, `Gemfile`, `Rakefile`, `config.ru`, HAML `.haml`, ERB `.erb` `.rhtml` |
 | PHP | require_once/include | params | — | `.php` `.phtml` |
 | Objective-C | #import | — | Message expressions | `.m` `.mm` |
-| R | library(), source(), `tar_source()` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.qmd` |
+| R | library(), source(), `tar_source()` | — | `<-` and `=` assignment; only the R chunks of `.Rmd`/`.qmd` are read | `.r` `.R` `.Rmd` `.rmd` `.qmd` |
 | Swift | import Module | params | init → Constructor | `.swift` |
 | Lua | require('mod') | — | Colon method syntax | `.lua` |
 | Dart | import 'file.dart' | params | — | `.dart` |
@@ -1287,7 +1288,7 @@ flowchart LR
 ### Edge labels
 
 A mermaid arrow's label carries, in order and only when present: `?`
-(confidence), a `via` tag (`dyn`/`ref`/`prop`/`ext`/`std`/`ffi`/`desc`/`entry`),
+(confidence), a `via` tag (`dyn`/`ref`/`prop`/`ext`/`std`/`ffi`/`desc`/`dispatch`/`entry`),
 and a call count (`18x`) — `N0 --> N1`, `N0 -->|3x| N1`, `N0 -->|?| N1`,
 `N0 -->|?ref 2x| N1`.
 
@@ -1316,12 +1317,12 @@ gives back the content-derived form described below, which is what you
 want to diff two revisions' diagrams or line one up against `-t json`.
 
 The qualified name is deliberately *not* the id, tempting as it looks. Qualified
-names are not unique — 188 of this repo's own 5,090 callables share one with
+names are not unique — 282 of this repo's own 7,755 callables share one with
 another callable, and 17.7% of callables corpus-wide share `(language, file,
 owner, qualified name)` because C++, C#, Java and Erlang have overloads in
 quantity — so naming the nodes would merge distinct functions and silently
 reroute their edges. It is also *larger*: this repo's own graph with each edge's
-ids replaced by the two names is 1,337,124 bytes against 727,087 for the hashed
+ids replaced by the two names is 2,464,688 bytes against 1,089,052 for the hashed
 form it would replace, because a name repeated on every edge costs more than a
 short handle plus one label line.
 
@@ -1365,8 +1366,8 @@ quietly doing nothing.
 ## Rolling up
 
 The default graph of a real tree does not fit in a context window. This repo's
-own `crates/` is ~5,100 callables and ~16,800 edges — **220,285 tokens** of
-mermaid, measured with a real tokenizer (`o200k_base`); it would be 342,491 with
+own `crates/` is ~7,750 callables and ~25,600 edges — **333,202 tokens** of
+mermaid, measured with a real tokenizer (`o200k_base`); it would be 515,005 with
 the hashed node ids mermaid used before 0.8.2. `--rollup` folds it to one node
 per group until the rendered output fits a budget you name, and `--rollup-by`
 cuts it at a granularity you name outright.
@@ -1382,16 +1383,16 @@ cgg ./src --rollup-by module
 cgg ./src --rollup-by file --rollup 20k
 ```
 
-Measured on `cgg ./crates`:
+Measured on `cgg ./crates` (0.17.0):
 
 | `--rollup-by` | Nodes | Edges | Est. tokens |
 | ------------- | ----- | ----- | ----------- |
-| (none) | 5090 | 16756 | 306,969 |
-| `type` | 532 | 1341 | 31,332 |
-| `module` | 368 | 1032 | 22,653 |
-| `file` | 169 | 773 | 14,188 |
-| `dir:2` | 22 | 40 | 1,321 |
-| `package` | 13 | 31 | 991 |
+| (none) | 7755 | 25579 | 460,379 |
+| `type` | 762 | 1865 | 44,822 |
+| `module` | 545 | 1411 | 32,806 |
+| `file` | 284 | 1058 | 21,731 |
+| `dir:2` | 26 | 56 | 1,596 |
+| `package` | 14 | 41 | 1,117 |
 | `language` | 8 | 6 | 598 |
 
 A budget escalates through those rungs in that order and stops at the
@@ -1421,9 +1422,9 @@ would collapse every entry in the tree into a single node and destroy
 what an entry node exists to say. Folding on the framework keeps that,
 states the count (`⟨412 framework entries — INFERRED⟩`), and folds only
 the per-route multiplicity. A framework with a single entry passes
-through whole. This matters for the budget: Spring Batch folds 10,677
+through whole. This matters for the budget: Spring Batch folds 10,850
 callables to two language groups, but its `spring-batch` rule alone mints
-445 entry nodes, and exempting them would put an unreachable floor under
+470 entry nodes, and exempting them would put an unreachable floor under
 any budget.
 
 **The budget is an estimate.** No tokenizer ships in the binary — cgg is
@@ -1445,7 +1446,7 @@ cgg's **hashed** output — what `-t json`, `-t dot`, `-t graphml` and
 | `cgg/crates` package | 2.10 | | `redis` file | 1.76 |
 
 Numbering the nodes, mermaid's default since 0.8.2, raises that ratio:
-the same four granularities on `cgg/crates` give **2.08–2.51** bytes per
+the same four granularities on `cgg/crates` give **2.14–2.49** bytes per
 token, because a base36 hash tokenizes at roughly one token per two
 characters while `N7` is one token outright. The divisor is unchanged, so
 default mermaid output now carries *more* slack than the figure below
@@ -1721,9 +1722,10 @@ Python (`cgg.analyze(path, externals=True)` → `graph.externals`,
 `externalsText()`) and the C ABI (`"externals"` option,
 `cgg_graph_render(g, "externals-json")`) return the same document.
 Every one of the 49 languages has a fixture in
-`crates/cgg/tests/externals.rs` (GraphQL, Apex and SQL are recorded as having
-no import mechanism, QL as importing packs cgg cannot resolve without their
-manifests), and the per-language status lives in
+`crates/cgg/tests/externals.rs` or a recorded reason it has none (GraphQL,
+Apex and SQL have no import mechanism; a QL `import` no `.qll` in the tree
+answers is a `third-party` library named by its first segment), and the
+per-language status lives in
 [`dev_docs/matrix/17-external-dependencies.md`](dev_docs/matrix/17-external-dependencies.md).
 
 ## Framework entry points
@@ -2197,7 +2199,14 @@ It reads either graph form cgg writes. A `-t json` graph is used as it
 is; `--root` is the directory cgg ran in. A mermaid diagram has no spans or
 call sites, so `--root` is reanalyzed and only the call sites of the
 diagram's arrows are kept. The report is text or a `cgg.taint.v1` JSON
-document, and the exit code is 3 when there are findings. Selectors, rules
+document, and the exit code is 3 when there are findings. `--language`
+limits a run to `python`, `javascript` or `typescript` (default: every
+language the graph holds), and minified or bundled JavaScript is skipped
+unless `--include-minified` is given. For a library rather than an
+application, `--source 'public:REGEX@*'` taints every parameter of the
+public functions the regex names, outside test code. A rules file
+(`--rules`) can carry a `models` catalog of library flow models; each row
+keeps its provenance and is copied to the JSON report. Selectors, rules
 files, the report and the analysis's limits are in
 [`crates/cgg-taint-trace/README.md`](crates/cgg-taint-trace/README.md).
 It is path-insensitive and bounded, and every report lists its limits: a
@@ -2249,58 +2258,60 @@ below is regenerated from the same corpus by
 `./scripts/update-readme-stats.sh`. **`Time` is single-shot wall clock on
 one machine** — it is a scale cue, not a benchmark result, and it moves
 with whatever else that machine is doing.
+Measured with cgg 0.17.0 on 2026-12-08, default `--jobs`.
 
 | Project | Language | Callables | Edges | Cross-file | Time |
 | ------- | -------- | --------- | ----- | ---------- | ---- |
-| ripgrep | rust | 2,840 | 8,095 | 53% | 188ms |
-| flask | python | 391 | 278 | 37% | 32ms |
-| express | javascript | 93 | 110 | 15% | 15ms |
-| zod | typescript | 3,654 | 14,481 | 91% | 245ms |
-| fzf | go | 1,057 | 5,374 | 49% | 212ms |
-| gson | java | 949 | 2,042 | 59% | 51ms |
-| apex-recipes | apex | 757 | 1,350 | 89% | 57ms |
-| tSQLt | sql | 182 | 161 | 83% | 15ms |
-| okio | kotlin | 3,732 | 18,692 | 89% | 182ms |
+| ripgrep | rust | 2,840 | 8,095 | 53% | 199ms |
+| flask | python | 391 | 278 | 37% | 37ms |
+| express | javascript | 92 | 110 | 15% | 19ms |
+| zod | typescript | 3,654 | 14,481 | 91% | 249ms |
+| fzf | go | 1,057 | 5,374 | 49% | 167ms |
+| gson | java | 949 | 2,056 | 59% | 50ms |
+| apex-recipes | apex | 757 | 1,318 | 89% | 55ms |
+| tSQLt | sql | 182 | 161 | 83% | 16ms |
+| okio | kotlin | 3,732 | 18,692 | 89% | 185ms |
 | jq | c | 869 | 5,520 | 67% | 83ms |
-| nlohmann/json | cpp | 1,267 | 5,043 | 56% | 115ms |
-| serilog | csharp | 782 | 1,747 | 33% | 92ms |
-| acme.sh | bash | 1,437 | 3,907 | 0% | 206ms |
-| jekyll | ruby | 909 | 1,669 | 52% | 39ms |
-| laravel | php | 13,839 | 16,779 | 47% | 534ms |
-| AFNetworking | objc | 286 | 160 | 3% | 60ms |
+| nlohmann/json | cpp | 1,267 | 5,043 | 56% | 141ms |
+| serilog | csharp | 782 | 1,747 | 33% | 87ms |
+| acme.sh | bash | 1,437 | 3,907 | 0% | 108ms |
+| jekyll | ruby | 909 | 1,669 | 52% | 46ms |
+| laravel | php | 13,839 | 16,875 | 47% | 544ms |
+| AFNetworking | objc | 286 | 160 | 3% | 48ms |
 | ggplot2 | r | 946 | 415 | 3% | 62ms |
-| Alamofire | swift | 905 | 973 | 30% | 48ms |
-| kong | lua | 3,191 | 6,790 | 56% | 161ms |
-| flame | dart | 2,480 | 1,793 | 56% | 100ms |
-| play | scala | 3,117 | 3,088 | 31% | 226ms |
+| Alamofire | swift | 905 | 983 | 31% | 53ms |
+| kong | lua | 3,191 | 6,788 | 56% | 181ms |
+| flame | dart | 2,480 | 1,842 | 57% | 101ms |
+| play | scala | 3,117 | 3,142 | 32% | 319ms |
 | terraform-vpc | hcl | 1,779 | 0 | — | 61ms |
-| http.zig | zig | 490 | 836 | 49% | 56ms |
-| gradle | groovy | 8,124 | 16,583 | 62% | 364ms |
+| http.zig | zig | 490 | 836 | 49% | 55ms |
+| gradle | groovy | 8,124 | 16,577 | 62% | 360ms |
 | Flux.jl | julia | 540 | 782 | 0% | 28ms |
-| mojolicious | perl | 1,127 | 1,895 | 38% | 88ms |
-| phoenix | elixir | 1,593 | 1,534 | 24% | 81ms |
-| otp/stdlib | erlang | 17,271 | 23,264 | 22% | 988ms |
-| stdlib | fortran | 335 | 181 | 4% | 109ms |
-| ring | clojure | 243 | 245 | 17% | 20ms |
-| pandoc | haskell | 15,665 | 17,122 | 45% | 462ms |
-| dune | ocaml | 21,224 | 9,044 | 17% | 594ms |
-| PowerShellGet | powershell | 62 | 23 | 0% | 53ms |
-| openzeppelin-contracts | solidity | 3,183 | 5,541 | 43% | 162ms |
-| Paket | fsharp | 1,900 | 5,389 | 45% | 199ms |
-| Batteries | lean | 2,335 | 7,469 | 59% | 187ms |
-| bazel-skylib | starlark | 93 | 44 | 0% | 29ms |
-| CMake/Modules | cmake | 946 | 865 | 9% | 567ms |
-| home-manager | nix | 1,072 | 1,140 | 29% | 361ms |
-| picorv32 | verilog | 79 | 84 | 0% | 100ms |
-| UVVM | vhdl | 1,036 | 0 | — | 167ms |
-| xv6 | asm | 17 | 5 | 0% | 35ms |
-| xv6 (c+asm) | c,asm | 390 | 2,334 | 82% | 38ms |
-| Carvera_Controller | kivy | 642 | 0 | — | 269ms |
-| smithy/protocol-tests | smithy | 827 | 1,374 | 49% | 100ms |
-| grpc-proto | proto | 269 | 314 | 28% | 21ms |
-| graphql-schema | graphql | 1,623 | 5,722 | 0% | 150ms |
-| OpenAPI-Specification | openapi | 132 | 334 | 0% | 67ms |
-| asyncapi/spec | asyncapi | 279 | 374 | 7% | 23ms |
+| mojolicious | perl | 1,127 | 1,895 | 38% | 90ms |
+| phoenix | elixir | 1,593 | 1,534 | 24% | 63ms |
+| otp/stdlib | erlang | 17,271 | 23,264 | 22% | 256ms |
+| stdlib | fortran | 335 | 181 | 4% | 34ms |
+| ring | clojure | 243 | 245 | 17% | 15ms |
+| pandoc | haskell | 15,665 | 17,122 | 45% | 430ms |
+| dune | ocaml | 21,224 | 9,205 | 19% | 351ms |
+| PowerShellGet | powershell | 62 | 23 | 0% | 41ms |
+| openzeppelin-contracts | solidity | 3,183 | 5,541 | 43% | 96ms |
+| Paket | fsharp | 1,900 | 5,389 | 45% | 208ms |
+| Batteries | lean | 2,340 | 7,473 | 59% | 139ms |
+| bazel-skylib | starlark | 93 | 44 | 0% | 10ms |
+| CMake/Modules | cmake | 946 | 865 | 9% | 367ms |
+| home-manager | nix | 1,072 | 1,140 | 29% | 128ms |
+| picorv32 | verilog | 79 | 84 | 0% | 83ms |
+| UVVM | vhdl | 1,036 | 0 | — | 155ms |
+| xv6 | asm | 17 | 5 | 0% | 9ms |
+| xv6 (c+asm) | c,asm | 390 | 2,334 | 82% | 42ms |
+| Carvera_Controller | kivy | 642 | 0 | — | 139ms |
+| codeql/shared/dataflow | ql | 2,051 | 2,893 | 0% | 74ms |
+| smithy/protocol-tests | smithy | 827 | 1,374 | 49% | 63ms |
+| grpc-proto | proto | 269 | 314 | 28% | 13ms |
+| graphql-schema | graphql | 1,623 | 5,722 | 0% | 142ms |
+| OpenAPI-Specification | openapi | 132 | 334 | 0% | 17ms |
+| asyncapi/spec | asyncapi | 279 | 374 | 7% | 16ms |
 
 ## Dead code
 
@@ -2423,7 +2434,7 @@ know](#adding-a-framework-cgg-does-not-know).
 - Type inference is partial — handles parameters, constructors, return types,
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
-  Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby and Solidity, Go interfaces
+  Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP, Ruby, Solidity and QL, Go interfaces
   (satisfied structurally) and Clojure protocols and multimethods; does not
   handle generics or fully dynamic typing
 - No daemon / watch mode, and **no on-disk cache**. Every run re-walks,
@@ -2478,7 +2489,7 @@ flight.
   implementation fan-out (`--dynamic-dispatch`) is wired for Rust traits,
   C++ virtual methods and member-pointer tables, class inheritance in
   Python, Java, C#, Kotlin, Scala, Groovy, TS, JS, Swift, Dart, PHP,
-  Ruby and Solidity, Go interfaces, and Clojure protocols and
+  Ruby, Solidity and QL, Go interfaces, and Clojure protocols and
   multimethods; other interface-bearing plugins (Objective-C protocols)
   still need the per-plugin capture. (Function-as-value capture covers 29
   plugins.)
@@ -2487,8 +2498,11 @@ flight.
   rather than enumerated. (Next.js routes are read from the file layout
   since 0.15.0.)
 - **Generic trait-bound receiver typing (Rust).** A call `t.embed()`
-  where `t: T, T: EmbeddingClient` resolves only once `t`'s type is
-  known.
+  on a parameter `t: T` with `T: EmbeddingClient` is not typed by the
+  bound and stays unresolved when several types implement `embed`
+  (`candidates-in-other-files`). Only a struct field whose type
+  parameter has one trait bound (`struct Memory<V: VectorIndex>`) is
+  typed through it today.
 - **Visibility and attribute extraction beyond the current set.**
   `visibility` is extracted for rust, solidity, go, python, java,
   csharp, kotlin and apex (typescript and javascript record class-member
@@ -2512,7 +2526,7 @@ One crate, `r-efi` (a UEFI-target transitive dependency), offers
 `MIT OR Apache-2.0 OR LGPL-2.1-or-later` — a disjunction, so the
 operative license is MIT or Apache-2.0 and never the LGPL option. That
 string is the only copyleft identifier anywhere in the dependency tree
-(`cargo metadata` over all 211 packages); `Cargo.lock` itself records no
+(`cargo metadata` over all 212 packages); `Cargo.lock` itself records no
 license fields at all, so the lockfile is not where this is checked.
 Separately, `tree-sitter-graphql` declares no `license` field and ships a
 plain MIT `LICENSE` file instead, so it reads as unlicensed to a tool that

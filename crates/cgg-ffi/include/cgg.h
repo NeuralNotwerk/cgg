@@ -1,7 +1,7 @@
 /*
  * cgg.h — C ABI for the cgg call-graph generator.
  *
- * Offline, deterministic call graphs for 44 languages. One shared library
+ * Offline, deterministic call graphs for 49 languages. One shared library
  * serves every language with an FFI, so a binding is source rather than
  * another native artifact per target.
  *
@@ -64,13 +64,15 @@ const char *cgg_version(void);
  *
  * options_json is a JSON object; NULL or "{}" means defaults. "paths" is
  * the only required key. Unknown keys are an ERROR, not ignored, so a
- * typo is reported rather than silently doing nothing.
+ * typo is reported rather than silently doing nothing. The keys are the
+ * fields of cgg::RunOptions (crates/cgg/src/options.rs); the common ones:
  *
  *   {
  *     "paths":             ["./src"],          // required
  *     "filter":            ["^auth::"],        // regex on qualified names
  *     "hops":              2,                  // -1 = whole graph, 0 = full paths
  *     "max_paths":         1000,
+ *     "path_from": null, "path_to": null,      // one call path, instead of filter/hops
  *     "lang":              ["rust", "python"],
  *     "jobs":              0,                  // 0 = half the physical cores
  *     "exclude_partial":   [], "exclude_glob": [], "exclude_regex": [],
@@ -93,7 +95,7 @@ cgg_graph *cgg_analyze(const char *options_json, char **err);
  * Render a graph. format is "mermaid", "json", "dot" or "graphml" — or
  * "externals-json" / "externals-text" for the inventory of a run whose
  * options set "externals" (true, "all", or a list of kinds).
- * Does not consume the handle — all four are available from one analysis.
+ * Does not consume the handle — every format is available from one analysis.
  * Returns NULL on failure. Free the result with cgg_string_free().
  */
 char *cgg_graph_render(const cgg_graph *graph, const char *format, char **err);

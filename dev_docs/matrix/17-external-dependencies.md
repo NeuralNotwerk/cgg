@@ -1,6 +1,14 @@
 # 17. External dependencies (`--externals`)
 
-> Re-checked against 0.15.1 on 2026-12-04: the rung table against
+> Re-checked against 0.17.0 on 2026-12-08: the QL row against the
+> `ql` row of `crates/cgg/tests/externals.rs` (expects `third-party`
+> `semmle`, forbids the in-tree `Local`) and fixture
+> `target/scratch/docs-fx2/m12-17/ql13` (`--externals=all`); the Go row
+> against the 0.16.1 vendor fix (fixture `docs-fx2/m12-17/govend`).
+> `EXTERNALS_NA` is still graphql, apex and sql. Other rows are the
+> 0.15.1 reading.
+>
+> Earlier: re-checked against 0.15.1 on 2026-12-04: the rung table against
 > `ExternalEvidence::confidence`, the Process / Native / System columns
 > against `PROCESS_SPAWN_APIS`, `LIBRARY_LOAD_APIS` and
 > `OS_BINDING_MODULES`, the report keys against a 0.15.1 fixture run,
@@ -76,7 +84,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 3 | kivy | `#:import`, `#:include` (side channel) | as python | as python | as python | |
 | 4 | javascript | `import`, `require` (heads.rs judges) | `child_process.*`, `execa`, `Bun.spawn`, `Deno.Command` | `ffi-napi`, `koffi`, `process.dlopen` | `node:os` | Library = npm package root |
 | 5 | typescript | as javascript | as javascript | as javascript | as javascript | `this.<field>` calls attribute through the field's declared type (typed fields, parameter properties, `new T()`, `inject(T)`; `Partial<T>`/`Readonly<T>`/… read as `T`; 0.15.0) |
-| 6 | go | `import` (heads.rs judges; stdlib = no dot in first element) | `exec.Command` | cgo `C.f`, `syscall.LoadDLL`, `plugin.Open` | `syscall`, `golang.org/x/sys` | Library = module root by host heuristic |
+| 6 | go | `import` (heads.rs judges; stdlib = no dot in first element) | `exec.Command` | cgo `C.f`, `syscall.LoadDLL`, `plugin.Open` | `syscall`, `golang.org/x/sys` | Library = module root by host heuristic. Since 0.16.1 an import binds a walked `vendor/<import path>` package: with `--allow-dir vendor` a call into a vendored dependency is an in-tree edge and leaves the report; without it (the default, `vendor/` is not walked) it is `third-party` (fixture `govend`: `github.com/google/uuid` 1 site by default, 0 sites and a `cross-file` edge with `--allow-dir vendor`; test `go_call_into_a_walked_vendored_module_binds`) |
 | 7 | java | `import` | `Runtime.exec`, `ProcessBuilder` | `native` methods, `System.loadLibrary`, JNA | — | Library = namespace root |
 | 8 | kotlin | `import` | as java | `external`, `System.loadLibrary` | — | |
 | 9 | c | `#include` (ISO vs POSIX/Win32 vs third-party headers) | `system`, `popen`, `exec*`, `posix_spawn`, `CreateProcess` | `dlopen`, `LoadLibrary` | `SYSTEM_APIS` (POSIX, Win32) | A third-party call is tied to an included header by name prefix |
@@ -119,7 +127,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 46 | lean | `import` | `IO.Process` | `@[extern]`, `Lean.loadDynlib` | — | `Init`/`Lean`/`Std` are stdlib |
 | 47 | apex | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Platform namespaces (`System`, `Database`, `Schema`) are built in and not screened, so every call leaving the tree is `unattributed` (0.15.1 fixture: 7 of 7 sites) |
 | 48 | sql | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Builtins and `sys.`/`SYSPROC.` system procedures (`stdlib/sql.txt`) are `stdlib` (library `sql`, `stdlib-screen`); `xp_cmdshell` and `ADMIN_CMD` count as stdlib, not process; an unknown schema-qualified procedure is `unattributed` (0.15.1 fixture) |
-| 49 | ql | `import a.b.C` / `as D` / `::Inner` → `a/b/C.qll` (side channel) | — | — | — | In-tree file/alias is internal; a module no in-tree file provides is `third-party` (library = module head). `qlpack.yml` is not read |
+| 49 | ql | `import a.b.C` / `as D` / `::Inner` → `a/b/C.qll` (side channel) | — | — | — | In-tree file/alias is internal; a module no in-tree file provides is `third-party` (library = module head: `import java` → `java`). `qlpack.yml` is not read. Member predicates of built-in types (`s.length()`, `n.abs()`) and of pack types (`e.getLocation()` with `import java`) are `unattributed`; `s.toString()` on a `string` is refused `external-module` by the resolver and so reported as a third-party library named `string` (fixture `ql13`, 0.17.0) |
 
 ## Known gaps
 

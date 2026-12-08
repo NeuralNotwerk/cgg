@@ -1,10 +1,12 @@
 # openapi
 
+> Re-checked against 0.17.0 (2026-12-08): the plugin and the descriptor linker are unchanged (the linker only gained the empty `uncertain` field); OpenAPI is NA for the 0.16.1 scoped imports, and cross-file edges now carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): since 0.14.0 every operation carries the `openapi-operation` attribute and is a dead-code root (`descriptor:operation`), a bare `operationId` under `x-openapi-router-controller` is qualified by the controller, and a dotted `operationId` links to the Python handler of that name (`descriptor:openapi`, `medium`; suffix match `low`). An AWS SSM document is now claimed by `content:ssm`; the sniff function is `sniff_descriptor_head`. Every other gap still holds.
 >
 > Revised 2026-11-25 against cgg 0.13.3: re-verified the detection, extraction and resolution gaps by fixture (all still hold), added the `--externals` `$ref` inventory and the stdlib-table entry (0.12.0), and refreshed `detect.rs`, `cross_file.rs`, README and CHANGELOG citations. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The OpenAPI / Swagger plugin (`OpenApiPlugin`, `crates/cgg-lang/src/plugins/openapi.rs`, 225 lines) is one of cgg's five interface/descriptor languages. It maps a REST API document's shape graph onto the call-graph model. Each reusable component (schema, parameter, requestBody, response, header) and each HTTP operation becomes a callable. Each `$ref` pointer becomes a call site, attributed by byte containment to the component or operation it sits inside. There is no grammar of its own: YAML and JSON documents are both parsed with the workspace `tree-sitter-yaml` crate (`Cargo.toml:129` `tree-sitter-yaml = "0.7"`, `openapi.rs:43-45`), because JSON is flow-style YAML. The tree walking lives in the shared helper module `crates/cgg-lang/src/plugins/structured.rs`, which the AsyncAPI plugin also uses. The plugin does not override `resolver_kind`, `signals`, `ts_language_for` or `max_line_bytes`, so it takes the trait defaults (`crates/cgg-lang/src/lib.rs:304-324`). Resolution has no OpenAPI-specific code except one branch in `cross_file::try_resolve_ref` that matches by global simple name (`crates/cgg-resolve/src/cross_file.rs:5930-5941`).
+The OpenAPI / Swagger plugin (`OpenApiPlugin`, `crates/cgg-lang/src/plugins/openapi.rs`, 301 lines at 0.17.0) is one of cgg's five interface/descriptor languages. It maps a REST API document's shape graph onto the call-graph model. Each reusable component (schema, parameter, requestBody, response, header) and each HTTP operation becomes a callable. Each `$ref` pointer becomes a call site, attributed by byte containment to the component or operation it sits inside. There is no grammar of its own: YAML and JSON documents are both parsed with the workspace `tree-sitter-yaml` crate (`Cargo.toml:133` `tree-sitter-yaml = "0.7"`, `openapi.rs:43-45`), because JSON is flow-style YAML. The tree walking lives in the shared helper module `crates/cgg-lang/src/plugins/structured.rs`, which the AsyncAPI plugin also uses. The plugin does not override `resolver_kind`, `signals`, `ts_language_for` or `max_line_bytes`, so it takes the trait defaults (`crates/cgg-lang/src/lib.rs:677-710`). Resolution has no OpenAPI-specific code except one branch in `cross_file::try_resolve_ref` that matches by global simple name (`crates/cgg-resolve/src/cross_file.rs:6965`).
 
 Fixtures used below live in `<scratch>/parity/openapi/` (directories `a/`, `b/`, `e/`, `f/`). They were run with `target/release/cgg` 0.11.0, `-t json -o X.json`, and the `X.json.audit.json` sidecar was read.
 
@@ -22,8 +24,8 @@ Supported:
   - Fixture `b/min.json`, a one-line minified JSON document: detected `content:openapi`, analyzed.
 - **Shebangs:** none (`openapi.rs:40-42`).
 - **Grammar:** `tree_sitter_yaml::LANGUAGE` for every file (`openapi.rs:44`). One grammar, so there is no per-file dialect choice.
-- **Depth guard:** the generic `cgg_lang::exceeds_depth(&tree, MAX_TREE_DEPTH=4000)` → `SkipReason::TooDeep` applies to every language (`crates/cgg/src/lib.rs:155, 451-455`). It matters here because `structured::collect_refs` recurses (`structured.rs:154-181`). Not exercised with an OpenAPI fixture (unverified for this language specifically).
-- **Parse errors:** there is no re-parse or fallback. `parse_status` is `"error"` when the tree has an error node, and extraction still runs on the partial tree (`lib.rs:457-461`). Fixture `f/api.yaml` with an undefined alias `<<: *x` still parsed `ok` and extracted.
+- **Depth guard:** the generic `cgg_lang::exceeds_depth(&tree, MAX_TREE_DEPTH=4000)` → `SkipReason::TooDeep` applies to every language (`crates/cgg/src/lib.rs:157, 454-458`). It matters here because `structured::collect_refs` recurses (`structured.rs:154-181`). Not exercised with an OpenAPI fixture (unverified for this language specifically).
+- **Parse errors:** there is no re-parse or fallback. `parse_status` is `"error"` when the tree has an error node, and extraction still runs on the partial tree (`crates/cgg/src/lib.rs:575-579`). Fixture `f/api.yaml` with an undefined alias `<<: *x` still parsed `ok` and extracted.
 
 Not supported or partial:
 
@@ -92,7 +94,7 @@ Not supported or partial:
 
 Supported:
 
-- **No import records.** The plugin writes no `imports` and no `FileFacts::packages`. Cross-file binding is by global simple name within the language. In `cross_file::try_resolve_ref`, the branch `"smithy" | "proto" | "graphql" | "openapi" | "asyncapi"` looks up `by_simple[(lang, name)]`, binds when there are 1 to 4 candidates, and otherwise returns `None` (`crates/cgg-resolve/src/cross_file.rs:5930-5941`). The resolver is `cross-file:imports` (`cross_file.rs:961`).
+- **No import records.** The plugin writes no `imports` and no `FileFacts::packages`. Cross-file binding is by global simple name within the language. In `cross_file::try_resolve_ref`, the branch `"smithy" | "proto" | "graphql" | "openapi" | "asyncapi"` looks up `by_simple[(lang, name)]`, binds when there are 1 to 4 candidates, and otherwise returns `None` (`crates/cgg-resolve/src/cross_file.rs:7018-7029`). The resolver is `cross-file:imports` (`cross_file.rs:1087`).
   - Fixture `a/`: `getPet → Shared` (in `common.yaml`) and `Shared → Pet` (back in `api.yaml`), both at medium via `cross-file:imports`.
   - Fixture `e/`: `Far` defined in 5 files gave an unresolved site with `candidates-in-other-files {candidates: 5}`.
 - **`--externals` inventory (0.12.0)**: under `--externals` a line scan (`scan_lines`, `crates/cgg-lang/src/externals.rs:516`, `"openapi" | "asyncapi"` arm) records each `$ref` whose value does not start with `#` as an `ExternalUse` naming the file or URL before `#` (test row `openapi` in `crates/cgg/tests/externals.rs`: `https://example.com/schemas/pet.yaml` is `third-party`, a local `#/components/...` pointer is not reported). No resolver reads it, so it changes no edge.
@@ -119,6 +121,7 @@ Not supported or partial:
 
 ## 07. Scoping & shadowing
 
+- Scoped imports (0.16.1): not applicable. `SCOPED_IMPORTS_NA` (`crates/cgg/tests/scoped_imports.rs`): "`$ref` is document-wide".
 - Not applicable. There is no `FileFacts::locals` (Section 05) and so no `shadowed-by-local`. No lexical narrowing of nested definitions, positional shadowing or `DefRecord::conditional`.
 - **Intra-file linking** is by name with byte containment: the standard `intra_file::link_file` binds a same-file single candidate at high (fixture `a/`: all 10 same-file edges were `high`, `intra-file`).
 - A same-file name with two candidates (`Dup`) was not bound intra-file. It fell through to the cross-file global branch at medium (fixture `e/`, resolver `cross-file:imports`).
@@ -140,7 +143,7 @@ Not supported or partial:
 
 - **No `RuleSpec` names `openapi` as its language.** grep for `language: "openapi"` in `crates/cgg-core/src/frameworks/rules.rs` finds nothing. In `scripts/benchmark.sh` (line ~429 at 0.15.1), `openapi-spec` lists no frameworks.
 - Two rules in other languages mention OpenAPI only in their `gap` prose:
-  - `connexion` (python, kind `Network`, detect `["connexion"]`, no attributes, registrars or methods; `rules.rs:8151-8165`). Its gap text (rules.rs:~17032-17044 at 0.15.1) now says an in-tree spec's dotted `operationId` links to the Python function and the operation is a dead-code root, which keeps the handler live (test `a_connexion_operation_id_keeps_its_handler_live`). `x-*InfoFunc` names are not read.
+  - `connexion` (python, kind `Network`, detect `["connexion"]`, no attributes, registrars or methods; `rules.rs:8179-8193`). Its gap text (rules.rs:~17032-17044 at 0.15.1) now says an in-tree spec's dotted `operationId` links to the Python function and the operation is a dead-code root, which keeps the handler live (test `a_connexion_operation_id_keeps_its_handler_live`). `x-*InfoFunc` names are not read.
   - `poem` (rust, `rules.rs:2718-2730`, detect `poem`, `poem_openapi`). Its gap notes that `#[OpenApi] impl` / `#[oai(...)]` routes are not entry rules. That concerns Rust source, not OpenAPI documents.
 - **No entry nodes are minted for OpenAPI operations**, but every operation is a dead-code root `descriptor:operation` (`descriptor::is_descriptor_operation`; Section 12).
 - **Not applicable:** `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for` and registrar verbs.
@@ -153,11 +156,11 @@ Not supported or partial:
 ## 12. Dead-code analysis
 
 - **Classed as a descriptor language, so every finding is withheld.** `DESCRIPTOR = ["smithy", "proto", "graphql", "openapi", "asyncapi"]` (`crates/cgg-resolve/src/deadcode/caps.rs:41`) gives `LanguageClass::Descriptor` (`caps.rs:163-164`). Every finding category is then withheld with `SuppressionReason::DescriptorLanguage` (`deadcode/mod.rs:807-810`), on the reasoning that an unreferenced schema is a wire contract consumed elsewhere.
-  - Tests: `deadcode/mod.rs:2017 descriptor_language_findings_are_withheld_with_a_count` and `caps.rs:241 descriptor_languages_are_classified_apart`.
+  - Tests: `deadcode/mod.rs:2209 descriptor_language_findings_are_withheld_with_a_count` and `caps.rs:265 descriptor_languages_are_classified_apart`.
   - Fixture `a/` `--dead-code`: `0 shown`. Withheld: never-referenced 6, reachable-only-from-dead-code 7, dead-cycle 2, all `(descriptor language)`.
   - The signal row reads `openapi 2 files 16 callables, class descriptor, vis no, attrs no, refs no, disp no, reach 6%`.
 - **Roots:** every operation is a root, kind framework-callback, rule `descriptor:operation` (since 0.14.0), and a `$ref` under an operation is reached through it (0.15.1 fixture: roots `users.list_users` and `users.items.get_items`, 0 `toplevel:invocation` roots, reachable 100%). A `$ref` with no enclosing callable still roots its target: fixture `a/`'s JSON report lists root `Limit`, kind `top-level-invocation`, rule `toplevel:invocation`, "called from module top level at a/api.yaml:7".
-- **Signals:** none declared (default `PluginSignals`, `lib.rs:304-306`). The capability row now reads `attributes: full` because operations carry `openapi-operation`, and `root_rules_active` lists `descriptor:operation`. No visibility, value refs or dispatch. There is no `BLIND_SPOTS` entry for openapi (`caps.rs:44-68`).
+- **Signals:** none declared (default `PluginSignals`, `crates/cgg-lang/src/lib.rs:677-679`). The capability row now reads `attributes: full` because operations carry `openapi-operation`, and `root_rules_active` lists `descriptor:operation`. No visibility, value refs or dispatch. There is no `BLIND_SPOTS` entry for openapi (`caps.rs:50`).
 - **Not applicable:** the `implements-external-contract`, `macro-generated` and `reflection` caps (moot, since every finding is withheld).
 
 ## 13. Builtins & stdlib tables
@@ -173,6 +176,7 @@ Not supported or partial:
 - **High:** same-file single candidate via `intra-file` (fixture `a/`: 10 high edges; fixture `f/`: `Base → Base` self-reference high).
 - **Medium:** every cross-file binding (global simple-name branch, ≤4 candidates). Same-file ambiguous names fall to that branch too (fixture `e/`: `Dup` ×2 medium).
 - **Unresolved:** more than 4 candidates (`candidates-in-other-files`).
+- **`uncertain`:** Since 0.17.0 a `medium`/`low` edge in `-t json` carries an `uncertain` cause (`Uncertainty`, `crates/cgg-core/src/graph.rs:68`). For OpenAPI a single cross-file candidate is `name-only` (fixture `docs-fx/d/desc`: `api2.yaml` `Z -> Y`), several are `candidates` (fixture `docs-fx/d/desc2`); the `descriptor:openapi` handler links carry none.
 - **Never low:** the low-confidence descriptor linker excludes openapi (Section 09).
 - **Mermaid:** the cross-file medium edges carry the `?` marker (fixture `a/` default mermaid: `N14 -->|?| N15` and `N15 -->|?| N0`), and same-file edges are plain `-->`.
 - **High can be wrong:** a high edge is not proof the pointer is right. A literal `$ref` inside `example:` gave a high edge (fixture `f/` `GET /a → Base`), because the section path is not checked.

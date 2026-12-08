@@ -3,7 +3,9 @@
 Work that is known and deliberately deferred. Nothing here is scheduled.
 Each bullet says what is left as of 0.15.1 (audited 2026-12-04 against
 `a2eda0af`); finished items were removed and live in the git history and
-`CHANGELOG.md`. When an item ships, delete its bullet here and describe it
+`CHANGELOG.md`. Items 0.16.1 and 0.17.0 finished were removed or narrowed,
+and the bullets those releases left open added, on 2026-12-08 against
+`3f20d070`. When an item ships, delete its bullet here and describe it
 in `CHANGELOG.md`. Within each section the most impactful items come
 first.
 
@@ -198,8 +200,7 @@ first touch.
 - **Same-file cross-owner bare calls.** Still `high` in Ruby (a reopened class
   binds a subclass method), PHP (cross-class), Solidity (cross-contract),
   Groovy (cross-class) and Scala (cross-object).
-- **Import scoping.** Still `high`: Elixir imports applied file-wide rather
-  than lexically, Fortran `use` applied file-wide and `only: a => b` renames
+- **Import scoping.** Still `high`: Fortran `use … only: a => b` renames
   ignored, Haskell `hiding` and instance selection, Julia unimported nested
   modules and self-constructors, Lean an unimported `B.foo`, Perl a function
   not in `@EXPORT`, PowerShell a module-private `Get-Private`.
@@ -225,6 +226,13 @@ first touch.
 - **Constructed handler objects.** Expand a construction in a registrar slot
   like a type (Go `RegisterActivity(&Acts{})`, Java `SyncToolSpecification`,
   `FunctionToolCallback`, C# `MapHub<T>()`); keep overrides live.
+- **Closures and lambdas belong to the enclosing function (decision,
+  2026-12-08).** A call inside a closure or lambda is the enclosing function's
+  call; only a callback handed to a registrar gets a minted node
+  (`handler_at_<line>`). PRs #34 (JS/TS callbacks) and #35 (C++ lambdas), which
+  give every closure its own node, are declined as written. Reopen only with
+  one model for every language and a corpus A/B of what it costs mermaid
+  readers.
 - **Nested functions in Scala, Kotlin, Swift, Dart, Rust.** Add them to
   `NESTED_SCOPE_LANGS` (`nested_function_ids`), after a nesting test that
   survives parse recovery so type members are not taken for nested functions.
@@ -372,8 +380,9 @@ first touch.
 ## Performance
 
 - **zig-zig and deer-flow near the corpus cap.** zig-zig ran ~38 s and deer-flow
-  21–45 s under load against the 60 s `CGG_REPO_TIMEOUT`; re-measure, then
-  profile and cut them well under it.
+  21–45 s under load against the 60 s `CGG_REPO_TIMEOUT`; at 0.17.0 zig-zig
+  still took 44.9 s (default `--jobs`, load average 14.5, 2026-12-08). Profile
+  and cut them well under it.
 - **`channels::clients_for` byte-window scan.** Replace the per-table
   `src.windows(r.len()).any(…)` with one memmem or Aho-Corasick pass over all
   receivers.
@@ -1125,6 +1134,14 @@ first touch.
 
 ### C
 
+- **Include ranking's program-directory rule.** `nearest_include_root`
+  (`cross_file.rs`) treats any directory holding a non-header file that defines
+  `main` as a program, and for an includer in a program directory ranks a
+  header copy in another program directory below every other copy. A library
+  whose sources carry an unguarded `main` (a self-test) counts as a program,
+  so its own copy of a header can lose to one elsewhere. Only at `medium`: the
+  rule only reorders copies below the includer, and such a pick is never
+  `high`. Recognise a guarded or test-only `main` before applying it.
 - **C `wmain` / `wWinMain` roots.** `WinMain`/`DllMain` are roots; add `wmain`
   and `wWinMain` to the C/C++ `LANG_ENTRY` roots in `deadcode/roots.rs` (an
   `erl.c` chain hangs off a `wmain`).

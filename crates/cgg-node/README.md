@@ -1,6 +1,6 @@
 # cgg — Node.js bindings
 
-Offline, deterministic call graphs for 46 languages, in-process.
+Offline, deterministic call graphs for 49 languages, in-process.
 
 ```bash
 npm install cgg-callgraphgenerator
@@ -111,8 +111,11 @@ outright; this binding cannot yet.)
 
 ## Taint tracing
 
-The engine of the `cgg-taint-trace` binary is in the module too, returning
-the JSON string `{"report": <cgg.taint.v1>, "format", "notes"}`:
+The engine of the `cgg-taint-trace` binary is in the module too. It
+traces Python, JavaScript and TypeScript (`languages: ["python"]` keeps
+only those named, `includeMinified: true` also traces minified
+JavaScript), returning the JSON string
+`{"report": <cgg.taint.v1>, "format", "notes"}`:
 
 ```js
 const g = cgg.analyzeSync("app");

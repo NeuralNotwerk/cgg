@@ -17,8 +17,8 @@ Prebuilt tarballs are published for **linux-x86_64, linux-aarch64,
 macos-arm64 and windows-x64** only. Anything else — musl, Intel macOS,
 Windows on ARM — compiles.
 
-Compiling is ~130 crates, with 45 tree-sitter grammars (41 grammar
-crates plus 4 vendored) that compile C. Wall time is dominated by core
+Compiling is ~130 crates, with 48 tree-sitter grammars (42 grammar
+crates plus 6 vendored) that compile C. Wall time is dominated by core
 count: ~25 s on a 64-core host, several minutes on a laptop. Budget up
 to ~10 minutes and don't let the user cancel a build that looks stalled
 on a `tree-sitter-*` crate.
@@ -103,7 +103,7 @@ Notes:
   `--locked` will not fail here.
 - The binary lands in `~/.cargo/bin/cgg`.
 - Re-running this command upgrades to the latest release.
-- First-time build compiles 45 C grammars. Don't cancel.
+- First-time build compiles 48 C grammars. Don't cancel.
 
 ### 3a-prebuilt. The download install — try this before compiling
 
@@ -111,7 +111,7 @@ No Rust, no C toolchain, no build. Confirm the platform has an asset
 first; if `gh` is unavailable, the same list is on the releases page.
 
 ```bash
-V=$(gh release view -R NeuralNotwerk/cgg --json tagName -q .tagName)   # latest, e.g. v0.13.3
+V=$(gh release view -R NeuralNotwerk/cgg --json tagName -q .tagName)   # latest, e.g. v0.17.0
 gh release view "$V" -R NeuralNotwerk/cgg --json assets -q '.assets[].name'   # what exists
 
 mkdir -p /tmp/cgg-dl
@@ -126,9 +126,11 @@ Asset names are `cgg-<tag>-<platform>.tar.gz` with platform
 Windows archive holds `cgg.exe`).
 
 The binary links only `libc`, `libgcc_s` and the loader, so there is
-nothing else to install. The tarball also carries `cgg.h`, `libcgg.so`
-and `libcgg.a` for the C ABI. Verify with Step 5 exactly as for a
-`cargo install` — the two channels produce a byte-identical graph.
+nothing else to install. The tarball also carries the `cgg-taint-trace`
+binary, and `cgg.h` plus the C ABI library (`libcgg.so`/`libcgg.a`,
+`libcgg.dylib` on macOS, `cgg.dll` on Windows). Verify with Step 5
+exactly as for a `cargo install` — the two channels produce a
+byte-identical graph.
 
 Fall through to 3a when the platform has no asset, when the user wants
 it built from source, or when they already have Rust and would rather
@@ -153,12 +155,12 @@ graph. Neither installs an executable.
 Only if the user needs a fix that is on `main` but not yet released:
 
 ```bash
-cargo install --git https://github.com/NeuralNotwerk/cgg --locked
+cargo install --git https://github.com/NeuralNotwerk/cgg cgg --locked
 ```
 
-The repo root is a virtual workspace, but `crates/cgg` is its only
-package with a binary, so cargo resolves the target without needing
-`--bin` or `-p`. Re-running upgrades to the latest commit on `main`.
+The trailing `cgg` names the package: the workspace has two packages
+with binaries (`cgg` and `cgg-taint-trace`), and without it cargo stops
+and asks which one. Re-running upgrades to the latest commit on `main`.
 
 ### 3c. Developer install
 
@@ -235,8 +237,8 @@ If the user *does* have the source tree, run cgg against itself:
 cgg ./crates --filter 'cgg::analyze_in_pool$' -n 1
 ```
 
-About 250 lines of mermaid (the 1-hop neighbourhood of the pipeline
-body, a hundred-odd nodes) plus a run summary and framework-coverage
+About 480 lines of mermaid (the 1-hop neighbourhood of the pipeline
+body, about two hundred nodes) plus a run summary and framework-coverage
 table on stderr means everything works.
 
 ## Step 6 — Offer to install the skills

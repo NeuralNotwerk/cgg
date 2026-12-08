@@ -1,12 +1,14 @@
 # 02. Callables extracted
 
-> **Re-checked against 0.15.1 on 2026-12-04.** Changes in 0.14.0–0.15.1 were checked against the code and with fixtures under `target/scratch/matrix-audit/fx-m0104-mx/{m01,m02,m02b,apexsql}` run through the 0.15.1 binary (cited as **fx15:m02/…**): generated members (`derive:` nodes), Java/Groovy initializer blocks, `handler_at_<line>` synthesis in 12 plugins, the 0.14.0 assembly rewrite, Julia short-form methods, Nix attribute-path names; the Apex and SQL rows are new. Re-confirmed unchanged at 0.15.1: Rust nested `fn` kind `method`, C# file-scoped namespace and `get` accessor naming, C++ conversion operators, Kotlin top-level kind `method`, Java lambdas, Elixir `def a + b` and `@callback`, Nix file lambda, Julia `macro` and named lambdas, PHP `__construct` kind, Swift computed properties and `deinit`, Dart bodiless constructors, C# `MapGet` lambdas. Still unverified at 0.15.1: the asm global-label span extent after 0.14.0, and whether a Scala case class's call-form `apply` binds the derived member. The column totals below are recomputed over 48 languages from the cells as they now stand.
+> **Re-checked against 0.17.0 on 2026-12-08.** The QL (CodeQL) row is new, checked against `crates/cgg-lang/src/plugins/ql.rs` and with fixtures under `target/scratch/docs-fx2/m0105/` run through the 0.17.0 binary (cited as **fx17:…**): `ql02/K.qll` (newtype branches, abstract, `external`, `signature` and alias predicates, a parameterised module, `private`, `pragma`, `cached`) and `ql/` (classless, member and characteristic predicates, arity overloads, nested `module`, `select`). The Lean row changed in 0.16.1: a definition under `open X in` is extracted (fx17:`lean2/Main.lean`). The column totals were recomputed over 49 languages. Earlier notes follow.
+>
+> **Earlier: re-checked against 0.15.1 on 2026-12-04.** Changes in 0.14.0–0.15.1 were checked against the code and with fixtures under `target/scratch/matrix-audit/fx-m0104-mx/{m01,m02,m02b,apexsql}` run through the 0.15.1 binary (cited as **fx15:m02/…**): generated members (`derive:` nodes), Java/Groovy initializer blocks, `handler_at_<line>` synthesis in 12 plugins, the 0.14.0 assembly rewrite, Julia short-form methods, Nix attribute-path names; the Apex and SQL rows are new. Re-confirmed unchanged at 0.15.1: Rust nested `fn` kind `method`, C# file-scoped namespace and `get` accessor naming, C++ conversion operators, Kotlin top-level kind `method`, Java lambdas, Elixir `def a + b` and `@callback`, Nix file lambda, Julia `macro` and named lambdas, PHP `__construct` kind, Swift computed properties and `deinit`, Dart bodiless constructors, C# `MapGet` lambdas. Still unverified at 0.15.1: the asm global-label span extent after 0.14.0, and whether a Scala case class's call-form `apply` binds the derived member. The column totals below are recomputed over 48 languages from the cells as they now stand.
 >
 > **Earlier: re-checked against 0.13.3 (2026-11-25).** Written against 0.11.0. Re-verified at 0.13.3 with one fixture per language under `scratchpad/matrix-docs/m02/` (24 languages): the **Abs** column for go/java/kotlin/cpp/csharp/php/rust (now ✅), JS/TS class fields, Groovy/Scala/F# constructors, F# module paths, Clojure metadata/type members/`letfn`, Haskell spurious callables. Cells changed are marked with the release. Re-run and found **unchanged** at 0.13.3: Rust nested `fn` as a method, Python setter/async kind, Go `a, b` node, Java initializers/lambdas, Kotlin top-level kind `method` and interface constructor node, C++ conversion operators and namespace kind `method`, C# operators and file-scoped namespace, Swift accessors/`deinit`/subscripts, Dart bodiless constructors and local functions, Zig owner-less members, ObjC selector truncation, Elixir operator naming and owner-less protocol members, Julia `Base.f(x) = …`/macro/named lambda, OCaml bare QNs and `let _`, Ruby `attr_accessor`. Every other cell is as of 0.11.0 and was not re-run.
 
 This category covers which definition shapes a language plugin turns into a graph node (a `DefRecord`, later a `CallableNode`), and how each node gets its name, owner and kind. It includes free functions, methods, constructors and destructors, static or class methods, properties and accessors, operator definitions, abstract and interface members, overloads and clauses, nested and local definitions, named and anonymous closures, macro-generated code, bodiless prototypes, and the qualified name (QN) with its module or owner path. It also covers the per-definition metadata that later phases read: visibility, attributes, and the variant/kind. A shape that produces no node cannot be the source or target of an edge. Its calls are attributed to the nearest enclosing callable, or they are recorded as `no-enclosing-callable`. This makes the category the base for every later one, from call sites (03) to dead code (12).
 
-Sources: section `## 02. Callables extracted` and the Summary-scorecard row 02 of each of the 46 files in `dev_docs/languages/` at the time (48 catalogues now, with `apex.md` and `sql.md`). The framework catalogue `dev_docs/frameworks/rules-part-{1..4}.md` was used for the route-handler gap. Disputed or surprising claims were re-checked in code (cited `file:line`) or by running `target/release/cgg 0.11.0 -t json` on small fixtures under `scratchpad/parity/matrix-02/{a,b,c,d,e}/`, cited as **fx-a** … **fx-e**.
+Sources: section `## 02. Callables extracted` and the Summary-scorecard row 02 of each of the 46 files in `dev_docs/languages/` at the time (49 catalogues now, with `apex.md`, `sql.md` and `ql.md`). The framework catalogue `dev_docs/frameworks/rules-part-{1..4}.md` was used for the route-handler gap. Disputed or surprising claims were re-checked in code (cited `file:line`) or by running `target/release/cgg 0.11.0 -t json` on small fixtures under `scratchpad/parity/matrix-02/{a,b,c,d,e}/`, cited as **fx-a** … **fx-e**.
 
 ## Legend
 
@@ -89,36 +91,37 @@ Sources: section `## 02. Callables extracted` and the Summary-scorecard row 02 o
 | graphql | ✅ | ⬜ | — | — | — | — | — | — | — | — | — | — | — | — | — | ⬜ | — | 🟡 | fields, `directive` definitions, `schema`, `extend type` and executable operations/fragments produce no node |
 | openapi | ✅ | 🟡 | — | — | — | — | — | — | ⬜ | — | — | — | — | ⬜ | — | — | — | 🟡 | QNs carry no section, so `schemas/Dup` and `responses/Dup` collide; Swagger 2 `parameters`/`responses`, `webhooks`, `callbacks`, `pathItems` missing |
 | asyncapi | ✅ | 🟡 | — | — | — | — | — | — | ⬜ | — | — | — | — | ⬜ | — | — | — | 🟡 | AsyncAPI 2 `operationId`s and channel-local messages are not nodes; same-named message and schema collide |
-| lean | ✅ | 🟡 | ✅ | — | ✅ | ⬜ | 🟡 | — | ⬜ | ⬜ | ⬜ | ⬜ | ✅ | ✅ | 🟡 | ✅ | ⬜ | ✅ | `where` auxiliaries and `let rec` are not callables; anonymous instances lose their bodies; `open X in def …` drops the def entirely |
+| lean | ✅ | 🟡 | ✅ | — | ✅ | ⬜ | 🟡 | — | ⬜ | ⬜ | ⬜ | ⬜ | ✅ | ✅ | 🟡 | ✅ | ⬜ | ✅ | *(0.16.1: a definition under `open X in` is extracted, fx17:`lean2/Main.lean`: `g -> X.h` high, and the `open` applies to it alone, `crates/cgg/tests/scoped_imports.rs` lean row; it was dropped before.)* `where` auxiliaries and `let rec` are not callables; anonymous instances lose their bodies |
 | apex | — | ✅ | ✅ | ⬜ | ⬜ | — | 🟡 | 🟡 | — | ⬜ | ⬜ | — | 🟡 | ⬜ | ✅ | ✅ | ⬜ | 🟡 | *(new, 0.15.0; extracted through `java::extract_java_like`, `apex.rs:57`; fx15:apexsql.)* Property accessor bodies are not callables (a call in `get { … }` is `no-enclosing-callable`); `static` methods are kind `method`; a `.trigger` is one `function` callable (attribute `trigger:Account(before insert)`); overloaded constructors are not arity-narrowed (`new Acct()` → `ambiguous-in-file`) |
 | sql | ✅ | — | — | — | — | — | — | — | — | — | — | — | — | 🟡 | — | 🟡 | — | ✅ | *(new, 0.15.0; fx15:apexsql: `add1`, `log_it`, trigger `t`, `dbo.P1`, `dbo.log_it2`.)* `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER` bodies only, schema kept in the QN (`dbo.P1`), attributes `trigger`/`dynamic-sql`; top-level script statements are not callables (reached only under `--module-scope-calls`) |
+| ql | ✅ | ✅ | ✅ | — | — | — | 🟡 | ✅ | — | — | — | — | ✅ | ✅ | ⬜ | ⬜ | ✅ | 🟡 | *(new, 0.17.0; fx17:ql02 `K.qll`.)* `private`, `pragma[…]`, `bindingset[…]`, `cached` and `abstract` are not recorded (no attributes or visibility on any QL callable); a `signature predicate` declaration is extracted as a callable (`K::sig`, kind `function`) although it only types module parameters |
 
-### Column totals (48 languages)
+### Column totals (49 languages)
 
-Recomputed at 0.15.1 from the cells above (Apex and SQL included).
+Recomputed at 0.17.0 from the cells above (Apex, SQL and QL included).
 
 | Column | ✅ | 🟡 | ⬜ | — |
 |---|--:|--:|--:|--:|
-| Fn | 39 | 6 | 0 | 3 |
-| Meth | 19 | 13 | 5 | 11 |
-| Ctor | 13 | 6 | 3 | 26 |
-| Static | 7 | 2 | 7 | 32 |
-| Acc | 3 | 6 | 9 | 30 |
-| Op | 10 | 2 | 10 | 26 |
-| Abs | 16 | 3 | 6 | 23 |
-| Ovl | 14 | 5 | 1 | 28 |
-| Nest | 6 | 24 | 6 | 12 |
-| NClo | 6 | 5 | 20 | 17 |
-| Anon | 0 | 15 | 18 | 15 |
-| Gen | 3 | 10 | 12 | 23 |
-| Decl | 12 | 9 | 9 | 18 |
-| ModQN | 15 | 7 | 19 | 7 |
-| Vis | 11 | 1 | 22 | 14 |
-| Attr | 13 | 6 | 17 | 12 |
-| Init | 0 | 6 | 26 | 16 |
-| Kind | 24 | 23 | 0 | 1 |
+| Fn | 40 | 6 | 0 | 3 |
+| Meth | 20 | 13 | 5 | 11 |
+| Ctor | 14 | 6 | 3 | 26 |
+| Static | 7 | 2 | 7 | 33 |
+| Acc | 3 | 6 | 9 | 31 |
+| Op | 10 | 2 | 10 | 27 |
+| Abs | 16 | 4 | 6 | 23 |
+| Ovl | 15 | 5 | 1 | 28 |
+| Nest | 6 | 24 | 6 | 13 |
+| NClo | 6 | 5 | 20 | 18 |
+| Anon | 0 | 15 | 18 | 16 |
+| Gen | 3 | 10 | 12 | 24 |
+| Decl | 13 | 9 | 9 | 18 |
+| ModQN | 16 | 7 | 19 | 7 |
+| Vis | 11 | 1 | 23 | 14 |
+| Attr | 13 | 6 | 18 | 12 |
+| Init | 1 | 6 | 26 | 16 |
+| Kind | 24 | 24 | 0 | 1 |
 
-Two columns have no ✅ in any language. **Anon** has none because every language that mints synthetic closure nodes does so only for one call shape (a registrar route, a `spawn`, a test block). **Init** has none because no plugin makes a callable out of top-level script code; since 0.15.0 Java and Groovy initializer blocks are `<clinit>`/`<instance-init>` callables and bats `@test` blocks are minted (0.14.0), which are the 🟡 cells. Twelve plugins write `handler_at_` nodes at 0.15.1: bash, clojure, elixir, go, javascript (TS too), julia, kotlin, lua, perl, php, ruby and swift (`grep -ln handler_at_ crates/cgg-lang/src/plugins/*.rs`), plus the `trpc.rs`/`graphql_ops.rs` side channels. Rust's `spawn` closures (`rust.rs:1340-1446`) and Kivy's `kv_suite`/`kv_rule` (`kivy.rs:363-374, 715-773`) are the only other synthetic nodes.
+**Anon** has no ✅ in any language, because every language that mints synthetic closure nodes does so only for one call shape (a registrar route, a `spawn`, a test block). **Init** has one, QL (0.17.0), whose only code outside a predicate is a query's `from … where … select`, extracted as the callable `<stem>::select` (fx17:ql `Q.ql` → `Q::select`). No other plugin makes a callable out of top-level script code; since 0.15.0 Java and Groovy initializer blocks are `<clinit>`/`<instance-init>` callables and bats `@test` blocks are minted (0.14.0), which are the 🟡 cells. Twelve plugins write `handler_at_` nodes at 0.15.1: bash, clojure, elixir, go, javascript (TS too), julia, kotlin, lua, perl, php, ruby and swift (`grep -ln handler_at_ crates/cgg-lang/src/plugins/*.rs`), plus the `trpc.rs`/`graphql_ops.rs` side channels. Rust's `spawn` closures (`rust.rs:1340-1446`) and Kivy's `kv_suite`/`kv_rule` (`kivy.rs:363-374, 715-773`) are the only other synthetic nodes.
 
 ## Evidence per row
 
@@ -295,7 +298,16 @@ In this section, "doc" means `dev_docs/languages/<lang>.md` §02. Plugin paths a
 - **lean**:
   - `Property` for structure fields and `Constructor` for inductive constructors (lean.rs:431-477).
   - Vis 🟡: a `visibility` string is read from the leading `private`/`protected` keyword (lean.rs:315-340), but no `Vis` enum is set. This is unverified in output.
-  - `open X in def` is not extracted (doc fixture `iso/openin`).
+  - *Fixed in 0.16.1:* `open X in def` is extracted (fx17:`lean2/Main.lean`: `g` is a callable and `g -> X.h` binds `high`). The doc fixture `iso/openin` showed the def dropped.
+
+- **ql** (new, 0.17.0; `ql.rs:141-214`):
+  - Fn/Meth/Ctor: classless predicates and `newtype` branches are `FreeFunction`, member predicates `InherentMethod` named `<stem>::<module…>::<class>::<name>`, characteristic predicates `Constructor` (fx17:ql `Flow.qll`: `Flow::step`, `Flow::Node::describe`, `Flow::Node::Node`, `Flow::Inner::deep`; fx17:ql02: `K::TFancy`, `K::TPlain`).
+  - Abs 🟡: an `abstract` member predicate is extracted (`K::A::foo`) but `record_def` sets no attribute (`..Default::default()`, `ql.rs:261-273`), so it is not tagged `abstract`.
+  - Ovl ✅: QL is in `binds_same_name_set` (`intra_file.rs:1227`) and `OVERLOAD_ARITY_LANGS` (`type_hints.rs:2644`); fx17:ql `Flow::step(1, 2)` and `step(3)` each bind their own overload at `high`.
+  - Decl ✅: an `external predicate ext(int x);` is a node (`K::ext`), and calls bind it (`K::priv -> K::ext` high). QL has no prototype/body pairs to unify.
+  - Init ✅: the `select` clause is `<stem>::select`; childless `select`/`module` keyword nodes are skipped (`ql.rs:144-146`).
+  - Vis/Attr ⬜: no QL callable carries visibility or attributes (fx17:ql02, `private predicate priv` and `pragma[nomagic]`/`cached` members).
+  - Kind 🟡: `signature predicate sig(int x);` is extracted as `K::sig` (kind `function`), though ql.md §02 lists signatures among the non-callables; predicate aliases (`predicate alias = ext/1;`) are one callable each, as documented.
 
 ## Parity gaps
 

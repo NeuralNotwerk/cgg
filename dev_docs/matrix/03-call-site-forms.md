@@ -1,6 +1,8 @@
 # 03. Call-site forms
 
-> **Re-checked against 0.15.1 on 2026-12-04.** Changes in 0.14.0–0.15.1 were checked against the code and with fixtures under `target/scratch/matrix-audit/fx-m0104-mx/{m03,asm2,apexsql}` run through the 0.15.1 binary with `--reference-edges` (cited as **fx15:m03/…**): JSX component calls, Rust value references beyond arguments, Dart arrow-closure calls, Groovy explicit type arguments, the 0.14.0 assembly branch and operand recording, Julia value references and registrar capture, Lua/Fortran/Kotlin/Swift registrar capture; the Apex and SQL rows are new. Re-confirmed open at 0.15.1: Haskell `Q.foo`, OCaml `B.foo`, Julia `A.fa` (one dotted name), Perl `P::f()`, Fortran `s%m()`, R `lapply(x, f)`, Solidity modifier invocations, Dart cascades, Java generic construction. The **Columns** table's greps still describe the 0.11.0 code. Cells marked ❔ (including most Apex cells) remain unverified, and the column totals below are recomputed over 48 languages from the cells as they now stand.
+> **Re-checked against 0.17.0 on 2026-12-08.** The QL (CodeQL) row is new, checked against `crates/cgg-lang/src/plugins/ql.rs`, the `ql_*` tests in `crates/cgg/tests/resolve.rs`, and fixtures under `target/scratch/docs-fx2/m0105/{ql,ql02,ql03,ql05}` run through the 0.17.0 binary (cited as **fx17:…**). The column totals were recomputed over 49 languages. No other row changed in 0.16.0–0.17.0 in this category. Earlier notes follow.
+>
+> **Earlier: re-checked against 0.15.1 on 2026-12-04.** Changes in 0.14.0–0.15.1 were checked against the code and with fixtures under `target/scratch/matrix-audit/fx-m0104-mx/{m03,asm2,apexsql}` run through the 0.15.1 binary with `--reference-edges` (cited as **fx15:m03/…**): JSX component calls, Rust value references beyond arguments, Dart arrow-closure calls, Groovy explicit type arguments, the 0.14.0 assembly branch and operand recording, Julia value references and registrar capture, Lua/Fortran/Kotlin/Swift registrar capture; the Apex and SQL rows are new. Re-confirmed open at 0.15.1: Haskell `Q.foo`, OCaml `B.foo`, Julia `A.fa` (one dotted name), Perl `P::f()`, Fortran `s%m()`, R `lapply(x, f)`, Solidity modifier invocations, Dart cascades, Java generic construction. The **Columns** table's greps still describe the 0.11.0 code. Cells marked ❔ (including most Apex cells) remain unverified, and the column totals below are recomputed over 48 languages from the cells as they now stand.
 >
 > **Earlier: re-checked against 0.13.3 (2026-11-25).** Written against 0.11.0. Re-verified at 0.13.3 with one fixture per language under `scratchpad/matrix-docs/m03/` (29 languages, run with `--reference-edges`): the **ValRef**, **Ctor** and **Arity** columns, ObjC **Bare**, Groovy **ParenLess**, Ruby **Super**, F# **Ops**, and parity gaps 1–4, 6, 11 and 18. Each changed cell's note starts with the release that changed it; the remaining text is the 0.11.0 note and may describe a part since fixed. The **Columns** table's "how it was checked" greps describe the 0.11.0 code. Other cells (Qual, Chain, Peel, Gen, CallOp, Accessor, Kwargs, ImplRecv, Embedded) were not re-run, except that Julia `Mod.f()`, Haskell `B.foo` and OCaml `B.foo` were confirmed still unbound.
 
@@ -94,32 +96,33 @@ Sources: section 03 and scorecard row 03 of every `dev_docs/languages/<lang>.md`
 | lean | ✅ | ✅ | ✅ | 🟡 | — | — | ⬜ | — | — | ⬜ | ❔ | — | — | ⬜ | — | — | ⬜ | ⬜ | ✅ | `<\|`/`\|>`/`$` pipes and `@f`explicit calls dropped silently; type annotations (`(xs : List Nat)`) recorded as calls |
 | apex | ✅ | ✅ | ✅ | ❔ | ❔ | 🟡 | ❔ | ✅ | ❔ | — | — | ⬜ | — | ❔ | ❔ | ⬜ | — | ❔ | — | *(new, 0.15.0; fx15:apexsql.)* Extracted by the Java walker (`java::extract_java_like`); `this(…)`/`super()` bind; `new Acct()` over two constructors is `ambiguous-in-file` (no arity narrowing); calls inside property accessors have no enclosing callable |
 | sql | ✅ | — | 🟡 | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | 🟡 | *(new, 0.15.0; fx15:apexsql.)* `CALL`, `EXEC[UTE]`, `PERFORM` and `f(…)` are calls; a schema qualifier is the receiver hint; names bind ignoring case when exactly one definition spelling matches (`settle_case`: `EXEC dbo.Log_It2` → `dbo.log_it2` high); dynamic SQL is only flagged (`dynamic-sql`), never resolved; `EXECUTE PROCEDURE add1()` in a trigger made no edge |
+| ql | ✅ | ✅ | 🟡 | 🟡 | 🟡 | — | ✅ | ✅ | — | — | — | — | — | ⬜ | — | ✅ | — | — | — | *(new, 0.17.0; `ql.rs:395-536`.)* `p(x)`, `M::p(x)`, `x.p()`, `this.p()`, `super.p()`, `X.super.p()` and casts `x.(T)`/`((T)x)` are recorded with their argument count (fx17:ql: `Flow::step(1, 2)` and `step(3)` bind their own overloads `high`). A module qualifier or a type that names no `.ql`/`.qll` file stem in the tree is filed `external-module` (`heads.rs:864-880`), so `Inner::deep()`, `Cfg::src()` and `Make<Cfg>::inst()` through `import Flow`, and a cast `i.(Sink)` to a class declared in `Flow.qll`, bind nothing (fx17:ql03 `R.ql`, `Q.ql`; the same casts bind `high` in fx17:ql03b, which only adds an unrelated `Sink.qll`). A chained receiver is untyped (fx17:ql05 `s.next().describe()` fans out at medium); predicate references `p/1` (alias bodies, module arguments) are not recorded |
 
 ### Column totals
 
-Recomputed at 0.15.1 over 48 languages (Apex and SQL included) from the cells above.
+Recomputed at 0.17.0 over 49 languages (Apex, SQL and QL included) from the cells above.
 
 | column | ✅ | 🟡 | ⬜ | — | ❔ |
 | --- | --: | --: | --: | --: | --: |
-| Bare | 41 | 6 | 1 | 0 | 0 |
-| Member | 26 | 3 | 6 | 13 | 0 |
-| Qual | 21 | 14 | 7 | 5 | 1 |
-| Chain | 0 | 24 | 3 | 19 | 2 |
-| Peel | 14 | 2 | 4 | 27 | 1 |
-| Ctor | 9 | 8 | 4 | 27 | 0 |
-| Gen | 13 | 1 | 1 | 31 | 2 |
-| Super | 14 | 2 | 3 | 27 | 2 |
-| ?. | 8 | 1 | 0 | 38 | 1 |
-| Ops | 3 | 2 | 20 | 22 | 1 |
-| CallOp | 1 | 0 | 31 | 12 | 4 |
-| Accessor | 1 | 1 | 10 | 34 | 2 |
-| ParenLess | 4 | 1 | 2 | 41 | 0 |
-| ValRef | 26 | 2 | 11 | 8 | 1 |
-| Registrar | 13 | 6 | 5 | 23 | 1 |
-| Arity | 10 | 0 | 8 | 30 | 0 |
-| Kwargs | 1 | 0 | 16 | 31 | 0 |
-| ImplRecv | 2 | 1 | 4 | 40 | 1 |
-| Embedded | 19 | 4 | 4 | 20 | 1 |
+| Bare | 42 | 6 | 1 | 0 | 0 |
+| Member | 27 | 3 | 6 | 13 | 0 |
+| Qual | 21 | 15 | 7 | 5 | 1 |
+| Chain | 0 | 25 | 3 | 19 | 2 |
+| Peel | 14 | 3 | 4 | 27 | 1 |
+| Ctor | 9 | 8 | 4 | 28 | 0 |
+| Gen | 14 | 1 | 1 | 31 | 2 |
+| Super | 15 | 2 | 3 | 27 | 2 |
+| ?. | 8 | 1 | 0 | 39 | 1 |
+| Ops | 3 | 2 | 20 | 23 | 1 |
+| CallOp | 1 | 0 | 31 | 13 | 4 |
+| Accessor | 1 | 1 | 10 | 35 | 2 |
+| ParenLess | 4 | 1 | 2 | 42 | 0 |
+| ValRef | 26 | 2 | 12 | 8 | 1 |
+| Registrar | 13 | 6 | 5 | 24 | 1 |
+| Arity | 11 | 0 | 8 | 30 | 0 |
+| Kwargs | 1 | 0 | 16 | 32 | 0 |
+| ImplRecv | 2 | 1 | 4 | 41 | 1 |
+| Embedded | 19 | 4 | 4 | 21 | 1 |
 
 ## Parity gaps
 

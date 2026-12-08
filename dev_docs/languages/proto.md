@@ -1,16 +1,18 @@
 # proto
 
+> Re-checked against 0.17.0 (2026-12-08): the plugin and the descriptor linker are unchanged (the linker only gained the empty `uncertain` field); Protobuf is NA for the 0.16.1 scoped imports, and cross-file edges now carry an `uncertain` cause. `file:line` citations were moved with the code through the 0.15.1→0.17.0 diff; ones marked as drifted before still may be.
+>
 > Re-checked against 0.15.1 (2026-12-04): the plugin is unchanged since 0.5.0. The descriptor linker was narrowed in 0.14.0 (names compared with `_` removed; a declared base naming the service counts; stubs, generated files and messages never link; Rust `<X as Svc>` impls link), every rpc is a `descriptor:operation` dead-code root (0.14.0), several host gRPC rules now enumerate service implementations, and gRPC client stub calls reach the rpc through the channel linker (0.15.1). Descriptor/framework citations were re-located.
 >
 > Revised 2026-11-25 against cgg 0.13.3: re-verified every extraction and resolution claim by fixture (all still hold), added the `--externals` import inventory (0.12.0) and the new `stdlib.rs` proto entries, and refreshed CHANGELOG and `cross_file.rs` citations. `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
 The Protocol Buffers plugin (`ProtoPlugin`) lives in `crates/cgg-lang/src/plugins/proto.rs`, which is 294 lines including tests. Its job is descriptor topology: it maps a `.proto` schema onto cgg's callable/edge model (`proto.rs:1-17`).
 
-- **Grammar**: the crates.io crate `tree-sitter-proto = "0.4"` (`Cargo.toml:125`, `crates/cgg-lang/Cargo.toml:62`), bound as `tree_sitter_proto::LANGUAGE` (`proto.rs:37-39`). Nothing is vendored.
-- **Registration**: `crates/cgg-lang/src/plugins.rs:165` (`reg.register(Box::new(proto::ProtoPlugin))`; module declared at `plugins.rs:39`).
-- **Resolver kind**: the `LanguagePlugin` trait has no `resolver_kind` method, so no per-plugin resolver kind exists. Proto is one of the *descriptor languages*. It has a dedicated branch in cross-file resolution, a global by-simple-name match capped at 4 candidates (`crates/cgg-resolve/src/cross_file.rs:5930-5941`). It also has a dedicated post-pass that links an rpc to the host-language method implementing it (`crates/cgg-resolve/src/descriptor.rs`, `DESCRIPTOR_LANGUAGES = ["proto","graphql","smithy"]` at `:47`, family `grpc` at `:52`).
+- **Grammar**: the crates.io crate `tree-sitter-proto = "0.4"` (`Cargo.toml:129`, `crates/cgg-lang/Cargo.toml:63`), bound as `tree_sitter_proto::LANGUAGE` (`proto.rs:37-39`). Nothing is vendored.
+- **Registration**: `crates/cgg-lang/src/plugins.rs:307` (`reg.register(Box::new(proto::ProtoPlugin))`; module declared at `plugins.rs:52`).
+- **Resolver kind**: the `LanguagePlugin` trait has no `resolver_kind` method, so no per-plugin resolver kind exists. Proto is one of the *descriptor languages*. It has a dedicated branch in cross-file resolution, a global by-simple-name match capped at 4 candidates (`crates/cgg-resolve/src/cross_file.rs:7018-7029`). It also has a dedicated post-pass that links an rpc to the host-language method implementing it (`crates/cgg-resolve/src/descriptor.rs`, `DESCRIPTOR_LANGUAGES = ["proto","graphql","smithy"]` at `:47`, family `grpc` at `:52`).
 - **Dead code**: the report classifies proto as `LanguageClass::Descriptor` (`crates/cgg-resolve/src/deadcode/caps.rs:41,163`) and withholds every proto finding.
-- **Trait defaults**: the plugin overrides none of `signals()`, `max_line_bytes()` or `ts_language_for()`, so it inherits the defaults at `crates/cgg-lang/src/lib.rs:304,313,322`.
+- **Trait defaults**: the plugin overrides none of `signals()`, `max_line_bytes()` or `ts_language_for()`, so it inherits the defaults at `crates/cgg-lang/src/lib.rs:677,313,322`.
 - **Extraction context**: `ExtractCtx` is ignored (`_ctx`, `proto.rs:43`).
 
 All fixtures below live under `<scratch>/parity/proto/{a,b,c}` and were run with `target/release/cgg` 0.11.0.
@@ -77,7 +79,7 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 
 - **`import "x.proto"` and `import public "x.proto"`**: **not read for resolution**. The plugin never looks at `import` nodes (no `import` handling in `proto.rs`), and `FileFacts::imports` stays empty.
 - **`--externals` inventory (0.12.0)**: under `--externals` a line scan (`scan_lines`, `crates/cgg-lang/src/externals.rs:516`, `"proto"` arm) records each `import "…"` as an `ExternalUse` side-channel entry that no resolver reads. An import of a file in the tree is dropped; `google/protobuf/…` imports are classified `stdlib` (`crates/cgg-core/src/stdlib.rs:1145`); anything else is `third-party` (test row in `crates/cgg/tests/externals.rs`). Reference sites are not tied to the import: a 0.13.3 fixture (`import "google/protobuf/timestamp.proto"` plus a field `google.protobuf.Timestamp ts`) lists the import under `stdlib` but reports the `Timestamp` site as `unattributed`.
-- **Cross-file binding** is a global by-simple-name match within the language, capped at 4 candidates (`cross_file.rs:5930-5941`; also CHANGELOG "Cross-file resolution for descriptor languages", `CHANGELOG.md:8791`).
+- **Cross-file binding** is a global by-simple-name match within the language, capped at 4 candidates (`cross_file.rs:7018-7029`; also CHANGELOG "Cross-file resolution for descriptor languages", `CHANGELOG.md:8791`).
   - The edges are tagged resolver `cross-file:imports` (fixture `a`) even though no import was consulted.
   - With 5 same-named messages in 5 packages, `Dup` was left unresolved with reason `candidates-in-other-files {candidates: 5}` (fixture `b`, `usesdup.proto`).
 - **No package narrowing**:
@@ -105,6 +107,7 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 
 - `FileFacts::locals`: none (no proto entry in `crates/cgg-lang/src/locals.rs`).
 - Shadowing and lexical narrowing: not applicable.
+- Scoped imports (0.16.1): not applicable. `SCOPED_IMPORTS_NA` (`crates/cgg/tests/scoped_imports.rs`): "`import` is file-level only".
 - **Nested scope**: protobuf type resolution is scope-relative (an inner `Inner` shadows an outer or package `Inner`). cgg models none of this.
   - Nested types are not extracted (02) and qualifiers are stripped (03).
   - As a result, a nested type reference either goes unresolved or binds to a same-named type anywhere in the tree (fixture `c`, `a.Outer → b.Inner`).
@@ -119,7 +122,7 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 ## 09. FFI & cross-language links
 
 - **`ffi::link_ffi`**: no proto involvement.
-- **Descriptor link from rpc to host-language implementation** (`descriptor::link_descriptors`, `crates/cgg-resolve/src/descriptor.rs:123-360`; invoked at `crates/cgg/src/lib.rs:997-1002`, after FFI).
+- **Descriptor link from rpc to host-language implementation** (`descriptor::link_descriptors`, `crates/cgg-resolve/src/descriptor.rs:123-361`; invoked at `crates/cgg/src/lib.rs:1000-1005`, after FFI).
   - **Which proto nodes link**: only `CallableKind::Method` nodes, i.e. rpcs. Messages, enums and services never link (`descriptor.rs:247`; the CHANGELOG fix "a `message` is not an RPC", `CHANGELOG.md:3046`).
   - **Matching rule** (narrowed in 0.14.0, `descriptor.rs:256-335`): a host method links when its simple name equals the rpc name compared ignoring case and `_`, **and** either its owner (raw, Rust `<X as Svc>` included) contains the service name's last segment, or a declared base (class records and method `base_types`) names the service. It never links:
     - an owner with a stub prefix or suffix (`RPC_STUB_OWNER_PREFIXES`/`_SUFFIXES`: client, stub, mock, `Unimplemented*`);
@@ -129,15 +132,15 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
     - Tests `stubs_generated_code_and_messages_are_not_implementations`, `a_declared_base_naming_the_service_links_the_owner` (descriptor.rs). CHANGELOG 0.14.0: memos went from 584 descriptor edges to 73.
   - **Edge properties**: confidence is always `Low`, with `Via::Descriptor("grpc")`, resolver `descriptor-linker`, and mermaid label `?desc` (`descriptor.rs:335-347`; `crates/cgg-format/src/mermaid.rs:37`; dot styling at `dot.rs:24`).
   - **Supported**:
-    - Go `GreeterServer.SayHello` (fixture `a`; test `a_proto_rpc_links_to_its_go_implementation`, `crates/cgg/tests/frameworks.rs:1520`; unit test `rpc_links_to_a_conventionally_named_implementation`, `descriptor.rs:450`).
-    - Java `GreeterImpl.sayHello`, where only the first letter's case differs (unit test `java_lowercases_the_first_letter_and_still_links`, `descriptor.rs:462`).
+    - Go `GreeterServer.SayHello` (fixture `a`; test `a_proto_rpc_links_to_its_go_implementation`, `crates/cgg/tests/frameworks.rs:1520`; unit test `rpc_links_to_a_conventionally_named_implementation`, `descriptor.rs:452`).
+    - Java `GreeterImpl.sayHello`, where only the first letter's case differs (unit test `java_lowercases_the_first_letter_and_still_links`, `descriptor.rs:464`).
     - Java `NoPkgImpl.Do` (fixture `b`).
     - Python `NoPkgServicer.Do` (fixture `b`).
     - A Rust/tonic `impl Greeter for MyGreeter` (audit fixture `proto/a`, 0.15.1: `hello.Greeter.SayHello -> crate::<MyGreeter as Greeter>::say_hello low descriptor`; `_` folded).
   - **Correctly refused**:
-    - A method whose owner does not name the service, e.g. `Cache.SayHello` (fixture `a`, re-checked 0.15.1; tests `a_bare_method_name_match_is_not_enough`, `descriptor.rs:482`, and `a_bare_method_name_does_not_link_a_descriptor`, `frameworks.rs:1547`).
-    - A message in a package, e.g. `a.state.Iterator` (`descriptor.rs:471`).
-    - The service declaration itself (`descriptor.rs:606`, `the_service_declaration_itself_links_to_nothing`).
+    - A method whose owner does not name the service, e.g. `Cache.SayHello` (fixture `a`, re-checked 0.15.1; tests `a_bare_method_name_match_is_not_enough`, `descriptor.rs:484`, and `a_bare_method_name_does_not_link_a_descriptor`, `frameworks.rs:1547`).
+    - A message in a package, e.g. `a.state.Iterator` (`descriptor.rs:473`).
+    - The service declaration itself (`descriptor.rs:608`, `the_service_declaration_itself_links_to_nothing`).
     - Stub/client/mock owners, generated files and message types (since 0.14.0, above).
   - **Weaknesses**:
     - The owner test is a substring check, so a service `Foo` also matches owners like `Football`.
@@ -149,10 +152,10 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 
 - **Rule ids with `language: "proto"`**: none. `grep 'language: "proto"' crates/cgg-core/src/frameworks/rules.rs` is empty, and the per-language rule tally lists no proto.
 - **Host-language gRPC rules** apply to the host language, not proto. Since 0.14.0 some enumerate service implementations by generated base:
-  - enumerating: `grpc-java` (`rules.rs:7398`, base `*ImplBase`/`AsyncService`), `grpc-kotlin` (`:23055`), `grpc-dotnet` (C# `:7654`, F# `:7672`, base `$.$Base`), `grpc-python` (`:20123`, `*Servicer`), `grpc-cpp` (`:14182`, `*::Service`/`*::CallbackService`/`*::AsyncService`);
+  - enumerating: `grpc-java` (`rules.rs:7426`, base `*ImplBase`/`AsyncService`), `grpc-kotlin` (`:23055`), `grpc-dotnet` (C# `:7654`, F# `:7672`, base `$.$Base`), `grpc-python` (`:20123`, `*Servicer`), `grpc-cpp` (`:14182`, `*::Service`/`*::CallbackService`/`*::AsyncService`);
   - gap-only (detect-and-explain): `grpc-go` (`:7487`; audit fixture `proto/a`: "seen, no rules grpc-go"), tonic (`:7846`), `grpc-gateway` (`:18236`), Kratos (`:18253`).
   - The `option (google.api.http)` route annotations in the `.proto` are not read.
-- **Starlark/Bazel detect list** includes `@rules_proto` and `@com_google_protobuf` (`rules.rs:15213,15223`). That is a Starlark rule.
+- **Starlark/Bazel detect list** includes `@rules_proto` and `@com_google_protobuf` (`rules.rs:15241,15251`). That is a Starlark rule.
 - No member_sources, signature_methods, container_attributes, markup_kinds or registrar verbs for proto.
 - `frameworks::detect` produces no `<framework-entry>` nodes for proto (fixture `a`: `framework_coverage.recognised: []`).
 - **Benchmark coverage**: the benchmark lists `proto-grpc` (grpc/grpc-proto) with no framework apps (`scripts/benchmark.sh`).
@@ -185,6 +188,7 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 - **`high`**: same-file type references via `intra-file` (fixture `a`: 9 of 9 same-file edges were `high`, and mermaid showed no `?`).
 - **`medium`**: every cross-file reference via the descriptor by-name branch (fixture `a`: `Common → Item` ×2 and `HelloRequest → Common`, mermaid `-->|?|`). These stay `medium` even when the package-qualified name is unambiguous, because the qualifier was stripped.
 - **`low`**: every descriptor → implementation edge (`descriptor.rs:139-141`), shown in mermaid as `?desc`. The CHANGELOG records proto −288 `low` edges after the message-is-not-an-rpc fix (`CHANGELOG.md:3087`).
+- **`uncertain`**: Since 0.17.0 a `medium`/`low` edge in `-t json` carries an `uncertain` cause (`Uncertainty`, `crates/cgg-core/src/graph.rs:68`). For Protobuf a cross-file reference is `name-only` with one candidate, even through an `import` (fixture `docs-fx/d/desc`: `p.W -> p.Req`), and `candidates` with several (fixture `docs-fx/d/desc2`); descriptor → implementation edges carry none.
 - `CertainCtx` and `OwnerFacts` do not apply.
 
 ## 15. Dynamic use & reflection
@@ -203,7 +207,7 @@ Proto has no calls. Every "reference" the plugin records is a type reference, bu
 - **Proto2 `group` fields fail to parse.** This yields `parse_status: error`, a truncated message span and a spurious `group` reference (fixture `b`).
 - There is no re-parse or fallback on parse errors (fixture `b/broken.proto`).
 - **The `service` node gets no edges.** All request/response edges originate at the rpc nodes, which contradicts the README row wording (`README.md:527`).
-- **`option (google.api.http)` route annotations are not read**, so grpc-gateway/Kratos HTTP routes are not entries (`rules.rs:18248` grpc-gateway and `:18265` kratos gap texts).
+- **`option (google.api.http)` route annotations are not read**, so grpc-gateway/Kratos HTTP routes are not entries (`rules.rs:18276` grpc-gateway and `:18265` kratos gap texts).
 - *Partly fixed (0.14.0):* **Descriptor linker weaknesses**: it has no fan-out cap (six links in fixture `c`) and its owner check is still a substring match. It links an owner that names the service or declares a base that does (`*Servicer`, `Unimplemented*Server`), comparing names with `_` removed. It never links generated files, stub/client/mock owners or message types, and a class named exactly like the service needs a server base.
 - **No `FileFacts::packages`, no `signals()`, and no visibility**. Proto findings are withheld (12), although rpcs are roots since 0.14.0.
 - *Partly fixed:* **Test coverage**: 3 inline plugin tests (proto.rs), 8 descriptor unit tests, and integration tests for rpc linking, rpc rooting and gRPC client→rpc channels (`frameworks.rs:1520`, `:1547`, `:2709`; `channels.rs`). No ignored tests.
