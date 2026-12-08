@@ -109,7 +109,7 @@ Not supported or partial:
 - **`include("util.jl")`.** Not an import. It is recorded as a call to `include`, screened stdlib (fixture p1 line 5). Functions in included files do not bind from the including file without some import (fixture p1: `helper` gives `candidates-in-other-files`).
 - **`export`.** Not recorded; it plays no part in resolution or in dead-code roots (fixture p1: an exported `area` is not a root). `using M` therefore brings every name M declares into scope, exported or not.
 - **Module-qualified calls never bind.** `A.fa(3)` (see §03). There is no `ModuleIndex` / `not-in-imported-module` handling for Julia (`modules.rs` has no `julia`).
-- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "`using`/`import` are allowed only at module top level, and no bare call is bound through `using` (exports are not read): a module's scope would decide nothing".
+- **Scoped imports** (0.16.1): not applicable; `SCOPED_IMPORTS_NA` in `crates/cgg/tests/scoped_imports.rs` gives "`using`/`import` are allowed only at module top level, so an import's scope is its module's, which a file-level import already is".
 - **No `FileFacts::packages`, no manifest reading** (`Project.toml` is not read; no `julia` in `plugins/manifest.rs`).
 - **No `heads.rs` external-module refusal.** Julia is not among the `WorkspaceVocab` languages (CLAUDE.md lists Python/JS/TS/Go/Java/Kotlin/C#/C++; grep finds no `julia` in `heads.rs`). Names not found are screened stdlib or external by name list only.
 - **Bare names cross module boundaries.** Fixture p4: bare `deep(4)` in module `Outer` binds `high` to `Outer.Inner.deep` with no `using .Inner`. Intra-file lookup ignores module membership.

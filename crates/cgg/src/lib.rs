@@ -1813,11 +1813,37 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     fn leaf_of(name: &str) -> &str {
         name.rsplit(['.', ':']).next().unwrap_or(name)
     }
+    // A call written through an import alias (`from m import f as g`,
+    // `use m::f as g`, Julia `using A: f as g`) binds a callable whose
+    // name is not the one written. Where the file records exactly one
+    // call at the site, a direct call edge from it is that call's,
+    // whatever name it bound; chained calls, which share a start byte,
+    // keep the name check above.
+    let mut refs_at: HashMap<(FileId, u32), u32> = HashMap::new();
+    for f in &all_facts {
+        for r in &f.references {
+            *refs_at.entry((f.file, r.site_byte)).or_default() += 1;
+        }
+    }
+    let direct_sites: HashSet<(FileId, u32)> = graph
+        .edges
+        .iter()
+        .filter(|e| matches!(e.via, Via::Direct))
+        .filter_map(|e| {
+            let src = graph.callables.get(&e.src)?;
+            graph
+                .callables
+                .contains_key(&e.dst)
+                .then_some((src.file, e.site_byte))
+        })
+        .collect();
     let resolved_at = |file: FileId, byte: u32, name: &str| -> bool {
         resolved_names
             .get(&(file, byte))
             .is_some_and(|names| names.contains(leaf_of(name)) || names.contains(name))
             || paren_less_sites.contains(&(file, byte, name))
+            || (refs_at.get(&(file, byte)) == Some(&1)
+                && direct_sites.contains(&(file, byte)))
     };
 
     let mut removed_per_lang_unresolved: HashMap<String, u64> = HashMap::new();

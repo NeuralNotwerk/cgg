@@ -75,7 +75,7 @@ pub const SCOPED_IMPORTS_NA: &[(&str, &str)] = &[
     ("haskell", "imports are module-header only"),
     (
         "julia",
-        "`using`/`import` are allowed only at module top level, and no bare call is bound through `using` (exports are not read): a module's scope would decide nothing",
+        "`using`/`import` are allowed only at module top level, so an import's scope is its module's, which a file-level import already is",
     ),
     (
         "ruby",
