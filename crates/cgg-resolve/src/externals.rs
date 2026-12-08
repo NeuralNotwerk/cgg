@@ -90,6 +90,10 @@ struct TreeNames {
     /// (language, name): first segments of qualified names, declared
     /// packages and their heads, file stems and directory names.
     names: HashMap<String, HashSet<String>>,
+    /// The first segment of each definition's qualified name, by
+    /// language: the namespaces and modules the tree declares, without
+    /// the file and directory names `names` also holds.
+    def_heads: HashMap<String, HashSet<String>>,
     /// Every analyzed file's path, `/`-separated, without extension.
     paths: Vec<String>,
     /// PHP names, lowercased.
@@ -103,6 +107,19 @@ impl TreeNames {
         let mut t = TreeNames::default();
         for f in facts {
             let lang = f.language.as_str();
+            for d in &f.definitions {
+                let head = d
+                    .qualified_name
+                    .split([':', '.', '/', '\\', '#'])
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                if !head.is_empty() {
+                    t.def_heads
+                        .entry(lang.to_string())
+                        .or_default()
+                        .insert(head.to_string());
+                }
+            }
             let mut add = |n: &str| {
                 let n = n.trim();
                 if !n.is_empty() {
@@ -831,7 +848,14 @@ impl Pass {
                                 || self.is_stdlib(lang, top)
                             {
                                 Class::Stdlib
-                            } else if self.tree.knows(lang, top) {
+                            } else if self
+                                .tree
+                                .def_heads
+                                .get(lang)
+                                .is_some_and(|h| h.contains(top))
+                            {
+                                // A namespace the tree's own definitions
+                                // open; a directory of that name is not one.
                                 Class::Internal
                             } else {
                                 Class::External

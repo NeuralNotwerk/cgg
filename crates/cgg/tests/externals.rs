@@ -1064,16 +1064,21 @@ const SCOPED_ROWS: &[ScopedRow] = &[
     },
     ScopedRow {
         lang: "cpp",
-        files: &[(
-            "main.cpp",
-            "#include <boost/algorithm/string.hpp>\n#include <absl/strings/str_split.h>\n\
+        files: &[
+            (
+                "main.cpp",
+                "#include <boost/algorithm/string.hpp>\n#include <absl/strings/str_split.h>\n\
              void a() { namespace x = boost::algorithm; x::split(); }\n\
              void b() { namespace x = absl; x::split(); }\n\
              namespace std { template <> struct hash<int*> {}; }\n\
-             void c() { namespace x = std::filesystem; x::create_directories(\"d\"); }\n",
-        )],
-        // `std` stays the standard library in a tree that opens it.
-        expect: &[("a", "boost"), ("b", "absl"), ("c", "std")],
+             void c() { namespace x = std::filesystem; x::create_directories(\"d\"); }\n\
+             void d() { namespace x = skia::textlayout; x::make(); }\n",
+            ),
+            ("skia/wrap.cpp", "void wrap() {}\n"),
+        ],
+        // `std` stays the standard library in a tree that opens it, and a
+        // directory named like a namespace does not make it the tree's.
+        expect: &[("a", "boost"), ("b", "absl"), ("c", "std"), ("d", "skia")],
         forbid: &[("a", "absl"), ("b", "boost"), ("c", "boost"), ("c", "absl")],
     },
     ScopedRow {
