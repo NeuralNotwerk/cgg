@@ -13,6 +13,7 @@
 #![allow(clippy::needless_update)]
 
 mod class_scope;
+pub mod components;
 pub mod cross_file;
 pub mod deadcode;
 pub mod descriptor;
