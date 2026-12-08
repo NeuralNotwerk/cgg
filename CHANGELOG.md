@@ -7,6 +7,30 @@ removing edges a better resolver shows were wrong, and says what changed
 under *Compatibility*. A patch release (0.x.y) fixes bugs and does not
 otherwise change the default graph.
 
+## [Unreleased]
+
+### Added
+
+- **`--path-from` / `--path-to`: one directed call path between two
+  callables** (#37, thanks @cybersharkvin). `--filter … -n` answers with
+  a two-way neighbourhood; this answers "does A reach B, and how?" with
+  one shortest chain of real call sites, nodes and edges printed in path
+  order. Each selector must name one qualified name: a pattern matching
+  several different names is an error listing them with `file:line`,
+  while copies sharing one name (overloads, `#[cfg]` twins) are one
+  endpoint. Only invocation edges are walked (reference and
+  descriptor-only edges are not calls); among the shortest routes the
+  one whose weakest hop is strongest wins, and stderr reports that
+  weakest confidence. Chords, back edges and competing parallel sites
+  are not output; a zero-hop answer is the node alone. `--exclude-*`
+  applies before the walk, so the path routes around excluded
+  callables; `--filter`, `-n`, `--max-paths`, `--since` and
+  `--report-unreferenced` are refused alongside it, in the CLI and in
+  the Python, Node and C front ends. It works the same on
+  `--from-graph`; no path means an empty graph and a stderr note saying
+  so. Exposed as `path_from`/`path_to` (Python, `RunOptions` JSON) and
+  `pathFrom`/`pathTo` (Node). Opt-in: the default graph is unchanged.
+
 ## [0.16.1] - 2026-12-08
 
 ### Fixed
@@ -143,24 +167,6 @@ definitions under `open … in` that were dropped before.
 Thanks to @robertelee78 (Go vendored packages, #41) and @cybersharkvin
 (the span index in #38, taint roles in #32, C include roots and rollup
 nesting in #30, the package-qualified Java hierarchy in #36).
-
-### Added
-
-- **`--path-from` / `--path-to`: one directed witness path between two
-  callables.** The pair is required together and each selector must
-  resolve to exactly one callable; an ambiguous match errors with the
-  candidates instead of picking one. The walk is a deterministic BFS over
-  invocation edges only — reference edges and descriptor-only relations
-  are not calls — and the result holds exactly the BFS predecessor
-  edges: one real call site per hop, with its resolver and the weakest
-  confidence among those edges. Chords, reverse/cycle edges and
-  competing parallel sites are not hops and are not output; a zero-hop
-  answer is the node alone, with no self-loop. It works identically on
-  source and on `--from-graph`, where a filtered document still warns
-  that it was filtered; no path means no path in *this* graph, announced
-  on stderr with an empty output instead of a bare pair of nodes.
-  Exposed as `path_from` / `path_to` in the Python and Node option
-  objects and in the `RunOptions` JSON blob.
 
 ## [0.16.0] - 2026-12-04
 

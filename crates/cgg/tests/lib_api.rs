@@ -398,6 +398,75 @@ fn run_options_default_matches_a_bare_command_line() {
     );
 }
 
+/// `--path-from`/`--path-to` reach `RunOptions`, and the query flags
+/// they would silently override are refused — by clap for the CLI, and
+/// by `RunOptions::check_path_query` for every other front end.
+#[test]
+fn path_flags_reach_run_options_and_refuse_other_queries() {
+    let cli = Cli::try_parse_from([
+        "cgg",
+        "/a",
+        "--path-from",
+        "caller",
+        "--path-to",
+        "callee",
+        "--exclude-regex",
+        "^test_",
+    ])
+    .expect("parses");
+    let o = RunOptions::from(&cli);
+    assert_eq!(o.path_from.as_deref(), Some("caller"));
+    assert_eq!(o.path_to.as_deref(), Some("callee"));
+    assert!(o.check_path_query().is_ok());
+
+    for clash in [
+        &["--filter", "x"][..],
+        &["-n", "2"],
+        &["--max-paths", "5"],
+        &["--since", "HEAD~1"],
+        &["--report-unreferenced"],
+    ] {
+        let mut args = vec!["cgg", "/a", "--path-from", "caller", "--path-to", "callee"];
+        args.extend_from_slice(clash);
+        assert!(
+            Cli::try_parse_from(&args).is_err(),
+            "{clash:?} should conflict"
+        );
+    }
+
+    let lib = |f: fn(&mut RunOptions)| {
+        let mut o = RunOptions::new(vec![PathBuf::from("/a")]);
+        o.path_from = Some("caller".into());
+        o.path_to = Some("callee".into());
+        f(&mut o);
+        o.check_path_query()
+    };
+    assert!(lib(|_| {}).is_ok());
+    for (f, flag) in [
+        (
+            (|o: &mut RunOptions| o.filter = vec!["x".into()]) as fn(&mut RunOptions),
+            "--filter",
+        ),
+        (|o: &mut RunOptions| o.hops = 2, "-n/--hops"),
+        (|o: &mut RunOptions| o.max_paths = 5, "--max-paths"),
+        (
+            |o: &mut RunOptions| o.since = Some("HEAD".into()),
+            "--since",
+        ),
+        (
+            |o: &mut RunOptions| o.report_unreferenced = true,
+            "--report-unreferenced",
+        ),
+        (
+            |o: &mut RunOptions| o.path_to = None,
+            "--path-from needs --path-to",
+        ),
+    ] {
+        let err = lib(f).unwrap_err();
+        assert!(err.contains(flag), "{err}");
+    }
+}
+
 /// Every analysis-relevant flag must survive `Cli` -> `RunOptions`.
 ///
 /// Forgetting a field is already a compile error; this covers routing one
@@ -410,10 +479,6 @@ fn cli_analysis_flags_all_reach_run_options() {
         "/b",
         "--filter",
         "foo",
-        "--path-from",
-        "caller",
-        "--path-to",
-        "callee",
         "--exclude-partial",
         "tests::",
         "--exclude-glob",
@@ -454,8 +519,6 @@ fn cli_analysis_flags_all_reach_run_options() {
 
     assert_eq!(o.paths, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
     assert_eq!(o.filter, ["foo"]);
-    assert_eq!(o.path_from.as_deref(), Some("caller"));
-    assert_eq!(o.path_to.as_deref(), Some("callee"));
     assert_eq!(o.exclude_partial, ["tests::"]);
     assert_eq!(o.exclude_glob, ["*::internal::*"]);
     assert_eq!(o.exclude_regex, ["^test_"]);

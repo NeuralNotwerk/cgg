@@ -62,6 +62,10 @@ pub struct PathStats {
     pub from: CallableId,
     /// The resolved `--path-to` callable.
     pub to: CallableId,
+    /// How many callables share the `--path-from` qualified name.
+    pub from_copies: u32,
+    /// How many callables share the `--path-to` qualified name.
+    pub to_copies: u32,
 }
 
 /// Apply filter + hop logic, returning a pruned graph and what the
@@ -97,33 +101,34 @@ pub fn apply_query(
 
 /// Resolve one directed witness path from `--path-from` to `--path-to`.
 ///
-/// Both selectors are required and each must resolve to exactly one
-/// callable: a pair of patterns that match a crowd has no single answer,
-/// so it is an error rather than an arbitrary pick. Both flags missing is
-/// also an error when this is called, so a caller can decide from the
-/// result alone.
+/// Both selectors are required. Each must name one qualified name: a
+/// pattern matching callables of *different* names is an error listing
+/// them, never an arbitrary pick. Several callables sharing the one name
+/// (overloads, `#[cfg]` twins, copies in several files) cannot be told
+/// apart by a pattern, so they are one endpoint: the walk starts from
+/// every copy of `from` and stops at the first copy of `to` it reaches.
 ///
 /// The walk is a breadth-first search over invocation edges only —
 /// `Reference` edges record a function passed as a value, and
 /// `Descriptor` edges link a declaration to its implementation, and
-/// neither is a call. Among equal-length routes the order is the
-/// callee's graph position, then the strongest edge confidence, then
-/// the edge's own order — so the same graph always yields the same
-/// witness.
+/// neither is a call. Among the shortest routes, one whose weakest hop
+/// is strongest wins (a high-only route beats one through a medium
+/// guess); within that, the callee's graph position, then the edge's
+/// own order decide — so the same graph always yields the same witness.
 ///
-/// The returned graph holds the witness vertices and exactly the BFS
-/// predecessor edges between them — one edge per hop, with the real
-/// `src`/`dst`/site/resolver and the weakest confidence taken from those
-/// same edges. A chord, a reverse edge, a cycle back to a witness vertex
-/// and a competing parallel site are all left out: they are real calls,
-/// but they are not hops of the reported walk. A zero-hop answer is the
-/// single vertex and no edge (not even a self-loop).
+/// The returned graph holds the witness vertices and exactly one edge
+/// per hop, **both in path order** (start first), with the real
+/// `src`/`dst`/site/resolver. A chord, a reverse edge, a cycle back to a
+/// witness vertex and a competing parallel site are all left out: they
+/// are real calls, but they are not hops of the reported walk. A
+/// zero-hop answer is the single vertex and no edge (not even a
+/// self-loop).
 pub fn apply_path_query(
     graph: &Graph,
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<(Graph, PathStats), String> {
-    let (from, to) = match (from, to) {
+    let (from_pat, to_pat) = match (from, to) {
         (Some(f), Some(t)) => (f, t),
         (Some(_), None) => {
             return Err("--path-from needs --path-to: the two are a pair".into());
@@ -135,8 +140,9 @@ pub fn apply_path_query(
             return Err("--path-from and --path-to are both missing; pass both".into());
         }
     };
-    let from = resolve_endpoint(graph, from, "--path-from")?;
-    let to = resolve_endpoint(graph, to, "--path-to")?;
+    let froms = resolve_endpoint(graph, from_pat, "--path-from")?;
+    let tos = resolve_endpoint(graph, to_pat, "--path-to")?;
+    let to_set: HashSet<CallableId> = tos.iter().copied().collect();
 
     let mut adj: HashMap<CallableId, Vec<usize>> = HashMap::new();
     for (idx, e) in graph.edges.iter().enumerate() {
@@ -157,16 +163,102 @@ pub fn apply_path_query(
         });
     }
 
+    let stats = |found: bool,
+                 hops: u32,
+                 weakest: Option<Confidence>,
+                 from: CallableId,
+                 to: CallableId| PathStats {
+        found,
+        hops,
+        weakest,
+        from,
+        to,
+        from_copies: froms.len() as u32,
+        to_copies: tos.len() as u32,
+    };
+
+    // Shortest over every invocation edge first; then the same search
+    // restricted to high, then to high + medium edges, taken only when
+    // it is just as short. Three BFS passes at most, each linear.
+    let Some(mut best) = bfs_witness(graph, &adj, &froms, &to_set, Confidence::Low)
+    else {
+        // Empty on purpose: the answer is "no path", not "these two
+        // callables and nothing between them".
+        return Ok((
+            prune(graph, &HashSet::new()),
+            stats(false, 0, None, froms[0], tos[0]),
+        ));
+    };
+    if !best.edges.is_empty() {
+        for floor in [Confidence::High, Confidence::Medium] {
+            if conf_rank(best.weakest(graph)) <= conf_rank(floor) {
+                break;
+            }
+            if let Some(w) = bfs_witness(graph, &adj, &froms, &to_set, floor)
+                && w.edges.len() == best.edges.len()
+            {
+                best = w;
+                break;
+            }
+        }
+    }
+
+    let hops = best.edges.len() as u32;
+    let weakest = (!best.edges.is_empty()).then(|| best.weakest(graph));
+    let (start, end) = (best.start, best.end);
+    Ok((
+        path_graph(graph, start, &best.edges),
+        stats(true, hops, weakest, start, end),
+    ))
+}
+
+/// One BFS witness: its start and end vertices and its edges, in order.
+struct Witness {
+    start: CallableId,
+    end: CallableId,
+    edges: Vec<usize>,
+}
+
+impl Witness {
+    fn weakest(&self, graph: &Graph) -> Confidence {
+        self.edges
+            .iter()
+            .map(|&i| graph.edges[i].confidence)
+            .fold(Confidence::High, weaker)
+    }
+}
+
+/// Multi-source BFS from `froms` (graph order) to the first vertex of
+/// `tos`, over edges no weaker than `floor`.
+fn bfs_witness(
+    graph: &Graph,
+    adj: &HashMap<CallableId, Vec<usize>>,
+    froms: &[CallableId],
+    tos: &HashSet<CallableId>,
+    floor: Confidence,
+) -> Option<Witness> {
     let mut prev: HashMap<CallableId, usize> = HashMap::new();
-    let mut seen: HashSet<CallableId> = HashSet::from([from]);
-    let mut queue: VecDeque<CallableId> = VecDeque::from([from]);
-    let mut reached = from == to;
+    let mut seen: HashSet<CallableId> = froms.iter().copied().collect();
+    let mut queue: VecDeque<CallableId> = froms.iter().copied().collect();
     while let Some(node) = queue.pop_front() {
-        if node == to {
-            reached = true;
-            break;
+        if tos.contains(&node) {
+            let mut edges = Vec::new();
+            let mut cur = node;
+            while let Some(&ei) = prev.get(&cur) {
+                edges.push(ei);
+                cur = graph.edges[ei].src;
+            }
+            edges.reverse();
+            return Some(Witness {
+                start: cur,
+                end: node,
+                edges,
+            });
         }
         for &ei in adj.get(&node).map(Vec::as_slice).unwrap_or(&[]) {
+            if conf_rank(graph.edges[ei].confidence) > conf_rank(floor) {
+                continue;
+            }
             let next = graph.edges[ei].dst;
             if seen.insert(next) {
                 prev.insert(next, ei);
@@ -174,49 +266,40 @@ pub fn apply_path_query(
             }
         }
     }
+    None
+}
 
-    let stats = |found: bool, hops: u32, weakest: Option<Confidence>| PathStats {
-        found,
-        hops,
-        weakest,
-        from,
-        to,
-    };
-
-    if !reached {
-        // Empty on purpose: the answer is "no path", not "these two
-        // callables and nothing between them".
-        return Ok((prune(graph, &HashSet::new()), stats(false, 0, None)));
+/// The witness as a graph: vertices and edges in path order, so every
+/// format (and mermaid's `N0`, `N1`, … numbering) reads start to end.
+fn path_graph(graph: &Graph, start: CallableId, edges: &[usize]) -> Graph {
+    let mut order = vec![start];
+    order.extend(edges.iter().map(|&i| graph.edges[i].dst));
+    let mut out = Graph::new();
+    let kept_files: HashSet<_> = order
+        .iter()
+        .filter_map(|id| graph.callables.get(id))
+        .map(|c| c.file)
+        .collect();
+    for (fid, frec) in &graph.files {
+        if kept_files.contains(fid) {
+            out.files.insert(*fid, frec.clone());
+        }
     }
-
-    let mut keep: HashSet<CallableId> = HashSet::from([from]);
-    // Exactly the BFS tree edges — one per hop, so a parallel edge or a
-    // chord between witness nodes is not part of the answer.
-    let mut keep_edges: HashSet<usize> = HashSet::with_capacity(prev.len());
-    let mut cur = to;
-    let mut hops = 0u32;
-    let mut weakest: Option<Confidence> = None;
-    while cur != from {
-        let ei = prev[&cur];
-        keep_edges.insert(ei);
-        keep.insert(cur);
-        weakest = Some(match weakest {
-            None => graph.edges[ei].confidence,
-            Some(w) => weaker(w, graph.edges[ei].confidence),
-        });
-        hops += 1;
-        cur = graph.edges[ei].src;
+    for id in &order {
+        if let Some(c) = graph.callables.get(id) {
+            out.callables.insert(*id, c.clone());
+        }
     }
-
-    Ok((
-        prune_edges(graph, &keep, Some(&keep_edges)),
-        stats(true, hops, weakest),
-    ))
+    for &i in edges {
+        out.edges.push(graph.edges[i].clone());
+    }
+    out.metrics = graph.metrics.clone();
+    out
 }
 
 /// The note both pipeline front-ends print for a path query.
 pub fn path_note(stats: &PathStats, from: &str, to: &str) -> String {
-    if !stats.found {
+    let mut note = if !stats.found {
         format!(
             "cgg: no path from '{from}' to '{to}' in THIS graph — reference \
              edges and descriptor-only relations are not invocation; a saved \
@@ -232,10 +315,28 @@ pub fn path_note(stats: &PathStats, from: &str, to: &str) -> String {
              confidence {weakest}\n",
             stats.hops
         )
+    };
+    for (flag, pat, n) in [
+        ("--path-from", from, stats.from_copies),
+        ("--path-to", to, stats.to_copies),
+    ] {
+        if n > 1 {
+            note.push_str(&format!(
+                "cgg: {flag} '{pat}' names {n} callables of one qualified \
+                 name; the walk used every copy\n"
+            ));
+        }
     }
+    note
 }
 
-fn resolve_endpoint(graph: &Graph, pat: &str, flag: &str) -> Result<CallableId, String> {
+/// The callables `pat` selects, in graph order — all of one qualified
+/// name, or an error naming the distinct names it matched.
+fn resolve_endpoint(
+    graph: &Graph,
+    pat: &str,
+    flag: &str,
+) -> Result<Vec<CallableId>, String> {
     let patterns =
         compile_patterns(&[pat.to_string()]).map_err(|e| format!("{flag}: {e}"))?;
     let found: Vec<&cgg_core::graph::CallableNode> = graph
@@ -243,22 +344,42 @@ fn resolve_endpoint(graph: &Graph, pat: &str, flag: &str) -> Result<CallableId, 
         .values()
         .filter(|c| patterns.iter().any(|p| p.matches(&c.qualified_name)))
         .collect();
-    match found.len() {
-        0 => Err(format!("{flag} '{pat}' matched no callable in this graph")),
-        1 => Ok(found[0].id),
-        n => {
-            let shown: Vec<&str> = found
-                .iter()
-                .take(5)
-                .map(|c| c.qualified_name.as_str())
-                .collect();
-            Err(format!(
-                "{flag} '{pat}' is ambiguous — it matches {n} callables ({}); \
-                 narrow it with an anchored regex",
-                shown.join(", ")
-            ))
+    if found.is_empty() {
+        return Err(format!("{flag} '{pat}' matched no callable in this graph"));
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for c in &found {
+        if !names.contains(&c.qualified_name.as_str()) {
+            names.push(c.qualified_name.as_str());
         }
     }
+    if names.len() == 1 {
+        return Ok(found.iter().map(|c| c.id).collect());
+    }
+    let shown: Vec<String> = found
+        .iter()
+        .take(8)
+        .map(|c| {
+            let path = graph
+                .files
+                .get(&c.file)
+                .map(|f| f.path.display().to_string())
+                .unwrap_or_default();
+            format!("{} ({path}:{})", c.qualified_name, c.start_line)
+        })
+        .collect();
+    let more = if found.len() > shown.len() {
+        format!(", and {} more", found.len() - shown.len())
+    } else {
+        String::new()
+    };
+    Err(format!(
+        "{flag} '{pat}' is ambiguous — it matches {} callables of {} different \
+         names ({}{more}); narrow it with an anchored regex",
+        found.len(),
+        names.len(),
+        shown.join(", ")
+    ))
 }
 
 fn is_invocation(e: &cgg_core::graph::CallEdge) -> bool {
@@ -545,16 +666,6 @@ fn dfs_paths(
 }
 
 pub(crate) fn prune(graph: &Graph, keep: &HashSet<CallableId>) -> Graph {
-    prune_edges(graph, keep, None)
-}
-
-/// `prune`, but `Some(edges)` keeps only those edge indices among the
-/// retained vertices. `None` keeps every edge between retained vertices.
-fn prune_edges(
-    graph: &Graph,
-    keep: &HashSet<CallableId>,
-    edges: Option<&HashSet<usize>>,
-) -> Graph {
     let mut out = Graph::new();
     // Copy files that have at least one kept callable.
     let kept_files: HashSet<_> = graph
@@ -573,11 +684,8 @@ fn prune_edges(
             out.callables.insert(*id, c.clone());
         }
     }
-    for (idx, e) in graph.edges.iter().enumerate() {
-        if keep.contains(&e.src)
-            && keep.contains(&e.dst)
-            && edges.is_none_or(|kept| kept.contains(&idx))
-        {
+    for e in &graph.edges {
+        if keep.contains(&e.src) && keep.contains(&e.dst) {
             out.edges.push(e.clone());
         }
     }
@@ -1029,6 +1137,88 @@ mod tests {
         let err = apply_path_query(&g, Some("fn_"), Some("^fn_0$")).unwrap_err();
         assert!(err.contains("ambiguous"), "{err}");
         assert!(err.contains("matches 4 callables"), "{err}");
+    }
+
+    #[test]
+    fn witness_vertices_and_edges_come_out_in_path_order() {
+        // Edges stored back to front: 2 -> 3, then 1 -> 2, then 0 -> 1.
+        // The answer still reads start to end.
+        let mut g = mk_graph();
+        g.edges.clear();
+        set_edge(&mut g, 2, 3, 30, Confidence::High, Via::Direct);
+        set_edge(&mut g, 1, 2, 20, Confidence::High, Via::Direct);
+        set_edge(&mut g, 0, 1, 10, Confidence::High, Via::Direct);
+        // Callables stored in reverse path order too.
+        g.callables.reverse();
+        let (out, stats) = path(&g, "^fn_0$", "^fn_3$");
+        assert_eq!(stats.hops, 3);
+        assert_eq!(
+            out.edges.iter().map(|e| e.site_line).collect::<Vec<_>>(),
+            vec![10, 20, 30]
+        );
+        assert_eq!(
+            out.callables.keys().copied().collect::<Vec<_>>(),
+            (0..4).map(CallableId::new).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn among_shortest_routes_the_strongest_weakest_hop_wins() {
+        // fn_0 -> fn_1 -> fn_3 is earlier in graph order but runs through
+        // a low hop; fn_0 -> fn_2 -> fn_3 is as short and all high.
+        let mut g = mk_graph();
+        g.edges.clear();
+        set_edge(&mut g, 0, 1, 1, Confidence::High, Via::Direct);
+        set_edge(&mut g, 1, 3, 2, Confidence::Low, Via::Direct);
+        set_edge(&mut g, 0, 2, 3, Confidence::High, Via::Direct);
+        set_edge(&mut g, 2, 3, 4, Confidence::High, Via::Direct);
+        let (out, stats) = path(&g, "^fn_0$", "^fn_3$");
+        assert_eq!(stats.weakest, Some(Confidence::High));
+        assert_eq!(
+            out.edges.iter().map(|e| e.site_line).collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+
+        // A stronger route that is longer never beats a shorter one.
+        let mut g = mk_graph();
+        g.edges.clear();
+        set_edge(&mut g, 0, 3, 1, Confidence::Low, Via::Direct);
+        set_edge(&mut g, 0, 1, 2, Confidence::High, Via::Direct);
+        set_edge(&mut g, 1, 3, 3, Confidence::High, Via::Direct);
+        let (out, stats) = path(&g, "^fn_0$", "^fn_3$");
+        assert_eq!((stats.hops, stats.weakest), (1, Some(Confidence::Low)));
+        assert_eq!(out.edges[0].site_line, 1);
+    }
+
+    #[test]
+    fn copies_of_one_name_are_one_endpoint() {
+        // fn_1 and fn_2 renamed to one qualified name `dup`: a pattern
+        // cannot tell them apart, so neither side is an error, and the
+        // walk uses whichever copy connects.
+        let mut g = mk_graph();
+        for i in [1u32, 2] {
+            g.callables
+                .get_mut(&CallableId::new(i))
+                .unwrap()
+                .qualified_name = "dup".into();
+        }
+        g.edges.clear();
+        set_edge(&mut g, 2, 3, 7, Confidence::High, Via::Direct);
+        let (out, stats) = path(&g, "^dup$", "^fn_3$");
+        assert!(stats.found);
+        assert_eq!(stats.from, CallableId::new(2));
+        assert_eq!(stats.from_copies, 2);
+        assert_eq!(out.edges.len(), 1);
+        let note = path_note(&stats, "^dup$", "^fn_3$");
+        assert!(
+            note.contains("names 2 callables of one qualified name"),
+            "{note}"
+        );
+
+        // Different names stay an error, and list where each one is.
+        let err = apply_path_query(&g, Some("^(dup|fn_0)$"), Some("^fn_3$")).unwrap_err();
+        assert!(err.contains("2 different names"), "{err}");
+        assert!(err.contains("a.rs:"), "{err}");
     }
 
     #[test]

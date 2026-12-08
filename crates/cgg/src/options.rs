@@ -287,6 +287,55 @@ impl RunOptions {
     pub fn dead_mode(&self) -> bool {
         self.dead_code || !self.why_live.is_empty() || self.write_roots
     }
+
+    /// Whether this run asks for a `path_from` → `path_to` witness.
+    pub fn path_query(&self) -> bool {
+        self.path_from.is_some() || self.path_to.is_some()
+    }
+
+    /// Refuse a path query combined with options it would silently
+    /// ignore. Checked before any analysis, so a two-minute run does not
+    /// end in an error the arguments alone already decided, and checked
+    /// here rather than only in clap so Python, Node and the C ABI get
+    /// the same answer as the CLI.
+    pub fn check_path_query(&self) -> Result<(), String> {
+        match (&self.path_from, &self.path_to) {
+            (None, None) => return Ok(()),
+            (Some(_), None) => {
+                return Err("--path-from needs --path-to: the two are a pair".into());
+            }
+            (None, Some(_)) => {
+                return Err("--path-to needs --path-from: the two are a pair".into());
+            }
+            (Some(_), Some(_)) => {}
+        }
+        let d = Self::default();
+        let mut clash = Vec::new();
+        if !self.filter.is_empty() {
+            clash.push("--filter");
+        }
+        if self.since.is_some() {
+            clash.push("--since");
+        }
+        if self.hops != d.hops {
+            clash.push("-n/--hops");
+        }
+        if self.max_paths != d.max_paths {
+            clash.push("--max-paths");
+        }
+        if self.report_unreferenced {
+            clash.push("--report-unreferenced");
+        }
+        if clash.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "--path-from/--path-to is its own query and cannot be combined \
+                 with {}; drop one or the other",
+                clash.join(", ")
+            ))
+        }
+    }
 }
 
 impl From<&crate::cli::Cli> for RunOptions {

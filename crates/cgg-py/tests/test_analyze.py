@@ -362,6 +362,20 @@ def test_filter_and_hops_narrow_the_graph(tree: Path) -> None:
     assert any(c.simple_name == "caller_1" for c in narrowed.callables)
 
 
+def test_path_from_to_keeps_one_witness(tree: Path) -> None:
+    g = cgg.analyze(tree, path_from=r"caller_2$", path_to=r"helper_2$")
+    assert sorted(c.simple_name for c in g.callables) == ["caller_2", "helper_2"]
+    assert len(g.to_dict()["edges"]) == 1
+
+
+def test_path_from_refuses_a_filter(tree: Path) -> None:
+    # Python has no clap: RunOptions refuses the clash itself.
+    with pytest.raises(cgg.CggError, match="--filter"):
+        cgg.analyze(tree, path_from="caller_2$", path_to="helper_2$", filter=["x"])
+    with pytest.raises(cgg.CggError, match="needs --path-to"):
+        cgg.analyze(tree, path_from="caller_2$")
+
+
 def test_lang_restricts_the_languages_analyzed(tree: Path) -> None:
     g = cgg.analyze(tree, lang=["python"])
     assert {f.language for f in g.files} == {"python"}

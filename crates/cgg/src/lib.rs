@@ -211,6 +211,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     if opts.paths.is_empty() {
         return Err(anyhow::anyhow!("no input paths given"));
     }
+    opts.check_path_query().map_err(|e| anyhow::anyhow!(e))?;
     if opts.externals.is_some() && (opts.include_external || opts.include_stdlib) {
         return Err(anyhow::anyhow!(
             "--externals replaces --include-external / --include-stdlib: it mints \
@@ -2390,9 +2391,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     let (graph, query_stats, path_stats) = {
         let _s = cgg_core::profile::span("post::query");
-        if opts.path_from.is_some() || opts.path_to.is_some() {
-            let (g, ps) = query::apply_path_query(
+        if opts.path_query() {
+            // Exclusions first, so the witness routes around what the
+            // caller excluded instead of being cut in two afterwards.
+            let g = query::apply_exclusions(
                 &graph,
+                &opts.exclude_partial,
+                &opts.exclude_glob,
+                &opts.exclude_regex,
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            let (g, ps) = query::apply_path_query(
+                &g,
                 opts.path_from.as_deref(),
                 opts.path_to.as_deref(),
             )
@@ -2406,11 +2416,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         }
     };
     if let Some(ps) = path_stats {
-        transcript.push(Emission::line(query::path_note(
+        let note = query::path_note(
             &ps,
             opts.path_from.as_deref().unwrap_or(""),
             opts.path_to.as_deref().unwrap_or(""),
-        )));
+        );
+        // "No path" survives `-q`: without it an empty graph is
+        // indistinguishable from a query that matched nothing at all.
+        transcript.push(if ps.found {
+            Emission::line(note)
+        } else {
+            Emission::always(note)
+        });
     }
     // A capped `-n 0` looks exactly like a complete one in the output,
     // so the cap has to announce itself in both places a caller might

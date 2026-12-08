@@ -322,3 +322,26 @@ test("externals inventory matches the CLI", { skip: !haveBin }, async () => {
   const bare = await cgg.analyze(TREE, { externals: true });
   assert.deepStrictEqual(JSON.parse(bare.externalsJson()).kinds, ["third-party", "system", "native", "process"]);
 });
+
+test("pathFrom/pathTo keep one witness and refuse a filter", async () => {
+  const os = require("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cgg-path-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "m.py"),
+      "def a():\n    return 1\n\n\ndef b():\n    return a()\n\n\ndef c():\n    return b()\n",
+    );
+    const g = await cgg.analyze(dir, { pathFrom: "c$", pathTo: "a$" });
+    assert.deepStrictEqual(
+      g.callables.map((c) => c.simpleName).sort(),
+      ["a", "b", "c"],
+    );
+    assert.strictEqual(g.edges.length, 2);
+    await assert.rejects(
+      cgg.analyze(dir, { pathFrom: "c$", pathTo: "a$", filter: ["x"] }),
+      /--filter/,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

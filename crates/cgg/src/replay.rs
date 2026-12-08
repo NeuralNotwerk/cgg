@@ -160,33 +160,48 @@ pub fn replay(opts: &RunOptions) -> Result<RunOutcome> {
         bail!("these options cannot be honoured on a replayed graph:\n{detail}");
     }
 
+    opts.check_path_query().map_err(|e| anyhow::anyhow!(e))?;
+
     let mut transcript: Vec<Emission> = Vec::new();
     let mut events: Vec<AuditEvent> = Vec::new();
 
     let graph = load(path, &mut transcript, &mut events)?;
     let metrics = graph.metrics.clone();
 
-    let (graph, query_stats, path_stats) =
-        if opts.path_from.is_some() || opts.path_to.is_some() {
-            let (graph, stats) = query::apply_path_query(
-                &graph,
-                opts.path_from.as_deref(),
-                opts.path_to.as_deref(),
-            )
-            .map_err(|e| anyhow::anyhow!(e))?;
-            (graph, query::QueryStats::default(), Some(stats))
-        } else {
-            let (graph, stats) =
-                query::apply_query(&graph, &opts.filter, opts.hops, opts.max_paths)
-                    .map_err(|e| anyhow::anyhow!(e))?;
-            (graph, stats, None)
-        };
+    let (graph, query_stats, path_stats) = if opts.path_query() {
+        let graph = query::apply_exclusions(
+            &graph,
+            &opts.exclude_partial,
+            &opts.exclude_glob,
+            &opts.exclude_regex,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        let (graph, stats) = query::apply_path_query(
+            &graph,
+            opts.path_from.as_deref(),
+            opts.path_to.as_deref(),
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        (graph, query::QueryStats::default(), Some(stats))
+    } else {
+        let (graph, stats) =
+            query::apply_query(&graph, &opts.filter, opts.hops, opts.max_paths)
+                .map_err(|e| anyhow::anyhow!(e))?;
+        (graph, stats, None)
+    };
     if let Some(stats) = path_stats {
-        transcript.push(Emission::line(query::path_note(
+        let note = query::path_note(
             &stats,
             opts.path_from.as_deref().unwrap_or(""),
             opts.path_to.as_deref().unwrap_or(""),
-        )));
+        );
+        // "No path" survives `-q`: without it an empty graph is
+        // indistinguishable from a query that matched nothing at all.
+        transcript.push(if stats.found {
+            Emission::line(note)
+        } else {
+            Emission::always(note)
+        });
     }
     if query_stats.paths_truncated {
         events.push(AuditEvent::PathsTruncated {

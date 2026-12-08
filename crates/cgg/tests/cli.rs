@@ -260,19 +260,19 @@ fn report_unreferenced_lists_what_nothing_points_at() {
 
 // --- --path-from / --path-to -------------------------------------------
 
-/// The pinned Joern fixture: `lookForProperty` calls `queryDatabase`
+/// The pinned Java fixture: `lookForProperty` calls `queryDatabase`
 /// on line 13, through a typed field, so the witness has exactly one
 /// edge and a real site to preserve.
-fn joern_fixture() -> tempfile::TempDir {
+fn java_lookup_fixture() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
-        tmp.path().join("Joern.java"),
+        tmp.path().join("Lookup.java"),
         concat!(
             "package fixture;\n",                                             // 1
             "\n",                                                             // 2
             "import java.util.List;\n",                                       // 3
             "\n",                                                             // 4
-            "public class Joern {\n",                                         // 5
+            "public class Lookup {\n",                                        // 5
             "    private Db db;\n",                                           // 6
             "\n",                                                             // 7
             "    List<String> lookForProperty(\n",                            // 8
@@ -319,7 +319,7 @@ fn java_json(
 
 #[test]
 fn path_selectors_are_mutually_required() {
-    let tmp = joern_fixture();
+    let tmp = java_lookup_fixture();
     cgg()
         .arg(tmp.path())
         .args(["--path-from", "lookForProperty$"])
@@ -336,7 +336,7 @@ fn path_selectors_are_mutually_required() {
 
 #[test]
 fn path_witness_keeps_the_callsite_and_reports_its_weakest_hop() {
-    let tmp = joern_fixture();
+    let tmp = java_lookup_fixture();
     let out = tmp.path().join("p.json");
     cgg()
         .arg(tmp.path())
@@ -364,7 +364,7 @@ fn path_witness_keeps_the_callsite_and_reports_its_weakest_hop() {
 
 #[test]
 fn path_is_directed() {
-    let tmp = joern_fixture();
+    let tmp = java_lookup_fixture();
     let doc = java_json(&tmp, "rev.json", "queryDatabase$", "lookForProperty$");
     assert_eq!(doc["callables"].as_object().unwrap().len(), 0);
     assert_eq!(doc["edges"].as_array().unwrap().len(), 0);
@@ -372,7 +372,7 @@ fn path_is_directed() {
 
 #[test]
 fn path_ambiguous_endpoints_are_an_error() {
-    let tmp = joern_fixture();
+    let tmp = java_lookup_fixture();
     cgg()
         .arg(tmp.path())
         .args([
@@ -500,7 +500,8 @@ fn the_witness_is_only_the_hops_live_and_on_replay() {
         .iter()
         .map(|e| e["site_line"].as_u64().unwrap())
         .collect();
-    assert_eq!(sites, vec![7, 15], "{}", live["edges"]);
+    // In path order: top -> mid (line 15) first, then mid -> target.
+    assert_eq!(sites, vec![15, 7], "{}", live["edges"]);
     let vias: Vec<String> = live["edges"]
         .as_array()
         .unwrap()
@@ -563,7 +564,7 @@ fn live_path(tmp: &tempfile::TempDir) -> std::path::PathBuf {
 
 #[test]
 fn a_saved_graph_yields_the_same_witness_as_the_live_run() {
-    let tmp = joern_fixture();
+    let tmp = java_lookup_fixture();
     let live = java_json(&tmp, "live.json", "lookForProperty$", "queryDatabase$");
 
     let replay = tmp.path().join("replay.json");
@@ -599,7 +600,7 @@ fn a_saved_graph_yields_the_same_witness_as_the_live_run() {
 
 #[test]
 fn a_path_replay_still_warns_that_the_document_was_filtered() {
-    let tmp = joern_fixture();
+    let tmp = java_lookup_fixture();
     let filtered = tmp.path().join("filtered.json");
     cgg()
         .arg(tmp.path())
@@ -631,4 +632,119 @@ fn a_path_replay_still_warns_that_the_document_was_filtered() {
         .assert()
         .success()
         .stderr(predicate::str::contains("already filtered"));
+}
+
+#[test]
+fn path_query_refuses_the_query_flags_it_would_ignore() {
+    let tmp = java_lookup_fixture();
+    for clash in [
+        &["--filter", "x"][..],
+        &["-n", "1"],
+        &["--max-paths", "3"],
+        &["--since", "HEAD"],
+        &["--report-unreferenced"],
+    ] {
+        cgg()
+            .arg(tmp.path())
+            .args([
+                "--path-from",
+                "lookForProperty$",
+                "--path-to",
+                "queryDatabase$",
+            ])
+            .args(clash)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("cannot be used with"));
+    }
+}
+
+#[test]
+fn mermaid_path_reads_start_to_end() {
+    // c -> b -> a, defined (and so stored) in reverse call order.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("m.py"),
+        "def a():\n    return 1\n\n\ndef b():\n    return a()\n\n\ndef c():\n    return b()\n",
+    )
+    .unwrap();
+    let out = cgg()
+        .arg(tmp.path())
+        .args(["--path-from", "c$", "--path-to", "a$"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    let arrows: Vec<&str> = text.lines().filter(|l| l.contains("-->")).collect();
+    assert_eq!(arrows.len(), 2, "{text}");
+    assert!(arrows[0].trim_start().starts_with("N0 "), "{text}");
+    assert!(arrows[1].trim_start().starts_with("N1 "), "{text}");
+    assert!(
+        text.find("m.c").unwrap() < text.find("m.a").unwrap(),
+        "{text}"
+    );
+}
+
+#[test]
+fn exclusions_apply_before_the_walk() {
+    // top reaches target through `via_test` (1 hop shorter) or through
+    // `mid`. Excluding `via_test` routes the witness around it rather
+    // than cutting the reported path in two.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("m.py"),
+        concat!(
+            "def target():\n    return 1\n\n\n",
+            "def via_test():\n    return target()\n\n\n",
+            "def mid2():\n    return target()\n\n\n",
+            "def mid():\n    return mid2()\n\n\n",
+            "def top():\n    via_test()\n    mid()\n",
+        ),
+    )
+    .unwrap();
+    let out = tmp.path().join("p.json");
+    cgg()
+        .arg(tmp.path())
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .args([
+            "--path-from",
+            "top$",
+            "--path-to",
+            "target$",
+            "--exclude-partial",
+            "via_test",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("3 hop(s)"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let mut names: Vec<&str> = doc["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| c["qualified_name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["m.mid", "m.mid2", "m.target", "m.top"]);
+}
+
+#[test]
+fn no_path_is_announced_even_under_quiet() {
+    let tmp = java_lookup_fixture();
+    cgg()
+        .arg(tmp.path())
+        .args([
+            "-q",
+            "--path-from",
+            "queryDatabase$",
+            "--path-to",
+            "lookForProperty$",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("no path"));
 }
