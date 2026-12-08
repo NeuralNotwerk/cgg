@@ -95,7 +95,7 @@ def test_minified_javascript_is_skipped_unless_included(tree: Path) -> None:
     skipped = g.taint_trace(sources=JS_SOURCES, sinks=JS_SINKS)["report"]
     assert skipped["findings"] == []
     assert skipped["stats"]["skipped_minified_files"] == 1
-    included = g.taint_trace(
-        sources=JS_SOURCES, sinks=JS_SINKS, include_minified=True
-    )["report"]
+    included = g.taint_trace(sources=JS_SOURCES, sinks=JS_SINKS, include_minified=True)[
+        "report"
+    ]
     assert len(included["findings"]) == 1

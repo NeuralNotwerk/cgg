@@ -152,6 +152,27 @@ otherwise change the default graph.
   A tree holding `.ql`/`.qll` files takes longer to analyze, because
   they are parsed now (`ql-codeql`: 44 s to 60 s at `--jobs 1`).
 
+### Performance
+
+Paired corpus comparison against v0.16.1 (`scripts/compare-release.py`,
+`--jobs 1`, 496 repositories, none excluded by the time budget).
+
+| | v0.16.1 | 0.17.0 | Delta |
+| --- | --- | --- | --- |
+| Total wall time | 550.4 s | 554.5 s | +0.7% |
+| Median per-repo delta | | | +0.0% |
+| Repos faster | | | 247 of 496 |
+| Repos with an unchanged graph (494) | | | +0.0% |
+| Callables | 5,805,860 | 5,911,553 | +105,693 |
+| Edges | 13,421,758 | 13,556,217 | +134,459 |
+
+One repository is outside the runway of max(10%, 1 s): `ql-codeql`
+(15.2 s to 19.1 s), whose 13,479 `.ql`/`.qll` files are analyzed for
+the first time. Every other new callable and edge is in its QL files or
+`app-ghcli-cobra`'s three queries. The tracer's changes (JavaScript
+frontend, library mode, widening) are in the separate
+`cgg-taint-trace` binary and add nothing to a cgg run.
+
 ### Contributors
 
 Thanks to @cybersharkvin for the JS/TS frontend (#33), library mode,
