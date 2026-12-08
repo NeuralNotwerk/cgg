@@ -822,11 +822,17 @@ impl Pass {
                             module
                         };
                         let class = if ns_alias {
+                            // `std` is the standard library even in a tree
+                            // that opens `namespace std` to specialize.
                             let top = module.as_str();
-                            if top.is_empty() || self.tree.knows(lang, top) {
+                            if top.is_empty() {
                                 Class::Internal
-                            } else if self.is_stdlib(lang, top) {
+                            } else if top == stdlib_library_name(lang)
+                                || self.is_stdlib(lang, top)
+                            {
                                 Class::Stdlib
+                            } else if self.tree.knows(lang, top) {
+                                Class::Internal
                             } else {
                                 Class::External
                             }
@@ -858,12 +864,23 @@ impl Pass {
                         if lang == "scala"
                             && (module.contains('{') || module.contains(','))
                         {
+                            // Backquoted segments (`` a.`type`.{B} ``) are
+                            // plain names here.
+                            let module = module.replace('`', "");
                             for clause in crate::heads::split_top_commas(&module) {
                                 let clause = clause.trim();
+                                // `a.b._`, `a.b.*`, or a `_`/`*` selector
+                                // (`a.b.{C => D, _}`).
                                 let prefix = clause
                                     .strip_suffix("._")
                                     .or_else(|| clause.strip_suffix(".*"))
-                                    .or_else(|| clause.strip_suffix(".{_}"));
+                                    .or_else(|| {
+                                        let (prefix, sel) = clause.split_once(".{")?;
+                                        sel.trim_end_matches('}')
+                                            .split(',')
+                                            .any(|i| matches!(i.trim(), "_" | "*"))
+                                            .then_some(prefix)
+                                    });
                                 if let Some(prefix) = prefix {
                                     if self.classify(lang, kind, prefix)
                                         != Class::Internal

@@ -1068,10 +1068,13 @@ const SCOPED_ROWS: &[ScopedRow] = &[
             "main.cpp",
             "#include <boost/algorithm/string.hpp>\n#include <absl/strings/str_split.h>\n\
              void a() { namespace x = boost::algorithm; x::split(); }\n\
-             void b() { namespace x = absl; x::split(); }\n",
+             void b() { namespace x = absl; x::split(); }\n\
+             namespace std { template <> struct hash<int*> {}; }\n\
+             void c() { namespace x = std::filesystem; x::create_directories(\"d\"); }\n",
         )],
-        expect: &[("a", "boost"), ("b", "absl")],
-        forbid: &[("a", "absl"), ("b", "boost")],
+        // `std` stays the standard library in a tree that opens it.
+        expect: &[("a", "boost"), ("b", "absl"), ("c", "std")],
+        forbid: &[("a", "absl"), ("b", "boost"), ("c", "boost"), ("c", "absl")],
     },
     ScopedRow {
         lang: "zig",
