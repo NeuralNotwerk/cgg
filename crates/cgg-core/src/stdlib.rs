@@ -1595,6 +1595,7 @@ pub const STDLIB_LIBRARY_NAMES: &[(&str, &str)] = &[
     ("proto", "google.protobuf"),
     ("graphql", "graphql"),
     ("openapi", "openapi"),
+    ("ql", "ql-builtins"),
     ("asyncapi", "asyncapi"),
 ];
 

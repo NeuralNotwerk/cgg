@@ -138,7 +138,7 @@ const ROWS: &[Row] = &[
         ],
         // A class whose name is no file stem is the tree's; a member of a
         // primitive (`string`) is built in, never a library named for it.
-        expect: &[("third-party", "semmle")],
+        expect: &[("third-party", "semmle"), ("stdlib", "ql-builtins")],
         forbid: &["Local", "Sink", "string"],
     },
     Row {
