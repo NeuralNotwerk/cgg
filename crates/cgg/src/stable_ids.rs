@@ -178,7 +178,7 @@ pub fn id_roots(paths: &[std::path::PathBuf]) -> Vec<IdRoot> {
             IdRoot {
                 // The walker reports file paths in portable form, so the
                 // root they are stripped against must be in it too.
-                display: cgg_walk::portable_path(p),
+                display: cgg_walk::portable_path(&cgg_walk::walk_root(p)),
                 prefix,
             }
         })

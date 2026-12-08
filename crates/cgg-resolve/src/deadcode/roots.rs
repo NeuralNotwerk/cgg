@@ -1464,8 +1464,17 @@ fn normalize_path(p: &std::path::Path) -> std::path::PathBuf {
     for c in p.components() {
         match c {
             std::path::Component::CurDir => {}
+            // A leading `..` (a root given as `../x`) must stay: popping
+            // nothing dropped it, so the path matched no file.
             std::path::Component::ParentDir => {
-                out.pop();
+                if matches!(
+                    out.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) {
+                    out.pop();
+                } else {
+                    out.push("..");
+                }
             }
             other => out.push(other.as_os_str()),
         }
