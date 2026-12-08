@@ -2262,19 +2262,33 @@ pub fn resolve(
                         // (every def in the loaded file becomes available) since
                         // tracking the actual symbols list would require a
                         // separate Starlark-aware import representation.
-                        let raw =
-                            imp.path.trim().trim_start_matches("//").trim_matches('"');
-                        let cleaned = raw.replace(':', "/");
-                        for try_path in [cleaned.clone(), format!("{cleaned}.bzl")] {
-                            collect_include_defs(
-                                &try_path,
-                                facts,
+                        match starlark_load_target(
+                            imp.path.trim(),
+                            facts,
+                            &include_by_exact,
+                        ) {
+                            StarlarkLoad::File(target) => expand_include(
+                                target,
                                 &include_by_exact,
                                 &include_by_last,
                                 &mut direct_imports,
                                 4,
                                 &mut include_visited,
-                            );
+                            ),
+                            StarlarkLoad::Suffix(rel) => {
+                                for try_path in [rel.clone(), format!("{rel}.bzl")] {
+                                    collect_include_defs(
+                                        &try_path,
+                                        facts,
+                                        &include_by_exact,
+                                        &include_by_last,
+                                        &mut direct_imports,
+                                        4,
+                                        &mut include_visited,
+                                    );
+                                }
+                            }
+                            StarlarkLoad::Nothing => {}
                         }
                     }
                     "open" => {
@@ -2426,8 +2440,29 @@ pub fn resolve(
                             }
                             // Haskell / Erlang / Elixir / generic: dotted module name,
                             // unqualified import.
+                            // Julia `import M` binds the module name only
+                            // (`M.f`); `import M.f` also binds `f`.
+                            "julia" => {
+                                let path = path.trim_start_matches('.');
+                                let alias = if imp.alias.is_empty() {
+                                    path.rsplit('.').next().unwrap_or(path)
+                                } else {
+                                    imp.alias.as_str()
+                                };
+                                if path.is_empty() || alias.is_empty() {
+                                    continue;
+                                }
+                                module_aliases
+                                    .insert(alias.to_string(), path.to_string());
+                                if path.contains('.') {
+                                    direct_imports
+                                        .entry(alias.to_string())
+                                        .or_default()
+                                        .push(path.to_string());
+                                }
+                            }
                             "haskell" | "erlang" | "elixir" | "fsharp" | "ocaml"
-                            | "julia" | "lean" => {
+                            | "lean" => {
                                 // Elixir `import M, only: [f: 1]`: the
                                 // module is what precedes the options.
                                 let path = if lang == "elixir" {
@@ -2450,6 +2485,28 @@ pub fn resolve(
                                         .insert(last.to_string(), path.to_string());
                                 }
                             }
+                        }
+                    }
+                    // Julia `using M`: the module's exported names and `M`
+                    // itself come into scope (exports are not tracked, so
+                    // every name the module declares counts).
+                    "using" if lang == "julia" => {
+                        let path = imp.path.trim().trim_start_matches('.');
+                        if !path.is_empty() {
+                            unqualified_prefixes.push(path.to_string());
+                            if let Some(last) = path.rsplit('.').next() {
+                                module_aliases.insert(last.to_string(), path.to_string());
+                            }
+                        }
+                    }
+                    // Julia `using M: f` / `import M: g as h`: the one name.
+                    "import-name" if lang == "julia" => {
+                        let path = imp.path.trim().trim_start_matches('.');
+                        if !path.is_empty() && !imp.alias.is_empty() {
+                            direct_imports
+                                .entry(imp.alias.clone())
+                                .or_default()
+                                .push(path.to_string());
                         }
                     }
                     "using" if lang == "powershell" => {
@@ -4238,6 +4295,97 @@ fn normalize_lexically(p: &std::path::Path) -> std::path::PathBuf {
         }
     }
     out
+}
+
+/// What a Starlark `load()` label names (see [`starlark_load_target`]).
+enum StarlarkLoad<'a> {
+    /// The tree's file the label names.
+    File(&'a FileFacts),
+    /// A workspace-absolute label whose root the tree does not show: the
+    /// package path, matched by suffix as before.
+    Suffix(String),
+    /// Another repository's file (`@repo//…`), or a relative label naming
+    /// no file of the tree.
+    Nothing,
+}
+
+/// The file a Starlark `load()` label names. `//pkg:file.bzl` is
+/// `pkg/file.bzl` under the workspace root: the nearest directory above
+/// the loading file holding a `WORKSPACE`, `WORKSPACE.bazel` or
+/// `MODULE.bazel`, else the nearest one under which the path exists (a
+/// Buck cell, or a tree analyzed below its root); `//:file.bzl` is in the
+/// root package. A relative label (`:file.bzl`, `file.bzl`) is in the
+/// loading file's package: the nearest directory holding a `BUILD`,
+/// `BUILD.bazel` or `BUCK`, else the loading file's own. `@repo//…` is
+/// another repository (`@//…` and `@@//…` are the main one).
+fn starlark_load_target<'a>(
+    label: &str,
+    includer: &FileFacts,
+    include_by_exact: &HashMap<&std::path::Path, &'a FileFacts>,
+) -> StarlarkLoad<'a> {
+    use std::path::Path;
+    let label = label.trim().trim_matches(|c| c == '"' || c == '\'');
+    let label = label
+        .strip_prefix("@@//")
+        .or_else(|| label.strip_prefix("@//"))
+        .map_or_else(|| label.to_string(), |rest| format!("//{rest}"));
+    if label.starts_with('@') || label.is_empty() {
+        return StarlarkLoad::Nothing;
+    }
+    let dir = includer.path.parent().unwrap_or(Path::new(""));
+    let has = |p: &Path| include_by_exact.get(p).copied();
+    let with_bzl = |rel: &str| [rel.to_string(), format!("{rel}.bzl")];
+    if let Some(abs) = label.strip_prefix("//") {
+        let (pkg, name) = match abs.split_once(':') {
+            Some((p, n)) => (p, n),
+            // `//pkg/x` is `//pkg/x:x`.
+            None => (abs, abs.rsplit('/').next().unwrap_or(abs)),
+        };
+        let pkg = pkg.trim_matches('/');
+        let rel = if pkg.is_empty() {
+            name.to_string()
+        } else {
+            format!("{pkg}/{name}")
+        };
+        const ROOT_MARKERS: [&str; 3] = ["WORKSPACE", "WORKSPACE.bazel", "MODULE.bazel"];
+        let root = dir.ancestors().find(|a| {
+            ROOT_MARKERS
+                .iter()
+                .any(|m| include_by_exact.contains_key(a.join(m).as_path()))
+        });
+        if let Some(root) = root {
+            for r in with_bzl(&rel) {
+                if let Some(f) = has(&root.join(&r)) {
+                    return StarlarkLoad::File(f);
+                }
+            }
+        }
+        for a in dir.ancestors() {
+            for r in with_bzl(&rel) {
+                if let Some(f) = has(&a.join(&r)) {
+                    return StarlarkLoad::File(f);
+                }
+            }
+        }
+        return StarlarkLoad::Suffix(rel);
+    }
+    // Relative: `:name`, `name`, or (old style) `pkg:name` read as a
+    // path below the package.
+    let name = label.trim_start_matches(':').replace(':', "/");
+    const PACKAGE_MARKERS: [&str; 3] = ["BUILD", "BUILD.bazel", "BUCK"];
+    let package = dir.ancestors().find(|a| {
+        PACKAGE_MARKERS
+            .iter()
+            .any(|m| include_by_exact.contains_key(a.join(m).as_path()))
+    });
+    for base in package.into_iter().chain(std::iter::once(dir)) {
+        for r in with_bzl(&name) {
+            if let Some(f) = has(&base.join(&r)) {
+                return StarlarkLoad::File(f);
+            }
+        }
+    }
+    StarlarkLoad::Nothing
 }
 
 /// Collect definitions from an included header file and add them as
@@ -7570,6 +7718,32 @@ fn try_resolve_ref(
             }
         }
     }
+    // Scala: `Util.f()` through `import p.Util` is `p.Util`'s `f` — Scala
+    // qualified names carry no package, so the by-name and owner lookups
+    // below cannot tell it from a same-named `q.Util`.
+    if lang == "scala"
+        && !r.receiver_hint.is_empty()
+        && !heads.locals.shadows_receiver_head(r)
+        && let Some(scoped) = libix.resolve_scala_receiver(caller_file, r)
+    {
+        match scoped {
+            crate::modules::Scoped::Bound { cids, certain } => {
+                *module_certain = certain;
+                return Some(cids);
+            }
+            crate::modules::Scoped::External(module) => {
+                *external_out = Some(module);
+                return None;
+            }
+            crate::modules::Scoped::Refused(module) => {
+                *refused_module = Some(module);
+                return None;
+            }
+            crate::modules::Scoped::Ambiguous | crate::modules::Scoped::NoCtor => {
+                return None;
+            }
+        }
+    }
     // Erlang `m:f(…)` names module `m` (FINDINGS R14): its `f`, the copy
     // the evidence singles out when the module is vendored more than once
     // — never another module's `f`.
@@ -7991,15 +8165,18 @@ fn try_resolve_ref(
                 // The object the import names lives in that package: a
                 // same-named class elsewhere (`case class Cast` beside
                 // `object Cast`) is not it.
+                // The tree's declaration of `pkg.o` says which files it is
+                // in; only a path the tree does not declare falls back to
+                // the directory spelling of the package.
+                let declared = libix.scala_type_files(&format!("{pkg}.{o}"));
                 let dir = pkg.replace('.', "/").to_ascii_lowercase();
                 let in_pkg = |c: &CallableId| {
-                    graph
-                        .callables
-                        .get(c)
-                        .and_then(|n| graph.files.get(&n.file))
-                        .is_some_and(|f| {
+                    graph.callables.get(c).is_some_and(|n| match &declared {
+                        Some(files) => files.contains(&n.file),
+                        None => graph.files.get(&n.file).is_some_and(|f| {
                             f.path.to_string_lossy().to_ascii_lowercase().contains(&dir)
-                        })
+                        }),
+                    })
                 };
                 let ids = by_owner_method
                     .get(&(lang.to_string(), o.to_string(), r.name.clone()))
@@ -8842,14 +9019,19 @@ fn try_resolve_ref(
                             && cids.len() > 1
                             && let Some(q) = r.receiver_module.as_deref()
                         {
+                            // Written through an import alias (`import
+                            // p.m as mm`, `from p import m as m2`): the
+                            // module the alias binds.
+                            let q_abs = file_mods.py_expand(q);
                             let hit: Vec<CallableId> = cids
                                 .iter()
                                 .copied()
                                 .filter(|c| {
                                     graph.callables.get(c).is_some_and(|n| {
-                                        modix
-                                            .py_file_modules(n.file)
-                                            .contains(&q.to_string())
+                                        let mods = modix.py_file_modules(n.file);
+                                        mods.iter().any(|m| {
+                                            m == q || q_abs.as_deref() == Some(m.as_str())
+                                        })
                                     })
                                 })
                                 .collect();

@@ -10150,3 +10150,216 @@ fn non_ql_super_and_namespace_controls_still_resolve() {
         "c++ namespace call missing: {edges:?}"
     );
 }
+
+/// `(src file, src qn, dst file, dst qn, confidence)` for every edge of a
+/// `-t json` run over `dir`, paths relative to it.
+fn file_edges(dir: &Path) -> Vec<(String, String, String, String, String)> {
+    let out = dir.join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(dir)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let node = |id: &serde_json::Value| {
+        let c = &g["callables"][id.as_str().unwrap()];
+        let file = g["files"][c["file"].as_str().unwrap()]["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rel = Path::new(&file)
+            .strip_prefix(dir)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or(file);
+        (rel, c["qualified_name"].as_str().unwrap().to_string())
+    };
+    g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let (sf, sq) = node(&e["src"]);
+            let (df, dq) = node(&e["dst"]);
+            (
+                sf,
+                sq,
+                df,
+                dq,
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn starlark_load_labels_name_files_from_the_workspace_root_and_the_package() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(d, "WORKSPACE", b"");
+    write(d, "a.bzl", b"def f():\n    pass\n");
+    // A decoy of the same file name in another package.
+    write(d, "other/a.bzl", b"def f():\n    pass\n");
+    write(d, "p/BUILD", b"");
+    write(d, "p/lib.bzl", b"def g():\n    pass\n");
+    write(d, "q/lib.bzl", b"def g():\n    pass\n");
+    // `//:a.bzl` is the root package's file; `:lib.bzl` the loading
+    // file's package's.
+    write(
+        d,
+        "p/sub/c.bzl",
+        b"load(\"//:a.bzl\", \"f\")\nload(\"//p:lib.bzl\", \"g\")\ndef h():\n    f()\n    g()\n",
+    );
+    write(
+        d,
+        "p/u.bzl",
+        b"load(\":lib.bzl\", \"g\")\ndef u():\n    g()\n",
+    );
+    // Another repository's label names nothing in the tree.
+    write(
+        d,
+        "x.bzl",
+        b"load(\"@ext//p:lib.bzl\", \"g\")\ndef x():\n    g()\n",
+    );
+    let edges = file_edges(d);
+    let has = |sq: &str, df: &str, dq: &str| {
+        edges
+            .iter()
+            .any(|(_, s, f, q, c)| s == sq && f == df && q == dq && c == "high")
+    };
+    assert!(has("h", "a.bzl", "f"), "{edges:#?}");
+    assert!(has("h", "p/lib.bzl", "g"), "{edges:#?}");
+    assert!(has("u", "p/lib.bzl", "g"), "{edges:#?}");
+    for (s, _, f, _, _) in edges.iter().map(|e| (&e.1, (), &e.2, (), ())) {
+        assert!(
+            !(f == "other/a.bzl" || f == "q/lib.bzl") || s == "x",
+            "a decoy bound: {edges:#?}"
+        );
+    }
+    assert!(
+        !edges.iter().any(|e| e.1 == "x" && e.4 == "high"),
+        "an external label bound in the tree: {edges:#?}"
+    );
+}
+
+#[test]
+fn python_constructor_through_an_import_alias_types_its_own_module() {
+    // `import p.m as mm` / `from p import m as m2`: the receiver typed
+    // `mm.Tool()` is `p.m.Tool`, not every class named `Tool` — with or
+    // without `p/__init__.py` (PEP 420).
+    for init in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let d = tmp.path();
+        let class = b"class Tool:\n    def work(self):\n        pass\n";
+        write(d, "p/m.py", class);
+        write(d, "q/m.py", class);
+        if init {
+            write(d, "p/__init__.py", b"");
+            write(d, "q/__init__.py", b"");
+        }
+        write(
+            d,
+            "w.py",
+            b"import p.m as mm\nfrom p import m as m2\n\ndef w():\n    t = mm.Tool()\n    t.work()\n\ndef v():\n    t = m2.Tool()\n    t.work()\n",
+        );
+        let edges = file_edges(d);
+        for caller in ["w.w", "w.v"] {
+            let to: Vec<&str> = edges
+                .iter()
+                .filter(|e| e.1 == caller && e.3.ends_with("Tool.work"))
+                .map(|e| e.2.as_str())
+                .collect();
+            assert_eq!(to, ["p/m.py"], "init={init} {caller}: {edges:#?}");
+        }
+    }
+}
+
+#[test]
+fn julia_using_brings_a_module_into_scope_and_import_does_not() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "foo.jl",
+        b"module Foo\nexport f\nf() = 1\nsel() = 2\nend\n",
+    );
+    write(d, "bar.jl", b"module Bar\nf() = 10\nsel() = 20\nend\n");
+    // `using Foo`: `f` is Foo's, never Bar's.
+    write(d, "use.jl", b"using Foo\na() = f()\n");
+    // `using .Foo`: the same, written relative.
+    write(d, "rel.jl", b"using .Foo\nb() = f()\n");
+    // `using Foo: sel`: the one name selected.
+    write(d, "sel.jl", b"using Foo: sel\nc() = sel()\n");
+    // `import Foo`: only the module name.
+    write(d, "imp.jl", b"import Foo\nd() = f()\n");
+    let edges = file_edges(d);
+    let to = |caller: &str| -> Vec<(String, String)> {
+        edges
+            .iter()
+            .filter(|e| e.1 == caller)
+            .map(|e| (e.2.clone(), e.3.clone()))
+            .collect()
+    };
+    let foo = |q: &str| vec![("foo.jl".to_string(), q.to_string())];
+    assert_eq!(to("a"), foo("Foo.f"), "{edges:#?}");
+    assert_eq!(to("b"), foo("Foo.f"), "{edges:#?}");
+    assert_eq!(to("c"), foo("Foo.sel"), "{edges:#?}");
+    // `import Foo` puts no name of Foo in scope: at most the by-name
+    // fallback's guess, never an import-anchored binding.
+    assert!(
+        !edges.iter().any(|e| e.1 == "d" && e.4 == "high"),
+        "`import Foo` bound a bare `f` as certain: {edges:#?}"
+    );
+}
+
+#[test]
+fn scala_explicit_import_binds_only_that_package_type() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "p/P.scala",
+        b"package p\nobject Util { def f(): Unit = {} }\n",
+    );
+    write(
+        d,
+        "q/Q.scala",
+        b"package q\nobject Util { def f(): Unit = {} }\n",
+    );
+    // Both packages' files in one directory too: the package, not the
+    // path, decides.
+    write(
+        d,
+        "flat/P2.scala",
+        b"package p2\nobject Tool { def g(): Unit = {} }\n",
+    );
+    write(
+        d,
+        "flat/Q2.scala",
+        b"package q2\nobject Tool { def g(): Unit = {} }\n",
+    );
+    write(
+        d,
+        "m/M.scala",
+        b"package m\nimport p.Util\nimport p2.Tool\nobject M {\n  def b(): Unit = { Util.f() }\n  def c(): Unit = { Tool.g() }\n  def e(): Unit = {\n    import q2.Tool._\n    g()\n  }\n}\n",
+    );
+    // An import of a package the tree does not have binds nothing in it.
+    write(
+        d,
+        "n/N.scala",
+        b"package n\nimport r.Util\nobject N {\n  def b(): Unit = { Util.f() }\n}\n",
+    );
+    let edges = file_edges(d);
+    let to = |caller: &str| -> Vec<String> {
+        edges
+            .iter()
+            .filter(|e| e.1 == caller)
+            .map(|e| e.2.clone())
+            .collect()
+    };
+    assert_eq!(to("M::b"), ["p/P.scala"], "{edges:#?}");
+    assert_eq!(to("M::c"), ["flat/P2.scala"], "{edges:#?}");
+    assert_eq!(to("M::e"), ["flat/Q2.scala"], "{edges:#?}");
+    assert!(to("N::b").is_empty(), "{edges:#?}");
+}

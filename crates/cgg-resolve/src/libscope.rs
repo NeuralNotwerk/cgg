@@ -1045,6 +1045,107 @@ impl<'a> LibIndex<'a> {
         (!known).then(|| Scoped::External(target.clone()))
     }
 
+    /// Scala: the files declaring a type of fully qualified name `fqn`,
+    /// `None` when the tree declares none.
+    pub(crate) fn scala_type_files(&self, fqn: &str) -> Option<Vec<FileId>> {
+        let v = self.scala_by_fqn.get(fqn)?;
+        Some(v.iter().map(|&i| self.scala_types[i].file).collect())
+    }
+
+    /// A Scala call through a type or object an explicit import names
+    /// (`import p.Util` … `Util.f()`, or a receiver typed `Util`): the
+    /// member of that type, up its bases — never a same-named type of
+    /// another package. A relative import (`import sub.Util` inside
+    /// `package a`) is read against the wildcard imports and the file's
+    /// package, as [`Self::scala_base`] reads bases. `External` when
+    /// neither the imported path nor its package is in the tree; `None`
+    /// when no explicit import binds the receiver's head, the calling
+    /// file declares a type of that name itself, or the import's package
+    /// is in the tree but names no type of it (the old reading).
+    pub(crate) fn resolve_scala_receiver(
+        &self,
+        file: FileId,
+        r: &RefRecord,
+    ) -> Option<Scoped> {
+        let rh = r.receiver_hint.trim();
+        if rh.is_empty() || rh == "this" || rh == "super" || rh.contains("::") {
+            return None;
+        }
+        let (head, rest) = match rh.split_once('.') {
+            Some((h, r)) => (h, Some(r)),
+            None => (rh, None),
+        };
+        let im = self.scala_imports.get(&file)?.at(r.site_byte);
+        let target = im.exact.get(head)?;
+        let here: &[usize] = self.scala_file_types.get(&file).map_or(&[], Vec::as_slice);
+        if here
+            .iter()
+            .any(|&i| self.scala_types[i].path.rsplit('.').next() == Some(head))
+        {
+            return None;
+        }
+        let pkg = here.first().map_or("", |&i| self.scala_types[i].package);
+        let with_rest = |p: &str| match rest {
+            Some(r) => format!("{p}.{r}"),
+            None => p.to_string(),
+        };
+        let mut tries: Vec<String> = vec![with_rest(target)];
+        tries.extend(im.wild.iter().map(|w| format!("{w}.{}", with_rest(target))));
+        if !pkg.is_empty() {
+            tries.push(format!("{pkg}.{}", with_rest(target)));
+        }
+        let Some(types) = tries.iter().find_map(|fqn| self.scala_by_fqn.get(fqn)) else {
+            let owner = target.rsplit_once('.').map_or("", |(o, _)| o);
+            let known = self.scala_packages.contains(owner)
+                || self.scala_by_fqn.contains_key(owner)
+                || tries.iter().any(|t| {
+                    t.rsplit_once('.')
+                        .is_some_and(|(o, _)| self.scala_packages.contains(o))
+                });
+            return (!known && !owner.is_empty())
+                .then(|| Scoped::External(target.clone()));
+        };
+        // A receiver typed from a value is the class; one written as a
+        // name is the object (a companion's members are not the class's).
+        let want_object = !r.typed_receiver;
+        let mut preferred: Vec<CallableId> = Vec::new();
+        let mut other: Vec<CallableId> = Vec::new();
+        let mut guessed = false;
+        let mut pguessed = false;
+        for &t in types {
+            let Some((cids, g)) = self.scala_member(t, &r.name) else {
+                continue;
+            };
+            let is_object = self.scala_types[t].kind == "object";
+            let (into, flag) = if is_object == want_object {
+                (&mut preferred, &mut pguessed)
+            } else {
+                (&mut other, &mut guessed)
+            };
+            *flag |= g;
+            for c in cids {
+                if !into.contains(&c) {
+                    into.push(c);
+                }
+            }
+        }
+        let (cids, guessed) = if preferred.is_empty() {
+            (other, guessed)
+        } else {
+            (preferred, pguessed)
+        };
+        if cids.is_empty() {
+            // The imported type is the tree's and declares no such member
+            // up its in-tree chain: inherited from outside, never another
+            // package's same-named type.
+            return Some(Scoped::External(target.clone()));
+        }
+        Some(Scoped::Bound {
+            certain: !guessed && cids.len() == 1 && types.len() == 1,
+            cids,
+        })
+    }
+
     /// `name` declared in type `t` or up its bases (breadth-first, depth
     /// 8): the callables, and whether a base was found only by name.
     fn scala_member(&self, t: usize, name: &str) -> Option<(Vec<CallableId>, bool)> {

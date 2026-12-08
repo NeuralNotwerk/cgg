@@ -1561,6 +1561,19 @@ struct JsBinding {
 }
 
 impl FileModules {
+    /// Python: a dotted name written in the file (`mm.sub`) with its head
+    /// read through the file's import bindings (`import p.m as mm` makes
+    /// it `p.m.sub`). `None` when no workspace import binds the head.
+    pub(crate) fn py_expand(&self, dotted: &str) -> Option<String> {
+        let (head, rest) = dotted.split_once('.').unwrap_or((dotted, ""));
+        let abs = self.py.get(head)?;
+        Some(if rest.is_empty() {
+            abs.clone()
+        } else {
+            format!("{abs}.{rest}")
+        })
+    }
+
     pub(crate) fn build(
         ix: &ModuleIndex<'_>,
         facts: &FileFacts,
