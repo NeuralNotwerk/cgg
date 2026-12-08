@@ -48,6 +48,47 @@ otherwise change the default graph.
   Mermaid, dot and GraphML output is unchanged. Contributed by
   @cybersharkvin (#30).
 
+- **JavaScript and TypeScript taint tracing** (#33). The tracer lowers
+  JS/TS bodies into the same flow operations as Python, over a bounded
+  syntax set. Constructs outside that set are disclosed per file as
+  `unsupported_construct`, so a report is never silently clean.
+  Registrar and test-block callbacks (`handler_at_<line>`) are traced.
+  On js-express, `res.*(… req.query|body|params …)` lines are found 17
+  times out of 23; on js-restify 19 out of 30, and the misses there are
+  in Markdown. `--language LANG` limits a run to the named languages.
+  Minified or bundled files (`name.min.js`, or any line over 2,000
+  bytes) are skipped unless `--include-minified` is given, and the
+  counts go in `stats.skipped_minified_files` and
+  `stats.skipped_language_files`. Both options are also in
+  `cgg.taint_trace(languages=, include_minified=)` and
+  `taintTraceJson({languages, includeMinified})`.
+- **Library mode** (#32). `public:REGEX@PORT` sources select the
+  parameters of a library's public functions, outside test code, and a
+  source `@*` selects every parameter except a method's receiver.
+- **A language-scoped model catalog with provenance** (#32). A `models`
+  section in the rules file holds the catalog. Each row is copied to the
+  JSON report's `models`, and a modeled flow step names the provenance
+  it came from.
+- **Representative sites for bounded losses** (#39). Each truncation row
+  names up to three callables and sites where the cap gave way.
+
+### Changed
+
+- **Bounded abstractions widen instead of dropping facts** (#32). A
+  full label set merges into "anywhere in that parameter", a summary's
+  mutations and hits merge onto their root, and a path past the depth
+  bound keeps only its first field. Widening is sound and much faster:
+  without label widening, scrapy takes 81 s instead of 31 s and the
+  report is lossy. The cost is spurious findings, chiefly through
+  "mutated receiver" steps. Widened rows say "findings may be spurious"
+  in the report. The contributed version widened an over-deep path to
+  the whole value; that added 133 findings on a 15-repository Python
+  corpus that sampling showed to be spurious, so it now keeps the first
+  field. That costs time: netbox goes from 191 s to 426 s.
+- **Faster matching** (#32, #40). Summaries, overrides and projections
+  are reused, inlining is budgeted per exact call site, and anchored
+  literal selectors are compared without a regex.
+
 ### Fixed
 
 - **Rust: a std enum variant's binding has its std type.**
@@ -60,6 +101,19 @@ otherwise change the default graph.
   edges (codeql's `prefix.kind()` bound to its `AstNode::kind` impls)
   and changes nothing else. Contributed by @cybersharkvin (#30).
 
+- **A linked HTTP call carries the route's reply back.** Since 0.16.1 a
+  client call linked to a route (`http`, `grpc`, `mcp`, `trpc`,
+  `graphql`, …) did not bind its arguments to the handler. That was the
+  intended fix. But it also dropped the handler's return value and the
+  call's own source and sink selectors. `r = requests.get(url)` now
+  carries what the route returns, and `requests.get` as a source and
+  `requests.post` as a sink still apply at a linked site. Queue and
+  event hand-offs return nothing, as before.
+- **The Node module loads with the tracer's representative sites.** The
+  cap recorder's thread-local is boxed, because an inline record
+  overflowed glibc's static TLS for a dlopen'd module ("cannot allocate
+  memory in static TLS block").
+
 ### Compatibility
 
 - **Graph JSON edges may carry `uncertain`.** The schema stays
@@ -71,6 +125,13 @@ otherwise change the default graph.
   value this version does not know, written by a newer cgg, reads back
   as `unknown` (`--from-graph`, `cgg::Graph`, `cgg-taint-trace`, the
   Python and Node modules) rather than failing the document.
+
+### Contributors
+
+Thanks to @cybersharkvin for the JS/TS frontend (#33), library mode,
+the model catalog, provenance, widening and the performance work (#32),
+representative truncation sites (#39) and literal selector matching
+(#40).
 
 ## [0.16.1] - 2026-12-08
 
