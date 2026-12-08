@@ -107,6 +107,11 @@ pub(crate) struct WorkspaceVocab {
     /// QL: every import module path (and suffix) a `.ql`/`.qll` file in
     /// the tree provides, `/`-joined and extensionless.
     ql_files: HashSet<String>,
+    /// QL: every class, type alias, newtype (and branch), module, module
+    /// parameter and predicate signature a `.ql`/`.qll` file declares
+    /// (`FileFacts::type_names`), at any depth: a receiver or qualifier
+    /// the tree can mean, whatever file declares it.
+    ql_types: HashSet<String>,
 }
 
 impl WorkspaceVocab {
@@ -208,6 +213,7 @@ impl WorkspaceVocab {
                     for i in 0..components.len() {
                         v.ql_files.insert(components[i..].join("/"));
                     }
+                    v.ql_types.extend(f.type_names.iter().cloned());
                 }
                 "cpp" | "c" | "objc" => {
                     for ft in &f.field_types {
@@ -872,12 +878,27 @@ impl FileHeads {
                 return (b.external && (path_shaped || b.module_binding))
                     .then(|| b.module.clone());
             }
-            let module = rh.split("::").next().unwrap_or(rh).trim();
-            let file = module.replace('.', "/");
-            if !head.is_empty() && path_shaped && !vocab.ql_workspace(&file) {
-                return Some(module.to_string());
+            // Only a module or a type can be external: a lowercase head
+            // is a variable (`this`, `result`, `x`) or a primitive
+            // (`string`), whose type propagation could not name, unless
+            // the head qualifies a path (`m::p()`).
+            if head.is_empty()
+                || !path_shaped
+                || (head.starts_with(|c: char| c.is_lowercase()) && !rh.contains("::"))
+            {
+                return None;
             }
-            return None;
+            // A type or module some file declares — a class, alias,
+            // newtype, module or module parameter, at any depth — is the
+            // tree's whatever file it sits in; a file stem names the
+            // file's own module.
+            let module = rh.split("::").next().unwrap_or(rh).trim();
+            if vocab.ql_types.contains(head)
+                || vocab.ql_workspace(&module.replace('.', "/"))
+            {
+                return None;
+            }
+            return Some(module.to_string());
         }
         let head = leading_ident(rh);
         if head.is_empty() || matches!(head, "self" | "this" | "cls" | "super" | "Self") {

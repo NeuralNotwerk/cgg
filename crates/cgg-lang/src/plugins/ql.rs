@@ -20,8 +20,8 @@
 
 use crate::LanguagePlugin;
 use cgg_core::{
-    ClassDecl, DefRecord, DefVariant, FileFacts, ImportRecord, LocalType, RefRecord,
-    ids::FileId,
+    ClassDecl, DefRecord, DefVariant, FileFacts, ImportRecord, LocalBinding, LocalType,
+    MacroAlias, RefRecord, ids::FileId,
 };
 use std::path::Path;
 use tree_sitter::{Node, Tree};
@@ -75,6 +75,8 @@ impl LanguagePlugin for QlPlugin {
             def_start: 0,
             local_modules: Vec::new(),
             declared_modules: Vec::new(),
+            in_signature: false,
+            module_params: Vec::new(),
         };
         w.walk(tree.root_node());
         // `import Cached` / `import Input` where the file declares a module
@@ -96,6 +98,8 @@ impl LanguagePlugin for QlPlugin {
         declared.sort();
         declared.dedup();
         facts.packages = declared;
+        facts.type_names.sort();
+        facts.type_names.dedup();
         for imp in facts.imports.iter_mut().filter(|i| i.kind == "include") {
             let head = imp.path.split("::").next().unwrap_or(&imp.path);
             let head = head.trim_end_matches(".qll");
@@ -120,6 +124,13 @@ struct QlWalker<'a> {
     local_modules: Vec<String>,
     /// Modules (not parameters) the file declares, at any depth.
     declared_modules: Vec<String>,
+    /// Inside a `signature module` or `signature class`: its bodiless
+    /// predicates declare what an implementation provides.
+    in_signature: bool,
+    /// The module parameters in scope (`module Make<Sig Cfg>`), each
+    /// with the signature it is declared by: `Cfg::p()` in `Make` is
+    /// `Sig`'s `p`, never a same-named module `Cfg` elsewhere.
+    module_params: Vec<(String, String)>,
 }
 
 impl<'a> QlWalker<'a> {
@@ -153,21 +164,67 @@ impl<'a> QlWalker<'a> {
                 if !name.is_empty() {
                     self.local_modules.push(name.clone());
                     self.declared_modules.push(name.clone());
+                    self.facts.type_names.push(name.clone());
                 }
+                let params_in_scope = self.module_params.len();
                 let mut c = node.walk();
                 for param in node.children_by_field_name("parameter", &mut c) {
-                    if let Some(p) = param.child_by_field_name("parameter") {
-                        self.local_modules.push(self.text(p).to_string());
+                    let Some(p) = param.child_by_field_name("parameter") else {
+                        continue;
+                    };
+                    let p = self.text(p).to_string();
+                    let sig = param.child_by_field_name("signature");
+                    // `pred/1 p`: a predicate parameter, a local the
+                    // module body calls bare.
+                    if let Some(sig) =
+                        sig.filter(|s| s.child_by_field_name("predicate").is_some())
+                    {
+                        self.facts.locals.push(LocalBinding {
+                            name: p,
+                            start_byte: sig.end_byte() as u32,
+                            end_byte: node.end_byte() as u32,
+                            decl_byte: sig.end_byte() as u32,
+                            param: true,
+                        });
+                        continue;
+                    }
+                    self.local_modules.push(p.clone());
+                    self.facts.type_names.push(p.clone());
+                    if let Some(sig) = sig {
+                        let sig = self.type_name(sig);
+                        if !sig.is_empty() {
+                            self.module_params.push((p, sig));
+                        }
                     }
                 }
+                let outer = self.in_signature;
+                self.in_signature = outer || annotated(node, "signature", self.source);
                 self.scope.push(name);
                 self.walk_children(node);
                 self.scope.pop();
+                self.in_signature = outer;
+                self.module_params.truncate(params_in_scope);
             }
             "dataclass" => self.record_class(node),
+            "datatype" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    self.facts.type_names.push(self.text(name).to_string());
+                }
+                self.walk_children(node);
+            }
+            // `signature predicate p(int x);` is a predicate type a module
+            // parameter is declared with, never a predicate a call runs.
+            "classlessPredicate" if annotated(node, "signature", self.source) => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    self.facts.type_names.push(self.text(name).to_string());
+                }
+            }
             "classlessPredicate" | "datatypeBranch" => {
                 match node.child_by_field_name("name").map(|n| self.text(n)) {
                     Some(name) => {
+                        if node.kind() == "datatypeBranch" {
+                            self.facts.type_names.push(name.to_string());
+                        }
                         let qn = self.qualify(name);
                         self.record_def(node, name, qn, DefVariant::FreeFunction);
                     }
@@ -247,13 +304,36 @@ impl<'a> QlWalker<'a> {
                 }
             }
         }
+        // `class A = B;` at the top of its file: a receiver typed `A`
+        // owns `B`'s members where the caller's imports reach the alias
+        // (`QlScope`). One inside a module (`module Make<…> { class Expr
+        // = Lang::Expr; }`) is that module's own name, never what an
+        // importer's `Expr` means. Not a base: the bare-name base chains
+        // every class of the name shares would reach `B` from each of
+        // them.
+        if self.qualify(name).matches("::").count() == 1
+            && let Some(t) = first_child_of_kind(node, "typeAliasBody")
+                .and_then(|b| first_child_of_kind(b, "typeExpr"))
+        {
+            let target = self.type_name(t);
+            if !target.is_empty() {
+                self.facts.type_aliases.push(MacroAlias {
+                    name: name.to_string(),
+                    replacement: target,
+                });
+            }
+        }
+        self.facts.type_names.push(name.to_string());
         self.facts.classes.push(ClassDecl {
             class_qn: self.qualify(name),
             base_types: bases,
             line: node.start_position().row as u32 + 1,
         });
         let outer = self.class.replace(name.to_string());
+        let outer_sig = self.in_signature;
+        self.in_signature = outer_sig || annotated(node, "signature", self.source);
         self.walk_children(node);
+        self.in_signature = outer_sig;
         self.class = outer;
     }
 
@@ -268,6 +348,11 @@ impl<'a> QlWalker<'a> {
             start_byte: node.start_byte() as u32,
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
+            attributes: if self.declares_only(node) {
+                vec![crate::plugins::attrs::ABSTRACT_MARKER.to_string()]
+            } else {
+                Vec::new()
+            },
             ..Default::default()
         });
         // `result` is typed by the declared result type (`Expr getE()`).
@@ -288,6 +373,19 @@ impl<'a> QlWalker<'a> {
         let outer = std::mem::replace(&mut self.def_start, node.start_byte() as u32);
         self.walk_children(node);
         self.def_start = outer;
+    }
+
+    /// A bodiless predicate that only declares: a member of a `signature
+    /// module` or `signature class`, which an implementation provides.
+    /// (An `abstract` member predicate stays as it was: a call typed to
+    /// its class binds the declaration, and marking it would have the
+    /// fan-out narrowing trade it for unrelated overrides. A bodiless
+    /// `external` or `extensible` predicate is a real one whose rows come
+    /// from elsewhere.)
+    fn declares_only(&self, node: Node) -> bool {
+        self.in_signature
+            && matches!(node.kind(), "classlessPredicate" | "memberPredicate")
+            && first_child_of_kind(node, "empty").is_some()
     }
 
     /// `import a.b.C`, `import a.b.C as D`, `import a.b.C::Inner`: the
@@ -373,7 +471,7 @@ impl<'a> QlWalker<'a> {
         let mut var = None;
         for child in node.named_children(&mut c) {
             match child.kind() {
-                "typeExpr" => ty = Some(self.text(child).trim()),
+                "typeExpr" => ty = Some(self.type_name(child)),
                 "varName" => var = Some(self.text(child)),
                 _ => {}
             }
@@ -383,7 +481,7 @@ impl<'a> QlWalker<'a> {
         {
             self.facts.local_types.push(LocalType {
                 var_name: var.to_string(),
-                type_name: ty.to_string(),
+                type_name: ty,
                 scope_byte: self.def_start,
                 type_module: String::new(),
             });
@@ -410,10 +508,11 @@ impl<'a> QlWalker<'a> {
             .child_by_field_name("qualifier")
             .map(|q| {
                 let q = self.text(q);
-                q.split('<').next().unwrap_or(q).trim().to_string()
+                self.through_params(q.split('<').next().unwrap_or(q).trim())
             })
             .unwrap_or_default();
         let arity = body.named_child_count() as u32;
+        let qualified = !receiver.is_empty();
         self.push_ref(
             node,
             name,
@@ -424,6 +523,11 @@ impl<'a> QlWalker<'a> {
             },
             Some(arity),
         );
+        // `M::p()` is written through a module path, never a value: it may
+        // name a classless predicate, where `x.p()` names a member one.
+        if let Some(r) = self.facts.references.last_mut() {
+            r.path_receiver = qualified;
+        }
     }
 
     /// `x.p(…)`, `this.p()`, `super.p()`, `X.super.p()`, `x.(T).p()`,
@@ -489,7 +593,20 @@ impl<'a> QlWalker<'a> {
         }
     }
 
-    /// A written type, without type arguments (`M<X>::C` keeps `M::C`).
+    /// A module path or type headed by a module parameter in scope, read
+    /// as the parameter's signature (`Cfg::Node` in `Make<Sig Cfg>` is
+    /// `Sig::Node`).
+    fn through_params(&self, path: &str) -> String {
+        let head_end = path.find("::").unwrap_or(path.len());
+        let head = &path[..head_end];
+        match self.module_params.iter().rev().find(|(p, _)| p == head) {
+            Some((_, sig)) => format!("{sig}{}", &path[head_end..]),
+            None => path.to_string(),
+        }
+    }
+
+    /// A written type, without type arguments (`M<X>::C` keeps `M::C`),
+    /// read through the module parameters in scope.
     fn type_name(&self, t: Node) -> String {
         let text = self.text(t).trim();
         let mut out = String::with_capacity(text.len());
@@ -502,7 +619,7 @@ impl<'a> QlWalker<'a> {
                 _ => {}
             }
         }
-        out
+        self.through_params(&out)
     }
 
     fn push_ref(
@@ -549,6 +666,27 @@ impl Receiver {
             typed: true,
         }
     }
+}
+
+/// Whether the declaration `node` carries the annotation `name`
+/// (`signature module`, `abstract predicate`). Annotations precede the
+/// declaration as its siblings: in a `moduleMember` for a module member,
+/// in a `classMember` for a class member.
+fn annotated(node: Node, name: &str, source: &[u8]) -> bool {
+    let mut prev = node.prev_named_sibling();
+    while let Some(p) = prev {
+        if p.kind() != "annotation" {
+            break;
+        }
+        if p.child_by_field_name("name")
+            .and_then(|n| n.utf8_text(source).ok())
+            == Some(name)
+        {
+            return true;
+        }
+        prev = p.prev_named_sibling();
+    }
+    false
 }
 
 fn first_child_of_kind<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
@@ -778,6 +916,73 @@ mod tests {
         );
         // Each call of a chain has its own site.
         assert_ne!(find("getE").site_byte, chained.site_byte);
+    }
+
+    #[test]
+    fn declared_types_signatures_and_module_parameters() {
+        let f = extract(
+            "lib/Flow.qll",
+            "signature module Sig { predicate cfgp(); class Node; }\n\
+             signature predicate pick(int x);\n\
+             abstract class A extends string { abstract string m(); string n() { result = \"n\" } }\n\
+             class Al = A;\nnewtype TKind = TPlain() or TFancy(int n) { n = 1 }\n\
+             module Make<Sig Cfg, pick/1 p> {\n  predicate inst(Cfg::Node x) { Cfg::cfgp() and p(1) }\n}\n\
+             predicate after() { Cfg::cfgp() }\n\
+             module Inner { class Al2 = A; }\n",
+        );
+        for name in [
+            "Sig", "Node", "pick", "A", "Al", "TKind", "TPlain", "TFancy", "Make", "Cfg",
+        ] {
+            assert!(
+                f.type_names.iter().any(|t| t == name),
+                "{name}: {:?}",
+                f.type_names
+            );
+        }
+        assert!(!f.type_names.iter().any(|t| t == "p"), "{:?}", f.type_names);
+        let def = |qn: &str| f.definitions.iter().find(|d| d.qualified_name == qn);
+        // A signature predicate is a type, not a callable.
+        assert!(def("Flow::pick").is_none(), "{:?}", f.definitions);
+        let is_abstract = |qn: &str| {
+            def(qn).is_some_and(|d| d.attributes.iter().any(|a| a == "abstract"))
+        };
+        assert!(is_abstract("Flow::Sig::cfgp"));
+        assert!(!is_abstract("Flow::A::m"));
+        assert!(!is_abstract("Flow::A::n"));
+        assert!(!is_abstract("Flow::Make::inst"));
+        // An alias is recorded as one, never as a base.
+        let al = f.classes.iter().find(|c| c.class_qn == "Flow::Al").unwrap();
+        assert!(al.base_types.is_empty());
+        assert!(
+            f.type_aliases
+                .iter()
+                .any(|a| a.name == "Al" && a.replacement == "A"),
+            "{:?}",
+            f.type_aliases
+        );
+        // A module's own alias is not what an importer's name means.
+        assert!(!f.type_aliases.iter().any(|a| a.name == "Al2"));
+        // `Cfg::` inside `Make` is the signature; outside it, as written.
+        let quals: Vec<(&str, bool)> = f
+            .references
+            .iter()
+            .filter(|r| r.name == "cfgp")
+            .map(|r| (r.receiver_hint.as_str(), r.path_receiver))
+            .collect();
+        assert_eq!(quals, [("Sig", true), ("Cfg", true)]);
+        assert!(
+            f.local_types
+                .iter()
+                .any(|t| t.var_name == "x" && t.type_name == "Sig::Node"),
+            "{:?}",
+            f.local_types
+        );
+        // The predicate parameter is a local over the module body.
+        assert!(
+            f.locals.iter().any(|b| b.name == "p" && b.param),
+            "{:?}",
+            f.locals
+        );
     }
 
     #[test]

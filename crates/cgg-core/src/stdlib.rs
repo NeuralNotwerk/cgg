@@ -972,6 +972,9 @@ static CLOJURE: &str = include_str!("stdlib/clojure.txt");
 static HASKELL: &str = include_str!("stdlib/haskell.txt");
 static OCAML: &str = include_str!("stdlib/ocaml.txt");
 static SQL: &str = include_str!("stdlib/sql.txt");
+/// QL: the primitive types, whose member predicates (`toString`,
+/// `length`, …) are built in, and the `QlBuiltins` module.
+static QL: &str = include_str!("stdlib/ql.txt");
 
 fn parse(src: &str) -> HashSet<&str> {
     src.lines().filter(|l| !l.is_empty()).collect()
@@ -1010,6 +1013,7 @@ pub fn stdlib_names(lang: &str) -> Option<&'static HashSet<&'static str>> {
             ("elixir", parse(ELIXIR)),
             ("erlang", parse(ERLANG)),
             ("sql", parse(SQL)),
+            ("ql", parse(QL)),
             ("fortran", parse(FORTRAN)),
             ("clojure", parse(CLOJURE)),
             ("haskell", parse(HASKELL)),

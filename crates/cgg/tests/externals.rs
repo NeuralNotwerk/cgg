@@ -125,14 +125,21 @@ const ROWS: &[Row] = &[
     Row {
         lang: "ql",
         files: &[
-            ("lib/Local.qll", "predicate helper(int x) { x = 1 }\n"),
+            (
+                "lib/Local.qll",
+                "predicate helper(int x) { x = 1 }\nclass Sink extends string { Sink() { this = \"s\" } \
+                 string describe() { result = this } }\n",
+            ),
             (
                 "q/F.ql",
-                "import semmle.M\nfrom int x where helper(x) and M::getType() = 1 select x\n",
+                "import semmle.M\nimport lib.Local\nfrom int x, Sink k, string s where helper(x) \
+                 and M::getType() = 1 and k.describe() = s and s.toString() = \"a\" select x\n",
             ),
         ],
+        // A class whose name is no file stem is the tree's; a member of a
+        // primitive (`string`) is built in, never a library named for it.
         expect: &[("third-party", "semmle")],
-        forbid: &["Local"],
+        forbid: &["Local", "Sink", "string"],
     },
     Row {
         lang: "javascript",

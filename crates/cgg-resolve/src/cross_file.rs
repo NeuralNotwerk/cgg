@@ -2966,6 +2966,17 @@ pub fn resolve(
                     continue;
                 }
 
+                // QL: a member of a primitive (`s.toString()`, `s` a
+                // `string`) is built in. Intra-file already filed the site
+                // in the stdlib bucket (its receiver is a stdlib name), so
+                // no tree predicate is its callee and no record is added.
+                if lang == "ql"
+                    && !r.path_receiver
+                    && cgg_core::stdlib::stdlib_names(&lang)
+                        .is_some_and(|s| s.contains(r.receiver_hint.trim()))
+                {
+                    continue;
+                }
                 let _sp_ref = cgg_core::profile::span("xfile::resolve-ref");
                 let mut capped = 0u32;
                 let mut no_ctor = false;
@@ -3230,6 +3241,25 @@ pub fn resolve(
                     }
                     (other, _) => other,
                 };
+                // QL: a member call (`x.p()`, `this.p()`, `x.(T).p()`)
+                // calls a member predicate; a classless predicate is reached
+                // bare or through a module path (`M::p()`) only.
+                let resolved =
+                    if lang == "ql" && !r.receiver_hint.is_empty() && !r.path_receiver {
+                        resolved
+                            .map(|cids| {
+                                cids.into_iter()
+                                    .filter(|c| {
+                                        graph.callables.get(c).is_none_or(|n| {
+                                            n.kind != CallableKind::Function
+                                        })
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .filter(|cids| !cids.is_empty())
+                    } else {
+                        resolved
+                    };
                 // An overload set (or any several candidates) the call's
                 // argument count can tell apart.
                 // Several lookups keep one callable per qualified name
@@ -4624,6 +4654,8 @@ impl IncludeClosure {
 pub(crate) struct QlScope {
     index: HashMap<FileId, usize>,
     closure: Vec<Vec<u64>>,
+    /// `class A = M::B;` → (declaring file, `B`), by alias name.
+    aliases: HashMap<String, Vec<(FileId, String)>>,
 }
 
 impl QlScope {
@@ -4755,7 +4787,37 @@ impl QlScope {
                 }
             }
         }
-        QlScope { index, closure }
+        let mut aliases: HashMap<String, Vec<(FileId, String)>> = HashMap::new();
+        for f in &ql {
+            for a in &f.type_aliases {
+                let t = a.replacement.split('<').next().unwrap_or(&a.replacement);
+                let t = t.rsplit("::").next().unwrap_or(t).trim();
+                if !t.is_empty() && t != a.name {
+                    aliases
+                        .entry(a.name.clone())
+                        .or_default()
+                        .push((f.file, t.to_string()));
+                }
+            }
+        }
+        QlScope {
+            index,
+            closure,
+            aliases,
+        }
+    }
+
+    /// The types the alias `name` stands for, from the aliases `from`'s
+    /// imports reach (one level: an alias of an alias is read again by
+    /// the caller).
+    pub(crate) fn alias_targets(&self, from: FileId, name: &str) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for (file, target) in self.aliases.get(name).into_iter().flatten() {
+            if self.sees(from, *file) && !out.contains(&target.as_str()) {
+                out.push(target);
+            }
+        }
+        out
     }
 
     /// Whether `from`'s imports reach `to` (a file reaches itself).
@@ -8758,6 +8820,27 @@ fn try_resolve_ref(
                         let last = p.rsplit("::").next().unwrap_or(p);
                         if last != rh {
                             owners.push(last);
+                        }
+                    }
+                }
+                // QL `module N = Make<Cfg>;` then `N::p()`: the members of
+                // `N` are the instantiated module's.
+                if lang == "ql"
+                    && let Some(target) = module_aliases.get(rh)
+                {
+                    let last = target.rsplit("::").next().unwrap_or(target);
+                    if !last.is_empty() && !owners.contains(&last) {
+                        owners.push(last);
+                    }
+                }
+                // QL `class A = B;`: a receiver typed `A` owns `B`'s
+                // members, through the aliases the caller's imports reach
+                // (short names repeat across packs, so never run-wide).
+                if lang == "ql" {
+                    let short = last_seg.unwrap_or(rh);
+                    for t in ql_scope.alias_targets(caller_file, short) {
+                        if !owners.contains(&t) {
+                            owners.push(t);
                         }
                     }
                 }

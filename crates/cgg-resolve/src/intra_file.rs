@@ -774,6 +774,9 @@ pub fn link_file_with_cap(
         // A bare or `this`/`self` call to a member its own class declares
         // abstract is a call of that declaration, dispatched from there:
         // it is not a duck guess among same-named bodies elsewhere.
+        // QL: the set mixes a signature's declaration and a body (see
+        // below); bound whole at medium rather than refused or narrowed.
+        let mut ql_signature_set = false;
         if candidates.len() > 1 {
             let is_decl = |d: &DefRecord| d.attributes.iter().any(|a| a == "abstract");
             let caller = enclosing.map(|i| i as u32);
@@ -797,14 +800,48 @@ pub fn link_file_with_cap(
                         crate::type_hints::accepts_arity(&d.signature_hint, n)
                     }) == Some(false))
             };
+            // QL: a bodiless member is a signature's (`signature module
+            // S { class Ap { int length(); } }`), and a body beside it is
+            // one instantiation's (`module S2 implements S`). A receiver
+            // typed by the signature or a module parameter calls whichever
+            // instantiation is applied, so the body is not the callee: the
+            // set stands, and binds as several candidates.
+            let ql = facts.language == "ql";
             if !own_declaration
                 && candidates
                     .iter()
                     .any(|(i, d)| !is_decl(d) && Some(*i) != caller && fits_arity(d))
                 && candidates.iter().any(|(_, d)| is_decl(d))
             {
-                candidates.retain(|(_, d)| !is_decl(d));
+                if ql {
+                    ql_signature_set = true;
+                } else {
+                    candidates.retain(|(_, d)| !is_decl(d));
+                }
             }
+        }
+        if ql_signature_set
+            && let Some(src_id) = src.or(module_src)
+            && candidates.len() <= fanout_cap
+        {
+            for (cand_idx, _) in &candidates {
+                let dst = def_ids[&(facts.file, *cand_idx)];
+                if dst == src_id {
+                    continue;
+                }
+                out.edges.push(CallEdge {
+                    src: src_id,
+                    dst,
+                    site_line: rref.site_line,
+                    site_byte: rref.site_byte,
+                    confidence: Confidence::Medium,
+                    via: Via::Direct,
+                    resolver: resolver_id.clone(),
+                    weight: 1,
+                    uncertain: Some(Uncertainty::Candidates),
+                });
+            }
+            continue;
         }
         match candidates.as_slice() {
             [] => {

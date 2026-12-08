@@ -10198,6 +10198,229 @@ and aliased(i)\nselect e\n",
     );
 }
 
+/// QL types and modules whose names are no file's stem (a class `Sink`
+/// in `Flow.qll`, a module declared inside an imported file, a
+/// parameterised module, a type alias, a module alias of an
+/// instantiation, a module parameter) are the tree's: reached through a
+/// typed variable, `this`, a cast or a `M::p()` path, never refused as
+/// an external module. A member call never binds a classless predicate,
+/// a member of a primitive is built in, a predicate parameter shadows a
+/// same-named predicate, and a type the tree does not declare stays
+/// external.
+#[test]
+fn ql_types_and_modules_named_apart_from_their_files() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib/Flow.qll",
+        b"class Sink extends string {\n  Sink() { this = \"s\" }\n  string describe() { result = \"d\" }\n}\n\
+module Inner {\n  predicate deep() { any() }\n}\n\
+signature module Sig {\n  predicate cfgp();\n}\n\
+module Make<Sig Cfg> {\n  predicate inst() { Cfg::cfgp() }\n}\n\
+module MakeP<pick/1 q> {\n  predicate r(int y) { q(y) }\n}\n\
+signature predicate pick(int x);\n\
+class SinkAlias = Sink;\n\
+predicate toString(int x) { x = 1 }\n\
+predicate q(int x) { x = 2 }\n\
+class Other extends string {\n  Other() { this = \"o\" }\n  string foo() { result = \"f\" }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "lib/Sub.qll",
+        b"import lib.Flow\n\
+class SubSink extends Sink {\n  string more() { result = this.describe() }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "q/Use.ql",
+        b"import lib.Flow\nimport lib.Sub\n\
+module Cfg implements Sig { predicate cfgp() { any() } }\n\
+module N = MakeP<q/1>;\n\
+from Sink s, string t, SinkAlias a, SubSink b, Undeclared u\n\
+where s.describe() = t and t.toString() = \"x\" and Inner::deep() and Make<Cfg>::inst()\n\
+  and N::r(1) and a.describe() = t and t.(Sink).describe() = \"y\" and b.more() = t\n\
+  and s.describe().toString() = t and u.foo() = t\n\
+select s\n",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        let c = &g["callables"][id.as_str().unwrap()];
+        format!(
+            "{}@{}",
+            c["qualified_name"].as_str().unwrap(),
+            c["start_line"].as_u64().unwrap()
+        )
+    };
+    let mut edges: Vec<(String, String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    edges.sort();
+    edges.dedup();
+    let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    assert_eq!(
+        edges,
+        vec![
+            // `Cfg::` in `Make<Sig Cfg>` is the signature's declaration.
+            s("Flow::Make::inst@12", "Flow::Sig::cfgp@9", "high"),
+            // `this.describe()` inherited across files.
+            s("Sub::SubSink::more@3", "Flow::Sink::describe@3", "medium"),
+            s("Use::select@5", "Flow::Inner::deep@6", "high"),
+            s("Use::select@5", "Flow::Make::inst@12", "high"),
+            // `module N = MakeP<q/1>; N::r(1)`.
+            s("Use::select@5", "Flow::MakeP::r@15", "high"),
+            // `s.describe()`, the cast `t.(Sink).describe()` and
+            // `a.describe()` through the alias `SinkAlias = Sink`.
+            s("Use::select@5", "Flow::Sink::describe@3", "high"),
+            s("Use::select@5", "Sub::SubSink::more@3", "high"),
+            // Not `t.toString()` (a primitive's member), not the chain's
+            // `.toString()` (a member call is never the classless
+            // `toString`), not `q(y)` in `MakeP` (its predicate
+            // parameter), not `u.foo()` (`Undeclared` is no tree type).
+        ],
+        "full edge set"
+    );
+    // `t.toString()` on a `string` is a stdlib call: no unresolved record.
+    let prim_site = use_ql_site(&tmp, "t.toString()");
+    assert!(
+        !g["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| { u["site_byte"].as_u64() == Some(prim_site) }),
+        "primitive member left an unresolved record"
+    );
+    // The alias site is bound itself, not only the other `describe()`s.
+    let use_ql = std::fs::read_to_string(tmp.path().join("q/Use.ql")).unwrap();
+    let alias_site = use_ql.find("a.describe()").unwrap() as u64 + 2;
+    assert!(
+        g["edges"].as_array().unwrap().iter().any(|e| {
+            e["site_byte"].as_u64() == Some(alias_site)
+                && qn(&e["dst"]).starts_with("Flow::Sink::describe")
+        }),
+        "alias receiver unbound"
+    );
+    // A signature predicate is a type, never a callable; a signature
+    // module's predicate is a declaration.
+    let callables: Vec<(&str, bool)> = g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| {
+            (
+                c["qualified_name"].as_str().unwrap(),
+                c["attributes"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x == "abstract")),
+            )
+        })
+        .collect();
+    assert!(
+        !callables.iter().any(|(q, _)| *q == "Flow::pick"),
+        "{callables:?}"
+    );
+    assert!(
+        callables.contains(&("Flow::Sig::cfgp", true)),
+        "{callables:?}"
+    );
+    assert!(
+        callables.contains(&("Use::Cfg::cfgp", false)),
+        "{callables:?}"
+    );
+}
+
+/// Byte of the callee name of `call` (`recv.name(`) in `q/Use.ql`.
+fn use_ql_site(tmp: &TempDir, call: &str) -> u64 {
+    let src = std::fs::read_to_string(tmp.path().join("q/Use.ql")).unwrap();
+    (src.find(call).unwrap() + call.find('.').unwrap() + 1) as u64
+}
+
+/// A receiver typed by a signature or a module parameter calls whichever
+/// instantiation is applied: an instantiation's body is never `high`.
+/// The signature's own declaration is, when it is the one candidate.
+#[test]
+fn ql_signature_typed_receivers_are_never_high() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Impl.qll",
+        b"signature module StageParam {\n  class Ap {\n    int length();\n  }\n}\n\
+module Stage<StageParam Param> {\n  import Param\n\n  int lowerBound(Ap ap) { result = ap.length() }\n}\n\
+module Stage2Param implements StageParam {\n  class Ap extends boolean {\n    int length() { this = false and result = 0 }\n  }\n}\n\
+module Make<StageParam P> {\n  int viaParam(P::Ap ap) { result = ap.length() }\n}\n",
+    );
+    let out = cgg().args(["-t", "json"]).arg(tmp.path()).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut edges: Vec<(String, String, String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+                e["uncertain"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    edges.sort();
+    let s = |a: &str, b: &str, c: &str, d: &str| {
+        (a.to_string(), b.to_string(), c.to_string(), d.to_string())
+    };
+    assert_eq!(
+        edges,
+        vec![
+            // `P::Ap` is `StageParam::Ap`: its declaration is the callee.
+            s(
+                "Impl::Make::viaParam",
+                "Impl::StageParam::Ap::length",
+                "high",
+                ""
+            ),
+            // `Ap` is `Param::Ap` through `import Param`: the signature's
+            // declaration or an instantiation's body, never one for sure.
+            s(
+                "Impl::Stage::lowerBound",
+                "Impl::Stage2Param::Ap::length",
+                "medium",
+                "candidates"
+            ),
+            s(
+                "Impl::Stage::lowerBound",
+                "Impl::StageParam::Ap::length",
+                "medium",
+                "candidates"
+            ),
+        ]
+    );
+}
+
 #[test]
 fn non_ql_super_and_namespace_controls_still_resolve() {
     let tmp = TempDir::new().unwrap();
