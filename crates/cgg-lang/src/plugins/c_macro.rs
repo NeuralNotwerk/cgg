@@ -30,16 +30,18 @@ use std::path::{Path, PathBuf};
 use cgg_core::{DefRecord, FileFacts, FnMacro, MacroInvocation, NameMention, RefRecord};
 use tree_sitter::Node;
 
+mod body_calls;
+pub(super) use body_calls::{conditional, non_function_directive};
+
 /// An expansion larger than this is not parsed.
 const MAX_EXPANSION_BYTES: usize = 64 * 1024;
 /// How deep the `#include` closure is searched for a macro (as the
 /// cross-file resolver's include closure).
 const INCLUDE_DEPTH: u8 = 8;
 
-/// A `preproc_function_def` as an [`FnMacro`]. The body is kept only when
-/// it contains a `{`; a macro without one is still recorded (by name), so
-/// an item-position invocation of it is credited to it.
-pub(super) fn record_fn_macro(node: Node, src: &[u8]) -> Option<FnMacro> {
+/// A `preproc_function_def` as an [`FnMacro`]. C retains replacement
+/// text for call-site resolution as well as item-position expansion.
+pub(super) fn record_fn_macro(node: Node, src: &[u8], c: bool) -> Option<FnMacro> {
     let name = node
         .child_by_field_name("name")?
         .utf8_text(src)
@@ -78,8 +80,8 @@ pub(super) fn record_fn_macro(node: Node, src: &[u8]) -> Option<FnMacro> {
         .child_by_field_name("value")
         .and_then(|v| v.utf8_text(src).ok())
         .unwrap_or("");
-    let body = if body.contains('{') {
-        body.replace("\\\r\n", " ").replace("\\\n", " ")
+    let body = if body.contains('{') || (c && body.contains('(')) {
+        body.to_string()
     } else {
         String::new()
     };
@@ -89,6 +91,7 @@ pub(super) fn record_fn_macro(node: Node, src: &[u8]) -> Option<FnMacro> {
         variadic,
         body,
         start_byte: node.start_byte() as u32,
+        conditional: c && conditional(node, src),
     })
 }
 
@@ -510,7 +513,12 @@ pub(super) fn substitute(m: &FnMacro, args: &str) -> Option<String> {
             .position(|p| p == id)
             .map(|i| vals[i].as_str())
     };
-    let toks = lex(&m.body)?;
+    let body = if m.body.contains("\\\n") || m.body.contains("\\\r\n") {
+        std::borrow::Cow::Owned(m.body.replace("\\\r\n", " ").replace("\\\n", " "))
+    } else {
+        std::borrow::Cow::Borrowed(m.body.as_str())
+    };
+    let toks = lex(&body)?;
     let mut out = String::new();
     let mut i = 0;
     let mut glue = false;
@@ -684,6 +692,7 @@ pub fn expand(files: &mut [&mut FileFacts], ctx: &crate::ExtractCtx<'_>) {
         .iter_mut()
         .map(|f| std::mem::take(&mut f.fn_macros))
         .collect();
+    body_calls::expand(files, &macros);
     let invocations: Vec<Vec<MacroInvocation>> = files
         .iter_mut()
         .map(|f| std::mem::take(&mut f.macro_invocations))
@@ -782,6 +791,9 @@ fn apply(
     parser: &mut tree_sitter::Parser,
     ctx: &crate::ExtractCtx<'_>,
 ) -> bool {
+    if !m.body.contains('{') {
+        return false;
+    }
     let Some(text) = substitute(m, &inv.args) else {
         return false;
     };
@@ -989,6 +1001,7 @@ mod tests {
             variadic,
             body: body.into(),
             start_byte: 0,
+            conditional: false,
         }
     }
 

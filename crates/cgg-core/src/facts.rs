@@ -974,6 +974,14 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
+    /// Directives that limit C macro-body call extraction. Cleared before
+    /// resolution together with the function-like macro definitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub c_macro_directives: Vec<CMacroDirective>,
+    /// Literal replacement calls, resolved in the invocation's scope. Kept
+    /// separate so other passes do not treat them as ordinary source sites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub c_macro_body_refs: Vec<RefRecord>,
 }
 
 /// A call written as a registrar's handler argument (see
@@ -1072,10 +1080,27 @@ pub struct FnMacro {
     /// GNU named variadic `args...` is `args`.
     pub params: Vec<String>,
     pub variadic: bool,
-    /// The replacement text, line continuations removed. Kept only when it
-    /// contains a `{` (it could define a function); empty otherwise.
+    /// The replacement text. C retains expression bodies too; item-position
+    /// expansion still requires a `{`.
     pub body: String,
     pub start_byte: u32,
+    /// Under a configuration branch other than a conventional include guard.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conditional: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CMacroDirective {
+    Object {
+        name: String,
+        byte: u32,
+    },
+    Undef {
+        name: String,
+        byte: u32,
+        conditional: bool,
+    },
+    ConditionalInclude(u32),
 }
 
 /// A call-shaped invocation at item position (see
@@ -1583,6 +1608,8 @@ impl FileFacts {
             manifest_deps: None,
             module_path: None,
             rust_pattern_locals: Vec::new(),
+            c_macro_directives: Vec::new(),
+            c_macro_body_refs: Vec::new(),
         }
     }
 

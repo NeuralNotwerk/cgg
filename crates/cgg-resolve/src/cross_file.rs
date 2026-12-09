@@ -2987,7 +2987,18 @@ pub fn resolve(
             drop(_sp_imports);
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
             let factory_sites = facts.factory_call_sites();
-            for (ri, r) in facts.references.iter().enumerate() {
+            for (ri, r, macro_body) in facts
+                .references
+                .iter()
+                .enumerate()
+                .map(|(ri, r)| (ri, r, false))
+                .chain(
+                    facts
+                        .c_macro_body_refs
+                        .iter()
+                        .map(|r| (usize::MAX, r, true)),
+                )
+            {
                 // A string literal that names a callable is never a call.
                 // §8 is explicit: string routing may lower confidence, it
                 // must not manufacture an edge.
@@ -3188,7 +3199,8 @@ pub fn resolve(
                 // before any scope applies (`binary_strings(state)` beside a
                 // local `binary_strings`): the call is resolved as written
                 // (WS27).
-                let names_a_macro = matches!(lang.as_str(), "c" | "cpp" | "objc")
+                let names_a_macro = !macro_body
+                    && matches!(lang.as_str(), "c" | "cpp" | "objc")
                     && by_simple.get(&(lang.clone(), r.name.clone())).is_some_and(
                         |ids| {
                             ids.iter().any(|id| {
@@ -3909,6 +3921,31 @@ pub fn resolve(
                     }
                     _ => Confidence::Medium,
                 };
+                if macro_body {
+                    // A replacement list is not evidence for project-wide
+                    // name guessing or for a second macro expansion.
+                    if let (Some(src), Some([dst])) = (enclosing, resolved.as_deref())
+                        && confidence == Confidence::High
+                        && graph
+                            .callables
+                            .get(dst)
+                            .is_some_and(|c| !c.attributes.iter().any(|a| a == "macro"))
+                        && !existing_edges.contains(&(src, *dst, r.site_byte))
+                    {
+                        out.edges.push(CallEdge {
+                            src,
+                            dst: *dst,
+                            site_line: r.site_line,
+                            site_byte: r.site_byte,
+                            confidence: Confidence::Medium,
+                            via: Via::Direct,
+                            resolver: ResolverId::new("c-macro-body"),
+                            weight: 1,
+                            uncertain: Some(Uncertainty::Preprocessor),
+                        });
+                    }
+                    continue;
+                }
                 // Why it is not `high`, in the order the match above weighs
                 // the evidence.
                 let uncertain = match &resolved {

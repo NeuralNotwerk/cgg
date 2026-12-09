@@ -1015,7 +1015,7 @@ impl<'a> CppWalker<'a> {
             attributes: vec!["macro".to_string()],
             ..Default::default()
         });
-        if let Some(m) = super::c_macro::record_fn_macro(node, self.source) {
+        if let Some(m) = super::c_macro::record_fn_macro(node, self.source, false) {
             self.facts.fn_macros.push(m);
         }
     }

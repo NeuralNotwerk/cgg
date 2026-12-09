@@ -593,7 +593,18 @@ pub fn link_file_with_cap(
                 confidence,
             })
     };
-    for (ri, rref) in facts.references.iter().enumerate() {
+    for (ri, rref, macro_body) in facts
+        .references
+        .iter()
+        .enumerate()
+        .map(|(ri, rref)| (ri, rref, false))
+        .chain(
+            facts
+                .c_macro_body_refs
+                .iter()
+                .map(|r| (usize::MAX, r, true)),
+        )
+    {
         let enclosing = enclosing_def_index(&facts.definitions, &spans, rref);
         let src = enclosing.and_then(|i| def_ids.get(&(facts.file, i as u32)).copied());
 
@@ -668,6 +679,7 @@ pub fn link_file_with_cap(
             // A non-recursive binding is not in scope in its own body
             // (OCaml `let f x = f …` without `rec`, WS14b).
             .filter(|(_, d)| rref.not_def != Some(d.start_byte))
+            .filter(|(_, d)| !macro_body || !d.attributes.iter().any(|a| a == "macro"))
             // A Clojure `letfn` function is a candidate only inside its
             // form (WS37).
             .filter(|(_, d)| clojure_letfn_visible(facts, d, rref.site_byte))
@@ -1246,6 +1258,12 @@ pub fn link_file_with_cap(
             }
             continue;
         }
+        // Inferred replacement calls require one local target. Cross-file
+        // can still bind an imported declaration; an unbound name isn't a
+        // new external or stdlib site.
+        if macro_body && candidates.len() != 1 {
+            continue;
+        }
         match candidates.as_slice() {
             [] => {
                 // Say which kind of "no candidate" this is. A bare call
@@ -1311,7 +1329,11 @@ pub fn link_file_with_cap(
                 // type is known rather than guessed (`weak_receiver_type`,
                 // as cross-file requires) and a name that is in scope.
                 let confidence =
-                    if rref.weak_receiver_type || lexically_hidden || member_doubt {
+                    if macro_body
+                        || rref.weak_receiver_type
+                        || lexically_hidden
+                        || member_doubt
+                    {
                         Confidence::Medium
                     } else {
                         Confidence::High
@@ -1323,9 +1345,15 @@ pub fn link_file_with_cap(
                     site_byte: rref.site_byte,
                     confidence,
                     via: Via::Direct,
-                    resolver: resolver_id.clone(),
+                    resolver: if macro_body {
+                        ResolverId::new("c-macro-body")
+                    } else {
+                        resolver_id.clone()
+                    },
                     weight: 1,
-                    uncertain: if rref.weak_receiver_type {
+                    uncertain: if macro_body {
+                        Some(Uncertainty::Preprocessor)
+                    } else if rref.weak_receiver_type {
                         Some(Uncertainty::GuessedType)
                     } else if lexically_hidden || member_doubt {
                         Some(Uncertainty::OutOfScope)
