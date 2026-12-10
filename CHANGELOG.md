@@ -13,7 +13,8 @@ says what changed under *Compatibility*.
 ### Fixed
 
 - **Groovy: the vendored grammar is the head of upstream PR #132 after
-  its first review round** (`25df746`, from `50bfd10`). The fixes:
+  its first review round** (`25df746`, from `50bfd10`), merged upstream
+  as `b5ddef0` with an identical grammar. The fixes:
   - `@Field static def x = 1`, `@Field private def String s` and
     `@Field static var v` parse as script fields.
   - `foo { }.a?.<T>bar 1` (and `??.`) is one call instead of two

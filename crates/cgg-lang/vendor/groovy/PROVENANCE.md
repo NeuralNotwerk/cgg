@@ -10,12 +10,15 @@ The Groovy plugin parses with it (issue #11). It replaced the unmaintained
 before it (`groovy_rewrite.rs`). `src/plugins/groovy_next.rs` pins the
 shapes the old crate rejected.
 
-**Source:** branch `fix/script-field-modifiers` of the fork
-[`NeuralNotwerk/tree-sitter-groovy`](https://github.com/NeuralNotwerk/tree-sitter-groovy/tree/fix/script-field-modifiers),
-commit `25df746`, the head of upstream PR #132 after its first review
-round (open when vendored; cgg 0.17.1 shipped `50bfd10`). It is upstream
-release v0.7.0 (`fc6c8f5`, which carries the five fixes cgg 0.14.0
-vendored, upstream PRs #127, #128 and #129) plus these commits:
+**Source:** upstream `main` at
+[`b5ddef0`](https://github.com/dekobon/tree-sitter-groovy/commit/b5ddef03c43a85824970801922d042e436bf434b),
+the squash merge of PR #132 (2026-12-10), not yet in a release. Its
+`src/` and `grammar.js` are identical to `25df746`, the PR's head on
+branch `fix/script-field-modifiers` of the fork
+[`NeuralNotwerk/tree-sitter-groovy`](https://github.com/NeuralNotwerk/tree-sitter-groovy),
+whose commits are listed below (cgg 0.17.1 shipped `50bfd10`). It is
+upstream release v0.7.0 (`fc6c8f5`, which carries the five fixes cgg
+0.14.0 vendored, upstream PRs #127, #128 and #129) plus these commits:
 
 | Change | Commit |
 | --- | --- |

@@ -10,7 +10,7 @@
 //!   directly and conflicts with the workspace runtime; vendor `parser.c`
 //!   + `scanner.c` (see `vendor/lean4/PROVENANCE.md`).
 //!
-//! * Groovy: the dekobon/tree-sitter-groovy grammar, from a fork branch
+//! * Groovy: the dekobon/tree-sitter-groovy grammar, upstream main (PR #132 merged, unreleased)
 //!   with fixes not yet released upstream; its C symbols are renamed to
 //!   `tree_sitter_groovy_dekobon*` (see `vendor/groovy/PROVENANCE.md`).
 //!
