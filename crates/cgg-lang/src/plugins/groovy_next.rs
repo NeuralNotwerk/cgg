@@ -94,7 +94,24 @@ const KNOWN_GAPS: &[(&str, &str)] = &[
         "annotation after final in parameters",
         "def f(final @A x) { }\nxs.each { final @A y -> y }\n",
     ),
+    // Fixed in the review round of upstream PR #132 (head 25df746).
+    (
+        "type arguments in a lambda parameter's default",
+        "def f = (a = Collections.<String, Integer>emptyMap()) -> a\n",
+    ),
+    (
+        "def and var after a script field's modifiers",
+        "@Field static def x = 1\n@Field private def String s = 'a'\n@Field static var v = 2\n",
+    ),
 ];
+
+/// Upstream PR #132 rejects a wildcard as a member access's own type
+/// argument (`x.<?>m()` is not Groovy); a nested one still parses.
+#[test]
+fn vendored_groovy_grammar_rejects_a_top_level_access_wildcard() {
+    assert!(parse_error("x.<?>m()\n").is_some());
+    assert_eq!(parse_error("x.<List<?>>m()\n"), None);
+}
 
 #[test]
 fn vendored_groovy_grammar_parses_every_known_gap() {
@@ -106,4 +123,26 @@ fn vendored_groovy_grammar_parses_every_known_gap() {
         })
         .collect();
     assert!(failures.is_empty(), "shapes with an error: {failures:#?}");
+}
+
+/// Upstream PR #132, finding 1: a closure call's receiver with `?.<T>` or
+/// `??.<T>` after an earlier access is one call. Before, it parsed
+/// without an `ERROR` as two statements, `foo { }.a?.<T>bar` and `1`.
+#[test]
+fn vendored_groovy_grammar_keeps_a_typed_safe_access_command_whole() {
+    for src in ["foo { }.a?.<T>bar 1\n", "foo { }.a??.<T>bar 1\n"] {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&language())
+            .expect("vendored grammar loads");
+        let tree = parser.parse(src, None).expect("parse");
+        let root = tree.root_node();
+        assert_eq!(root.named_child_count(), 1, "{src:?}: {}", root.to_sexp());
+        assert_eq!(
+            root.named_child(0).map(|n| n.kind()),
+            Some("command_chain"),
+            "{src:?}: {}",
+            root.to_sexp()
+        );
+    }
 }

@@ -12,15 +12,20 @@ shapes the old crate rejected.
 
 **Source:** branch `fix/script-field-modifiers` of the fork
 [`NeuralNotwerk/tree-sitter-groovy`](https://github.com/NeuralNotwerk/tree-sitter-groovy/tree/fix/script-field-modifiers),
-commit `50bfd108fcf7d627faa267f209241980b57e1fd0`, the head of upstream
-PR #132 (open when vendored). It is upstream release v0.7.0 (`fc6c8f5`,
-which carries the five fixes cgg 0.14.0 vendored, upstream
-PRs #127, #128 and #129) plus two commits:
+commit `25df746`, the head of upstream PR #132 after its first review
+round (open when vendored; cgg 0.17.1 shipped `50bfd10`). It is upstream
+release v0.7.0 (`fc6c8f5`, which carries the five fixes cgg 0.14.0
+vendored, upstream PRs #127, #128 and #129) plus these commits:
 
 | Change | Commit |
 | --- | --- |
 | Script fields after a modifier other than `final` (`@Field static String FOO`, `static def x = 1`); explicit type arguments after a member access (`Type.<T>of()`, also in a parenthesis-free call's receiver); methods with no body and no return type after annotations or modifiers; type annotations on supertypes; `_def_modifier` and `_var_modifier` inlined, which fixes a reparse that disagreed with a parse from scratch (introduced upstream by #128) | `123157c` |
 | CHANGELOG, SPECIFICATION and divergences for the above | `50bfd10` |
+| Review of #132, finding 1: `?.<T>` and `??.<T>` after an earlier access in a closure call's receiver | `ccd7117` |
+| Finding 2: the next-line-parenthesis and lambda-default lookaheads skip type arguments after a dot; `..<` stays a range | `455964e` |
+| Finding 3: no top-level wildcard as a member access's type argument (`_access_type_arguments`) | `4584609` |
+| Finding 4: `def` and `var` after a script field's modifiers | `01d3fdd` |
+| Corpus and highlight tests, comments, SPECIFICATION, divergences, CHANGELOG | `31b55d0`, `25df746` |
 
 v0.7.0 as released is not vendored because its error recovery on a
 script-level `@Field static …` (a gap since before #120) is much worse
@@ -39,6 +44,12 @@ Groovy, the cgg graph changes in two: `groovy-gradle` (45 edges out, 31
 in: `def Type m()` methods and `Type.<T>m()` calls now read as such, so
 by-name guesses give way to typed or same-file bindings) and
 `app-saplib-jenkins` (5 edges in).
+
+Against `50bfd10` the review round changes no tree over the 23,237
+files and no cgg graph over the 39 corpus repositories with Groovy
+files; it changes only the forms `groovy_next.rs` pins. `@Field static
+Foo` followed by `bar = 1` on the next line still reads as one field
+(a documented divergence upstream, like `final Foo` / `bar = 1`).
 
 Not fixed (upstream issue #133): a reparse after typing `{ }` or `<` at
 the start of the line after `var x = 1` can differ from a parse from

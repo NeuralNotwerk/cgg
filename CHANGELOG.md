@@ -8,6 +8,27 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [Unreleased]
+
+### Fixed
+
+- **Groovy: the vendored grammar is the head of upstream PR #132 after
+  its first review round** (`25df746`, from `50bfd10`). The fixes:
+  - `@Field static def x = 1`, `@Field private def String s` and
+    `@Field static var v` parse as script fields.
+  - `foo { }.a?.<T>bar 1` (and `??.`) is one call instead of two
+    statements.
+  - Type arguments after a dot no longer break a lambda parameter's
+    default (`(a = Collections.<K, V>emptyMap()) -> a`) or the
+    next-line-parenthesis lookahead.
+  - A top-level wildcard as a member access's type argument
+    (`x.<?>m()`) is an error, as in Groovy.
+
+  Over the 39 corpus repositories with Groovy files, the graph and the
+  dead-code findings are unchanged: these forms appear only inside
+  string literals there. `groovy_next.rs` pins each fix; every new test
+  fails on the previous grammar.
+
 ## [0.17.1] - 2026-12-09
 
 ### Security
