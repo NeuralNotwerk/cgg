@@ -432,6 +432,20 @@ pub const CHANNEL_SERVERS: &[ChannelServer] = &[
         name_key: Some(("service", NameKey::BaseMember)),
         key_match: KeyMatch::Exact,
     },
+    // CUDA and HIP kernel launches (`k<<<g, b>>>(…)`,
+    // `hipLaunchKernelGGL(k, …)`, `cudaLaunchKernel((void*)k, …)`) and
+    // loads by name (`cuModuleGetFunction(&f, m, "k")`), read by
+    // `cgg_lang::bridges::gpu`, reach the `__global__` kernel of that
+    // name, the copies nearest the launch.
+    ChannelServer {
+        protocol: "gpu-launch",
+        rules: &["cuda", "hip"],
+        verb_prefixes: &[],
+        key_from_name: false,
+        space_by_import: &[],
+        name_key: Some(("kernel", NameKey::Function)),
+        key_match: KeyMatch::Exact,
+    },
     // Cloudflare Workers RPC: a service binding or Durable Object stub
     // calls a public method of the class the wrangler config binds it to.
     ChannelServer {
@@ -6056,10 +6070,45 @@ pub const SPECS: &[RuleSpec] = &[
         // §8: `tree-sitter-cpp` parses `saxpy<<<a,b>>>(args)` as nested
         // comparison operators, so the launch produces no edge at all.
         // Treating `__global__` as a root qualifier fixes the resulting
-        // cascade without fighting the grammar.
+        // cascade without fighting the grammar. (Launches themselves are
+        // linked by `gpu-launch`; `__tile_global__` is a CUDA Tile kernel.)
         detect: NONE,
         detect_paths: NONE,
         detect_calls: NONE,
+        attributes: &["__global__", "__tile_global__"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // HIP (ROCm): the same `__global__` kernels, in a file that includes
+    // a HIP header, calls the HIP runtime or is a `.hip` source. `cuda` yields to it there
+    // (`attributes_yield_to`), and its `__global__` counts only in such a
+    // file (`attributes_need_file_evidence`), so one kernel is one entry.
+    RuleSpec {
+        id: "hip",
+        language: "cpp",
+        kind: TrustKind::Lifecycle,
+        detect: &["hip"],
+        detect_paths: &["*.hip"],
+        // A file that reaches HIP through an in-tree header still calls
+        // the runtime.
+        detect_calls: &[
+            "hipLaunchKernelGGL",
+            "hipMalloc",
+            "hipMemcpy",
+            "hipMemcpyAsync",
+            "hipFree",
+            "hipDeviceSynchronize",
+            "hipStreamCreate",
+            "hipStreamSynchronize",
+            "hipGetLastError",
+            "hipSetDevice",
+        ],
         attributes: &["__global__"],
         registrars: NONE,
         base_types: NONE,
@@ -6070,15 +6119,71 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Host callbacks the CUDA runtime or driver runs on its own thread
+    // once the stream reaches them (`cudaLaunchHostFunc(s, fn, data)`,
+    // `cudaStreamAddCallback(s, cb, data, 0)`). Host code calls these
+    // from C as well as C++.
     RuleSpec {
-        id: "cuda",
+        id: "cuda-host-callback",
         language: "c",
         kind: TrustKind::Lifecycle,
         detect: NONE,
         detect_paths: NONE,
-        detect_calls: NONE,
-        attributes: &["__global__"],
-        registrars: NONE,
+        detect_calls: CUDA_HOST_CALLBACK_VERBS,
+        attributes: NONE,
+        registrars: CUDA_HOST_CALLBACK_VERBS,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "cuda-host-callback",
+        language: "cpp",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: CUDA_HOST_CALLBACK_VERBS,
+        attributes: NONE,
+        registrars: CUDA_HOST_CALLBACK_VERBS,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // HIP's host callbacks (`hipLaunchHostFunc`, `hipStreamAddCallback`).
+    RuleSpec {
+        id: "hip-host-callback",
+        language: "c",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: HIP_HOST_CALLBACK_VERBS,
+        attributes: NONE,
+        registrars: HIP_HOST_CALLBACK_VERBS,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        id: "hip-host-callback",
+        language: "cpp",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: NONE,
+        detect_calls: HIP_HOST_CALLBACK_VERBS,
+        attributes: NONE,
+        registrars: HIP_HOST_CALLBACK_VERBS,
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -28285,6 +28390,36 @@ pub fn named_receivers_need_file_evidence(id: &str, language: &str) -> bool {
         (id, language),
         ("express" | "koa", "javascript" | "typescript")
     )
+}
+
+/// CUDA runtime and driver calls that hand a host function to a stream,
+/// which runs it once the work queued before it completes.
+pub const CUDA_HOST_CALLBACK_VERBS: &[&str] = &[
+    "cudaLaunchHostFunc",
+    "cudaStreamAddCallback",
+    "cuLaunchHostFunc",
+    "cuStreamAddCallback",
+];
+
+/// HIP's host-callback calls ([`CUDA_HOST_CALLBACK_VERBS`]' twins).
+pub const HIP_HOST_CALLBACK_VERBS: &[&str] =
+    &["hipLaunchHostFunc", "hipStreamAddCallback"];
+
+/// Rules whose attribute matches stand down in a file carrying the
+/// evidence of one of the listed rules (`(id, language)` pairs of the same
+/// language): CUDA's `__global__` is HIP's in a HIP source.
+pub fn attributes_yield_to(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("cuda", "cpp") => &["hip"],
+        _ => &[],
+    }
+}
+
+/// Rules whose attributes count only in a file carrying the rule's own
+/// evidence, even in a language whose attributes are not import-scoped:
+/// HIP's `__global__` is also CUDA's.
+pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
+    matches!((id, language), ("hip", "cpp"))
 }
 
 /// Imports that hand a file to another framework: a rule sharing verbs

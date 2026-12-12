@@ -33,6 +33,10 @@ impl LanguagePlugin for CppPlugin {
     fn extensions(&self) -> &'static [&'static str] {
         &[
             ".cc", ".cpp", ".cxx", ".C", ".hpp", ".hh", ".hxx", ".sqC", ".sqx",
+            // CUDA and HIP: C++ with execution-space qualifiers
+            // (`cuda_qualifiers`); launches are read by
+            // `crate::bridges::gpu`.
+            ".cu", ".cuh", ".hip",
         ]
     }
     fn signals(&self) -> crate::PluginSignals {
@@ -55,7 +59,15 @@ impl LanguagePlugin for CppPlugin {
                 super::c_family::parse_rewrite(&blanked, true).unwrap_or(blanked),
             );
         }
-        super::c_family::parse_rewrite(source, true)
+        // CUDA/HIP launch attributes (`__launch_bounds__(256)`) blanked
+        // first: written before the return type, they split a kernel off
+        // its `__global__`.
+        match blank_cuda_launch_attributes(source) {
+            Some(blanked) => {
+                Some(super::c_family::parse_rewrite(&blanked, true).unwrap_or(blanked))
+            }
+            None => super::c_family::parse_rewrite(source, true),
+        }
     }
 
     fn ts_language(&self) -> tree_sitter::Language {
@@ -3112,7 +3124,8 @@ fn cuda_qualifiers(text: &str) -> Vec<String> {
     // (a comment, a string) cannot promote an ordinary function.
     let head = text.split(['{', ';']).next().unwrap_or(text);
     let mut out = Vec::new();
-    for q in ["__global__", "__device__", "__host__"] {
+    // `__tile_global__`: a CUDA Tile kernel, launched like `__global__`.
+    for q in ["__global__", "__tile_global__", "__device__", "__host__"] {
         if head
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .any(|t| t == q)
@@ -3123,15 +3136,102 @@ fn cuda_qualifiers(text: &str) -> Vec<String> {
     out
 }
 
+/// CUDA and HIP declaration attributes that take arguments.
+const CUDA_LAUNCH_ATTRIBUTES: &[&str] =
+    &["__launch_bounds__", "__cluster_dims__", "__maxnreg__"];
+
+/// `source` with every [`CUDA_LAUNCH_ATTRIBUTES`] call (name and balanced
+/// argument list) replaced by spaces, newlines kept, or `None` when it
+/// holds none. The grammar reads `__global__ __launch_bounds__(256) void
+/// k(…)` as a declaration of `__launch_bounds__` followed by a separate
+/// `void k(…)`, which loses the kernel's qualifier; extraction still reads
+/// the original bytes.
+fn blank_cuda_launch_attributes(source: &[u8]) -> Option<Vec<u8>> {
+    let has = |name: &str| source.windows(name.len()).any(|w| w == name.as_bytes());
+    if !CUDA_LAUNCH_ATTRIBUTES.iter().any(|n| has(n)) {
+        return None;
+    }
+    let mut out = source.to_vec();
+    let mut changed = false;
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    for name in CUDA_LAUNCH_ATTRIBUTES {
+        let n = name.as_bytes();
+        let mut i = 0;
+        while i + n.len() <= source.len() {
+            if &source[i..i + n.len()] != n
+                || (i > 0 && is_word(source[i - 1]))
+                || source.get(i + n.len()).is_some_and(|b| is_word(*b))
+            {
+                i += 1;
+                continue;
+            }
+            let mut j = i + n.len();
+            while j < source.len() && matches!(source[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if source.get(j) != Some(&b'(') {
+                i += n.len();
+                continue;
+            }
+            let mut depth = 0usize;
+            let mut end = None;
+            for (k, b) in source.iter().enumerate().skip(j) {
+                match b {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(k + 1);
+                            break;
+                        }
+                    }
+                    b';' | b'{' | b'}' => break,
+                    _ => {}
+                }
+            }
+            let Some(end) = end else {
+                i += n.len();
+                continue;
+            };
+            for b in &mut out[i..end] {
+                if *b != b'\n' {
+                    *b = b' ';
+                }
+            }
+            changed = true;
+            i = end;
+        }
+    }
+    changed.then_some(out)
+}
+
 #[cfg(test)]
 mod cuda_tests {
-    use super::cuda_qualifiers;
+    use super::{blank_cuda_launch_attributes, cuda_qualifiers};
+
+    #[test]
+    fn launch_bounds_are_blanked_at_the_same_length() {
+        let src = b"__global__ __launch_bounds__(NW * (32)) void k(int n) {}";
+        let out = blank_cuda_launch_attributes(src).unwrap();
+        assert_eq!(out.len(), src.len());
+        assert_eq!(
+            std::str::from_utf8(&out).unwrap(),
+            "__global__                              void k(int n) {}"
+        );
+        assert!(
+            blank_cuda_launch_attributes(b"void my__launch_bounds__x(int);").is_none()
+        );
+    }
 
     #[test]
     fn kernel_qualifier_is_captured_from_the_declaration_head() {
         assert_eq!(
             cuda_qualifiers("__global__ void saxpy(int n, float a) { }"),
             vec!["__global__".to_string()]
+        );
+        assert_eq!(
+            cuda_qualifiers("__tile_global__ void add(int n) { }"),
+            vec!["__tile_global__".to_string()]
         );
         assert!(cuda_qualifiers("void plain(int n) { }").is_empty());
         // A mention inside the body must not promote an ordinary

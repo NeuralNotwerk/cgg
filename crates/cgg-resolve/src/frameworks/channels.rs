@@ -633,6 +633,8 @@ pub fn edges(
     // For receiver-scoped protocols: the in-tree files each file
     // imports by relative path.
     let mut file_imports: Option<BTreeMap<FileId, BTreeSet<FileId>>> = None;
+    // For kernel launches: each file's own callables by simple name.
+    let mut file_defs: Option<BTreeMap<(FileId, &str), Vec<CallableId>>> = None;
 
     let resolver = ResolverId::new("channel");
     let mut seen: BTreeSet<(CallableId, CallableId, u32)> = BTreeSet::new();
@@ -953,6 +955,47 @@ pub fn edges(
                 let best = handlers.iter().map(score).max().unwrap_or(0);
                 if best > 0 {
                     handlers.retain(|id| score(id) == best);
+                }
+            }
+            // A kernel launch names a function visible where it is
+            // written: one the launching file defines itself (that no rule
+            // made a kernel entry) hides every same-named kernel elsewhere.
+            if protocol == cgg_lang::bridges::gpu::PROTOCOL {
+                let defs = file_defs.get_or_insert_with(|| {
+                    let mut m: BTreeMap<(FileId, &str), Vec<CallableId>> =
+                        BTreeMap::new();
+                    for c in graph.callables.values().filter(|c| !c.synthetic) {
+                        m.entry((c.file, c.simple_name.as_str()))
+                            .or_default()
+                            .push(c.id);
+                    }
+                    m
+                });
+                if defs
+                    .get(&(f.file, v.name.as_str()))
+                    .is_some_and(|ids| ids.iter().any(|id| !handlers.contains(id)))
+                {
+                    handlers.clear();
+                }
+                // A module loaded by name is built from a source beside
+                // its loader.
+                if field(&v.detail, "scope") == Some("dir") {
+                    let dir_of = |file: FileId| {
+                        by_file
+                            .get(&file)
+                            .map(|x| x.path.to_string_lossy().replace('\\', "/"))
+                            .and_then(|p| {
+                                p.rsplit_once('/').map(|(d, _)| format!("{d}/"))
+                            })
+                            .unwrap_or_default()
+                    };
+                    let here = dir_of(f.file);
+                    handlers.retain(|id| {
+                        graph
+                            .callables
+                            .get(id)
+                            .is_some_and(|c| dir_of(c.file).starts_with(&here))
+                    });
                 }
             }
             // A call through the handler's own name (`f.delay()`,

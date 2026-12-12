@@ -146,7 +146,7 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `core-data` | objc, swift | `app-simplenote-coredata` | `61d4c11` | — | — | 1 |
 | `cowboy` | erlang | `~app-vernemq-cowboy` | `29bf960` | — | — | 0 |
 | `cpm-cmake` | cmake | `app-zrythm-cpm` | `13b16ed` | — | — | 0 |
-| `cpp-callbacks` | cpp | `app-cuda-samples` | `b7c5481` | — | — | 8 |
+| `cpp-callbacks` | cpp | `app-cuda-samples` | `b7c5481` | — | — | 9 |
 | `cpp-runtime` | cpp | `~app-orleans-samples` | `86ff848` | — | — | 19 |
 | `cpp-test-macros` | cpp | `~app-waybar-catch2` | `3672eee0` | — | — | 3 |
 | `crewai-flow` | python | `app-jobapplication-crewai` | `a640409` | `crewai` 0.86.0 | `requirements.txt` | 2 |
@@ -156,7 +156,8 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `csharp-disposable` | csharp | `app-eshop-aspnet` | `9b4f943` | — | — | 40 |
 | `csharp-runtime` | csharp | `~app-avalonia-samples` | `6386c23` | — | — | 27 |
 | `cucumber` | java, kotlin | `app-kapua-camel` | `cc7b9a5efc` | `io.cucumber:cucumber-core` 6.11.0 | `pom.xml` | 0 |
-| `cuda` | c, cpp | `app-cuda-samples` | `b7c5481` | — | — | 1 |
+| `cuda` | cpp | `app-cuda-samples` | `b7c5481` | — | — | 2 |
+| `cuda-host-callback` | c, cpp | `app-cuda-samples` | `b7c5481` | — | — | 0 |
 | `dagger` | java, kotlin | `app-nextcloud-android` | `78477cffa3` | — | — | 1 |
 | `dagster` | python | `~app-oldata-dagster` | `8f77a1b` | `dagster` 1.13.23 | `uv.lock` | 0 |
 | `dancer2` | perl | `perl-dancer2` | `21bc21d` | — | — | 1 |
@@ -291,6 +292,8 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `hedgehog` | haskell | `app-hackage-hedgehog` | `396ab70` | — | — | 0 |
 | `hertz` | go | `app-hertz-examples` | `fe3d678` | `github.com/cloudwego/hertz` v0.10.6 | `go.mod` | 2 |
 | `hibernate-listeners` | java, kotlin | `app-thingsboard-concurrent` | `3e398e1957` | — | — | 2 |
+| `hip` | cpp | `app-rocm-examples` | `0a8f3ff` | — | — | 0 |
+| `hip-host-callback` | c, cpp | `app-rocm-examples` | `0a8f3ff` | — | — | 0 |
 | `hocuspocus` | javascript, typescript | `app-outline-sequelize` | `7fab397` | `@hocuspocus/server` 1.1.3 | `yarn.lock` | 0 |
 | `hocuspocus-lifecycle` | javascript, typescript | `app-outline-sequelize` | `7fab397` | `@hocuspocus/server` 1.1.3 | `yarn.lock` | 0 |
 | `home-assistant` | python | `app-proxmoxve-homeassistant` | `c3fbf88` | — | — | 0 |

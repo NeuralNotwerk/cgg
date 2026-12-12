@@ -27,7 +27,8 @@
 //!    the first 8 KiB (e.g. a line beginning `virtual`) picks C++
 //!    (`detected_via = "header-content:cpp"`). Otherwise look for a
 //!    sibling file with the same stem and a C++ extension
-//!    (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.C`) inside the same
+//!    (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`, `.C`, or CUDA/HIP
+//!    `.cu`, `.cuh`, `.hip`) inside the same
 //!    directory. If present, pick C++; else C.
 //!    `detected_via = "header-heuristic:cpp"` or `"header-heuristic:c"`.
 //! 6. **Unknown** — returns [`DetectVerdict::Unknown`], which callers
@@ -389,7 +390,10 @@ fn header_verdict(path: &Path) -> DetectResult {
     }
 
     // Rule 3b: sibling heuristic — `foo.h` next to `foo.cpp`.
-    const CPP_EXTS: &[&str] = &[".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".C"];
+    // CUDA and HIP sources are C++ (nvcc and hipcc compile them as such).
+    const CPP_EXTS: &[&str] = &[
+        ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".C", ".cu", ".cuh", ".hip",
+    ];
     if let (Some(stem), Some(dir)) = (path.file_stem(), path.parent())
         && let Ok(entries) = fs::read_dir(dir)
     {
@@ -469,6 +473,11 @@ fn has_cpp_content(path: &Path) -> bool {
             return true;
         }
         if t.starts_with("using ") {
+            return true;
+        }
+        // CUDA/HIP execution-space qualifiers: a header holding kernels or
+        // device functions is compiled as C++ by nvcc and hipcc.
+        if contains_word(t, "__global__") || contains_word(t, "__device__") {
             return true;
         }
         if contains_word(t, "constexpr")
@@ -631,6 +640,11 @@ fn has_cpp_include(line: &str) -> bool {
     };
     let inner = &rest[..end];
     if inner.contains("++") {
+        return true;
+    }
+    // HIP's kernel-language header is C++ only (its C API is
+    // `hip_runtime_api.h`).
+    if inner == "hip/hip_runtime.h" {
         return true;
     }
     let leaf = inner.rsplit('/').next().unwrap_or(inner);
@@ -1060,6 +1074,30 @@ mod tests {
         assert_eq!(r.detected_via, "header-content:cpp");
         let r = det.detect(&tmp.path().join("plain.h"));
         assert_eq!(r.verdict, DetectVerdict::Language("c"));
+    }
+
+    #[test]
+    fn header_beside_cuda_or_hip_source_is_cpp() {
+        let reg = reg();
+        let det = LanguageDetector::new(&reg);
+        let tmp = TempDir::new().unwrap();
+        write(tmp.path(), "a.h", b"#pragma once\nint a(void);\n");
+        write(tmp.path(), "a.hip", b"#include \"a.h\"\n");
+        write(tmp.path(), "b.h", b"#pragma once\nint b(void);\n");
+        write(tmp.path(), "b.cu", b"#include \"b.h\"\n");
+        for h in ["a.h", "b.h"] {
+            let r = det.detect(&tmp.path().join(h));
+            assert_eq!(r.verdict, DetectVerdict::Language("cpp"), "{h}");
+            assert_eq!(r.detected_via, "header-heuristic:cpp");
+        }
+        // Device code or HIP's kernel header makes any `.h` C++.
+        write(tmp.path(), "dev.h", b"__device__ float twice(float v);\n");
+        write(tmp.path(), "hip.h", b"#include <hip/hip_runtime.h>\n");
+        write(tmp.path(), "api.h", b"#include <hip/hip_runtime_api.h>\n");
+        for (h, lang) in [("dev.h", "cpp"), ("hip.h", "cpp"), ("api.h", "c")] {
+            let r = det.detect(&tmp.path().join(h));
+            assert_eq!(r.verdict, DetectVerdict::Language(lang), "{h}");
+        }
     }
 
     #[test]

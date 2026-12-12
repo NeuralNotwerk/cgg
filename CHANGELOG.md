@@ -10,6 +10,60 @@ says what changed under *Compatibility*.
 
 ## [Unreleased]
 
+### Added
+
+- **CUDA and HIP sources are parsed** (`.cu`, `.cuh`, `.hip`, by the C++
+  plugin). They used to be skipped as unknown extensions: 239 files in
+  app-cuda-samples, 193 in app-rocm-examples. A `.h` is C++ when it holds a
+  `__global__`/`__device__` word or includes `hip/hip_runtime.h`, or sits
+  beside a same-stem `.cu`/`.cuh`/`.hip`. `__launch_bounds__(…)`,
+  `__cluster_dims__(…)` and `__maxnreg__(…)` are blanked for the grammar,
+  which otherwise split a kernel from its `__global__`.
+- **Kernel launches link host to kernel** (protocol `gpu-launch`,
+  `Via::Dispatch`, `low`, resolver `channel`). The new collector
+  `cgg_lang::bridges::gpu` reads these launches:
+  - `k<<<grid, block>>>(…)`, which the grammar parses as comparisons.
+  - `hipLaunchKernelGGL`, `cudaLaunchKernel`,
+    `cudaLaunchCooperativeKernel`, `…KernelEx` and their HIP twins. Casts,
+    `HIP_KERNEL_NAME`, template arguments and qualifiers are stripped, and
+    a `c ? a : b` choice launches both kernels.
+  - A same-file `#define` that launches one of its parameters.
+  - Loads by name (`cuModuleGetFunction`, `hipModuleGetFunction`,
+    `cuLibraryGetKernel`; mangled names are read back). These reach only
+    kernels in the loader's directory or below.
+
+  The kernel is the `__global__` (or CUDA Tile `__tile_global__`) entry of
+  that name. Copies narrow to the nearest. A launch of a function the
+  launching file defines itself reaches no kernel elsewhere.
+- **HIP is its own framework.** Kernels are `hip` entries in a file that
+  includes a `hip/` header, calls the HIP runtime or is a `.hip` source,
+  and `cuda` entries elsewhere. The `cuda` rule yields to `hip` there, so
+  one kernel is one entry. New rules: `cuda-host-callback` and
+  `hip-host-callback` (C and C++) enter the host functions handed to
+  `cudaLaunchHostFunc`, `cudaStreamAddCallback`, `cuLaunchHostFunc`,
+  `cuStreamAddCallback`, `hipLaunchHostFunc` and `hipStreamAddCallback`.
+  The unused C `cuda` row is gone. app-rocm-examples joins the corpus.
+
+  Measured with `scripts/graph-ab.py` over the 98 corpus repositories
+  holding C-family sources. Five graphs changed and no dead-code finding
+  did; `zig-zig` timed out under both binaries. app-cuda-samples went from
+  13,245 to 23,498 edges, with 507 launch links. app-rocm-examples went
+  from 12,394 to 16,247, with 261 launch links. Every one of the 244
+  dropped edges was read:
+  - 174 calls now reach the `.cu`/`.cuh`/`.hip` body instead of a header
+    prototype.
+  - 49 kernel entries are `hip` instead of `cuda`.
+  - 10 entries moved from a header prototype to the kernel body.
+  - 3 are the same edge in a header that is now read as C++.
+  - 8 calls are now refused as `candidates-in-other-files`. They used to
+    land on a local `extern "C"` prototype; their bodies sit in 4 to 9
+    sample directories that are linked separately.
+
+  Wall time (`--jobs 1`) grows with the files now read: app-cuda-samples
+  went from 3.1 s to 4.0 s, app-rocm-examples from 3.0 s to 3.6 s.
+  Repositories with unchanged graphs were not timed; the release's paired
+  comparison will measure them.
+
 ### Fixed
 
 - **Groovy: the vendored grammar is the head of upstream PR #132 after

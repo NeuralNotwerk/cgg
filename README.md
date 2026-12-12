@@ -588,7 +588,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(7892 callables, 25985 edges, 6864 cross-file, 943ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(7933 callables, 26096 edges, 6897 cross-file, 1386ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -1159,63 +1159,63 @@ flowchart LR
   N21["cgg_lang::detect::contains_word"]
   N22["cgg_lang::detect::is_ident_byte"]
   N23["cgg_lang::detect::strip_c_lexemes"]
-  N63["cgg_lang::parser::ParserPool<'r>::new"]
-  N64["cgg_lang::parser::ParserPool<'r>::parse"]
-  N65["cgg_lang::parser::ParserPool<'r>::parse_file"]
-  N66["cgg_lang::parser::ParserPool<'r>::plugin"]
-  N67["cgg_lang::parser::set_language"]
-  N68["cgg_lang::parser::exceeds_depth"]
-  N72["cgg_lang::parser::depth_tests::parse_python"]
-  N73["cgg_lang::parser::depth_tests::shallow_tree_is_within_any_reasonable_cap"]
-  N74["cgg_lang::parser::depth_tests::nested_tree_exceeds_a_cap_below_its_depth_and_not_one_above"]
-  N75["cgg_lang::parser::depth_tests::check_is_iterative_on_a_very_deep_tree"]
-  N76["cgg_lang::registrar_verb"]
-  N77["cgg_lang::builtin_verbs"]
-  N78["cgg_lang::builtin_verbs_for"]
-  N79["cgg_lang::is_harness"]
-  N80["cgg_lang::builtin_harness_verbs_for"]
-  N81["cgg_lang::builtin_registrar_paths_for"]
-  N82["cgg_lang::no_extra_verbs"]
-  N83["cgg_lang::ExtractCtx<'a>::new"]
-  N84["cgg_lang::ExtractCtx<'a>::with_reference_sites"]
-  N85["cgg_lang::ExtractCtx<'a>::with_externals"]
-  N86["cgg_lang::ExtractCtx<'a>::with_property_sites"]
-  N87["cgg_lang::ExtractCtx<'a>::for_language"]
-  N88["cgg_lang::ExtractCtx<'a>::for_test_file"]
-  N89["cgg_lang::ExtractCtx<'a>::for_lombok"]
-  N90["cgg_lang::ExtractCtx<'a>::lombok"]
-  N91["cgg_lang::ExtractCtx<'a>::for_template"]
-  N92["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
-  N93["cgg_lang::ExtractCtx<'a>::bare_registrars_allowed"]
-  N94["cgg_lang::ExtractCtx<'a>::verb_needs_its_receiver"]
-  N95["cgg_lang::ExtractCtx<'a>::tail"]
-  N96["cgg_lang::ExtractCtx<'a>::is_registrar_path"]
-  N97["cgg_lang::ExtractCtx<'a>::plain"]
-  N98["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
-  N99["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
-  N100["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
-  N101["cgg_lang::longest_line_bytes"]
-  N102["cgg_lang::LanguagePlugin::id"]
-  N103["cgg_lang::LanguagePlugin::extensions"]
-  N104["cgg_lang::LanguagePlugin::shebangs"]
-  N105["cgg_lang::LanguagePlugin::filenames"]
-  N106["cgg_lang::LanguagePlugin::signals"]
-  N107["cgg_lang::LanguagePlugin::max_line_bytes"]
-  N108["cgg_lang::LanguagePlugin::parse_source"]
-  N109["cgg_lang::LanguagePlugin::ts_language"]
-  N110["cgg_lang::LanguagePlugin::ts_language_for"]
-  N111["cgg_lang::LanguagePlugin::extract"]
-  N112["cgg_lang::PluginRegistry::new"]
-  N113["cgg_lang::PluginRegistry::register"]
-  N114["cgg_lang::PluginRegistry::all"]
-  N115["cgg_lang::PluginRegistry::by_id"]
-  N116["cgg_lang::PluginRegistry::with_v1_plugins"]
-  N123["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
+  N64["cgg_lang::parser::ParserPool<'r>::new"]
+  N65["cgg_lang::parser::ParserPool<'r>::parse"]
+  N66["cgg_lang::parser::ParserPool<'r>::parse_file"]
+  N67["cgg_lang::parser::ParserPool<'r>::plugin"]
+  N68["cgg_lang::parser::set_language"]
+  N69["cgg_lang::parser::exceeds_depth"]
+  N73["cgg_lang::parser::depth_tests::parse_python"]
+  N74["cgg_lang::parser::depth_tests::shallow_tree_is_within_any_reasonable_cap"]
+  N75["cgg_lang::parser::depth_tests::nested_tree_exceeds_a_cap_below_its_depth_and_not_one_above"]
+  N76["cgg_lang::parser::depth_tests::check_is_iterative_on_a_very_deep_tree"]
+  N77["cgg_lang::registrar_verb"]
+  N78["cgg_lang::builtin_verbs"]
+  N79["cgg_lang::builtin_verbs_for"]
+  N80["cgg_lang::is_harness"]
+  N81["cgg_lang::builtin_harness_verbs_for"]
+  N82["cgg_lang::builtin_registrar_paths_for"]
+  N83["cgg_lang::no_extra_verbs"]
+  N84["cgg_lang::ExtractCtx<'a>::new"]
+  N85["cgg_lang::ExtractCtx<'a>::with_reference_sites"]
+  N86["cgg_lang::ExtractCtx<'a>::with_externals"]
+  N87["cgg_lang::ExtractCtx<'a>::with_property_sites"]
+  N88["cgg_lang::ExtractCtx<'a>::for_language"]
+  N89["cgg_lang::ExtractCtx<'a>::for_test_file"]
+  N90["cgg_lang::ExtractCtx<'a>::for_lombok"]
+  N91["cgg_lang::ExtractCtx<'a>::lombok"]
+  N92["cgg_lang::ExtractCtx<'a>::for_template"]
+  N93["cgg_lang::ExtractCtx<'a>::is_registrar_context"]
+  N94["cgg_lang::ExtractCtx<'a>::bare_registrars_allowed"]
+  N95["cgg_lang::ExtractCtx<'a>::verb_needs_its_receiver"]
+  N96["cgg_lang::ExtractCtx<'a>::tail"]
+  N97["cgg_lang::ExtractCtx<'a>::is_registrar_path"]
+  N98["cgg_lang::ExtractCtx<'a>::plain"]
+  N99["cgg_lang::ExtractCtx<'a>::is_registrar_verb"]
+  N100["cgg_lang::ExtractCtx<'a>::is_harness_only_verb"]
+  N101["cgg_lang::ExtractCtx<'a>::is_harness_verb"]
+  N102["cgg_lang::longest_line_bytes"]
+  N103["cgg_lang::LanguagePlugin::id"]
+  N104["cgg_lang::LanguagePlugin::extensions"]
+  N105["cgg_lang::LanguagePlugin::shebangs"]
+  N106["cgg_lang::LanguagePlugin::filenames"]
+  N107["cgg_lang::LanguagePlugin::signals"]
+  N108["cgg_lang::LanguagePlugin::max_line_bytes"]
+  N109["cgg_lang::LanguagePlugin::parse_source"]
+  N110["cgg_lang::LanguagePlugin::ts_language"]
+  N111["cgg_lang::LanguagePlugin::ts_language_for"]
+  N112["cgg_lang::LanguagePlugin::extract"]
+  N113["cgg_lang::PluginRegistry::new"]
+  N114["cgg_lang::PluginRegistry::register"]
+  N115["cgg_lang::PluginRegistry::all"]
+  N116["cgg_lang::PluginRegistry::by_id"]
+  N117["cgg_lang::PluginRegistry::with_v1_plugins"]
+  N124["<framework-entry>::test::cargo-test ⟨framework entry callback⟩"]
   N1 --> N10
-  N1 -->|?2x| N102
-  N1 -->|?| N104
+  N1 -->|?2x| N103
   N1 -->|?| N105
-  N1 -->|2x| N114
+  N1 -->|?| N106
+  N1 -->|2x| N115
   N1 --> N12
   N1 -->|2x| N13
   N1 -->|2x| N2
@@ -1226,64 +1226,64 @@ flowchart LR
   N1 --> N8
   N1 --> N9
   N10 -->|4x| N11
-  N100 --> N80
-  N110 --> N109
-  N111 --> N102
-  N115 -->|?| N102
-  N116 --> N112
-  N123 -->|entry| N73
-  N123 -->|entry| N74
-  N123 -->|entry| N75
+  N100 --> N101
+  N100 --> N79
+  N101 --> N81
+  N111 --> N110
+  N112 --> N103
+  N116 -->|?| N103
+  N117 --> N113
+  N124 -->|entry| N74
+  N124 -->|entry| N75
+  N124 -->|entry| N76
   N13 --> N14
   N14 --> N16
   N14 --> N17
   N14 --> N18
   N14 --> N19
   N14 --> N20
-  N14 -->|2x| N21
+  N14 -->|4x| N21
   N14 --> N23
   N16 --> N15
   N18 --> N21
-  N2 -->|?| N102
   N2 -->|?| N103
-  N2 --> N114
+  N2 -->|?| N104
+  N2 --> N115
   N21 -->|2x| N22
-  N64 --> N65
-  N65 -->|?| N109
-  N65 -->|?| N110
-  N65 --> N115
-  N65 --> N64
-  N65 --> N67
-  N66 --> N115
+  N65 --> N66
+  N66 -->|?| N110
+  N66 -->|?| N111
+  N66 --> N116
+  N66 --> N65
+  N66 --> N68
+  N67 --> N116
   N7 --> N6
   N7 --> N8
-  N72 --> N116
-  N72 --> N63
-  N72 -->|?| N64
-  N73 --> N68
-  N73 --> N72
-  N74 -->|2x| N68
-  N74 --> N72
-  N75 --> N68
-  N75 --> N72
-  N77 --> N76
-  N78 --> N76
-  N78 --> N79
-  N80 --> N76
-  N80 --> N79
-  N81 --> N79
-  N92 --> N80
-  N92 --> N81
-  N92 --> N98
-  N94 --> N81
-  N96 --> N81
-  N96 --> N92
+  N73 --> N117
+  N73 --> N64
+  N73 -->|?| N65
+  N74 --> N69
+  N74 --> N73
+  N75 -->|2x| N69
+  N75 --> N73
+  N76 --> N69
+  N76 --> N73
+  N78 --> N77
+  N79 --> N77
+  N79 --> N80
+  N81 --> N77
+  N81 --> N80
+  N82 --> N80
+  N93 --> N81
+  N93 --> N82
+  N93 --> N99
+  N95 --> N82
   N97 --> N82
-  N98 -->|2x| N100
-  N98 --> N77
-  N98 --> N78
-  N99 --> N100
+  N97 --> N93
+  N98 --> N83
+  N99 -->|2x| N101
   N99 --> N78
+  N99 --> N79
 ```
 <!-- cgg:end:lang -->
 

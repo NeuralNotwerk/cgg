@@ -1,8 +1,9 @@
 //! Client ↔ server bridges whose keys a framework entry's route cannot
 //! carry: mobile bridges (React Native native modules, Flutter method
 //! channels), GWT RPC proxies, Wails bindings, Cloudflare Workers RPC
-//! stubs, SignalR typed-hub client proxies and the Socket.IO clients
-//! the Dart and Kotlin grammars do not hand the generic collector.
+//! stubs, SignalR typed-hub client proxies, the Socket.IO clients
+//! the Dart and Kotlin grammars do not hand the generic collector, and
+//! CUDA/HIP kernel launches and loads by name.
 //!
 //! Each collector reads one file's source (comments blanked) and records
 //! `channel-call` view refs (`crate::channels::CALL_KIND`) for client
@@ -16,6 +17,7 @@ use cgg_core::facts::ViewRef;
 use crate::channels::{BRIDGE_SERVE_KIND, CALL_KIND};
 
 pub mod flutter;
+pub mod gpu;
 pub mod gwt;
 pub mod react_native;
 pub mod signalr;
@@ -34,7 +36,8 @@ pub fn collect(language: &str, src: &[u8], facts: &mut FileFacts) {
         || wails::applies(language, text, &facts.imports)
         || workers::applies(language, text)
         || signalr::applies(language, text)
-        || socketio::applies(language, &facts.imports);
+        || socketio::applies(language, &facts.imports)
+        || gpu::applies(language, text);
     if !wanted {
         return;
     }
@@ -60,6 +63,9 @@ pub fn collect(language: &str, src: &[u8], facts: &mut FileFacts) {
     }
     if socketio::applies(language, &facts.imports) {
         socketio::collect(language, &src, &mut out);
+    }
+    if gpu::applies(language, text) {
+        gpu::collect(&src, &mut out);
     }
     facts.view_refs.extend(out);
 }

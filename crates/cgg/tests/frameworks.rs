@@ -1128,6 +1128,39 @@ fn shape_f_cuda_kernel_is_an_entry_despite_the_unparsable_launch() {
     assert!(g.contains("lifecycle::cuda::saxpy"), "{g}");
 }
 
+#[test]
+fn shape_f_cuda_and_hip_sources_are_parsed_and_their_kernels_enter() {
+    // `.cu`/`.cuh`/`.hip` are C++ with execution-space qualifiers.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "k.cu",
+        "__global__ void saxpy(int n, float a) { helper(n); }\n\
+         __device__ void helper(int n) {}\n",
+    );
+    write(
+        tmp.path(),
+        "k.cuh",
+        "template <typename T> __global__ void fill(T* x) {}\n\
+         template <int N> __global__ __launch_bounds__(N * 32) void bounded(float* x) {}\n",
+    );
+    write(
+        tmp.path(),
+        "k.hip",
+        "#include <hip/hip_runtime.h>\n\
+         __global__ void hscale(float* x) { hhelper(x); }\n\
+         __device__ void hhelper(float* x) {}\n",
+    );
+    let (g, _) = run(tmp.path(), &[]);
+    assert!(g.contains("lifecycle::cuda::saxpy"), "{g}");
+    assert!(g.contains("lifecycle::cuda::fill"), "{g}");
+    // `__launch_bounds__` before the return type keeps its `__global__`.
+    assert!(g.contains("lifecycle::cuda::bounded"), "{g}");
+    assert!(g.contains("lifecycle::hip::hscale"), "{g}");
+    assert!(!g.contains("lifecycle::cuda::hscale"), "{g}");
+    assert!(g.contains("helper"), "{g}");
+}
+
 // ---------------------------------------------------------------------
 // Coverage honesty — the most important test in the set
 // ---------------------------------------------------------------------

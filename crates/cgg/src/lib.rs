@@ -694,7 +694,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         }
                         // Bridges whose keys no entry route carries (React
                         // Native, Flutter channels, GWT RPC, Wails, Workers
-                        // RPC, typed SignalR hubs; `cgg_lang::bridges`).
+                        // RPC, typed SignalR hubs, CUDA/HIP kernel launches;
+                        // `cgg_lang::bridges`).
                         if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
                             cgg_lang::bridges::collect(lang, &bytes, &mut f);
                         }
@@ -3249,7 +3250,7 @@ fn known_family(lang: &str) -> String {
         "javascript" | "typescript" => "js",
         // Assembly is glued to C: its calls and `.word` tables name C
         // functions directly.
-        "c" | "cpp" | "objc" | "cuda" | "asm" => "c",
+        "c" | "cpp" | "objc" | "asm" => "c",
         "java" | "kotlin" | "scala" | "groovy" => "jvm",
         "csharp" | "fsharp" => "dotnet",
         "python" | "kivy" => "python",

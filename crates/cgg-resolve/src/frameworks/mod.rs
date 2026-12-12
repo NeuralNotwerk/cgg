@@ -551,6 +551,30 @@ impl Detection {
             }
         }
 
+        // A file whose shared marker another rule claims (`__global__` in
+        // a HIP source) is that rule's evidence, not this one's: the
+        // yielding rule neither matches there (`match_attributes`) nor
+        // counts as detected by it.
+        let yielded: Vec<(String, String, FileId)> = file_hits
+            .iter()
+            .filter(|(id, lang, file)| {
+                rules::attributes_yield_to(id, lang).iter().any(|other| {
+                    file_hits.contains(&(other.to_string(), lang.clone(), *file))
+                })
+            })
+            .cloned()
+            .collect();
+        for key in yielded {
+            file_hits.remove(&key);
+            let rk = (key.0, key.1);
+            if let Some(n) = hits.get_mut(&rk) {
+                *n -= 1;
+                if *n == 0 {
+                    hits.remove(&rk);
+                }
+            }
+        }
+
         // Files the walker classified but that produced no facts still
         // count toward per-language totals.
         for fr in graph.files.values() {
@@ -1383,8 +1407,21 @@ fn match_attributes(
     // the tree imports.
     let import_scoped = !rule.detect.is_empty()
         && rules::IMPORT_SCOPED_ATTRIBUTES.contains(&rule.language.as_str());
+    // A marker two rules share (`__global__`, CUDA's and HIP's) belongs
+    // to one per file: the rule whose evidence the file carries.
+    let own_file_only = rules::attributes_need_file_evidence(&rule.id, &rule.language);
+    let yields_to = rules::attributes_yield_to(&rule.id, &rule.language);
     for (id, node) in &graph.callables {
         if node.language != rule.language || node.synthetic {
+            continue;
+        }
+        if own_file_only && !evidence.file_carries(&rule.id, &rule.language, node.file) {
+            continue;
+        }
+        if yields_to
+            .iter()
+            .any(|other| evidence.file_carries(other, &rule.language, node.file))
+        {
             continue;
         }
         // A script (`build.gradle.kts`) is compiled with its host's

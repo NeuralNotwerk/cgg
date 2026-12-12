@@ -1133,9 +1133,6 @@ first touch.
 - **gtest and gMock gaps.** `GTEST_TEST`/`GTEST_TEST_F`, `testing::Environment`
   and `TestEventListener` rows, `: public Test` after `using ::testing::Test`,
   `ACTION*`/`MOCK_*` macros (node false), a block callable for `MATCHER`.
-- **CUDA and HIP sources are never parsed.** Claim `.cu`/`.cuh`/`.hip` in the
-  C++ plugin; drop the C `cuda` row or give `c.rs` the `cuda_qualifiers` scan
-  (app-cuda-samples skips 1,004 files).
 - **C++ namespace macros.** Recognise macros that open or close a namespace
   (`*_NAMESPACE_BEGIN/END`), so nlohmann json.hpp's 337 qualified names stop
   carrying `(anonymous)::`.
