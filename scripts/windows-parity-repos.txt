@@ -35,6 +35,7 @@ asyncapi-spec             # 1 MB: asyncapi javascript
 app-fpm-fortran           # 1 MB: bash c fortran
 app-html2rss-roda         # 1 MB: javascript openapi ruby typescript
 apex-recipes              # 2 MB: apex javascript
+app-sodium-mixin          # 2 MB: glsl java kotlin
 app-alphapem-genie        # 2 MB: julia
 app-fvm-args              # 2 MB: bash dart javascript python typescript
 app-rebar3-eunit          # 3 MB: erlang

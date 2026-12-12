@@ -15,3 +15,16 @@ cybersharkvin/cgg feature/flask-appbuilder — PR #28 for issue #17; superseded 
 #29 — the taint engine landed for 0.16.0 as the cgg-taint-trace crate (library + binary, Python and Node bindings) rather than inside cgg; credited as co-author of ef94a0d9
 cybersharkvin/cgg feat/python-taint — PR #29's branch; its engine is the cgg-taint-trace crate on main (0.16.0), the in-cgg integration it proposes is deliberately not merged
 cybersharkvin/cgg evidence/python-taint — PR #29's orphan evidence branch (review reports, probes, corpus results), never code to merge
+robertelee78/cgg pr3-fixups — a 2026-12-07 fork's copy of cybersharkvin/cgg pr3-fixups (same commit 1b9c1ef8); every commit is already on main
+robertelee78/cgg wip/coverage-2026-12 — a 2026-12-07 fork's copy of origin/wip/coverage-2026-12 (same commit 16fe7a78); superseded by 48dab967 on main
+robertelee78/cgg wip/local-state — a 2026-12-07 fork's copy of origin/wip/local-state (same commit 7c9299dd); tree already on main
+robertelee78/cgg remediation-state — a 2026-12-07 fork's copy of origin/remediation-state (commit cdc3a42a, an ancestor of it); data snapshots, never code
+cybersharkvin/cgg evidence/graph-taint-wave — PR #29's orphan evidence branch (model cost, accuracy and witness-size records), never code to merge
+cybersharkvin/cgg local-pr/cpp-lambda-ownership — PR #35, open: it attributes calls inside a lambda to the lambda, while cgg attributes them to the enclosing function and mints only registrar callbacks (closure model, decided 2026-12-08)
+cybersharkvin/cgg local-pr/js-ts-callback-ownership — PR #34, open for the same closure-model reason as PR #35
+origin/pr/6 — GitHub's ref of PR #6 (closed; superseded by #7)
+origin/pr/27 — GitHub's ref of PR #27 (superseded by the spring-di rows, 0.15.1)
+origin/pr/28 — GitHub's ref of PR #28 (superseded by the flask-appbuilder row, 0.15.1)
+origin/pr/29 — GitHub's ref of PR #29 (its engine is the cgg-taint-trace crate, 0.16.0)
+origin/pr/34 — GitHub's ref of PR #34 (open; closure model, see the PR #34 line)
+origin/pr/35 — GitHub's ref of PR #35 (open; closure model, see the PR #35 line)

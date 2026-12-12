@@ -8,7 +8,7 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
-## [Unreleased]
+## [0.18.0] - 2026-12-12
 
 ### Added
 
@@ -153,6 +153,74 @@ says what changed under *Compatibility*.
   dead-code findings are unchanged: these forms appear only inside
   string literals there. `groovy_next.rs` pins each fix; every new test
   fails on the previous grammar.
+- **C and C++: a call declared through a header reaches the body
+  compiled beside it.** A header prototype whose body sits in another
+  directory's file as well (redis' `src/dict.c` and the vendored
+  `deps/hiredis/dict.c`; each CUDA sample's own `initTexture`) left the
+  call on the prototype, which has no outgoing edges, or refused it as
+  `candidates-in-other-files`. The body in the caller's own directory
+  now wins when all of its copies there are in one file; elsewhere the
+  call stays refused. It binds at `medium`, since another program
+  defines the name too. Two files beside the caller each defining the
+  name still refuse (BACKLOG). A function-like macro whose replacement
+  ends in `;` (`#define CAPTURE(x) DOCTEST_CAPTURE(x);`) is no longer
+  mistaken for a prototype. When the macro shares an `#if` with a
+  prototype, the call reaches both the body and the macro. Tests:
+  `a_declared_wrapper_reaches_the_body_compiled_beside_it`,
+  `a_macro_ending_in_a_semicolon_is_not_a_prototype`.
+
+### Compatibility
+
+- **The default graph changes in 37 of 500 corpus repositories**
+  (`scripts/graph-ab.py` against 0.17.1; none timed out, and no
+  `--dead-code` finding changed):
+  - Over those 37, edges went from 3,597,198 to 3,614,954, with 14,750
+    dropped and 32,506 added. Callables went from 1,697,895 to
+    1,703,521, and analyzed files from 141,200 to 143,460 (`.cu`,
+    `.cuh`, `.hip` and GLSL).
+  - 14,508 of the dropped edges are the same call reaching the body
+    instead of its header prototype. This is mostly app-fujinet-cmake,
+    app-pdns-boosttest, c-redis, sql-db2samples, asm-xv6 and
+    cmake-kitware. 2,653 of these go from `high` to `medium`, because the
+    body is one of several programs' copies of the name; 1,732 go from
+    `medium` to `high`.
+  - 31 are calls moving onto a kernel lambda that a `sycl`, `freertos`
+    or `glib-signals` entry now names.
+  - 17 disappear. Nine are `cuda` entries in app-rocm-examples that are
+    now `hip` entries. The rest were guesses across programs: pdns'
+    recursor bound to the authoritative server's `doSecPoll`, and zig's
+    Linux sanitizer bound to the macOS `ReExec`.
+  - Added edges also include CUDA/HIP launch links (523 in
+    app-cuda-samples, 264 in app-rocm-examples), 477 shader loads, and
+    the new `cuda`, `hip`, `sycl` and `glsl-shader` entries.
+
+### Performance
+
+Paired corpus comparison against v0.17.1 (`scripts/compare-release.py`,
+`--jobs 1`, all 500 repositories, none excluded by the time budget, rerun
+with a 9,000 s budget after the default hour ran out at 399; load average
+5 to 15 from other jobs on the machine, which a paired run cancels).
+
+| | v0.17.1 | 0.18.0 | Delta |
+| --- | --- | --- | --- |
+| Total wall time | 574.4 s | 579.1 s | +0.8% |
+| Median per-repo delta | | | +1.3% |
+| Repos faster | | | 193 of 500 |
+| Repos with unchanged counts (474) | | | +0.5% |
+| Callables | 5,928,347 | 5,933,973 | +5,626 |
+| Edges | 13,678,354 | 13,696,110 | +17,756 |
+
+Not like-for-like where a repository holds CUDA, HIP or GLSL sources:
+0.18.0 reads files 0.17.1 skipped, so those repositories pay for more
+work (app-cuda-samples 873 to 1,011 ms, 6,762 to 8,644 callables;
+app-rocm-examples 575 to 647 ms; app-vulkan-samples and glsl-vulkan
+about 0.88 to 1.0–1.1 s, 653 new shader entries each). The other moves
+over 5% (app-koreader-busted +23%, app-casa-pundit +15% in the sweep)
+are on repositories whose output did not change, and re-timed paired
+five times they are +2% and +3%: jitter, not a regression. The change
+is not one repository's: the median is +1.3%. No repository is outside
+the runway of max(10%, 1 s); the largest absolute slowdowns are
+dart-flutter (10.8 s to 11.4 s) and app-fujinet-cmake (5.7 s to 6.2 s).
 
 ## [0.17.1] - 2026-12-09
 

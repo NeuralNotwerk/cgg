@@ -18,6 +18,21 @@ and `APPS` claims in `scripts/benchmark.sh`.
 
 ## Wrong or overconfident edges (fix first)
 
+- **C family: a prototype merged into a body forgets which body.**
+  `unify_declarations` merges a header prototype into the body of its
+  exact signature, but `FileFacts::unified_decls` keeps only the names,
+  so `c_include_copies` cannot follow it. Two cases stay refused or
+  narrow (0.18.0):
+  - Two files beside the caller each define the name with different
+    signatures. tfserving's `saved_model_warmup.cc` declares
+    `RunPredict` through `predict_util.h`, and both `predict_util.cc`
+    and `tfrt_predict_util.cc` define it. `bodies_beside_caller` refuses
+    this; it should bind the body the declaration merged into.
+  - The prototype in one `#if` branch merged into its body, with a macro
+    of the name in the other branch. The call binds only the macro. This
+    is 28 sites in nanopb's tests (app-squeezelite-espidf, `pb_release`).
+    Recording the merged-into body (file and signature) in
+    `unified_decls` fixes both.
 - **Java/C# interface-typed receiver binding a lone in-file implementation.**
   A receiver typed by an interface may bind the one implementation in the
   calling file at `high` rather than the declaration; unmeasured, so check

@@ -10234,17 +10234,36 @@ fn c_include_copies(
     // A prototype the closure declares (`int f(int);`, its text ending at
     // the `;`) is defined in some translation unit of its own: the one
     // body elsewhere that carries the name, when there is exactly one.
+    // A function-like macro whose replacement ends in `;`
+    // (`#define CAPTURE(x) DOCTEST_CAPTURE(x);`) is a definition, not one.
     let prototype = |c: &CallableId| {
+        graph.callables.get(c).is_some_and(|n| {
+            n.signature_hint.trim_end().ends_with(';')
+                && !n.attributes.iter().any(|a| a == "macro")
+        })
+    };
+    // A macro the closure defines beside the prototype is the other
+    // branch of an `#if` (`#ifdef PB_ENABLE_MALLOC` prototype, `#else
+    // #define pb_release(…)`): the call reaches the body and the macro.
+    let is_macro = |c: &CallableId| {
         graph
             .callables
             .get(c)
-            .is_some_and(|n| n.signature_hint.trim_end().ends_with(';'))
+            .is_some_and(|n| n.attributes.iter().any(|a| a == "macro"))
     };
-    if !inside.is_empty() && inside.iter().all(prototype) {
-        let bodies: Vec<CallableId> =
-            outside.iter().copied().filter(|c| !prototype(c)).collect();
+    if inside.iter().any(prototype) && inside.iter().all(|c| prototype(c) || is_macro(c))
+    {
+        let bodies: Vec<CallableId> = outside
+            .iter()
+            .copied()
+            .filter(|c| !prototype(c) && !is_macro(c))
+            .collect();
+        let macros = inside.iter().copied().filter(is_macro);
         if let [one] = bodies.as_slice() {
-            return Some(vec![*one]);
+            return Some(std::iter::once(*one).chain(macros).collect());
+        }
+        if let Some(near) = bodies_beside_caller(graph, &bodies, caller_file) {
+            return Some(near.into_iter().chain(macros).collect());
         }
     }
     // Nothing in the closure defines it: the closure only declared it, and
@@ -10266,6 +10285,9 @@ fn c_include_copies(
         {
             return Some(vec![last]);
         }
+        if let Some(near) = bodies_beside_caller(graph, &outside, caller_file) {
+            return Some(near);
+        }
     }
     // Several definitions in ONE file are its preprocessor alternatives
     // (`#ifdef DEBUG #define ASSERT … #else #define ASSERT …`): one
@@ -10283,6 +10305,33 @@ fn c_include_copies(
         }
     }
     Some(per_file.into_iter().map(|(_, c, _)| c).collect())
+}
+
+/// Bodies of a name the include closure only declares, in several files:
+/// the ones in the calling file's own directory, when they are the
+/// nearest copies and all in one file. A file compiled beside the caller
+/// is its translation-unit partner (CUDA's `x.cpp` declaring
+/// `extern "C" void initTexture(…)` defined in `x_kernel.cu`); bodies
+/// farther off belong to other programs, and two files beside the caller
+/// (`predict_util.cc` and `tfrt_predict_util.cc`, each defining its own
+/// `RunPredict`) are not told apart here, so both stay refused.
+fn bodies_beside_caller(
+    graph: &Graph,
+    bodies: &[CallableId],
+    caller_file: FileId,
+) -> Option<Vec<CallableId>> {
+    let dir_of = |f: FileId| graph.files.get(&f).and_then(|r| r.path.parent());
+    let caller_dir = dir_of(caller_file)?;
+    let near = nearest_class_copies(graph, bodies, caller_file)?;
+    let file = graph.callables.get(near.first()?)?.file;
+    near.iter()
+        .all(|c| {
+            graph
+                .callables
+                .get(c)
+                .is_some_and(|n| n.file == file && dir_of(n.file) == Some(caller_dir))
+        })
+        .then_some(near)
 }
 
 /// A bare call through a file-scope member alias (`local a = m.b`, see
@@ -10428,11 +10477,26 @@ fn import_binding_certain(
                         })
                     })
         };
-        // The C family narrows its copies itself (`c_include_copies`).
+        // The C family narrows its copies itself (`c_include_copies`); a
+        // body outside the closure is certain only when no other file
+        // holds a body of the name (a prototype is not one), not when
+        // it was chosen as the copy beside the caller.
+        let c_body_elsewhere = || {
+            by_simple
+                .get(&(n.language.clone(), n.simple_name.clone()))
+                .is_some_and(|v| {
+                    v.iter().filter_map(|c| graph.callables.get(c)).any(|o| {
+                        o.file != n.file
+                            && o.qualified_name == n.qualified_name
+                            && (!o.signature_hint.trim_end().ends_with(';')
+                                || o.attributes.iter().any(|a| a == "macro"))
+                    })
+                })
+        };
         !file_mods.uncertain_includes.contains(&n.file)
             && (in_closure
-                || cgg_core::same_family(&n.language, "c")
-                || !copied_elsewhere())
+                || (cgg_core::same_family(&n.language, "c") && !c_body_elsewhere())
+                || (!cgg_core::same_family(&n.language, "c") && !copied_elsewhere()))
     })
 }
 

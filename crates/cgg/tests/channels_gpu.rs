@@ -278,3 +278,111 @@ fn a_launcher_in_a_shared_header_launches_what_its_callers_pass() {
     assert!(launched(&e, "::store", "::cache_k"), "{e:?}");
     assert!(launched(&e, "::pick", "::cache_k"), "{e:?}");
 }
+
+/// CUDA's sample layout: each program's host `.cpp` declares the
+/// `extern "C"` wrapper its own `_kernel.cu` defines, and several
+/// programs define a wrapper of the same name with their own parameters,
+/// so each prototype merges into the body of its signature. The call
+/// reaches the body beside it, and a caller whose declaration matches a
+/// body only in another program's directory binds nothing. Before 0.18.0
+/// read `.cu` files, these calls bound the prototype; once the bodies
+/// were read, they were refused as candidates in other files. The same
+/// holds in C.
+#[test]
+fn a_declared_wrapper_reaches_the_body_compiled_beside_it() {
+    let (e, _) = run(&[
+        (
+            "box/box.cpp",
+            "extern \"C\" void initTexture(int w, int h);\nvoid initCuda() { initTexture(1, 2); }\n",
+        ),
+        (
+            "box/box_kernel.cu",
+            "extern \"C\" void initTexture(int w, int h) { (void)w; (void)h; }\n",
+        ),
+        (
+            "bicubic/bicubic.cpp",
+            "extern \"C\" void initTexture(int w);\nvoid load() { initTexture(2); }\n",
+        ),
+        (
+            "bicubic/bicubic_cuda.cu",
+            "extern \"C\" void initTexture(int w) { (void)w; }\n",
+        ),
+        // A host whose declaration matches no body (`void *` against the
+        // kernel's `unsigned *`) keeps its prototype: a fourth copy of the
+        // name, which used to leave every other host's call refused.
+        (
+            "bilateral/bilateral.cpp",
+            "extern \"C\" void initTexture(int w, int h, void *p);\nvoid setup() { initTexture(5, 6, 0); }\n",
+        ),
+        (
+            "bilateral/bilateral_kernel.cu",
+            "extern \"C\" void initTexture(int w, int h, unsigned *p) { (void)w; (void)h; (void)p; }\n",
+        ),
+        (
+            "lonely/lonely.cpp",
+            "extern \"C\" void initTexture(int w, int h);\nvoid alone() { initTexture(3, 4); }\n",
+        ),
+        (
+            "a/main.c",
+            "int step(int);\nint run(void) { return step(1); }\n",
+        ),
+        ("a/step.c", "int step(int x) { return x; }\n"),
+        (
+            "b/main.c",
+            "long step(long);\nlong go(void) { return step(2); }\n",
+        ),
+        ("b/step.c", "long step(long x) { return x + 1; }\n"),
+    ]);
+    let calls = |from: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, _, _, _)| s.ends_with(from))
+            .map(|(_, d, _, _)| {
+                d.rsplit_once("/").map_or(d.clone(), |(dir, f)| {
+                    format!("{}/{f}", dir.rsplit('/').next().unwrap_or(""))
+                })
+            })
+            .collect()
+    };
+    assert_eq!(
+        calls("box.cpp::initCuda"),
+        ["box/box_kernel.cu::initTexture"],
+        "{e:?}"
+    );
+    assert_eq!(
+        calls("bicubic.cpp::load"),
+        ["bicubic/bicubic_cuda.cu::initTexture"],
+        "{e:?}"
+    );
+    assert!(calls("lonely.cpp::alone").is_empty(), "{e:?}");
+    assert_eq!(
+        calls("bilateral.cpp::setup"),
+        ["bilateral/bilateral.cpp::initTexture"],
+        "{e:?}"
+    );
+    assert_eq!(calls("a/main.c::run"), ["a/step.c::step"], "{e:?}");
+    assert_eq!(calls("b/main.c::go"), ["b/step.c::step"], "{e:?}");
+}
+
+/// A function-like macro whose replacement ends in `;` is a definition,
+/// not a prototype: the call keeps the header's macro and never moves to
+/// a same-named function in a file beside the caller.
+#[test]
+fn a_macro_ending_in_a_semicolon_is_not_a_prototype() {
+    let (e, _) = run(&[
+        ("third/compat.h", "#define CAPTURE(x) DOCTEST_CAPTURE(x);\n"),
+        (
+            "src/a.cpp",
+            "#include \"../third/compat.h\"\nvoid check(int v) { CAPTURE(v); }\n",
+        ),
+        ("src/b.cpp", "void CAPTURE(int v) { (void)v; }\n"),
+    ]);
+    let to: Vec<&String> = e
+        .iter()
+        .filter(|(s, _, _, _)| s.ends_with("a.cpp::check"))
+        .map(|(_, d, _, _)| d)
+        .collect();
+    assert!(
+        !to.is_empty() && to.iter().all(|d| d.ends_with("third/compat.h::CAPTURE")),
+        "{e:?}"
+    );
+}
