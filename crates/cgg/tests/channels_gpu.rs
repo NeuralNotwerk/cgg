@@ -241,3 +241,40 @@ fn host_callbacks_handed_to_a_stream_are_entries() {
         "{entries:?}"
     );
 }
+
+#[test]
+fn a_launcher_in_a_shared_header_launches_what_its_callers_pass() {
+    let (e, _) = run(&[
+        (
+            "common.cuh",
+            "template <typename Kernel, typename... Args>\n\
+             static __inline__ void kernel_launch(Kernel kernel, dim3 g, Args&&... args) {\n\
+               kernel<<<g, 64>>>(args...);\n\
+             }\n",
+        ),
+        (
+            "ops.cu",
+            "#include \"common.cuh\"\n\
+             template <int N> __global__ void scale_k(float* x) {}\n\
+             __global__ void other_k(float* x) {}\n\
+             void scale(float* x) { kernel_launch(scale_k<4>, dim3(1), x); }\n\
+             // A call through a function that launches nothing links nothing.\n\
+             void plain_launch_logger(void (*f)(float*), int n) {}\n\
+             void log() { plain_launch_logger(other_k, 3); }\n",
+        ),
+        (
+            "macros.cu",
+            "__global__ void cache_k(float* x) {}\n\
+             #define CALL_CACHE(T)                 \\\n\
+               cache_k                             \\\n\
+                 <<<1, 64, 0, 0>>>(x)\n\
+             void store(float* x) { CALL_CACHE(float); }\n\
+             void pick(float* x, bool b) { auto kernel = b ? cache_k : cache_k; kernel<<<1, 1>>>(x); }\n",
+        ),
+    ]);
+    assert!(launched(&e, "::scale", "::scale_k"), "{e:?}");
+    assert!(!launched(&e, "::log", "::other_k"), "{e:?}");
+    assert!(!launched(&e, "::kernel_launch", "::scale_k"), "{e:?}");
+    assert!(launched(&e, "::store", "::cache_k"), "{e:?}");
+    assert!(launched(&e, "::pick", "::cache_k"), "{e:?}");
+}

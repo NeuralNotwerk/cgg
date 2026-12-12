@@ -64,6 +64,8 @@ pub fn applies(language: &str, text: &str) -> bool {
     matches!(language, "c" | "cpp")
         && (text.contains("<<<")
             || text.contains("Launch")
+            || text.contains("launch")
+            || text.contains("LAUNCH")
             || text.contains("GetFunction")
             || text.contains("GetKernel"))
 }
@@ -89,75 +91,455 @@ struct Launch {
     load: bool,
 }
 
+/// What a launching macro launches: one of its parameters, or a kernel
+/// it names itself.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MacroLaunch {
+    Param(usize),
+    Kernel { name: String, load: bool },
+}
+
 pub(crate) fn collect(src: &Source, out: &mut Vec<ViewRef>) {
     let m = &src.masked;
-    // Macro bodies first: a launch of a parameter is the macro's, not a
-    // kernel named like the parameter.
-    let mut macros: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut bodies: Vec<(usize, usize)> = Vec::new();
+    let mut emit = |kernel: &str, at: usize, load: bool, detail: &str| {
+        out.extend(src.call(PROTOCOL, SPACE, kernel, at).map(|mut v| {
+            if load {
+                v.detail.push_str(LOAD_DETAIL);
+            }
+            v.detail.push_str(detail);
+            v
+        }));
+    };
+
+    // Function-like macros: what each launches, its body's span, its
+    // parameters.
+    struct Define<'t> {
+        name: &'t str,
+        params: Vec<&'t str>,
+        span: (usize, usize),
+        launches: Vec<MacroLaunch>,
+    }
+    let mut defines: Vec<Define<'_>> = Vec::new();
     for c in DEFINE.captures_iter(m) {
         let whole = c.get(0).unwrap();
         let end = define_end(m, whole.end());
-        bodies.push((whole.start(), end));
-        let params: Vec<&str> = c[2].split(',').map(str::trim).collect();
-        let body = &m[whole.end()..end];
-        let mut launched: Vec<usize> = launches(body, true)
-            .into_iter()
-            .filter_map(|l| params.iter().position(|p| *p == l.kernel))
+        let params: Vec<&str> = c
+            .get(2)
+            .unwrap()
+            .as_str()
+            .split(',')
+            .map(str::trim)
             .collect();
-        launched.sort_unstable();
+        let mut launched: Vec<MacroLaunch> = launches(&m[whole.end()..end], true)
+            .into_iter()
+            .map(|l| match params.iter().position(|p| *p == l.kernel) {
+                Some(i) => MacroLaunch::Param(i),
+                None => MacroLaunch::Kernel {
+                    name: l.kernel,
+                    load: l.load,
+                },
+            })
+            .collect();
+        launched.sort();
         launched.dedup();
-        if !launched.is_empty() {
-            macros.insert(c[1].to_string(), launched);
+        defines.push(Define {
+            name: c.get(1).unwrap().as_str(),
+            params,
+            span: (whole.start(), end),
+            launches: launched,
+        });
+    }
+    let spans: Vec<(usize, usize)> = defines.iter().map(|d| d.span).collect();
+    let body_of = |at: usize| spans.iter().position(|(s, e)| *s <= at && at < *e);
+    // A macro invoking a launching macro launches too (`DISPATCH(...)`
+    // around `LAUNCH(k, ...)`): what the inner one launches, its
+    // parameters mapped through the invocation's arguments.
+    for _ in 0..4 {
+        let mut grew = false;
+        for i in 0..defines.len() {
+            if defines[i].launches.is_empty() {
+                continue;
+            }
+            for (at, args) in invocations(m, defines[i].name) {
+                let Some(outer) = body_of(at).filter(|o| *o != i) else {
+                    continue;
+                };
+                let inner = defines[i].launches.clone();
+                for l in inner {
+                    let add: Vec<MacroLaunch> = match l {
+                        MacroLaunch::Kernel { .. } => vec![l],
+                        MacroLaunch::Param(slot) => {
+                            let arg = args.get(slot).map(|(_, a)| a.trim()).unwrap_or("");
+                            match defines[outer].params.iter().position(|p| *p == arg) {
+                                Some(j) => vec![MacroLaunch::Param(j)],
+                                None => kernel_names(arg)
+                                    .into_iter()
+                                    .map(|name| MacroLaunch::Kernel { name, load: false })
+                                    .collect(),
+                            }
+                        }
+                    };
+                    for a in add {
+                        if !defines[outer].launches.contains(&a) {
+                            defines[outer].launches.push(a);
+                            grew = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
         }
     }
-    let in_body = |at: usize| bodies.iter().any(|(s, e)| *s <= at && at < *e);
-    let param_of_body = |at: usize, name: &str| {
-        bodies.iter().any(|(s, e)| {
-            *s <= at
-                && at < *e
-                && DEFINE
-                    .captures(&m[*s..*e])
-                    .is_some_and(|c| c[2].split(',').any(|p| p.trim() == name))
-        })
-    };
+
+    // Launches written in code (not in a macro body), a kernel held in a
+    // local read back to what was assigned to it, and a launch of the
+    // enclosing function's own parameter recorded as a launcher.
+    let mut launchers: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for l in launches(m, false) {
-        if param_of_body(l.at, &l.kernel) {
+        if body_of(l.at).is_some() {
             continue;
         }
-        out.extend(src.call(PROTOCOL, SPACE, &l.kernel, l.at).map(|mut v| {
-            if l.load {
-                v.detail.push_str(LOAD_DETAIL);
+        if l.load {
+            emit(&l.kernel, l.at, true, "");
+            continue;
+        }
+        let func = enclosing_function(m, l.at);
+        if let Some((fname, params, _)) = &func
+            && let Some(slot) = params.iter().position(|p| *p == l.kernel)
+        {
+            let slots = launchers.entry(fname.to_string()).or_default();
+            if !slots.contains(&slot) {
+                slots.push(slot);
             }
-            v
-        }));
+            continue;
+        }
+        let from = func.as_ref().map_or(l.at.saturating_sub(8192), |f| f.2);
+        let mut assigned = assigned_kernels(&m[from..l.at], &l.kernel);
+        if assigned.is_empty() {
+            // A lambda's body: the local may be the enclosing function's.
+            let mut wide = l.at.saturating_sub(8192);
+            while !m.is_char_boundary(wide) {
+                wide += 1;
+            }
+            assigned = assigned_kernels(&m[wide..l.at], &l.kernel);
+        }
+        if assigned.is_empty() {
+            emit(&l.kernel, l.at, false, "");
+        } else {
+            for k in assigned {
+                emit(&k, l.at, false, "");
+            }
+        }
     }
-    // Invocations of the launching macros.
-    for (name, slots) in &macros {
-        for (at, _) in m.match_indices(name.as_str()) {
-            if !word_start(m, at) || in_body(at) {
+
+    // A launching macro handed by name to another macro
+    // (`DISPATCH_BY_DTYPE(t, CALL_K)`) is invoked by it: the kernels it
+    // names itself launch there.
+    for d in defines.iter().filter(|d| !d.launches.is_empty()) {
+        for (at, _) in m.match_indices(d.name) {
+            let before = m[..at].trim_end();
+            let after = m[at + d.name.len()..].trim_start();
+            if !word_start(m, at)
+                || body_of(at).is_some()
+                || !before.ends_with([',', '('])
+                || !after.starts_with([',', ')'])
+            {
                 continue;
             }
-            let after = &m[at + name.len()..];
-            let open = at + name.len() + (after.len() - after.trim_start().len());
-            if m.as_bytes().get(open) != Some(&b'(') {
-                continue;
-            }
-            let Some(close) = matching(m, open) else {
-                continue;
-            };
-            let args = launch_args(&m[open + 1..close - 1]);
-            for &slot in slots {
-                for k in args
-                    .get(slot)
-                    .map(|(_, a)| kernel_names(a))
-                    .unwrap_or_default()
-                {
-                    out.extend(src.call(PROTOCOL, SPACE, &k, at));
+            for l in &d.launches {
+                if let MacroLaunch::Kernel { name, load } = l {
+                    emit(name, at, *load, "");
                 }
             }
         }
     }
+    // Invocations of launching macros, in code.
+    for d in defines.iter().filter(|d| !d.launches.is_empty()) {
+        for (at, args) in invocations(m, d.name) {
+            if body_of(at).is_some() {
+                continue;
+            }
+            for l in &d.launches {
+                match l {
+                    MacroLaunch::Kernel { name, load } => emit(name, at, *load, ""),
+                    MacroLaunch::Param(slot) => {
+                        for k in args
+                            .get(*slot)
+                            .map(|(_, a)| kernel_names(a))
+                            .unwrap_or_default()
+                        {
+                            emit(&k, at, false, "");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Calls of launcher functions (this file's, or any whose name says it
+    // launches, for a launcher another file defines). A call handing on
+    // the enclosing function's own parameter makes that function a
+    // launcher too (`launchPdl(k, …) { launchPdlSlots(k, …); }`), so the
+    // calls are read to a fixed point first; then each kernel-shaped
+    // argument is keyed `via=<launcher>`, `slot=<i>`, and the linker keeps
+    // those a recorded launcher takes there.
+    struct LaunchCall<'t> {
+        callee: &'t str,
+        at: usize,
+        args: Vec<(usize, &'t str)>,
+        func: Option<(&'t str, Vec<&'t str>, usize)>,
+    }
+    let mut calls: Vec<LaunchCall<'_>> = Vec::new();
+    for c in CALL.captures_iter(m) {
+        let name = c.get(1).unwrap();
+        let callee = name.as_str();
+        if LAUNCH_APIS
+            .iter()
+            .chain(LOAD_APIS)
+            .any(|(n, _)| *n == callee)
+            || !word_start(m, name.start())
+            || body_of(name.start()).is_some()
+            || defines.iter().any(|d| d.name == callee)
+            || matches!(
+                callee,
+                "if" | "for" | "while" | "switch" | "return" | "sizeof"
+            )
+        {
+            continue;
+        }
+        let open = c.get(0).unwrap().end() - 1;
+        let Some(close) = matching(m, open) else {
+            continue;
+        };
+        calls.push(LaunchCall {
+            callee,
+            at: name.start(),
+            args: launch_args(&m[open + 1..close - 1]),
+            func: None,
+        });
+    }
+    let is_launcher = |launchers: &BTreeMap<String, Vec<usize>>, callee: &str| {
+        launchers.contains_key(callee) || callee.to_ascii_lowercase().contains("launch")
+    };
+    for _ in 0..4 {
+        let mut grew = false;
+        for call in calls.iter_mut() {
+            if !is_launcher(&launchers, call.callee) {
+                continue;
+            }
+            if call.func.is_none() {
+                call.func = enclosing_function(m, call.at);
+            }
+            let Some((fname, params, _)) = &call.func else {
+                continue;
+            };
+            if *fname == call.callee {
+                continue;
+            }
+            let own = launchers.get(call.callee).cloned();
+            for (slot, (_, arg)) in call.args.iter().enumerate().take(4) {
+                if own.as_ref().is_some_and(|slots| !slots.contains(&slot)) {
+                    continue;
+                }
+                if let Some(j) = params.iter().position(|p| *p == arg.trim()) {
+                    let slots = launchers.entry(fname.to_string()).or_default();
+                    if !slots.contains(&j) {
+                        slots.push(j);
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for call in &calls {
+        if !is_launcher(&launchers, call.callee) {
+            continue;
+        }
+        let own = launchers.get(call.callee);
+        for (slot, (_, arg)) in call.args.iter().enumerate().take(4) {
+            if own.is_some_and(|slots| !slots.contains(&slot)) {
+                continue;
+            }
+            let arg = arg.trim();
+            if call
+                .func
+                .as_ref()
+                .is_some_and(|(_, params, _)| params.contains(&arg))
+            {
+                continue;
+            }
+            for k in kernel_names(arg) {
+                emit(
+                    &k,
+                    call.at,
+                    false,
+                    &format!("\nvia={}\nslot={slot}", call.callee),
+                );
+            }
+        }
+    }
+    for (name, slots) in &launchers {
+        for slot in slots {
+            out.push(ViewRef {
+                kind: LAUNCHER_KIND.into(),
+                name: name.clone(),
+                site_line: 0,
+                site_byte: 0,
+                detail: format!("slot={slot}"),
+            });
+        }
+    }
+}
+
+/// View ref kind: a function that launches its parameter `slot`
+/// (`template <typename K> void launch(K kernel, …) { kernel<<<…>>>(…); }`).
+pub const LAUNCHER_KIND: &str = "gpu-launcher";
+
+static CALL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*)\s*\(").unwrap());
+
+/// Invocations `name(…)` in `text`, with their split arguments.
+fn invocations<'t>(text: &'t str, name: &str) -> Vec<(usize, Vec<(usize, &'t str)>)> {
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices(name) {
+        if !word_start(text, at)
+            || text[at + name.len()..]
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let after = &text[at + name.len()..];
+        let open = at + name.len() + (after.len() - after.trim_start().len());
+        if text.as_bytes().get(open) != Some(&b'(') {
+            continue;
+        }
+        let Some(close) = matching(text, open) else {
+            continue;
+        };
+        out.push((at, launch_args(&text[open + 1..close - 1])));
+    }
+    out
+}
+
+/// The function whose body holds `at`: its name, its parameters' names
+/// and where its body opens. Read from text: the nearest `name(params)`
+/// whose `)` is followed (past `const`, `noexcept`, `override`, a trailing
+/// return type) by a `{` that closes after `at`. Control keywords and
+/// preprocessor lines (`#if defined(X)`) are no function.
+fn enclosing_function(text: &str, at: usize) -> Option<(&str, Vec<&str>, usize)> {
+    let mut window = at.saturating_sub(100_000);
+    while !text.is_char_boundary(window) {
+        window += 1;
+    }
+    let b = text.as_bytes();
+    let mut best = None;
+    for c in HEAD_NAME.captures_iter(&text[window..at]) {
+        let name_m = c.get(1).unwrap();
+        let name = name_m.as_str();
+        if matches!(
+            name,
+            "if" | "for"
+                | "while"
+                | "switch"
+                | "catch"
+                | "return"
+                | "sizeof"
+                | "defined"
+                | "alignof"
+                | "decltype"
+                | "static_assert"
+                | "__launch_bounds__"
+        ) {
+            continue;
+        }
+        let start = window + name_m.start();
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        if text[line_start..start].trim_start().starts_with('#') {
+            continue;
+        }
+        let open = window + c.get(0).unwrap().end() - 1;
+        let Some(close) = matching(text, open) else {
+            continue;
+        };
+        if close > at {
+            continue;
+        }
+        // Past qualifiers to the body's `{`.
+        let mut i = close;
+        loop {
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let rest = &text[i..];
+            if let Some(q) = ["const", "noexcept", "override", "final", "mutable"]
+                .iter()
+                .find(|q| {
+                    rest.starts_with(**q)
+                        && !rest[q.len()..]
+                            .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            {
+                i += q.len();
+                continue;
+            }
+            if rest.starts_with("->") {
+                // A trailing return type, up to the body.
+                match rest.find(['{', ';']) {
+                    Some(j) if rest.as_bytes()[j] == b'{' => i += j,
+                    _ => break,
+                }
+            }
+            break;
+        }
+        if b.get(i) != Some(&b'{') || i >= at {
+            continue;
+        }
+        if matching(text, i).is_some_and(|end| end > at) {
+            best = Some((name, &text[open + 1..close - 1], i));
+        }
+    }
+    let (name, params, open) = best?;
+    let names = launch_args(params)
+        .into_iter()
+        .filter_map(|(_, p)| {
+            let p = p.split('=').next().unwrap_or(p).trim();
+            let last = p
+                .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|t| !t.is_empty())?;
+            is_identifier(last).then_some(last)
+        })
+        .collect();
+    Some((name, names, open))
+}
+
+static HEAD_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b([A-Za-z_]\w*)\s*(?:=\s*\[[^\]\n]*\]\s*)?\(").unwrap()
+});
+
+/// The kernels assigned to the local `var` in `scope` (`auto kernel =
+/// k<T>;`, `kernel = cond ? a : b;`, `void (*kernel)(int) = &k;`), every
+/// assignment counted.
+fn assigned_kernels(scope: &str, var: &str) -> Vec<String> {
+    let Ok(re) = Regex::new(&format!(
+        r"\b{}\s*(?:\)\s*\([^;{{}}]*\))?\s*=\s*([^=;][^;]*);",
+        regex::escape(var)
+    )) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for c in re.captures_iter(scope) {
+        for k in kernel_names(c.get(1).unwrap().as_str()) {
+            if k != var && !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out
 }
 
 /// Split the inside of a launch's argument list at top-level commas,
@@ -300,8 +682,9 @@ fn launches(text: &str, in_macro: bool) -> Vec<Launch> {
 fn chevron_kernel(text: &str, at: usize) -> Option<(String, usize)> {
     let b = text.as_bytes();
     let mut i = at;
+    // Whitespace, and a macro body's `\` line continuations.
     let skip_ws = |mut i: usize| {
-        while i > 0 && b[i - 1].is_ascii_whitespace() {
+        while i > 0 && (b[i - 1].is_ascii_whitespace() || b[i - 1] == b'\\') {
             i -= 1;
         }
         i
@@ -533,7 +916,10 @@ mod tests {
         let src = Source::new(text);
         let mut out = Vec::new();
         collect(&src, &mut out);
-        out.iter().map(|v| (v.name.clone(), v.site_line)).collect()
+        out.iter()
+            .filter(|v| v.kind != LAUNCHER_KIND)
+            .map(|v| (v.name.clone(), v.site_line))
+            .collect()
     }
 
     #[test]
@@ -595,6 +981,105 @@ mod tests {
             k,
             vec![("rope_kernel".into(), 4), ("rope_kernel_t".into(), 5)]
         );
+    }
+
+    #[test]
+    fn launches_in_file_scope_macros_belong_to_their_invocations() {
+        let k = keys(
+            "#define CALL_K(T)                 \\\n\
+             vllm::reshape_kernel<T>           \\\n\
+                 <<<grid, block, 0, stream>>>(x)\n\
+             #define DISPATCH(T, F) F(T)\n\
+             void run() {\n\
+               CALL_K(float);\n\
+               DISPATCH(half, CALL_K);\n\
+             }\n",
+        );
+        assert_eq!(
+            k,
+            vec![("reshape_kernel".into(), 7), ("reshape_kernel".into(), 6)]
+        );
+    }
+
+    #[test]
+    fn a_kernel_held_in_a_local_is_read_back() {
+        let k = keys(
+            "void run(bool big) {\n\
+               auto kernel = small_k<float>;\n\
+               if (big) kernel = &big_k<float, 4>;\n\
+               kernel<<<g, b, 0, s>>>(x);\n\
+               cudaLaunchKernelEx(&cfg, kernel, x);\n\
+             }\n",
+        );
+        let names: Vec<&str> = k.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["small_k", "big_k", "small_k", "big_k"]);
+    }
+
+    #[test]
+    fn a_launcher_function_and_its_calls() {
+        let src = Source::new(
+            "template <typename K, typename... A>\n\
+             static void my_launch(K kernel, dim3 g, A&&... a) {\n\
+               kernel<<<g, 64>>>(a...);\n\
+             }\n\
+             void run() { my_launch(add_k<float>, g, x); other(add_k, g); }\n",
+        );
+        let mut out = Vec::new();
+        collect(&src, &mut out);
+        let launcher: Vec<(&str, &str)> = out
+            .iter()
+            .filter(|v| v.kind == LAUNCHER_KIND)
+            .map(|v| (v.name.as_str(), v.detail.as_str()))
+            .collect();
+        assert_eq!(launcher, vec![("my_launch", "slot=0")]);
+        let via: Vec<(&str, bool)> = out
+            .iter()
+            .filter(|v| v.kind != LAUNCHER_KIND)
+            .map(|v| (v.name.as_str(), v.detail.contains("via=my_launch\nslot=0")))
+            .collect();
+        // `other` names no launcher and says nothing of launching.
+        assert_eq!(via, vec![("add_k", true)]);
+    }
+
+    #[test]
+    fn forwarding_and_lambda_launchers() {
+        let src = Source::new(
+            "template <typename K, typename... A>\n\
+             static void launchSlots(K kernel, int n, A... a) {\n\
+               cudaLaunchKernelEx(&cfg, kernel, a...);\n\
+             }\n\
+             template <typename K, typename... A>\n\
+             static void launchOne(K kernel, A... a) { launchSlots(kernel, 1, a...); }\n\
+             void run(bool s) {\n\
+               launchOne(one_k<float>, x);\n\
+               auto go = [&](auto kernel, int rows) {\n\
+                 kernel<<<rows, 64, 0, st>>>(x);\n\
+               };\n\
+               go(lambda_k<float, 3>, 3);\n\
+             }\n",
+        );
+        let mut out = Vec::new();
+        collect(&src, &mut out);
+        let mut launcher: Vec<(&str, &str)> = out
+            .iter()
+            .filter(|v| v.kind == LAUNCHER_KIND)
+            .map(|v| (v.name.as_str(), v.detail.as_str()))
+            .collect();
+        launcher.sort();
+        assert_eq!(
+            launcher,
+            vec![
+                ("go", "slot=0"),
+                ("launchOne", "slot=0"),
+                ("launchSlots", "slot=0")
+            ]
+        );
+        let calls: Vec<&str> = out
+            .iter()
+            .filter(|v| v.kind != LAUNCHER_KIND)
+            .map(|v| v.name.as_str())
+            .collect();
+        assert_eq!(calls, vec!["one_k", "lambda_k"]);
     }
 
     #[test]

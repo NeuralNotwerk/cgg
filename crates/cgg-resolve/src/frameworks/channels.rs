@@ -635,6 +635,14 @@ pub fn edges(
     let mut file_imports: Option<BTreeMap<FileId, BTreeSet<FileId>>> = None;
     // For kernel launches: each file's own callables by simple name.
     let mut file_defs: Option<BTreeMap<(FileId, &str), Vec<CallableId>>> = None;
+    // Functions that launch one of their parameters, `(name, slot)`: a
+    // call through one (`via=`) launches the kernel it passes there.
+    let launchers: BTreeSet<(&str, &str)> = facts
+        .iter()
+        .flat_map(|f| f.view_refs.iter())
+        .filter(|v| v.kind == cgg_lang::bridges::gpu::LAUNCHER_KIND)
+        .filter_map(|v| Some((v.name.as_str(), field(&v.detail, "slot")?)))
+        .collect();
 
     let resolver = ResolverId::new("channel");
     let mut seen: BTreeSet<(CallableId, CallableId, u32)> = BTreeSet::new();
@@ -646,6 +654,11 @@ pub fn edges(
             else {
                 continue;
             };
+            if let Some(via) = field(&v.detail, "via")
+                && !launchers.contains(&(via, field(&v.detail, "slot").unwrap_or("")))
+            {
+                continue;
+            }
             let mut handlers: Vec<CallableId> = if protocol == cgg_lang::grpc::PROTOCOL {
                 grpc_handlers(&rpcs, &v.name)
             } else {

@@ -27,7 +27,16 @@ says what changed under *Compatibility*.
     `cudaLaunchCooperativeKernel`, `…KernelEx` and their HIP twins. Casts,
     `HIP_KERNEL_NAME`, template arguments and qualifiers are stripped, and
     a `c ? a : b` choice launches both kernels.
-  - A same-file `#define` that launches one of its parameters.
+  - A same-file `#define` that launches: at each invocation, the kernel
+    it names or the argument in the parameter it launches, through macros
+    that invoke it or are handed to another macro by name
+    (`DISPATCH_BY_DTYPE(t, CALL_KERNEL)`).
+  - A kernel held in a local (`auto kernel = k<T>;`,
+    `void (*f)(int) = &k;`): every kernel assigned to it.
+  - A launcher function: one that launches its own parameter (a
+    `template <typename K> launch(K kernel, …)` helper, a lambda
+    `[&](auto kernel, …)`, one that hands the parameter on to another
+    launcher) launches what its callers pass there, in any file.
   - Loads by name (`cuModuleGetFunction`, `hipModuleGetFunction`,
     `cuLibraryGetKernel`; mangled names are read back). These reach only
     kernels in the loader's directory or below.
@@ -47,8 +56,8 @@ says what changed under *Compatibility*.
   Measured with `scripts/graph-ab.py` over the 98 corpus repositories
   holding C-family sources. Five graphs changed and no dead-code finding
   did; `zig-zig` timed out under both binaries. app-cuda-samples went from
-  13,245 to 23,498 edges, with 507 launch links. app-rocm-examples went
-  from 12,394 to 16,247, with 261 launch links. Every one of the 244
+  13,245 to 23,514 edges, with 523 launch links. app-rocm-examples went
+  from 12,394 to 16,250, with 264 launch links. Every one of the 244
   dropped edges was read:
   - 174 calls now reach the `.cu`/`.cuh`/`.hip` body instead of a header
     prototype.
@@ -58,6 +67,16 @@ says what changed under *Compatibility*.
   - 8 calls are now refused as `candidates-in-other-files`. They used to
     land on a local `extern "C"` prototype; their bodies sit in 4 to 9
     sample directories that are linked separately.
+
+  Stress-tested outside the corpus on llama.cpp and vLLM. A kernel counts
+  as reached when some launch edge lands on it:
+  - llama.cpp: 160 of its 168 kernels. Most launches go through one
+    template helper, `ggml_cuda_kernel_launch(kernel, …)`.
+  - vLLM: 189 of its 211 kernels. Most of the rest are picked by a
+    function returning a kernel pointer, or are Marlin templates written
+    by macros.
+  - Where the host function itself is lost (an `#ifdef` splitting an
+    `if (` condition defeats the grammar), its launch is lost with it.
 
   Wall time (`--jobs 1`) grows with the files now read: app-cuda-samples
   went from 3.1 s to 4.0 s, app-rocm-examples from 3.0 s to 3.6 s.
