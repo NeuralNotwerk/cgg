@@ -348,23 +348,32 @@ PyPI rejects plain `linux_x86_64` wheels; the distribution is
 
 **npm publishes from CI, not from a script.** `release.yml` runs `napi
 prepublish` for the five platform packages and then `npm publish
---ignore-scripts` for the root, and polls `npm view` for up to five
-minutes afterwards because `dist-tags` propagation lags a successful
-publish — on v0.6.7 a single read one second later said the old version
-and failed the job after everything had shipped.
+--ignore-scripts` for the root. The `publish` job proves each package
+was *uploaded* (its tarball answers on the registry, or `npm view`
+lists it). Whether npm *serves* them is a separate job,
+`npm-visible`, which waits up to 45 minutes for the root, every
+platform package and the `latest` dist-tag. npm's listing lags uploads
+by up to ~15 minutes: on 0.13.2, 0.15.0 and 0.18.0 the old five-minute
+poll inside `publish` failed the job, and crates.io was skipped. Now
+`crates` needs only `publish`, so a slow listing can no longer hold
+crates.io back.
 
 The root package needs `--ignore-scripts`: its `prepublishOnly` runs
 `napi prepublish` a second time, and `napi` is not on PATH in that step.
 Without it the five platform packages publish and the root does not,
 leaving `npm install` on the previous release.
 
-**The five-minute poll is not always enough.** On 0.13.2 npm accepted
-`cgg-callgraphgenerator-win32-x64-msvc` (the log shows `+ …@X.Y.Z`) but
-took ~15 minutes to list it, so `publish` failed and crates.io was
-skipped. Do not re-run the workflow — it would try to republish npm
-versions that already exist. Wait until `npm view <pkg> version` shows
-the new version for the root and all five platform packages, then run
-`scripts/publish-crates.sh --yes` from the tag.
+**A failed release run can be re-run** ("Re-run failed jobs"). Every
+publish step skips what its registry already holds:
+
+- PyPI uses `skip-existing`.
+- The npm step skips `prepublish` when every platform package is
+  uploaded, and skips the root when it is.
+- `publish-crates.sh` treats an already-uploaded crate as done.
+
+If `npm-visible` itself fails after 45 minutes, something other than lag
+is wrong. Read the `publish` log for the `+ <pkg>@X.Y.Z` lines before
+doing anything else.
 
 ### Windows: the parity gate and the Windows VM
 

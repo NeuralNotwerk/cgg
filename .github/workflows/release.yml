@@ -462,7 +462,26 @@ jobs:
           # that the step above already created, which 400s. Those errors
           # are logged and swallowed, so they cannot be relied on to fail
           # the job either.
-          npx --yes --package=@napi-rs/cli@3.8.5 -- napi prepublish -t npm
+          LOCAL="$(node -p "require('./package.json').version")"
+          # A package is uploaded when the registry holds its tarball OR
+          # lists the version. The tarball URL answers as soon as the
+          # upload lands; the packument `npm view` reads can lag 15+
+          # minutes behind it (0.13.2, 0.15.0, 0.18.0).
+          npm_has() {
+            curl -sfIL -o /dev/null "https://registry.npmjs.org/$1/-/$1-$2.tgz" ||
+              [ "$(npm view "$1@$2" version --prefer-online 2>/dev/null)" = "$2" ]
+          }
+          # Re-running this job must never try to publish over a version
+          # npm already holds (that is a 403 and a red job for nothing).
+          # Skip each half that is already uploaded.
+          PLATFORMS="$(node -p "Object.keys(require('./package.json').optionalDependencies).join(' ')")"
+          missing=0
+          for pkg in $PLATFORMS; do npm_has "$pkg" "$LOCAL" || missing=1; done
+          if [ "$missing" = 1 ]; then
+            npx --yes --package=@napi-rs/cli@3.8.5 -- napi prepublish -t npm
+          else
+            echo "every platform package is already on npm at $LOCAL; skipping prepublish"
+          fi
           # `--ignore-scripts`: the root package's `prepublishOnly` runs
           # `napi prepublish` a *second* time, and `napi` is not on PATH
           # in this step — it was invoked through `npx` above. On v0.6.6
@@ -472,47 +491,72 @@ jobs:
           # below exists to catch. The prepublish work is already done on
           # the line above, so re-running it is redundant as well as
           # broken.
-          npm publish --ignore-scripts
-
-          # Belt and braces: a publish path that can succeed without
-          # publishing has to be checked, not trusted.
-          #
-          # Polled, not read once. The registry is a CDN and `dist-tags`
-          # takes a few seconds to propagate — on v0.6.7 this read 0.6.6
-          # *one second* after a successful `+ cgg-callgraphgenerator@0.6.7`
-          # and failed the job, which is a false alarm on exactly the
-          # check whose job is to be trustworthy. A check that cries wolf
-          # is worse than no check, because the next real split-brain gets
-          # waved through as "just the propagation thing".
-          LOCAL="$(node -p "require('./package.json').version")"
-          for attempt in $(seq 1 20); do
-            PUBLISHED="$(npm view cgg-callgraphgenerator version 2>/dev/null || echo unknown)"
-            echo "attempt $attempt: npm latest=$PUBLISHED local=$LOCAL"
-            [ "$PUBLISHED" = "$LOCAL" ] && break
-            sleep 15
-          done
-          [ "$PUBLISHED" = "$LOCAL" ] || {
-            echo "::error::npm still reports $PUBLISHED after publishing $LOCAL (5 minutes)"
-            exit 1
-          }
-
-          # The platform packages too. On 0.9.1 the root was visible while
-          # the 105 MB linux-x64-gnu package was not, and `npm install`
-          # silently skipped the missing optional dependency — `require()`
-          # then failed with "Cannot find native binding". A release is not
-          # installable until every platform package it pins is served.
-          for pkg in $(node -p "Object.keys(require('./package.json').optionalDependencies).join(' ')"); do
-            for attempt in $(seq 1 20); do
-              V="$(npm view "$pkg@$LOCAL" version 2>/dev/null || true)"
-              [ "$V" = "$LOCAL" ] && break
-              sleep 15
-            done
-            [ "$V" = "$LOCAL" ] || {
-              echo "::error::npm does not serve $pkg@$LOCAL after 5 minutes"
-              exit 1
+          if npm_has cgg-callgraphgenerator "$LOCAL"; then
+            echo "cgg-callgraphgenerator@$LOCAL is already on npm; skipping"
+          else
+            npm publish --ignore-scripts
+          fi
+          # Uploaded is what this job proves; that every package is
+          # *served* is the `npm-visible` job's question. Listing lags
+          # uploading by up to ~15 minutes, and crates.io must not be
+          # skipped over a propagation delay (0.13.2, 0.15.0, 0.18.0).
+          for pkg in cgg-callgraphgenerator $PLATFORMS; do
+            npm_has "$pkg" "$LOCAL" || {
+              # A just-finished upload may 404 for a few seconds on the CDN.
+              sleep 30
+              npm_has "$pkg" "$LOCAL" || {
+                echo "::error::$pkg@$LOCAL was not uploaded (no tarball, not listed)"
+                exit 1
+              }
             }
+            echo "uploaded: $pkg@$LOCAL"
+          done
+
+
+  # Every npm package must be *served* before a release is installable:
+  # on 0.9.1 the root was listed while linux-x64-gnu was not, and `npm
+  # install` silently skipped the missing optional dependency, so
+  # `require()` failed with "Cannot find native binding". Its own job so
+  # that a slow registry (the packument lags uploads by up to ~15
+  # minutes) neither fails `publish` nor holds back crates.io; the
+  # uploads themselves were already proven in `publish`.
+  npm-visible:
+    name: npm serves every package
+    needs: publish
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Wait for npm to list the root and every platform package
+        working-directory: crates/cgg-node
+        run: |
+          LOCAL="$(node -p "require('./package.json').version")"
+          PKGS="cgg-callgraphgenerator $(node -p "Object.keys(require('./package.json').optionalDependencies).join(' ')")"
+          # 45 minutes: three times the slowest lag seen (~15 minutes).
+          deadline=$(( $(date +%s) + 2700 ))
+          for pkg in $PKGS; do
+            until [ "$(npm view "$pkg@$LOCAL" version --prefer-online 2>/dev/null)" = "$LOCAL" ]; do
+              [ "$(date +%s)" -lt "$deadline" ] || {
+                echo "::error::npm still does not list $pkg@$LOCAL after 45 minutes"
+                exit 1
+              }
+              sleep 30
+            done
             echo "npm serves $pkg@$LOCAL"
           done
+          # The root's dist-tag too: `npm install cgg-callgraphgenerator`
+          # resolves `latest`, not the version.
+          until [ "$(npm view cgg-callgraphgenerator version --prefer-online 2>/dev/null)" = "$LOCAL" ]; do
+            [ "$(date +%s)" -lt "$deadline" ] || {
+              echo "::error::npm latest is not $LOCAL after 45 minutes"
+              exit 1
+            }
+            sleep 30
+          done
+          echo "npm latest = $LOCAL"
 
   # crates.io goes LAST, and only if every other registry already
   # succeeded.
