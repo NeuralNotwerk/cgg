@@ -12,6 +12,57 @@ says what changed under *Compatibility*.
 
 ### Added
 
+- **GLSL is a language** (the 50th; `.glsl`, `.comp`, `.vert`, `.frag`,
+  `.geom`, `.tesc`, `.tese` and the ray-tracing stages). It is parsed with
+  `tree-sitter-glsl` and read by the C plugin's walker, and its `#include`
+  (`GL_GOOGLE_include_directive`) is followed like C's. Built-in functions
+  and type constructors (`texture`, `barrier`, `vec4`, `mat3`, …) count as
+  the standard library. Each shader's `main` is an entry (rule
+  `glsl-shader`).
+- **Host code loading a shader links to it** (protocol `shader-load`,
+  `Via::Dispatch`, `low`, resolver `channel`). Any language counts: a
+  quoted path naming a shader file, compiled or not. Examples are Vulkan's
+  `loadShader(dir + "compute/particle.comp.spv")`, OpenGL's
+  `"shaders/blur.frag"`, Rust's `include_bytes!("x.comp.spv")` and
+  Flutter's `FragmentProgram.fromAsset('shaders/ripple.frag')`. The link
+  goes to the shader whose path ends with the one written; a bare
+  `x.spv` matches the stem. Copies narrow to the one nearest the loader.
+  Shaders embedded by generated arrays that keep no file name, as
+  llama.cpp's `vulkan-shaders-gen` writes them, link nothing.
+- **SYCL kernels are entries** (rule `sycl`, C++). A kernel is the lambda
+  handed to `parallel_for`, `single_task` or `parallel_for_work_group`,
+  minted as `handler_at_<line>` the way Go and JavaScript mint registered
+  closures. A function object handed over (`cgh.single_task(K{acc})`) is
+  `K::operator()`. `parallel_for` is TBB's, Kokkos' and PPL's verb too,
+  so it counts only in a file with SYCL evidence: an include of `sycl/…`
+  or `CL/sycl.hpp`, a work-item query (`get_local_id`, …), or a
+  `#include "…"` that reaches a SYCL include. A TBB lambda is not minted
+  and its calls stay its function's. llama.cpp's SYCL backend has 333
+  kernel lambdas, and 326 are entries; the other 7 sit in files with no
+  SYCL evidence of their own. app-sycl-bench joins the corpus with 83
+  entries for its 85 kernel launches. One of the misses is an `#ifdef`
+  between a call and its lambda; the other is a functor sharing its
+  type with an entered one.
+- **C++ lambdas handed to a registrar are minted** as `handler_at_<line>`
+  callables, as other languages' plugins already do. This applies to the
+  verbs of rules that make entry nodes. A verb only root-marking rules use
+  (`cpp-callbacks`' `call_once`, `qsort`) mints nothing, so its lambda's
+  calls stay with the function that writes it. A verb used only by rules
+  that need file evidence is minted only where the file names that
+  evidence.
+
+  Measured with `scripts/graph-ab.py` over the whole corpus (500
+  repositories, none timed out):
+  - 18 graphs changed and no dead-code finding did.
+  - 1,015 GLSL files are newly read, 659 of them in app-vulkan-samples,
+    274 in dart-flutter and 9 in app-piliplus-getx.
+  - 477 shader-load links appear. The ones sampled were right: Vulkan
+    `.spv` loads, Kivy's `os.path.join(shader_dir, "toolpath.glsl")`,
+    Zig's `@embedFile("shaders/x.glsl")`, the CUDA samples' OpenGL
+    shaders and Flutter's shader-compiler tests.
+  - All 31 dropped edges are calls that moved, at the same site and
+    target, onto a minted lambda that an entry names: 29 `sycl` in
+    app-sycl-bench, one `freertos` and one `glib-signals`.
 - **CUDA and HIP sources are parsed** (`.cu`, `.cuh`, `.hip`, by the C++
   plugin). They used to be skipped as unknown extensions: 239 files in
   app-cuda-samples, 193 in app-rocm-examples. A `.h` is C++ when it holds a

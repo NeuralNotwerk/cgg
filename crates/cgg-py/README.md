@@ -1,6 +1,6 @@
 # cgg — Python bindings
 
-Offline, deterministic call graphs for 49 languages, in-process.
+Offline, deterministic call graphs for 50 languages, in-process.
 
 ```python
 import cgg

@@ -66,6 +66,10 @@ fn edges(dir: &Path) -> Vec<(String, String, String, String)> {
 /// Languages whose imports cannot be scoped to a function or block, and
 /// why.
 pub const SCOPED_IMPORTS_NA: &[(&str, &str)] = &[
+    (
+        "glsl",
+        "`#include` is textual: everything after it in the shader sees it",
+    ),
     ("go", "imports are file-level only"),
     ("java", "imports are file-level only"),
     ("kotlin", "imports are file-level only"),

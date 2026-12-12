@@ -1,7 +1,7 @@
 /*
  * cgg.h — C ABI for the cgg call-graph generator.
  *
- * Offline, deterministic call graphs for 49 languages. One shared library
+ * Offline, deterministic call graphs for 50 languages. One shared library
  * serves every language with an FFI, so a binding is source rather than
  * another native artifact per target.
  *

@@ -161,6 +161,7 @@ fn key_matches(
                 && template_matches(server, client)
         }
         KeyMatch::SubjectWildcard => subject_matches(server, client),
+        KeyMatch::FilePath => file_path_matches(server, client),
         KeyMatch::Wildcard => {
             let (Some((sq, sn)), Some((cq, cn))) =
                 (split_qualified(server), split_qualified(client))
@@ -170,6 +171,20 @@ fn key_matches(
             sn == cn && (sq == cq || sq == "*" || cq == "*")
         }
     }
+}
+
+/// [`KeyMatch::FilePath`]: `server` (a path) ends with `client` on
+/// segment boundaries, the client's last segment equal to the server's
+/// file name or, when it has no extension, to its stem.
+fn file_path_matches(server: &str, client: &str) -> bool {
+    let s: Vec<&str> = server.split('/').filter(|x| !x.is_empty()).collect();
+    let c: Vec<&str> = client.split('/').filter(|x| !x.is_empty()).collect();
+    let (Some((sl, sd)), Some((cl, cd))) = (s.split_last(), c.split_last()) else {
+        return false;
+    };
+    let name_ok = sl == cl
+        || (!cl.contains('.') && sl.split_once('.').is_some_and(|(stem, _)| stem == *cl));
+    name_ok && cd.len() <= sd.len() && sd.ends_with(cd)
 }
 
 /// `chan#m` → `("chan", "m")`; `Cls.m` → `("Cls", "m")`.
@@ -970,6 +985,23 @@ pub fn edges(
                     handlers.retain(|id| score(id) == best);
                 }
             }
+            // A shader path several copies end with (an example's
+            // `particle.comp` in more than one sample) is the one nearest
+            // the loader.
+            if protocol == cgg_lang::bridges::shaders::PROTOCOL && handlers.len() > 1 {
+                let path_of = |id: &CallableId| {
+                    graph
+                        .callables
+                        .get(id)
+                        .and_then(|c| by_file.get(&c.file))
+                        .map(|x| x.path.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default()
+                };
+                let here = f.path.to_string_lossy().replace('\\', "/");
+                let near = |id: &CallableId| shared_dirs(&here, &path_of(id));
+                let best = handlers.iter().map(near).max().unwrap_or(0);
+                handlers.retain(|id| near(id) == best);
+            }
             // A kernel launch names a function visible where it is
             // written: one the launching file defines itself (that no rule
             // made a kernel entry) hides every same-named kernel elsewhere.
@@ -1368,10 +1400,10 @@ fn served_by_refs<'a>(
         .filter_map(|(f, v, id, key)| {
             let protocol = field(&v.detail, "protocol")?;
             let space = field(&v.detail, "space")?;
-            let how = if field(&v.detail, "match") == Some("wildcard") {
-                KeyMatch::Wildcard
-            } else {
-                KeyMatch::Exact
+            let how = match field(&v.detail, "match") {
+                Some("wildcard") => KeyMatch::Wildcard,
+                Some("path") => KeyMatch::FilePath,
+                _ => KeyMatch::Exact,
             };
             Some((f, protocol, space, key, id, how))
         })

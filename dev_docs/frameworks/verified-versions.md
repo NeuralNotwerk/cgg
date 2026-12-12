@@ -246,6 +246,7 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `gin` | go | `app-gin-photoprism` | `533c7d067` | `github.com/gin-gonic/gin` v1.12.0 | `go.mod` | 4 |
 | `giraffe` | fsharp | `~app-cardmgmt-giraffe` | `412af96` | `giraffe` 3.6.0 | `CardManagement.Api/CardManagement.Api/CardManagement.Api.fsproj` | 1 |
 | `glib-signals` | c, cpp | `app-geany-glib` | `0e02cc5` | — | — | 1 |
+| `glsl-shader` | glsl | `app-vulkan-samples` | `4415c09` | — | — | 0 |
 | `go-encoding` | go | `app-gin-photoprism` | `533c7d067` | `gopkg.in/yaml.v2` v2.4.0 | `go.mod` | 47 |
 | `go-kit` | go | `~app-micromdm-gokit` | `904493b` | `github.com/go-kit/kit` v0.13.0 | `go.mod` | 0 |
 | `go-restful` | go | `app-kubesphere-gorestful` | `04a29b5` | `github.com/emicklei/go-restful/v3` v3.12.2 | `go.mod` | 0 |
@@ -615,6 +616,7 @@ major versions: [`rules-part-6.md`](rules-part-6.md#version-notes).
 | `swiftui` | swift | `~app-rn-expensify` | `5ac6db3f467` | — | — | 6 |
 | `swing` | java, kotlin | `app-jabref-javafx` | `582abbab` | — | — | 5 |
 | `swoole` | php | `~app-mineadmin-swoole` | `955e2c7` | — | — | 0 |
+| `sycl` | cpp | `app-sycl-bench` | `31fc70b` | — | — | 0 |
 | `symfony` | php | `app-symfony-demo` | `920d86d` | — | — | 9 |
 | `symfony-ai` | php | `~app-solidinvoice-mcpphp` | `8d5227f` | — | — | 0 |
 | `symfony-messenger` | php | `app-symfony-messenger` | `d8e8a17b6ec` | — | — | 2 |

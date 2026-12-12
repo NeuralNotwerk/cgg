@@ -1,7 +1,7 @@
 # cgg-lang — Language plugins for cgg
 
 An internal crate of [**cgg**](https://github.com/NeuralNotwerk/cgg), an
-offline, deterministic call-graph generator for 49 languages.
+offline, deterministic call-graph generator for 50 languages.
 
 The language layer: detection by shebang, exact file name, OpenAPI/AsyncAPI
 and AWS Systems Manager content sniff, extension and `.h` header heuristic; a

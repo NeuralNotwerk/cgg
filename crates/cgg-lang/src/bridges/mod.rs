@@ -20,6 +20,7 @@ pub mod flutter;
 pub mod gpu;
 pub mod gwt;
 pub mod react_native;
+pub mod shaders;
 pub mod signalr;
 pub mod socketio;
 pub mod wails;
@@ -37,7 +38,8 @@ pub fn collect(language: &str, src: &[u8], facts: &mut FileFacts) {
         || workers::applies(language, text)
         || signalr::applies(language, text)
         || socketio::applies(language, &facts.imports)
-        || gpu::applies(language, text);
+        || gpu::applies(language, text)
+        || shaders::applies(language, text);
     if !wanted {
         return;
     }
@@ -66,6 +68,10 @@ pub fn collect(language: &str, src: &[u8], facts: &mut FileFacts) {
     }
     if gpu::applies(language, text) {
         gpu::collect(&src, &mut out);
+    }
+    if shaders::applies(language, text) {
+        let path = facts.path.to_string_lossy().replace('\\', "/");
+        shaders::collect(language, &path, &src, &mut out);
     }
     facts.view_refs.extend(out);
 }

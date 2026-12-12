@@ -1161,6 +1161,72 @@ fn shape_f_cuda_and_hip_sources_are_parsed_and_their_kernels_enter() {
     assert!(g.contains("helper"), "{g}");
 }
 
+#[test]
+fn shape_b_sycl_kernel_lambdas_enter_and_tbb_lambdas_do_not() {
+    // A SYCL kernel is the lambda handed to `parallel_for`/`single_task`;
+    // TBB writes the same verb.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "norm.cpp",
+        "#include \"common.hpp\"\n\
+         static void norm_f32(const float* x, sycl::nd_item<3> it) { use(it.get_local_id(2)); }\n\
+         void norm_sycl(sycl::queue* q, const float* x) {\n\
+           q->submit([&](sycl::handler& cgh) {\n\
+             cgh.parallel_for(sycl::nd_range<3>(g, b), [=](sycl::nd_item<3> it) {\n\
+               norm_f32(x, it);\n\
+             });\n\
+           });\n\
+           q->single_task<class Init>([=]() { zero(x); });\n\
+         }\n",
+    );
+    write(
+        tmp.path(),
+        "tbb.cpp",
+        "#include <tbb/parallel_for.h>\n\
+         void scale(float* y) { tbb::parallel_for(0, 10, [&](int i) { touch(y, i); }); }\n\
+         void touch(float* y, int i) {}\n",
+    );
+    // A verb only a root-marking rule uses (`cpp-callbacks`' `call_once`)
+    // mints nothing: the lambda's call stays `ensure`'s.
+    write(
+        tmp.path(),
+        "once.cpp",
+        "#include <mutex>\n\
+         void init_tables() {}\n\
+         void ensure() { static std::once_flag f; std::call_once(f, [] { init_tables(); }); }\n",
+    );
+    // SYCL reached only through the file's own header, under an alias;
+    // a function object's `operator()` is the kernel it hands over.
+    write(
+        tmp.path(),
+        "common.hpp",
+        "#include <sycl/sycl.hpp>\nnamespace s = sycl;\n",
+    );
+    write(
+        tmp.path(),
+        "vec.cpp",
+        "#include \"common.hpp\"\n\
+         struct Fill { float* p; void operator()() const { p[0] = 1; } };\n\
+         void vec_add(s::queue& q, float* a) {\n\
+           q.submit([&](s::handler& cgh) {\n\
+             cgh.parallel_for<class VecAdd>(sycl::range<1>{8}, [=](s::id<1> i) { a[i] += 1; });\n\
+             cgh.single_task(Fill{a});\n\
+           });\n\
+         }\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(g.contains("lifecycle::sycl::handler_at_5"), "{g}");
+    assert!(g.contains("lifecycle::sycl::handler_at_9"), "{g}");
+    assert!(g.contains("lifecycle::sycl::Fill::operator()"), "{g}");
+    assert!(err.contains("sycl (lifecycle, 4 entries)"), "{err}");
+    // Neither the TBB lambda nor the `call_once` one is minted (line 2
+    // and line 3 of their files).
+    assert!(!g.contains("handler_at_2"), "{g}");
+    assert!(!g.contains("handler_at_3"), "{g}");
+    assert!(g.contains("scale"), "{g}");
+}
+
 // ---------------------------------------------------------------------
 // Coverage honesty — the most important test in the set
 // ---------------------------------------------------------------------

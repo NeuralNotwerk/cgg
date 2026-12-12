@@ -575,6 +575,69 @@ impl Detection {
             }
         }
 
+        // A C/C++ file reaches a library through its own headers
+        // (`#include "common.h"`, which includes `<sycl/sycl.hpp>`): for a
+        // rule whose registrars need file evidence, an include of the
+        // rule's `detect` path anywhere in the file's `#include "…"`
+        // closure is the file's evidence. Only files calling one of those
+        // verbs are followed, and only for those rules: a shared marker's
+        // rule (`hip`) keeps its own-file reading, since a portability
+        // header names every backend behind its `#if`s.
+        let gated: Vec<&FrameworkRule> = all
+            .iter()
+            .filter(|r| {
+                matches!(r.language.as_str(), "c" | "cpp")
+                    && !r.registrars.is_empty()
+                    && rules::registrars_need_file_evidence(&r.id, &r.language)
+            })
+            .collect();
+        if !gated.is_empty() {
+            let calls_verb = |f: &FileFacts, r: &FrameworkRule| {
+                f.language == r.language
+                    && !file_hits.contains(&(r.id.clone(), r.language.clone(), f.file))
+                    && f.references.iter().any(|x| {
+                        r.registrars
+                            .iter()
+                            .any(|v| v == &x.name || x.context.ends_with(v.as_str()))
+                    })
+            };
+            let want = |f: &FileFacts| gated.iter().any(|r| calls_verb(f, r));
+            let closures = crate::cross_file::c_include_closures(facts, &want);
+            if !closures.is_empty() {
+                let by_id: HashMap<FileId, &FileFacts> =
+                    facts.iter().map(|f| (f.file, f)).collect();
+                let names = |f: &FileFacts, r: &FrameworkRule| {
+                    f.imports.iter().any(|imp| {
+                        let raw = imp
+                            .path
+                            .trim()
+                            .trim_matches(|c| c == '"' || c == '<' || c == '>');
+                        r.detect.iter().any(|p| {
+                            raw == p.as_str()
+                                || raw
+                                    .strip_prefix(p.as_str())
+                                    .is_some_and(|rest| rest.starts_with('/'))
+                        })
+                    })
+                };
+                let mut found = Vec::new();
+                for (file, closure) in &closures {
+                    let Some(f) = by_id.get(file) else { continue };
+                    for r in &gated {
+                        if calls_verb(f, r)
+                            && closure
+                                .iter()
+                                .filter_map(|c| by_id.get(c))
+                                .any(|c| names(c, r))
+                        {
+                            found.push((r.id.clone(), r.language.clone(), *file));
+                        }
+                    }
+                }
+                file_hits.extend(found);
+            }
+        }
+
         // Files the walker classified but that produced no facts still
         // count toward per-language totals.
         for fr in graph.files.values() {
@@ -4256,8 +4319,10 @@ fn decode_string_target(s: &str, language: &str) -> Option<(Option<String>, Stri
         let owner = class.rsplit('\\').next().unwrap_or(class);
         return Some((Some(owner.to_string()), method.to_string()));
     }
+    // A C++ function object's call operator (`K::operator()`, a SYCL
+    // kernel functor handed to `single_task`) is a method too.
     if let Some((class, method)) = s.rsplit_once("::")
-        && is_identifierish(method)
+        && (is_identifierish(method) || method == "operator()")
     {
         let owner = class.rsplit('\\').next().unwrap_or(class);
         return Some((Some(owner.to_string()), method.to_string()));

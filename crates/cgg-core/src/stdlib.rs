@@ -975,6 +975,9 @@ static SQL: &str = include_str!("stdlib/sql.txt");
 /// QL: the primitive types, whose member predicates (`toString`,
 /// `length`, …) are built in, and the `QlBuiltins` module.
 static QL: &str = include_str!("stdlib/ql.txt");
+// GLSL 4.60 built-in functions (§8), with the Vulkan extensions' subgroup,
+// ray-tracing, mesh-shader and cooperative-matrix ones.
+static GLSL: &str = include_str!("stdlib/glsl.txt");
 
 fn parse(src: &str) -> HashSet<&str> {
     src.lines().filter(|l| !l.is_empty()).collect()
@@ -1007,6 +1010,7 @@ pub fn stdlib_names(lang: &str) -> Option<&'static HashSet<&'static str>> {
             ("scala", parse(SCALA)),
             ("hcl", parse(HCL)),
             ("zig", parse(ZIG)),
+            ("glsl", parse(GLSL)),
             ("groovy", parse(GROOVY)),
             ("julia", parse(JULIA)),
             ("perl", parse(PERL)),

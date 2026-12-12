@@ -101,6 +101,7 @@ declare -a ENTRIES=(
     "UVVM|vhdl-uvvm|vhdl|uvvm_util/src"
     "xv6|asm-xv6|asm|"
     "xv6 (c+asm)|asm-xv6|c,asm|"
+    "Vulkan/shaders/glsl|glsl-vulkan|glsl|shaders/glsl"
     "Carvera_Controller|kivy-carvera|kivy|."
     "codeql/shared/dataflow|ql-codeql|ql|shared/dataflow"
     "smithy/protocol-tests|smithy-protocol-tests|smithy|smithy-aws-protocol-tests/model"

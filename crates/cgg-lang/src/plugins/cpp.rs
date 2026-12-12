@@ -351,6 +351,7 @@ impl<'a> CppWalker<'a> {
                     let extra =
                         super::registrar::capture(&self.ctx, node, self.source, &context);
                     self.facts.references.extend(extra);
+                    self.extract_inline_handlers(node, &context);
                 }
                 self.walk_children(node);
                 return;
@@ -358,6 +359,93 @@ impl<'a> CppWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// A lambda handed to a registrar verb (`cgh.parallel_for(r, [=](…)
+    /// { … })`, `app.Get("/x", [](…) { … })`) is minted as its own
+    /// callable, `handler_at_<line>`, so the rule's entry has a node to
+    /// name. Its body's calls stay the enclosing function's, as every
+    /// plugin minting closures keeps them. Template arguments on the verb
+    /// (`parallel_for<class K>`) are not part of it.
+    fn extract_inline_handlers(&mut self, node: Node, context: &str) {
+        let verb = context.split('<').next().unwrap_or(context);
+        if !self
+            .ctx
+            .is_registrar_verb(super::registrar::last_segment(verb))
+        {
+            return;
+        }
+        if !evidence_admits(super::registrar::last_segment(verb), self.source) {
+            return;
+        }
+        // A function object handed over (`cgh.single_task(Kernel{acc})`):
+        // the runtime calls its `operator()`.
+        if let Some(args) = node.child_by_field_name("arguments") {
+            let mut c = args.walk();
+            for arg in args.named_children(&mut c) {
+                if arg.kind() != "compound_literal_expression" {
+                    continue;
+                }
+                let Some(ty) = arg.child_by_field_name("type") else {
+                    continue;
+                };
+                let ty = self.text(ty);
+                let ty = ty.split('<').next().unwrap_or(ty).trim();
+                if ty.is_empty()
+                    || !ty
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+                {
+                    continue;
+                }
+                // Recorded like PHP's `new C()` handed to a registrar
+                // (`C::__invoke`): a string target naming the method.
+                self.facts.references.push(cgg_core::RefRecord {
+                    name: format!("{ty}::operator()"),
+                    receiver_hint: cgg_core::STRING_REF_HINT.to_string(),
+                    site_line: arg.start_position().row as u32 + 1,
+                    site_byte: arg.start_byte() as u32,
+                    context: verb.trim().to_string(),
+
+                    ..Default::default()
+                });
+            }
+        }
+        let Some(route) = super::registrar::is_registration_shape(node, self.source)
+        else {
+            return;
+        };
+        for closure in super::registrar::inline_closures(node) {
+            if closure.kind() != "lambda_expression" {
+                continue;
+            }
+            let line = (closure.start_position().row as u32) + 1;
+            let simple = format!("handler_at_{line}");
+            self.facts.definitions.push(DefRecord {
+                simple_name: simple.clone(),
+                qualified_name: self.qualified_name(&simple),
+                variant: cgg_core::DefVariant::NamedClosure,
+                start_line: line,
+                end_line: (closure.end_position().row as u32) + 1,
+                start_byte: closure.start_byte() as u32,
+                end_byte: closure.end_byte() as u32,
+                signature_hint: super::extract_signature(self.text(closure)),
+                visibility: String::new(),
+                attributes: vec!["synthetic".to_string()],
+                has_body: true,
+                ..Default::default()
+            });
+            self.facts.references.push(cgg_core::RefRecord {
+                name: simple,
+                receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                site_line: line,
+                site_byte: closure.start_byte() as u32,
+                context: verb.trim().to_string(),
+                route: route.clone(),
+                name_arg: super::registrar::name_arg_of(node, self.source),
+                ..Default::default()
+            });
+        }
     }
 
     fn walk_children(&mut self, node: Node) {
@@ -2109,6 +2197,41 @@ fn line_range(n: Node) -> (u32, u32) {
         (n.start_position().row as u32) + 1,
         (n.end_position().row as u32) + 1,
     )
+}
+
+/// Whether a lambda handed to `verb` may be minted in a file of this
+/// text: some rule using the verb makes entry nodes, and a verb every
+/// C++ rule using it shares with other libraries
+/// (`rules::registrars_need_file_evidence`: SYCL's `parallel_for` is
+/// TBB's too) needs a token of one such rule's own evidence (a `detect`
+/// prefix, a `detect_calls` name) written in the file; minting a TBB
+/// lambda would move its calls onto a node nothing enters.
+fn evidence_admits(verb: &str, source: &[u8]) -> bool {
+    use cgg_core::frameworks::rules;
+    let users: Vec<&rules::RuleSpec> = rules::SPECS
+        .iter()
+        .filter(|r| r.language == "cpp" && r.registrars.contains(&verb))
+        .collect();
+    // A verb only root-marking rules use (`cpp-callbacks`: `call_once`,
+    // `qsort`) gets no entry node to name the closure, and minting it
+    // would only move its calls off the function that writes it.
+    if !users.is_empty() && users.iter().all(|r| !r.node) {
+        return false;
+    }
+    if users.is_empty()
+        || users
+            .iter()
+            .any(|r| !rules::registrars_need_file_evidence(r.id, r.language))
+    {
+        return true;
+    }
+    let text = String::from_utf8_lossy(source);
+    users.iter().any(|r| {
+        r.detect
+            .iter()
+            .chain(rules::detect_calls_for(r.id, r.language))
+            .any(|t| text.contains(t))
+    })
 }
 
 #[cfg(test)]

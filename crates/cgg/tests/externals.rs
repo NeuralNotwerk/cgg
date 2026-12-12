@@ -48,6 +48,10 @@ fn report(dir: &Path) -> serde_json::Value {
 /// Languages with no external-library concept cgg can read, and why.
 pub const EXTERNALS_NA: &[(&str, &str)] = &[
     (
+        "glsl",
+        "GLSL has no library mechanism: a shader's `#include` names files of its own tree, and every other call is a built-in function or type constructor of the shading language",
+    ),
+    (
         "graphql",
         "SDL has no import mechanism; a schema names only its own types",
     ),

@@ -214,6 +214,12 @@ pub enum KeyMatch {
     /// field compared ignoring case and `_` (a resolver is written
     /// `resolve_user_list`, `UserList` or `user_list` for `userList`).
     FieldName,
+    /// A file path: the server's (a shader's own path) ends with the
+    /// client's on segment boundaries (`compute/particle.comp` reaches
+    /// `…/shaders/glsl/compute/particle.comp`); a client file name with no
+    /// stage extension (`particle` of `particle.spv`) matches the server's
+    /// stem.
+    FilePath,
 }
 
 /// Protocols whose clients and servers meet on an emitter object rather
@@ -6187,6 +6193,67 @@ pub const SPECS: &[RuleSpec] = &[
         base_types: NONE,
         methods: NONE,
         string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // A GLSL shader's `main` is its stage's entry: the GPU runs it for
+    // each invocation of a dispatch or draw, under OpenGL or Vulkan alike.
+    // The host reaches it by loading the shader
+    // (`cgg_lang::bridges::shaders`, protocol `shader-load`).
+    RuleSpec {
+        id: "glsl-shader",
+        language: "glsl",
+        kind: TrustKind::Lifecycle,
+        detect: NONE,
+        detect_paths: &[
+            "*.glsl", "*.comp", "*.vert", "*.frag", "*.geom", "*.tesc", "*.tese",
+            "*.rgen", "*.rint", "*.rahit", "*.rchit", "*.rmiss", "*.rcall",
+        ],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: &["main"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // SYCL: a kernel is the lambda a command group hands
+    // `parallel_for`/`single_task` (`cgh.parallel_for(range, [=](…) {
+    // … })`, or the queue shortcut `q.parallel_for(…)`), minted as
+    // `handler_at_<line>`; its calls stay the submitting function's. The
+    // verbs are TBB's, Kokkos' and PPL's too, so they count only in files
+    // carrying SYCL evidence (`registrars_need_file_evidence`): an include
+    // of `sycl/…` or `CL/sycl.hpp` (in the file's `#include "…"` closure
+    // too), or a call of a work-item query most kernels make. A function
+    // object handed over (`cgh.single_task(K{acc})`) is a string target
+    // `K::operator()`, as PHP's `new C()` is `C::__invoke`.
+    RuleSpec {
+        id: "sycl",
+        language: "cpp",
+        kind: TrustKind::Lifecycle,
+        detect: &["sycl", "CL/sycl.hpp"],
+        detect_paths: NONE,
+        detect_calls: &[
+            "get_local_id",
+            "get_global_id",
+            "get_group_range",
+            "get_local_range",
+            "get_global_linear_id",
+            "get_local_linear_id",
+            "get_sub_group",
+            "malloc_device",
+            "malloc_shared",
+        ],
+        attributes: NONE,
+        registrars: &["parallel_for", "single_task", "parallel_for_work_group"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: true,
         node: true,
         gap: "",
         observer_types: NONE,
@@ -28291,7 +28358,10 @@ pub fn container_member_skipped(id: &str, language: &str, attribute: &str) -> bo
 /// the sketch's own `setup()`/`loop()`, and a class's `GPS::setup()` is
 /// not one, however the name reads.
 pub fn methods_are_free_functions(id: &str, language: &str) -> bool {
-    matches!((id, language), ("arduino", "c" | "cpp"))
+    matches!(
+        (id, language),
+        ("arduino", "c" | "cpp") | ("glsl-shader", "glsl")
+    )
 }
 
 /// Rules whose receiver-qualified registrars count only in a file that
@@ -28505,6 +28575,8 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             "mcp-go" | "mcp-go-hooks" | "mcp-go-sdk" | "mcp-go-sdk-middleware",
             "go"
         ) | ("starlette", "python")
+            // `parallel_for` is TBB's, Kokkos' and PPL's verb too.
+            | ("sycl", "cpp")
             // `x.Get("/x", h)` is every Go router's (and cache's) verb: a
             // Macaron route only in a file importing Macaron.
             | ("macaron", "go")

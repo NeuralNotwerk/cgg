@@ -19,6 +19,7 @@ pub mod erlang;
 pub mod fortran;
 pub mod fsharp;
 mod generated;
+pub mod glsl;
 pub mod go;
 pub mod graphql;
 pub mod groovy;
@@ -273,6 +274,7 @@ pub fn register_all(reg: &mut PluginRegistry) {
     reg.register(Box::new(kotlin::KotlinPlugin));
     reg.register(Box::new(c::CPlugin));
     reg.register(Box::new(cpp::CppPlugin));
+    reg.register(Box::new(glsl::GlslPlugin));
     reg.register(Box::new(csharp::CSharpPlugin));
     reg.register(Box::new(bash::BashPlugin));
     reg.register(Box::new(ruby::RubyPlugin));

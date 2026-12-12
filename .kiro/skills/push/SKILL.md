@@ -105,7 +105,7 @@ git log --oneline -- crates/cgg-core/src/stdlib/   # which stdlib lists got clea
 rg -ni 'watch|daemon|notify' crates/cgg/src/cli.rs  # watch mode landed yet?
 
 # The calls read `reg.register(...)`; a `plugin.register` grep returns 0.
-grep -c 'register(' crates/cgg-lang/src/plugins.rs  # 49 languages
+grep -c 'register(' crates/cgg-lang/src/plugins.rs  # 50 languages
 ```
 
 ## 3. Neurosymbolic validation of ALL README claims (mandatory gate)

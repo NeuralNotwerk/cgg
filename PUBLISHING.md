@@ -300,7 +300,7 @@ does not exist yet.
 **104 MB**, essentially all of it `cgg/_cgg.abi3.so` at 103.9 MB. PyPI's
 limit applies to the uploaded file, which is the 10.1 MB one, and the
 default cap is 100 MiB — so there is an order of magnitude of headroom, but
-the grammars (49 languages now) are what fill it. Add more carefully.
+the grammars (50 languages now) are what fill it. Add more carefully.
 
 ---
 

@@ -2234,8 +2234,13 @@ pub fn resolve(
                             .or_default()
                             .push(full);
                     }
-                    "include" if cgg_core::same_family(&lang, "c") || lang == "ql" => {
+                    "include"
+                        if cgg_core::same_family(&lang, "c")
+                            || lang == "ql"
+                            || lang == "glsl" =>
+                    {
                         // C family: `#include "helpers.h"` / `#import "Foo.h"`
+                        // (GLSL's `GL_GOOGLE_include_directive` the same way)
                         // — all definitions from the included file become
                         // available in this TU. We resolve the path relative
                         // to the current file and transitively chase includes
