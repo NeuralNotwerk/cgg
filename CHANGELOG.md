@@ -8,6 +8,15 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [Unreleased]
+
+### Compatibility
+
+- The default C graph adds medium-confidence edges from macro invocations
+  to functions called by bare name in the replacement text. The existing
+  edges to the macro remain. Conditional macro definitions, token pasting,
+  nested expansion, and indirect calls are not inferred.
+
 ## [0.18.0] - 2026-12-12
 
 ### Added

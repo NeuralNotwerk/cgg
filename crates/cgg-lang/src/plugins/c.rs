@@ -10,7 +10,10 @@
 
 use std::path::Path;
 
-use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use cgg_core::{
+    DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, facts::CMacroDirective,
+    ids::FileId,
+};
 use tree_sitter::{Node, Tree};
 
 use crate::LanguagePlugin;
@@ -161,6 +164,13 @@ impl<'a> CWalker<'a> {
                 // to FOO resolve intra-file rather than being tagged
                 // unresolved.
                 self.record_macro_def(node);
+                return;
+            }
+            "preproc_def" | "preproc_call" => {
+                if let Some(d) = super::c_macro::non_function_directive(node, self.source)
+                {
+                    self.facts.c_macro_directives.push(d);
+                }
                 return;
             }
             "preproc_include" => {
@@ -355,7 +365,7 @@ impl<'a> CWalker<'a> {
             attributes: vec!["macro".to_string()],
             ..Default::default()
         });
-        if let Some(m) = super::c_macro::record_fn_macro(node, self.source) {
+        if let Some(m) = super::c_macro::record_fn_macro(node, self.source, true) {
             self.facts.fn_macros.push(m);
         }
     }
@@ -370,6 +380,11 @@ impl<'a> CWalker<'a> {
             let raw = self.text(path_node);
             let path = raw.trim_matches('"').to_string();
             if !path.is_empty() {
+                if super::c_macro::conditional(node, self.source) {
+                    self.facts.c_macro_directives.push(
+                        CMacroDirective::ConditionalInclude(node.start_byte() as u32),
+                    );
+                }
                 self.facts.imports.push(ImportRecord {
                     scope: None,
                     kind: "include".into(),

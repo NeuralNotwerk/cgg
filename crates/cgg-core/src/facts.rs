@@ -857,6 +857,14 @@ pub struct FileFacts {
     /// [`Self::fn_macros`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macro_invocations: Vec<MacroInvocation>,
+    /// Directives that limit C macro-body call extraction. Cleared before
+    /// resolution together with the function-like macro definitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub c_macro_directives: Vec<CMacroDirective>,
+    /// Literal replacement calls, resolved in the invocation's scope. Kept
+    /// separate so other passes do not treat them as ordinary source sites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub c_macro_body_refs: Vec<RefRecord>,
 }
 
 /// A function-like preprocessor macro (see [`FileFacts::fn_macros`]).
@@ -867,10 +875,27 @@ pub struct FnMacro {
     /// GNU named variadic `args...` is `args`.
     pub params: Vec<String>,
     pub variadic: bool,
-    /// The replacement text, line continuations removed. Kept only when it
-    /// contains a `{` (it could define a function); empty otherwise.
+    /// The replacement text. C retains expression bodies too; item-position
+    /// expansion still requires a `{`.
     pub body: String,
     pub start_byte: u32,
+    /// Under a configuration branch other than a conventional include guard.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conditional: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CMacroDirective {
+    Object {
+        name: String,
+        byte: u32,
+    },
+    Undef {
+        name: String,
+        byte: u32,
+        conditional: bool,
+    },
+    ConditionalInclude(u32),
 }
 
 /// A call-shaped invocation at item position (see
@@ -1296,6 +1321,8 @@ impl FileFacts {
             closure_args: Vec::new(),
             fn_macros: Vec::new(),
             macro_invocations: Vec::new(),
+            c_macro_directives: Vec::new(),
+            c_macro_body_refs: Vec::new(),
         }
     }
 

@@ -2447,8 +2447,11 @@ know](#adding-a-framework-cgg-does-not-know).
   function-defining macros of test and extension frameworks (`PHP_METHOD`,
   `BPF_*`, `ZTEST`, Criterion, Unity, `TEST_CASE`) name the function they
   define, and class-body macros (`Q_OBJECT`, `GENERATED_BODY()`,
-  `UFUNCTION(…)`) are rewritten same-length before parsing; nothing else is preprocessed,
-  and calls written inside an unexpanded macro body are not recorded
+  `UFUNCTION(…)`) are rewritten same-length before parsing. For C, bare
+  function calls spelled in an unambiguous function-like macro body are
+  resolved in the caller's scope and reported at the macro invocation,
+  alongside the edge to the macro. This does not evaluate `#if`, expand
+  nested macros, or resolve calls through macro parameters or fields.
 - Type inference is partial — handles parameters, constructors, return types,
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
