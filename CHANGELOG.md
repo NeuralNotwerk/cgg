@@ -12,7 +12,18 @@ says what changed under *Compatibility*.
 
 ### Changed
 
-- **Groovy grammar is a crates.io dependency again.** `crates/cgg-lang/vendor/groovy` (upstream main at `b5ddef0`) is removed; the plugin uses `dekobon-tree-sitter-groovy` 0.8.0, the first release containing upstream PR #132.
+- **Groovy grammar is a crates.io dependency again.**
+  `crates/cgg-lang/vendor/groovy` (upstream main at `b5ddef0`) is
+  removed; the plugin uses `dekobon-tree-sitter-groovy` 0.8.0, the first
+  release containing upstream PR #132, and so every fix cgg had vendored
+  ahead of a release. 0.8.0 also carries three later upstream fixes
+  (#145 the declaration after `final` in a typed local, #146 a closure
+  cast's fork ending at its `)` and first `.`, #148 `record`, `trait` and
+  `sealed` as a declaration's type). Over the 36 corpus repositories with
+  Groovy or Gradle files (`groovy-gradle`, the Grails apps and the Hubitat
+  drivers among them) the graph, unresolved sites and dead-code findings
+  are identical to 0.18.0's; `groovy_next.rs` still pins the shapes the
+  vendored grammar fixed.
 
 ## [0.18.0] - 2026-12-12
 
