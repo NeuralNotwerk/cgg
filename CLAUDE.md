@@ -184,6 +184,14 @@ before anyone noticed, and the *released* binary hangs on it too.
 
 Measure, never estimate. `scripts/perf-compare.sh` does paired A/B against a baseline ref (the CHANGELOG `### Performance` block), and `scripts/release.sh` runs the paired corpus comparison `scripts/compare-release.py` against its `--baseline`; published numbers are taken at `--jobs 1`. A cautionary example is in the tree: 0.6.x was reported as a "+4–6.8% corpus-wide regression" against 0.5.0 on the strength of a 9-repo sample. Re-measured across 29 repositories it is **not** corpus-wide — median per-repo delta +0.0%, total +2.7%, 10 of 29 faster — and the effect traces to one repository (`c-jq`) whose file-size skew defeats the work split. See the `### Performance` blocks in CHANGELOG.md for the full numbers.
 
+**More work versus unintended cost.** A slowdown that pays for more output is expected; one that buys nothing is a bug. Tell them apart before judging a number against the runway, and judge over the full corpus, never a few repos. Three measurements separate them:
+
+- **A control.** Time the same run with the new behaviour off, which is the flag-off pass of `flag-cost.py` for an opt-in flag. Both binaries do the same work there, so the spread of that delta is the noise floor, and a shifted total is a default-path cost that needs its own explanation.
+- **The delta.** The change in cost with the behaviour on.
+- **The output.** The size of what the behaviour produced: report bytes and sites for `--externals`, edges and entries for `graph-ab.py`.
+
+Time that grew where the output grew, in repos and languages the change targets, is the change doing its job. Accept it if the corpus total stays reasonable. Time that grew where the output did not, or in languages the change does not touch, is the kind to chase. For an opt-in flag, `python3 scripts/flag-cost-diff.py OLD.json NEW.json` makes this split from two `flag-cost.py` results: it prints the control, the overhead change, the overhead change split by whether the report grew, and the result by language. It names the repos that got slower than their noise band without producing more output.
+
 ## Pre-commit hook behavior
 
 `.githooks/pre-commit` (installed via `scripts/install-hooks.sh`, which sets `core.hooksPath`) runs, in order:

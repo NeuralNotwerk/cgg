@@ -408,10 +408,9 @@ first touch.
   `OVERLOAD_ARITY_LANGS`; Perl, Fortran, R, Bash, PowerShell, Solidity, Nix,
   Starlark and CMake record no value references outside registrar arguments.
 
-### Found by a downstream library consumer (2026-12-14, against `f884076b`)
+### `cgg::analyze` as a library: externals gaps (2026-12-14, against `f884076b`)
 
-A downstream tool drives `cgg::analyze` as a library to find frameworks that leave
-edges out and to label taint sources and sinks. Repro fixture: a file
+Found by calling `cgg::analyze` as a library. Repro fixture: a file
 `app/server.py` (not under `tests/`) holding `import subprocess, fancyfw`
 on two lines, `hub = fancyfw.Hub()`, `@hub.expose("/run") def run_job(p):
 return subprocess.run(p["cmd"], shell=True)`, `def on_tick(e): return e`
@@ -421,7 +420,7 @@ Scope for every item below: cgg stays offline, deterministic and fast, and
 infers nothing. Each item reports what the tree already shows (imports,
 declared and propagated types, value references, test roles); none adds a
 model, a guess or a per-framework knowledge base, and none names a
-downstream concept (taint, sources, sinks) in cgg. The default graph, the
+concept that belongs to a caller's own analysis. The default graph, the
 default output size and the default run time must not change: new data is
 computed only inside a pass that already runs (`--externals`,
 `--dead-code`) or behind a new opt-in, and `scripts/flag-cost.py` /
@@ -1350,6 +1349,31 @@ computed only inside a pass that already runs (`--externals`,
   observers, OTP `cli`.
 
 ### Groovy
+
+- **Grammar gaps still open upstream at `dekobon-tree-sitter-groovy` 0.8.0.**
+  These were probed through cgg on 2026-12-14; none of them changed the
+  36-repo A/B, because the vendored grammar had them too.
+  - **Misread kind (#91).** A method written with modifiers and no return
+    type (`public m()`, `private static n()`) is extracted as a
+    **constructor**. Calls to it still bind, but the callable's kind is
+    wrong, and anything keyed on constructors (dead-code roots,
+    construction edges, `kind` in JSON) reads it wrong. A rough grep finds
+    about 590 such lines in 342 of the 11,385 corpus `.groovy`/`.gradle`
+    files.
+  - **Error trees without loss in the probes.** `for (int i, x in xs)`
+    (#125) and parameter modifiers in another order, `def String b` or
+    untyped varargs (#98) give an error tree, but the probe's callables
+    and edges survived. That has not been checked in larger files.
+  - **Upstream gaps with no effect seen in the probes.** #130 (`@Field
+    static final`), #96, #97, #99, #93, #123/#124 (Groovy 6 `val`,
+    `async`, `yield return`) and #147. Finding 4.2 (`Type` and `name = 1`
+    on separate lines) also left the callables intact.
+  - **Not relevant to cgg.** #142/#143 (an incremental reparse differs
+    from a fresh parse): cgg always parses fresh. #74 (modifier-led
+    members parse 2–4× slower) costs time but changes no output.
+
+  Fix upstream first, then bump the crate. Re-run the Groovy graph-ab, and
+  check that `kind` changes on #91's forms.
 
 - **Jenkins shared-library steps.** Root `vars/<name>.groovy` `def call(…)`
   behind a path gate (so `template/` `call` stays out); app-saplib-jenkins has
