@@ -330,5 +330,8 @@ fn a_minified_file_records_no_handoffs() {
     body.push('\n');
     write(tmp.path(), "src/a.min.js", &body);
     let doc = report(tmp.path());
-    assert!(library(&doc, "fancyfw").get("handoffs").is_none(), "{doc:#}");
+    assert!(
+        library(&doc, "fancyfw").get("handoffs").is_none(),
+        "{doc:#}"
+    );
 }

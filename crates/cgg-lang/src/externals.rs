@@ -343,7 +343,7 @@ pub fn extract(
             continue;
         }
         if handoffs && is_call(k) {
-            callback_args(n, src, callables, &mut out);
+            callback_args(n, src, language, callables, &mut out);
         }
         if !mentions_api || !is_call(k) {
             continue;
@@ -443,6 +443,7 @@ pub fn extract(
 fn callback_args(
     call: Node,
     src: &[u8],
+    language: &str,
     callables: &std::collections::HashSet<&str>,
     out: &mut Vec<ExternalUse>,
 ) {
@@ -483,7 +484,7 @@ fn callback_args(
             }
             _ => a,
         };
-        if let Some(t) = passed_name(a, src)
+        if let Some(t) = passed_name(a, src, language)
             && callables.contains(t)
             && !passed.contains(&t)
         {
@@ -516,16 +517,22 @@ fn callback_args(
 }
 
 /// The function name an argument hands over, when it names one: a bare
-/// name (`f`), a member of the object itself (`self.m`, `this.m`), a
-/// method reference (`this::m`, `T::m`, Kotlin `::f`), an address
-/// (`&f`, `&T::m`), or any of these bound (`f.bind(x)`, `this.m.bind(this)`).
-/// A member through any other receiver is not read: which callable it
-/// names is not in the file.
-fn passed_name<'s>(a: Node, src: &'s [u8]) -> Option<&'s str> {
+/// name (`f`), a member of the object itself (`self.m`, `this.m`, C#
+/// `this.M`, Swift `self.m`, Scala `this.m`), a method reference
+/// (`this::m`, `T::m`, Kotlin `::f`), an address (`&f`, `&T::m`), any of
+/// these bound (`f.bind(x)`, `this.m.bind(this)`), a Go method value
+/// through the enclosing method's receiver (`s.m`), a Scala method value
+/// (`m _`), Ruby `method(:m)` (and `&method(:m)`), and PHP callables
+/// (`'f'`, `[$this, 'm']`, `[self::class, 'm']`, `f(...)`,
+/// `$this->m(...)`). A member through any other receiver is not read:
+/// which callable it names is not in the file.
+fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<&'s str> {
     let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).ok();
     let is_self = |n: Node| {
-        matches!(n.kind(), "this" | "self" | "this_expression")
-            || (n.kind() == "identifier" && matches!(text(n), Some("self" | "this")))
+        matches!(
+            n.kind(),
+            "this" | "self" | "this_expression" | "self_expression"
+        ) || (n.kind() == "identifier" && matches!(text(n), Some("self" | "this")))
     };
     match a.kind() {
         "identifier" | "simple_identifier" => text(a),
@@ -550,7 +557,10 @@ fn passed_name<'s>(a: Node, src: &'s [u8]) -> Option<&'s str> {
             let obj = a.named_child(0)?;
             let suffix = last_named(a)?;
             let colons = suffix.child(0).is_some_and(|c| c.kind() == "::");
-            if is_self(obj) && colons {
+            // Swift `self.m`: a `.` suffix through `self`. A Kotlin
+            // `this.m` is a property read; only `this::m` names a method.
+            let swift_self = obj.kind() == "self_expression";
+            if is_self(obj) && (colons || swift_self) {
                 last_named(suffix).and_then(text)
             } else {
                 None
@@ -576,10 +586,164 @@ fn passed_name<'s>(a: Node, src: &'s [u8]) -> Option<&'s str> {
             {
                 return None;
             }
-            passed_name(f.child_by_field_name("object")?, src)
+            passed_name(f.child_by_field_name("object")?, src, language)
+        }
+        // C# `this.M` (a method group through the object itself).
+        "member_access_expression" => {
+            let obj = a.child_by_field_name("expression")?;
+            if is_self(obj) {
+                a.child_by_field_name("name").and_then(text)
+            } else {
+                None
+            }
+        }
+        // Scala `this.m`. Rust's `self.m` is a field read (its `self` is
+        // a `self` node, never an identifier), and C's field has no value.
+        "field_expression" if language == "scala" => {
+            let obj = a.child_by_field_name("value")?;
+            if obj.kind() == "identifier" && text(obj) == Some("this") {
+                a.child_by_field_name("field").and_then(text)
+            } else {
+                None
+            }
+        }
+        // Scala `m _`: eta-expansion of a method.
+        "postfix_expression" if language == "scala" => {
+            let name = a.named_child(0)?;
+            let last = last_named(a)?;
+            (name.kind() == "identifier"
+                && last.id() != name.id()
+                && text(last) == Some("_"))
+            .then(|| text(name))
+            .flatten()
+        }
+        // Go `s.m` where `s` is the enclosing method's receiver.
+        "selector_expression" if language == "go" => {
+            let obj = a.child_by_field_name("operand")?;
+            if obj.kind() != "identifier" {
+                return None;
+            }
+            let mut p = a.parent();
+            while let Some(n) = p {
+                if n.kind() == "method_declaration" {
+                    break;
+                }
+                p = n.parent();
+            }
+            let recv = p?.child_by_field_name("receiver")?;
+            let mut c = recv.walk();
+            let decl = recv
+                .named_children(&mut c)
+                .find(|n| n.kind() == "parameter_declaration")?;
+            let name = decl.child_by_field_name("name")?;
+            if text(name) == text(obj) {
+                a.child_by_field_name("field").and_then(text)
+            } else {
+                None
+            }
+        }
+        // Ruby `&method(:m)`.
+        "block_argument" if language == "ruby" => {
+            passed_name(a.named_child(0)?, src, language)
+        }
+        // Ruby `method(:m)`, `self.method(:m)`, `instance_method(:m)`.
+        "call" if language == "ruby" => {
+            let m = a.child_by_field_name("method").and_then(text)?;
+            if !cgg_core::stdlib::RUBY_METHOD_NAMING_CALLS
+                .iter()
+                .any(|(n, i)| *n == m && *i == 0)
+            {
+                return None;
+            }
+            if let Some(r) = a.child_by_field_name("receiver")
+                && !is_self(r)
+            {
+                return None;
+            }
+            let args = a.child_by_field_name("arguments")?;
+            let sym = args.named_child(0)?;
+            if sym.kind() != "simple_symbol" {
+                return None;
+            }
+            text(sym).map(|t| t.trim_start_matches(':'))
+        }
+        // PHP `'f'`: a function named by a string.
+        "string" | "encapsed_string" if language == "php" => php_string(a, src),
+        // PHP `[$this, 'm']`, `[self::class, 'm']`, `[static::class, 'm']`.
+        "array_creation_expression" if language == "php" => {
+            let mut c = a.walk();
+            let els: Vec<Node> = a
+                .named_children(&mut c)
+                .filter(|n| n.kind() == "array_element_initializer")
+                .collect();
+            let [obj, name] = els.as_slice() else {
+                return None;
+            };
+            let obj = obj.named_child(0)?;
+            let own = match obj.kind() {
+                "variable_name" => text(obj) == Some("$this"),
+                "class_constant_access_expression" => {
+                    matches!(text(obj), Some("self::class" | "static::class"))
+                }
+                _ => false,
+            };
+            if !own {
+                return None;
+            }
+            php_string(name.named_child(0)?, src)
+        }
+        // PHP first-class callables `f(...)`, `$this->m(...)`, `self::m(...)`.
+        "function_call_expression"
+        | "member_call_expression"
+        | "scoped_call_expression"
+            if language == "php" =>
+        {
+            let args = a.child_by_field_name("arguments")?;
+            let mut c = args.walk();
+            let placeholder = args
+                .named_children(&mut c)
+                .any(|n| n.kind() == "variadic_placeholder");
+            if !placeholder {
+                return None;
+            }
+            match a.kind() {
+                "function_call_expression" => {
+                    let f = a.child_by_field_name("function")?;
+                    (f.kind() == "name").then(|| text(f)).flatten()
+                }
+                "member_call_expression" => {
+                    let obj = a.child_by_field_name("object")?;
+                    if text(obj) != Some("$this") {
+                        return None;
+                    }
+                    a.child_by_field_name("name").and_then(text)
+                }
+                _ => {
+                    let scope = a.child_by_field_name("scope").and_then(text)?;
+                    if !matches!(scope, "self" | "static") {
+                        return None;
+                    }
+                    a.child_by_field_name("name").and_then(text)
+                }
+            }
         }
         _ => None,
     }
+}
+
+/// The text of a PHP string literal with no interpolation.
+fn php_string<'s>(n: Node, src: &'s [u8]) -> Option<&'s str> {
+    if !matches!(n.kind(), "string" | "encapsed_string") {
+        return None;
+    }
+    let mut c = n.walk();
+    let parts: Vec<Node> = n.named_children(&mut c).collect();
+    let [content] = parts.as_slice() else {
+        return None;
+    };
+    (content.kind() == "string_content")
+        .then(|| std::str::from_utf8(&src[content.byte_range()]).ok())
+        .flatten()
 }
 
 fn last_named(n: Node) -> Option<Node> {
@@ -1208,6 +1372,76 @@ mod tests {
                 ("g".to_string(), "register".to_string()),
                 ("g".to_string(), "register".to_string())
             ]
+        );
+        let pairs = |v: &[&str], sym: &str| -> Vec<(String, String)> {
+            v.iter().map(|n| (n.to_string(), sym.to_string())).collect()
+        };
+        // C# method groups, bare and through `this`; never another object's.
+        assert_eq!(
+            run(
+                "csharp",
+                "class A { void F() { hub.Register(H); hub.Register(this.G); hub.Register(o.H); } }\n",
+                &["H", "G"]
+            ),
+            pairs(&["H", "G"], "Register")
+        );
+        // Go: a bare function and a method value through the receiver.
+        assert_eq!(
+            run(
+                "go",
+                "package a\nfunc (s *S) run() { hub.Register(s.h); hub.Register(top); hub.Register(o.h) }\n",
+                &["h", "top"]
+            ),
+            pairs(&["h", "top"], "Register")
+        );
+        assert_eq!(
+            run(
+                "swift",
+                "class A { func f() { hub.register(h); hub.register(self.g); hub.register(cb: h); hub.register(o.h) } }\n",
+                &["h", "g"]
+            ),
+            pairs(&["h", "g", "h"], "register")
+        );
+        assert_eq!(
+            run(
+                "dart",
+                "class A { void f() { hub.register(h); hub.register(this.g); hub.register(cb: h); hub.register(o.h); } }\n",
+                &["h", "g"]
+            ),
+            pairs(&["h", "g", "h"], "register")
+        );
+        assert_eq!(
+            run(
+                "scala",
+                "class A { def f(): Unit = { hub.register(h); hub.register(this.g); hub.register(h _); hub.register(o.h) } }\n",
+                &["h", "g"]
+            ),
+            pairs(&["h", "g", "h"], "register")
+        );
+        assert_eq!(
+            run(
+                "ruby",
+                "class A\n  def f\n    hub.register(method(:h))\n    hub.register(&method(:g))\n    hub.register(o.method(:h))\n  end\nend\n",
+                &["h", "g"]
+            ),
+            pairs(&["h", "g"], "register")
+        );
+        assert_eq!(
+            run(
+                "php",
+                "<?php class A { function f() { $hub->register([$this, 'h']); $hub->register('top'); $hub->register($this->g(...)); $hub->register([self::class, 'g']); $hub->register([$o, 'h']); $hub->register(\"x $h\"); } }\n",
+                &["h", "g", "top"]
+            ),
+            pairs(&["h", "top", "g", "g"], "register")
+        );
+        // Rust's `self.h` is a field read, not a method handed over.
+        assert!(
+            run(
+                "rust",
+                "impl A { fn f(&self) { hub.register(self.h); } }\n",
+                &["h"]
+            )
+            .is_empty()
         );
         assert_eq!(
             run("cpp", "void f() { reg(&h); reg(&A::g); }\n", &["h", "g"]),

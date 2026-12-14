@@ -32,10 +32,14 @@ says what changed under *Compatibility*.
   under that library as `handoffs` (`callable`, `qualified_name`,
   `symbol`, `path`, `line`) in `cgg.externals.v1`, and as `handed` lines
   in the text report. Read: a bare or keyword-valued name, `self.m` /
-  `this.m`, Java and Kotlin method references (`this::m`, `T::m`,
-  `::f`), C/C++ `&f` / `&T::m`, and JS/TS `f.bind(x)`. A name several
-  definitions of the file share is not listed, and a minified file (a line
-  over 2,000 bytes) lists none.
+  `this.m` (C# `this.M`, Swift `self.m`, Scala `this.m` too), Java and
+  Kotlin method references (`this::m`, `T::m`, `::f`), C/C++ `&f` /
+  `&T::m`, JS/TS `f.bind(x)`, a Go method value through the enclosing
+  method's receiver (`s.m`), Scala `m _`, Ruby `method(:m)` /
+  `&method(:m)`, and PHP `'f'`, `[$this, 'm']`, `[self::class, 'm']`,
+  `f(...)` and `$this->m(...)`. A member through another object is not
+  read, a name several definitions of the file share is not listed, and a
+  minified file (a line over 2,000 bytes) lists none.
 - **A library whose decorators sit on unentered callables is "seen, no
   rules"** (`--externals` only). A decorator or annotation whose head the
   file's imports, or a type propagated from a construction written through
