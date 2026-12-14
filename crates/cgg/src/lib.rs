@@ -792,11 +792,20 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // in a side channel no resolver reads.
                         if ctx.externals {
                             let _s = cgg_core::profile::span("parse::externals");
-                            let callables: std::collections::HashSet<&str> = f
-                                .definitions
-                                .iter()
-                                .map(|d| d.simple_name.as_str())
-                                .collect();
+                            // No hand-offs in a minified file: every name
+                            // is a letter or two, so they would name
+                            // anything (value references skip them too).
+                            let callables: std::collections::HashSet<&str> =
+                                if cgg_lang::longest_line_bytes(&bytes)
+                                    <= MINIFIED_LINE_BYTES
+                                {
+                                    f.definitions
+                                        .iter()
+                                        .map(|d| d.simple_name.as_str())
+                                        .collect()
+                                } else {
+                                    std::collections::HashSet::new()
+                                };
                             let mut uses = cgg_lang::externals::extract(
                                 &f.language,
                                 &out.tree,

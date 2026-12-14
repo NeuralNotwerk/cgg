@@ -316,3 +316,19 @@ fn a_module_level_construction_types_its_calls_and_handoffs() {
     let handoffs = lib["handoffs"].as_array().unwrap();
     assert_eq!(handoffs[0]["qualified_name"], "A.h");
 }
+
+#[test]
+fn a_minified_file_records_no_handoffs() {
+    // Every name in a minified bundle is a letter or two, and the whole
+    // file is one line: hand-offs there would name anything, and matching
+    // them by line was quadratic.
+    let tmp = TempDir::new().unwrap();
+    let mut body = String::from("import { on } from 'fancyfw';function h(e){return e}");
+    while body.len() <= 2_100 {
+        body.push_str("function g(x){return on('x',h)}");
+    }
+    body.push('\n');
+    write(tmp.path(), "src/a.min.js", &body);
+    let doc = report(tmp.path());
+    assert!(library(&doc, "fancyfw").get("handoffs").is_none(), "{doc:#}");
+}

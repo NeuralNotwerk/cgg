@@ -34,7 +34,8 @@ says what changed under *Compatibility*.
   in the text report. Read: a bare or keyword-valued name, `self.m` /
   `this.m`, Java and Kotlin method references (`this::m`, `T::m`,
   `::f`), C/C++ `&f` / `&T::m`, and JS/TS `f.bind(x)`. A name several
-  definitions of the file share is not listed.
+  definitions of the file share is not listed, and a minified file (a line
+  over 2,000 bytes) lists none.
 - **A library whose decorators sit on unentered callables is "seen, no
   rules"** (`--externals` only). A decorator or annotation whose head the
   file's imports, or a type propagated from a construction written through
@@ -55,13 +56,12 @@ says what changed under *Compatibility*.
   differs from `start_*`, so an undecorated callable's JSON is unchanged.
   `start_*` does not move. `CallableNode` grows from 216 to 224 bytes (one
   boxed optional).
-- **Language markers are classified**
-  (`cgg_core::stdlib::is_language_marker`; Python
-  `Callable.language_markers`; Node exposes no attributes): the attributes that are the language's own
-  built-in markers (`@Override`, `@Deprecated`, `@staticmethod`,
-  `@property`, `@dataclass`, `#[derive]`, `#[cfg]`, `#[\Override]`,
-  `[[nodiscard]]`, `override`, …), never a framework's. Not written to
-  `-t json`.
+- **Language markers are classified** (`cgg_core::stdlib::is_language_marker`;
+  Python `Callable.language_markers`; Node exposes no attributes): the
+  attributes that are the language's own built-in markers (`@Override`,
+  `@Deprecated`, `@staticmethod`, `@property`, `@dataclass`, `#[derive]`,
+  `#[cfg]`, `#[\Override]`, `[[nodiscard]]`, `override`, …), never a
+  framework's. Not written to `-t json`.
 
 ### Fixed
 
