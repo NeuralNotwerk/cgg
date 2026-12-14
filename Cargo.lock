@@ -224,6 +224,7 @@ dependencies = [
  "anyhow",
  "cc",
  "cgg-core",
+ "dekobon-tree-sitter-groovy",
  "insta",
  "regex",
  "serde",
@@ -470,6 +471,16 @@ name = "ctor"
 version = "1.0.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "914a755b7c2d4af2bdcff7ce1739e2db9a1b81a9b07123d8015786ae03c0980d"
+
+[[package]]
+name = "dekobon-tree-sitter-groovy"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dbb86ad64782b56bb9f3b28db97ae60f70068f23ac70989571bc443611067af7"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
 
 [[package]]
 name = "difflib"

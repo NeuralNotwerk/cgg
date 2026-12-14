@@ -102,7 +102,7 @@ cd cgg && cargo build --release -p cgg
 
 Same as crates.io plus `git`. A shallow clone of v0.17.0 is about 8 MB of
 git objects (77 MB checked out); most grammars come from crates.io, and the
-Smithy, Kivy, Groovy, Lean 4, QL and procedural-SQL grammars are vendored.
+Smithy, Kivy, Lean 4, QL and procedural-SQL grammars are vendored.
 
 Use `-p cgg`, not a bare `cargo build`: the workspace root is a virtual
 manifest, and building everything also builds the Python, C and Node

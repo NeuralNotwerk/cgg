@@ -133,6 +133,8 @@ tree-sitter-graphql     = "0.1"
 # OpenAPI/Swagger and AsyncAPI structured-document plugins.
 tree-sitter-yaml        = "0.7"
 tree-sitter-sfapex      = "3.0.2"
+# Groovy grammar (dekobon/tree-sitter-groovy); 0.8.0 is the first release with PR #132.
+dekobon-tree-sitter-groovy = "0.8.0"
 # Raw LanguageFn binding for the vendored Smithy grammar (see cgg-lang/build.rs).
 tree-sitter-language    = "0.1"
 # Compiles the vendored Smithy parser.c in cgg-lang/build.rs.

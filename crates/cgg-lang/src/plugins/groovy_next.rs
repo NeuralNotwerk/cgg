@@ -1,4 +1,4 @@
-//! The vendored dekobon/tree-sitter-groovy grammar (`vendor/groovy`) the
+//! The `dekobon-tree-sitter-groovy` grammar crate the
 //! Groovy plugin parses with (issue #11). These tests pin what it was
 //! vendored for: every Groovy shape the `tree-sitter-groovy` crate rejected,
 //! and the gaps found in the dekobon grammar itself, parse without an

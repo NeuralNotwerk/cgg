@@ -8,6 +8,12 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [Unreleased]
+
+### Changed
+
+- **Groovy grammar is a crates.io dependency again.** `crates/cgg-lang/vendor/groovy` (upstream main at `b5ddef0`) is removed; the plugin uses `dekobon-tree-sitter-groovy` 0.8.0, the first release containing upstream PR #132.
+
 ## [0.18.0] - 2026-12-12
 
 ### Added

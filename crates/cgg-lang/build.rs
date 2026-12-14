@@ -10,10 +10,6 @@
 //!   directly and conflicts with the workspace runtime; vendor `parser.c`
 //!   + `scanner.c` (see `vendor/lean4/PROVENANCE.md`).
 //!
-//! * Groovy: the dekobon/tree-sitter-groovy grammar, upstream main (PR #132 merged, unreleased)
-//!   with fixes not yet released upstream; its C symbols are renamed to
-//!   `tree_sitter_groovy_dekobon*` (see `vendor/groovy/PROVENANCE.md`).
-//!
 //! * QL (CodeQL): `tree-sitter/tree-sitter-ql` at `d9d6c85`; crates.io
 //!   stopped at 0.23.1, which rejects `overlay[...]` annotations and a
 //!   bare `module;` (see `vendor/ql/PROVENANCE.md`).
@@ -62,6 +58,5 @@ fn main() {
     grammar("vendor/kivy", "tree_sitter_kivy", true);
     grammar("vendor/sqlproc", "tree_sitter_sqlproc", false);
     grammar("vendor/lean4", "tree_sitter_lean", true);
-    grammar("vendor/groovy", "tree_sitter_groovy_dekobon", true);
     grammar("vendor/ql", "tree_sitter_ql", false);
 }

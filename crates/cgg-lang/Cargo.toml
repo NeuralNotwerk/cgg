@@ -66,6 +66,7 @@ tree-sitter-graphql    = { workspace = true }
 tree-sitter-yaml       = { workspace = true }
 tree-sitter-sfapex     = { workspace = true }
 tree-sitter-language   = { workspace = true }
+dekobon-tree-sitter-groovy = { workspace = true }
 
 [build-dependencies]
 cc = { workspace = true }

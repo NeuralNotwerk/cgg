@@ -6,7 +6,7 @@
 >
 > Revised 2026-11-30 for cgg 0.14.1: explicit type arguments, script fields after a modifier other than `final` and bodyless untyped methods now parse (vendored grammar refreshed to upstream PR #132). Revised 2026-11-25 against cgg 0.13.3: rewritten for the vendored dekobon grammar (constructors, traits, records, string-named methods, paren-less command calls, method pointers, arity, locals and call-result typing now work; Spock now enumerates). `file:line` citations not otherwise revised date from the 0.11.0 audit and may have drifted.
 
-The Groovy plugin is `GroovyPlugin` in `crates/cgg-lang/src/plugins/groovy.rs` (954 lines, 13 inline tests), registered at `crates/cgg-lang/src/plugins.rs:169`. It parses `.groovy` and `.gradle` files (groovy.rs:35-37) with the dekobon/tree-sitter-groovy grammar vendored in `crates/cgg-lang/vendor/groovy` (issue #11; provenance, fork commit and refresh steps in `vendor/groovy/PROVENANCE.md`). `crates/cgg-lang/build.rs:59-69` compiles its `parser.c` and `scanner.c`, with the C symbols renamed `tree_sitter_groovy_dekobon*`; the plugin binds `tree_sitter_groovy_dekobon` through `LanguageFn` (groovy.rs:15-26). The old `tree-sitter-groovy` 0.1 crate and the `groovy_rewrite.rs` source-rewrite layer are gone. `crates/cgg-lang/src/plugins/groovy_next.rs` (test-only) pins the shapes the old crate rejected.
+The Groovy plugin is `GroovyPlugin` in `crates/cgg-lang/src/plugins/groovy.rs` (954 lines, 13 inline tests), registered at `crates/cgg-lang/src/plugins.rs:169`. It parses `.groovy` and `.gradle` files (groovy.rs:35-37) with the crates.io `dekobon-tree-sitter-groovy` grammar (0.8.0; issue #11), using its `LANGUAGE` constant (groovy.rs `language()`); it is no longer vendored. The old `tree-sitter-groovy` 0.1 crate and the `groovy_rewrite.rs` source-rewrite layer are gone. `crates/cgg-lang/src/plugins/groovy_next.rs` (test-only) pins the shapes the old crate rejected.
 
 The grammar reads Groovy's own forms as nodes of their own: `command_chain` (a call without parentheses, whose `receiver` field is the callee), `closure`, `method_pointer_expression` (`.&`), `method_reference_expression` (`::`), `safe_navigation_expression` (`?.`), `spread_dot_expression` (`*.`), `quoted_identifier` (string method names), `trait_declaration` and slashy strings.
 
@@ -357,7 +357,7 @@ The plugin's 13 inline tests (groovy.rs:595-955) cover method pointers, string-n
 
 | section | support | note |
 |---|---|---|
-| 01 Detection & parsing | partial | `.groovy`/`.gradle` only; no shebang, `.gvy`/`.gsh` or Jenkinsfile; vendored dekobon grammar parses idiomatic Groovy, explicit type arguments included |
+| 01 Detection & parsing | partial | `.groovy`/`.gradle` only; no shebang, `.gvy`/`.gsh` or Jenkinsfile; dekobon grammar parses idiomatic Groovy, explicit type arguments included |
 | 02 Callables extracted | good | methods, constructors, traits, records, annotation types, string-named and script methods; no closures or script body; anonymous classes mis-scoped |
 | 03 Call-site forms | good | parenthesised and command calls, constructions, `this(…)`/`super(…)`, `?.`/`*.`, quoted names, method pointers, arity, explicit type arguments; no operators or closure-variable calls |
 | 04 Imports & module resolution | partial | single and static imports work; `as` aliases and wildcards broken; no packages, external-module refusal or JVM family |

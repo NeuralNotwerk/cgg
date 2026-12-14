@@ -1,8 +1,7 @@
 //! Groovy plugin — callable extraction for Groovy and Gradle.
 //!
-//! Parses with the dekobon/tree-sitter-groovy grammar vendored under
-//! `vendor/groovy` (its C symbols renamed `tree_sitter_groovy_dekobon*`;
-//! see `vendor/groovy/PROVENANCE.md`), which reads Groovy's own forms —
+//! Parses with the `dekobon-tree-sitter-groovy` crate (0.8.0 or later, the
+//! first release carrying upstream PR #132), which reads Groovy's own forms —
 //! command expressions, closures, `?.`/`*.`, method pointers, string-named
 //! methods, slashy strings — as nodes of their own.
 
@@ -10,19 +9,10 @@ use crate::LanguagePlugin;
 use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
 use std::path::Path;
 use tree_sitter::{Node, Tree};
-use tree_sitter_language::LanguageFn;
-
-unsafe extern "C" {
-    fn tree_sitter_groovy_dekobon() -> *const ();
-}
-
-/// The vendored grammar's C entry point, renamed from `tree_sitter_groovy`.
-const GROOVY_LANGUAGE: LanguageFn =
-    unsafe { LanguageFn::from_raw(tree_sitter_groovy_dekobon) };
 
 /// The Groovy grammar.
 pub(crate) fn language() -> tree_sitter::Language {
-    GROOVY_LANGUAGE.into()
+    dekobon_tree_sitter_groovy::LANGUAGE.into()
 }
 
 #[derive(Debug)]
