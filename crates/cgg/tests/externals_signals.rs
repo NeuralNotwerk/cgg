@@ -251,3 +251,68 @@ fn json_carries_the_declaration_start_before_decorators() {
     // Undecorated: no key, the default document does not grow.
     assert!(on_tick.get("decl_start").is_none());
 }
+
+#[test]
+fn jvm_packages_are_stdlib_only_under_their_roots() {
+    // `io` heads `java.io` qualifiers in the call vocabulary; `io.netty`
+    // and `io.ktor` are still third-party packages.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "J.java",
+        "import io.netty.Foo;\nimport java.io.File;\nclass J { void m() { Foo.bar(); new File(\"x\").exists(); } }\n",
+    );
+    write(
+        tmp.path(),
+        "M.kt",
+        "import io.ktor.server.engine.embeddedServer\nfun main() { embeddedServer(1) }\n",
+    );
+    let doc = report(tmp.path());
+    assert_eq!(library(&doc, "io.netty")["kind"], "third-party");
+    assert_eq!(library(&doc, "io.ktor.server")["kind"], "third-party");
+    let stdlib_java = doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["kind"] == "stdlib" && l["language"] == "java");
+    assert!(stdlib_java, "java.io is the standard library: {doc:#}");
+}
+
+#[test]
+fn members_and_references_handed_to_a_library_are_handoffs() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "K.kt",
+        "import io.fancy.Hub\nclass K {\n  fun h(e: String) = e\n  fun start(hub: Hub) { hub.register(this::h) }\n}\n",
+    );
+    let doc = report(tmp.path());
+    let handoffs = library(&doc, "io.fancy")["handoffs"].as_array().unwrap();
+    assert_eq!(handoffs.len(), 1, "{handoffs:?}");
+    assert_eq!(handoffs[0]["qualified_name"], "K.h");
+}
+
+#[test]
+fn a_module_level_construction_types_its_calls_and_handoffs() {
+    // `const hub = new Hub()` at module level: propagation leaves `hub`
+    // as written; the file's types still say it is a `fancyfw` Hub.
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/a.ts",
+        "import { Hub } from 'fancyfw';\nconst hub = new Hub();\nexport class A {\n  h(e: string) { return e; }\n  start() { hub.on('x', this.h.bind(this)); }\n}\n",
+    );
+    let doc = report(tmp.path());
+    let lib = library(&doc, "fancyfw");
+    let on: Vec<_> = lib["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["symbol"] == "Hub.on")
+        .collect();
+    assert_eq!(on.len(), 1, "{lib:#}");
+    assert_eq!(on[0]["evidence"], "constructed-receiver");
+    assert_eq!(on[0]["confidence"], "medium");
+    let handoffs = lib["handoffs"].as_array().unwrap();
+    assert_eq!(handoffs[0]["qualified_name"], "A.h");
+}

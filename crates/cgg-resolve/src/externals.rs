@@ -503,6 +503,11 @@ struct FileCtx<'a> {
     refs: HashMap<(u32, &'a str), &'a RefRecord>,
     uses_at: HashMap<u32, Vec<&'a ExternalUse>>,
     uses_by_line: HashMap<u32, Vec<&'a ExternalUse>>,
+    /// Locals whose every recorded type is one construction head bound by
+    /// a non-internal import (`const hub = new Hub()`, `Hub` imported from
+    /// `fancyfw`): variable → that head. Read when type propagation left
+    /// the receiver as written.
+    constructed: HashMap<&'a str, &'a str>,
 }
 
 struct Pass {
@@ -657,6 +662,14 @@ impl Pass {
                 return !m.split('/').next().unwrap_or(m).contains('.') && m != "C";
             }
             "dart" => return m.starts_with("dart:"),
+            // JVM packages are reverse-domain: `io.netty`, `io.ktor` or
+            // `org.x` say nothing through their first segment, which the
+            // flat call vocabulary may list (`io` for `java.io`
+            // qualifiers). Their standard library is exactly the
+            // `STDLIB_ROOTS` packages and the module list.
+            "java" | "kotlin" | "scala" | "groovy" | "clojure" if m.contains('.') => {
+                return stdlib::stdlib_modules(lang).contains(&m);
+            }
             _ => {}
         }
         let std = stdlib::stdlib_names(if lang == "kivy" { "python" } else { lang });
@@ -737,6 +750,7 @@ impl Pass {
                 .collect(),
             uses_at: HashMap::new(),
             uses_by_line: HashMap::new(),
+            constructed: HashMap::new(),
         };
         for u in &facts.external_uses {
             ctx.uses_at.entry(u.site_byte).or_default().push(u);
@@ -1151,6 +1165,37 @@ impl Pass {
                 }
             }
         }
+        // Locals typed from a construction through an import: one head
+        // for every record of the name, or none.
+        let mut heads_of: HashMap<&str, Option<&str>> = HashMap::new();
+        for t in &facts.local_types {
+            let head = if t.type_module.is_empty() {
+                leading_ident(&t.type_name)
+            } else {
+                leading_ident(&t.type_module)
+            };
+            heads_of
+                .entry(t.var_name.as_str())
+                .and_modify(|h| {
+                    if *h != Some(head) {
+                        *h = None;
+                    }
+                })
+                .or_insert(Some(head));
+        }
+        for (var, head) in heads_of {
+            if let Some(head) = head
+                && !head.is_empty()
+                && var != head
+                && !ctx.binds.contains_key(var)
+                && ctx
+                    .binds
+                    .get(head)
+                    .is_some_and(|b| b.class != Class::Internal)
+            {
+                ctx.constructed.insert(var, head);
+            }
+        }
         ctx
     }
 
@@ -1508,10 +1553,26 @@ impl Pass {
         // through (`RefRecord::receiver_module`). The call goes to that
         // library, at `medium` at most (`ConstructedReceiver`): the
         // local's type is a file-wide guess, never certain.
+        // A receiver propagation left as written whose every type record
+        // is a construction through such an import (`const hub = new
+        // Hub()` at module level): the same reading, from the file's types.
+        let from_types = (found.is_none() && !chain && !qual.contains('.'))
+            .then(|| ctx.constructed.get(head.as_str()).copied())
+            .flatten();
+        let written_module = r
+            .and_then(|r| r.receiver_module.as_deref())
+            .filter(|m| !m.is_empty())
+            .or(from_types);
+        // The symbol names the type (`Hub.on`), as a rewritten receiver
+        // would, not the variable.
+        let constructed_type = from_types.filter(|_| {
+            !r.is_some_and(|r| {
+                r.receiver_module.as_deref().is_some_and(|m| !m.is_empty())
+            })
+        });
         if found.is_none()
             && !qual.is_empty()
-            && let Some(m) = r.and_then(|r| r.receiver_module.as_deref())
-            && !m.is_empty()
+            && let Some(m) = written_module
         {
             let mhead = leading_ident(m).trim_start_matches('$');
             if let Some(b) = ctx.binds.get(mhead)
@@ -1727,8 +1788,9 @@ impl Pass {
         }
         match found {
             Some((kind, library, module, evidence)) => {
+                let q = constructed_type.unwrap_or(&qual);
                 let symbol =
-                    symbol_for(&library, &module, &qual, &head, &name, sep, evidence);
+                    symbol_for(&library, &module, q, &head, &name, sep, evidence);
                 mk(kind, library, module, symbol, evidence)
             }
             None => mk(

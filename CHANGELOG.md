@@ -22,14 +22,19 @@ says what changed under *Compatibility*.
   are `fancyfw` (`Hub.expose`, `Hub.register`) with the new evidence
   `constructed-receiver`, `medium` (never `high`), instead of
   `unattributed`. It reads the receiver module type propagation already
-  records; no edge changes, and each site is still counted once.
+  records, or, where propagation left the receiver as written (a
+  module-level `const hub = new Hub()` in TypeScript), the file's local
+  types when every record of the variable agrees; no edge changes, and
+  each site is still counted once.
 - **Callables handed to a library call** (`--externals` only). A callable
   the file defines, passed as a plain argument (or keyword value) to a call
   the pass attributes to a library (`hub.register(on_tick)`), is listed
   under that library as `handoffs` (`callable`, `qualified_name`,
   `symbol`, `path`, `line`) in `cgg.externals.v1`, and as `handed` lines
-  in the text report. A name several definitions of the file share is not
-  listed.
+  in the text report. Read: a bare or keyword-valued name, `self.m` /
+  `this.m`, Java and Kotlin method references (`this::m`, `T::m`,
+  `::f`), C/C++ `&f` / `&T::m`, and JS/TS `f.bind(x)`. A name several
+  definitions of the file share is not listed.
 - **A library whose decorators sit on unentered callables is "seen, no
   rules"** (`--externals` only). A decorator or annotation whose head the
   file's imports, or a type propagated from a construction written through
@@ -57,6 +62,17 @@ says what changed under *Compatibility*.
   `@property`, `@dataclass`, `#[derive]`, `#[cfg]`, `#[\Override]`,
   `[[nodiscard]]`, `override`, …), never a framework's. Not written to
   `-t json`.
+
+### Fixed
+
+- **`--externals` no longer files JVM packages under `io.` (and other
+  heads the call vocabulary lists) as the standard library.** `io.netty`,
+  `io.ktor`, `io.grpc` and the like were reported as `stdlib` in Java,
+  Kotlin, Scala, Groovy and Clojure, because a dotted module's first
+  segment was checked against the language's call names (`io` from
+  `java.io`). A dotted package is now stdlib only under the language's
+  `STDLIB_ROOTS` (`java`, `javax`, `kotlin`, …) or its module list.
+  Reproduced on 0.18.0.
 
 ### Changed
 

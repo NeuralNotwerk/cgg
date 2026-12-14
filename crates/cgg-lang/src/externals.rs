@@ -446,9 +446,20 @@ fn callback_args(
     callables: &std::collections::HashSet<&str>,
     out: &mut Vec<ExternalUse>,
 ) {
+    // Kotlin keeps its arguments in `call_suffix` → `value_arguments`.
     let Some(args) = call
         .child_by_field_name("arguments")
         .or_else(|| call.child_by_field_name("args"))
+        .or_else(|| {
+            let mut c = call.walk();
+            let suffix = call
+                .named_children(&mut c)
+                .find(|n| n.kind() == "call_suffix")?;
+            let mut c = suffix.walk();
+            suffix
+                .named_children(&mut c)
+                .find(|n| n.kind() == "value_arguments")
+        })
     else {
         return;
     };
@@ -472,11 +483,11 @@ fn callback_args(
             }
             _ => a,
         };
-        if matches!(a.kind(), "identifier" | "simple_identifier") {
-            let t = text(a);
-            if callables.contains(t) && !passed.contains(&t) {
-                passed.push(t);
-            }
+        if let Some(t) = passed_name(a, src)
+            && callables.contains(t)
+            && !passed.contains(&t)
+        {
+            passed.push(t);
         }
     }
     if passed.is_empty() {
@@ -502,6 +513,77 @@ fn callback_args(
             site_byte: call.start_byte() as u32,
         });
     }
+}
+
+/// The function name an argument hands over, when it names one: a bare
+/// name (`f`), a member of the object itself (`self.m`, `this.m`), a
+/// method reference (`this::m`, `T::m`, Kotlin `::f`), an address
+/// (`&f`, `&T::m`), or any of these bound (`f.bind(x)`, `this.m.bind(this)`).
+/// A member through any other receiver is not read: which callable it
+/// names is not in the file.
+fn passed_name<'s>(a: Node, src: &'s [u8]) -> Option<&'s str> {
+    let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).ok();
+    let is_self = |n: Node| {
+        matches!(n.kind(), "this" | "self" | "this_expression")
+            || (n.kind() == "identifier" && matches!(text(n), Some("self" | "this")))
+    };
+    match a.kind() {
+        "identifier" | "simple_identifier" => text(a),
+        // `self.m` (Python), `this.m` (JS/TS), never `other.m`. Not Rust's
+        // `self.m`, a field read.
+        "attribute" | "member_expression" => {
+            let obj = a.child_by_field_name("object")?;
+            let member = a
+                .child_by_field_name("attribute")
+                .or_else(|| a.child_by_field_name("property"))?;
+            if is_self(obj) { text(member) } else { None }
+        }
+        // Java `this::m`, `T::m`, `super::m`; Kotlin `::f`, `T::f`.
+        "method_reference" | "callable_reference" => {
+            let name = last_named(a)?;
+            matches!(name.kind(), "identifier" | "simple_identifier")
+                .then(|| text(name))
+                .flatten()
+        }
+        // Kotlin `this::m`: a navigation through `this` with a `::` suffix.
+        "navigation_expression" => {
+            let obj = a.named_child(0)?;
+            let suffix = last_named(a)?;
+            let colons = suffix.child(0).is_some_and(|c| c.kind() == "::");
+            if is_self(obj) && colons {
+                last_named(suffix).and_then(text)
+            } else {
+                None
+            }
+        }
+        // C/C++ `&f`, `&T::m`.
+        "pointer_expression" => {
+            if a.child_by_field_name("operator").map(|o| o.kind()) != Some("&") {
+                return None;
+            }
+            let arg = a.child_by_field_name("argument")?;
+            match arg.kind() {
+                "identifier" => text(arg),
+                "qualified_identifier" => arg.child_by_field_name("name").and_then(text),
+                _ => None,
+            }
+        }
+        // JS/TS `f.bind(x)`, `this.m.bind(this)`.
+        "call_expression" => {
+            let f = a.child_by_field_name("function")?;
+            if f.kind() != "member_expression"
+                || f.child_by_field_name("property").and_then(text) != Some("bind")
+            {
+                return None;
+            }
+            passed_name(f.child_by_field_name("object")?, src)
+        }
+        _ => None,
+    }
+}
+
+fn last_named(n: Node) -> Option<Node> {
+    n.named_child((n.named_child_count() as u32).checked_sub(1)?)
 }
 
 fn use_at(
@@ -1080,6 +1162,59 @@ mod tests {
         assert_eq!(
             run("javascript", "emitter.on('x', handle);\n", &["handle"]),
             vec![("handle".to_string(), "on".to_string())]
+        );
+        // Members of the object itself, method references, addresses and
+        // bound functions name the callable too; another object's member
+        // does not.
+        assert_eq!(
+            run(
+                "python",
+                "class A:\n  def f(self):\n    hub.register(self.on_tick)\n    hub.register(other.on_tick)\n",
+                &["on_tick"]
+            ),
+            vec![("on_tick".to_string(), "register".to_string())]
+        );
+        assert_eq!(
+            run(
+                "typescript",
+                "class A { f() { hub.on('x', this.h); hub.on('y', g.bind(this)); hub.on('z', this.h.bind(this)); hub.on('w', o.h); } }\n",
+                &["h", "g"]
+            ),
+            vec![
+                ("h".to_string(), "on".to_string()),
+                ("g".to_string(), "on".to_string()),
+                ("h".to_string(), "on".to_string())
+            ]
+        );
+        assert_eq!(
+            run(
+                "java",
+                "class A { void f() { hub.register(this::h); hub.register(A::g); } }\n",
+                &["h", "g"]
+            ),
+            vec![
+                ("h".to_string(), "register".to_string()),
+                ("g".to_string(), "register".to_string())
+            ]
+        );
+        assert_eq!(
+            run(
+                "kotlin",
+                "class A { fun f() { hub.register(this::h); hub.register(::g); hub.register(cb = g) } }\n",
+                &["h", "g"]
+            ),
+            vec![
+                ("h".to_string(), "register".to_string()),
+                ("g".to_string(), "register".to_string()),
+                ("g".to_string(), "register".to_string())
+            ]
+        );
+        assert_eq!(
+            run("cpp", "void f() { reg(&h); reg(&A::g); }\n", &["h", "g"]),
+            vec![
+                ("h".to_string(), "reg".to_string()),
+                ("g".to_string(), "reg".to_string())
+            ]
         );
         // A name the file does not define as a callable is not recorded.
         assert!(

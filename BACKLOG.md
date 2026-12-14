@@ -427,27 +427,29 @@ computed only inside a pass that already runs (`--externals`,
 `--dead-code`) or behind a new opt-in, and `scripts/flag-cost.py` /
 `scripts/perf-compare.sh` show it.
 
-- **`decl_start` covers Python, TS/JS, Rust and C++ member macros
-  only.** Java, C#, Kotlin, PHP and Apex spans already start at the first
-  annotation. Not checked or not done: Dart (`@override` is a sibling
-  before the method), Swift, Scala, Groovy and every plugin without
-  attribute capture record none. C++ `[[nodiscard]]` and other standard
+- **`decl_start` is written for Python, TS/JS, Rust and C++ member
+  macros.** Java, C#, Kotlin, PHP, Apex, Dart, Groovy, Scala and Swift
+  spans already start at the first annotation (checked on probes,
+  2026-12-14), so they need none. C++ `[[nodiscard]]` and other standard
   attributes are not captured as attributes at all, so they neither
   appear in `attributes` nor set `decl_start`.
-- **Callback hand-offs read identifier arguments only.**
-  `cgg_lang::externals::callback_args` records a file-defined name passed
-  bare or as a keyword value; `this.m`, `obj::m`, `&f`, `f.bind(x)` and
-  method groups are not read, and a name several definitions of the file
-  carry is skipped. The dead-code cap was left out: `--dead-code` forces
-  value references on, and the Python call argument already credits the
-  callable, so it is never a finding there. Add the cap only for a
-  language whose call arguments are not value references, with a
-  fixture showing the finding.
+- **Callback hand-offs read the common forms, not all.**
+  `cgg_lang::externals::callback_args` reads a bare or keyword-valued
+  name, a member of the object itself (`self.m`, `this.m`), Java and
+  Kotlin method references (`this::m`, `T::m`, `::f`), C/C++ addresses
+  (`&f`, `&T::m`) and JS/TS `bind`. Not read: C# method groups, Go
+  method values, Swift/Dart/Scala/Ruby/PHP callable forms, and a member
+  through another object (which callable it names is not in the file).
+  A name several definitions of the file carry is skipped. The dead-code
+  cap was left out: `--dead-code` forces value references on, and the
+  call argument already credits the callable, so it is never a finding
+  there. Add the cap only for a language whose call arguments are not
+  value references, with a fixture showing the finding.
 - **The language-marker classification is not in `-t json`.** It is
   computed on demand (`cgg_core::stdlib::is_language_marker`, Python
-  `language_markers`; Node exposes no attributes at all) so the default document does not grow. JS/TS
-  count only the keyword markers (`override`, `abstract`); TypeScript has
-  no built-in decorators.
+  `language_markers`; Node exposes no attributes at all) so the default
+  document does not grow. JS/TS count only the keyword markers
+  (`override`, `abstract`); TypeScript has no built-in decorators.
 
 ## Performance
 
