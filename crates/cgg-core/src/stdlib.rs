@@ -428,6 +428,303 @@ pub fn implicitly_imported(language: &str, name: &str) -> bool {
         .any(|(l, names)| *l == language && names.contains(&name))
 }
 
+/// The attributes, annotations and decorators a language itself defines
+/// (its compiler, runtime or standard library), by language: never a
+/// framework's. A consumer reading attributes as framework evidence skips
+/// these (`is_language_marker`). Compared by the attribute's name with its
+/// sigil, brackets and arguments stripped; a qualified name counts only
+/// under the qualifier the language puts it in (`java.lang.Override`,
+/// `typing.override`), and the keyword markers plugins add themselves
+/// (`override`, `abstract`, `virtual`, `attrs::with_override_marker`) count
+/// in every language. A dead-code `OVERRIDE_MARKERS` spelling is a subset.
+pub const LANGUAGE_MARKERS: &[(&str, &[&str], &[&str])] = &[
+    // (language, names, qualifiers a qualified spelling may carry)
+    (
+        "java",
+        &[
+            "Override",
+            "Deprecated",
+            "SuppressWarnings",
+            "SafeVarargs",
+            "FunctionalInterface",
+        ],
+        &["java.lang"],
+    ),
+    (
+        "kotlin",
+        &[
+            "Deprecated",
+            "Suppress",
+            "Override",
+            "JvmStatic",
+            "JvmOverloads",
+            "JvmName",
+            "JvmField",
+            "JvmDefault",
+            "Throws",
+            "Synchronized",
+            "Volatile",
+            "Transient",
+            "Strictfp",
+            "PublishedApi",
+            "OptIn",
+            "RequiresOptIn",
+            "DslMarker",
+        ],
+        &["kotlin", "kotlin.jvm", "java.lang"],
+    ),
+    (
+        "csharp",
+        &[
+            "Obsolete",
+            "Serializable",
+            "NonSerialized",
+            "Flags",
+            "Conditional",
+            "CallerMemberName",
+            "CallerFilePath",
+            "CallerLineNumber",
+            "MethodImpl",
+            "DebuggerStepThrough",
+            "DebuggerHidden",
+            "DebuggerDisplay",
+            "DebuggerNonUserCode",
+            "ThreadStatic",
+            "AttributeUsage",
+            "CLSCompliant",
+            "SuppressMessage",
+            "ExcludeFromCodeCoverage",
+            "Pure",
+            "AllowNull",
+            "DisallowNull",
+            "MaybeNull",
+            "NotNull",
+            "NotNullWhen",
+            "MaybeNullWhen",
+            "MemberNotNull",
+            "DoesNotReturn",
+            "SkipLocalsInit",
+            "ModuleInitializer",
+        ],
+        &["System"],
+    ),
+    (
+        "php",
+        &[
+            "Override",
+            "Deprecated",
+            "ReturnTypeWillChange",
+            "AllowDynamicProperties",
+            "SensitiveParameter",
+            "Attribute",
+        ],
+        &[],
+    ),
+    (
+        "python",
+        &[
+            "staticmethod",
+            "classmethod",
+            "property",
+            "abstractmethod",
+            "overload",
+            "override",
+            "final",
+            "dataclass",
+            "total_ordering",
+            "wraps",
+            "cached_property",
+            "lru_cache",
+            "cache",
+            "singledispatch",
+            "singledispatchmethod",
+            "contextmanager",
+            "asynccontextmanager",
+        ],
+        &[
+            "abc",
+            "typing",
+            "typing_extensions",
+            "dataclasses",
+            "functools",
+            "contextlib",
+        ],
+    ),
+    (
+        "rust",
+        &[
+            "allow",
+            "warn",
+            "deny",
+            "forbid",
+            "expect",
+            "deprecated",
+            "must_use",
+            "inline",
+            "cold",
+            "derive",
+            "cfg",
+            "cfg_attr",
+            "doc",
+            "repr",
+            "non_exhaustive",
+            "track_caller",
+            "automatically_derived",
+            "macro_export",
+            "macro_use",
+            "path",
+            "diagnostic",
+        ],
+        // Tool attributes (`#[rustfmt::skip]`, `#[clippy::…]`).
+        &["rustfmt", "clippy", "diagnostic"],
+    ),
+    (
+        "cpp",
+        &[
+            "nodiscard",
+            "maybe_unused",
+            "deprecated",
+            "noreturn",
+            "likely",
+            "unlikely",
+            "fallthrough",
+            "no_unique_address",
+            "carries_dependency",
+            "assume",
+        ],
+        // Vendor attribute namespaces (`[[gnu::always_inline]]`).
+        &["gnu", "clang", "msvc"],
+    ),
+    (
+        "apex",
+        &["Deprecated", "SuppressWarnings", "TestVisible"],
+        &[],
+    ),
+    (
+        "dart",
+        &["override", "deprecated", "Deprecated", "pragma"],
+        &[],
+    ),
+    (
+        "scala",
+        &[
+            "deprecated",
+            "tailrec",
+            "inline",
+            "throws",
+            "varargs",
+            "unchecked",
+        ],
+        &["scala", "scala.annotation"],
+    ),
+    (
+        "groovy",
+        &[
+            "Override",
+            "Deprecated",
+            "SuppressWarnings",
+            "CompileStatic",
+            "TypeChecked",
+        ],
+        &["java.lang", "groovy.transform"],
+    ),
+];
+
+/// Keyword markers plugins record as attributes in every language: the
+/// `override` modifier, `abstract` bodiless members, C++ `virtual`.
+const KEYWORD_MARKERS: &[&str] = &["override", "abstract", "virtual"];
+
+/// Whether an attribute recorded on a callable of `language` is one of
+/// the language's own markers ([`LANGUAGE_MARKERS`]) rather than a
+/// framework's or a library's. Reads the attribute as stored (verbatim:
+/// `@Override`, `#[\Override]`, `[Obsolete("x")]`, `#[cfg(test)]`,
+/// `@functools.wraps(f)`, `[[nodiscard]]`, `@name.setter`); a C# list
+/// (`[Serializable, Obsolete]`) is a marker only when every entry is.
+pub fn is_language_marker(language: &str, attribute: &str) -> bool {
+    let a = attribute.trim();
+    if KEYWORD_MARKERS.contains(&a) {
+        return true;
+    }
+    let lang = match language {
+        "typescript" | "javascript" => return false,
+        "c" | "objc" => "cpp",
+        l => l,
+    };
+    let Some((_, names, quals)) = LANGUAGE_MARKERS.iter().find(|(l, _, _)| *l == lang)
+    else {
+        return false;
+    };
+    let inner = a
+        .trim_start_matches('@')
+        .trim_start_matches("#!")
+        .trim_start_matches('#')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    let entries: Vec<&str> = if lang == "csharp" {
+        split_top_level_commas(inner)
+    } else {
+        vec![inner]
+    };
+    !entries.is_empty()
+        && entries.iter().all(|e| {
+            // `Obsolete("x")`, `cfg(test)`, `wraps(f)`: the name only.
+            let name = e.split('(').next().unwrap_or("").trim();
+            let name = name.strip_prefix('\\').unwrap_or(name);
+            let (qual, last) = match name.rfind(['.', ':', '\\']) {
+                Some(i) => (name[..i].trim_end_matches([':', '.', '\\']), &name[i + 1..]),
+                None => ("", name),
+            };
+            let last = if lang == "csharp" {
+                last.strip_suffix("Attribute").unwrap_or(last)
+            } else {
+                last
+            };
+            // Python's property accessors: `@name.setter`.
+            if lang == "python"
+                && matches!(last, "setter" | "getter" | "deleter")
+                && !qual.is_empty()
+                && !qual.contains('.')
+            {
+                return true;
+            }
+            if qual.is_empty() {
+                return names.contains(&last);
+            }
+            // Tool and vendor namespaces mark whatever they hold.
+            if matches!(lang, "rust" | "cpp") {
+                return quals.contains(&qual);
+            }
+            let qual_ok = quals.iter().any(|q| {
+                qual == *q
+                    || (lang == "csharp"
+                        && qual.strip_prefix(q).is_some_and(|r| r.starts_with('.')))
+            });
+            qual_ok && names.contains(&last)
+        })
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    let mut in_str = false;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '"' => in_str = !in_str,
+            '(' | '[' | '{' if !in_str => depth += 1,
+            ')' | ']' | '}' if !in_str => depth -= 1,
+            ',' if depth == 0 && !in_str => {
+                out.push(s[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(s[start..].trim());
+    out.retain(|e| !e.is_empty());
+    out
+}
+
 /// Rust `Result` / `Option` adapter methods whose names a workspace type
 /// may also declare (a `Stats::ok`). A call of one through a receiver
 /// the resolver could not type — overwhelmingly a chain, `s.parse().ok()`
@@ -2865,4 +3162,59 @@ pub fn c_header_class(header: &str) -> Option<bool> {
         return Some(true);
     }
     None
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::is_language_marker as m;
+
+    #[test]
+    fn language_markers_are_the_languages_own() {
+        // Markers.
+        for (l, a) in [
+            ("java", "@Override"),
+            ("java", "@java.lang.Deprecated"),
+            ("java", "@SuppressWarnings(\"unchecked\")"),
+            ("php", "#[\\Override]"),
+            ("python", "@staticmethod"),
+            ("python", "@property"),
+            ("python", "@dataclass(frozen=True)"),
+            ("python", "@functools.wraps(f)"),
+            ("python", "@value.setter"),
+            ("rust", "#[allow(dead_code)]"),
+            ("rust", "#[derive(Debug, Clone)]"),
+            ("rust", "#[cfg(test)]"),
+            ("rust", "#[rustfmt::skip]"),
+            ("csharp", "Obsolete(\"x\")"),
+            ("csharp", "[Serializable, ObsoleteAttribute]"),
+            ("csharp", "System.Diagnostics.DebuggerStepThrough"),
+            ("kotlin", "@JvmStatic"),
+            ("typescript", "override"),
+            ("cpp", "[[nodiscard]]"),
+            ("cpp", "virtual"),
+        ] {
+            assert!(m(l, a), "{l} {a} should be a language marker");
+        }
+        // Framework or library attributes, and lookalikes through a
+        // receiver or an outside qualifier.
+        for (l, a) in [
+            ("java", "@GetMapping(\"/x\")"),
+            ("java", "@com.acme.Override"),
+            ("python", "@app.route(\"/x\")"),
+            ("python", "@hub.expose(\"/run\")"),
+            ("python", "@hub.property"),
+            ("python", "@pytest.fixture"),
+            ("python", "@a.b.setter"),
+            ("rust", "#[tokio::main]"),
+            ("rust", "#[test]"),
+            ("rust", "#[get(\"/\")]"),
+            ("csharp", "HttpGet(\"/x\")"),
+            ("csharp", "[Serializable, HttpGet]"),
+            ("typescript", "@Get('/a')"),
+            ("cpp", "UFUNCTION(BlueprintCallable)"),
+            ("cpp", "__global__"),
+        ] {
+            assert!(!m(l, a), "{l} {a} should not be a language marker");
+        }
+    }
 }

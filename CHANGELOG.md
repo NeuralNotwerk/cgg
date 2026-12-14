@@ -10,7 +10,59 @@ says what changed under *Compatibility*.
 
 ## [Unreleased]
 
+### Added
+
+- **`--externals-keep-graph`** (`RunOptions::externals_keep_graph`,
+  Python `externals_keep_graph=True`, Node `externalsKeepGraph: true`):
+  with `--externals`, keep the full call graph instead of replacing it with
+  the branches into libraries. The report, its branches included, is the
+  same. A library caller that wanted both used to run the pipeline twice.
+- **Calls through a receiver constructed from a library are attributed to
+  it.** After `hub = fancyfw.Hub()`, `hub.expose(…)` and `hub.register(…)`
+  are `fancyfw` (`Hub.expose`, `Hub.register`) with the new evidence
+  `constructed-receiver`, `medium` (never `high`), instead of
+  `unattributed`. It reads the receiver module type propagation already
+  records; no edge changes, and each site is still counted once.
+- **Callables handed to a library call** (`--externals` only). A callable
+  the file defines, passed as a plain argument (or keyword value) to a call
+  the pass attributes to a library (`hub.register(on_tick)`), is listed
+  under that library as `handoffs` (`callable`, `qualified_name`,
+  `symbol`, `path`, `line`) in `cgg.externals.v1`, and as `handed` lines
+  in the text report. A name several definitions of the file share is not
+  listed.
+- **A library whose decorators sit on unentered callables is "seen, no
+  rules"** (`--externals` only). A decorator or annotation whose head the
+  file's imports, or a type propagated from a construction written through
+  one, bind to a third-party library, on a callable no framework rule
+  entered, adds a `framework_coverage.seen_no_rules` row for the library
+  (`@hub.expose("/run") on run_job`). The language's own markers do not
+  count.
+- **Test-only libraries** (`--externals` only): `test_only: true` on a
+  library every import and call site of which is in test code (the file's
+  or the caller's `test_role`); `· test code only` in the text report.
+- **`decl_start` on decorated callables** (`-t json`
+  `"decl_start": {"line", "byte"}`; Rust `CallableNode::decl_start_line()`
+  / `decl_start_byte()`; Python and Node `decl_start_line`): where the
+  declaration starts counting the decorators, attributes and annotations
+  written before `start_*`. Python and TS/JS decorators, Rust outer
+  attributes and C++ member macros (`UFUNCTION()`) sit there; Java, C#,
+  Kotlin, PHP and Apex spans already hold them. Written only when it
+  differs from `start_*`, so an undecorated callable's JSON is unchanged.
+  `start_*` does not move. `CallableNode` grows from 216 to 224 bytes (one
+  boxed optional).
+- **Language markers are classified**
+  (`cgg_core::stdlib::is_language_marker`; Python
+  `Callable.language_markers`; Node exposes no attributes): the attributes that are the language's own
+  built-in markers (`@Override`, `@Deprecated`, `@staticmethod`,
+  `@property`, `@dataclass`, `#[derive]`, `#[cfg]`, `#[\Override]`,
+  `[[nodiscard]]`, `override`, …), never a framework's. Not written to
+  `-t json`.
+
 ### Changed
+
+- **`Graph::file_audits` is documented as deprecated.** It has always been
+  empty: the per-file records are the audit log's `file_analyzed` events.
+  The field stays (and stays `[]`) so documents still parse.
 
 - **Groovy grammar is a crates.io dependency again.**
   `crates/cgg-lang/vendor/groovy` (upstream main at `b5ddef0`) is
@@ -24,6 +76,12 @@ says what changed under *Compatibility*.
   drivers among them) the graph, unresolved sites and dead-code findings
   are identical to 0.18.0's; `groovy_next.rs` still pins the shapes the
   vendored grammar fixed.
+
+### Compatibility
+
+The default graph, output and run are unchanged. `-t json` gains a
+`decl_start` key on decorated callables only; every other addition
+appears only under `--externals`.
 
 ## [0.18.0] - 2026-12-12
 

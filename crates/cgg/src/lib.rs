@@ -792,10 +792,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // in a side channel no resolver reads.
                         if ctx.externals {
                             let _s = cgg_core::profile::span("parse::externals");
+                            let callables: std::collections::HashSet<&str> = f
+                                .definitions
+                                .iter()
+                                .map(|d| d.simple_name.as_str())
+                                .collect();
                             let mut uses = cgg_lang::externals::extract(
                                 &f.language,
                                 &out.tree,
                                 &bytes,
+                                &callables,
                             );
                             f.external_uses.append(&mut uses);
                         }
@@ -1137,6 +1143,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             end_line: d.end_line,
                             start_byte: d.start_byte,
                             end_byte: d.end_byte,
+                            decl_start: d
+                                .decl_start
+                                .filter(|&(_, byte)| byte < d.start_byte)
+                                .map(|(line, byte)| {
+                                    Box::new(cgg_core::graph::DeclStart { line, byte })
+                                }),
                             signature_hint: d.signature_hint.clone(),
                             visibility: d.visibility.clone(),
                             vis: d.vis,
@@ -2093,7 +2105,27 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             graph.add_edge(e);
         }
     }
-    let framework_coverage = framework_out.coverage;
+    let mut framework_coverage = framework_out.coverage;
+    // `--externals` only: a third-party library's decorators on callables
+    // no framework rule entered are libraries cgg saw and has no rules
+    // for. Read from the inventory the pass already built.
+    if let Some(inv) = externals_inventory.as_ref()
+        && !inv.decorated.is_empty()
+    {
+        let entered: HashSet<CallableId> =
+            framework_out.entries.iter().map(|e| e.target).collect();
+        let seen = &mut framework_coverage.seen_no_rules;
+        for row in
+            cgg_resolve::externals::unrecognised_decorators(&inv.decorated, &entered)
+        {
+            if !seen
+                .iter()
+                .any(|s| s.id == row.id && s.language == row.language)
+            {
+                seen.push(row);
+            }
+        }
+    }
 
     // Interface/trait dynamic-dispatch fan-out (Issue 3). Over-approximated
     // declaration → implementation edges, tagged `Via::Dynamic`; opt-in.
@@ -2418,8 +2450,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("post::externals::branches");
         let mut report = inv.report;
         cgg_resolve::externals::fill_branches(&mut report, &graph);
-        graph = externals_graph(graph, &inv.leaves, &mut stable_ids, &id_roots);
-        graph.settle_synthetic_kinds();
+        // `externals_keep_graph`: a library caller wanting both the report
+        // and the whole graph gets them from one run.
+        if !opts.externals_keep_graph {
+            graph = externals_graph(graph, &inv.leaves, &mut stable_ids, &id_roots);
+            graph.settle_synthetic_kinds();
+        }
         externals_report = Some(report);
     }
 

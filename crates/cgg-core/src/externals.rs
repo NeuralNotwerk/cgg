@@ -232,6 +232,11 @@ pub enum ExternalEvidence {
     SystemInterface,
     /// The receiver's type, bound by an import.
     TypedReceiver,
+    /// The receiver is a local whose type comes from a construction
+    /// written through an import (`hub = fancyfw.Hub()`, then
+    /// `hub.expose(…)`): the call goes to the constructed library. Never
+    /// `high`: the local's type is the last construction assigned to it.
+    ConstructedReceiver,
     /// The first segment of a receiver expression, bound by an import.
     ChainHead,
     /// A C-family name carrying the prefix of the one included
@@ -260,6 +265,7 @@ impl ExternalEvidence {
             | ExternalEvidence::LiteralArgument
             | ExternalEvidence::SystemInterface => Confidence::High,
             ExternalEvidence::TypedReceiver
+            | ExternalEvidence::ConstructedReceiver
             | ExternalEvidence::ChainHead
             | ExternalEvidence::NamePrefix
             | ExternalEvidence::UndefinedInstance
@@ -278,6 +284,7 @@ impl ExternalEvidence {
             ExternalEvidence::LiteralArgument => "literal-argument",
             ExternalEvidence::SystemInterface => "system-interface",
             ExternalEvidence::TypedReceiver => "typed-receiver",
+            ExternalEvidence::ConstructedReceiver => "constructed-receiver",
             ExternalEvidence::ChainHead => "chain-head",
             ExternalEvidence::NamePrefix => "name-prefix",
             ExternalEvidence::UndefinedInstance => "undefined-instance",
@@ -315,6 +322,12 @@ pub enum ExternalUseKind {
     /// whose plugin records no declaration for it (a Rust `enum` with no
     /// `impl`).
     Declares,
+    /// A name the file defines as a callable, passed as a plain argument
+    /// to a call (`hub.register(on_tick)`): `module` is the passed name,
+    /// `symbol` the callee's last identifier. Read with the call's own
+    /// attribution: a call that leaves the tree hands the callable to that
+    /// library ([`Library::handoffs`]).
+    CallbackArg,
 }
 
 /// A use of something outside the tree that the call graph does not
@@ -401,6 +414,27 @@ pub struct Library {
     /// Example branches, root first, ending at the boundary caller and
     /// then `library::symbol`.
     pub branches: Vec<Vec<String>>,
+    /// In-tree callables passed as a value to one of its calls
+    /// (`hub.register(on_tick)`): the library holds them and may call
+    /// them, through code the graph does not carry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handoffs: Vec<Handoff>,
+    /// Every import of it and every site calling it is test code (the
+    /// file's or the caller's `test_role`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_only: bool,
+}
+
+/// An in-tree callable handed to a library call as a value.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Handoff {
+    /// The callable passed.
+    pub callable: CallableId,
+    pub qualified_name: String,
+    /// The library call it was passed to, as attributed (`Hub.register`).
+    pub symbol: String,
+    pub path: String,
+    pub line: u32,
 }
 
 /// Where a library is imported.

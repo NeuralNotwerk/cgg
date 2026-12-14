@@ -227,7 +227,16 @@ fn cmake_command(n: Node, src: &[u8]) -> Option<String> {
 }
 
 /// Extract process-spawn and library-load uses.
-pub fn extract(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
+///
+/// `callables` names the file's own callables (simple names): a call
+/// handed one as a plain argument (`hub.register(on_tick)`) is recorded as
+/// a [`ExternalUseKind::CallbackArg`]. Empty skips that.
+pub fn extract(
+    language: &str,
+    tree: &Tree,
+    src: &[u8],
+    callables: &std::collections::HashSet<&str>,
+) -> Vec<ExternalUse> {
     let spawn = externals_table(PROCESS_SPAWN_APIS, language);
     let load = externals_table(LIBRARY_LOAD_APIS, language);
     let shell_out = matches!(language, "ruby" | "perl" | "php" | "julia");
@@ -254,7 +263,9 @@ pub fn extract(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
     let mentions_api = tails
         .iter()
         .any(|t| !t.is_empty() && memmem(src, t.as_bytes()));
-    let walk = want_declares || mentions_api || shell_out || language == "haskell";
+    let handoffs = !callables.is_empty();
+    let walk =
+        want_declares || mentions_api || shell_out || handoffs || language == "haskell";
     let spawn_u: Vec<(String, &str)> = spawn.iter().map(|e| (unify(e), *e)).collect();
     let load_u: Vec<(String, &str)> = load.iter().map(|e| (unify(e), *e)).collect();
     let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
@@ -330,6 +341,9 @@ pub fn extract(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
                 site_byte: parent.start_byte() as u32,
             });
             continue;
+        }
+        if handoffs && is_call(k) {
+            callback_args(n, src, callables, &mut out);
         }
         if !mentions_api || !is_call(k) {
             continue;
@@ -420,6 +434,74 @@ pub fn extract(language: &str, tree: &Tree, src: &[u8]) -> Vec<ExternalUse> {
     out.extend(scan_lines(language, src));
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
+}
+
+/// The file's own callables a call is handed as plain arguments: an
+/// identifier argument, or the value of a keyword argument, naming one.
+/// The callee is recorded by its last identifier, which is how the call's
+/// audit site names it.
+fn callback_args(
+    call: Node,
+    src: &[u8],
+    callables: &std::collections::HashSet<&str>,
+    out: &mut Vec<ExternalUse>,
+) {
+    let Some(args) = call
+        .child_by_field_name("arguments")
+        .or_else(|| call.child_by_field_name("args"))
+    else {
+        return;
+    };
+    let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
+    let mut c = args.walk();
+    let mut passed: Vec<&str> = Vec::new();
+    for a in args.named_children(&mut c) {
+        let a = match a.kind() {
+            // Python `cb=f`, Kotlin/Swift/C# labelled arguments, Go and
+            // Rust have none.
+            "keyword_argument" | "named_argument" | "value_argument" | "argument" => {
+                match a.child_by_field_name("value") {
+                    Some(v) => v,
+                    None => match a
+                        .named_child((a.named_child_count() as u32).saturating_sub(1))
+                    {
+                        Some(v) => v,
+                        None => continue,
+                    },
+                }
+            }
+            _ => a,
+        };
+        if matches!(a.kind(), "identifier" | "simple_identifier") {
+            let t = text(a);
+            if callables.contains(t) && !passed.contains(&t) {
+                passed.push(t);
+            }
+        }
+    }
+    if passed.is_empty() {
+        return;
+    }
+    let Some(f) = callee(call) else { return };
+    let callee_text = text(f);
+    let symbol = callee_text
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .find(|x| !x.is_empty())
+        .unwrap_or("");
+    if symbol.is_empty() || passed.contains(&symbol) {
+        return;
+    }
+    for p in passed {
+        out.push(ExternalUse {
+            kind: ExternalUseKind::CallbackArg,
+            module: p.to_string(),
+            symbol: symbol.to_string(),
+            alias: String::new(),
+            form: "callback-argument".to_string(),
+            site_line: call.start_position().row as u32 + 1,
+            site_byte: call.start_byte() as u32,
+        });
+    }
 }
 
 fn use_at(
@@ -966,7 +1048,48 @@ mod tests {
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&p.ts_language()).unwrap();
         let tree = parser.parse(src, None).unwrap();
-        extract(lang, &tree, src.as_bytes())
+        extract(lang, &tree, src.as_bytes(), &Default::default())
+    }
+
+    #[test]
+    fn callables_passed_as_arguments_are_recorded() {
+        let reg = crate::PluginRegistry::with_v1_plugins();
+        let mut parser = tree_sitter::Parser::new();
+        let mut run = |lang: &str, src: &str, names: &[&str]| -> Vec<(String, String)> {
+            let p = reg.all().iter().find(|p| p.id() == lang).unwrap();
+            parser.set_language(&p.ts_language()).unwrap();
+            let tree = parser.parse(src, None).unwrap();
+            let set: std::collections::HashSet<&str> = names.iter().copied().collect();
+            extract(lang, &tree, src.as_bytes(), &set)
+                .into_iter()
+                .filter(|u| u.kind == ExternalUseKind::CallbackArg)
+                .map(|u| (u.module, u.symbol))
+                .collect()
+        };
+        assert_eq!(
+            run(
+                "python",
+                "hub.register(on_tick)\nt = Thread(target=work, args=(x,))\nprint(other)\n",
+                &["on_tick", "work"]
+            ),
+            vec![
+                ("on_tick".to_string(), "register".to_string()),
+                ("work".to_string(), "Thread".to_string())
+            ]
+        );
+        assert_eq!(
+            run("javascript", "emitter.on('x', handle);\n", &["handle"]),
+            vec![("handle".to_string(), "on".to_string())]
+        );
+        // A name the file does not define as a callable is not recorded.
+        assert!(
+            run(
+                "go",
+                "package m\nfunc f() { http.HandleFunc(\"/\", h) }\n",
+                &["f"]
+            )
+            .is_empty()
+        );
     }
 
     #[test]

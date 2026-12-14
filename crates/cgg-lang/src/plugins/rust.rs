@@ -1097,7 +1097,7 @@ impl<'a> Walker<'a> {
         let (sl, el) = line_range(node);
         let signature = super::extract_signature(self.text(node));
 
-        let attributes = collect_attributes(node, self.source);
+        let (attributes, decl_start) = collect_attributes_with_start(node, self.source);
 
         // `extern "C"` is a modifier *inside* `function_item`, so
         // `collect_attributes` (which reads preceding siblings) can
@@ -1123,6 +1123,7 @@ impl<'a> Walker<'a> {
             }),
             visibility,
             attributes,
+            decl_start,
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
@@ -3418,9 +3419,21 @@ fn is_cfg_test_container(node: Node, source: &[u8]) -> bool {
 }
 
 fn collect_attributes(node: Node, source: &[u8]) -> Vec<String> {
+    collect_attributes_with_start(node, source).0
+}
+
+/// [`collect_attributes`], plus where the first outer `#[…]` starts
+/// (`(line, byte)`): the declaration's start counting its attributes
+/// (`DefRecord::decl_start`). Inner `#![…]` belong to the enclosing
+/// item, and comments start nothing on their own.
+fn collect_attributes_with_start(
+    node: Node,
+    source: &[u8],
+) -> (Vec<String>, Option<(u32, u32)>) {
     // Attributes appear as preceding siblings of `function_item` in
     // `declaration_list`; they look like `#[attr]` or `#![attr]`.
     let mut out = Vec::new();
+    let mut first: Option<(u32, u32)> = None;
     let mut sib = node.prev_sibling();
     while let Some(s) = sib {
         match s.kind() {
@@ -3431,13 +3444,17 @@ fn collect_attributes(node: Node, source: &[u8]) -> Vec<String> {
                 if s.kind().contains("attribute") {
                     out.push(s.utf8_text(source).unwrap_or("").trim().to_string());
                 }
+                if s.kind() == "attribute_item" {
+                    first =
+                        Some((s.start_position().row as u32 + 1, s.start_byte() as u32));
+                }
                 sib = s.prev_sibling();
             }
             _ => break,
         }
     }
     out.reverse();
-    out
+    (out, first)
 }
 
 /// Expand a `use_declaration` payload into `(path, alias)` pairs.

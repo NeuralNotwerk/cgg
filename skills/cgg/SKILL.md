@@ -219,15 +219,19 @@ jq '.edges | length' /tmp/graph.json
 
 JSON output is the format for CI gates and drift detection. Top-level
 keys are `schema`, `cgg_version`, `callables`, `files`, `edges`,
-`unresolved`, `file_audits`, `metrics`. Two shapes to get right before
-writing a jq expression:
+`unresolved`, `file_audits`, `metrics`. `file_audits` is deprecated and
+always `[]`: the per-file records (including stdlib and external call
+sites) are the `file_analyzed` events of the audit sidecar `-o` writes.
+Two shapes to get right before writing a jq expression:
 
 - **`callables` is an object keyed by stringified id, not an array** —
   `.callables[]` iterates values, but `.callables[0]` is an error. Each
   value has `qualified_name`, `simple_name`, `kind`, `language`, `file`
   (the owning file's **id** — look it up as a key of `files`, which is
   also an object keyed by id; it is not an array offset),
-  `start_line`/`end_line`, `signature_hint`, `vis`. A node cgg minted
+  `start_line`/`end_line`, `signature_hint`, `vis`, and
+  `decl_start: {line, byte}` when decorators or attributes written
+  before the span start earlier (Python, TS/JS, Rust). A node cgg minted
   carries `synthetic: true` and a `synthetic_kind`: `closure`,
   `generated`, `module` and `toplevel` are code in the tree with a real
   span; `entry`, `exit` and `rollup` stand for something outside it and

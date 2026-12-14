@@ -709,6 +709,12 @@ impl<'a> Walker<'a> {
         let is_async = node.children(&mut node.walk()).any(|c| c.kind() == "async");
 
         let decorators = collect_decorators(node, self.source);
+        // A decorated `def` sits inside `decorated_definition`, whose
+        // start is the first decorator's.
+        let decl_start = node
+            .parent()
+            .filter(|p| p.kind() == "decorated_definition")
+            .map(|p| (p.start_position().row as u32 + 1, p.start_byte() as u32));
 
         // Classify variant:
         //   * inside `class_definition`: method.
@@ -757,6 +763,7 @@ impl<'a> Walker<'a> {
             vis: py_vis(&simple_for_vis),
             test_role: py_test_role(&simple_for_vis, &decorators),
             attributes: decorators,
+            decl_start,
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });

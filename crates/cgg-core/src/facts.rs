@@ -302,6 +302,14 @@ pub struct DefRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributes: Vec<String>,
 
+    /// Where the declaration starts when leading decorators, attributes
+    /// or annotations sit outside `start_*` (Python decorators, TS/JS
+    /// decorators, Rust outer attributes): `(line, byte)` of the first
+    /// one. `None` when there are none or the span already holds them
+    /// (Java, C#, Kotlin and PHP put them inside the declaration node).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decl_start: Option<(u32, u32)>,
+
     /// Normalized visibility. See [`Vis`].
     #[serde(default, skip_serializing_if = "Vis::is_unknown")]
     pub vis: Vis,

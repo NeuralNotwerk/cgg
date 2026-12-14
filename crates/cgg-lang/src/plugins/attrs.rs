@@ -53,7 +53,7 @@ const ATTR_CONTAINER_KINDS: &[&str] =
 /// Deliberately does **not** scan preceding siblings — see
 /// [`collect_with_preceding`] for why that costs enough to be opt-in.
 pub(crate) fn collect(node: Node, source: &[u8]) -> Vec<String> {
-    collect_inner(node, source, false)
+    collect_inner(node, source, false).0
 }
 
 /// As [`collect`], plus preceding-sibling decorators.
@@ -68,10 +68,25 @@ pub(crate) fn collect(node: Node, source: &[u8]) -> Vec<String> {
 /// classes measured as ~4.7s of extra extraction across the corpus.
 /// Grammars that keep attributes in a child container must not pay it.
 pub(crate) fn collect_with_preceding(node: Node, source: &[u8]) -> Vec<String> {
+    collect_inner(node, source, true).0
+}
+
+/// As [`collect_with_preceding`], plus where the first preceding-sibling
+/// decorator starts (`(line, byte)`), read in the same sibling walk: the
+/// declaration's start counting decorators that sit outside its node
+/// (`DefRecord::decl_start`). `None` when no decorator precedes it.
+pub(crate) fn collect_with_preceding_start(
+    node: Node,
+    source: &[u8],
+) -> (Vec<String>, Option<(u32, u32)>) {
     collect_inner(node, source, true)
 }
 
-fn collect_inner(node: Node, source: &[u8], scan_preceding: bool) -> Vec<String> {
+fn collect_inner(
+    node: Node,
+    source: &[u8],
+    scan_preceding: bool,
+) -> (Vec<String>, Option<(u32, u32)>) {
     let mut out = Vec::new();
     let mut push = |n: Node| {
         if let Ok(t) = n.utf8_text(source) {
@@ -122,7 +137,7 @@ fn collect_inner(node: Node, source: &[u8], scan_preceding: bool) -> Vec<String>
     }
 
     if !scan_preceding {
-        return out;
+        return (out, None);
     }
 
     // (c) preceding siblings, stopping at the first non-attribute so we
@@ -137,6 +152,9 @@ fn collect_inner(node: Node, source: &[u8], scan_preceding: bool) -> Vec<String>
             break;
         }
     }
+    let first = prefix
+        .last()
+        .map(|s| (s.start_position().row as u32 + 1, s.start_byte() as u32));
     // Source order, not reverse-walk order.
     for s in prefix.into_iter().rev() {
         if ATTR_KINDS.contains(&s.kind()) {
@@ -151,7 +169,7 @@ fn collect_inner(node: Node, source: &[u8], scan_preceding: bool) -> Vec<String>
         }
     }
 
-    out
+    (out, first)
 }
 
 /// Longest attribute text stored verbatim, in bytes.

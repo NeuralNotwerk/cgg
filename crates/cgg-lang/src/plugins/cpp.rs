@@ -511,7 +511,8 @@ impl<'a> CppWalker<'a> {
         if !has_body && is_pure_virtual(node, self.source) {
             attributes.push(super::attrs::ABSTRACT_MARKER.to_string());
         }
-        attributes.extend(self.member_macros(node));
+        let (macros, decl_start) = self.member_macros(node);
+        attributes.extend(macros);
         attributes.extend(std::mem::take(&mut self.extra_attrs));
         let attributes = super::attrs::with_override_marker(node, attributes);
         self.facts.definitions.push(DefRecord {
@@ -525,6 +526,7 @@ impl<'a> CppWalker<'a> {
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
             attributes,
+            decl_start,
             has_body,
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
@@ -866,13 +868,17 @@ impl<'a> CppWalker<'a> {
     /// as written, nearest last. Read from the text: the grammar folds an
     /// invocation with no `;` into whatever it can, often the member
     /// before.
-    fn member_macros(&self, node: Node) -> Vec<String> {
+    ///
+    /// Also returns where the first macro written before the member
+    /// starts (`(line, byte)`), when one is: the declaration's start
+    /// counting them (`DefRecord::decl_start`).
+    fn member_macros(&self, node: Node) -> (Vec<String>, Option<(u32, u32)>) {
         let head = match node.parent() {
             Some(p) if p.kind() == "template_declaration" => p,
             _ => node,
         };
         if head.parent().map(|p| p.kind()) != Some("field_declaration_list") {
-            return Vec::new();
+            return (Vec::new(), None);
         }
         let src = self.source;
         let mut out = Vec::new();
@@ -888,6 +894,7 @@ impl<'a> CppWalker<'a> {
         let floor = head.parent().map_or(0, |p| p.start_byte());
         let mut i = head.start_byte();
         let mut before = Vec::new();
+        let mut first_macro: Option<usize> = None;
         loop {
             while i > floor && src[i - 1].is_ascii_whitespace() {
                 i -= 1;
@@ -935,10 +942,18 @@ impl<'a> CppWalker<'a> {
                 before.push(text);
             }
             i = k;
+            first_macro = Some(k);
         }
+        let first = first_macro.map(|i| {
+            let lines = src[i..node.start_byte()]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count() as u32;
+            (node.start_position().row as u32 + 1 - lines, i as u32)
+        });
         before.reverse();
         before.extend(out);
-        before
+        (before, first)
     }
 
     /// The definition `MACRO(args) { body }` heads (see

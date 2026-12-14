@@ -68,6 +68,7 @@ Strongest evidence first; the first rung that applies wins.
 | 4 | `foreign-declaration` / `literal-argument` / `system-interface`: FFI declarations, literal programs or libraries, syscall instructions and OS API tables | high |
 | 5 | `typed-receiver`: a receiver type bound by an import (low when propagation guessed it) | medium |
 | 6 | `chain-head`: a chain headed by an imported module or type | medium |
+| 6b | `constructed-receiver`: the receiver is a local constructed through an import (`hub = fancyfw.Hub()`, then `hub.expose`), read from the receiver module type propagation records | medium |
 | 7 | `name-prefix`, `undefined-instance`, `stdlib-screen` | medium |
 | 8 | `sole-wildcard`: the only external wildcard / open import | low |
 | 9 | none → `unattributed` | low |

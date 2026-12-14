@@ -60,11 +60,20 @@ class Callable:
     @property
     def end_line(self) -> int: ...
     @property
+    def decl_start_line(self) -> int:
+        """First line of the declaration counting leading decorators,
+        attributes and annotations; ``start_line`` when there are none."""
+    @property
     def signature_hint(self) -> str: ...
     @property
     def visibility(self) -> str: ...
     @property
     def attributes(self) -> list[str]: ...
+    @property
+    def language_markers(self) -> list[str]:
+        """The entries of ``attributes`` that are the language's own
+        markers (``@Override``, ``@staticmethod``, ``#[derive(...)]``),
+        never a framework's or a library's."""
     @property
     def synthetic(self) -> bool: ...
     @property
@@ -217,6 +226,7 @@ def analyze(
     locations: bool = ...,
     from_graph: str | os.PathLike[str] | None = ...,
     externals: bool | str | Sequence[str] | None = ...,
+    externals_keep_graph: bool = ...,
     allow_dirs: Sequence[str] | None = ...,
     module_scope_calls: bool = ...,
     property_edges: bool = ...,

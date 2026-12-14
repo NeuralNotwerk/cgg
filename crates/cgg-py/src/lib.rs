@@ -65,12 +65,21 @@ pub struct Callable {
     start_line: u32,
     #[pyo3(get)]
     end_line: u32,
+    /// First line of the declaration counting leading decorators,
+    /// attributes and annotations; `start_line` when there are none.
+    #[pyo3(get)]
+    decl_start_line: u32,
     #[pyo3(get)]
     signature_hint: String,
     #[pyo3(get)]
     visibility: String,
     #[pyo3(get)]
     attributes: Vec<String>,
+    /// The entries of `attributes` that are the language's own markers
+    /// (`@Override`, `@staticmethod`, `#[derive]`, `override`, …), never a
+    /// framework's or a library's (`cgg_core::stdlib::is_language_marker`).
+    #[pyo3(get)]
+    language_markers: Vec<String>,
     /// True for nodes cgg minted rather than found in source: framework
     /// entries, external/stdlib exit nodes, derives, minted closures.
     #[pyo3(get)]
@@ -145,6 +154,7 @@ impl Callable {
             file,
             start_line,
             end_line,
+            decl_start,
             signature_hint,
             visibility,
             attributes,
@@ -169,9 +179,15 @@ impl Callable {
             file: file.as_u64(),
             start_line: *start_line,
             end_line: *end_line,
+            decl_start_line: decl_start.as_ref().map_or(*start_line, |d| d.line),
             signature_hint: signature_hint.clone(),
             visibility: visibility.clone(),
             attributes: attributes.clone(),
+            language_markers: attributes
+                .iter()
+                .filter(|a| cgg_core::stdlib::is_language_marker(language, a))
+                .cloned()
+                .collect(),
             synthetic: *synthetic,
             synthetic_kind: synthetic_kind.map(|k| k.as_str()),
             unreferenced: unreferenced.map(confidence_str),
@@ -949,6 +965,7 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
     locations = false,
     from_graph = None,
     externals = None,
+    externals_keep_graph = false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn analyze(
@@ -993,6 +1010,7 @@ fn analyze(
     locations: bool,
     from_graph: Option<PathBuf>,
     externals: Option<&Bound<'_, PyAny>>,
+    externals_keep_graph: bool,
 ) -> PyResult<Graph> {
     // `True`, `"all"`, `"process,native"` or `["process", "native"]`;
     // `None`/`False` leaves the feature off.
@@ -1078,6 +1096,7 @@ fn analyze(
         locations,
         from_graph,
         externals,
+        externals_keep_graph,
     };
 
     // Pure Rust, touching no Python object: without releasing the GIL a

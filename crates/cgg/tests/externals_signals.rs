@@ -1,0 +1,253 @@
+//! What `--externals` reports beyond attribution, read from the tree as
+//! written: a receiver constructed from an imported library, callables
+//! handed to a library call, a library's decorators on in-tree callables
+//! no framework rule enters, test-only libraries, and the full graph kept
+//! with `--externals-keep-graph`. None of it may change the default run.
+
+use assert_cmd::Command;
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use tempfile::TempDir;
+
+const SERVER: &str = "import subprocess\nimport fancyfw\n\nhub = fancyfw.Hub()\n\n\
+@hub.expose(\"/run\")\ndef run_job(payload):\n    return subprocess.run(payload[\"cmd\"], shell=True)\n\n\
+def on_tick(event):\n    return event\n\nhub.register(on_tick)\n";
+
+fn tree() -> TempDir {
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), "app/server.py", SERVER);
+    write(
+        tmp.path(),
+        "tests/test_server.py",
+        "import pytest_mocklib\n\ndef test_run():\n    pytest_mocklib.patch('x')\n",
+    );
+    tmp
+}
+
+fn write(dir: &Path, name: &str, body: &str) {
+    let p = dir.join(name);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+
+fn run(dir: &Path, args: &[&str]) -> std::process::Output {
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() || out.status.code() == Some(3),
+        "cgg failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+fn json(out: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).expect("JSON on stdout")
+}
+
+fn report(dir: &Path) -> serde_json::Value {
+    json(&run(
+        dir,
+        &[
+            "--externals=all",
+            "--externals-format",
+            "json",
+            "--no-graph",
+            "-q",
+        ],
+    ))
+}
+
+fn library<'a>(doc: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == name)
+        .unwrap_or_else(|| panic!("no library {name}: {doc:#}"))
+}
+
+#[test]
+fn calls_through_a_constructed_receiver_reach_its_library_never_high() {
+    let tmp = tree();
+    let doc = report(tmp.path());
+    let fw = library(&doc, "fancyfw");
+    let mut sites: Vec<(String, String, String)> = fw["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["symbol"].as_str().unwrap().to_string(),
+                s["evidence"].as_str().unwrap().to_string(),
+                s["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    sites.sort();
+    let through: Vec<_> = sites
+        .iter()
+        .filter(|s| s.1 == "constructed-receiver")
+        .collect();
+    assert_eq!(through.len(), 2, "{sites:?}");
+    assert!(through.iter().all(|s| s.2 == "medium"), "{sites:?}");
+    assert!(
+        through.iter().any(|s| s.0.ends_with("Hub.expose")),
+        "{sites:?}"
+    );
+    assert!(
+        through.iter().any(|s| s.0.ends_with("Hub.register")),
+        "{sites:?}"
+    );
+    // Accounted once: no longer unattributed.
+    let unattributed: Vec<&str> = doc["unattributed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        !unattributed.contains(&"expose") && !unattributed.contains(&"register"),
+        "{unattributed:?}"
+    );
+    let by_kind: u64 = doc["totals"]["by_kind"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .sum();
+    assert_eq!(by_kind, doc["totals"]["sites"].as_u64().unwrap());
+}
+
+#[test]
+fn a_callable_passed_to_a_library_call_is_a_handoff() {
+    let tmp = tree();
+    let doc = report(tmp.path());
+    let handoffs = library(&doc, "fancyfw")["handoffs"].as_array().unwrap();
+    assert_eq!(handoffs.len(), 1, "{handoffs:?}");
+    assert!(
+        handoffs[0]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .ends_with("on_tick")
+    );
+    assert!(
+        handoffs[0]["symbol"]
+            .as_str()
+            .unwrap()
+            .ends_with("register")
+    );
+    assert_eq!(handoffs[0]["line"], 13);
+    // Not a library call: nothing is handed to `subprocess`.
+    assert!(library(&doc, "subprocess").get("handoffs").is_none());
+}
+
+#[test]
+fn a_library_only_tests_import_is_test_only() {
+    let tmp = tree();
+    let doc = report(tmp.path());
+    assert_eq!(library(&doc, "pytest_mocklib")["test_only"], true);
+    assert!(library(&doc, "fancyfw").get("test_only").is_none());
+}
+
+#[test]
+fn a_library_decorating_unentered_callables_is_seen_with_no_rules() {
+    let tmp = tree();
+    let sink = TempDir::new().unwrap();
+    let rep = sink.path().join("x.txt");
+    let with = run(
+        tmp.path(),
+        &[
+            "--externals",
+            "--externals-report",
+            rep.to_str().unwrap(),
+            "--framework-coverage",
+            "--no-graph",
+        ],
+    );
+    let err = String::from_utf8_lossy(&with.stderr);
+    assert!(err.contains("library `fancyfw`"), "{err}");
+    assert!(err.contains("run_job"), "{err}");
+    // Without the flag the coverage table is what it was.
+    let without = run(tmp.path(), &["--framework-coverage", "--no-graph"]);
+    let err = String::from_utf8_lossy(&without.stderr);
+    assert!(!err.contains("library `fancyfw`"), "{err}");
+}
+
+fn edges(g: &serde_json::Value) -> HashSet<(String, String, u64, String)> {
+    g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["src"].as_str().unwrap().to_string(),
+                e["dst"].as_str().unwrap().to_string(),
+                e["site_byte"].as_u64().unwrap(),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn keep_graph_keeps_every_callable_and_edge_of_the_default_run() {
+    let tmp = tree();
+    let plain = json(&run(tmp.path(), &["-t", "json", "-q"]));
+    let sink = TempDir::new().unwrap();
+    let rep = sink.path().join("x.txt");
+    let kept = json(&run(
+        tmp.path(),
+        &[
+            "-t",
+            "json",
+            "-q",
+            "--externals=all",
+            "--externals-keep-graph",
+            "--externals-report",
+            rep.to_str().unwrap(),
+        ],
+    ));
+    let names = |g: &serde_json::Value| -> HashSet<String> {
+        g["callables"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    assert_eq!(names(&plain), names(&kept));
+    assert_eq!(edges(&plain), edges(&kept));
+    assert!(fs::read_to_string(&rep).unwrap().contains("fancyfw"));
+}
+
+#[test]
+fn json_carries_the_declaration_start_before_decorators() {
+    let tmp = tree();
+    let g = json(&run(tmp.path(), &["-t", "json", "-q"]));
+    let run_job = g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|c| c["simple_name"] == "run_job")
+        .unwrap();
+    assert_eq!(run_job["start_line"], 7);
+    assert_eq!(run_job["decl_start"]["line"], 6);
+    assert!(
+        run_job["decl_start"]["byte"].as_u64().unwrap()
+            < run_job["start_byte"].as_u64().unwrap()
+    );
+    let on_tick = g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|c| c["simple_name"] == "on_tick")
+        .unwrap();
+    // Undecorated: no key, the default document does not grow.
+    assert!(on_tick.get("decl_start").is_none());
+}

@@ -809,6 +809,7 @@ impl<'a> JsWalker<'a> {
         }
         let qn = self.qn(&simple);
         let (sl, el) = line_range(node);
+        let preceding = super::attrs::collect_with_preceding_start(node, self.source);
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,
@@ -819,7 +820,8 @@ impl<'a> JsWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
-            attributes: super::attrs::collect_with_preceding(node, self.source),
+            attributes: preceding.0,
+            decl_start: preceding.1,
             ..Default::default()
         });
     }
@@ -849,6 +851,7 @@ impl<'a> JsWalker<'a> {
         };
         let qn = self.qn(&simple);
         let (sl, el) = line_range(node);
+        let preceding = super::attrs::collect_with_preceding_start(node, self.source);
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,
@@ -866,10 +869,8 @@ impl<'a> JsWalker<'a> {
             vis: class_member_vis(node),
             // TypeScript decorators (`@Get('/users')`) are shape A and
             // carry the whole NestJS routing surface.
-            attributes: super::attrs::with_override_marker(
-                node,
-                super::attrs::collect_with_preceding(node, self.source),
-            ),
+            attributes: super::attrs::with_override_marker(node, preceding.0),
+            decl_start: preceding.1,
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
@@ -915,6 +916,7 @@ impl<'a> JsWalker<'a> {
             .any(|c| c.kind() == "static");
         let qn = self.qn(&simple);
         let (sl, el) = line_range(node);
+        let preceding = super::attrs::collect_with_preceding_start(node, self.source);
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,
@@ -930,10 +932,8 @@ impl<'a> JsWalker<'a> {
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
             vis: class_member_vis(node),
-            attributes: super::attrs::with_override_marker(
-                node,
-                super::attrs::collect_with_preceding(node, self.source),
-            ),
+            attributes: super::attrs::with_override_marker(node, preceding.0),
+            decl_start: preceding.1,
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
@@ -952,7 +952,8 @@ impl<'a> JsWalker<'a> {
         }
         let qn = self.qn(&simple);
         let (sl, el) = line_range(node);
-        let mut attributes = super::attrs::collect_with_preceding(node, self.source);
+        let (mut attributes, decl_start) =
+            super::attrs::collect_with_preceding_start(node, self.source);
         attributes.push("abstract".to_string());
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
@@ -971,6 +972,7 @@ impl<'a> JsWalker<'a> {
                 class_member_vis(node)
             },
             attributes,
+            decl_start,
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });

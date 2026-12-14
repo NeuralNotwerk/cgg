@@ -208,6 +208,10 @@ pub struct RunOptions {
     /// `--externals`: inventory the libraries the tree reaches and turn
     /// the graph into the branches that end in them. `None` = off.
     pub externals: Option<cgg_core::ExternalsSpec>,
+    /// With `externals`: keep the full graph instead of replacing it with
+    /// the branches that end in external calls. The report (branches
+    /// included) is the same either way. No effect without `externals`.
+    pub externals_keep_graph: bool,
 
     /// Collect per-phase timings. `cgg_core::profile`'s registry is
     /// process-global and accumulates, so a long-lived process would
@@ -263,6 +267,7 @@ impl Default for RunOptions {
             why_live: Vec::new(),
             include_tests: false,
             externals: None,
+            externals_keep_graph: false,
             profile: false,
         }
     }
@@ -398,6 +403,7 @@ impl From<&crate::cli::Cli> for RunOptions {
             why_live,
             profile,
             externals,
+            externals_keep_graph,
 
             // Read below as `node_ids` — presentation, except that the
             // `--rollup` budget is measured against the rendering.
@@ -468,6 +474,7 @@ impl From<&crate::cli::Cli> for RunOptions {
             why_live: why_live.clone(),
             include_tests: *include_tests,
             externals: externals.clone(),
+            externals_keep_graph: *externals_keep_graph,
             profile: *profile,
         }
     }

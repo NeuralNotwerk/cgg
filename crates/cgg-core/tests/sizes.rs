@@ -20,7 +20,10 @@ use cgg_core::graph::{CallEdge, CallableNode, RollupMeta};
 fn callable_node_has_not_quietly_grown() {
     assert_eq!(
         std::mem::size_of::<CallableNode>(),
-        216,
+        // 216 -> 224: `decl_start: Option<Box<DeclStart>>`, where the
+        // declaration starts counting leading decorators and attributes.
+        // Boxed so an undecorated callable pays one pointer, not 16 bytes.
+        224,
         "CallableNode changed size — see this file's header before \
          updating the number"
     );

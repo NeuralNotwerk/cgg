@@ -369,6 +369,12 @@ pub struct Cli {
     )]
     pub externals: Option<cgg_core::ExternalsSpec>,
 
+    /// With `--externals`: keep the full call graph instead of turning it
+    /// into the branches that end in external calls. The externals report
+    /// (example branches included) is unchanged, so one run yields both.
+    #[arg(long = "externals-keep-graph", requires = "externals")]
+    pub externals_keep_graph: bool,
+
     /// Shape of the externals report. `text` = ranked and agent-readable
     /// (default); `json` = the `cgg.externals.v1` document.
     #[arg(long = "externals-format", value_enum, default_value_t = DeadCodeFormatArg::Text)]

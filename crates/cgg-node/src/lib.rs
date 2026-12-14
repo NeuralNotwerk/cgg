@@ -112,6 +112,9 @@ pub struct AnalyzeOptions {
     /// `["process", "native"]`. Read the inventory with `externalsJson()`
     /// / `externalsText()`.
     pub externals: Option<Either3<bool, String, Vec<String>>>,
+    /// With `externals`: keep the full graph instead of the branches that
+    /// end in external calls; the inventory is the same either way.
+    pub externals_keep_graph: Option<bool>,
     /// Remove names from the walker's built-in deny list (`vendor`,
     /// `third_party`, …) for this run; `.git` stays denied.
     pub allow_dirs: Option<Vec<String>>,
@@ -139,6 +142,9 @@ pub struct Callable {
     pub file: i64,
     pub start_line: u32,
     pub end_line: u32,
+    /// First line of the declaration counting leading decorators,
+    /// attributes and annotations; `startLine` when there are none.
+    pub decl_start_line: u32,
     pub signature_hint: String,
     pub visibility: String,
     pub synthetic: bool,
@@ -356,6 +362,7 @@ fn build_options(
         module_scope_calls: o.module_scope_calls.unwrap_or(false),
         property_edges: o.property_edges.unwrap_or(false),
         shared_state_edges: o.shared_state_edges.unwrap_or(false),
+        externals_keep_graph: o.externals_keep_graph.unwrap_or(false),
         externals: match o.externals {
             None | Some(Either3::A(false)) => None,
             Some(Either3::A(true)) => Some(cgg_core::ExternalsSpec::default()),
@@ -425,6 +432,7 @@ impl Graph {
                     file,
                     start_line,
                     end_line,
+                    decl_start,
                     signature_hint,
                     visibility,
                     synthetic,
@@ -449,6 +457,7 @@ impl Graph {
                     file: file.as_u64() as i64,
                     start_line: *start_line,
                     end_line: *end_line,
+                    decl_start_line: decl_start.as_ref().map_or(*start_line, |d| d.line),
                     signature_hint: signature_hint.clone(),
                     // Already a String; `format!("{:?}")` would quote it.
                     visibility: visibility.clone(),

@@ -18,7 +18,8 @@ use cgg_core::external::{module_is_stdlib, split_qualified_name};
 use cgg_core::externals::{
     CallerUse, EXTERNALS_DISCLAIMER, EXTERNALS_SCHEMA, ExternalEvidence, ExternalKind,
     ExternalSite, ExternalTotals, ExternalUse, ExternalUseKind, ExternalsReport,
-    ExternalsSpec, ImportSite, LanguageCoverage, Library, SymbolUse, UnattributedGroup,
+    ExternalsSpec, Handoff, ImportSite, LanguageCoverage, Library, SymbolUse,
+    UnattributedGroup,
 };
 use cgg_core::graph::{Confidence, Graph};
 use cgg_core::ids::{CallableId, FileId};
@@ -53,6 +54,77 @@ pub struct ExternalsInventory {
     /// Equal to the bucket totals plus the side-channel sites — the
     /// accounting invariant the tests check.
     pub accounted: u64,
+    /// Decorators and annotations on in-tree callables whose head the
+    /// file's imports (or a type propagated from a construction written
+    /// through one) bind to a third-party library; language markers
+    /// excluded. Read by [`unrecognised_decorators`] once entry detection
+    /// has run.
+    pub decorated: Vec<DecoratedSite>,
+}
+
+/// A decorator or annotation of a third-party library on an in-tree
+/// callable (`@hub.expose("/run")` on `run_job`, `hub = fancyfw.Hub()`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecoratedSite {
+    pub callable: CallableId,
+    pub qualified_name: String,
+    pub language: String,
+    pub library: String,
+    /// The attribute as written.
+    pub attribute: String,
+    pub file: FileId,
+}
+
+/// The libraries whose decorators sit on callables no framework rule
+/// entered, as `framework_coverage.seen_no_rules` rows: cgg saw the
+/// library mark them and has no entry rules for it, so the callables have
+/// no entry node. One row per `(library, language)`, in that order.
+pub fn unrecognised_decorators(
+    decorated: &[DecoratedSite],
+    entered: &HashSet<CallableId>,
+) -> Vec<cgg_core::frameworks::SeenFramework> {
+    type Rows<'a> =
+        BTreeMap<(&'a str, &'a str), (BTreeSet<FileId>, Vec<&'a DecoratedSite>)>;
+    let mut by_lib: Rows = BTreeMap::new();
+    for d in decorated.iter().filter(|d| !entered.contains(&d.callable)) {
+        let e = by_lib
+            .entry((d.library.as_str(), d.language.as_str()))
+            .or_default();
+        e.0.insert(d.file);
+        if !e.1.iter().any(|x| x.callable == d.callable) {
+            e.1.push(d);
+        }
+    }
+    by_lib
+        .into_iter()
+        .map(|((library, language), (files, sites))| {
+            let shown: Vec<String> = sites
+                .iter()
+                .take(3)
+                .map(|d| {
+                    let name = d
+                        .qualified_name
+                        .rsplit(['.', ':', '/'])
+                        .next()
+                        .unwrap_or("");
+                    format!("{} on {name}", d.attribute)
+                })
+                .collect();
+            let more = if sites.len() > 3 { ", …" } else { "" };
+            cgg_core::frameworks::SeenFramework {
+                id: library.to_string(),
+                language: language.to_string(),
+                files: files.len() as u32,
+                reason: format!(
+                    "third-party library `{library}` decorates {} in-tree callable(s) \
+                     ({}{more}) and cgg has no entry rules for it: what calls them \
+                     is outside the graph",
+                    sites.len(),
+                    shown.join("; ")
+                ),
+            }
+        })
+        .collect()
 }
 
 /// Where an import's module lives.
@@ -1430,6 +1502,36 @@ impl Pass {
                 }
             }
         }
+        // A receiver whose type is a construction written through an
+        // import (`hub = fancyfw.Hub()`): type propagation rewrote the
+        // receiver to the class and kept the module it was written
+        // through (`RefRecord::receiver_module`). The call goes to that
+        // library, at `medium` at most (`ConstructedReceiver`): the
+        // local's type is a file-wide guess, never certain.
+        if found.is_none()
+            && !qual.is_empty()
+            && let Some(m) = r.and_then(|r| r.receiver_module.as_deref())
+            && !m.is_empty()
+        {
+            let mhead = leading_ident(m).trim_start_matches('$');
+            if let Some(b) = ctx.binds.get(mhead)
+                && b.class != Class::Internal
+                && !self.tree.knows(lang, &head)
+            {
+                let rest = m[mhead.len()..].trim_start_matches(['.', ':', '/']);
+                let written = if rest.is_empty() || !b.module_binding {
+                    b.module.clone()
+                } else {
+                    format!("{}{sep}{rest}", b.module)
+                };
+                found = Some((
+                    kind_of(b.class),
+                    library_of(lang, &b.module, b.class),
+                    written,
+                    ExternalEvidence::ConstructedReceiver,
+                ));
+            }
+        }
         // Assembly calls a C library function by its symbol.
         if found.is_none() && qual.is_empty() && lang == "asm" {
             let n = name.trim_start_matches('_');
@@ -1682,6 +1784,13 @@ fn symbol_for(
                 parts.push(tail.to_string());
             }
         }
+        ExternalEvidence::ConstructedReceiver => {
+            let m = rel(module);
+            if !m.is_empty() {
+                parts.push(m);
+            }
+            parts.push(qual.to_string());
+        }
         ExternalEvidence::ChainHead => {
             let m = rel(module);
             if !m.is_empty() {
@@ -1723,6 +1832,9 @@ struct LibAcc {
     symbols: BTreeMap<String, u64>,
     callers: BTreeMap<(String, String, u32), (Option<CallableId>, u64)>,
     sites: Vec<ExternalSite>,
+    handoffs: Vec<Handoff>,
+    /// Some import or site of it is outside test code.
+    outside_tests: bool,
 }
 
 /// Build the inventory.
@@ -1793,6 +1905,7 @@ pub fn inventory(
     let mut totals = ExternalTotals::default();
     let mut leaves: Vec<LeafSite> = Vec::new();
     let mut accounted = 0u64;
+    let mut decorated: Vec<DecoratedSite> = Vec::new();
 
     for rec in records {
         let Some(f) = by_file.get(&rec.file) else {
@@ -1872,8 +1985,14 @@ pub fn inventory(
             }
         }
         for u in &f.external_uses {
-            cov.1.insert(u.form.clone());
+            if u.kind != ExternalUseKind::CallbackArg {
+                cov.1.insert(u.form.clone());
+            }
         }
+        let file_test = graph
+            .files
+            .get(&rec.file)
+            .is_some_and(|fr| fr.test_role.is_some());
         let caller_qn = |id: Option<CallableId>| -> String {
             id.and_then(|id| graph.callables.get(&id))
                 .map(|c| c.qualified_name.clone())
@@ -1893,6 +2012,7 @@ pub fn inventory(
             let class = imp.class;
             let lib = library_of(&lang, &imp.module, class);
             let acc = libs.entry((kind, lang.clone(), lib)).or_default();
+            acc.outside_tests |= !file_test;
             acc.modules.insert(imp.module.clone());
             acc.imports.push(ImportSite {
                 path: path.clone(),
@@ -1963,6 +2083,10 @@ pub fn inventory(
                 let acc = libs
                     .entry((a.kind, a.language.clone(), a.library.clone()))
                     .or_default();
+                acc.outside_tests |= !file_test
+                    && caller
+                        .and_then(|id| graph.callables.get(&id))
+                        .is_none_or(|c| c.test_role.is_none());
                 if !a.module.is_empty() {
                     acc.modules.insert(a.module.clone());
                 }
@@ -1991,8 +2115,45 @@ pub fn inventory(
         for (calls, is_std) in [(&rec.stdlib_calls, true), (&rec.external_calls, false)] {
             for c in calls {
                 bucket_bytes.insert((c.site_byte, c.name.as_str()));
-                let a = pass.attribute(ctx_at(c.site_byte), c, is_std);
+                let site_ctx = ctx_at(c.site_byte);
+                let a = pass.attribute(site_ctx, c, is_std);
                 let caller = c.src.or_else(|| enclosing(file_spans, c.site_byte));
+                // In-tree callables passed to this call as values: handed
+                // to the library it is attributed to.
+                if a.kind != ExternalKind::Unattributed
+                    && spec.shows(a.kind)
+                    && let Some(uses) = site_ctx.uses_by_line.get(&c.site_line)
+                {
+                    let tail = c.name.rsplit(['.', ':', '/']).next().unwrap_or(&c.name);
+                    for u in uses.iter().filter(|u| {
+                        u.kind == ExternalUseKind::CallbackArg && u.symbol == tail
+                    }) {
+                        // The file's one callable of that name; a name
+                        // several definitions carry is not guessed at.
+                        let mut named = file_spans.iter().filter_map(|(_, _, id)| {
+                            graph
+                                .callables
+                                .get(id)
+                                .filter(|n| n.simple_name == u.module)
+                        });
+                        let (Some(target), None) = (named.next(), named.next()) else {
+                            continue;
+                        };
+                        let acc = libs
+                            .entry((a.kind, a.language.clone(), a.library.clone()))
+                            .or_default();
+                        let h = Handoff {
+                            callable: target.id,
+                            qualified_name: target.qualified_name.clone(),
+                            symbol: a.symbol.clone(),
+                            path: path.clone(),
+                            line: c.site_line,
+                        };
+                        if !acc.handoffs.contains(&h) {
+                            acc.handoffs.push(h);
+                        }
+                    }
+                }
                 record(
                     a,
                     caller,
@@ -2031,6 +2192,48 @@ pub fn inventory(
                         &mut unattributed,
                         &mut cov.0,
                     );
+                }
+            }
+        }
+        // Decorators and annotations of a third-party library on this
+        // file's callables: the head bound by an import, or a local typed
+        // from a construction written through one. Markers of the
+        // language itself are not a library's.
+        for (_, _, id) in file_spans {
+            let Some(c) = graph.callables.get(id) else {
+                continue;
+            };
+            for attr in &c.attributes {
+                if stdlib::is_language_marker(&lang, attr) {
+                    continue;
+                }
+                let body = attr
+                    .trim_start_matches('@')
+                    .trim_start_matches("#[")
+                    .trim_start_matches('[');
+                let head = leading_ident(body).trim_start_matches('\\');
+                if head.is_empty() {
+                    continue;
+                }
+                let bound = ctx.binds.get(head).or_else(|| {
+                    let m = f
+                        .local_types
+                        .iter()
+                        .rev()
+                        .find(|t| t.var_name == head && !t.type_module.is_empty())?;
+                    ctx.binds.get(leading_ident(&m.type_module))
+                });
+                if let Some(b) = bound
+                    && b.class == Class::External
+                {
+                    decorated.push(DecoratedSite {
+                        callable: c.id,
+                        qualified_name: c.qualified_name.clone(),
+                        language: lang.clone(),
+                        library: library_of(&lang, &b.module, b.class),
+                        attribute: attr.clone(),
+                        file: rec.file,
+                    });
                 }
             }
         }
@@ -2099,7 +2302,8 @@ pub fn inventory(
                 ExternalUseKind::Import
                 | ExternalUseKind::ProcessSpawn
                 | ExternalUseKind::LibraryLoad
-                | ExternalUseKind::Declares => continue,
+                | ExternalUseKind::Declares
+                | ExternalUseKind::CallbackArg => continue,
             };
             let library = if u.module.is_empty() {
                 "<dynamic>".to_string()
@@ -2177,6 +2381,8 @@ pub fn inventory(
                 callers,
                 sites: acc.sites,
                 branches: Vec::new(),
+                handoffs: acc.handoffs,
+                test_only: !acc.outside_tests,
             }
         })
         .collect();
@@ -2223,6 +2429,7 @@ pub fn inventory(
         },
         leaves,
         accounted,
+        decorated,
     }
 }
 

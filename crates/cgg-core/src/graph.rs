@@ -207,6 +207,14 @@ pub struct RollupMeta {
     pub unreferenced_members: u32,
 }
 
+/// The first line and byte of a declaration's leading decorators,
+/// attributes or annotations. See [`CallableNode::decl_start`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclStart {
+    pub line: u32,
+    pub byte: u32,
+}
+
 /// A callable node in the graph.
 ///
 /// `Default` is derived so construction sites can use
@@ -229,6 +237,18 @@ pub struct CallableNode {
     /// Byte range in the source file (half-open, `[start, end)`).
     pub start_byte: u32,
     pub end_byte: u32,
+
+    /// Where the declaration starts, when decorators, attributes or
+    /// annotations written before it sit outside `start_*` (Python and
+    /// TS/JS decorators, Rust outer attributes, C++ member macros such as
+    /// `UFUNCTION()`). `None` when there are none or the span already
+    /// holds them (Java, C#, Kotlin, PHP, Apex): the declaration starts at
+    /// `start_*`, which [`Self::decl_start_line`] / [`Self::decl_start_byte`]
+    /// then return. Boxed, and absent from `-t json` when `None`, so an
+    /// undecorated callable costs one pointer and no output. `start_*`
+    /// never moves: `--since`, stable ids and the graph invariants read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decl_start: Option<Box<DeclStart>>,
 
     /// Optional single-line signature preview (may be empty).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -463,11 +483,31 @@ pub struct Graph {
     pub files: IndexMap<FileId, FileRecord>,
     pub edges: Vec<CallEdge>,
     pub unresolved: Vec<AuditUnresolvedCall>,
-    /// Per-file audit records. The `files` map above carries the
-    /// structural provenance; this carries the richer per-file payload
-    /// (callables, unresolved refs, FFI hits) for the audit log.
+    /// Deprecated: always empty, kept so documents and readers that name
+    /// the field still parse. The analysis pipeline never fills it.
+    ///
+    /// The per-file records (callables, unresolved, stdlib and external
+    /// call sites, FFI hits) are the audit log's `file_analyzed` events
+    /// ([`crate::audit::AuditEvent::FileAnalyzed`]): the sidecar a run
+    /// writes beside `-o` (or to `--metrics FILE`), and
+    /// `RunOutcome::events` for a library caller. They are not copied
+    /// here because that would duplicate them into every `-t json`
+    /// document. Per-file test roles are on [`Self::files`].
     pub file_audits: Vec<AuditFileRecord>,
     pub metrics: RunMetrics,
+}
+
+impl CallableNode {
+    /// First line of the declaration, counting leading decorators,
+    /// attributes and annotations: `start_line` when there are none.
+    pub fn decl_start_line(&self) -> u32 {
+        self.decl_start.as_ref().map_or(self.start_line, |d| d.line)
+    }
+
+    /// First byte of the declaration, as [`Self::decl_start_line`].
+    pub fn decl_start_byte(&self) -> u32 {
+        self.decl_start.as_ref().map_or(self.start_byte, |d| d.byte)
+    }
 }
 
 impl Graph {
@@ -579,6 +619,16 @@ impl Graph {
                 out.push(format!(
                     "callable {name}: span is reversed (lines {}-{}, bytes {}-{})",
                     c.start_line, c.end_line, c.start_byte, c.end_byte
+                ));
+            }
+            // The declaration's leading decorators come before its span.
+            if let Some(d) = &c.decl_start
+                && (d.line > c.start_line || d.byte >= c.start_byte)
+            {
+                out.push(format!(
+                    "callable {name}: declaration start (line {}, byte {}) is \
+                     not before its span start (line {}, byte {})",
+                    d.line, d.byte, c.start_line, c.start_byte
                 ));
             }
         }
@@ -766,6 +816,13 @@ mod tests {
         let n = g.callables.get_mut(&b).unwrap();
         n.start_byte = 0;
         n.end_byte = 32;
+
+        // A declaration start after the span start.
+        let n = g.callables.get_mut(&b).unwrap();
+        n.decl_start = Some(Box::new(DeclStart { line: 2, byte: 0 }));
+        assert!(g.invariant_violations()[0].contains("declaration start"));
+        let n = g.callables.get_mut(&b).unwrap();
+        n.decl_start = None;
 
         // An edge with an absent end.
         g.edges.push(edge(a, CallableId::new(99), Via::Direct));

@@ -135,7 +135,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
               [--why-live PATTERN]... [--fail-on-dead]
               [--include-external] [--include-stdlib]
               [--externals[=KINDS]] [--externals-format text|json]
-              [--externals-report FILE]
+              [--externals-report FILE] [--externals-keep-graph]
               [--dynamic-dispatch] [--reference-edges] [--guess-unique-names]
               [--module-scope-calls] [--property-edges]
               [--shared-state-edges]
@@ -188,6 +188,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--externals` | off | Inventory every library the tree reaches outside itself, and turn the graph into the branches that end in calls to it — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `unattributed`; bare `--externals` shows `third-party,system,native,process` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a literal program or library name); manifests are not read. See [External dependencies](#external-dependencies---externals) |
 | `--externals-format` | text | `text` (ranked, agent-readable) or `json` (`cgg.externals.v1`). Sets the sidecar extension: `.externals.txt` / `.externals.json` |
 | `--externals-report` | sidecar | Force the externals report to a specific file. Without `-o`, `text` goes to stderr and `json` needs this flag or `--no-graph` |
+| `--externals-keep-graph` | off | With `--externals`: keep the full call graph instead of the branches that end in external calls; the report is unchanged, so one run gives both |
 | `--dynamic-dispatch` | off | Emit interface/trait declaration → implementation fan-out edges, and base-member → override edges for class inheritance (tagged `dyn`, low confidence). `--dead-code` turns it on |
 | `--reference-edges` | off | Emit reference edges for functions passed by name as values (tagged `ref`) |
 | `--guess-unique-names` | off | Rust: bind a call nothing else placed when exactly one callable carries its name — `low` confidence, resolver `cross-file:name-unique`. Never for std names, typed or `self` receivers, external paths, or test helpers from production code |
@@ -1639,8 +1640,9 @@ tree is accounted for exactly once.
 rests on and a confidence: the import it is written through
 (`qualified-import`, `selective-import`, high), a resolver refusal of an
 out-of-tree import (high), an FFI declaration or a literal program /
-library name (high), a receiver type bound by an import (medium), the
-head of a call chain (medium), a sole wildcard import (low). In C# a
+library name (high), a receiver type bound by an import (medium), a
+receiver constructed through an import (`hub = fancyfw.Hub()`, medium),
+the head of a call chain (medium), a sole wildcard import (low). In C# a
 project's `global using`s count in every file below the file declaring
 them, a `Microsoft.*` namespace other than `Microsoft.CSharp`/
 `Microsoft.Win32` is a package (EF Core, ASP.NET Core), not the standard
@@ -1652,6 +1654,13 @@ still includes fluent chains (`b.Property(…).HasMaxLength(…)`) and
 untyped lambda parameters (`Entity("x", b => b.HasKey(…))`). Dependency
 manifests are **not** read: a library appears because the code imports
 or calls it.
+
+Each library also lists the in-tree callables handed to its calls as
+values (`hub.register(on_tick)`, `handoffs`), and is marked `test_only`
+when every import and call of it is in test code. A third-party
+decorator on a callable no framework rule enters (`@hub.expose(...)`)
+adds the library to the framework-coverage "seen, no rules" list.
+`--externals-keep-graph` keeps the whole call graph next to the report.
 
 The inventory goes to a sidecar like the dead-code report
 (`<output>.externals.txt`, or `--externals-format json` for

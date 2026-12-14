@@ -148,12 +148,17 @@ pub fn render_text(report: &ExternalsReport, out: &mut dyn Write) -> io::Result<
             let callers = l.callers.len() as u64;
             writeln!(
                 out,
-                "{}  {} · {} import site(s) · {} call site(s) · {} caller(s)",
+                "{}  {} · {} import site(s) · {} call site(s) · {} caller(s){}",
                 l.name,
                 l.language,
                 n(l.imports.len() as u64),
                 n(l.sites.len() as u64),
-                n(callers)
+                n(callers),
+                if l.test_only {
+                    " · test code only"
+                } else {
+                    ""
+                }
             )?;
             if l.modules.len() > 1 || l.modules.first().is_some_and(|m| *m != l.name) {
                 let mut ms: Vec<&str> =
@@ -217,6 +222,21 @@ pub fn render_text(report: &ExternalsReport, out: &mut dyn Write) -> io::Result<
             }
             for b in l.branches.iter().take(2) {
                 writeln!(out, "  branch   {}", b.join(" → "))?;
+            }
+            for (i, h) in l.handoffs.iter().take(CALLERS).enumerate() {
+                let label = if i == 0 { "handed  " } else { "        " };
+                writeln!(
+                    out,
+                    "  {label} {} → {} ({}:{})",
+                    h.qualified_name, h.symbol, h.path, h.line
+                )?;
+            }
+            if l.handoffs.len() > CALLERS {
+                writeln!(
+                    out,
+                    "           … {} more handed-off callable(s)",
+                    l.handoffs.len() - CALLERS
+                )?;
             }
         }
     }

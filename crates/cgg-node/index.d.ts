@@ -208,6 +208,11 @@ export interface AnalyzeOptions {
    */
   externals?: boolean | string | Array<string>
   /**
+   * With `externals`: keep the full graph instead of the branches that
+   * end in external calls; the inventory is the same either way.
+   */
+  externalsKeepGraph?: boolean
+  /**
    * Remove names from the walker's built-in deny list (`vendor`,
    * `third_party`, …) for this run; `.git` stays denied.
    */
@@ -249,6 +254,11 @@ export interface Callable {
   file: number
   startLine: number
   endLine: number
+  /**
+   * First line of the declaration counting leading decorators,
+   * attributes and annotations; `startLine` when there are none.
+   */
+  declStartLine: number
   signatureHint: string
   visibility: string
   synthetic: boolean
