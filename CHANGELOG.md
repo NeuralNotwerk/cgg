@@ -8,15 +8,10 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
-## [Unreleased]
+## [0.18.1] - 2026-12-14
 
 ### Added
 
-- **`--externals-keep-graph`** (`RunOptions::externals_keep_graph`,
-  Python `externals_keep_graph=True`, Node `externalsKeepGraph: true`):
-  with `--externals`, keep the full call graph instead of replacing it with
-  the branches into libraries. The report, its branches included, is the
-  same. A library caller that wanted both used to run the pipeline twice.
 - **Calls through a receiver constructed from a library are attributed to
   it.** After `hub = fancyfw.Hub()`, `hub.expose(…)` and `hub.register(…)`
   are `fancyfw` (`Hub.expose`, `Hub.register`) with the new evidence
@@ -80,6 +75,14 @@ says what changed under *Compatibility*.
 
 ### Changed
 
+- **`--externals` keeps the full call graph.** It used to replace the
+  graph with only the branches that end in external calls, so a caller
+  wanting the call graph and its libraries ran cgg twice. The graph now
+  holds every callable and edge of the run plus one leaf per library
+  symbol (`<external>::requests::post`, and the `<toplevel>::<path>`
+  callers of script-level sites); the report, its example branches
+  included, is unchanged. `--filter '^<external>::lib::' -n 0` still
+  gives every path into one library.
 - **`Graph::file_audits` is documented as deprecated.** It has always been
   empty: the per-file records are the audit log's `file_analyzed` events.
   The field stays (and stays `[]`) so documents still parse.
@@ -101,7 +104,37 @@ says what changed under *Compatibility*.
 
 The default graph, output and run are unchanged. `-t json` gains a
 `decl_start` key on decorated callables only; every other addition
-appears only under `--externals`.
+appears only under `--externals`, whose graph is now the full graph with
+library leaves added instead of the branches alone: an `--externals`
+diagram is larger, and a consumer that read every node of it as a path
+to a library should filter on the leaves (`^<external>::`, `^<stdlib>::`,
+…) or read the report's branches.
+
+### Performance
+
+The default path does not reach the changed code: `cgg --path-from
+'cgg::analyze$' --path-to 'cgg::add_external_leaves$'` over this tree
+finds one route, through the `--externals` block of `analyze_in_pool`.
+Paired corpus control against 0.18.0 (`--jobs 1`, 490 repositories, the
+flag off): total +2.9%, median per-repo +0.6%, against a median absolute
+delta of 1.3% between two runs of one binary.
+
+What `--externals=all` costs, paired, order alternated per run (`--jobs
+1`, 478 repositories; 10 timed out in both binaries, 12 not reached
+within the 9,000 s budget):
+
+| | before (branches only) | 0.18.1 (full graph) | Delta |
+| --- | --- | --- | --- |
+| Total wall time | 2,191.7 s | 1,994.7 s | −9.0% |
+| Median per-repo delta | | | −8.0% |
+| Repos faster | | | 464 of 478 |
+| Graph bytes written | 554.1 MB | 680.1 MB | ×1.23 |
+
+Keeping the graph drops the reverse-reachability prune and the copy it
+made, which costs more than writing the larger graph. No repository is
+slower by more than max(10%, 1 s). Against 0.18.0, the library-consumer
+signals add 40.7 s to the flag's corpus total (208.5 s → 249.2 s), 40.3 s
+of it in the 458 repositories whose report grew.
 
 ## [0.18.0] - 2026-12-12
 
