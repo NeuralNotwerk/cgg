@@ -442,81 +442,58 @@ jobs:
           fi
           echo "npm root: index.js and package.json agree on $want"
 
-          # `napi artifacts` is not optional: `prepublish` validates that
-          # every npm/<triple>/ package already CONTAINS its .node, and
-          # aborts with "Release package … is incomplete" otherwise.
-          # Copying the files to the crate root is not enough.
+          # `napi artifacts` copies each platform's .node into its
+          # npm/<triple>/ package; copying them to the crate root is not
+          # enough. The loop below checks every package holds its file.
           npx --yes --package=@napi-rs/cli@3.8.5 -- napi artifacts \
               -d ../../../artifacts --npm-dir npm
           find npm -name '*.node' -exec ls -la {} \;
-          # `--gh-release` is opt-IN in @napi-rs/cli v3; there is no
-          # `--skip-gh-release`, and passing it aborts with "Unsupported
-          # option name". The GitHub release is created by the step above.
-          # `prepublish` publishes ONLY the per-platform packages. The
-          # root package — the one users actually install — needs its own
-          # `npm publish`. Without it the job goes green, five platform
-          # packages ship, and `npm install cgg-callgraphgenerator` still
-          # resolves to the previous release. That happened on v0.6.5.
-          #
-          # It also tries to attach the .node files to a GitHub release
-          # that the step above already created, which 400s. Those errors
-          # are logged and swallowed, so they cannot be relied on to fail
-          # the job either.
           LOCAL="$(node -p "require('./package.json').version")"
-          # A package is uploaded when the registry holds its tarball OR
-          # lists the version. The tarball URL answers as soon as the
-          # upload lands; the packument `npm view` reads can lag 15+
-          # minutes behind it (0.13.2, 0.15.0, 0.18.0).
-          npm_has() {
-            curl -sfIL -o /dev/null "https://registry.npmjs.org/$1/-/$1-$2.tgz" ||
-              [ "$(npm view "$1@$2" version --prefer-online 2>/dev/null)" = "$2" ]
-          }
-          # Re-running this job must never try to publish over a version
-          # npm already holds (that is a 403 and a red job for nothing).
-          # Skip each half that is already uploaded.
           PLATFORMS="$(node -p "Object.keys(require('./package.json').optionalDependencies).join(' ')")"
-          missing=0
-          for pkg in $PLATFORMS; do npm_has "$pkg" "$LOCAL" || missing=1; done
-          if [ "$missing" = 1 ]; then
-            npx --yes --package=@napi-rs/cli@3.8.5 -- napi prepublish -t npm
-          else
-            echo "every platform package is already on npm at $LOCAL; skipping prepublish"
-          fi
-          # `--ignore-scripts`: the root package's `prepublishOnly` runs
-          # `napi prepublish` a *second* time, and `napi` is not on PATH
-          # in this step — it was invoked through `npx` above. On v0.6.6
-          # that failed with `sh: 1: napi: not found` and exit 127, after
-          # the five platform packages had already shipped, leaving the
-          # root at the previous version: the exact split-brain the check
-          # below exists to catch. The prepublish work is already done on
-          # the line above, so re-running it is redundant as well as
-          # broken.
-          if npm_has cgg-callgraphgenerator "$LOCAL"; then
-            echo "cgg-callgraphgenerator@$LOCAL is already on npm; skipping"
-          else
-            npm publish --ignore-scripts
-          fi
-          # Uploaded is what this job proves; that every package is
-          # *served* is the `npm-visible` job's question. Listing lags
-          # uploading by up to ~15 minutes, and crates.io must not be
-          # skipped over a propagation delay (0.13.2, 0.15.0, 0.18.0).
-          # npm now processes a publish asynchronously ("Your package is
-          # being processed and may take a few minutes to become
-          # available"): on 0.18.1 the tarball URL still 404'd 30 s after
-          # every `+ pkg@version` line, and this check failed the job and
-          # skipped crates.io over a delay. Poll, bounded at 20 minutes.
-          deadline=$(( $(date +%s) + 1200 ))
-          for pkg in cgg-callgraphgenerator $PLATFORMS; do
-            until npm_has "$pkg" "$LOCAL"; do
-              [ "$(date +%s)" -lt "$deadline" ] || {
-                echo "::error::$pkg@$LOCAL was not uploaded (no tarball, not listed after 20 minutes)"
-                exit 1
-              }
-              sleep 30
-            done
-            echo "uploaded: $pkg@$LOCAL"
+          # Upload each package with `npm publish` and trust its exit
+          # status. No polling, no timeout: npm now processes a publish
+          # asynchronously, so the registry may not serve a package for
+          # several minutes after `npm publish` returned 0 (0.18.1: the
+          # tarball still 404'd 30 s later, the check failed the job and
+          # crates.io was skipped over a delay). Whether every package is
+          # *served* is the `npm-visible` job's question, and it does not
+          # hold back crates.io.
+          #
+          # The platform packages are published here directly, not
+          # through `napi prepublish`, whose upload errors cannot be told
+          # apart from the GitHub-release errors it logs and swallows.
+          # Their package.json files are committed at the tag, and
+          # `napi artifacts` above put each .node in place.
+          #
+          # A re-run must not fail on a version npm already holds: that
+          # refusal (E403 "previously published", EPUBLISHCONFLICT) means
+          # the upload already happened, so it counts as uploaded. Any
+          # other failure fails the job.
+          publish_one() {
+            out=$(npm publish --ignore-scripts 2>&1) && { echo "$out"; return 0; }
+            echo "$out"
+            if echo "$out" | grep -qiE 'previously published|EPUBLISHCONFLICT|cannot publish over'; then
+              echo "$1@$LOCAL is already on npm"
+              return 0
+            fi
+            echo "::error::npm publish failed for $1@$LOCAL"
+            return 1
+          }
+          for pkg in $PLATFORMS; do
+            dir="npm/${pkg#cgg-callgraphgenerator-}"
+            node="$(node -p "require('./$dir/package.json').main")"
+            [ -f "$dir/$node" ] || { echo "::error::$dir has no $node"; exit 1; }
+            [ "$(node -p "require('./$dir/package.json').version")" = "$LOCAL" ] || {
+              echo "::error::$dir/package.json is not at $LOCAL"; exit 1; }
+            ( cd "$dir" && publish_one "$pkg" ) || exit 1
           done
-
+          # `--ignore-scripts`: the root's `prepublishOnly` runs `napi
+          # prepublish`, which would publish the platform packages a
+          # second time (and `napi` is not on PATH here: v0.6.6).
+          # The root goes last, so it never names platform packages
+          # that failed to upload (v0.6.5 shipped the platforms without
+          # the root; the reverse is worse).
+          publish_one cgg-callgraphgenerator || exit 1
 
   # Every npm package must be *served* before a release is installable:
   # on 0.9.1 the root was listed while linux-x64-gnu was not, and `npm
