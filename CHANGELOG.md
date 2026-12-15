@@ -120,8 +120,21 @@ to a library should filter on the leaves (`^<external>::`, `^<stdlib>::`,
 
 ### Performance
 
-Default path: paired corpus comparison against v0.18.0 pending
-(`scripts/compare-release.py`, filled in before tagging).
+Paired corpus comparison against v0.18.0 (`scripts/compare-release.py`,
+`--jobs 1`, all 500 repositories, none excluded by the time budget):
+
+| | v0.18.0 | 0.18.1 | Delta |
+| --- | --- | --- | --- |
+| Total wall time | 638.3 s | 632.8 s | −0.9% |
+| Median per-repo delta | | | −0.2% |
+| Repos faster | | | 258 of 500 |
+| Callables, edges, unresolved, entries | | | identical in every repo |
+| Dead-code findings | | | identical in every repo |
+
+`zig-zig` fell from 36.4 s to 23.5 s (the FFI linker fix under Fixed).
+`scala-spark` measured +17% in that run; re-timed paired with the order
+alternated it is about +5% (108.7–112.6 s against 114.3–116.8 s), within
+the 10% runway.
 
 What `--externals=all` costs, paired, order alternated per run (`--jobs
 1`, 478 repositories; 10 timed out in both binaries, 12 not reached
