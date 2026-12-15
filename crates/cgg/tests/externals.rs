@@ -781,9 +781,8 @@ fn every_registered_language_has_a_row_or_a_reason() {
 
 #[test]
 fn default_run_is_unchanged_and_in_tree_edges_survive_the_flag() {
-    // The same tree, with and without the flag: every in-tree edge of the
-    // default graph is still in the externals graph or was pruned for not
-    // reaching an external call — never rewritten.
+    // The same tree, with and without the flag: every callable and edge of
+    // the default graph is still in the externals graph, unchanged.
     let tmp = TempDir::new().unwrap();
     for (name, body) in ROWS[1].files {
         write(tmp.path(), name, body);
@@ -823,11 +822,16 @@ fn default_run_is_unchanged_and_in_tree_edges_survive_the_flag() {
     let ext_edges: std::collections::HashSet<_> =
         ext["edges"].as_array().unwrap().iter().map(key).collect();
     let ext_nodes = ext["callables"].as_object().unwrap();
+    for id in plain["callables"].as_object().unwrap().keys() {
+        assert!(
+            ext_nodes.contains_key(id),
+            "callable dropped under --externals: {id}"
+        );
+    }
     for e in plain["edges"].as_array().unwrap() {
         let k = key(e);
-        let both_kept = ext_nodes.contains_key(&k.0) && ext_nodes.contains_key(&k.1);
         assert!(
-            !both_kept || ext_edges.contains(&k),
+            ext_edges.contains(&k),
             "edge changed under --externals: {k:?}"
         );
     }

@@ -226,7 +226,6 @@ def analyze(
     locations: bool = ...,
     from_graph: str | os.PathLike[str] | None = ...,
     externals: bool | str | Sequence[str] | None = ...,
-    externals_keep_graph: bool = ...,
     allow_dirs: Sequence[str] | None = ...,
     module_scope_calls: bool = ...,
     property_edges: bool = ...,

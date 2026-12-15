@@ -339,8 +339,8 @@ pub struct Cli {
     #[arg(long = "include-stdlib", action = ArgAction::SetTrue)]
     pub include_stdlib: bool,
 
-    /// Inventory every library the tree reaches outside itself, and turn
-    /// the graph into the branches that end in calls to them.
+    /// Inventory every library the tree reaches outside itself, and add
+    /// the calls into them to the graph.
     ///
     /// KINDS is `all`, or a comma list of `third-party`, `stdlib`,
     /// `system` (syscalls, libc/POSIX/Win32), `native` (FFI and dynamically
@@ -349,9 +349,9 @@ pub struct Cli {
     /// library). Bare `--externals` is `third-party,system,native,process`;
     /// the other kinds are counted as withheld, never hidden.
     ///
-    /// The graph keeps every callable with a path to an external call,
-    /// ending in one leaf per library symbol, so `--filter`, `-n 0` and
-    /// `--rollup-by module` slice it like any graph. The inventory —
+    /// The graph keeps every callable and edge of the run and gains one
+    /// leaf per library symbol, so `--filter`, `-n 0` and `--rollup-by
+    /// module` slice it like any graph. The inventory —
     /// libraries, import sites, symbols, boundary callers, example
     /// branches — goes to a sidecar (see `--externals-report`).
     ///
@@ -368,12 +368,6 @@ pub struct Cli {
         value_parser = parse_externals
     )]
     pub externals: Option<cgg_core::ExternalsSpec>,
-
-    /// With `--externals`: keep the full call graph instead of turning it
-    /// into the branches that end in external calls. The externals report
-    /// (example branches included) is unchanged, so one run yields both.
-    #[arg(long = "externals-keep-graph", requires = "externals")]
-    pub externals_keep_graph: bool,
 
     /// Shape of the externals report. `text` = ranked and agent-readable
     /// (default); `json` = the `cgg.externals.v1` document.

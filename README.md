@@ -135,7 +135,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
               [--why-live PATTERN]... [--fail-on-dead]
               [--include-external] [--include-stdlib]
               [--externals[=KINDS]] [--externals-format text|json]
-              [--externals-report FILE] [--externals-keep-graph]
+              [--externals-report FILE]
               [--dynamic-dispatch] [--reference-edges] [--guess-unique-names]
               [--module-scope-calls] [--property-edges]
               [--shared-state-edges]
@@ -185,10 +185,9 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--lang` | (all) | Comma-separated language filter |
 | `--include-external` | off | Surface third-party calls as deduplicated leaf "exit nodes" (edges tagged `ext`) |
 | `--include-stdlib` | off | Surface standard-library calls as deduplicated leaf "exit nodes" (edges tagged `std`) |
-| `--externals` | off | Inventory every library the tree reaches outside itself, and turn the graph into the branches that end in calls to it — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `unattributed`; bare `--externals` shows `third-party,system,native,process` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a literal program or library name); manifests are not read. See [External dependencies](#external-dependencies---externals) |
+| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `unattributed`; bare `--externals` shows `third-party,system,native,process` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a literal program or library name); manifests are not read. See [External dependencies](#external-dependencies---externals) |
 | `--externals-format` | text | `text` (ranked, agent-readable) or `json` (`cgg.externals.v1`). Sets the sidecar extension: `.externals.txt` / `.externals.json` |
 | `--externals-report` | sidecar | Force the externals report to a specific file. Without `-o`, `text` goes to stderr and `json` needs this flag or `--no-graph` |
-| `--externals-keep-graph` | off | With `--externals`: keep the full call graph instead of the branches that end in external calls; the report is unchanged, so one run gives both |
 | `--dynamic-dispatch` | off | Emit interface/trait declaration → implementation fan-out edges, and base-member → override edges for class inheritance (tagged `dyn`, low confidence). `--dead-code` turns it on |
 | `--reference-edges` | off | Emit reference edges for functions passed by name as values (tagged `ref`) |
 | `--guess-unique-names` | off | Rust: bind a call nothing else placed when exactly one callable carries its name — `low` confidence, resolver `cross-file:name-unique`. Never for std names, typed or `self` receivers, external paths, or test helpers from production code |
@@ -590,7 +589,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(8013 callables, 26325 edges, 6964 cross-file, 885ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(8015 callables, 26355 edges, 6963 cross-file, 862ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -629,7 +628,7 @@ flowchart LR
   N25["cgg::read_file"]
   N26["cgg::variant_to_kind"]
   N27["cgg::synthesize_exit_nodes"]
-  N28["cgg::externals_graph"]
+  N28["cgg::add_external_leaves"]
   N29["cgg::synthesize_entry_nodes"]
   N30["cgg::trait_impl_target_from_qn"]
   N31["cgg::debug_check_graph"]
@@ -1618,11 +1617,10 @@ with in-degree zero is not an incomplete graph but a false claim. See
 
 `--externals` answers *what does this code reach outside itself, and
 how does control get there?* It lists every library the tree imports or
-calls, attributes every call that leaves the tree to one, and turns the
-graph into the branches that end in those calls: every callable with a
-path to an external call, ending in one leaf per library symbol
-(`<external>::requests::post`). Off by default; the default graph is
-byte-identical with or without this build.
+calls, attributes every call that leaves the tree to one, and adds
+those calls to the full graph: every callable and edge of the run, plus
+one leaf per library symbol (`<external>::requests::post`). Off by
+default; the default graph is byte-identical with or without this build.
 
 | Kind | What it covers |
 | --- | --- |
@@ -1662,7 +1660,6 @@ values (`hub.register(on_tick)`, `handoffs`), and is marked `test_only`
 when every import and call of it is in test code. A third-party
 decorator on a callable no framework rule enters (`@hub.expose(...)`)
 adds the library to the framework-coverage "seen, no rules" list.
-`--externals-keep-graph` keeps the whole call graph next to the report.
 
 The inventory goes to a sidecar like the dead-code report
 (`<output>.externals.txt`, or `--externals-format json` for
@@ -1670,9 +1667,9 @@ The inventory goes to a sidecar like the dead-code report
 with every query flag:
 
 ```bash
-cgg . --externals                                   # branch graph + report
+cgg . --externals                                   # full graph + library leaves + report
 cgg . --externals --filter '^<external>::requests::' -n 0   # every path into one library
-cgg . --externals --rollup-by module                # module → library map
+cgg . --externals --rollup-by module                # module map, libraries included
 cgg . --externals=all --externals-format json --no-graph    # the whole inventory, as JSON
 ```
 

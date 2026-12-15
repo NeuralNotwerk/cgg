@@ -456,8 +456,10 @@ computed only inside a pass that already runs (`--externals`,
 
 - **zig-zig and deer-flow near the corpus cap.** zig-zig ran ~38 s and deer-flow
   21–45 s under load against the 60 s `CGG_REPO_TIMEOUT`; at 0.17.0 zig-zig
-  still took 44.9 s (default `--jobs`, load average 14.5, 2026-12-08). Profile
-  and cut them well under it.
+  still took 44.9 s (default `--jobs`, load average 14.5, 2026-12-08). On
+  2026-12-15 zig-zig took 58.3 s on 0.18.0 and 55.6 s on 0.18.1 and tripped the
+  cap in the 0.18.1 framework-coverage gate (load average 8). Profile and cut
+  them well under it.
 - **`channels::clients_for` byte-window scan.** Replace the per-table
   `src.windows(r.len()).any(…)` with one memmem or Aho-Corasick pass over all
   receivers.

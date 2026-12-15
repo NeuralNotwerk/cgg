@@ -2,7 +2,7 @@
 //! written: a receiver constructed from an imported library, callables
 //! handed to a library call, a library's decorators on in-tree callables
 //! no framework rule enters, test-only libraries, and the full graph kept
-//! with `--externals-keep-graph`. None of it may change the default run.
+//! under `--externals`. None of it may change the default run.
 
 use assert_cmd::Command;
 use std::collections::HashSet;
@@ -196,7 +196,7 @@ fn edges(g: &serde_json::Value) -> HashSet<(String, String, u64, String)> {
 }
 
 #[test]
-fn keep_graph_keeps_every_callable_and_edge_of_the_default_run() {
+fn externals_keeps_every_callable_and_edge_of_the_default_run() {
     let tmp = tree();
     let plain = json(&run(tmp.path(), &["-t", "json", "-q"]));
     let sink = TempDir::new().unwrap();
@@ -208,7 +208,6 @@ fn keep_graph_keeps_every_callable_and_edge_of_the_default_run() {
             "json",
             "-q",
             "--externals=all",
-            "--externals-keep-graph",
             "--externals-report",
             rep.to_str().unwrap(),
         ],
@@ -221,8 +220,19 @@ fn keep_graph_keeps_every_callable_and_edge_of_the_default_run() {
             .cloned()
             .collect()
     };
-    assert_eq!(names(&plain), names(&kept));
-    assert_eq!(edges(&plain), edges(&kept));
+    let (plain_names, kept_names) = (names(&plain), names(&kept));
+    assert!(plain_names.is_subset(&kept_names));
+    // What the flag adds is only library leaves and top-level callers.
+    let added: Vec<String> = kept["callables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(id, _)| !plain_names.contains(*id))
+        .map(|(_, c)| c["qualified_name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(added.iter().all(|q| q.starts_with('<')), "{added:?}");
+    assert!(added.iter().any(|q| q.contains("fancyfw")), "{added:?}");
+    assert!(edges(&plain).is_subset(&edges(&kept)));
     assert!(fs::read_to_string(&rep).unwrap().contains("fancyfw"));
 }
 

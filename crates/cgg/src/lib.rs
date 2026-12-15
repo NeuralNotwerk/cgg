@@ -2450,21 +2450,17 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         dead_code = Some(dc.report);
     }
 
-    // `--externals`: example branches from the full graph, then the graph
-    // becomes the branches — every callable with a path to an external
-    // call, ending in one leaf per library symbol. After dead code, which
-    // must see the whole graph; before the query, which slices the result.
+    // `--externals`: example branches from the full graph, then one leaf
+    // per library symbol added to it. The graph keeps every callable and
+    // edge of the run. After dead code, which must see the graph without
+    // the leaves; before the query, which slices the result.
     let mut externals_report: Option<cgg_core::ExternalsReport> = None;
     if let Some(inv) = externals_inventory.take() {
         let _s = cgg_core::profile::span("post::externals::branches");
         let mut report = inv.report;
         cgg_resolve::externals::fill_branches(&mut report, &graph);
-        // `externals_keep_graph`: a library caller wanting both the report
-        // and the whole graph gets them from one run.
-        if !opts.externals_keep_graph {
-            graph = externals_graph(graph, &inv.leaves, &mut stable_ids, &id_roots);
-            graph.settle_synthetic_kinds();
-        }
+        add_external_leaves(&mut graph, &inv.leaves, &mut stable_ids, &id_roots);
+        graph.settle_synthetic_kinds();
         externals_report = Some(report);
     }
 
@@ -3651,21 +3647,20 @@ fn synthesize_exit_nodes(
     }
 }
 
-/// `--externals`: mint one leaf per `(kind, library, symbol)`, hang every
-/// shown site on it, and keep only the branches — every node with a path
-/// to a leaf.
+/// `--externals`: mint one leaf per `(kind, library, symbol)` and hang
+/// every shown site on it. Nothing of the run's graph is removed.
 ///
 /// Sites outside any callable (a script's top level) hang off one
 /// synthetic `<toplevel>::<path>` node per file, kept in that file so
 /// rollup by file or directory still places it. Leaves live in one
 /// sentinel file per kind; their qualified name is
 /// `<kind>::<library>::<symbol>`, which is what rollup groups by.
-fn externals_graph(
-    mut graph: Graph,
+fn add_external_leaves(
+    graph: &mut Graph,
     leaves: &[cgg_resolve::externals::LeafSite],
     stable_ids: &mut StableIds,
     id_roots: &[stable_ids::IdRoot],
-) -> Graph {
+) {
     use cgg_core::ExternalKind;
     let resolver = ResolverId::new("externals");
     let mut sentinels: HashMap<ExternalKind, FileId> = HashMap::new();
@@ -3767,25 +3762,6 @@ fn externals_graph(
     for e in edges {
         graph.add_edge(e);
     }
-    // The branches: reverse reachability from the leaves.
-    let mut callers_of: HashMap<CallableId, Vec<CallableId>> = HashMap::new();
-    for e in &graph.edges {
-        callers_of.entry(e.dst).or_default().push(e.src);
-    }
-    let mut keep: HashSet<CallableId> = leaf_ids.values().copied().collect();
-    let mut stack: Vec<CallableId> = keep.iter().copied().collect();
-    while let Some(n) = stack.pop() {
-        if let Some(cs) = callers_of.get(&n) {
-            for c in cs {
-                if keep.insert(*c) {
-                    stack.push(*c);
-                }
-            }
-        }
-    }
-    let mut out = query::prune(&graph, &keep);
-    out.unresolved = graph.unresolved;
-    out
 }
 
 /// Synthesize `<framework-entry>` nodes — the mirror of

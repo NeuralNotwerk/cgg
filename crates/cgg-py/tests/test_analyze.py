@@ -593,7 +593,7 @@ def test_type_stubs_ship_with_the_package() -> None:
 
 def test_externals_inventory_matches_the_cli(tree: Path) -> None:
     """`externals=` returns the same `cgg.externals.v1` document the CLI
-    writes, and the graph is the CLI's external-branch graph."""
+    writes, and the graph is the CLI's `--externals` graph."""
     g = cgg.analyze(tree, externals="all")
     doc = g.externals
     assert doc is not None and doc["schema"] == "cgg.externals.v1"

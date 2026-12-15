@@ -328,10 +328,10 @@ were bound through structure and can be trusted.
 ### "What does this depend on, and where do we shell out or load native code?"
 
 ```bash
-cgg . --externals -o /tmp/ext.mmd           # branch graph + /tmp/ext.mmd.externals.txt
+cgg . --externals -o /tmp/ext.mmd           # graph + library leaves + /tmp/ext.mmd.externals.txt
 cgg . --externals=process,native --no-graph # just the text report, on stderr
 cgg . --externals --filter '^<external>::requests::' -n 0   # every path into one library
-cgg . --externals --rollup-by module        # module → library dependency map
+cgg . --externals --rollup-by module        # module map, libraries included
 ```
 
 The report lists each library (third-party, system, native, process;

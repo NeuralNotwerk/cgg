@@ -375,7 +375,7 @@ fn repeated_runs_agree() {
     assert_eq!(a, b, "two identical runs disagreed");
 }
 
-/// `--externals`: the report and the branch graph are identical at every
+/// `--externals`: the report and the graph are identical at every
 /// thread count. The pass itself is sequential, but it reads buckets the
 /// parallel phases fill, and orders libraries, callers and sites from them.
 #[test]

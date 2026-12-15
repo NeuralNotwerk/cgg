@@ -965,7 +965,6 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
     locations = false,
     from_graph = None,
     externals = None,
-    externals_keep_graph = false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn analyze(
@@ -1010,7 +1009,6 @@ fn analyze(
     locations: bool,
     from_graph: Option<PathBuf>,
     externals: Option<&Bound<'_, PyAny>>,
-    externals_keep_graph: bool,
 ) -> PyResult<Graph> {
     // `True`, `"all"`, `"process,native"` or `["process", "native"]`;
     // `None`/`False` leaves the feature off.
@@ -1096,7 +1094,6 @@ fn analyze(
         locations,
         from_graph,
         externals,
-        externals_keep_graph,
     };
 
     // Pure Rust, touching no Python object: without releasing the GIL a
