@@ -500,15 +500,20 @@ jobs:
           # *served* is the `npm-visible` job's question. Listing lags
           # uploading by up to ~15 minutes, and crates.io must not be
           # skipped over a propagation delay (0.13.2, 0.15.0, 0.18.0).
+          # npm now processes a publish asynchronously ("Your package is
+          # being processed and may take a few minutes to become
+          # available"): on 0.18.1 the tarball URL still 404'd 30 s after
+          # every `+ pkg@version` line, and this check failed the job and
+          # skipped crates.io over a delay. Poll, bounded at 20 minutes.
+          deadline=$(( $(date +%s) + 1200 ))
           for pkg in cgg-callgraphgenerator $PLATFORMS; do
-            npm_has "$pkg" "$LOCAL" || {
-              # A just-finished upload may 404 for a few seconds on the CDN.
-              sleep 30
-              npm_has "$pkg" "$LOCAL" || {
-                echo "::error::$pkg@$LOCAL was not uploaded (no tarball, not listed)"
+            until npm_has "$pkg" "$LOCAL"; do
+              [ "$(date +%s)" -lt "$deadline" ] || {
+                echo "::error::$pkg@$LOCAL was not uploaded (no tarball, not listed after 20 minutes)"
                 exit 1
               }
-            }
+              sleep 30
+            done
             echo "uploaded: $pkg@$LOCAL"
           done
 
