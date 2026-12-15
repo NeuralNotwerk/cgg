@@ -458,8 +458,9 @@ computed only inside a pass that already runs (`--externals`,
   21–45 s under load against the 60 s `CGG_REPO_TIMEOUT`; at 0.17.0 zig-zig
   still took 44.9 s (default `--jobs`, load average 14.5, 2026-12-08). On
   2026-12-15 zig-zig took 58.3 s on 0.18.0 and 55.6 s on 0.18.1 and tripped the
-  cap in the 0.18.1 framework-coverage gate (load average 8). Profile and cut
-  them well under it.
+  cap in the 0.18.1 framework-coverage gate (load average 8). Fixed for
+  zig-zig in 0.18.1 (the FFI linker's per-site callable scan; 28.8 s).
+  deer-flow is still to profile.
 - **`channels::clients_for` byte-window scan.** Replace the per-table
   `src.windows(r.len()).any(…)` with one memmem or Aho-Corasick pass over all
   receivers.

@@ -34,6 +34,7 @@ pub struct FfiOutput {
 pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOutput {
     let mut out = FfiOutput::default();
     let resolver = ResolverId::new("ffi-linker");
+    let by_file_idx = &CallablesByFile::new(graph);
 
     // --- Pass A: asm ↔ C/C++ bridge ---------------------------------
     //
@@ -101,7 +102,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
                 if candidates.is_empty() {
                     continue;
                 }
-                let Some(src_id) = enclosing_callable(graph, f, r.site_byte) else {
+                let Some(src_id) = enclosing_callable(by_file_idx, f, r.site_byte) else {
                     continue;
                 };
                 for dst in candidates {
@@ -154,7 +155,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
                 if asm_targets.is_empty() {
                     continue;
                 }
-                let Some(src_id) = enclosing_callable(graph, f, r.site_byte) else {
+                let Some(src_id) = enclosing_callable(by_file_idx, f, r.site_byte) else {
                     continue;
                 };
                 for dst in asm_targets {
@@ -184,7 +185,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
     }
 
     link_kivy_python(
-        graph,
+        by_file_idx,
         facts,
         &by_name,
         &mut seen_ffi_edges,
@@ -193,9 +194,17 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
         &mut out,
     );
 
-    link_lwc_apex(graph, facts, &mut seen_ffi_edges, &resolver, &mut out);
+    link_lwc_apex(
+        graph,
+        by_file_idx,
+        facts,
+        &mut seen_ffi_edges,
+        &resolver,
+        &mut out,
+    );
     link_embedded_sql(
         graph,
+        by_file_idx,
         facts,
         &mut seen_ffi_edges,
         &resolver,
@@ -293,6 +302,7 @@ pub fn link_ffi(graph: &Graph, facts: &[FileFacts], fanout_cap: usize) -> FfiOut
 /// (`ns.Class.method`) is read by its last two segments.
 fn link_lwc_apex(
     graph: &Graph,
+    by_file_idx: &CallablesByFile<'_>,
     facts: &[FileFacts],
     seen: &mut std::collections::HashSet<(CallableId, CallableId, u32)>,
     resolver: &ResolverId,
@@ -344,7 +354,7 @@ fn link_lwc_apex(
             let Some(targets) = apex.get(qn.as_str()) else {
                 continue;
             };
-            let Some(src) = enclosing_callable(graph, f, r.site_byte) else {
+            let Some(src) = enclosing_callable(by_file_idx, f, r.site_byte) else {
                 continue;
             };
             let confidence = if targets.len() == 1 {
@@ -381,6 +391,7 @@ fn link_lwc_apex(
 /// bind nothing either.
 fn link_embedded_sql(
     graph: &Graph,
+    by_file_idx: &CallablesByFile<'_>,
     facts: &[FileFacts],
     seen: &mut std::collections::HashSet<(CallableId, CallableId, u32)>,
     resolver: &ResolverId,
@@ -461,7 +472,7 @@ fn link_embedded_sql(
         if fanout_cap > 0 && targets.len() > fanout_cap {
             continue;
         }
-        let Some(src) = enclosing_callable(graph, f, v.site_byte) else {
+        let Some(src) = enclosing_callable(by_file_idx, f, v.site_byte) else {
             continue;
         };
         let confidence = if targets.len() == 1 && !copies {
@@ -490,7 +501,7 @@ fn link_embedded_sql(
 }
 
 fn link_kivy_python(
-    graph: &Graph,
+    by_file_idx: &CallablesByFile<'_>,
     facts: &[FileFacts],
     by_name: &HashMap<&str, Vec<(CallableId, &str)>>,
     seen: &mut std::collections::HashSet<(CallableId, CallableId, u32)>,
@@ -498,6 +509,7 @@ fn link_kivy_python(
     fanout_cap: usize,
     out: &mut FfiOutput,
 ) {
+    let graph = by_file_idx.graph;
     let (app_classes, app_roots) = kivy_app_context(graph, facts);
 
     // Build a field→type index from class_fields so receiver chains
@@ -527,7 +539,7 @@ fn link_kivy_python(
             }
             let Some(rows) = by_name.get(r.name.as_str()) else {
                 out.unresolved.push(AuditUnresolvedCall::new(
-                    enclosing_callable(graph, f, r.site_byte),
+                    enclosing_callable(by_file_idx, f, r.site_byte),
                     f.file,
                     r.site_line,
                     r.site_byte,
@@ -544,7 +556,7 @@ fn link_kivy_python(
                 .collect();
             if python.is_empty() {
                 out.unresolved.push(AuditUnresolvedCall::new(
-                    enclosing_callable(graph, f, r.site_byte),
+                    enclosing_callable(by_file_idx, f, r.site_byte),
                     f.file,
                     r.site_line,
                     r.site_byte,
@@ -554,7 +566,7 @@ fn link_kivy_python(
                 ));
                 continue;
             }
-            let Some(src_id) = enclosing_callable(graph, f, r.site_byte) else {
+            let Some(src_id) = enclosing_callable(by_file_idx, f, r.site_byte) else {
                 out.unresolved.push(AuditUnresolvedCall::new(
                     None,
                     f.file,
@@ -829,12 +841,35 @@ fn refine_owner_via_fields(
 }
 
 /// Smallest-enclosing-range callable for `(file, byte)`.
-fn enclosing_callable(graph: &Graph, f: &FileFacts, byte: u32) -> Option<CallableId> {
-    let mut best: Option<(&cgg_core::graph::CallableNode, u32)> = None;
-    for c in graph.callables.values() {
-        if c.file != f.file {
-            continue;
+/// The callables of each file, in graph order, built once per run.
+///
+/// `enclosing_callable` used to scan every callable in the graph per
+/// reference: on Zig's compiler (361k callables) that was 16 s of one
+/// thread, a third of the run. The per-file list keeps the graph's order,
+/// so the tie-break (the first of the smallest spans) is unchanged.
+struct CallablesByFile<'g> {
+    graph: &'g Graph,
+    by_file: HashMap<cgg_core::FileId, Vec<&'g cgg_core::graph::CallableNode>>,
+}
+
+impl<'g> CallablesByFile<'g> {
+    fn new(graph: &'g Graph) -> Self {
+        let mut by_file: HashMap<cgg_core::FileId, Vec<&cgg_core::graph::CallableNode>> =
+            HashMap::new();
+        for c in graph.callables.values() {
+            by_file.entry(c.file).or_default().push(c);
         }
+        Self { graph, by_file }
+    }
+}
+
+fn enclosing_callable(
+    idx: &CallablesByFile<'_>,
+    f: &FileFacts,
+    byte: u32,
+) -> Option<CallableId> {
+    let mut best: Option<(&cgg_core::graph::CallableNode, u32)> = None;
+    for &c in idx.by_file.get(&f.file)?.iter() {
         if c.start_byte > byte || c.end_byte < byte {
             continue;
         }

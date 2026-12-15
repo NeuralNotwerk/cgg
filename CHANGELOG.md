@@ -64,6 +64,14 @@ says what changed under *Compatibility*.
 
 ### Fixed
 
+- **The FFI linker no longer scans every callable per reference.**
+  Finding the callable around an asm, C, Kivy, LWC or embedded-SQL site
+  walked the whole graph for each site; it now walks only that file's
+  callables, in the same order, so the graph is unchanged. On Zig's
+  compiler (361k callables) the FFI pass fell from 16.3 s to 0.7 s and
+  the run from 43.6 s to 28.8 s, clear of the 60 s per-repo cap it
+  tripped in the 0.18.1 framework-coverage gate.
+
 - **`--externals` no longer files JVM packages under `io.` (and other
   heads the call vocabulary lists) as the standard library.** `io.netty`,
   `io.ktor`, `io.grpc` and the like were reported as `stdlib` in Java,
@@ -112,12 +120,8 @@ to a library should filter on the leaves (`^<external>::`, `^<stdlib>::`,
 
 ### Performance
 
-The default path does not reach the changed code: `cgg --path-from
-'cgg::analyze$' --path-to 'cgg::add_external_leaves$'` over this tree
-finds one route, through the `--externals` block of `analyze_in_pool`.
-Paired corpus control against 0.18.0 (`--jobs 1`, 490 repositories, the
-flag off): total +2.9%, median per-repo +0.6%, against a median absolute
-delta of 1.3% between two runs of one binary.
+Default path: paired corpus comparison against v0.18.0 pending
+(`scripts/compare-release.py`, filled in before tagging).
 
 What `--externals=all` costs, paired, order alternated per run (`--jobs
 1`, 478 repositories; 10 timed out in both binaries, 12 not reached
