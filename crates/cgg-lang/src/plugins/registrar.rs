@@ -585,8 +585,8 @@ const LEADING_METHOD_TOKENS: &[&str] = &[
 ];
 
 /// A call's route string: its first string argument, or the second when
-/// the first is an HTTP method ([`LEADING_METHOD_TOKENS`]) and a second
-/// follows — the path is the route, not the method.
+/// the first is an HTTP method ([`LEADING_METHOD_TOKENS`]) and the second
+/// is a URL path: the path is the route, not the method.
 fn route_string_of(call: Node, source: &[u8]) -> Option<String> {
     let args = arguments_of(call)?;
     let mut cursor = args.walk();
@@ -595,11 +595,18 @@ fn route_string_of(call: Node, source: &[u8]) -> Option<String> {
         .filter_map(|a| string_within(a, source));
     let first = strings.next()?;
     if LEADING_METHOD_TOKENS.contains(&first.as_str())
-        && let Some(path) = strings.next()
+        && let Some(path) = strings.next().filter(|p| is_url_path(p))
     {
         return Some(path);
     }
     Some(first)
+}
+
+/// A string written as a URL path (`/users/{id}`), the only thing a
+/// leading method gives way to: `Route(methods: ['GET', 'POST'])` and
+/// `cors_origins="*", cors_methods=["get"]` keep their first string.
+fn is_url_path(s: &str) -> bool {
+    s.starts_with('/')
 }
 
 /// The HTTP method [`route_string_of`] stepped over, when it did.
@@ -610,8 +617,9 @@ fn leading_method_of(call: Node, source: &[u8]) -> Option<String> {
         .named_children(&mut cursor)
         .filter_map(|a| string_within(a, source));
     let first = strings.next()?;
-    (LEADING_METHOD_TOKENS.contains(&first.as_str()) && strings.next().is_some())
-        .then_some(first)
+    (LEADING_METHOD_TOKENS.contains(&first.as_str())
+        && strings.next().is_some_and(|p| is_url_path(&p)))
+    .then_some(first)
 }
 
 /// The route a chained registration inherits from a registrar call in
@@ -1733,6 +1741,11 @@ mod tests {
         let (route, _) =
             routes_of(py(), "s.tool('delete', 'Delete a file', h)\n", "tool");
         assert_eq!(route, "delete");
+        // Only a URL path takes the route from a leading method.
+        let (route, _) = routes_of(py(), "r.route('GET', 'POST', h)\n", "route");
+        assert_eq!(route, "GET");
+        let (route, _) = routes_of(py(), "f.on_request('*', 'get')\n", "on_request");
+        assert_eq!(route, "*");
         // Go: chi's `Method("GET", "/x", h)`.
         let (route, _) = routes_of(
             tree_sitter_go::LANGUAGE.into(),

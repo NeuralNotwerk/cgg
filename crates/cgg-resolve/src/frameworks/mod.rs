@@ -1581,8 +1581,8 @@ const LEADING_METHOD_TOKENS: &[&str] = &[
 ];
 
 /// An attribute's route: its first string argument, or the second when
-/// the first is an HTTP method ([`LEADING_METHOD_TOKENS`]) and a second
-/// follows.
+/// the first is an HTTP method ([`LEADING_METHOD_TOKENS`]) and the second
+/// is a URL path.
 fn attribute_route_arg(attr: &str) -> Option<String> {
     let first = attribute_string_arg(attr)?;
     if !LEADING_METHOD_TOKENS.contains(&first.as_str()) {
@@ -1596,7 +1596,13 @@ fn attribute_route_arg(attr: &str) -> Option<String> {
     let rest = &body[quote_at + 1..];
     let close = rest.find(&body[quote_at..quote_at + 1])?;
     let after = format!("({}", &rest[close + 1..]);
-    Some(attribute_string_arg(&after).unwrap_or(first))
+    // Only a URL path takes the route from the method:
+    // `Route(methods: ['GET', 'POST'])` is not routed `POST`.
+    Some(
+        attribute_string_arg(&after)
+            .filter(|p| p.starts_with('/'))
+            .unwrap_or(first),
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -7434,6 +7440,15 @@ mod tests {
         assert_eq!(
             attribute_route_arg("@tool('delete', 'Delete it')").as_deref(),
             Some("delete")
+        );
+        assert_eq!(
+            attribute_route_arg("#[Route(methods: ['GET', 'POST'])]").as_deref(),
+            Some("GET")
+        );
+        assert_eq!(
+            attribute_route_arg("@on_request(cors=o(origins=\"*\", methods=[\"get\"]))")
+                .as_deref(),
+            Some("*")
         );
     }
 
