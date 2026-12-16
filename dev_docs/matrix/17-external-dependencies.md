@@ -140,7 +140,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 13 | ruby | `require` | `system`, `spawn`, `Open3`, backticks | `ffi_lib`, `Fiddle` | `Etc`, `Fcntl` | |
 | 14 | swift | `import` | `Process`, `posix_spawn` | `dlopen` | `Darwin`, `Glibc` | Unimported type heads go to the only external import |
 | 15 | lua | `require` | `os.execute`, `io.popen` | LuaJIT `ffi.load` | `os` | |
-| 16 | php | `use`, `require` | `exec`, `shell_exec`, `proc_open`, backticks | `FFI::cdef`, `FFI::load` | — | Library = `Vendor\\Package`; a name in a namespace a file of the tree declares (`namespace App\\Repository;`, ignoring case) is internal (0.18.2) |
+| 16 | php | `use`, `require` | `exec`, `shell_exec`, `proc_open`, backticks | `FFI::cdef`, `FFI::load` | — | Library = `Vendor\\Package`; a name directly in a namespace a file of the tree declares (`namespace App\\Repository;`, ignoring case; never an ancestor namespace) is internal (0.18.2) |
 | 17 | dart | `import` (`package:`, `dart:`) | `Process.run`/`start` | `DynamicLibrary.open` | `dart:io` | |
 | 18 | scala | `import` | as java | `System.loadLibrary` | — | |
 | 19 | hcl | `module` `source`, `provider`, `required_providers` (side channel) | — | — | — | Providers and remote modules are third-party |
