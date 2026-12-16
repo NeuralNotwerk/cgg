@@ -644,6 +644,8 @@ impl<'a> JsWalker<'a> {
             // parameters is named the same (the resolver checks that).
             if let Some(scope) = module_level_scope(node)
                 && crate::longest_line_bytes(self.source) <= crate::MINIFIED_LINE_BYTES
+                && !(by_construction
+                    && cgg_core::stdlib::PROXY_CONSTRUCTORS.contains(&type_name.as_str()))
             {
                 if by_construction {
                     self.constructed_module_types

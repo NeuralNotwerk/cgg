@@ -6680,6 +6680,8 @@ fn ts_module_level_bindings_yield_to_locals_and_reassignment() {
             "export function reassigned() { moved.emitSignal(\"a\"); }\n",
             "namespace NS {\n  const inner = new Local();\n  export function nsUse() { inner.emitSignal(\"a\"); }\n}\n",
             "export function outside() { inner.emitSignal(\"a\"); }\n",
+            "const proxied = new Proxy(new Local(), {});\n",
+            "export function viaProxy() { proxied.emitSignal(\"a\"); }\n",
         )
         .as_bytes(),
     );
@@ -6694,7 +6696,8 @@ fn ts_module_level_bindings_yield_to_locals_and_reassignment() {
     assert_eq!(to("nsUse"), vec!["Local.emitSignal@local.ts high"]);
     // Before: the module-level `store` typed the parameter and the
     // untyped local as `Local`, at `high`.
-    for f in ["param", "untypedLocal", "reassigned", "outside"] {
+    // A `Proxy` stands for its target, not for the class `Proxy`.
+    for f in ["param", "untypedLocal", "reassigned", "outside", "viaProxy"] {
         assert_eq!(
             to(f),
             vec![
@@ -10911,12 +10914,12 @@ fn module_instances_of_a_dependency_are_external_from_other_files() {
     write(
         tmp.path(),
         "py/db.py",
-        b"from fancypy import Hub\n\nhub = Hub()\nmoved = Hub()\nmoved = make()\n",
+        b"from fancypy import Hub\nfrom werkzeug.local import LocalProxy\n\nhub = Hub()\nmoved = Hub()\nmoved = make()\nproxied = LocalProxy(lambda: Hub())\nnamed: Hub = LocalProxy(lambda: Hub())\n",
     );
     write(
         tmp.path(),
         "py/main.py",
-        b"from db import hub, moved\n\ndef go():\n    hub.emit_signal(1)\n\ndef again():\n    moved.emit_signal(1)\n",
+        b"from db import hub, moved, proxied, named\n\ndef go():\n    hub.emit_signal(1)\n\ndef again():\n    moved.emit_signal(1)\n\ndef via_proxy():\n    proxied.emit_signal(1)\n\ndef via_named():\n    named.emit_signal(1)\n",
     );
     write(tmp.path(), "go.mod", b"module example.com/app\n\ngo 1.21\n");
     write(
@@ -10945,16 +10948,17 @@ fn module_instances_of_a_dependency_are_external_from_other_files() {
             .map(|(_, d, c)| format!("{d} {c}"))
             .collect()
     };
-    for f in ["load", "main.go", "app.load"] {
+    // A proxy's annotation names what it stands for (`via_named`).
+    for f in ["load", "main.go", "main.via_named", "app.load"] {
         assert_eq!(to(f), Vec::<String>::new(), "{f}");
     }
     // An in-tree instance from another module keeps the by-name reading.
     assert_eq!(to("loadLocal"), vec!["Other.fetchAll@util.js medium"]);
-    // `moved` is bound twice in its module: no one instance.
-    assert_eq!(
-        to("main.again"),
-        vec!["util.Other.emit_signal@util.py medium"]
-    );
+    // `moved` is bound twice in its module: no one instance; a proxy
+    // with no annotation stands for something unknown.
+    for f in ["main.again", "main.via_proxy"] {
+        assert_eq!(to(f), vec!["util.Other.emit_signal@util.py medium"], "{f}");
+    }
     let (_, ext) = edges_and_external(tmp.path(), "load");
     let mods = |name: &str| -> Vec<String> {
         let mut v: Vec<String> = ext
@@ -10966,7 +10970,7 @@ fn module_instances_of_a_dependency_are_external_from_other_files() {
         v
     };
     assert_eq!(mods("fetchAll"), vec!["ioredis"]);
-    assert_eq!(mods("emit_signal"), vec!["fancypy"]);
+    assert_eq!(mods("emit_signal"), vec!["fancypy", "fancypy"]);
     assert_eq!(mods("FetchAll"), vec!["github.com/ext/redis"]);
 }
 

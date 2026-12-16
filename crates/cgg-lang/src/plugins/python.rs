@@ -855,16 +855,42 @@ impl<'a> Walker<'a> {
             // resolver's module index only, which judges the type through
             // this file's imports; the file's own calls keep the reading
             // `local_types` gives them.
+            // An annotation names the type when it disagrees with the
+            // constructor (`security: Manager = LocalProxy(…)`); a proxy
+            // with no annotation stands for something unknown.
+            let built = if type_module.is_empty() {
+                type_name.clone()
+            } else {
+                format!("{type_module}.{type_name}")
+            };
+            let module_type = match assign.child_by_field_name("type") {
+                Some(ann) => {
+                    let written = self.text(ann);
+                    let head = written.split('[').next().unwrap_or(written).trim();
+                    if head.rsplit('.').next() == Some(type_name.as_str()) {
+                        Some(built)
+                    } else {
+                        // As written, module path kept: the index judges
+                        // the type through the head the file imports.
+                        cgg_core::declared_type("python", written)
+                            .filter(|t| !t.contains('['))
+                            .filter(|t| {
+                                t.rsplit('.').next().is_some_and(starts_uppercase)
+                            })
+                            .map(|t| t.trim().to_string())
+                    }
+                }
+                None => (!cgg_core::stdlib::PROXY_CONSTRUCTORS
+                    .contains(&type_name.as_str()))
+                .then_some(built),
+            };
             if let Some(scope) = node.parent().filter(|p| p.kind() == "module")
+                && let Some(module_type) = module_type
                 && crate::longest_line_bytes(self.source) <= crate::MINIFIED_LINE_BYTES
             {
                 self.facts.module_types.push(cgg_core::ModuleType {
                     var_name: var_name.clone(),
-                    type_name: if type_module.is_empty() {
-                        type_name.clone()
-                    } else {
-                        format!("{type_module}.{type_name}")
-                    },
+                    type_name: module_type,
                     decl_byte: node.start_byte() as u32,
                     start_byte: scope.start_byte() as u32,
                     end_byte: scope.end_byte() as u32,
