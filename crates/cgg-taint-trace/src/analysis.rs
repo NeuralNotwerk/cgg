@@ -15,6 +15,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use cgg_core::audit::{AuditUnresolvedCall, UnresolvedReason};
 use cgg_core::graph::{CallableKind, CallableNode, Graph, SyntheticKind, Via};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_lang::{PluginRegistry, parser::ParserPool};
@@ -1514,6 +1515,19 @@ fn augment_dynamic_edges(
             .push(callable.id);
     }
 
+    // What cgg concluded at each call site it left unresolved, by file and
+    // byte.
+    let mut refusals: std::collections::BTreeMap<
+        (FileId, u32),
+        Vec<&AuditUnresolvedCall>,
+    > = std::collections::BTreeMap::new();
+    for record in &graph.unresolved {
+        refusals
+            .entry((record.file, record.site_byte))
+            .or_default()
+            .push(record);
+    }
+
     let mut direct_aliases = HashMap::new();
     for function in functions.values() {
         let Some(file) = files.get(&function.file) else {
@@ -1674,6 +1688,20 @@ fn augment_dynamic_edges(
             else {
                 return;
             };
+            let at_site = refusals
+                .range(
+                    (function.file, callee.start_byte() as u32)
+                        ..(function.file, callee.end_byte() as u32),
+                )
+                .flat_map(|(_, records)| records.iter().copied());
+            if !name_fanout_allowed(
+                callee,
+                method.unwrap_or_default(),
+                at_site,
+                &file.source,
+            ) {
+                return;
+            }
             if candidates.len() > MAX_DYNAMIC_TARGETS {
                 engine::note(engine::Cap::DynamicTargets);
             } else {
@@ -1722,6 +1750,37 @@ fn augment_dynamic_edges(
         inferred_registry_edges: registry_additions.len(),
         inferred_method_edges: method_additions.len(),
         inferred_dispatch_edges,
+    }
+}
+
+/// Whether a method call cgg left without an edge may fan out to every
+/// in-tree method of its name: only when cgg could not tell the receiver's
+/// type. That is a site refused for the fan-out cap or as ambiguous, or one
+/// whose untyped receiver (the hint is the receiver as written) met a
+/// name-only screen. A site with no record cgg filed as an external or
+/// standard-library call, and a refusal through a typed receiver (the hint
+/// names the type propagation gave it: `form` read as `Form`) or a module
+/// says the method is not one of the tree's; either keeps the unknown-call
+/// policy instead.
+fn name_fanout_allowed<'g>(
+    callee: Node<'_>,
+    method: &str,
+    mut refusals: impl Iterator<Item = &'g AuditUnresolvedCall>,
+    source: &[u8],
+) -> bool {
+    let Some(record) = refusals.find(|record| record.name == method) else {
+        return false;
+    };
+    match &record.reason {
+        UnresolvedReason::FanoutCapExceeded { .. }
+        | UnresolvedReason::AmbiguousInFile => true,
+        UnresolvedReason::CandidatesInOtherFiles { .. } => callee
+            .child_by_field_name("object")
+            .and_then(|receiver| receiver.utf8_text(source).ok())
+            .is_some_and(|written| {
+                written.replace(char::is_whitespace, "") == record.receiver_hint
+            }),
+        _ => false,
     }
 }
 

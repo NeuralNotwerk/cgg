@@ -3106,3 +3106,83 @@ fn a_constructor_that_drops_its_argument_or_stays_in_tree_stores_nothing() {
     assert!(!flagged_in(&report, "ignoring"), "{report:#?}");
     assert!(!flagged_in(&report, "plain"), "{report:#?}");
 }
+
+/// The report of `files` with the given source and sink selectors.
+fn analyze_files(
+    files: &[(&str, &str)],
+    sources: &[&str],
+    sinks: &[&str],
+) -> cgg_taint_trace::TaintReport {
+    let dir = TempDir::new().unwrap();
+    for (path, body) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: sources.iter().map(|s| s.to_string()).collect(),
+            sinks: sinks.iter().map(|s| s.to_string()).collect(),
+            ..empty()
+        },
+    )
+    .expect("taint analysis")
+}
+
+#[test]
+fn a_method_call_fans_out_by_name_only_when_the_receiver_type_is_unknown() {
+    let report = analyze_files(
+        &[
+            (
+                "models.py",
+                "from django.db import models\n\n\
+                 def sink(v):\n    pass\n\n\
+                 class Writer:\n    def persist(self, v):\n        sink(v)\n\n\
+                 class Quiet:\n    def persist(self, v):\n        return None\n\n\
+                 class Article(models.Model):\n    pass\n",
+            ),
+            (
+                "views.py",
+                "import requests\n\
+                 from django import forms\n\
+                 from models import Article, Quiet\n\n\
+                 def source():\n    return 'x'\n\n\
+                 def untyped(thing):\n    thing.persist(source())\n\n\
+                 def external_type():\n    form = forms.Form()\n    form.persist(source())\n\n\
+                 def inherited_external():\n    a = Article()\n    a.persist(source())\n\n\
+                 def typed_in_tree():\n    q = Quiet()\n    q.persist(source())\n\n\
+                 def module_receiver():\n    requests.persist(source())\n",
+            ),
+        ],
+        &["views\\.source$@return"],
+        &["models\\.sink$@#0"],
+    );
+    // Unknown type: every in-tree `persist` may run.
+    assert!(flagged_in(&report, "untyped"), "{report:#?}");
+    // Known types none of whose in-tree classes is `Writer`, and a module.
+    for name in [
+        "external_type",
+        "inherited_external",
+        "typed_in_tree",
+        "module_receiver",
+    ] {
+        assert!(!flagged_in(&report, name), "{name}: {report:#?}");
+    }
+}
+
+#[test]
+fn a_dynamic_attribute_class_keeps_the_name_fan_out() {
+    let report = analyze_fixture(
+        &format!(
+            "{SOURCE_AND_SINK}\
+             class Writer:\n    def persist(self, v):\n        sink(v)\n\n\
+             class Other:\n    def persist(self, v):\n        return None\n\n\
+             class Proxy:\n    def __getattr__(self, name):\n        return getattr(self.target, name)\n\n\
+             def make():\n    return Proxy()\n\n\
+             def proxied():\n    p = make()\n    p.persist(source())\n"
+        ),
+        &[],
+    );
+    assert!(flagged_in(&report, "proxied"), "{report:#?}");
+}

@@ -2550,6 +2550,15 @@ impl Classes {
         })
     }
 
+    /// Whether a value of `kind` may answer any attribute at run time: its
+    /// chain, or for declared evidence a subclass, defines `__getattr__` or
+    /// `__getattribute__`.
+    fn dynamic_attributes(&self, kind: &str) -> bool {
+        ["__getattr__", "__getattribute__"]
+            .iter()
+            .any(|hook| !self.dispatch(kind, hook, false).is_empty())
+    }
+
     fn resolve(&self, class: &str, method: &str) -> Option<CallableId> {
         self.mro(class)
             .into_iter()
@@ -7677,6 +7686,24 @@ impl<'e, 'a> Frame<'e, 'a> {
                     });
                     targets.extend(typed);
                 }
+            } else if !receiver_types_widened
+                && !receiver_types.is_empty()
+                && receiver_types.iter().all(|kind| {
+                    !is_class_object(kind)
+                        && self.e.classes.contains(kind)
+                        && !self.e.classes.dynamic_attributes(kind)
+                })
+            {
+                // Complete class evidence that no in-tree class answers: the
+                // method is inherited from outside the tree (`Article(Model)`
+                // calling `save`). A same-named method of another class is
+                // not this call's; the unknown-call policy applies instead.
+                targets.retain(|target| {
+                    self.e
+                        .functions
+                        .get(target)
+                        .is_none_or(|function| function.class.is_none())
+                });
             } else if receiver_is_class {
                 if targets.is_empty()
                     && let Some(id) = receiver_node
