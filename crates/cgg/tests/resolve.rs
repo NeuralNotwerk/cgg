@@ -11162,3 +11162,73 @@ fn rust_dropped_downstream_impl_leaves_its_trait_declaration() {
         "{found:?}"
     );
 }
+
+/// A receiver typed by a function's own type parameter reads as its one
+/// trait bound, written in the parameter list (`fn f<B: Backend>`) or a
+/// `where` clause, like `b: &mut impl Backend`: the call binds the trait's
+/// declaration, which `--dynamic-dispatch` fans out to the impls. A
+/// parameter with two real bounds, or none, is left as it was.
+#[test]
+fn rust_generic_bound_receiver_binds_the_trait_declaration() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(t, "Cargo.toml", b"[package]\nname = \"app\"\n");
+    write(
+        t,
+        "src/store.rs",
+        b"pub trait Backend { fn put(&mut self, x: u32) -> bool; }\n\
+          pub trait Audit { fn put(&mut self, x: u32) -> bool; }\n\
+          pub struct Mem;\nimpl Backend for Mem { fn put(&mut self, _x: u32) -> bool { true } }\n\
+          pub struct Disk;\nimpl Backend for Disk { fn put(&mut self, _x: u32) -> bool { false } }\n",
+    );
+    write(
+        t,
+        "src/main.rs",
+        b"mod store;\nuse store::{Audit, Backend};\n\
+          fn listed<B: Backend + Send>(b: &mut B) -> bool { b.put(1) }\n\
+          fn clause<B>(b: &mut B) -> bool\nwhere\n    B: Backend + Sync,\n{\n    b.put(2)\n}\n\
+          fn opaque(b: &mut impl Backend) -> bool { b.put(3) }\n\
+          fn both<B: Backend + Audit>(b: &mut B) -> bool { b.put(4) }\n\
+          fn main() {}\n",
+    );
+    let edges = edge_confidences(t);
+    let callees = |src: &str| -> std::collections::BTreeSet<String> {
+        edges
+            .iter()
+            .filter(|(s, _, _)| s == src)
+            .map(|(_, d, _)| d.clone())
+            .collect()
+    };
+    let decl: std::collections::BTreeSet<String> =
+        ["app::store::Backend::put".to_string()]
+            .into_iter()
+            .collect();
+    assert_eq!(callees("app::listed"), decl, "{edges:?}");
+    assert_eq!(callees("app::clause"), decl, "{edges:?}");
+    assert_eq!(callees("app::opaque"), decl, "{edges:?}");
+    assert_ne!(callees("app::both"), decl, "{edges:?}");
+
+    let out = t.join("d.json");
+    cgg()
+        .args(["-t", "json", "--dynamic-dispatch", "-o"])
+        .arg(&out)
+        .arg(t)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| -> String {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let fanned: std::collections::BTreeSet<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| qn(&e["src"]) == "app::store::Backend::put")
+        .map(|e| qn(&e["dst"]))
+        .collect();
+    assert_eq!(fanned.len(), 2, "{fanned:?}");
+}

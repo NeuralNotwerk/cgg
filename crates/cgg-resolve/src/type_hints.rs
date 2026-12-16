@@ -2518,6 +2518,11 @@ fn collect_param_types(def: &DefRecord, lang: &str) -> Vec<(u32, String, String)
     // split on every comma read `Map<String, Handler> h` as a parameter
     // `Map<String` and a parameter `Handler> h`, typing `h` as one of its
     // own type arguments (FINDINGS A2).
+    let generics = if rust {
+        rust_fn_generic_bounds(sig)
+    } else {
+        Vec::new()
+    };
     for param in param_pieces(params_str, rust) {
         let param = param.trim();
         if param.is_empty() {
@@ -2531,6 +2536,12 @@ fn collect_param_types(def: &DefRecord, lang: &str) -> Vec<(u32, String, String)
             parse_colon_param(lang, param).map(|(n, t)| (n, t, false))
         };
         if let Some((name, ty, locked)) = colon {
+            // `b: &mut B` in `fn f<B: Backend>` (or `where B: Backend`)
+            // is read as its one trait bound, like `b: &mut impl Backend`.
+            let ty = match generics.iter().find(|(p, _)| p == ty) {
+                Some((_, Some(bound))) => bound.as_str(),
+                _ => ty,
+            };
             if locked {
                 out.push((
                     def.start_byte,
@@ -3330,6 +3341,101 @@ fn parse_colon_param_rust(param: &str) -> Option<(&str, &str, bool)> {
         return None;
     }
     Some((name, ty, locked))
+}
+
+/// `fn f<B: Backend, T>(…) -> R where T: Store + Send`: each of the
+/// function's own type parameters with its one non-marker trait bound
+/// (`None` with none or several), the `where` clause's bounds of a
+/// parameter joined to the list's. Bounds on anything else (`Self`, an
+/// `impl`'s parameters) are not read.
+fn rust_fn_generic_bounds(sig: &str) -> Vec<(String, Option<String>)> {
+    let bytes = sig.as_bytes();
+    let Some(fn_at) = sig
+        .match_indices("fn ")
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || bytes[i - 1] == b' ')
+    else {
+        return Vec::new();
+    };
+    let rest = &sig[fn_at + 3..];
+    let name_len = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let Some(after) = rest[name_len..].trim_start().strip_prefix('<') else {
+        return Vec::new();
+    };
+    let mut depth = 1i32;
+    let mut close = None;
+    for (i, c) in after.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if i > 0 && after.as_bytes()[i - 1] == b'-' => {}
+            '>' | ')' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return Vec::new();
+    };
+    let split = |src: &str| -> Vec<(String, String)> {
+        let mut parts = Vec::new();
+        let (mut d, mut start) = (0i32, 0usize);
+        let b = src.as_bytes();
+        for (i, c) in src.char_indices() {
+            match c {
+                '<' | '(' | '[' => d += 1,
+                '>' if i > 0 && b[i - 1] == b'-' => {}
+                '>' | ')' | ']' => d -= 1,
+                ',' if d == 0 => {
+                    parts.push(&src[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&src[start..]);
+        parts
+            .into_iter()
+            .filter_map(|p| {
+                let p = p.trim();
+                let (n, b) = p.split_once(':').unwrap_or((p, ""));
+                // `B: Backend`, never `B::Item: Clone` or `for<'a> …`.
+                (!n.trim().is_empty() && !b.starts_with(':'))
+                    .then(|| (n.trim().to_string(), b.trim().to_string()))
+            })
+            .collect()
+    };
+    let mut params = split(&after[..close]);
+    if let Some((_, clause)) = after[close..].split_once(" where ") {
+        for (n, b) in split(clause) {
+            if let Some(p) = params.iter_mut().find(|(p, _)| *p == n) {
+                if !b.is_empty() {
+                    p.1 = if p.1.is_empty() {
+                        b
+                    } else {
+                        format!("{} + {b}", p.1)
+                    };
+                }
+            }
+        }
+    }
+    let list: Vec<String> = params
+        .iter()
+        .map(|(n, b)| {
+            if b.is_empty() {
+                n.clone()
+            } else {
+                format!("{n}: {b}")
+            }
+        })
+        .collect();
+    cgg_lang::plugins::rust::rust_generic_bounds(&list.join(", "))
 }
 
 /// Rust: settle the pattern bindings the plugin recorded as
@@ -6676,6 +6782,33 @@ mod tests {
         let mut facts = mk_facts(defs, refs);
         propagate_types(&mut facts);
         assert_eq!(facts.references[0].receiver_hint, "self");
+    }
+
+    /// A Rust function's own type parameters with their one real bound,
+    /// from the parameter list and the `where` clause together.
+    #[test]
+    fn rust_function_generic_bounds_join_the_where_clause() {
+        let b = |sig: &str| rust_fn_generic_bounds(sig);
+        assert_eq!(
+            b(
+                "pub async fn f<B: Backend + Send, T>(b: &mut B, t: T) -> bool where T: Store"
+            ),
+            vec![
+                ("B".to_string(), Some("Backend".to_string())),
+                ("T".to_string(), Some("Store".to_string())),
+            ]
+        );
+        // Two real bounds, a projection bound and a `Self` bound read as
+        // none; a function with no list has none.
+        assert_eq!(
+            b("fn g<B: Backend>(b: B) where B: Audit, B::Item: Clone, Self: Sized"),
+            vec![("B".to_string(), None)]
+        );
+        assert_eq!(
+            b("fn h<F: Fn(u32) -> u32, 'a, const N: usize>(f: F)"),
+            vec![("F".to_string(), Some("Fn".to_string()))]
+        );
+        assert!(b("fn plain(x: u32)").is_empty());
     }
 
     /// A Rust variant binding takes the payload type its variant

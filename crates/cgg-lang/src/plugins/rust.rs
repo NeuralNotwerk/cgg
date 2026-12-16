@@ -1473,7 +1473,24 @@ impl<'a> Walker<'a> {
 
         let qn = qualified_name(&self.scope, &simple);
         let (sl, el) = line_range(node);
-        let signature = super::extract_signature(self.text(node));
+        // A `where` clause belongs to the signature (`fn f<B>(b: &mut B)
+        // where B: Backend`); the shared reader stops at its first `:`.
+        let mut wc = node.walk();
+        let has_where = node.children(&mut wc).any(|c| c.kind() == "where_clause");
+        let signature = match node.child_by_field_name("body") {
+            Some(body) if has_where => std::str::from_utf8(
+                self.source
+                    .get(node.start_byte()..body.start_byte())
+                    .unwrap_or_default(),
+            )
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_end_matches(',')
+            .to_string(),
+            _ => super::extract_signature(self.text(node)),
+        };
 
         let (attributes, decl_start) = collect_attributes_with_start(node, self.source);
 
@@ -3544,7 +3561,7 @@ fn emit_self_field_local_types(
 /// `V: VectorIndex + Send, T, 'a, const N: usize` -> each type parameter
 /// with its one non-marker trait bound (`None` when it has zero or
 /// several). Bounds are reduced to the bare trait name.
-fn rust_generic_bounds(src: &str) -> Vec<(String, Option<String>)> {
+pub fn rust_generic_bounds(src: &str) -> Vec<(String, Option<String>)> {
     const MARKERS: &[&str] = &[
         "Send",
         "Sync",
@@ -3564,9 +3581,12 @@ fn rust_generic_bounds(src: &str) -> Vec<(String, Option<String>)> {
     ];
     let mut parts = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
+    let bytes = src.as_bytes();
     for (i, c) in src.char_indices() {
         match c {
             '<' | '(' => depth += 1,
+            // The arrow of `F: Fn(u32) -> u32` closes nothing.
+            '>' if i > 0 && bytes[i - 1] == b'-' => {}
             '>' | ')' => depth -= 1,
             ',' if depth == 0 => {
                 parts.push(&src[start..i]);
@@ -3591,7 +3611,7 @@ fn rust_generic_bounds(src: &str) -> Vec<(String, Option<String>)> {
             .split('+')
             .map(|b| b.trim())
             .filter(|b| !b.is_empty() && !b.starts_with('\''))
-            .map(|b| b.split('<').next().unwrap_or(b).trim())
+            .map(|b| b.split(['<', '(']).next().unwrap_or(b).trim())
             .map(|b| b.rsplit("::").next().unwrap_or(b))
             .filter(|b| !MARKERS.contains(b))
             .collect();
