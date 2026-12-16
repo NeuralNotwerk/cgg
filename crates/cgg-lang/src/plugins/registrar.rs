@@ -1814,7 +1814,7 @@ mod tests {
         let call = find(tree.root_node(), src.as_bytes(), name).expect("the call");
         let verbs: std::collections::HashSet<String> = [name.to_ascii_lowercase()].into();
         let ctx = crate::ExtractCtx::new(false, &verbs);
-        let recs = capture(&ctx, call, src.as_bytes(), name);
+        let recs = capture(&ctx, call, src.as_bytes(), name).refs;
         let route = recs.first().map(|r| r.route.clone()).unwrap_or_default();
         (route, recs.into_iter().map(|r| r.name).collect())
     }
