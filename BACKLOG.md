@@ -452,6 +452,110 @@ computed only inside a pass that already runs (`--externals`,
   document does not grow. JS/TS count only the keyword markers
   (`override`, `abstract`); TypeScript has no built-in decorators.
 
+### `cgg::analyze` as a library: more externals gaps (2026-12-16, against 0.18.1)
+
+Found by running `cgg::analyze` with externals over 25 corpus repos and
+reading the 0.18.1 facts. Same scope rule as the section above:
+deterministic facts only, computed inside `--externals`, default output
+unchanged.
+
+- **Calls through a local assigned from a library call's result are not
+  attributed.** `conn = psycopg2.connect("d"); cur = conn.cursor();
+  cur.execute(s)`; `const app = express(); app.get('/x', h)`; Go
+  `r := gin.Default(); g := r.Group("/api"); g.POST("/y", h)` (`r.GET` is
+  covered by chain-head, `g.POST` is not). Proposal: new evidence
+  `call-result-receiver` (medium, never high), following assignment chains
+  within the file.
+- **A receiver typed by propagation is left unattributed.**
+  `self._c = httpx.AsyncClient()` in `__init__`, then
+  `await self._c.post("u")` in another method: the audit shows hint
+  `AsyncClient`, reason `NoCandidateInFile`, and there is no externals
+  site. Attribute it as `constructed-receiver` when the propagated type
+  came from a third-party construction.
+- **Hand-offs of in-tree callables defined in another file are not
+  listed.** `from pkg.handlers import on_tick; hub.register(on_tick)`;
+  Rust path-qualified `.layer(from_fn(log_request::log_requests))`. The
+  import resolves to an in-tree callable, so which callable is named is
+  known.
+- **TS/JS arrow functions passed at module scope get no callable node.**
+  `hub.register((e: any) => e)` at module level produces no closure, so
+  its body is outside the graph (inside a function the closure exists).
+  Graph completeness, independent of externals. Separately, consider
+  listing a hand-off for an inline closure when its node exists
+  (`bus.on('tick', (e) => e.id)`); today inline closures are excluded by
+  design.
+- **Java: a parameter passed as an argument is listed as a hand-off of a
+  same-named method** (wrong fact). `String name(String name) {
+  Assert.hasText(name, "x"); }` lists method `name` as handed to
+  `hasText`. A bare identifier that a parameter or local binds is a value,
+  never a method reference.
+- **Test-support paths are not classed as test code.** `__mocks__/`,
+  `setupVitest.ts`, `vitest.workspace.ts`, `playwright.config.ts`,
+  `.storybook/`: libraries imported only from these (msw, vitest,
+  testing-library in cal.com) are not `test_only`.
+- **Minor attribution gaps.** `const hub = new fancyjs.Hub()` through a
+  CommonJS `require` gets no constructed-receiver attribution (the
+  `import { Hub }` form does); a local named like an in-tree file module
+  (`hub` with `hub.ts` present) stays unattributed.
+
+### Entry rules and taint-trace gaps (2026-12-16, against 0.18.1)
+
+Found by tracing source-to-sink flows over intentionally vulnerable apps
+and published CVEs (DSVW, Juice Shop, DVPWA, django-debug-toolbar) and a
+12-repo noise corpus. The wrong fact comes first, then the rest by how
+many known vulnerabilities each one hides from the tracer.
+
+- **`django` rule matches `register` by name alone**, so
+  `atexit.register(_cleanup, ...)` becomes a network handler. Require a
+  router receiver or exclude stdlib receivers (`atexit`, `signal`,
+  `codecs`, `copyreg`). Wrong fact; fix first among these.
+- **Entry rule: Python `http.server`.** `do_*` methods of
+  `BaseHTTPRequestHandler` / `SimpleHTTPRequestHandler` /
+  `CGIHTTPRequestHandler` subclasses (and the Python 2 modules), `handle`
+  of `socketserver.BaseRequestHandler` subclasses. The request is on the
+  receiver (`self.path`, `self.headers`, `self.rfile`), so the rule needs a
+  field saying input is on the receiver (Tornado and Jupyter Server
+  handlers share the shape). A `[[framework]]` block with `base_types` and
+  `methods = ["do_*"]` already gives the entries; with the receiver as
+  source the tracer reaches 9 sink lines on DSVW. Docs:
+  <https://docs.python.org/3/library/http.server.html>,
+  <https://docs.python.org/3/library/socketserver.html>.
+- **Handlers returned by a factory** (JS): `app.get('/run', run())`
+  where `run` returns an arrow function. No callable is minted for the
+  returned arrow and no entry for the registration. 5 vulnerabilities on
+  Juice Shop.
+- **cgg-taint-trace: instance built through an in-tree `__init__`
+  that forwards to an external base `__init__`** is not tainted
+  (`super().__init__(*args, **kwargs)`; Django forms). 3 vulnerabilities
+  on django-debug-toolbar.
+- **cgg-taint-trace: lambdas bound in a module-level tuple
+  assignment** (`NAME, FETCH = "x", lambda u: ...`) are not followed;
+  a single assignment is. 2 vulnerabilities on DSVW.
+- **Entry rule: aiohttp server** (today a `gap:` note):
+  `app.router.add_route/add_get/...`, `web.get(...)` in `add_routes`,
+  `RouteTableDef` decorators, `web.View` verb methods (request on
+  `self.request`), `@web.middleware`. Docs:
+  <https://docs.aiohttp.org/en/stable/web_reference.html>.
+- **Attribute calls on a parameter typed with a library class**:
+  `def setup(app: web.Application): app.router.add_get(...)` is
+  `NoCandidateInFile` with no library. Once attributed, the `handoffs`
+  fact names the handlers passed to the registrar.
+- **The callee text (or span) on every call record**, spelled as
+  the tracer's `written` name, so a selector built from a site always
+  matches it. Re-reading source lines instead fails for notebook cells,
+  multi-line chains and tagged templates.
+- **cgg-taint-trace: library-qualified selectors** for calls cgg
+  attributed (`requests::get` whatever the import spelling).
+- **cgg-taint-trace: dynamic method fan-out precision**: `x.save()`
+  fans out to every in-tree `save` (cap 64); prefer candidates matching
+  the receiver's inferred type, widen only when it is unknown.
+- **cgg-taint-trace: option to keep test code out of return
+  propagation** (a handler's tainted return flows into tests and on; 65
+  such flows on netbox).
+- **Test-file classification relative to the analysis root**: a
+  checkout under a directory named `test/` would be all test code.
+- **cgg-taint-trace JS: cross-module calls** (documented limit).
+
 ## Performance
 
 - **zig-zig and deer-flow near the corpus cap.** zig-zig ran ~38 s and deer-flow
