@@ -9,13 +9,19 @@
 //! 1. Built-in deny directories: `node_modules`, `.venv`, `venv`,
 //!    `site-packages`, `vendor`, `target`, `build`, `bin`, `obj`,
 //!    `dist`, `.git`, `.gradle`, `.cargo`, `__pycache__`, `.next`,
-//!    `.nuxt`. Matched by exact directory name anywhere in the path.
+//!    `.nuxt`. Matched by exact directory name anywhere below the
+//!    root: the directories a tree sits in, and the root itself, are
+//!    never the tree's own (`cgg ~/build/proj` analyzes `proj`).
 //!    A name listed in [`WalkConfig::allow_dirs`] is removed from the
 //!    list for this run — the caller's explicit decision to analyze
 //!    vendored or generated code it knows to be real source.
 //! 2. `.gitignore` walked up the tree (via [`ignore`] defaults).
 //! 3. `.cggignore` parsed at every directory boundary
-//!    (gitignore-syntax).
+//!    (gitignore-syntax). Ignore files above the root apply to the paths
+//!    below it that their patterns match (`*.gen.ts`, `dist/`); one that
+//!    names the root or a directory holding it (`proj/`) never hides the
+//!    root the user asked for. Both are matched on the root's absolute
+//!    path, so every spelling of the root walks the same files.
 //! 4. Symlink-out-of-root detection.
 //! 5. Binary-content heuristic (first 8KB: NUL byte present).
 //! 6. Minified-source heuristic, **only when
@@ -313,15 +319,11 @@ fn walk_one(
     out: &mut WalkOutcome,
 ) -> Result<()> {
     // If the user passed a file directly, short-circuit: still apply
-    // skip checks so single-file audits stay consistent.
+    // the per-file checks so single-file audits stay consistent. The
+    // deny list is not one of them: it names directories *inside* a
+    // tree, and every directory of a file named as a root lies above it
+    // (`cgg vendor/x.py` asks for exactly that file).
     if display_root.is_file() {
-        if let Some(reason) = builtin_reason(display_root, &cfg.allow_dirs) {
-            out.skips.push(Skip {
-                path: display_root.to_path_buf(),
-                reason,
-            });
-            return Ok(());
-        }
         if let Some(skip) = classify_file(display_root, cfg)? {
             out.skips.push(skip);
         } else {
@@ -330,7 +332,17 @@ fn walk_one(
         return Ok(());
     }
 
-    let mut builder = WalkBuilder::new(display_root);
+    // Walk the root's absolute form and report each file under the root
+    // as typed. Every ignore file — the tree's own, its parents', the
+    // `--ignore-file` — then matches one spelling of each path, whatever
+    // the root's: the `ignore` crate strips an ignore file's directory
+    // off a path only when the path is written under it, so a relative
+    // walk matched an ignore file elsewhere against the path as typed.
+    // Not canonicalised: symlinks stay as written, and on Windows the
+    // path keeps its drive form instead of a `\\?\` verbatim one.
+    let abs_root =
+        std::path::absolute(display_root).unwrap_or_else(|_| display_root.to_path_buf());
+    let mut builder = WalkBuilder::new(&abs_root);
     builder
         .hidden(false)
         .git_ignore(true)
@@ -341,7 +353,13 @@ fn walk_one(
         .add_custom_ignore_filename(".cggignore");
 
     if let Some(extra) = &cfg.extra_ignore_file {
-        builder.add_ignore(extra);
+        let explicit = ExplicitIgnore::new(extra, &abs_root, canonical_root);
+        let root = abs_root.clone();
+        builder.filter_entry(move |e| {
+            let rel = e.path().strip_prefix(&root).unwrap_or(e.path());
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            !explicit.ignores(rel, is_dir)
+        });
     }
 
     // Sort, or the graph depends on readdir order.
@@ -366,8 +384,9 @@ fn walk_one(
                 // ignore-crate errors don't expose a uniform path
                 // accessor; extract one if the variant carries one,
                 // otherwise fall back to the root path.
-                let path =
-                    extract_err_path(&err).unwrap_or_else(|| display_root.to_path_buf());
+                let path = extract_err_path(&err)
+                    .map(|p| as_typed(&p, &abs_root, display_root))
+                    .unwrap_or_else(|| display_root.to_path_buf());
                 out.skips.push(Skip {
                     path,
                     reason: SkipReason::ParseError(err.to_string()),
@@ -376,17 +395,21 @@ fn walk_one(
             }
         };
 
-        let path = entry.path();
-
         // Directories that aren't root are handled implicitly by the
         // walker descending into them. We only act on files.
         if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
             continue;
         }
 
-        // Built-in deny check — belt-and-suspenders in case a path
-        // bypassed ignore filtering (e.g. symlinks).
-        if let Some(reason) = builtin_reason(path, &cfg.allow_dirs) {
+        let typed = as_typed(entry.path(), &abs_root, display_root);
+        let path = typed.as_path();
+
+        // Built-in deny check, on the part of the path below the root
+        // only: the directories the tree sits in (`~/build/proj`, a
+        // checkout under some `target/`) are not the tree's, and the
+        // root itself is what the user asked for.
+        let below_root = entry.path().strip_prefix(&abs_root).unwrap_or(entry.path());
+        if let Some(reason) = builtin_reason(below_root, &cfg.allow_dirs) {
             out.skips.push(Skip {
                 path: path.to_path_buf(),
                 reason,
@@ -426,6 +449,65 @@ fn walk_one(
     }
 
     Ok(())
+}
+
+/// `walked` (a path under `abs_root`) as the root was typed:
+/// `display_root` joined with the part below `abs_root`.
+fn as_typed(walked: &Path, abs_root: &Path, display_root: &Path) -> PathBuf {
+    match walked.strip_prefix(abs_root) {
+        Ok(rest) if rest.as_os_str().is_empty() => display_root.to_path_buf(),
+        Ok(rest) => display_root.join(rest),
+        Err(_) => walked.to_path_buf(),
+    }
+}
+
+/// The `--ignore-file` matcher, read like a `.gitignore` sitting in the
+/// directory that holds the file when that directory holds the root too
+/// (`cgg src --ignore-file .cgg-ignore`), and otherwise like one at the
+/// root (`cgg . --ignore-file ci/cgg.ignore`, a shared file elsewhere):
+/// the anchored patterns (`/gen`, `src/gen/`) name paths of the tree it
+/// applies to either way. Decided on canonical paths, so the spelling of
+/// the root and of the file changes nothing.
+#[derive(Debug)]
+struct ExplicitIgnore {
+    matcher: ignore::gitignore::Gitignore,
+    /// The root's path below the file's directory (empty when the file
+    /// is read at the root), prefixed to each path below the root.
+    prefix: PathBuf,
+}
+
+impl ExplicitIgnore {
+    fn new(file: &Path, abs_root: &Path, canonical_root: &Path) -> Self {
+        let file_dir = std::path::absolute(file)
+            .ok()
+            .and_then(|f| f.parent().map(Path::to_path_buf))
+            .and_then(|d| fs::canonicalize(d).ok());
+        let prefix = file_dir
+            .as_deref()
+            .and_then(|d| canonical_root.strip_prefix(d).ok())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        // Matched with relative paths only, so the builder's root is never
+        // stripped from one; it is the root for the error messages.
+        let mut b = ignore::gitignore::GitignoreBuilder::new(abs_root);
+        // A malformed line is skipped, as the `ignore` crate's own
+        // `add_ignore` skips it.
+        let _ = b.add(file);
+        let matcher = b
+            .build()
+            .unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
+        Self { matcher, prefix }
+    }
+
+    /// Whether the file ignores `rel`, a path below the root.
+    fn ignores(&self, rel: &Path, is_dir: bool) -> bool {
+        if rel.as_os_str().is_empty() {
+            return false;
+        }
+        self.matcher
+            .matched(self.prefix.join(rel), is_dir)
+            .is_ignore()
+    }
 }
 
 fn push_candidate(path: &Path, out: &mut WalkOutcome) -> Result<()> {
@@ -931,6 +1013,139 @@ mod tests {
         assert!(
             analyzed.contains(&"c.js".to_string()),
             "c.js is ordinary source and must be analyzed, not skipped; analyzed: {analyzed:?}"
+        );
+    }
+
+    fn names(out: &WalkOutcome) -> Vec<String> {
+        let mut v: Vec<String> = out
+            .candidates
+            .iter()
+            .map(|c| c.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The deny list names directories of the tree, never the ones it
+    /// sits in: a checkout under `~/build/` or a scratch tree under some
+    /// `target/` was walked as nothing but `Builtin("target")` skips.
+    #[test]
+    fn deny_list_reads_only_the_path_below_the_root() {
+        let tmp = TempDir::new().unwrap();
+        write(tmp.path(), "target/build/proj/a.py", b"pass\n");
+        write(tmp.path(), "target/build/proj/vendor/v.py", b"pass\n");
+        write(tmp.path(), "target/build/proj/node_modules/m.js", b"x\n");
+        fs::create_dir_all(tmp.path().join("target/x")).unwrap();
+        for root in [
+            tmp.path().join("target/build/proj"),
+            tmp.path().join("target/x/../build/proj"),
+        ] {
+            let out = walk(&WalkConfig {
+                roots: vec![root.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(names(&out), ["a.py"], "{root:?}");
+            let mut denied: Vec<String> = out
+                .skips
+                .iter()
+                .filter_map(|s| match &s.reason {
+                    SkipReason::Builtin(d) => Some(d.clone()),
+                    _ => None,
+                })
+                .collect();
+            denied.sort();
+            // Inside the tree the list still applies.
+            assert_eq!(denied, ["node_modules", "vendor"], "{root:?}");
+        }
+        // A denied directory as the root itself is what was asked for.
+        let out = walk(&WalkConfig {
+            roots: vec![tmp.path().join("target/build/proj/vendor")],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(names(&out), ["v.py"]);
+    }
+
+    #[test]
+    fn a_file_named_as_the_root_is_never_denied_by_its_directories() {
+        let tmp = TempDir::new().unwrap();
+        write(tmp.path(), "vendor/lib/x.py", b"pass\n");
+        let out = walk(&WalkConfig {
+            roots: vec![tmp.path().join("vendor/lib/x.py")],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(names(&out), ["x.py"]);
+        assert!(out.skips.is_empty(), "{:?}", out.skips);
+    }
+
+    /// A parent's ignore file applies to the paths below the root its
+    /// patterns match, and a pattern naming the root (or a directory
+    /// holding it) does not hide the root.
+    #[test]
+    fn parent_ignore_files_apply_below_the_root_only() {
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        write(
+            tmp.path(),
+            ".gitignore",
+            b"*.gen.ts\n/app/dist/\nscratch/\n",
+        );
+        write(tmp.path(), ".cggignore", b"*.skip.py\n");
+        write(tmp.path(), "app/a.ts", b"export function a() {}\n");
+        write(tmp.path(), "app/b.gen.ts", b"export function b() {}\n");
+        write(tmp.path(), "app/dist/d.ts", b"export function d() {}\n");
+        write(tmp.path(), "app/c.skip.py", b"pass\n");
+        write(tmp.path(), "scratch/proj/s.py", b"pass\n");
+        for root in [tmp.path().join("app"), tmp.path().join("scratch/../app")] {
+            let out = walk(&WalkConfig {
+                roots: vec![root.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+            assert_eq!(names(&out), ["a.ts"], "{root:?}");
+        }
+        let out = walk(&WalkConfig {
+            roots: vec![tmp.path().join("scratch/proj")],
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(names(&out), ["s.py"]);
+    }
+
+    /// `--ignore-file` reads like a `.gitignore` in its own directory when
+    /// that directory holds the root, else like one at the root.
+    #[test]
+    fn ignore_file_anchors_at_its_directory_or_the_root() {
+        let tmp = TempDir::new().unwrap();
+        write(tmp.path(), "repo/src/gen/g.py", b"pass\n");
+        write(tmp.path(), "repo/src/keep.py", b"pass\n");
+        write(tmp.path(), "repo/src/x.tmp.py", b"pass\n");
+        // At the repo root, naming paths from there.
+        write(tmp.path(), "repo/.cgg-ignore", b"/src/gen/\n*.tmp.py\n");
+        // Elsewhere, naming paths from the root it is applied to.
+        write(tmp.path(), "repo/ci/cgg.ignore", b"/gen/\n*.tmp.py\n");
+        let run = |root: &str, file: &str| {
+            names(
+                &walk(&WalkConfig {
+                    roots: vec![tmp.path().join(root)],
+                    extra_ignore_file: Some(tmp.path().join(file)),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+        };
+        assert_eq!(run("repo/src", "repo/.cgg-ignore"), ["keep.py"]);
+        assert_eq!(
+            run("repo", "repo/.cgg-ignore"),
+            [".cgg-ignore", "cgg.ignore", "keep.py"]
+        );
+        assert_eq!(run("repo/src", "repo/ci/cgg.ignore"), ["keep.py"]);
+        assert_eq!(
+            run("repo/src", "repo/ci/../.cgg-ignore"),
+            ["keep.py"],
+            "the file's spelling changes nothing"
         );
     }
 
