@@ -3704,8 +3704,15 @@ pub fn resolve(
                         cids.len() == 1
                             && class_members.contains(&cids[0])
                             && graph.callables.get(&cids[0]).is_some_and(|n| {
-                                // A construction names its class anywhere.
+                                // A construction names its class anywhere,
+                                // a constructor read as a method behind a
+                                // macro (`API Span(T* p)`) included.
                                 n.kind == CallableKind::Method
+                                    && owner_from_qn(&n.qualified_name).is_none_or(|o| {
+                                        let o = o.split('<').next().unwrap_or(o);
+                                        o.rsplit("::").next().unwrap_or(o).trim()
+                                            != n.simple_name
+                                    })
                                     && !c_member_in_scope(
                                         &lang,
                                         caller_qn,

@@ -6601,7 +6601,7 @@ fn a_bare_call_to_another_classs_member_is_out_of_scope() {
     write(
         d,
         "sensor/gauge.h",
-        b"class Gauge {\npublic:\n  Gauge(int scale);\n};\nclass virtualDevice {\npublic:\n  void ack();\n};\n",
+        b"#define INLINE\nclass Gauge {\npublic:\n  Gauge(int scale);\n};\nclass virtualDevice {\npublic:\n  void ack();\n};\nclass Span {\npublic:\n  INLINE Span(int *p, int n) {}\n};\n",
     );
     write(
         d,
@@ -6611,7 +6611,7 @@ fn a_bare_call_to_another_classs_member_is_out_of_scope() {
     write(
         d,
         "sensor/bmm.cpp",
-        b"#include \"ina.h\"\n#include \"panel.h\"\n#include \"gauge.h\"\nclass Bmm : public Driver {\npublic:\n  int init();\n};\nint Bmm::init() { begin(); return 0; }\nclass Child : public Ina {\npublic:\n  void go();\n};\nvoid Child::go() { begin(); }\nclass Fuji : public virtualDevice {\npublic:\n  void process();\n};\nvoid Fuji::process() { ack(); new Gauge(2); }\n",
+        b"#include \"ina.h\"\n#include \"panel.h\"\n#include \"gauge.h\"\nclass Bmm : public Driver {\npublic:\n  int init();\n};\nint Bmm::init() { begin(); return 0; }\nclass Child : public Ina {\npublic:\n  void go();\n};\nvoid Child::go() { begin(); }\nclass Fuji : public virtualDevice {\npublic:\n  void process();\n};\nvoid Fuji::process() { ack(); new Gauge(2); Span(nullptr, 2); }\n",
     );
     let init = edges_from(d, "init");
     assert_eq!(
@@ -6624,7 +6624,7 @@ fn a_bare_call_to_another_classs_member_is_out_of_scope() {
         )],
     );
     let process = edges_from(d, "process");
-    for callee in ["virtualDevice::ack", "Gauge::Gauge"] {
+    for callee in ["virtualDevice::ack", "Gauge::Gauge", "Span::Span"] {
         assert!(
             process
                 .iter()
