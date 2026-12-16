@@ -180,6 +180,8 @@ struct TreeNames {
     paths: Vec<String>,
     /// PHP names, lowercased.
     names_lower: HashSet<String>,
+    /// The PHP namespaces the tree's files declare, lowercased.
+    php_namespaces: HashSet<String>,
     /// `names` without the file stems and directory names, and without a
     /// definition's head that is only its own file's path (Python's
     /// `pkg.mod.f`): what code can name in a language where a file or
@@ -268,6 +270,12 @@ impl TreeNames {
                     add(&imp.path);
                     add(head_segment(&imp.path));
                 }
+                if lang == "php" && imp.kind == "package" {
+                    let ns = imp.path.trim().trim_matches('\\');
+                    if !ns.is_empty() {
+                        t.php_namespaces.insert(ns.to_ascii_lowercase());
+                    }
+                }
             }
             {
                 let d = t.declared.entry(lang.to_string()).or_default();
@@ -353,6 +361,26 @@ impl TreeNames {
             return self.knows(lang, name);
         }
         self.declared.get(lang).is_some_and(|s| s.contains(name))
+    }
+
+    /// Whether a PHP name is a namespace the tree declares or lies in
+    /// one: its namespace part, or the name itself, compared ignoring
+    /// case as PHP does.
+    fn declares_php_namespace(&self, name: &str) -> bool {
+        if self.php_namespaces.is_empty() {
+            return false;
+        }
+        let n = name.trim().trim_start_matches('\\').to_ascii_lowercase();
+        let mut cur = n.as_str();
+        loop {
+            if self.php_namespaces.contains(cur) {
+                return true;
+            }
+            match cur.rfind('\\') {
+                Some(i) => cur = &cur[..i],
+                None => return false,
+            }
+        }
     }
 
     fn knows(&self, lang: &str, name: &str) -> bool {
@@ -682,6 +710,17 @@ impl Pass {
             || m.starts_with("//")
             || m.starts_with(':') && lang == "starlark"
         {
+            return Class::Internal;
+        }
+        // A package of a module the tree's `go.mod` declares, though its
+        // first element has no dot (`module mayfly-go`), as Go's
+        // standard-library rule would read it.
+        if lang == "go" && self.vocab.go_in_module(m) {
+            return Class::Internal;
+        }
+        // A PHP namespace some file of the tree declares, or a name in
+        // one (`App\Repository\WatchlistRepository`).
+        if lang == "php" && self.tree.declares_php_namespace(m) {
             return Class::Internal;
         }
         // C#: `Microsoft` is a standard-library receiver (`csharp.txt`),
