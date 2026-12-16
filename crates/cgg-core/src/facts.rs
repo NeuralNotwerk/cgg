@@ -356,9 +356,29 @@ pub struct DefRecord {
     /// sit in different branches of one chain. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preproc_branches: Vec<(u32, u32)>,
+
+    /// C family: the signature of a prototype `unify_declarations` merged
+    /// into this body when the prototype gives default arguments the
+    /// body's own parameter list does not repeat (`int f(int x = 0);` in
+    /// the header, `int f(int x) { … }` in the source). A call may leave
+    /// those arguments out, so arity narrowing reads this list. Empty
+    /// otherwise. Not copied onto the graph.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub declared_signature: String,
 }
 
 impl DefRecord {
+    /// The signature whose parameter list says which argument counts the
+    /// definition accepts: the merged prototype's when it gives defaults
+    /// ([`DefRecord::declared_signature`]), else its own.
+    pub fn arity_signature(&self) -> &str {
+        if self.declared_signature.is_empty() {
+            &self.signature_hint
+        } else {
+            &self.declared_signature
+        }
+    }
+
     /// Whether this is an inline closure a plugin minted as its own
     /// callable because a registration call hands it off
     /// (`handler_at_<line>`): a `NamedClosure` carrying the `synthetic`
@@ -702,12 +722,13 @@ pub struct FileFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub class_fields: Vec<ClassFieldDecl>,
     pub classes: Vec<ClassDecl>,
-    /// C++ declarations this file made that were merged into a body in
-    /// another file, as `(simple_name, qualified_name)`. The prototype is
-    /// gone from `definitions`, but a file that `#include`s this one still
-    /// sees the name — the include closure reads this list too.
+    /// C-family declarations this file made that were merged into a body
+    /// in another file ([`UnifiedDecl`]). The prototype is gone from
+    /// `definitions`, but a file that `#include`s this one still sees the
+    /// name — the include closure reads this list too — and the body the
+    /// declaration was merged into.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unified_decls: Vec<(String, String)>,
+    pub unified_decls: Vec<UnifiedDecl>,
     /// C++ type aliases, `using Rect = TRect<float>;` and `typedef Foo Bar;`,
     /// as (alias, aliased type as written). A receiver typed `Rect` is a
     /// `TRect`; without the alias its methods are looked up on a class
@@ -1035,6 +1056,33 @@ pub struct ClassFieldDecl {
     /// Type / constructor name as written (`StringProperty`, `Column`).
     pub type_name: String,
     pub line: u32,
+}
+
+/// A C-family prototype `unify_declarations` merged into the body or
+/// bodies of its exact signature in another file
+/// ([`FileFacts::unified_decls`]). The header still declares the name,
+/// and an includer's call through it reaches those bodies: the
+/// declaration says which of several same-named bodies (overloads in
+/// different files, another program's copy) the call means.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnifiedDecl {
+    pub simple_name: String,
+    pub qualified_name: String,
+    /// The bodies the prototype was merged into, as `(file path, start
+    /// byte)` (file ids are not assigned yet when declarations are
+    /// unified): every body of its qualified name and parameter list
+    /// (one, or a test stub beside a class member's real definition),
+    /// the prototype's own file included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<(PathBuf, u32)>,
+    /// The declaring file also defines a function-like macro of the name,
+    /// and every such macro sits in another branch of a preprocessor
+    /// chain holding the prototype (`#ifdef X` prototype, `#else #define
+    /// f(…)`): the macro and the bodies are alternatives of one call,
+    /// whichever the configuration compiles
+    /// ([`DefRecord::preproc_exclusive`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub macro_alternative: bool,
 }
 
 /// A class declaration and the bases it names, recorded for every

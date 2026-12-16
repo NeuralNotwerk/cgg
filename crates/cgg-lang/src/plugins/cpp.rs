@@ -1765,6 +1765,8 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         file: usize,
         def_idx: usize,
         key: String,
+        /// Where the body is, as `UnifiedDecl::bodies` records it.
+        at: (std::path::PathBuf, u32),
     }
     let mut bodies: std::collections::HashMap<String, Vec<Body>> =
         std::collections::HashMap::new();
@@ -1786,12 +1788,22 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
                     file: file_idx,
                     def_idx,
                     key,
+                    at: (facts.path.clone(), def.start_byte),
                 });
         }
     }
     let mut drop_at: Vec<(usize, usize)> = Vec::new();
-    let mut unified: Vec<(usize, String, String)> = Vec::new();
-    let mut merges: Vec<(usize, usize, Vec<String>, Vec<String>)> = Vec::new();
+    let mut unified: Vec<(usize, cgg_core::UnifiedDecl)> = Vec::new();
+    // (body file, body index, attributes, bases, the prototype's signature
+    // when it gives default arguments)
+    struct Merge {
+        file: usize,
+        def_idx: usize,
+        carried: Vec<String>,
+        bases: Vec<String>,
+        defaults: Option<String>,
+    }
+    let mut merges: Vec<Merge> = Vec::new();
     for (file_idx, facts) in files.iter().enumerate() {
         if !cgg_core::same_family(&facts.language, "c") {
             continue;
@@ -1851,23 +1863,61 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
                 .cloned()
                 .collect();
             let bases = def.base_types.clone();
+            // Default arguments are written on the declaration only; a
+            // call through it may leave them out.
+            let defaults = has_default_argument(&def.signature_hint)
+                .then(|| def.signature_hint.clone());
             for h in &hits {
-                merges.push((h.file, h.def_idx, carried.clone(), bases.clone()));
+                merges.push(Merge {
+                    file: h.file,
+                    def_idx: h.def_idx,
+                    carried: carried.clone(),
+                    bases: bases.clone(),
+                    defaults: defaults.clone(),
+                });
             }
             // The body may live in a file the caller never includes; keep
-            // the header's claim to the name so `#include` still reaches it.
+            // the header's claim to the name so `#include` still reaches it,
+            // and which bodies it was merged into, so a call through it
+            // reaches the body of this signature rather than any
+            // same-named one. A function-like macro of the name in
+            // another branch of a chain holding the prototype (`#ifdef X`
+            // prototype, `#else #define f(…)`) is its alternative.
             if hits.iter().any(|h| h.file != file_idx) {
+                let mut macros = facts.definitions.iter().filter(|m| {
+                    m.simple_name == def.simple_name
+                        && m.attributes.iter().any(|a| a == "macro")
+                });
+                let first = macros.next();
+                let macro_alternative = first.is_some_and(|m| m.preproc_exclusive(def))
+                    && macros.all(|m| m.preproc_exclusive(def));
                 unified.push((
                     file_idx,
-                    def.simple_name.clone(),
-                    def.qualified_name.clone(),
+                    cgg_core::UnifiedDecl {
+                        simple_name: def.simple_name.clone(),
+                        qualified_name: def.qualified_name.clone(),
+                        bodies: hits.iter().map(|h| h.at.clone()).collect(),
+                        macro_alternative,
+                    },
                 ));
             }
             drop_at.push((file_idx, def_idx));
         }
     }
-    for (file, def_idx, carried, bases) in merges {
+    for Merge {
+        file,
+        def_idx,
+        carried,
+        bases,
+        defaults,
+    } in merges
+    {
         let def = &mut files[file].definitions[def_idx];
+        if let Some(sig) = defaults
+            && !has_default_argument(&def.signature_hint)
+        {
+            def.declared_signature = sig;
+        }
         for m in carried {
             if !def.attributes.contains(&m) {
                 def.attributes.push(m);
@@ -1879,10 +1929,18 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             }
         }
     }
-    for (file, simple, qualified) in unified {
+    // One entry per declared name and set of bodies: the same prototype
+    // written twice is one, overloads merged into different bodies stay
+    // apart.
+    for (file, decl) in unified {
         let decls = &mut files[file].unified_decls;
-        if !decls.iter().any(|(s, q)| *s == simple && *q == qualified) {
-            decls.push((simple, qualified));
+        match decls.iter_mut().find(|d| {
+            d.simple_name == decl.simple_name
+                && d.qualified_name == decl.qualified_name
+                && d.bodies == decl.bodies
+        }) {
+            Some(d) => d.macro_alternative |= decl.macro_alternative,
+            None => decls.push(decl),
         }
     }
     let drop_set: std::collections::HashSet<(usize, usize)> =
@@ -1898,6 +1956,191 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
             keep
         });
     }
+    inherit_base_default_arguments(files);
+}
+
+/// C++ takes a virtual call's default arguments from the declaration
+/// the call names, so a method that redeclares a base's member with as
+/// many parameters but no defaults (`f(int n, bool rx) override` under
+/// `virtual f(int n, bool rx = false) = 0`) is reached by the shorter
+/// call too. Such a method gets the base declaration's signature as its
+/// [`cgg_core::DefRecord::declared_signature`], so arity narrowing does
+/// not drop it. Bases are matched by last name segment through in-tree
+/// classes only (depth 8; a class's bases are read off its members, as
+/// the C++ plugin records no class declarations), nearest level first.
+/// A base class several directories declare (one copy per platform or
+/// program) is read from the copies sharing the most directories with
+/// the class naming it: its bases from the nearest files holding its
+/// members, the member from the nearest files holding a member of that
+/// name. Among several base declarations at one level the one requiring
+/// fewest arguments wins.
+fn inherit_base_default_arguments(files: &mut [&mut FileFacts]) {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    let last = |path: &str| -> String {
+        let path = strip_template_args(path);
+        path.rsplit("::").next().unwrap_or("").trim().to_string()
+    };
+    let owner_of = |qn: &str| -> Option<String> {
+        let qn = strip_template_args(qn);
+        let (owner, _) = qn.rsplit_once("::")?;
+        Some(last(owner))
+    };
+    let shared_dirs = |a: &Path, b: &Path| -> usize {
+        let (Some(a), Some(b)) = (a.parent(), b.parent()) else {
+            return 0;
+        };
+        a.components()
+            .zip(b.components())
+            .take_while(|(x, y)| x == y)
+            .count()
+    };
+    // Each class's files, and each of its member names' files, in file
+    // order, and the bases its members in one file name.
+    let mut owner_files: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut member_files: HashMap<(String, String), Vec<PathBuf>> = HashMap::new();
+    let mut bases_of: HashMap<(String, PathBuf), Vec<String>> = HashMap::new();
+    // (file, parameter count, required count, signature) of a member
+    // whose parameter list gives defaults, by (owner, simple name).
+    type Defaulted = Vec<(PathBuf, usize, usize, String)>;
+    let mut defaulted: HashMap<(String, String), Defaulted> = HashMap::new();
+    for facts in files.iter() {
+        if facts.language != "cpp" {
+            continue;
+        }
+        for d in &facts.definitions {
+            let Some(owner) = owner_of(&d.qualified_name) else {
+                continue;
+            };
+            for in_files in [
+                owner_files.entry(owner.clone()).or_default(),
+                member_files
+                    .entry((owner.clone(), d.simple_name.clone()))
+                    .or_default(),
+            ] {
+                if !in_files.contains(&facts.path) {
+                    in_files.push(facts.path.clone());
+                }
+            }
+            let slot = bases_of
+                .entry((owner.clone(), facts.path.clone()))
+                .or_default();
+            for b in &d.base_types {
+                let b = last(b);
+                if !b.is_empty() && !slot.contains(&b) {
+                    slot.push(b);
+                }
+            }
+            let sig = d.arity_signature();
+            if has_default_argument(sig)
+                && let Some((count, required)) = param_counts(sig)
+            {
+                defaulted
+                    .entry((owner, d.simple_name.clone()))
+                    .or_default()
+                    .push((facts.path.clone(), count, required, sig.to_string()));
+            }
+        }
+    }
+    if defaulted.is_empty() {
+        return;
+    }
+    // The files of `in_files` nearest `anchor`.
+    let nearest = |in_files: Option<&Vec<PathBuf>>, anchor: &Path| -> Vec<PathBuf> {
+        let Some(in_files) = in_files else {
+            return Vec::new();
+        };
+        let best = in_files
+            .iter()
+            .map(|f| shared_dirs(f, anchor))
+            .max()
+            .unwrap_or(0);
+        in_files
+            .iter()
+            .filter(|f| shared_dirs(f, anchor) == best)
+            .cloned()
+            .collect()
+    };
+    for facts in files.iter_mut() {
+        if facts.language != "cpp" {
+            continue;
+        }
+        let path = facts.path.clone();
+        for d in &mut facts.definitions {
+            if d.base_types.is_empty() || has_default_argument(d.arity_signature()) {
+                continue;
+            }
+            let Some(owner) = owner_of(&d.qualified_name) else {
+                continue;
+            };
+            let Some((count, _)) = param_counts(d.arity_signature()) else {
+                continue;
+            };
+            let mut seen: std::collections::HashSet<(String, PathBuf)> =
+                std::collections::HashSet::new();
+            let mut frontier: Vec<(String, PathBuf)> = d
+                .base_types
+                .iter()
+                .map(|b| (last(b), path.clone()))
+                .filter(|(b, _)| !b.is_empty() && *b != owner)
+                .collect();
+            let mut found: Option<(usize, String)> = None;
+            for _ in 0..8 {
+                let mut next: Vec<(String, PathBuf)> = Vec::new();
+                for (base, anchor) in std::mem::take(&mut frontier) {
+                    let member = (base.clone(), d.simple_name.clone());
+                    let at_files = nearest(member_files.get(&member), &anchor);
+                    for (at, n, required, sig) in
+                        defaulted.get(&member).into_iter().flatten()
+                    {
+                        if at_files.contains(at)
+                            && *n == count
+                            && found
+                                .as_ref()
+                                .is_none_or(|(r, s)| (*required, sig) < (*r, s))
+                        {
+                            found = Some((*required, sig.clone()));
+                        }
+                    }
+                    for file in nearest(owner_files.get(&base), &anchor) {
+                        if !seen.insert((base.clone(), file.clone())) {
+                            continue;
+                        }
+                        if let Some(bases) = bases_of.get(&(base.clone(), file.clone())) {
+                            next.extend(bases.iter().map(|b| (b.clone(), file.clone())));
+                        }
+                    }
+                }
+                if found.is_some() || next.is_empty() {
+                    break;
+                }
+                frontier = next;
+            }
+            if let Some((_, sig)) = found {
+                d.declared_signature = sig;
+            }
+        }
+    }
+}
+
+/// How many parameters `sig`'s list names and how many of them have no
+/// default; `None` when the list cannot be read or is variadic.
+fn param_counts(sig: &str) -> Option<(usize, usize)> {
+    let sig = strip_comments(sig);
+    let open = sig.find('(')?;
+    let close = matching_paren(&sig, open)?;
+    let params = split_params(&sig[open + 1..close]);
+    if params.len() == 1 && params[0].trim() == "void" {
+        return Some((0, 0));
+    }
+    if params.iter().any(|p| p.contains("...")) {
+        return None;
+    }
+    let required = params
+        .iter()
+        .filter(|p| strip_default(p).len() == p.trim().len())
+        .count();
+    Some((params.len(), required))
 }
 
 /// A qualified name with every `<...>` argument list removed:
@@ -2079,6 +2322,21 @@ fn strip_comments(sig: &str) -> String {
         }
     }
     out
+}
+
+/// Whether a signature's parameter list gives some parameter a default
+/// argument (`int f(int x, int y = 0)`).
+fn has_default_argument(sig: &str) -> bool {
+    let sig = strip_comments(sig);
+    let Some(open) = sig.find('(') else {
+        return false;
+    };
+    let Some(close) = matching_paren(&sig, open) else {
+        return false;
+    };
+    split_params(&sig[open + 1..close])
+        .iter()
+        .any(|p| strip_default(p).len() < p.trim().len())
 }
 
 fn strip_default(param: &str) -> &str {
@@ -3043,7 +3301,7 @@ void call_event(Module* m, int i) { (m->*table[i])(0); }
             header
                 .unified_decls
                 .iter()
-                .any(|(s, _)| s == "qlz_decompress"),
+                .any(|d| d.simple_name == "qlz_decompress"),
             "header must keep the name so #include still reaches the body: {:?}",
             header.unified_decls
         );
@@ -3053,6 +3311,150 @@ void call_event(Module* m, int i) { (m->*table[i])(0); }
                 .any(|d| d.simple_name == "qlz_decompress" && d.has_body),
             "C body should keep its definition"
         );
+    }
+
+    /// A merged prototype records the body it was merged into, so an
+    /// includer's call reaches that body rather than a same-named one of
+    /// another signature, and whether a function-like macro of the name
+    /// sits in another branch of a chain holding it.
+    #[test]
+    fn merged_prototype_records_its_body_and_macro_alternative() {
+        let mut header = extract_c(
+            0,
+            "#ifdef ENABLE\nvoid release(void *p);\n#else\n#define release(p) (void)(p)\n#endif\n\
+             void drop(void *p);\n#define drop(p) free_it(p)\n",
+            "/tmp/__cgg_test__/dec.h",
+        );
+        let mut body = extract_c(
+            1,
+            "void release(void *p) { (void)p; }\nvoid drop(void *p) { (void)p; }\n",
+            "/tmp/__cgg_test__/dec.c",
+        );
+        let release_at = body
+            .definitions
+            .iter()
+            .find(|d| d.simple_name == "release")
+            .unwrap()
+            .start_byte;
+        unify_declarations(&mut [&mut header, &mut body]);
+        let decl = |name: &str| {
+            header
+                .unified_decls
+                .iter()
+                .find(|d| d.simple_name == name)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(
+            decl("release").bodies,
+            vec![(PathBuf::from("/tmp/__cgg_test__/dec.c"), release_at)]
+        );
+        assert!(decl("release").macro_alternative);
+        // An unconditional macro beside an unconditional prototype is what
+        // the call expands, not an alternative.
+        assert!(!decl("drop").macro_alternative);
+    }
+
+    /// A body whose merged prototype gives default arguments keeps that
+    /// prototype's signature, which is what the call's argument count is
+    /// checked against.
+    #[test]
+    fn merged_prototype_lends_its_body_its_default_arguments() {
+        let mut header = extract_at(
+            "namespace app {\nint run(int a, int b = 0);\nint walk(int a);\n}\n",
+            "/tmp/__cgg_test__/run.h",
+        );
+        let mut body = extract_at(
+            "namespace app {\nint run(int a, int b) { return a + b; }\nint walk(int a) { return a; }\n}\n",
+            "/tmp/__cgg_test__/run.cc",
+        );
+        unify_declarations(&mut [&mut header, &mut body]);
+        let def = |name: &str| {
+            body.definitions
+                .iter()
+                .find(|d| d.simple_name == name)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(def("run").declared_signature, "int run(int a, int b = 0);");
+        assert_eq!(def("run").arity_signature(), "int run(int a, int b = 0);");
+        assert!(def("walk").declared_signature.is_empty());
+        assert_eq!(def("walk").arity_signature(), def("walk").signature_hint);
+    }
+
+    /// A member redeclaring a base's member with as many parameters and
+    /// no defaults takes the base declaration's defaults (C++ reads them
+    /// from the declaration a virtual call names), through the class
+    /// chain (C++ records no class declarations, so a class's bases are
+    /// read off its members). One with another parameter count, or under
+    /// a base outside the tree, keeps its own list.
+    #[test]
+    fn a_redeclared_member_takes_its_bases_default_arguments() {
+        let mut base = extract_at(
+            "class Radio {\npublic:\n  virtual unsigned airtime(unsigned len, bool rx = false) = 0;\n};\nclass Mid : public Radio {\npublic:\n  void reset() {}\n};\n",
+            "/tmp/__cgg_test__/radio.h",
+        );
+        let mut derived = extract_at(
+            "#include \"radio.h\"\nclass Lora : public Mid {\npublic:\n  unsigned airtime(unsigned len, bool rx) override { return len + rx; }\n};\nclass Wide : public Radio {\npublic:\n  unsigned airtime(unsigned len, bool rx, bool stop) { return len; }\n};\nclass Wire : public TwoWire {\npublic:\n  unsigned airtime(unsigned len, bool rx) override { return len; }\n};\n",
+            "/tmp/__cgg_test__/lora.h",
+        );
+        unify_declarations(&mut [&mut base, &mut derived]);
+        let def = |qn: &str| {
+            derived
+                .definitions
+                .iter()
+                .find(|d| d.qualified_name == qn)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            def("Lora::airtime").arity_signature(),
+            "virtual unsigned airtime(unsigned len, bool rx = false) = 0;"
+        );
+        assert!(def("Wide::airtime").declared_signature.is_empty());
+        assert!(def("Wire::airtime").declared_signature.is_empty());
+    }
+
+    /// A base class two directories each declare is read from the copy
+    /// beside the class naming it: the other directory's member, with
+    /// its defaults, belongs to another build.
+    #[test]
+    fn a_redeclared_member_reads_the_nearest_copy_of_its_base() {
+        let mut x86_base = extract_at(
+            "class Asm {\npublic:\n  void boxed(int fail, int src, int dist = 0) {}\n};\n",
+            "/tmp/__cgg_test__/x86/asm.h",
+        );
+        let mut x86_module = extract_at(
+            "#include \"asm.h\"\nclass Module : public Asm {\npublic:\n  void boxed(int fail, int arg, int src) {}\n};\n",
+            "/tmp/__cgg_test__/x86/module.h",
+        );
+        let mut arm_base = extract_at(
+            "class Asm {\npublic:\n  void boxed(int fail, int src) {}\n};\n",
+            "/tmp/__cgg_test__/arm/asm.h",
+        );
+        let mut arm_module = extract_at(
+            "#include \"asm.h\"\nclass Module : public Asm {\npublic:\n  void boxed(int fail, int arg, int src) {}\n};\n",
+            "/tmp/__cgg_test__/arm/module.h",
+        );
+        unify_declarations(&mut [
+            &mut x86_base,
+            &mut x86_module,
+            &mut arm_base,
+            &mut arm_module,
+        ]);
+        let boxed = |f: &FileFacts| {
+            f.definitions
+                .iter()
+                .find(|d| d.qualified_name == "Module::boxed")
+                .unwrap()
+                .declared_signature
+                .clone()
+        };
+        assert_eq!(
+            boxed(&x86_module),
+            "void boxed(int fail, int src, int dist = 0)"
+        );
+        assert!(boxed(&arm_module).is_empty());
     }
 
     /// The body may be compiled as C++. The header is still the C plugin.
@@ -3082,7 +3484,7 @@ void call_event(Module* m, int i) { (m->*table[i])(0); }
             header
                 .unified_decls
                 .iter()
-                .any(|(s, _)| s == "qlz_decompress")
+                .any(|d| d.simple_name == "qlz_decompress")
         );
         assert!(
             body.definitions

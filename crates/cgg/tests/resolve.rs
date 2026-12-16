@@ -6381,6 +6381,292 @@ fn same_file_preprocessor_alternatives_bind_at_medium() {
     }
 }
 
+/// `(dst file, dst qn, confidence, uncertain)` for every edge out of the
+/// callables named `caller`, paths relative to `dir`, sorted.
+fn edges_from(dir: &Path, caller: &str) -> Vec<(String, String, String, String)> {
+    let out = dir.join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(dir)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let c = g["callables"].as_object().unwrap();
+    let mut v: Vec<(String, String, String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| c[e["src"].as_str().unwrap()]["simple_name"] == caller)
+        .map(|e| {
+            let d = &c[e["dst"].as_str().unwrap()];
+            let file = g["files"][d["file"].as_str().unwrap()]["path"]
+                .as_str()
+                .unwrap()
+                .replace('\\', "/");
+            let rel = Path::new(&file)
+                .strip_prefix(dir)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or(file);
+            (
+                rel,
+                d["qualified_name"].as_str().unwrap().to_string(),
+                e["confidence"].as_str().unwrap().to_string(),
+                e["uncertain"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// A header prototype merged into its body remembers which body: two files
+/// beside the caller each define an overload of `app::run`, and a call
+/// through the header of one reaches that overload's body, at `medium`
+/// (other same-named bodies exist). A caller seeing both declarations
+/// reaches both overloads the argument count allows, never the
+/// `internal::run` it rules out (its default argument is written on the
+/// header's prototype, not the body). Near misses: a header's declaration
+/// vouches for its body beside the header, never a body of another
+/// signature beside the caller; a declaration in the calling file whose
+/// only text-identical body is another program's, in another directory,
+/// vouches for nothing, so the body beside the caller still binds.
+#[test]
+fn a_merged_declaration_reaches_the_body_it_was_merged_into() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "srv/util.h",
+        b"namespace app {\nnamespace internal {\nint run(int a, int b, int mode, int extra = 0);\n}\nint run(int a, int b, int extra = 0);\n}\n",
+    );
+    write(
+        d,
+        "srv/util.cc",
+        b"#include \"util.h\"\nnamespace app {\nnamespace internal {\nint run(int a, int b, int mode, int extra) { return a + b + mode + extra; }\n}\nint run(int a, int b, int extra) { return internal::run(a, b, 0, extra); }\n}\n",
+    );
+    write(
+        d,
+        "srv/other_util.h",
+        b"namespace app {\nint run(const char* s, int n, int extra = 0);\n}\n",
+    );
+    write(
+        d,
+        "srv/other_util.cc",
+        b"#include \"other_util.h\"\nnamespace app {\nint run(const char* s, int n, int extra) { return s[0] + n + extra; }\n}\n",
+    );
+    write(
+        d,
+        "srv/warmup.cc",
+        b"#include \"util.h\"\nnamespace app {\nint warm() { return run(1, 2); }\n}\n",
+    );
+    write(
+        d,
+        "srv/other_warmup.cc",
+        b"#include \"other_util.h\"\nnamespace app {\nint warm_other() { return run(\"x\", 2); }\n}\n",
+    );
+    write(
+        d,
+        "srv/both.cc",
+        b"#include \"util.h\"\n#include \"other_util.h\"\nnamespace app {\nint warm_both() { return run(\"x\", 2); }\n}\n",
+    );
+    let s = |f: &str, q: &str, c: &str, u: &str| {
+        (f.to_string(), q.to_string(), c.to_string(), u.to_string())
+    };
+    assert_eq!(
+        edges_from(d, "warm"),
+        vec![s("srv/util.cc", "app::run", "medium", "candidates")]
+    );
+    assert_eq!(
+        edges_from(d, "warm_other"),
+        vec![s("srv/other_util.cc", "app::run", "medium", "candidates")]
+    );
+    assert_eq!(
+        edges_from(d, "warm_both"),
+        vec![
+            s("srv/other_util.cc", "app::run", "medium", "candidates"),
+            s("srv/util.cc", "app::run", "medium", "candidates"),
+        ]
+    );
+
+    // Near misses, in C.
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    // `far/` includes the header `lib/` declares and defines beside it.
+    write(d, "lib/api.h", b"int go(int x);\n");
+    write(
+        d,
+        "lib/api.c",
+        b"#include \"api.h\"\nint go(int x) { return x; }\n",
+    );
+    write(
+        d,
+        "lib/use.c",
+        b"#include \"api.h\"\nint near_use(void) { return go(1); }\n",
+    );
+    write(d, "other/go.c", b"long go(long x) { return x + 1; }\n");
+    write(
+        d,
+        "far/main.c",
+        b"#include \"../lib/api.h\"\nint far_use(void) { return go(2); }\n",
+    );
+    // A body of another signature beside the caller is not what the
+    // header declares.
+    write(
+        d,
+        "far/go_local.c",
+        b"long go(const char *s) { return s[0]; }\n",
+    );
+    assert_eq!(
+        edges_from(d, "near_use"),
+        vec![s("lib/api.c", "go", "medium", "candidates")]
+    );
+    assert_eq!(
+        edges_from(d, "far_use"),
+        vec![s("lib/api.c", "go", "medium", "candidates")]
+    );
+
+    // Two programs: each declares `price` in its own file, spelled with a
+    // typedef in one and its body spelled `float` beside it. The other
+    // program's body matches the first declaration's text exactly; it is
+    // still the other program's.
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "p1/main.cpp",
+        b"typedef float real;\nextern \"C\" void price(real &out, int n);\nint main_one() { real v; price(v, 1); return 0; }\n",
+    );
+    write(
+        d,
+        "p1/gold.cpp",
+        b"typedef float real;\nextern \"C\" void price(real &out, int n) { out = n; }\n",
+    );
+    write(
+        d,
+        "p2/main.cpp",
+        b"typedef float real;\nextern \"C\" void price(real &out, int n);\nint main_two() { real v; price(v, 2); return 0; }\n",
+    );
+    write(
+        d,
+        "p2/gold.cpp",
+        b"extern \"C\" void price(float &out, int n) { out = n + 1; }\n",
+    );
+    write(
+        d,
+        "p3/gold.cpp",
+        b"extern \"C\" void price(float &result, int n) { result = n + 2; }\n",
+    );
+    assert_eq!(
+        edges_from(d, "main_one"),
+        vec![s("p1/gold.cpp", "price", "medium", "candidates")]
+    );
+    let two = edges_from(d, "main_two");
+    assert!(
+        two.iter().all(|(f, _, _, _)| f == "p2/gold.cpp") && !two.is_empty(),
+        "{two:?}"
+    );
+}
+
+/// A body whose header prototype gives a default argument takes the
+/// shorter call, but a C++ `override` takes it too, through the default
+/// of the in-tree virtual declaration it overrides, which it does not
+/// repeat: the call's argument count does not pick between them, and
+/// neither is `high`. An override of a base outside the tree keeps its
+/// own parameter list, which the shorter call cannot fill.
+#[test]
+fn an_override_takes_its_bases_default_arguments() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "radio/radio.h",
+        b"struct Packet { unsigned len; };\nclass Radio {\npublic:\n  unsigned airtime(const Packet *p, bool rx = false);\n  virtual unsigned airtime(unsigned len, bool rx = false) = 0;\n};\n",
+    );
+    write(
+        d,
+        "radio/radio.cpp",
+        b"#include \"radio.h\"\nunsigned Radio::airtime(const Packet *p, bool rx) { return airtime(p->len, rx); }\n",
+    );
+    write(
+        d,
+        "radio/lora.h",
+        b"#include \"radio.h\"\nclass Lora : public Radio {\npublic:\n  unsigned airtime(unsigned len, bool rx) override { return len + rx; }\n};\n",
+    );
+    write(
+        d,
+        "radio/wire.h",
+        b"class Wire : public TwoWire {\npublic:\n  unsigned airtime(unsigned len, bool rx) override { return len; }\n};\n",
+    );
+    write(
+        d,
+        "radio/link.cpp",
+        b"#include \"radio.h\"\n#include \"lora.h\"\n#include \"wire.h\"\nclass Link : public Radio {\npublic:\n  unsigned longest();\n};\nunsigned Link::longest() { return airtime(255u); }\n",
+    );
+    let got = edges_from(d, "longest");
+    assert!(
+        got.iter()
+            .any(|(f, q, _, _)| f == "radio/lora.h" && q == "Lora::airtime"),
+        "{got:?}"
+    );
+    assert!(
+        !got.iter().any(|(_, q, _, _)| q == "Wire::airtime"),
+        "{got:?}"
+    );
+    assert!(got.iter().all(|(_, _, c, _)| c != "high"), "{got:?}");
+}
+
+/// A header whose `#ifdef` branch declares a function (merged into its
+/// body in a `.c` the caller never includes) and whose `#else` branch
+/// defines a function-like macro of the name: the call reaches either,
+/// whichever the configuration compiles, so both bind at `medium`,
+/// `preprocessor`. A macro beside an unconditional prototype is what the
+/// call expands, and stays the only callee. C and Objective-C.
+#[test]
+fn a_merged_declarations_macro_alternative_binds_both() {
+    for (body, caller) in [
+        ("lib/dec.c", "tests/t1/use.c"),
+        ("lib/dec.m", "tests/t1/use.m"),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let d = tmp.path();
+        write(
+            d,
+            "lib/dec.h",
+            b"#ifndef DEC_H\n#define DEC_H\n#ifdef ENABLE_MALLOC\nvoid release(const void *fields, void *dest);\n#else\n#define release(fields, dest) (void)(fields); (void)(dest);\n#endif\nvoid drop(void *p);\n#define drop(p) free_it(p)\n#endif\n",
+        );
+        write(
+            d,
+            body,
+            b"#include \"dec.h\"\n#ifdef ENABLE_MALLOC\nvoid release(const void *fields, void *dest) { (void)fields; (void)dest; }\n#endif\n",
+        );
+        write(d, "lib/drop.c", b"void drop(void *p) { (void)p; }\n");
+        write(
+            d,
+            caller,
+            b"#include \"../../lib/dec.h\"\nint check(void) { int a; release(0, &a); return 0; }\nint check_drop(void) { int a; drop(&a); return 0; }\n",
+        );
+        let s = |f: &str, q: &str, c: &str, u: &str| {
+            (f.to_string(), q.to_string(), c.to_string(), u.to_string())
+        };
+        let mut want = vec![
+            s(body, "release", "medium", "preprocessor"),
+            s("lib/dec.h", "release", "medium", "preprocessor"),
+        ];
+        want.sort();
+        assert_eq!(edges_from(d, "check"), want, "{caller}");
+        let drop = edges_from(d, "check_drop");
+        assert!(
+            !drop.is_empty()
+                && drop
+                    .iter()
+                    .all(|(f, q, _, _)| f == "lib/dec.h" && q == "drop"),
+            "{caller}: {drop:?}"
+        );
+    }
+}
+
 /// WS38: Groovy shapes tree-sitter-groovy rejects — the empty string and
 /// map, a closure opening with a declaration, a command with a literal or
 /// named argument in a method body, safe navigation, `as` coercion, Spock

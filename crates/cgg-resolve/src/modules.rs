@@ -1540,6 +1540,23 @@ pub(crate) struct FileModules {
     /// include root and lands here unless that pick was the only match
     /// or a sole best ancestor root.
     pub(crate) uncertain_includes: HashSet<cgg_core::FileId>,
+    /// C family: the declarations the calling file or its `#include`
+    /// closure holds that were merged into bodies elsewhere
+    /// (`FileFacts::unified_decls`), by qualified name, in file order.
+    pub(crate) declared: HashMap<String, Vec<DeclaredBodies>>,
+}
+
+/// A C-family declaration merged into the body or bodies of its exact
+/// signature elsewhere ([`cgg_core::UnifiedDecl`]), with those bodies
+/// as callables: which of several same-named bodies a call through the
+/// declaration means.
+#[derive(Debug, Clone)]
+pub(crate) struct DeclaredBodies {
+    /// The file holding the declaration.
+    pub(crate) file: cgg_core::FileId,
+    pub(crate) bodies: Vec<cgg_core::CallableId>,
+    /// See [`cgg_core::UnifiedDecl::macro_alternative`].
+    pub(crate) macro_alternative: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

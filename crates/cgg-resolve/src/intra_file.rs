@@ -797,7 +797,7 @@ pub fn link_file_with_cap(
                     && crate::type_hints::OVERLOAD_ARITY_LANGS
                         .contains(&facts.language.as_str())
                     && rref.arity.and_then(|n| {
-                        crate::type_hints::accepts_arity(&d.signature_hint, n)
+                        crate::type_hints::accepts_arity(d.arity_signature(), n)
                     }) == Some(false))
             };
             // QL: a bodiless member is a signature's (`signature module
@@ -1298,7 +1298,7 @@ fn overloads_for_arity(
             .iter()
             .copied()
             .filter(|(_, d)| {
-                crate::type_hints::accepts_arity(&d.signature_hint, n) != Some(false)
+                crate::type_hints::accepts_arity(d.arity_signature(), n) != Some(false)
             })
             .collect(),
         None => candidates.to_vec(),
