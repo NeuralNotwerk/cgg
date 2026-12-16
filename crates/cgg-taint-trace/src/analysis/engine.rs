@@ -3724,6 +3724,14 @@ fn scan_unit(
 // Frames: abstract interpretation of one function body
 // ---------------------------------------------------------------------------
 
+/// A literal tuple or list evaluated element by element for a destructuring
+/// target of the same shape: the whole value, and each element's own
+/// (empty for an element bound whole).
+struct Destructured {
+    value: Value,
+    parts: Vec<Destructured>,
+}
+
 #[derive(Clone)]
 enum Bind {
     Plain,
@@ -4524,7 +4532,23 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.global_sink(&key, &value, line);
         }
         if self.is_module_global(&root, suffix.is_empty()) {
-            self.e.write_global(self.file_id, &key, &value);
+            if self.module_level
+                && value
+                    .callables
+                    .iter()
+                    .any(|callee| callee.captured.is_some())
+            {
+                // A module-level lambda reads module names as globals when it
+                // runs, not from a snapshot of the module body: published
+                // without one, it is callable from every function.
+                let mut published = value.clone();
+                for callee in &mut published.callables {
+                    callee.captured = None;
+                }
+                self.e.write_global(self.file_id, &key, &published);
+            } else {
+                self.e.write_global(self.file_id, &key, &value);
+            }
         }
         if self.owner
             && (!suffix.is_empty() || !strong)
@@ -5073,6 +5097,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         let Some(right) = self.assignment_right(node) else {
             return Value::default();
         };
+        if let Some(left) = self.assignment_left(node)
+            && let Some(parts) = self.eval_destructured(left, right)
+        {
+            // Every element is evaluated before any target is bound, as
+            // Python does (`a, b = b, a`).
+            let value = parts.value.clone();
+            self.bind_destructured(left, parts, line);
+            return value;
+        }
         let mut value = if self.lower(right) == FlowKind::Assign {
             self.assign(right)
         } else {
@@ -5090,6 +5123,100 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         value
+    }
+
+    /// A Python tuple or list target assigned a literal tuple or list of
+    /// the same shape, evaluated element by element (nested shapes too).
+    /// `None` when the shapes differ or either side holds a `*splat`: the
+    /// assignment then projects the whole value as before. Each element
+    /// keeps its own callables and classes, which a sequence value's
+    /// per-index taint fields do not carry, so `name, fetch = "x", lambda
+    /// u: get(u)` binds `fetch` to the lambda.
+    fn eval_destructured(
+        &mut self,
+        left: Node<'a>,
+        right: Node<'a>,
+    ) -> Option<Destructured> {
+        if self.file.language != AnalysisLanguage::Python {
+            return None;
+        }
+        let targets = self.sequence_items(left)?;
+        let right = self.unparenthesized(right);
+        if !matches!(self.lower(right), FlowKind::Tuple | FlowKind::List) {
+            return None;
+        }
+        let values = children(right);
+        if values.len() != targets.len()
+            || values
+                .iter()
+                .any(|value| self.lower(*value) == FlowKind::Spread)
+        {
+            return None;
+        }
+        let tag = if self.lower(right) == FlowKind::List {
+            "list"
+        } else {
+            "tuple"
+        };
+        let mut value = Value::default();
+        value.add_type(Rc::from(tag));
+        let mut parts = Vec::with_capacity(values.len());
+        for (position, (target, element)) in targets.into_iter().zip(values).enumerate() {
+            let part = match self.eval_destructured(target, element) {
+                Some(part) => part,
+                None => Destructured {
+                    value: self.eval(element),
+                    parts: Vec::new(),
+                },
+            };
+            let field = indexed_field(position);
+            value.field_mut(&field).union(&part.value.taint);
+            for (sub, taint) in &part.value.fields {
+                value
+                    .field_mut(&bound_path(&format!("x{field}{sub}"))[1..])
+                    .union(taint);
+            }
+            parts.push(part);
+        }
+        Some(Destructured { value, parts })
+    }
+
+    /// Binds what `eval_destructured` evaluated, target by target.
+    fn bind_destructured(&mut self, left: Node<'a>, parts: Destructured, line: u32) {
+        if parts.parts.is_empty() {
+            self.bind(left, parts.value, line);
+            return;
+        }
+        let Some(targets) = self.sequence_items(left) else {
+            return;
+        };
+        for (target, part) in targets.into_iter().zip(parts.parts) {
+            self.bind_destructured(target, part, line);
+        }
+    }
+
+    /// The targets of a tuple or list pattern with no `*rest`, through
+    /// parentheses; `None` for any other target.
+    fn sequence_items(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
+        let node = self.unparenthesized(node);
+        if !matches!(self.lower(node), FlowKind::Tuple | FlowKind::List) {
+            return None;
+        }
+        let items = children(node);
+        (!items.is_empty()
+            && items
+                .iter()
+                .all(|item| self.lower(*item) != FlowKind::Spread))
+        .then_some(items)
+    }
+
+    fn unparenthesized(&self, mut node: Node<'a>) -> Node<'a> {
+        while node.kind() == "parenthesized_expression"
+            && let Some(inner) = first_named(node)
+        {
+            node = inner;
+        }
+        node
     }
 
     fn exec_augmented(&mut self, node: Node<'a>) {

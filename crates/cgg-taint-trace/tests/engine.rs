@@ -2985,3 +2985,63 @@ fn a_language_filter_leaves_the_other_languages_out() {
         "{error:#}"
     );
 }
+
+/// Whether some finding is reported in a callable whose qualified name
+/// ends with `.name`.
+fn flagged_in(report: &cgg_taint_trace::TaintReport, name: &str) -> bool {
+    report
+        .findings
+        .iter()
+        .any(|finding| finding.callable.ends_with(&format!(".{name}")))
+}
+
+const SOURCE_AND_SINK: &str =
+    "def source():\n    return 'x'\n\ndef sink(v):\n    pass\n\n";
+
+#[test]
+fn a_lambda_bound_in_a_module_level_tuple_is_followed() {
+    let report = analyze_fixture(
+        &format!(
+            "{SOURCE_AND_SINK}\
+             NAME, FETCH = 'x', lambda u: sink(u)\n\
+             (A, (B, RUN)) = 1, (2, lambda u: sink(u))\n\
+             [LISTED, OTHER] = [lambda u: sink(u), 3]\n\
+             SAFE, KEPT = lambda u: None, lambda u: u\n\n\
+             def view():\n    FETCH(source())\n\n\
+             def nested():\n    RUN(source())\n\n\
+             def listed():\n    LISTED(source())\n\n\
+             def safe():\n    SAFE(source())\n\n\
+             def kept():\n    sink(KEPT('literal'))\n"
+        ),
+        &[],
+    );
+    assert!(flagged_in(&report, "view"), "{report:#?}");
+    assert!(flagged_in(&report, "nested"), "{report:#?}");
+    assert!(flagged_in(&report, "listed"), "{report:#?}");
+    // A lambda that drops its argument, and one handed a literal.
+    assert!(!flagged_in(&report, "safe"), "{report:#?}");
+    assert!(!flagged_in(&report, "kept"), "{report:#?}");
+}
+
+#[test]
+fn a_tuple_destructured_inside_a_function_keeps_each_element() {
+    let report = analyze_fixture(
+        &format!(
+            "{SOURCE_AND_SINK}\
+             def run():\n\
+             \x20   name, call = 'x', lambda u: sink(u)\n\
+             \x20   call(source())\n\n\
+             def swapped():\n\
+             \x20   call, other = lambda u: None, lambda u: sink(u)\n\
+             \x20   call(source())\n\n\
+             def values():\n\
+             \x20   a, b = source(), 'clean'\n\
+             \x20   sink(b)\n"
+        ),
+        &[],
+    );
+    assert!(flagged_in(&report, "run"), "{report:#?}");
+    // The element at the other index is not the one called.
+    assert!(!flagged_in(&report, "swapped"), "{report:#?}");
+    assert!(!flagged_in(&report, "values"), "{report:#?}");
+}
