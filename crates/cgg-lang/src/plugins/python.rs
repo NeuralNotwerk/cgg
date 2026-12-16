@@ -1093,7 +1093,6 @@ impl<'a> Walker<'a> {
 
     fn record_import(&mut self, node: Node) {
         let text = self.text(node).trim().to_string();
-        let (kind, path, alias) = parse_import(&text);
         let site_line = (node.start_position().row as u32) + 1;
         // An import inside a `def` binds its names in that function only.
         // One in a class body binds them in the class namespace, which
@@ -1109,15 +1108,19 @@ impl<'a> Walker<'a> {
                 None => vec![None],
             },
         };
-        for scope in scopes {
-            self.facts.imports.push(ImportRecord {
-                scope,
-                kind: kind.clone(),
-                path: path.clone(),
-                alias: alias.clone(),
-                site_line,
-                site_byte: node.start_byte() as u32,
-            });
+        // `import os, flask`: one record per module, as if each had its
+        // own statement.
+        for (kind, path, alias) in parse_imports(&text) {
+            for scope in &scopes {
+                self.facts.imports.push(ImportRecord {
+                    scope: *scope,
+                    kind: kind.clone(),
+                    path: path.clone(),
+                    alias: alias.clone(),
+                    site_line,
+                    site_byte: node.start_byte() as u32,
+                });
+            }
         }
     }
 
@@ -1244,8 +1247,33 @@ fn retain_scoped_value_refs(facts: &mut FileFacts) {
     });
 }
 
+/// Every import an `import` statement makes, as [`parse_import`] reads
+/// one: `import os, flask` imports two modules and `import a as x, b as
+/// y` two aliases, each its own `(kind, path, alias)`. A `from` import
+/// is one record whatever it names (its items stay one list).
+fn parse_imports(text: &str) -> Vec<(String, String, String)> {
+    if !text.starts_with("from ")
+        && let Some(rest) = text.strip_prefix("import ")
+        && rest.contains(',')
+    {
+        // A line continuation or parentheses are not part of a name.
+        let rest = rest.replace(['\\', '(', ')'], " ");
+        let out: Vec<_> = rest
+            .split(',')
+            .map(|item| item.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|item| !item.is_empty())
+            .map(|item| parse_import(&format!("import {item}")))
+            .collect();
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    vec![parse_import(text)]
+}
+
 fn parse_import(text: &str) -> (String, String, String) {
-    // `import a.b as c` | `import a, b` | `from x import y as z`
+    // `import a.b as c` | `from x import y as z` (`import a, b`:
+    // [`parse_imports`])
     if let Some(rest) = text.strip_prefix("from ")
         && let Some((module, items)) = rest.split_once(" import ")
     {
@@ -2215,6 +2243,32 @@ class C:
         assert_eq!(f.imports[2].kind, "from-import");
         assert_eq!(f.imports[2].path, "x");
         assert_eq!(f.imports[2].alias, "y as z");
+    }
+
+    /// `import os, flask` imports two modules: one record each, so the
+    /// second is seen by framework detection and module resolution.
+    #[test]
+    fn a_multi_module_import_is_one_record_per_module() {
+        let src = "import os, flask\nimport json as j, mylib.sub as m\nimport a, \\\n    b\nfrom x import y, z\n";
+        let f = extract(src);
+        let got: Vec<(&str, &str, &str)> = f
+            .imports
+            .iter()
+            .map(|i| (i.kind.as_str(), i.path.as_str(), i.alias.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("import", "os", ""),
+                ("import", "flask", ""),
+                ("import", "json", "j"),
+                ("import", "mylib.sub", "m"),
+                ("import", "a", ""),
+                ("import", "b", ""),
+                // A `from` import names one module, whatever it lists.
+                ("from-import", "x", "y, z"),
+            ]
+        );
     }
 
     #[test]

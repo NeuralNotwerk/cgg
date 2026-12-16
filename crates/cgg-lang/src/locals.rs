@@ -29,6 +29,10 @@ enum Scope {
     /// The binder node itself (a `for` loop, a `catch` clause, a match
     /// arm, a lambda whose parameters it holds directly).
     Own,
+    /// The node holding the binder: a Python comprehension's `for`
+    /// clause binds over the whole comprehension, its element included
+    /// (`[f() for f in fs]`), and nowhere outside it.
+    Enclosing,
 }
 
 /// One binding form: a node kind, the fields of it a bound name may sit
@@ -202,7 +206,13 @@ const PY_SPEC: Spec = Spec {
         b("typed_parameter", &[""], Scope::Param),
         b("typed_default_parameter", &["name"], Scope::Param),
         b("assignment", &["left"], Scope::Decl),
-        b("for_statement", &["left"], Scope::Own),
+        // A `for` target is a local of the function, from the loop on:
+        // it keeps the last value after the loop (`for run in xs: pass`
+        // then `run()` calls that value). The iterable still sees the
+        // outer name.
+        after_value(b("for_statement", &["left"], Scope::Decl), "right", &[]),
+        // A comprehension's variables are its own (Python 3).
+        b("for_in_clause", &["left"], Scope::Enclosing),
         b("as_pattern_target", &[""], Scope::Decl),
     ],
     functions: &["function_definition", "lambda"],
@@ -3975,6 +3985,7 @@ fn scope_of(
             Some((from as u32, end as u32))
         }
         Scope::Own => Some(span(binder)),
+        Scope::Enclosing => above.last().map(|(n, _)| span(*n)),
         Scope::Decl => {
             let block = above
                 .iter()
@@ -3987,6 +3998,12 @@ fn scope_of(
             // from its own start (it may recurse).
             let start = if is_fn(&binder) {
                 binder.start_byte()
+            } else if !form.after_field.is_empty() {
+                // A loop's target: in scope from the end of the value it
+                // iterates, past the loop.
+                binder
+                    .child_by_field_name(form.after_field)
+                    .map_or(binder.start_byte(), |v| v.end_byte())
             } else {
                 match above.last() {
                     Some((p, _)) if form.after.contains(&p.kind()) => p.end_byte(),
@@ -4151,6 +4168,41 @@ mod tests {
             let after = src.rfind("now").unwrap() as u32;
             assert!(b.start_byte <= after && after < b.end_byte, "{lang}: {b:?}");
         }
+    }
+
+    /// Python: a `for` target is a local of the function from the end of
+    /// the iterable on (it keeps its last value after the loop); a
+    /// comprehension's variable is in scope over the comprehension only.
+    #[test]
+    fn python_loop_targets_outlive_the_loop_and_comprehension_variables_do_not() {
+        let src = "def f(xs):\n    g()\n    for run in run_all():\n        run()\n    run()\n    \
+                   ys = [g() for g in xs]\n    g()\n    \
+                   {k: 1 for k, v in xs.items()}\n    k()\n";
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_python::LANGUAGE.into()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        let got = collect("python", &tree, src.as_bytes());
+        let covers = |name: &str, at: usize| {
+            got.iter().any(|b| {
+                b.name == name && b.start_byte as usize <= at && at < b.end_byte as usize
+            })
+        };
+        // The iterable still calls the outer `run_all`, not a binding.
+        assert!(!covers("run_all", src.find("run_all(").unwrap()));
+        let iter = src.find("run in ").unwrap();
+        assert!(!covers("run", src[iter..].find("run_all").unwrap() + iter));
+        // In the loop and after it.
+        assert!(covers("run", src.find("run()").unwrap()));
+        assert!(covers("run", src.rfind("run()").unwrap()));
+        // The comprehension's element sees its variable; the calls of `g`
+        // before and after it do not.
+        assert!(covers("g", src.find("g() for").unwrap()));
+        assert!(!covers("g", src.find("g()").unwrap()));
+        assert!(!covers("g", src.rfind("g()").unwrap()));
+        assert!(covers("k", src.find("k: 1").unwrap()));
+        assert!(!covers("k", src.rfind("k()").unwrap()));
+        // Never a parameter.
+        assert!(got.iter().filter(|b| b.name == "g").all(|b| !b.param));
     }
 
     /// `if let Some(k) = k(..) { .. } else { k() }`: the `else` branch

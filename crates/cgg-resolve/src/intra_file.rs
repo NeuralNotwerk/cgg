@@ -518,6 +518,209 @@ fn is_async_method(d: &DefRecord) -> bool {
         .is_some_and(|owner| owner.starts_with(|c: char| c.is_uppercase()))
 }
 
+/// Languages whose class records ([`FileFacts::classes`]) list every
+/// class a file declares with all its bases: a class with no recorded
+/// base has none, so a `self` call in it reaches no other class of the
+/// file.
+const CLASS_RECORD_LANGS: &[&str] = &["python", "java", "kotlin", "csharp", "php", "ruby"];
+
+/// Languages whose `self`/`this` call (or, for [`IMPLICIT_THIS_LANGS`],
+/// bare call from a method) reaches the calling class's members: the
+/// class, its bases and, by dispatch, the classes derived from it. Not
+/// Rust or Go, whose methods are no class's inheritance, nor C++, whose
+/// bare calls `c_member_in_scope` scopes already.
+const SELF_SCOPED_LANGS: &[&str] = &[
+    "python",
+    "java",
+    "kotlin",
+    "csharp",
+    "php",
+    "ruby",
+    "javascript",
+    "typescript",
+    "dart",
+    "swift",
+    "scala",
+    "groovy",
+];
+
+/// Languages where a bare call inside a method reaches the class's own
+/// members (an implicit `this`).
+const IMPLICIT_THIS_LANGS: &[&str] = &[
+    "java", "kotlin", "csharp", "ruby", "dart", "swift", "scala", "groovy",
+];
+
+/// Of [`IMPLICIT_THIS_LANGS`], those where a bare call inside a lambda
+/// with a receiver (a Kotlin DSL builder, a Groovy delegate closure, a
+/// Ruby `instance_eval` block) reaches that receiver's members, which
+/// the facts do not show: there an unrelated class's member is kept,
+/// as a guess.
+const RECEIVER_LAMBDA_LANGS: &[&str] = &["kotlin", "groovy", "ruby"];
+
+/// How the owner of a candidate member stands to the calling class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClassRelation {
+    /// The calling class, one of its bases, or a class lexically
+    /// enclosing it (and their bases).
+    InScope,
+    /// A class derived from the calling class: reached only by dispatch
+    /// on the object's run-time type.
+    Derived,
+    /// Any other class of the file.
+    Unrelated,
+}
+
+/// The classes a file declares, by simple name, with the bases each
+/// names (simple names), read from the file's class records and the
+/// bases its methods carry: what a `self`/`this` call can reach.
+#[derive(Default)]
+struct FileClasses {
+    bases: std::collections::HashMap<String, Vec<String>>,
+    /// Classes with a class record of their own.
+    recorded: std::collections::HashSet<String>,
+}
+
+/// A type as written in a class header, reduced to its simple name:
+/// `nn.Module` → `Module`, `Base<T>`/`Generic[T]` → `Base`/`Generic`,
+/// Kotlin `Base()` → `Base`, PHP `\P\Base` → `Base`.
+fn class_simple_name(t: &str) -> &str {
+    let t = t.trim();
+    let t = t
+        .find(['<', '[', '('])
+        .map_or(t, |i| &t[..i])
+        .trim_end();
+    t.rsplit(['.', ':', '\\', ' '])
+        .next()
+        .unwrap_or(t)
+        .trim()
+}
+
+impl FileClasses {
+    fn build(facts: &FileFacts) -> Self {
+        let mut out = FileClasses::default();
+        for c in &facts.classes {
+            let name = class_simple_name(&c.class_qn).to_string();
+            if name.is_empty() {
+                continue;
+            }
+            out.recorded.insert(name.clone());
+            let bases = out.bases.entry(name).or_default();
+            for b in &c.base_types {
+                let b = class_simple_name(b);
+                if !b.is_empty() && !bases.iter().any(|x| x == b) {
+                    bases.push(b.to_string());
+                }
+            }
+        }
+        for d in &facts.definitions {
+            if !(is_method_variant(d.variant) || is_async_method(d)) {
+                continue;
+            }
+            let Some(owner) = owner_from_qn(&d.qualified_name) else {
+                continue;
+            };
+            let owner = class_simple_name(owner);
+            if owner.is_empty() {
+                continue;
+            }
+            let bases = out.bases.entry(owner.to_string()).or_default();
+            for b in &d.base_types {
+                let b = class_simple_name(b);
+                if !b.is_empty() && b != owner && !bases.iter().any(|x| x == b) {
+                    bases.push(b.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    fn is_class(&self, name: &str) -> bool {
+        self.bases.contains_key(name)
+    }
+
+    /// `c` and every class its bases reach through the file's classes.
+    fn with_ancestors(&self, c: &str) -> std::collections::HashSet<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![(c.to_string(), 0u8)];
+        while let Some((t, depth)) = stack.pop() {
+            if depth > 16 || !seen.insert(t.clone()) {
+                continue;
+            }
+            for b in self.bases.get(&t).into_iter().flatten() {
+                stack.push((b.clone(), depth + 1));
+            }
+        }
+        seen
+    }
+
+    /// Whether `c` names a base, so its inheritance is written in the
+    /// file (a class of a language without class records, whose base
+    /// list may otherwise just be unread).
+    fn has_bases(&self, c: &str) -> bool {
+        self.bases.get(c).is_some_and(|b| !b.is_empty())
+    }
+
+    /// How a member of `owner` stands to code in `caller_class`, whose
+    /// qualified name is `caller_qn` (its other segments name the
+    /// classes lexically enclosing it).
+    fn relation(&self, caller_class: &str, caller_qn: &str, owner: &str) -> ClassRelation {
+        let mut in_scope = self.with_ancestors(caller_class);
+        for seg in caller_qn.split(['.', ':', '\\', '#']) {
+            let seg = class_simple_name(seg);
+            if seg != caller_class && self.is_class(seg) {
+                in_scope.extend(self.with_ancestors(seg));
+            }
+        }
+        if in_scope.contains(owner) {
+            ClassRelation::InScope
+        } else if self.with_ancestors(owner).contains(caller_class) {
+            ClassRelation::Derived
+        } else {
+            ClassRelation::Unrelated
+        }
+    }
+}
+
+/// The class code at `enclosing` runs in, with the qualified name of the
+/// method that places it there: the innermost enclosing definition that
+/// is a member of a class of the file (a closure or nested function
+/// inside a method runs in the method's class). A Kotlin class is its
+/// own constructor callable (`p.S`), named by the class.
+fn calling_class<'a>(
+    facts: &'a FileFacts,
+    nesting: &Nesting,
+    classes: &FileClasses,
+    enclosing: Option<usize>,
+) -> Option<(&'a str, &'a str)> {
+    let mut cur = enclosing;
+    while let Some(i) = cur {
+        let d = &facts.definitions[i];
+        if is_method_variant(d.variant) || is_async_method(d) {
+            let owner = owner_from_qn(&d.qualified_name).map(class_simple_name);
+            if let Some(o) = owner.filter(|o| classes.is_class(o)) {
+                return Some((o, d.qualified_name.as_str()));
+            }
+            if d.variant == DefVariant::Constructor && classes.is_class(&d.simple_name) {
+                return Some((d.simple_name.as_str(), d.qualified_name.as_str()));
+            }
+        }
+        cur = nesting.parent[i];
+    }
+    None
+}
+
+/// Whether one of the file's imports names `name` as a segment of its
+/// path or as an alias: a Java `import static p.Util.f`, a C# `using
+/// static P.Util`, a Groovy static import.
+fn imports_name(facts: &FileFacts, name: &str) -> bool {
+    facts.imports.iter().any(|i| {
+        i.path
+            .split(['.', ':', '/', '\\', ' ', '*', '{', '}', ','])
+            .any(|seg| seg == name)
+            || i.alias.split([',', ' ']).any(|a| a.trim() == name)
+    })
+}
+
 /// Run the intra-file linker over a single file.
 ///
 /// `def_ids` must contain entries for every `(facts.file, idx)` pair
@@ -540,6 +743,8 @@ pub fn link_file_with_cap(
     let locals = crate::scope::FileLocals::build(facts);
     let nesting = Nesting::build(&facts.definitions);
     let spans = SpanIndex::build(&facts.definitions);
+    // Built on the first `self`/`this` call that needs it.
+    let file_classes: std::cell::OnceCell<FileClasses> = std::cell::OnceCell::new();
     // The synthetic module-scope definition, when the run injected one
     // (`--module-scope-calls`): the caller of last resort for references
     // outside every real definition. Absent otherwise — every drop
@@ -1167,6 +1372,76 @@ pub fn link_file_with_cap(
             }
         }
 
+        // `self`/`this` reaches the calling class's members: its own, its
+        // bases' and, by dispatch on the object's run-time type, those of
+        // a class derived from it. A member of any other class of the file
+        // is not the callee: `self.inh()` in `S(Base)` is `Base.inh`,
+        // wherever `Base` is declared, never the `inh` of an unrelated
+        // class beside `S`. A bare call from a method reads the same way
+        // where it is an implicit `this` call. With nothing of the file
+        // left, the call is the cross-file resolver's, which follows the
+        // base chain out of the file. A derived class's member is a guess
+        // about the run-time type: `medium`.
+        let mut dispatch_guess = false;
+        let mut receiver_lambda_guess = false;
+        let lang = facts.language.as_str();
+        let implicit_this =
+            rh.is_empty()
+            && !rref.dot_call
+            && IMPLICIT_THIS_LANGS.contains(&lang)
+            && member_scope(lang).is_none();
+        if (is_self || rh == "$this" || implicit_this)
+            && SELF_SCOPED_LANGS.contains(&lang)
+            && !candidates.is_empty()
+        {
+            let classes = file_classes.get_or_init(|| FileClasses::build(facts));
+            if let Some((caller_class, caller_qn)) =
+                calling_class(facts, &nesting, classes, enclosing)
+                && (CLASS_RECORD_LANGS.contains(&lang) || classes.has_bases(caller_class))
+            {
+                // A bare call through a lambda with a receiver may reach
+                // that receiver's members (Kotlin, Groovy, Ruby), and a
+                // Scala bare call an imported object's: kept, as guesses.
+                let keep_unrelated = implicit_this
+                    && (RECEIVER_LAMBDA_LANGS.contains(&lang) || lang == "scala");
+                let relation = |d: &DefRecord| -> ClassRelation {
+                    if matches!(d.variant, DefVariant::Constructor | DefVariant::Destructor)
+                        || !(is_method_variant(d.variant) || is_async_method(d))
+                    {
+                        return ClassRelation::InScope;
+                    }
+                    let Some(owner) = owner_from_qn(&d.qualified_name)
+                        .map(class_simple_name)
+                        .filter(|o| classes.is_class(o))
+                    else {
+                        return ClassRelation::InScope;
+                    };
+                    // A bare name the file imports from a class (a static
+                    // import) is that class's member.
+                    if implicit_this && imports_name(facts, owner) {
+                        return ClassRelation::InScope;
+                    }
+                    classes.relation(caller_class, caller_qn, owner)
+                };
+                let rels: Vec<ClassRelation> =
+                    candidates.iter().map(|(_, d)| relation(d)).collect();
+                if rels.contains(&ClassRelation::Unrelated) {
+                    if keep_unrelated {
+                        receiver_lambda_guess = true;
+                    } else {
+                        let mut i = 0;
+                        candidates.retain(|_| {
+                            i += 1;
+                            rels[i - 1] != ClassRelation::Unrelated
+                        });
+                    }
+                }
+                dispatch_guess = !candidates.is_empty()
+                    && rels.contains(&ClassRelation::Derived)
+                    && !rels.contains(&ClassRelation::InScope);
+            }
+        }
+
         // A bodiless interface/abstract member a plugin tagged `abstract`
         // is a declaration, not a body
         // the call runs: when a concrete same-file candidate survives the
@@ -1309,13 +1584,19 @@ pub fn link_file_with_cap(
                 let dst_id = def_ids[&(facts.file, *cand_idx)];
                 // One candidate is certain only through a receiver whose
                 // type is known rather than guessed (`weak_receiver_type`,
-                // as cross-file requires) and a name that is in scope.
-                let confidence =
-                    if rref.weak_receiver_type || lexically_hidden || member_doubt {
-                        Confidence::Medium
-                    } else {
-                        Confidence::High
-                    };
+                // as cross-file requires) and a name that is in scope —
+                // not a derived class's member reached by dispatch, nor
+                // another class's reached through a receiver lambda.
+                let confidence = if rref.weak_receiver_type
+                    || lexically_hidden
+                    || member_doubt
+                    || dispatch_guess
+                    || receiver_lambda_guess
+                {
+                    Confidence::Medium
+                } else {
+                    Confidence::High
+                };
                 out.edges.push(CallEdge {
                     src: src_id,
                     dst: dst_id,
@@ -1325,9 +1606,9 @@ pub fn link_file_with_cap(
                     via: Via::Direct,
                     resolver: resolver_id.clone(),
                     weight: 1,
-                    uncertain: if rref.weak_receiver_type {
+                    uncertain: if rref.weak_receiver_type || dispatch_guess {
                         Some(Uncertainty::GuessedType)
-                    } else if lexically_hidden || member_doubt {
+                    } else if lexically_hidden || member_doubt || receiver_lambda_guess {
                         Some(Uncertainty::OutOfScope)
                     } else {
                         None

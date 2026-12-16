@@ -32,10 +32,6 @@ pub(crate) struct Binding {
 /// One file's value bindings, by name.
 #[derive(Debug, Default)]
 pub(crate) struct FileLocals {
-    /// Names the file's imports bind: a bare call through a local of that
-    /// name is left to the import reading (a component's prop that is the
-    /// bound action creator it imports).
-    imported: std::collections::HashSet<String>,
     /// Per name: binding spans sorted by start (outermost first at equal
     /// starts), each with the index of its innermost enclosing span of
     /// the same name — a minified bundle binds one short name thousands
@@ -116,10 +112,8 @@ impl FileLocals {
             }
             spans.insert(name, out);
         }
-        let imported = import_sites.keys().map(|k| (*k).to_string()).collect();
         FileLocals {
             spans,
-            imported,
             fold_case: CASE_INSENSITIVE_LANGS.contains(&facts.language.as_str()),
         }
     }
@@ -162,19 +156,25 @@ impl FileLocals {
     }
 
     /// A bare call (`f()`, no receiver and no dot) through a value
-    /// binding, which no other file's function can be the callee of.
+    /// binding, which no other file's function can be the callee of. A
+    /// parameter or local in scope beats an import of the same name
+    /// (`import { save } from './a'; function g(save) { save(); }` calls
+    /// the parameter): the value a parameter holds is not read, so a
+    /// component's prop named like the action creator the file imports
+    /// is not that creator either. A local the import itself declares
+    /// (`const m = require('./m')`) is not a binding here (see
+    /// [`Self::build`]).
     pub(crate) fn shadows_bare_call(&self, r: &RefRecord) -> bool {
         r.receiver_hint.is_empty()
             && !r.dot_call
             && !r.macro_call
-            && !self.imported.contains(r.name.as_str())
             && self.binds(&r.name, r.site_byte)
     }
 
-    /// [`Self::shadows_bare_call`] for a value handed over, where no
-    /// import reading applies: a parameter or local in scope at the site
-    /// is the value named, whatever the file imports (a pytest fixture
-    /// the file imports and takes as a parameter is the fixture's value).
+    /// [`Self::shadows_bare_call`] for a value handed over: a parameter
+    /// or local in scope at the site is the value named, whatever the
+    /// file imports (a pytest fixture the file imports and takes as a
+    /// parameter is the fixture's value).
     pub(crate) fn shadows_bare_value(&self, r: &RefRecord) -> bool {
         r.receiver_hint.is_empty()
             && !r.dot_call
@@ -315,5 +315,26 @@ mod tests {
         });
         let l = FileLocals::build(&f);
         assert!(l.shadows_receiver_head(&call("json", "c", 20)));
+    }
+
+    /// A parameter or local named like a file-level import is the value
+    /// it holds: a bare call through it is shadowed, never the import's.
+    #[test]
+    fn a_binding_named_like_an_import_shadows_it() {
+        let mut f = facts();
+        f.locals[0].param = true;
+        f.imports.push(cgg_core::ImportRecord {
+            scope: None,
+            kind: "import".into(),
+            path: "./actions".into(),
+            alias: "cb, other".into(),
+            site_line: 1,
+            site_byte: 0,
+        });
+        let l = FileLocals::build(&f);
+        assert!(l.shadows_bare_call(&call("cb", "", 20)));
+        // Outside the binding the import reading stands.
+        assert!(!l.shadows_bare_call(&call("cb", "", 60)));
+        assert!(!l.shadows_bare_call(&call("other", "", 20)));
     }
 }
