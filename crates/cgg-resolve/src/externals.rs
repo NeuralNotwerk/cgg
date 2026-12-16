@@ -376,10 +376,13 @@ impl TreeNames {
         if self.php_namespaces.is_empty() {
             return false;
         }
-        let n = name.trim().trim_start_matches('\\').to_ascii_lowercase();
-        self.php_namespaces.contains(&n)
+        let n = name.trim().trim_start_matches('\\');
+        self.php_namespaces.contains(&n.to_ascii_lowercase())
             || n.rsplit_once('\\').is_some_and(|(ns, last)| {
-                self.php_namespaces.contains(ns) && self.names_lower.contains(last)
+                // The name as the tree writes it: a class `Service` is
+                // not a function `service`.
+                self.php_namespaces.contains(&ns.to_ascii_lowercase())
+                    && self.names.get("php").is_some_and(|s| s.contains(last))
             })
     }
 

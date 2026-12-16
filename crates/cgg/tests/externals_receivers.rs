@@ -514,6 +514,13 @@ fn the_trees_own_modules_and_namespaces_are_no_library() {
          use function Fancydi\\Loader\\Configurator\\service;\n\n\
          function configure()\n{\n    return service('x');\n}\n",
     );
+    // A class of the tree named like the package's function, in any
+    // namespace, does not make the function the tree's.
+    write(
+        tmp.path(),
+        "src/Service.php",
+        "<?php\nnamespace Acme\\Repository;\n\nclass Service\n{\n}\n",
+    );
     let doc = report(tmp.path());
     let libs = library_names(&doc);
     assert!(
