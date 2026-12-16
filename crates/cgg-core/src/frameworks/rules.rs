@@ -28870,10 +28870,45 @@ pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
 
 /// Imports that hand a file to another framework: a rule sharing verbs
 /// with it (`router.post("x", fn)`) does not match there unless the file
-/// carries the rule's own evidence too. Express yields to Koa.
+/// carries the rule's own evidence too. Express yields to Koa; FastAPI and
+/// Starlette, whose `add_route` aiohttp's router shares, yield to aiohttp
+/// and aiohttp to them; `net/http`'s `Handle`/`HandleFunc` yield to the
+/// Go routers spelling the same verbs (see
+/// [`yields_unless_through_own_import`]).
 pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
-        ("express", "javascript" | "typescript") => &["koa", "koa-router", "@koa/router"],
+        ("express", "javascript" | "typescript") => {
+            &["koa", "koa-router", "@koa/router", "koa-route"]
+        }
+        ("fastapi" | "starlette", "python") => &["aiohttp"],
+        ("aiohttp", "python") => &["fastapi", "starlette"],
+        ("net-http", "go") => &[
+            "github.com/julienschmidt/httprouter",
+            "github.com/go-chi/chi",
+            "github.com/gorilla/mux",
+        ],
+        _ => &[],
+    }
+}
+
+/// Rules whose own evidence every file of the frameworks they yield to
+/// carries (an httprouter, chi or gorilla handler takes `net/http`
+/// types): in such a file a registration counts only when written
+/// through the rule's own import (`http.Handle`), never through a router
+/// variable (`router.Handle("GET", "/x", h)`).
+pub fn yields_unless_through_own_import(id: &str, language: &str) -> bool {
+    matches!((id, language), ("net-http", "go"))
+}
+
+/// Registrar verbs whose string arguments are not routes: wsgiref's
+/// `make_server("localhost", 8000, app)` names the host it binds, and the
+/// app serves every path.
+pub fn registrar_strings_are_not_routes(
+    id: &str,
+    language: &str,
+) -> &'static [&'static str] {
+    match (id, language) {
+        ("py-wsgiref", "python") => &["make_server"],
         _ => &[],
     }
 }

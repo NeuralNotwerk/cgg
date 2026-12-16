@@ -628,6 +628,63 @@ func setup() *httptest.Server {
         ],
         absent: &["httprouter::m.handler_at_8", "httprouter::m.named"],
     },
+    // In a file importing httprouter, `router.Handle("GET", "/x", h)` is
+    // httprouter's alone; `net/http`'s own `http.Handle` stays net-http.
+    Case {
+        name: "net-http-yields-to-httprouter/go",
+        files: &[(
+            "main.go",
+            "package main
+import (
+	\"net/http\"
+	\"github.com/julienschmidt/httprouter\"
+)
+type api struct{}
+func (api) ServeHTTP(w http.ResponseWriter, r *http.Request) {}
+func info() http.Handler { return api{} }
+func main() {
+	router := httprouter.New()
+	router.Handle(\"GET\", \"/info\", show)
+	http.Handle(\"/metrics\", info())
+	http.HandleFunc(\"/health\", health)
+	http.ListenAndServe(\":3000\", router)
+}
+func show(w http.ResponseWriter, r *http.Request, p httprouter.Params) {}
+func health(w http.ResponseWriter, r *http.Request) {}
+",
+        )],
+        coverage: "httprouter (network, 1 entry)",
+        present: &[
+            "httprouter::handle('/info')",
+            "net-http::handlefunc('/health')",
+        ],
+        absent: &[
+            "net-http::handle('/info')",
+            "httprouter::handlefunc('/health')",
+        ],
+    },
+    // The same in a gorilla/mux file: `r.HandleFunc` is gorilla's.
+    Case {
+        name: "net-http-yields-to-gorilla/go",
+        files: &[(
+            "main.go",
+            "package main
+import (
+	\"net/http\"
+	\"github.com/gorilla/mux\"
+)
+func home(w http.ResponseWriter, r *http.Request) {}
+func main() {
+	r := mux.NewRouter()
+	r.HandleFunc(\"/\", home)
+	http.ListenAndServe(\":3000\", r)
+}
+",
+        )],
+        coverage: "gorilla-mux (network, 1 entry)",
+        present: &["gorilla-mux::handlefunc('/')"],
+        absent: &["net-http::handlefunc('/')"],
+    },
 ];
 
 #[test]

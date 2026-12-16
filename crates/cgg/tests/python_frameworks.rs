@@ -566,7 +566,7 @@ fn stdlib_http_socket_and_wsgi_servers_enter_their_handlers() {
              \x20   start_response('200 OK', [])\n    return [b'']\n\n\
              def main():\n\
              \x20   with socketserver.TCPServer(('', 8000), T) as s:\n        s.serve_forever()\n\
-             \x20   with make_server('', 8000, app) as httpd:\n        httpd.serve_forever()\n",
+             \x20   with make_server('localhost', 8000, app) as httpd:\n        httpd.serve_forever()\n",
         ),
         (
             "py2.py",
@@ -595,7 +595,55 @@ fn stdlib_http_socket_and_wsgi_servers_enter_their_handlers() {
     ] {
         assert!(nodes.iter().any(|n| n.contains(want)), "{want}: {nodes:?}");
     }
-    for wrong in ["helper", "T.other", "lookalike."] {
+    // The host `make_server` binds is not a route.
+    for wrong in ["helper", "T.other", "lookalike.", "localhost"] {
+        assert!(
+            !nodes.iter().any(|n| n.contains(wrong)),
+            "{wrong}: {nodes:?}"
+        );
+    }
+}
+
+/// aiohttp's `app.router.add_route` and FastAPI/Starlette's `add_route`
+/// share a verb: in a file importing aiohttp it is aiohttp's alone, and
+/// in a FastAPI file FastAPI's alone.
+#[test]
+fn aiohttp_and_fastapi_add_route_stay_with_their_own_files() {
+    let (g, err) = run(&[
+        (
+            "aio.py",
+            "from aiohttp import web\n\n\
+             async def mcp(request):\n    return web.Response()\n\n\
+             app = web.Application()\n\
+             app.router.add_route('*', '/mcp', mcp)\n",
+        ),
+        (
+            "api.py",
+            "from fastapi import FastAPI\n\n\
+             app = FastAPI()\n\n\
+             async def health(request):\n    return {}\n\n\
+             app.add_route('/health', health)\n",
+        ),
+    ]);
+    let nodes = entry_nodes(&g);
+    assert_entries(&err, "aiohttp", "network", 1);
+    assert_entries(&err, "fastapi", "network", 1);
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.contains("aiohttp::add_route('/mcp')")),
+        "{nodes:?}"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.contains("fastapi::add_route('/health')")),
+        "{nodes:?}"
+    );
+    for wrong in [
+        "fastapi::add_route('/mcp')",
+        "aiohttp::add_route('/health')",
+    ] {
         assert!(
             !nodes.iter().any(|n| n.contains(wrong)),
             "{wrong}: {nodes:?}"

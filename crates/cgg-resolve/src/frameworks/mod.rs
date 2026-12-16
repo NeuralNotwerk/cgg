@@ -3659,6 +3659,27 @@ impl ImportHeads {
     }
 
     /// Whether registrar reference `r` of `f` is written through a
+    /// receiver whose head is bound to an import `rule`'s `detect`
+    /// prefixes cover (`http` of `http.Handle` for `net/http`).
+    fn through_own_import(
+        &self,
+        rule: &FrameworkRule,
+        f: &FileFacts,
+        r: &cgg_core::RefRecord,
+    ) -> bool {
+        let Some(heads) = self.by_file.get(&f.file) else {
+            return false;
+        };
+        let head = receiver_head(&r.context);
+        if head.is_empty() || heads.locals.binds(head, r.site_byte) {
+            return false;
+        }
+        heads
+            .binding(head)
+            .is_some_and(|(module, _, _)| module_relates_to_detect(module, rule))
+    }
+
+    /// Whether registrar reference `r` of `f` is written through a
     /// receiver whose head is bound to an import of an external module
     /// that none of `rule`'s `detect` prefixes covers: `atexit.register`
     /// for Django, `http.HandleFunc` for chi, `router.get` through an
@@ -3795,7 +3816,11 @@ fn match_registrars(
                     .iter()
                     .any(|p| cgg_lang::channels::import_has_prefix(&i.path, p))
             })
-            && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            && !(if rules::yields_unless_through_own_import(&rule.id, &rule.language) {
+                import_heads.through_own_import(rule, f, r)
+            } else {
+                evidence.file_carries(&rule.id, &rule.language, f.file)
+            })
         {
             continue;
         }
@@ -3818,6 +3843,22 @@ fn match_registrars(
                 tail
             } else {
                 verb
+            };
+            // A verb whose strings name no route (`make_server("localhost",
+            // 8000, app)`) registers its handler route-less.
+            let routeless;
+            let r = if !r.route.is_empty()
+                && rules::registrar_strings_are_not_routes(&rule.id, &rule.language)
+                    .iter()
+                    .any(|v| v.eq_ignore_ascii_case(verb))
+            {
+                routeless = cgg_core::RefRecord {
+                    route: String::new(),
+                    ..r.clone()
+                };
+                &routeless
+            } else {
+                r
             };
             // An ambiguous verb needs corroboration — see AMBIGUOUS_VERBS.
             let receiverless = r.context.eq_ignore_ascii_case(verb);
