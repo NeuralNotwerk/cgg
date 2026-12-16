@@ -519,6 +519,11 @@ struct Contracts<'a> {
     /// (language, bare owner) of every declared callable — the types the
     /// graph knows, including Rust traits by their declarations.
     owners: std::collections::HashSet<(&'a str, &'a str)>,
+    /// The bare names of the Rust traits the tree declares a method of.
+    /// Not `owners`: an inherent method of a type named like an outside
+    /// trait (`impl driver::Endpoint for Endpoint`) says nothing about
+    /// the trait.
+    rust_traits: std::collections::HashSet<&'a str>,
     /// Go method sets, for the standard-library interfaces a type
     /// satisfies implicitly; `None` without Go.
     go: Option<crate::go_iface::GoMethodSets>,
@@ -551,6 +556,15 @@ impl<'a> Contracts<'a> {
                 owners.insert((c.language.as_str(), o));
             }
         }
+        let trait_members = crate::crate_scope::rust_trait_members(facts);
+        let rust_traits = graph
+            .callables
+            .values()
+            .filter(|c| {
+                c.language == "rust" && trait_members.contains(&(c.file, c.start_byte))
+            })
+            .filter_map(|c| owner_stem(&c.qualified_name))
+            .collect();
         let hierarchy = crate::dispatch::ClassHierarchy::build(facts);
         let derived = hierarchy.derived_index();
         let go = graph
@@ -563,6 +577,7 @@ impl<'a> Contracts<'a> {
             derived,
             members,
             owners,
+            rust_traits,
             go,
             graph,
         }
@@ -584,7 +599,7 @@ impl<'a> Contracts<'a> {
         if lang == "rust" {
             let t = nd.trait_impl_target.as_deref()?;
             let t = crate::dispatch::type_stem(t);
-            if self.owners.contains(&(lang, t)) {
+            if self.rust_traits.contains(t) {
                 return None;
             }
             return Some(Evidence::ImplementsExternalContract {
@@ -2640,10 +2655,43 @@ mod tests {
         let mut imp =
             vis_node(3, "crate::<Mem as Store>::load", "load", "", Vis::Unknown);
         imp.trait_impl_target = Some("Store".into());
-        let g = graph_with(vec![node(0, "crate::main", "main", "rust"), ext, decl, imp]);
-        let r = analyze(&g, &[], &[], &opts_rust_full());
+        // An outside trait named like a type of the tree that has inherent
+        // methods: the inherent `Endpoint::new` declares no trait.
+        let inherent = vis_node(4, "crate::Endpoint::new", "new", "", Vis::Private);
+        let mut named = vis_node(
+            5,
+            "crate::<Endpoint as driver::Endpoint>::wait",
+            "wait",
+            "",
+            Vis::Unknown,
+        );
+        named.trait_impl_target = Some("driver::Endpoint".into());
+        // The plugin's records say which definitions a trait body holds,
+        // matched to the graph by start byte.
+        let (mut decl, mut inherent) = (decl, inherent);
+        decl.start_byte = 20;
+        inherent.start_byte = 40;
+        let mut sig = def_of(&decl, &[]);
+        sig.attributes.push("abstract".into());
+        let facts = facts_for("rust", vec![sig, def_of(&inherent, &[])]);
+        let g = graph_with(vec![
+            node(0, "crate::main", "main", "rust"),
+            ext,
+            decl,
+            imp,
+            inherent,
+            named,
+        ]);
+        let r = analyze(&g, &[], &facts, &opts_rust_full());
         let f = finding(&r, "crate::<Cors as Fairing>::info");
         assert_eq!(f.confidence, Confidence::Medium, "{:?}", f.evidence);
+        let f = finding(&r, "crate::<Endpoint as driver::Endpoint>::wait");
+        assert_eq!(f.confidence, Confidence::Medium, "{:?}", f.evidence);
+        assert!(
+            f.evidence
+                .iter()
+                .any(|e| e.slug() == "implements-external-contract")
+        );
         assert!(
             !finding(&r, "crate::<Mem as Store>::load")
                 .evidence

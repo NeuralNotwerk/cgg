@@ -1295,6 +1295,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     cgg_resolve::type_hints::settle_assoc_call_locals(&mut all_facts);
     // A Go package-level `var` is seen by every file of its package.
     cgg_resolve::type_hints::share_go_package_types(&mut all_facts);
+    // `Span::Status(st)` / `Cmd::Run { opts }`: a workspace enum variant's
+    // binding takes the payload type the variant declares.
+    cgg_resolve::type_hints::settle_rust_variant_bindings(&mut all_facts);
     // `const f = obj.load; f()` is `obj.load()` (JS/TS, Go, Swift, Dart):
     // rewritten before propagation, so the receiver is typed like any other.
     all_facts
@@ -2217,20 +2220,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // declaration → implementation edges, tagged `Via::Dynamic`; opt-in.
     if opts.dynamic_dispatch {
         let _s = cgg_core::profile::span("resolve::dispatch");
-        for e in cgg_resolve::dispatch::fanout(&graph) {
-            graph.add_edge(e);
-        }
-        for e in cgg_resolve::dispatch::inheritance_fanout(&graph, &all_facts) {
-            graph.add_edge(e);
-        }
-        for e in cgg_resolve::go_iface::go_interface_fanout(&graph, &all_facts) {
-            graph.add_edge(e);
-        }
-        if dead_mode {
-            for e in cgg_resolve::go_iface::go_interface_site_edges(&graph, &all_facts) {
-                graph.add_edge(e);
-            }
-        }
+        add_dispatch_fanout(&mut graph, &all_facts, dead_mode);
     }
 
     // Account any synthesized nodes/edges (exit nodes, dispatch fan-out)
@@ -2411,6 +2401,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         for e in &graph.edges {
             referenced.insert(e.dst);
         }
+        // An implementation reached only through the interface or trait
+        // member it implements is referenced, `--dynamic-dispatch` or
+        // not. Counted on a copy: the graph the run emits is unchanged.
+        if !opts.dynamic_dispatch {
+            let mut dispatched = graph.clone();
+            add_dispatch_fanout(&mut dispatched, &all_facts, dead_mode);
+            for e in &dispatched.edges {
+                referenced.insert(e.dst);
+            }
+        }
         let roots: HashMap<CallableId, String> = framework_roots
             .iter()
             .map(|(rule, id)| (*id, rule.clone()))
@@ -2553,12 +2553,33 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 &opts.exclude_regex,
             )
             .map_err(|e| anyhow::anyhow!(e))?;
-            let (g, ps) = query::apply_path_query(
+            let (g, mut ps) = query::apply_path_query(
                 &g,
                 opts.path_from.as_deref(),
                 opts.path_to.as_deref(),
             )
             .map_err(|e| anyhow::anyhow!(e))?;
+            // No path: would one run through interface or trait dispatch?
+            // Asked of a copy, so the answer stays "no path" and only the
+            // note names the flag that would add those edges.
+            if !ps.found && !opts.dynamic_dispatch {
+                let mut dispatched = graph.clone();
+                add_dispatch_fanout(&mut dispatched, &all_facts, dead_mode);
+                let dispatched = query::apply_exclusions(
+                    &dispatched,
+                    &opts.exclude_partial,
+                    &opts.exclude_glob,
+                    &opts.exclude_regex,
+                )
+                .map_err(|e| anyhow::anyhow!(e))?;
+                let (_, through) = query::apply_path_query(
+                    &dispatched,
+                    opts.path_from.as_deref(),
+                    opts.path_to.as_deref(),
+                )
+                .map_err(|e| anyhow::anyhow!(e))?;
+                ps.dispatch_hops = through.found.then_some(through.hops);
+            }
             (g, query::QueryStats::default(), Some(ps))
         } else {
             let (g, qs) =
@@ -3141,6 +3162,26 @@ fn resolve_user_roots(
         }
     }
     Ok(v)
+}
+
+/// Add the interface/trait dispatch fan-out `--dynamic-dispatch` asks for
+/// (declaration → implementation, `Via::Dynamic`) to `graph`. Also run on
+/// copies, for `--report-unreferenced` and a path query's "no path" note.
+fn add_dispatch_fanout(graph: &mut Graph, all_facts: &[FileFacts], dead_mode: bool) {
+    for e in cgg_resolve::dispatch::fanout(graph) {
+        graph.add_edge(e);
+    }
+    for e in cgg_resolve::dispatch::inheritance_fanout(graph, all_facts) {
+        graph.add_edge(e);
+    }
+    for e in cgg_resolve::go_iface::go_interface_fanout(graph, all_facts) {
+        graph.add_edge(e);
+    }
+    if dead_mode {
+        for e in cgg_resolve::go_iface::go_interface_site_edges(graph, all_facts) {
+            graph.add_edge(e);
+        }
+    }
 }
 
 /// `--why-live`: the shortest path from a root proving a callable is

@@ -88,6 +88,15 @@ impl LanguagePlugin for RustPlugin {
                 site_byte: 0,
             });
         }
+        // The crate's dependency tables, so the resolver can keep a call
+        // inside the crate's dependency closure.
+        facts.manifest_deps = cargo_manifest_deps(path);
+        facts.module_path = Some(
+            std::iter::once(crate_root.as_str())
+                .chain(module_segments.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("::"),
+        );
         let mut scope: Vec<ScopeSegment> = vec![ScopeSegment::Crate(crate_root)];
         for seg in module_segments {
             scope.push(ScopeSegment::Mod(seg));
@@ -570,6 +579,349 @@ fn cargo_dependency_renames(path: &Path) -> Vec<(String, String)> {
     renames
 }
 
+/// The dependency tables of the file's crate (`Cargo.toml`), by package
+/// name (a rename's `package`, a `{ workspace = true }` entry's package
+/// from the workspace root's `[workspace.dependencies]`), the packages its
+/// workspace redirects (`[patch.…]`, `[replace]`, in the crate's own
+/// manifest or the workspace root's), and the kind of target the file is
+/// compiled into. `None` when the file is in no crate whose manifest
+/// names its package.
+fn cargo_manifest_deps(path: &Path) -> Option<cgg_core::ManifestDeps> {
+    let (_, crate_dir) = crate_dir_for(path)?;
+    let text = std::fs::read_to_string(crate_dir.join("Cargo.toml")).ok()?;
+    let mut entries = parse_dependency_tables(&text, false);
+    // The workspace root: the crate's own manifest when it declares
+    // `[workspace]` (a detached workspace), else the nearest ancestor
+    // that does. Its renamed entries give an inherited entry its
+    // package, and its patches are the workspace's.
+    let is_root = |t: &str| t.lines().any(|l| l.trim() == "[workspace]");
+    let mut ws_packages: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let root = if is_root(&text) {
+        Some(text.clone())
+    } else {
+        let mut dir = crate_dir.parent();
+        let mut found = None;
+        while let Some(d) = dir {
+            if let Ok(root) = std::fs::read_to_string(d.join("Cargo.toml"))
+                && is_root(&root)
+            {
+                found = Some(root);
+                break;
+            }
+            dir = d.parent();
+        }
+        if let Some(root) = &found {
+            entries.extend(
+                parse_dependency_tables(root, false)
+                    .into_iter()
+                    .filter(|e| e.kind == DepKind::Patch),
+            );
+        }
+        found
+    };
+    if let Some(root) = &root
+        && entries.iter().any(|e| e.inherited)
+    {
+        for e in parse_dependency_tables(root, true) {
+            if let Some(pkg) = e.package {
+                ws_packages.insert(e.key, pkg);
+            }
+        }
+    }
+    let mut deps = cgg_core::ManifestDeps::default();
+    for e in entries {
+        let package = e
+            .package
+            .or_else(|| {
+                e.inherited
+                    .then(|| ws_packages.get(&e.key).cloned())
+                    .flatten()
+            })
+            .unwrap_or(e.key);
+        // A `[replace]` key names a version too: `"foo:0.1.0"`.
+        let package = package
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .replace('-', "_");
+        if package.is_empty() {
+            continue;
+        }
+        let list = match e.kind {
+            DepKind::Normal => &mut deps.normal,
+            DepKind::Dev => &mut deps.dev,
+            DepKind::Build => &mut deps.build,
+            DepKind::Patch => &mut deps.patched,
+        };
+        if !list.contains(&package) {
+            list.push(package);
+        }
+    }
+    for list in [
+        &mut deps.normal,
+        &mut deps.dev,
+        &mut deps.build,
+        &mut deps.patched,
+    ] {
+        list.sort();
+    }
+    deps.target = cargo_target_of(path, &crate_dir, &text);
+    Some(deps)
+}
+
+/// Which target of its package a file is compiled into: a test, bench or
+/// example (`tests/`, `benches/`, `examples/`, or a `[[test]]`,
+/// `[[bench]]` or `[[example]]` `path`), the build script (`build.rs`,
+/// or the `[package] build` path), or the library and binaries.
+fn cargo_target_of(
+    path: &Path,
+    crate_dir: &Path,
+    manifest: &str,
+) -> cgg_core::ManifestTarget {
+    use cgg_core::ManifestTarget;
+    let Ok(rel) = path.strip_prefix(crate_dir) else {
+        return ManifestTarget::Lib;
+    };
+    let rel_text: String = rel
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    let norm = |p: &str| p.trim().trim_start_matches("./").replace('\\', "/");
+    if let Some(build) = section_value(manifest, "package", "build")
+        && norm(&build) == rel_text
+    {
+        return ManifestTarget::Build;
+    }
+    if rel_text == "build.rs" {
+        return ManifestTarget::Build;
+    }
+    if matches!(
+        rel_text.split('/').next(),
+        Some("tests" | "benches" | "examples")
+    ) {
+        return ManifestTarget::Dev;
+    }
+    // `[[test]] path = "…"` and its kin.
+    let mut in_dev_target = false;
+    for line in manifest.lines() {
+        let t = line.split('#').next().unwrap_or("").trim();
+        if t.starts_with('[') {
+            in_dev_target = matches!(t, "[[test]]" | "[[bench]]" | "[[example]]");
+            continue;
+        }
+        if in_dev_target
+            && let Some((k, v)) = t.split_once('=')
+            && k.trim() == "path"
+            && let Some(v) = v.trim().strip_prefix('"')
+            && let Some(end) = v.find('"')
+            && norm(&v[..end]) == rel_text
+        {
+            return ManifestTarget::Dev;
+        }
+    }
+    ManifestTarget::Lib
+}
+
+/// Which dependency table an entry is declared in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DepKind {
+    Normal,
+    Dev,
+    Build,
+    /// `[patch.<registry>]` or `[replace]`: not a dependency, a package
+    /// the workspace builds from this source wherever its dependency
+    /// graph reaches it.
+    Patch,
+}
+
+/// One dependency entry of a manifest (see [`parse_dependency_tables`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DepEntry {
+    /// The key it is declared under, `-` kept.
+    key: String,
+    /// `package = "…"`, when the key renames the package.
+    package: Option<String>,
+    /// `{ workspace = true }` / `key.workspace = true`.
+    inherited: bool,
+    kind: DepKind,
+}
+
+/// Every entry of a manifest's dependency tables: `[dependencies]`,
+/// `[dev-dependencies]`, `[build-dependencies]` (and their `_` spellings),
+/// the same under `[target.'cfg(…)'.…]`, inline (`a = "1"`,
+/// `a = { … }`), dotted (`a.workspace = true`, `a.package = "b"`) and
+/// table form (`[dependencies.a]`), plus the packages `[patch.<registry>]`
+/// (`[patch.<registry>.a]`) and `[replace]` redirect. `workspace` reads
+/// `[workspace.dependencies]` instead. Read line by line, as the rest of
+/// the manifest reading here is: a line that is no entry is skipped, and
+/// a stray key read as an entry only widens what is reachable.
+fn parse_dependency_tables(text: &str, workspace: bool) -> Vec<DepEntry> {
+    let kind_of = |h: &str| -> Option<DepKind> {
+        if workspace {
+            return (h == "workspace.dependencies").then_some(DepKind::Normal);
+        }
+        if h.starts_with("workspace.") {
+            return None;
+        }
+        if h.ends_with("dev-dependencies") || h.ends_with("dev_dependencies") {
+            Some(DepKind::Dev)
+        } else if h.ends_with("build-dependencies") || h.ends_with("build_dependencies") {
+            Some(DepKind::Build)
+        } else if h.ends_with("dependencies") {
+            Some(DepKind::Normal)
+        } else {
+            None
+        }
+    };
+    let unquote = |v: &str| -> Option<String> {
+        let v = v.trim().strip_prefix('"')?;
+        Some(v[..v.find('"')?].to_string())
+    };
+    // `key = "value"` inside an inline table, at a word boundary.
+    let inline_value = |spec: &str, key: &str| -> Option<String> {
+        spec.match_indices(key).find_map(|(i, _)| {
+            let before_ok = spec[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+            let rest = spec[i + key.len()..].trim_start().strip_prefix('=')?;
+            before_ok.then(|| unquote(rest)).flatten()
+        })
+    };
+    let inline_true = |spec: &str, key: &str| -> bool {
+        spec.match_indices(key).any(|(i, _)| {
+            let before_ok = spec[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+            before_ok
+                && spec[i + key.len()..]
+                    .trim_start()
+                    .strip_prefix('=')
+                    .is_some_and(|r| r.trim_start().starts_with("true"))
+        })
+    };
+    let mut out: Vec<DepEntry> = Vec::new();
+    // The table we are in: a dependency table's kind, or the entry a
+    // `[dependencies.a]` header opened.
+    let mut table: Option<DepKind> = None;
+    let mut entry: Option<usize> = None;
+    for line in text.lines() {
+        let t = line.split('#').next().unwrap_or("").trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some(h) = t.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            let h = h.trim();
+            table = None;
+            entry = None;
+            if h.starts_with('[') {
+                continue;
+            }
+            if !workspace && h == "replace" {
+                table = Some(DepKind::Patch);
+                continue;
+            }
+            // `patch.<registry>` and `patch.<registry>.<package>`; the
+            // registry may be a quoted URL holding dots.
+            if !workspace && let Some(rest) = h.strip_prefix("patch.") {
+                let after = match rest.strip_prefix('"') {
+                    Some(q) => q.find('"').map_or("", |e| &q[e + 1..]),
+                    None => rest.split_once('.').map_or("", |(_, b)| b),
+                };
+                let key = after
+                    .trim()
+                    .trim_start_matches('.')
+                    .trim()
+                    .trim_matches('"');
+                if key.is_empty() {
+                    table = Some(DepKind::Patch);
+                } else {
+                    out.push(DepEntry {
+                        key: key.to_string(),
+                        package: None,
+                        inherited: false,
+                        kind: DepKind::Patch,
+                    });
+                    entry = Some(out.len() - 1);
+                }
+                continue;
+            }
+            if let Some(kind) = kind_of(h) {
+                table = Some(kind);
+            } else if let Some((tab, key)) = h.rsplit_once('.')
+                && let Some(kind) = kind_of(tab.trim())
+            {
+                out.push(DepEntry {
+                    key: key.trim().trim_matches('"').to_string(),
+                    package: None,
+                    inherited: false,
+                    kind,
+                });
+                entry = Some(out.len() - 1);
+            }
+            continue;
+        }
+        let Some((k, v)) = t.split_once('=') else {
+            continue;
+        };
+        let k = k.trim();
+        if let Some(i) = entry {
+            match k {
+                "package" => out[i].package = unquote(v),
+                "workspace" => out[i].inherited = v.trim().starts_with("true"),
+                _ => {}
+            }
+            continue;
+        }
+        let Some(kind) = table else {
+            continue;
+        };
+        // `"a" = …`, `a = …`, `a.sub = …`.
+        let (key, sub) = if let Some(q) = k.strip_prefix('"') {
+            let end = q.find('"').unwrap_or(q.len());
+            let rest = q[end..].trim_start_matches('"').trim();
+            (q[..end].to_string(), rest.strip_prefix('.').map(str::trim))
+        } else {
+            match k.split_once('.') {
+                Some((a, b)) => (a.trim().to_string(), Some(b.trim())),
+                None => (k.to_string(), None),
+            }
+        };
+        if key.is_empty() {
+            continue;
+        }
+        let i = match out.iter().position(|e| e.key == key && e.kind == kind) {
+            Some(i) => i,
+            None => {
+                out.push(DepEntry {
+                    key,
+                    package: None,
+                    inherited: false,
+                    kind,
+                });
+                out.len() - 1
+            }
+        };
+        match sub {
+            Some("package") => out[i].package = unquote(v),
+            Some("workspace") => out[i].inherited = v.trim().starts_with("true"),
+            Some(_) => {}
+            None => {
+                if let Some(pkg) = inline_value(v, "package") {
+                    out[i].package = Some(pkg);
+                } else if inline_true(v, "workspace") {
+                    out[i].inherited = true;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `key = "value"` inside `[section]`.
 fn section_value(text: &str, section: &str, key: &str) -> Option<String> {
     let mut inside = false;
@@ -917,6 +1269,13 @@ impl<'a> Walker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `enum Span { Status(Status), Run { opts: Opts } }`: each
+            // variant's payload types, so a pattern binding one is typed.
+            "enum_item" => {
+                self.record_variant_payloads(node);
+                self.walk_children(node);
+                return;
+            }
 
             // `name!(args)` — macro invocation is a call site, and so is
             // anything called *inside* its arguments.
@@ -952,11 +1311,17 @@ impl<'a> Walker<'a> {
                 if let Some(rec) = self.named_closure(node) {
                     self.facts.definitions.push(rec);
                 }
+                let typed_before = self.facts.local_types.len();
                 self.infer_let_type(node);
                 if let Some(p) = node.child_by_field_name("pattern") {
                     self.bind_std_variant(p);
                     if let Some(v) = node.child_by_field_name("value") {
                         self.bind_unwrapped(p, v);
+                        // `let c = self.cache.as_mut().unwrap();`, unless
+                        // the `let` was typed some other way.
+                        if self.facts.local_types.len() == typed_before {
+                            self.bind_unwrap_call(p, v);
+                        }
                     }
                 }
                 self.walk_children(node);
@@ -978,6 +1343,19 @@ impl<'a> Walker<'a> {
             "match_pattern" => {
                 if let Some(p) = node.named_child(0) {
                     self.bind_std_variant(p);
+                    // `match self.cache.as_ref() { Some(c) => … }`: the
+                    // arm's pattern unwraps the scrutinee, as an `if let`
+                    // does its value. A guard (`Some(c) if …`) is the
+                    // pattern's sibling, never the pattern.
+                    let scrutinee = node
+                        .parent()
+                        .and_then(|arm| arm.parent())
+                        .and_then(|block| block.parent())
+                        .filter(|m| m.kind() == "match_expression")
+                        .and_then(|m| m.child_by_field_name("value"));
+                    if let Some(v) = scrutinee {
+                        self.bind_unwrapped(p, v);
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -1105,7 +1483,24 @@ impl<'a> Walker<'a> {
 
         let qn = qualified_name(&self.scope, &simple);
         let (sl, el) = line_range(node);
-        let signature = super::extract_signature(self.text(node));
+        // A `where` clause belongs to the signature (`fn f<B>(b: &mut B)
+        // where B: Backend`); the shared reader stops at its first `:`.
+        let mut wc = node.walk();
+        let has_where = node.children(&mut wc).any(|c| c.kind() == "where_clause");
+        let signature = match node.child_by_field_name("body") {
+            Some(body) if has_where => std::str::from_utf8(
+                self.source
+                    .get(node.start_byte()..body.start_byte())
+                    .unwrap_or_default(),
+            )
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .trim_end_matches(',')
+            .to_string(),
+            _ => super::extract_signature(self.text(node)),
+        };
 
         let (attributes, decl_start) = collect_attributes_with_start(node, self.source);
 
@@ -1548,14 +1943,19 @@ impl<'a> Walker<'a> {
             .filter(|n| n.id() != ctor.id())
             .collect();
         let [bound] = inner.as_slice() else { return };
-        let bound = if bound.kind() == "mut_pattern" || bound.kind() == "ref_pattern" {
-            match bound.named_child(0) {
-                Some(n) => n,
-                None => return,
-            }
-        } else {
-            *bound
-        };
+        // `mut m`, `ref m`, `ref mut m`: the grammar's first named child
+        // of a `mut_pattern` is its `mutable_specifier`, not the name.
+        let mut bound = *bound;
+        while matches!(bound.kind(), "mut_pattern" | "ref_pattern") {
+            let mut w = bound.walk();
+            let Some(next) = bound
+                .named_children(&mut w)
+                .find(|n| n.kind() != "mutable_specifier")
+            else {
+                return;
+            };
+            bound = next;
+        }
         if bound.kind() != "identifier" {
             return;
         }
@@ -1574,7 +1974,7 @@ impl<'a> Walker<'a> {
             && f.child_by_field_name("field").is_some_and(|m| {
                 matches!(
                     self.text(m),
-                    "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "clone"
+                    "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "clone" | "take"
                 )
             })
             && let Some(recv) = f.child_by_field_name("value")
@@ -1599,6 +1999,82 @@ impl<'a> Walker<'a> {
         });
     }
 
+    /// `let c = x.unwrap();`, `let c = self.cache.as_mut().expect("…");`:
+    /// `c` is what the variable's `Option` (or `Result`) holds, recorded
+    /// as [`cgg_core::ARG_VAR_PREFIX`]`Unwrap:src` for type propagation to
+    /// settle, as [`Self::bind_unwrapped`] records a pattern's binding.
+    fn bind_unwrap_call(&mut self, pattern: Node, value: Node) {
+        let mut bound = pattern;
+        if bound.kind() == "mut_pattern"
+            && let Some(n) = bound.named_child(0)
+        {
+            bound = n;
+        }
+        if bound.kind() != "identifier" {
+            return;
+        }
+        let Some(src) = self.unwrapped_source(value) else {
+            return;
+        };
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name: self.text(bound).to_string(),
+            type_name: format!("{}Unwrap:{src}", cgg_core::ARG_VAR_PREFIX),
+            scope_byte: bound.start_byte() as u32,
+            type_module: String::new(),
+        });
+    }
+
+    /// The variable or `self.<field>` an `.unwrap()` / `.expect(..)` call
+    /// takes its value out of, seen through one `as_ref`, `as_mut`,
+    /// `as_deref`, `as_deref_mut`, `clone` or `take`: `self.cache` for
+    /// `self.cache.as_mut().unwrap()`. `.await` and `?` are not seen
+    /// through (they unwrap something else).
+    fn unwrapped_source(&self, value: Node) -> Option<String> {
+        if value.kind() != "call_expression" {
+            return None;
+        }
+        let f = value.child_by_field_name("function")?;
+        if f.kind() != "field_expression" {
+            return None;
+        }
+        let method = self.text(f.child_by_field_name("field")?);
+        let args = value.child_by_field_name("arguments")?;
+        let arity_ok = match method {
+            "unwrap" => args.named_child_count() == 0,
+            "expect" => args.named_child_count() == 1,
+            _ => false,
+        };
+        if !arity_ok {
+            return None;
+        }
+        let mut v = f.child_by_field_name("value")?;
+        if v.kind() == "call_expression"
+            && v.child_by_field_name("arguments")
+                .is_some_and(|a| a.named_child_count() == 0)
+            && let Some(g) = v.child_by_field_name("function")
+            && g.kind() == "field_expression"
+            && g.child_by_field_name("field").is_some_and(|m| {
+                matches!(
+                    self.text(m),
+                    "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "clone" | "take"
+                )
+            })
+            && let Some(recv) = g.child_by_field_name("value")
+        {
+            v = recv;
+        }
+        match v.kind() {
+            "identifier" => Some(self.text(v).to_string()),
+            "field_expression"
+                if v.child_by_field_name("value")
+                    .is_some_and(|b| b.kind() == "self") =>
+            {
+                Some(self.text(v).split_whitespace().collect())
+            }
+            _ => None,
+        }
+    }
+
     /// `Component::Prefix(p)`, `IpAddr::V4(a)`, `Entry::Occupied(e)`: a
     /// variant of a standard-library enum whose payload is one fixed std
     /// type ([`cgg_core::rust_types::STD_VARIANT_PAYLOADS`]) binds its single identifier to that
@@ -1615,6 +2091,19 @@ impl<'a> Walker<'a> {
             }
             return;
         }
+        // `&Span::Status(st)`: the reference changes nothing the
+        // binding's type is read from.
+        if pattern.kind() == "reference_pattern" {
+            if let Some(inner) = pattern.named_child(0) {
+                self.bind_std_variant(inner);
+            }
+            return;
+        }
+        // `Cmd::Run { opts }`: std enums have no struct variants.
+        if pattern.kind() == "struct_pattern" {
+            self.bind_workspace_variant(pattern);
+            return;
+        }
         if pattern.kind() != "tuple_struct_pattern" {
             return;
         }
@@ -1627,6 +2116,7 @@ impl<'a> Walker<'a> {
         };
         let Some(canonical) = self.std_path_of(enum_path, pattern.start_byte() as u32)
         else {
+            self.bind_workspace_variant(pattern);
             return;
         };
         let Some(&(_, _, payload)) = cgg_core::rust_types::STD_VARIANT_PAYLOADS
@@ -1665,6 +2155,206 @@ impl<'a> Walker<'a> {
             scope_byte: bound.start_byte() as u32,
             type_module: String::new(),
         });
+    }
+
+    /// `Span::Status(st)`, `Cmd::Run { opts }`, `Self::Run { opts: o }`: a
+    /// variant of an enum written through its name (`Enum::Variant`, any
+    /// path before it, or `Self` inside the enum's own `impl`) binds each
+    /// identifier it destructures to the payload type the variant declares
+    /// there, by position or by field name. Recorded as
+    /// [`cgg_core::ARG_VAR_PREFIX`]`Variant:Enum::Variant#field` for
+    /// `type_hints::settle_rust_variant_bindings`, which reads the payloads
+    /// every file of the run declares. A bare variant (`Status(st)` after
+    /// `use Span::*`) could as well be a tuple struct, and is left alone.
+    fn bind_workspace_variant(&mut self, pattern: Node) {
+        let Some(ctor) = pattern.child_by_field_name("type") else {
+            return;
+        };
+        let written: String = self.text(ctor).split_whitespace().collect();
+        let mut segs: Vec<&str> = written.split("::").collect();
+        if segs.len() < 2 {
+            return;
+        }
+        let variant = segs.pop().unwrap_or_default().to_string();
+        let enum_seg = segs.pop().unwrap_or_default();
+        let enum_name = if enum_seg == "Self" {
+            match self.self_type_name() {
+                Some(t) => t,
+                None => return,
+            }
+        } else {
+            enum_seg.split('<').next().unwrap_or(enum_seg).to_string()
+        };
+        let upper = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
+        if !upper(&enum_name) || !upper(&variant) {
+            return;
+        }
+        let owner = format!("{enum_name}::{variant}");
+        // `mut x`, `ref x`, `ref mut x` -> the identifier `x`.
+        fn peel(mut n: Node<'_>) -> Option<Node<'_>> {
+            while matches!(n.kind(), "mut_pattern" | "ref_pattern") {
+                let mut w = n.walk();
+                n = n
+                    .named_children(&mut w)
+                    .find(|c| c.kind() != "mutable_specifier")?;
+            }
+            (n.kind() == "identifier").then_some(n)
+        }
+        let mut bindings: Vec<(Node, String)> = Vec::new();
+        let mut c = pattern.walk();
+        match pattern.kind() {
+            "tuple_struct_pattern" => {
+                // Positions count commas, so `_` (an anonymous node)
+                // holds its place; `..` makes the ones after it unknown.
+                let (mut pos, mut open) = (0usize, false);
+                for part in pattern.children(&mut c) {
+                    match part.kind() {
+                        "(" => open = true,
+                        "," => pos += 1,
+                        ")" | "remaining_field_pattern" => break,
+                        _ if open && part.is_named() => {
+                            if let Some(id) = peel(part) {
+                                bindings.push((id, pos.to_string()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "struct_pattern" => {
+                for fp in pattern.named_children(&mut c) {
+                    if fp.kind() != "field_pattern" {
+                        continue;
+                    }
+                    let Some(name) = fp.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let field = self.text(name).to_string();
+                    // `opts: o` binds `o`; shorthand `opts` (or `ref
+                    // opts`, `mut opts`) binds the field's own name.
+                    let bound = match fp.child_by_field_name("pattern") {
+                        Some(p) => peel(p),
+                        None => Some(name),
+                    };
+                    if let Some(id) = bound
+                        && matches!(
+                            id.kind(),
+                            "identifier" | "shorthand_field_identifier"
+                        )
+                    {
+                        bindings.push((id, field));
+                    }
+                }
+            }
+            _ => return,
+        }
+        for (id, field) in bindings {
+            self.facts.local_types.push(cgg_core::LocalType {
+                var_name: self.text(id).to_string(),
+                type_name: format!("{}Variant:{owner}#{field}", cgg_core::ARG_VAR_PREFIX),
+                scope_byte: id.start_byte() as u32,
+                type_module: String::new(),
+            });
+        }
+    }
+
+    /// The type the innermost `impl` being walked is for (`Span` in `impl
+    /// Span` or `impl Display for Span`), generics dropped.
+    fn self_type_name(&self) -> Option<String> {
+        self.scope.iter().rev().find_map(|s| {
+            let t = match s {
+                ScopeSegment::InherentImpl(t) => t.as_str(),
+                ScopeSegment::TraitImpl(t) => {
+                    t.trim_start_matches('<').split(" as ").next().unwrap_or(t)
+                }
+                _ => return None,
+            };
+            let t = t.split('<').next().unwrap_or(t).trim();
+            let t = t.rsplit("::").next().unwrap_or(t);
+            (!t.is_empty()).then(|| t.to_string())
+        })
+    }
+
+    /// Record each variant's payload of `enum Name { … }` as a
+    /// [`cgg_core::FieldType`] owned by `Name::Variant`: a tuple variant's
+    /// types by position (`0`, `1`, …), a struct variant's by field name.
+    /// A payload typed by one of the enum's own type parameters names no
+    /// type, and is skipped.
+    fn record_variant_payloads(&mut self, node: Node) {
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
+        };
+        let enum_name = self.text(name).to_string();
+        let params: Vec<String> = node
+            .child_by_field_name("type_parameters")
+            .map(|tp| {
+                rust_generic_bounds(
+                    self.text(tp).trim_start_matches('<').trim_end_matches('>'),
+                )
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect()
+            })
+            .unwrap_or_default();
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let mut c = body.walk();
+        let variants: Vec<Node> = body
+            .named_children(&mut c)
+            .filter(|v| v.kind() == "enum_variant")
+            .collect();
+        for v in variants {
+            let Some(vname) = v.child_by_field_name("name") else {
+                continue;
+            };
+            let Some(payload) = v.child_by_field_name("body") else {
+                continue;
+            };
+            let owner = format!("{enum_name}::{}", self.text(vname));
+            let mut fields: Vec<(String, String)> = Vec::new();
+            let mut pc = payload.walk();
+            match payload.kind() {
+                "ordered_field_declaration_list" => {
+                    for (i, t) in
+                        payload.children_by_field_name("type", &mut pc).enumerate()
+                    {
+                        fields.push((i.to_string(), self.text(t).to_string()));
+                    }
+                }
+                "field_declaration_list" => {
+                    for fd in payload.named_children(&mut pc) {
+                        if fd.kind() != "field_declaration" {
+                            continue;
+                        }
+                        if let (Some(f), Some(t)) = (
+                            fd.child_by_field_name("name"),
+                            fd.child_by_field_name("type"),
+                        ) {
+                            fields.push((
+                                self.text(f).to_string(),
+                                self.text(t).to_string(),
+                            ));
+                        }
+                    }
+                }
+                _ => continue,
+            }
+            for (field, raw) in fields {
+                let ty = simplify_rust_type(&raw);
+                let generic = params.iter().any(|p| {
+                    ty == *p || ty.split("::").next().is_some_and(|h| h == p.as_str())
+                });
+                if ty.is_empty() || generic {
+                    continue;
+                }
+                self.facts.field_types.push(cgg_core::FieldType {
+                    owner: owner.clone(),
+                    field,
+                    type_name: ty,
+                });
+            }
+        }
     }
 
     /// The `std::` path a written type path names, through this file's
@@ -2460,6 +3150,25 @@ impl<'a> Walker<'a> {
                 if guarded {
                     fields.push((format!("{fname_s}{GUARD_SUFFIX}"), ftype_s.clone()));
                 }
+                // `cache: Option<Cache>`: what a borrow or adapter of the
+                // field reaches (`if let Some(c) = &self.cache`), under
+                // its own key; the field itself stays `Option`.
+                if let Some(payload) = option_payload(raw) {
+                    let mut ty = simplify_rust_type(payload);
+                    let bound = generics.get(&ty).cloned();
+                    if let Some(bound) = bound {
+                        ty = bound.unwrap_or_default();
+                    }
+                    let generic_assoc = ty.split("::").next().is_some_and(|head| {
+                        ty.contains("::") && generics.contains_key(head)
+                    });
+                    if !ty.is_empty() && !generic_assoc {
+                        fields.push((
+                            format!("{fname_s}{}", cgg_core::OPTION_PAYLOAD_SUFFIX),
+                            ty,
+                        ));
+                    }
+                }
                 fields.push((fname_s, ftype_s));
             }
         }
@@ -2897,7 +3606,7 @@ fn emit_self_field_local_types(
 /// `V: VectorIndex + Send, T, 'a, const N: usize` -> each type parameter
 /// with its one non-marker trait bound (`None` when it has zero or
 /// several). Bounds are reduced to the bare trait name.
-fn rust_generic_bounds(src: &str) -> Vec<(String, Option<String>)> {
+pub fn rust_generic_bounds(src: &str) -> Vec<(String, Option<String>)> {
     const MARKERS: &[&str] = &[
         "Send",
         "Sync",
@@ -2917,9 +3626,12 @@ fn rust_generic_bounds(src: &str) -> Vec<(String, Option<String>)> {
     ];
     let mut parts = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
+    let bytes = src.as_bytes();
     for (i, c) in src.char_indices() {
         match c {
             '<' | '(' => depth += 1,
+            // The arrow of `F: Fn(u32) -> u32` closes nothing.
+            '>' if i > 0 && bytes[i - 1] == b'-' => {}
             '>' | ')' => depth -= 1,
             ',' if depth == 0 => {
                 parts.push(&src[start..i]);
@@ -2944,7 +3656,7 @@ fn rust_generic_bounds(src: &str) -> Vec<(String, Option<String>)> {
             .split('+')
             .map(|b| b.trim())
             .filter(|b| !b.is_empty() && !b.starts_with('\''))
-            .map(|b| b.split('<').next().unwrap_or(b).trim())
+            .map(|b| b.split(['<', '(']).next().unwrap_or(b).trim())
             .map(|b| b.rsplit("::").next().unwrap_or(b))
             .filter(|b| !MARKERS.contains(b))
             .collect();
@@ -3037,6 +3749,29 @@ fn simplify_rust_type(raw: &str) -> String {
         s.truncate(idx);
     }
     s.trim().to_string()
+}
+
+/// `Option<T>` (`std::option::Option<T>`, `core::option::Option<T>`) as
+/// written for a field: the `T`, else `None`.
+fn option_payload(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    let open = s.find('<')?;
+    let head = s[..open].trim();
+    if !matches!(
+        head,
+        "Option"
+            | "std::option::Option"
+            | "core::option::Option"
+            | "::std::option::Option"
+    ) {
+        return None;
+    }
+    let end = matching_angle(&s[open + 1..])?;
+    if open + 1 + end + 1 != s.len() {
+        return None;
+    }
+    let inner = s[open + 1..open + 1 + end].trim();
+    (!inner.is_empty()).then_some(inner)
 }
 
 /// Given a string like `T, U>` (positioned just after the opening `<`),
@@ -4195,6 +4930,96 @@ path = "../fx"
             ws_renames,
             [("shared".to_string(), "nkb_shared".to_string())]
         );
+    }
+
+    /// Every dependency table a crate manifest can declare one in, by the
+    /// package the code names: normal (platform-specific too, inline,
+    /// dotted and table form), dev and build, renames read through
+    /// `package` and a workspace-inherited entry through the workspace's.
+    #[test]
+    fn cargo_dependency_tables_are_read_by_kind() {
+        let crate_toml = r#"
+[package]
+name = "server"
+build = "tools/gen.rs"
+[dependencies]
+common = { package = "nkb-common", path = "../common" }
+serde = "1"
+"quoted-dep" = "1"
+dotted.path = "../dotted"
+shared = { workspace = true }
+inherits.workspace = true
+features-test = { version = "1", features = [
+    "a",
+] }
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-only = { path = "../lx" }
+[target.'cfg(unix)'.dependencies.unix-table]
+path = "../ux"
+[dev-dependencies.fixtures]
+package = "test-fixtures"
+path = "../fx"
+[dev_dependencies]
+old-dev = "1"
+[build-dependencies]
+codegen = { path = "../codegen" }
+[[test]]
+name = "it"
+path = "checks/it.rs"
+[workspace.dependencies]
+not-mine = "1"
+[patch.crates-io]
+bigint-core = { path = "../vendor/bigint" }
+[patch."https://example.com/git/curve.git".curve-impl]
+path = "../vendor/curve"
+[replace]
+"old-dep:0.1.0" = { path = "../vendor/old" }
+"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"server\"]\n[workspace.dependencies]\n\
+             shared = { package = \"nkb-shared\", path = \"x\" }\ninherits = \"1\"\n\
+             [patch.crates-io]\nroot-patched = { path = \"p\" }\n",
+        )
+        .unwrap();
+        let dir = root.join("server");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), crate_toml).unwrap();
+        let deps = cargo_manifest_deps(&dir.join("src/lib.rs")).expect("manifest read");
+        assert_eq!(
+            deps.normal,
+            [
+                "dotted",
+                "features_test",
+                "inherits",
+                "linux_only",
+                "nkb_common",
+                "nkb_shared",
+                "quoted_dep",
+                "serde",
+                "unix_table"
+            ]
+        );
+        assert_eq!(deps.dev, ["old_dev", "test_fixtures"]);
+        assert_eq!(deps.build, ["codegen"]);
+        assert_eq!(
+            deps.patched,
+            ["bigint_core", "curve_impl", "old_dep", "root_patched"]
+        );
+        assert_eq!(deps.target, cgg_core::ManifestTarget::Lib);
+        let target = |rel: &str| cargo_manifest_deps(&dir.join(rel)).unwrap().target;
+        use cgg_core::ManifestTarget::{Build, Dev, Lib};
+        assert_eq!(target("tests/a.rs"), Dev);
+        assert_eq!(target("benches/b.rs"), Dev);
+        assert_eq!(target("examples/e/main.rs"), Dev);
+        assert_eq!(target("checks/it.rs"), Dev, "a [[test]] path");
+        assert_eq!(target("tools/gen.rs"), Build, "the [package] build path");
+        assert_eq!(target("src/bin/x.rs"), Lib);
+        // No crate manifest: nothing is known.
+        let loose = tempfile::tempdir().unwrap();
+        assert_eq!(cargo_manifest_deps(&loose.path().join("x.rs")), None);
     }
 
     #[test]

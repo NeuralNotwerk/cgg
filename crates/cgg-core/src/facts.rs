@@ -907,6 +907,25 @@ pub struct FileFacts {
     /// reads it: the call itself is an ordinary reference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handler_factories: Vec<HandlerFactory>,
+    /// The dependencies the file's package manifest declares, for a
+    /// language whose calls cannot leave the package and its dependency
+    /// closure (Rust: the crate's `Cargo.toml`). `None` when no manifest
+    /// was read; the resolver then narrows nothing for the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_deps: Option<ManifestDeps>,
+    /// The module the file's top-level items are declared in, where the
+    /// plugin derives it from the file's place (Rust: `report::views` for
+    /// `report/src/views/mod.rs`). Read for files whose definitions
+    /// cannot say (a `mod.rs` that only declares and re-exports).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_path: Option<String>,
+    /// Rust: the [`LocalType`]s (`var_name`, `scope_byte`) that a pattern
+    /// binds (`if let Some(c) = x`, `Kind::Chunked(state, _) =>`), filled
+    /// as type propagation settles them. Such a type holds only where its
+    /// pattern is in scope; the file-wide reading of a name, which a site
+    /// with no `let` of its own falls back to, never takes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rust_pattern_locals: Vec<(String, u32)>,
 }
 
 /// A call written as a registrar's handler argument (see
@@ -923,6 +942,44 @@ pub struct HandlerFactory {
     /// for it (`record.name` at a byte in `record.site_byte..end_byte`)
     /// is what the resolvers bound.
     pub end_byte: u32,
+}
+
+/// A package manifest's dependencies, by package name as the language
+/// writes it in code (Rust: `-` read as `_`), and which of the package's
+/// targets the file belongs to (see [`FileFacts::manifest_deps`]).
+/// Dependencies outside the tree are listed too; only names some file of
+/// the tree is the package of mean anything to the resolver.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestDeps {
+    /// `[dependencies]`, platform-specific ones included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub normal: Vec<String>,
+    /// `[dev-dependencies]`: tests, benches, examples and test-only code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dev: Vec<String>,
+    /// `[build-dependencies]`: the build script.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build: Vec<String>,
+    /// `[patch.<registry>]` and `[replace]` entries of the crate's own
+    /// manifest or its workspace root's: packages the workspace builds
+    /// from the tree wherever a dependency outside the tree pulls them in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patched: Vec<String>,
+    pub target: ManifestTarget,
+}
+
+/// The kind of target a file of a package is compiled into, which
+/// decides the dependency tables its code can reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManifestTarget {
+    /// The library or a binary: `normal`, plus `dev` in test-only code.
+    #[default]
+    Lib,
+    /// A test, bench or example target: `normal` and `dev`.
+    Dev,
+    /// The build script: `build` (and `normal`, read conservatively).
+    Build,
 }
 
 impl FileFacts {
@@ -1446,6 +1503,9 @@ impl FileFacts {
             fn_macros: Vec::new(),
             macro_invocations: Vec::new(),
             handler_factories: Vec::new(),
+            manifest_deps: None,
+            module_path: None,
+            rust_pattern_locals: Vec::new(),
         }
     }
 
@@ -1508,6 +1568,15 @@ pub const PARTIAL_DECLARATION: &str = "partial-declaration";
 /// variable's own type stays under its plain name, so `p.reset()` is never
 /// read as a call on `Kernel`.
 pub const DEREF_SUFFIX: &str = "#deref";
+
+/// Key suffix under which the Rust plugin records what an `Option<T>`
+/// struct field holds: `cache#some` is the `Cache` of
+/// `cache: Option<Cache>`, and `self.cache#some` that field's payload in
+/// each of the struct's methods. Read only where the code reaches the
+/// payload (`if let Some(c) = &self.cache`, `self.cache.as_ref()`,
+/// `.unwrap()`); the field's own type stays `Option`, so
+/// `self.cache.take()` is never read as a call on `Cache`.
+pub const OPTION_PAYLOAD_SUFFIX: &str = "#some";
 
 /// [`LocalType::type_name`] of an assignment to a JS/TS `let`/`var`
 /// local declared from a construction: the local may hold another value

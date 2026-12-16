@@ -1089,6 +1089,13 @@ pub const DEFAULT_FANOUT_CAP: usize = 5;
 /// resolved edge set, and that belongs in a change measured on its
 /// own rather than folded into this one.
 fn rust_own_module(facts: &FileFacts, crate_root: &str) -> String {
+    // No definition to read it from (a `mod.rs` that only declares and
+    // re-exports): the module the plugin derived from the file's place.
+    if facts.definitions.is_empty()
+        && let Some(m) = facts.module_path.as_deref().filter(|m| !m.is_empty())
+    {
+        return m.to_string();
+    }
     let mut prefix: Option<Vec<&str>> = None;
     for d in &facts.definitions {
         let mut segs: Vec<&str> = d.qualified_name.split("::").collect();
@@ -1812,6 +1819,16 @@ pub fn resolve(
             if imp.kind == "pub-use" {
                 let alias_qn = format!("{crate_root}::{exported_name}");
                 reexports.insert(("rust".to_string(), alias_qn), target.clone());
+                // The item is exported by the module writing the `pub use`
+                // (`report::views::build` for `pub use model::build;` in
+                // `views/mod.rs`), not only at the crate root. A name the
+                // module defines itself is found before any re-export.
+                let module_qn = format!("{own_module}::{exported_name}");
+                if own_module != crate_root && module_qn != target {
+                    reexports
+                        .entry(("rust".to_string(), module_qn))
+                        .or_insert_with(|| target.clone());
+                }
             }
             // A `use` of a module (private too) names the module inside
             // the module that writes it: `use llm_v2 as llm;` in the crate
@@ -1934,6 +1951,10 @@ pub fn resolve(
         include_by_last.add(f);
     }
     let ql_scope = QlScope::build(facts, &include_by_last);
+    // Rust: the crates each file's code can call into.
+    let rust_crates = crate::crate_scope::RustCrateScope::build(facts);
+    let rust_trait_decls =
+        crate::crate_scope::trait_declarations(graph, facts, &rust_crates);
     // No sort here on purpose. The comment above promises "lowest FileId
     // among the matches"; `facts` arrives in walk order and the loop
     // above pushes in that order, so each bucket already holds it — the
@@ -3565,6 +3586,55 @@ pub fn resolve(
                     }
                     other => other,
                 };
+                // Rust: a candidate in a crate outside the caller's
+                // dependency closure is no call target (`crate_scope`).
+                // A path the source writes (`module_certain`) stands; what
+                // the narrowing leaves is never more certain than the set
+                // it came from, so it stays `medium`.
+                // A dropped impl of a trait method still runs here when
+                // generic code of this crate dispatches to it (an impl in a
+                // crate downstream of the trait's): the trait's own
+                // declaration of the method, where this crate reaches it,
+                // stands in for it, so `--dynamic-dispatch` (and the
+                // dead-code pass, which forces it) fans out from there.
+                let mut crate_narrowed = false;
+                let resolved = match resolved {
+                    Some(cids) if lang == "rust" && !module_certain => {
+                        let mut kept: Vec<CallableId> = Vec::with_capacity(cids.len());
+                        let mut stand_ins: Vec<CallableId> = Vec::new();
+                        for &c in &cids {
+                            let Some(n) = graph.callables.get(&c) else {
+                                kept.push(c);
+                                continue;
+                            };
+                            if rust_crates.reaches(facts.file, n.file) {
+                                kept.push(c);
+                                continue;
+                            }
+                            crate_narrowed = true;
+                            if let Some(t) = n.trait_impl_target.as_deref() {
+                                for &d in rust_trait_decls
+                                    .get(crate::dispatch::type_stem(t), &n.simple_name)
+                                {
+                                    if !stand_ins.contains(&d)
+                                        && graph.callables.get(&d).is_some_and(|dn| {
+                                            rust_crates.reaches(facts.file, dn.file)
+                                        })
+                                    {
+                                        stand_ins.push(d);
+                                    }
+                                }
+                            }
+                        }
+                        for d in stand_ins {
+                            if !kept.contains(&d) {
+                                kept.push(d);
+                            }
+                        }
+                        (!kept.is_empty()).then_some(kept)
+                    }
+                    other => other,
+                };
                 // An unambiguous binding is not a guess. A bare name
                 // bound by `from x import y` in this very file, or a
                 // module alias resolving to exactly one callable, is as
@@ -3575,7 +3645,7 @@ pub fn resolve(
                 // fan-out, and fan-out is a hypothesis.
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
-                    _ if untyped_fallback => Confidence::Medium,
+                    _ if untyped_fallback || crate_narrowed => Confidence::Medium,
                     // C family: a definition found by name alone, with no
                     // declaration in the include closure to anchor it.
                     _ if by_name && cgg_core::same_family(&lang, "c") => {
@@ -5870,6 +5940,73 @@ fn without_own_class(
 /// through the `use` that brought it into scope, never through the
 /// module-nesting rule an ordinary item follows — and marks it with the
 /// `"macro"` attribute for exactly this kind of downstream distinction.
+/// Whether a Rust function's signature (`fn m(&mut self, x: u32)`) takes
+/// a `self` receiver — `self`, `mut self`, `&self`, `&'a mut self`,
+/// `self: Box<Self>` — first: `Some(true)`, `Some(false)` for any other
+/// parameter list, `None` when the signature cannot be read (no `fn`, no
+/// parameter list), which no caller may read as either.
+fn rust_takes_self(sig: &str) -> Option<bool> {
+    // `fn` as a word, then the name, then generics, then `(`.
+    let at = sig.match_indices("fn").find(|(i, _)| {
+        let before = sig[..*i].chars().next_back();
+        let after = sig[i + 2..].chars().next();
+        before.is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+            && after.is_some_and(char::is_whitespace)
+    })?;
+    let rest = &sig[at.0 + 2..];
+    let bytes = rest.as_bytes();
+    let mut depth = 0i32;
+    let mut open = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'<' => depth += 1,
+            // `->` inside a bound (`F: Fn(u32) -> u32`) closes nothing.
+            b'>' if i == 0 || bytes[i - 1] != b'-' => depth -= 1,
+            b'(' if depth == 0 => {
+                open = Some(i);
+                break;
+            }
+            b'{' | b';' => return None,
+            _ => {}
+        }
+    }
+    let params = &rest[open? + 1..];
+    // The first parameter: up to a `,` or `)` outside any bracket.
+    let mut depth = 0i32;
+    let mut end = None;
+    let pb = params.as_bytes();
+    for (i, &b) in pb.iter().enumerate() {
+        match b {
+            b'(' | b'[' | b'<' => depth += 1,
+            b'>' if i > 0 && pb[i - 1] == b'-' => {}
+            b')' | b']' | b'>' if depth > 0 => depth -= 1,
+            b',' | b')' if depth == 0 => {
+                end = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let first = params[..end?].trim();
+    let first = first.strip_prefix('&').unwrap_or(first).trim_start();
+    // A lifetime (`&'a self`).
+    let first = match first.strip_prefix('\'') {
+        Some(l) => l
+            .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+            .trim_start(),
+        None => first,
+    };
+    let first = first
+        .strip_prefix("mut")
+        .filter(|r| r.starts_with(char::is_whitespace))
+        .map_or(first, str::trim_start);
+    Some(
+        first.strip_prefix("self").is_some_and(|r| {
+            r.trim_start().is_empty() || r.trim_start().starts_with(':')
+        }),
+    )
+}
+
 fn rust_candidate_reachable(
     graph: &Graph,
     cid: CallableId,
@@ -9926,7 +10063,35 @@ fn try_resolve_ref(
                             )
                         })
                         .collect()
-                } else if RECEIVER_METHOD_LANGS.contains(&lang) {
+                } else {
+                    cids
+                };
+                // Rust: `x.m()` is a method call, and a method call runs a
+                // method taking `self` — never a free function or an
+                // associated function without a receiver (`async fn`
+                // methods are labelled functions, so the signature is read
+                // rather than the kind). A candidate whose signature cannot
+                // be read is kept. Unlike the mixed-set rule below, an
+                // all-function set is no target either: no Rust value
+                // holds a module.
+                let cids: Vec<CallableId> = if lang == "rust"
+                    && !r.path_receiver
+                    && !r.from_macro_arg
+                    && !rh.contains("::")
+                {
+                    let methods: Vec<CallableId> = cids
+                        .into_iter()
+                        .filter(|c| {
+                            graph.callables.get(c).is_none_or(|n| {
+                                rust_takes_self(&n.signature_hint) != Some(false)
+                            })
+                        })
+                        .collect();
+                    // Narrowed facade/delegatee-wise afterwards, as in the
+                    // other receiver-method languages (see below).
+                    *fanout_rec = Some(methods.clone());
+                    methods
+                } else if lang != "rust" && RECEIVER_METHOD_LANGS.contains(&lang) {
                     // An attribute call through a value (`demo.load_model()`)
                     // can only dispatch to something owned by the value's
                     // type. A module-level function of the same name is
@@ -10667,6 +10832,32 @@ mod tests {
     }
 
     use super::*;
+
+    /// Which Rust signatures take a `self` receiver first.
+    #[test]
+    fn rust_takes_self_reads_the_first_parameter() {
+        for sig in [
+            "fn a(&self)",
+            "pub fn b(&mut self, x: u32) -> bool",
+            "pub(crate) async fn c(self: Box<Self>)",
+            "fn d<'a>(&'a mut self)",
+            "fn e<F: Fn(u32) -> u32>(mut self, f: F)",
+            "unsafe extern \"C\" fn f(self)",
+        ] {
+            assert_eq!(rust_takes_self(sig), Some(true), "{sig}");
+        }
+        for sig in [
+            "fn g()",
+            "pub fn h(x: u32, s: &Self) -> u32",
+            "pub fn selfish(selfie: u32)",
+            "fn i<T: Into<String>>(t: T)",
+        ] {
+            assert_eq!(rust_takes_self(sig), Some(false), "{sig}");
+        }
+        for sig in ["", "|x| x + 1", "macro_rules! m"] {
+            assert_eq!(rust_takes_self(sig), None, "{sig:?}");
+        }
+    }
     use cgg_core::{
         DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord,
         graph::{CallableKind, CallableNode, FileRecord as GraphFileRecord},

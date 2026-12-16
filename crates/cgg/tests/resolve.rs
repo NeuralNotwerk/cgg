@@ -11219,3 +11219,562 @@ fn js_ts_module_level_namespaces_and_computed_types_stay_untyped() {
     assert_eq!(to("run", "offset"), vec!["offset@ns.js medium"]);
     assert_eq!(to("fire", "emit"), vec!["Sub.emit@sub.ts medium"]);
 }
+
+/// A Rust crate calls only into itself and its dependency closure: in a
+/// workspace where `store` has no dependencies, an untyped `c.peek()` there
+/// never binds a sibling crate's `Meter::peek`, while `app`, which depends
+/// on both, reaches both. A dev-dependency counts for the crate's
+/// `tests/` target only, and a dependency reached through another crate
+/// (`app` → `mid` → `leaf`) counts too.
+#[test]
+fn rust_candidates_stay_inside_the_dependency_closure() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(t, "Cargo.toml", b"[workspace]\nmembers = [\"*\"]\n");
+    write(
+        t,
+        "store/Cargo.toml",
+        b"[package]\nname = \"store\"\nversion = \"0.1.0\"\n\n\
+          [dev-dependencies]\nextras = { path = \"../extras\" }\n",
+    );
+    write(
+        t,
+        "store/src/lib.rs",
+        b"pub struct Cache;\nimpl Cache {\n    pub fn peek(&self) -> u32 { 1 }\n}\n\
+          pub fn look(cs: Vec<u32>) {\n    for c in cs {\n        c.peek();\n    }\n}\n",
+    );
+    write(
+        t,
+        "store/tests/it.rs",
+        b"fn probe(ms: Vec<u32>) {\n    for m in ms {\n        m.peek();\n    }\n}\n",
+    );
+    write(
+        t,
+        "extras/Cargo.toml",
+        b"[package]\nname = \"extras\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        t,
+        "extras/src/lib.rs",
+        b"pub struct Meter;\nimpl Meter {\n    pub fn peek(&self) -> u32 { 2 }\n}\n",
+    );
+    write(
+        t,
+        "leaf/Cargo.toml",
+        b"[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        t,
+        "leaf/src/lib.rs",
+        b"pub struct Gauge;\nimpl Gauge {\n    pub fn peek(&self) -> u32 { 3 }\n}\n",
+    );
+    write(
+        t,
+        "mid/Cargo.toml",
+        b"[package]\nname = \"mid\"\nversion = \"0.1.0\"\n\n\
+          [target.'cfg(unix)'.dependencies]\nleaf.path = \"../leaf\"\n",
+    );
+    write(t, "mid/src/lib.rs", b"pub fn noop() {}\n");
+    write(
+        t,
+        "app/Cargo.toml",
+        b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+          store = { path = \"../store\" }\nmeters = { package = \"extras\", path = \"../extras\" }\n\
+          mid = { path = \"../mid\" }\n",
+    );
+    write(
+        t,
+        "app/src/main.rs",
+        b"fn main() {\n    let x = make();\n    x.peek();\n}\nfn make() -> u32 { 0 }\n",
+    );
+    let edges = edge_confidences(t);
+    let callees = |src: &str| -> Vec<String> {
+        let mut v: Vec<String> = edges
+            .iter()
+            .filter(|(s, _, _)| s == src)
+            .map(|(_, d, _)| d.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        callees("store::look"),
+        vec!["store::Cache::peek"],
+        "{edges:?}"
+    );
+    assert_eq!(
+        confidence_of(&edges, "store::look", "store::Cache::peek"),
+        "medium",
+        "narrowed by crate scope, never more certain than the set"
+    );
+    assert_eq!(
+        callees("store::tests::it::probe"),
+        vec!["extras::Meter::peek", "store::Cache::peek"],
+        "a tests/ target reaches its dev-dependencies"
+    );
+    assert_eq!(
+        callees("app::main"),
+        vec![
+            "app::make",
+            "extras::Meter::peek",
+            "leaf::Gauge::peek",
+            "store::Cache::peek"
+        ],
+        "a renamed dependency and a dependency's own dependency count"
+    );
+}
+
+/// `x.m()` is a Rust method call: it runs a method taking `self`, never a
+/// free function or an associated function without a receiver, whatever
+/// their names. An `async fn` method (labelled a function) still counts.
+/// A path call (`util::label()`) is not a method call and keeps them.
+#[test]
+fn rust_method_call_never_binds_a_free_function() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(
+        t,
+        "Cargo.toml",
+        b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        t,
+        "src/lib.rs",
+        b"pub mod status;\npub mod util;\npub mod run;\n",
+    );
+    write(
+        t,
+        "src/status.rs",
+        b"pub struct Status;\nimpl Status {\n    pub fn label(&self) -> &'static str { \"s\" }\n\
+          pub async fn fetch(&self) -> u32 { 1 }\n    pub fn build() -> Self { Status }\n}\n",
+    );
+    write(
+        t,
+        "src/util.rs",
+        b"pub fn label() -> &'static str { \"u\" }\npub fn fetch() -> u32 { 2 }\n\
+          pub fn build() -> u32 { 3 }\n",
+    );
+    write(
+        t,
+        "src/run.rs",
+        b"pub fn go(sts: Vec<u32>) {\n    for st in sts {\n        st.label();\n        st.fetch();\n        st.build();\n    }\n}\n",
+    );
+    let edges = edge_confidences(t);
+    let callees: std::collections::BTreeSet<&str> = edges
+        .iter()
+        .filter(|(s, _, _)| s == "app::run::go")
+        .map(|(_, d, _)| d.as_str())
+        .collect();
+    assert_eq!(
+        callees,
+        ["app::status::Status::fetch", "app::status::Status::label"]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+}
+
+/// An `Option<T>` field reached through a borrow, an adapter, a `match`
+/// or an `.unwrap()` is a `T`: each form binds `Cache`'s method only,
+/// never the same-named method of another type. The field itself stays
+/// an `Option`, so `self.cache.is_some()` is not `Cache::is_some`.
+#[test]
+fn rust_option_field_payload_types_its_binding() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(
+        t,
+        "Cargo.toml",
+        b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        t,
+        "src/lib.rs",
+        b"pub mod meter;\n\
+pub struct Cache;\n\
+impl Cache {\n\
+    pub fn peek(&self) -> u32 { 1 }\n\
+    pub fn fill(&mut self, x: u32) -> bool { x > 3 }\n\
+    pub fn is_some(&self) -> bool { true }\n\
+}\n\
+pub struct Tiered { cache: Option<Cache>, boxed: Option<Box<Cache>> }\n\
+impl Tiered {\n\
+    pub fn by_ref(&self) -> u32 {\n\
+        if let Some(c) = &self.cache { return c.peek(); }\n\
+        match self.cache.as_ref() { Some(c) => c.peek(), None => 0 }\n\
+    }\n\
+    pub fn by_mut(&mut self, x: u32) -> bool {\n\
+        if let Some(c) = self.cache.as_mut() { return c.fill(x); }\n\
+        let c = self.cache.as_mut().unwrap();\n\
+        c.fill(x)\n\
+    }\n\
+    pub fn chained(&mut self) -> u32 {\n\
+        let d = self.boxed.as_deref().expect(\"boxed\");\n\
+        d.peek() + self.cache.as_ref().unwrap().peek()\n\
+    }\n\
+    pub fn container(&self) -> bool { self.cache.is_some() }\n\
+}\n",
+    );
+    write(
+        t,
+        "src/meter.rs",
+        b"pub struct Meter;\nimpl Meter {\n    pub fn peek(&self) -> u32 { 2 }\n\
+          pub fn fill(&mut self, _x: u32) -> bool { false }\n\
+          pub fn is_some(&self) -> bool { false }\n}\n",
+    );
+    let edges = edge_confidences(t);
+    let callees = |src: &str| -> std::collections::BTreeSet<&str> {
+        edges
+            .iter()
+            .filter(|(s, _, _)| s == src)
+            .map(|(_, d, _)| d.as_str())
+            .collect()
+    };
+    assert_eq!(
+        callees("app::Tiered::by_ref"),
+        ["app::Cache::peek"].into(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        callees("app::Tiered::by_mut"),
+        ["app::Cache::fill"].into(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        callees("app::Tiered::chained"),
+        ["app::Cache::peek"].into(),
+        "{edges:?}"
+    );
+    assert!(
+        !callees("app::Tiered::container").contains("app::Cache::is_some"),
+        "the field is an Option, not its payload: {edges:?}"
+    );
+}
+
+/// A module path call through a module's `pub use` (`views::build` with
+/// `pub use model::build;` in `views/mod.rs`, a file defining nothing
+/// itself) binds the one item re-exported there, at `high` like any
+/// call a `use` anchors; a same-named function of another crate the
+/// caller depends on is not a candidate.
+#[test]
+fn rust_module_path_call_follows_the_modules_pub_use() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(
+        t,
+        "Cargo.toml",
+        b"[workspace]\nmembers = [\"report\", \"extras\", \"app\"]\n",
+    );
+    write(t, "report/Cargo.toml", b"[package]\nname = \"report\"\n");
+    write(t, "report/src/lib.rs", b"pub mod views;\n");
+    write(
+        t,
+        "report/src/views/mod.rs",
+        b"mod doc;\npub mod model;\npub use doc::{plain, Span};\npub use model::build;\n",
+    );
+    write(
+        t,
+        "report/src/views/model.rs",
+        b"pub fn build(n: u32) -> u32 { n + 1 }\n",
+    );
+    write(
+        t,
+        "report/src/views/doc.rs",
+        b"pub struct Span;\npub fn plain(_s: &[Span]) -> String { String::new() }\n",
+    );
+    write(t, "extras/Cargo.toml", b"[package]\nname = \"extras\"\n");
+    write(
+        t,
+        "extras/src/lib.rs",
+        b"pub mod inventory;\npub fn build() -> u32 { 0 }\npub fn plain() {}\n",
+    );
+    write(
+        t,
+        "extras/src/inventory.rs",
+        b"pub fn build() -> u32 { 0 }\n",
+    );
+    write(
+        t,
+        "app/Cargo.toml",
+        b"[package]\nname = \"app\"\n[dependencies]\nreport = { path = \"../report\" }\n\
+          extras = { path = \"../extras\" }\n",
+    );
+    write(
+        t,
+        "app/src/main.rs",
+        b"use report::views;\nfn main() {\n    let n = views::build(1);\n    let p = views::plain(&[]);\n}\n",
+    );
+    let edges = edge_confidences(t);
+    let callees: std::collections::BTreeSet<&str> = edges
+        .iter()
+        .filter(|(s, _, _)| s == "app::main")
+        .map(|(_, d, _)| d.as_str())
+        .collect();
+    assert_eq!(
+        callees,
+        ["report::views::doc::plain", "report::views::model::build"]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        confidence_of(&edges, "app::main", "report::views::model::build"),
+        "high"
+    );
+    assert_eq!(
+        confidence_of(&edges, "app::main", "report::views::doc::plain"),
+        "high"
+    );
+}
+
+/// A pattern binding through a workspace enum's variant takes the payload
+/// type that variant declares: a tuple variant's by position
+/// (`Span::Status(st)`), a struct variant's by field name
+/// (`Cmd::Run { opts }`, `Cmd::Run { opts: o }`, `Self::Run { .. }`).
+/// `Status::label` and `Opts::level` then bind through their type alone,
+/// never `Badge::label` or `Gauge::level` beside them; a payload typed by
+/// the enum's own type parameter, and a variant two enums of the same name
+/// declare with different payload types, type nothing.
+#[test]
+fn rust_enum_variant_payload_types_its_binding() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(t, "Cargo.toml", b"[package]\nname = \"app\"\n");
+    write(
+        t,
+        "src/model.rs",
+        b"pub struct Status;\nimpl Status { pub fn label(&self) -> u8 { 1 } }\n\
+          pub struct Opts;\nimpl Opts { pub fn level(&self) -> u8 { 2 } }\n\
+          pub struct Badge;\nimpl Badge { pub fn label(&self) -> u8 { 3 } }\n\
+          pub struct Gauge;\nimpl Gauge { pub fn level(&self) -> u8 { 4 } }\n\
+          pub enum Span { Status(Status), Text(String) }\n\
+          pub enum Cmd { Run { opts: Opts, dry: bool }, Stop }\n\
+          pub enum Wrap<T> { One(T) }\n\
+          impl Cmd {\n    pub fn level(&self) -> u8 {\n        match self {\n            Self::Run { opts, .. } => opts.level(),\n            Self::Stop => 0,\n        }\n    }\n}\n",
+    );
+    write(
+        t,
+        "src/main.rs",
+        b"mod model;\nuse model::{Cmd, Span, Wrap};\n\
+          fn tuple(s: &Span) -> u8 {\n    match s {\n        Span::Status(st) => st.label(),\n        Span::Text(_) => 0,\n    }\n}\n\
+          fn named(c: Cmd) -> u8 {\n    if let Cmd::Run { opts: o, .. } = c { o.level() } else { 0 }\n}\n\
+          fn generic(w: Wrap<model::Gauge>) -> u8 {\n    match w { Wrap::One(g) => g.level() }\n}\n\
+          fn main() { tuple(&Span::Text(String::new())); named(Cmd::Stop); }\n",
+    );
+    let edges = edge_confidences(t);
+    let callees = |src: &str| -> std::collections::BTreeSet<String> {
+        edges
+            .iter()
+            .filter(|(s, _, _)| s == src)
+            .map(|(_, d, _)| d.clone())
+            .collect()
+    };
+    assert_eq!(
+        callees("app::tuple"),
+        ["app::model::Status::label".to_string()]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        callees("app::named"),
+        ["app::model::Opts::level".to_string()]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        callees("app::model::Cmd::level"),
+        ["app::model::Opts::level".to_string()]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+    // `Wrap<T>`'s payload is the type parameter: `g` stays untyped, and
+    // the call keeps its by-name reading (both `level`s, `Cmd::level`
+    // aside), never a guess at `Opts`.
+    assert!(
+        callees("app::generic").contains("app::model::Gauge::level"),
+        "{edges:?}"
+    );
+}
+
+/// Crate scope and trait dispatch: generic code in an upstream crate runs
+/// the impls downstream crates write (`ep.wait_enabled()` on an endpoint
+/// a driver hands back). The downstream impl is not a candidate of the
+/// upstream call, but the trait's declaration of the method stands in for
+/// it, so the dead-code pass (dispatch fan-out from the declaration) still
+/// reaches the impl and reports neither dead.
+#[test]
+fn rust_dropped_downstream_impl_leaves_its_trait_declaration() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(
+        t,
+        "Cargo.toml",
+        b"[workspace]\nmembers = [\"usb\", \"fw\"]\n",
+    );
+    write(t, "usb/Cargo.toml", b"[package]\nname = \"usb\"\n");
+    write(
+        t,
+        "usb/src/lib.rs",
+        b"pub trait Endpoint { fn wait_enabled(&mut self); }\n\
+          pub trait Driver { type Ep: Endpoint; fn alloc(&mut self) -> Self::Ep; }\n\
+          pub struct Loop;\nimpl Endpoint for Loop { fn wait_enabled(&mut self) {} }\n\
+          pub fn run<D: Driver>(mut d: D) {\n    let mut ep = d.alloc();\n    ep.wait_enabled();\n}\n",
+    );
+    write(
+        t,
+        "fw/Cargo.toml",
+        b"[package]\nname = \"fw\"\n[dependencies]\nusb = { path = \"../usb\" }\n",
+    );
+    write(
+        t,
+        "fw/src/main.rs",
+        b"struct Ep;\nimpl usb::Endpoint for Ep { fn wait_enabled(&mut self) {} }\n\
+          struct Drv;\nimpl usb::Driver for Drv { type Ep = Ep; fn alloc(&mut self) -> Ep { Ep } }\n\
+          fn main() { usb::run(Drv); }\n",
+    );
+    let edges = edge_confidences(t);
+    let callees: std::collections::BTreeSet<&str> = edges
+        .iter()
+        .filter(|(s, _, _)| s == "usb::run")
+        .map(|(_, d, _)| d.as_str())
+        .collect();
+    assert!(callees.contains("usb::Endpoint::wait_enabled"), "{edges:?}");
+    assert!(!callees.iter().any(|d| d.starts_with("fw::")), "{edges:?}");
+
+    cgg()
+        .args([
+            "--dead-code",
+            "--dead-code-format",
+            "json",
+            "--no-graph",
+            "-o",
+        ])
+        .arg(t.join("dead.json"))
+        .arg(t)
+        .assert()
+        .success();
+    let report = fs::read_to_string(t.join("dead.json.deadcode.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let found: Vec<&str> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["qualified_name"].as_str())
+        .collect();
+    assert!(
+        !found.iter().any(|q| q.contains("wait_enabled")),
+        "{found:?}"
+    );
+}
+
+/// A receiver typed by a function's own type parameter reads as its one
+/// trait bound, written in the parameter list (`fn f<B: Backend>`) or a
+/// `where` clause, like `b: &mut impl Backend`: the call binds the trait's
+/// declaration, which `--dynamic-dispatch` fans out to the impls. A
+/// parameter with two real bounds, or none, is left as it was.
+#[test]
+fn rust_generic_bound_receiver_binds_the_trait_declaration() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(t, "Cargo.toml", b"[package]\nname = \"app\"\n");
+    write(
+        t,
+        "src/store.rs",
+        b"pub trait Backend { fn put(&mut self, x: u32) -> bool; }\n\
+          pub trait Audit { fn put(&mut self, x: u32) -> bool; }\n\
+          pub struct Mem;\nimpl Backend for Mem { fn put(&mut self, _x: u32) -> bool { true } }\n\
+          pub struct Disk;\nimpl Backend for Disk { fn put(&mut self, _x: u32) -> bool { false } }\n",
+    );
+    write(
+        t,
+        "src/main.rs",
+        b"mod store;\nuse store::{Audit, Backend};\n\
+          fn listed<B: Backend + Send>(b: &mut B) -> bool { b.put(1) }\n\
+          fn clause<B>(b: &mut B) -> bool\nwhere\n    B: Backend + Sync,\n{\n    b.put(2)\n}\n\
+          fn opaque(b: &mut impl Backend) -> bool { b.put(3) }\n\
+          fn both<B: Backend + Audit>(b: &mut B) -> bool { b.put(4) }\n\
+          fn main() {}\n",
+    );
+    let edges = edge_confidences(t);
+    let callees = |src: &str| -> std::collections::BTreeSet<String> {
+        edges
+            .iter()
+            .filter(|(s, _, _)| s == src)
+            .map(|(_, d, _)| d.clone())
+            .collect()
+    };
+    let decl: std::collections::BTreeSet<String> =
+        ["app::store::Backend::put".to_string()]
+            .into_iter()
+            .collect();
+    assert_eq!(callees("app::listed"), decl, "{edges:?}");
+    assert_eq!(callees("app::clause"), decl, "{edges:?}");
+    assert_eq!(callees("app::opaque"), decl, "{edges:?}");
+    assert_ne!(callees("app::both"), decl, "{edges:?}");
+
+    let out = t.join("d.json");
+    cgg()
+        .args(["-t", "json", "--dynamic-dispatch", "-o"])
+        .arg(&out)
+        .arg(t)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| -> String {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let fanned: std::collections::BTreeSet<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| qn(&e["src"]) == "app::store::Backend::put")
+        .map(|e| qn(&e["dst"]))
+        .collect();
+    assert_eq!(fanned.len(), 2, "{fanned:?}");
+}
+
+/// A Rust pattern binding types its name only where the pattern is in
+/// scope: `Content::Deflate(decoder)` in one method says nothing about
+/// the untyped `decoder` of a `for` loop in another, which the file-wide
+/// reading of the name used to retype. `Some(mut w)` binds `w` as `Some(w)`
+/// does.
+#[test]
+fn rust_pattern_binding_types_only_its_own_scope() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(t, "Cargo.toml", b"[package]\nname = \"app\"\n");
+    write(
+        t,
+        "src/main.rs",
+        b"pub struct Writer;\nimpl Writer {\n    pub fn flush(&mut self) {}\n}\n\
+          pub struct Gz;\nimpl Gz {\n    pub fn flush(&mut self) {}\n}\n\
+          enum Content {\n    Deflate(Gz),\n}\n\
+          impl Content {\n    fn feed(&mut self) {\n        match self {\n            Content::Deflate(decoder) => decoder.flush(),\n        }\n    }\n}\n\
+          pub struct Dec {\n    inner: Option<Writer>,\n    list: Vec<Writer>,\n}\n\
+          impl Dec {\n    fn poll(&mut self) {\n        for decoder in self.list.iter_mut() {\n            decoder.flush();\n        }\n    }\n\
+          \x20   fn take_it(&mut self) {\n        if let Some(mut w) = self.inner.take() {\n            w.flush();\n        }\n    }\n}\n\
+          fn main() {}\n",
+    );
+    let edges = edge_confidences(t);
+    assert_eq!(
+        confidence_of(&edges, "app::Content::feed", "app::Gz::flush"),
+        "high"
+    );
+    assert!(
+        !edges
+            .iter()
+            .any(|(s, d, _)| s == "app::Dec::poll" && d == "app::Gz::flush"),
+        "{edges:?}"
+    );
+    assert_eq!(
+        confidence_of(&edges, "app::Dec::take_it", "app::Writer::flush"),
+        "high"
+    );
+}

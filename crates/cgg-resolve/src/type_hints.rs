@@ -279,6 +279,11 @@ pub fn propagate_types(facts: &mut FileFacts) {
 pub fn field_index(all_facts: &[FileFacts]) -> HashMap<String, HashMap<String, String>> {
     let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
     for facts in all_facts {
+        // Rust records enum variant payloads here, read only by
+        // `settle_rust_variant_bindings`.
+        if facts.language == "rust" {
+            continue;
+        }
         for ft in &facts.field_types {
             out.entry(ft.owner.clone())
                 .or_default()
@@ -287,6 +292,66 @@ pub fn field_index(all_facts: &[FileFacts]) -> HashMap<String, HashMap<String, S
         }
     }
     out
+}
+
+/// A Rust pattern binding through a workspace enum's variant
+/// (`Span::Status(st)`, `Cmd::Run { opts }`), recorded by the plugin as
+/// [`cgg_core::ARG_VAR_PREFIX`]`Variant:Enum::Variant#field`, takes the
+/// payload type that variant declares. Variants are matched by enum and
+/// variant name, as written; when declarations of that name in the run
+/// disagree on the field's type, or none declares it, the binding is left
+/// untyped. Run once, before type propagation.
+pub fn settle_rust_variant_bindings(all_facts: &mut [FileFacts]) {
+    const MARK: &str = "Variant:";
+    let pending = all_facts.iter().any(|f| {
+        f.language == "rust"
+            && f.local_types.iter().any(|lt| {
+                lt.type_name
+                    .strip_prefix(cgg_core::ARG_VAR_PREFIX)
+                    .is_some_and(|t| t.starts_with(MARK))
+            })
+    });
+    if !pending {
+        return;
+    }
+    // (`Enum::Variant`, field) -> its type, or `None` once two disagree.
+    let mut payloads: HashMap<(String, String), Option<String>> = HashMap::new();
+    for f in all_facts.iter().filter(|f| f.language == "rust") {
+        for ft in &f.field_types {
+            payloads
+                .entry((ft.owner.clone(), ft.field.clone()))
+                .and_modify(|t| {
+                    if t.as_deref() != Some(ft.type_name.as_str()) {
+                        *t = None;
+                    }
+                })
+                .or_insert_with(|| Some(ft.type_name.clone()));
+        }
+    }
+    for f in all_facts.iter_mut().filter(|f| f.language == "rust") {
+        let mut bound: Vec<(String, u32)> = Vec::new();
+        f.local_types.retain_mut(|lt| {
+            let Some(rest) = lt
+                .type_name
+                .strip_prefix(cgg_core::ARG_VAR_PREFIX)
+                .and_then(|t| t.strip_prefix(MARK))
+            else {
+                return true;
+            };
+            let Some((owner, field)) = rest.rsplit_once('#') else {
+                return false;
+            };
+            match payloads.get(&(owner.to_string(), field.to_string())) {
+                Some(Some(ty)) => {
+                    lt.type_name = ty.clone();
+                    bound.push((lt.var_name.clone(), lt.scope_byte));
+                    true
+                }
+                _ => false,
+            }
+        });
+        f.rust_pattern_locals.extend(bound);
+    }
 }
 
 /// `const f = obj.load; f()`: in the languages `cgg_lang::member_aliases`
@@ -888,6 +953,11 @@ pub fn propagate_types_with_fields(
     // records one. Travels with the rewrite so a same-named class in
     // another module can be ruled out by where its file sits.
     let mut local_module_map: HashMap<&str, &str> = HashMap::new();
+    let rust_patterns: std::collections::HashSet<(&str, u32)> = facts
+        .rust_pattern_locals
+        .iter()
+        .map(|(n, b)| (n.as_str(), *b))
+        .collect();
     for lt in &facts.local_types {
         // A TypeScript class field (`this.repo`), recorded per method of
         // its class by the plugin: read like a Python `self.` field.
@@ -918,10 +988,14 @@ pub fn propagate_types_with_fields(
             // `w := &jobs.Runner{}`) is typed only where its `:=` is in
             // scope. File-wide it would retype every `r` in the file —
             // the common short names repeat across functions.
-        } else if rust && cgg_core::rust_types::is_std_variant_payload(&lt.type_name) {
-            // A std enum variant's payload (`Component::Prefix(p)`) types
-            // `p` only where its pattern is in scope (`RustLets`); read
-            // file-wide it would retype another function's `p`.
+        } else if rust
+            && (cgg_core::rust_types::is_std_variant_payload(&lt.type_name)
+                || rust_patterns.contains(&(lt.var_name.as_str(), lt.scope_byte)))
+        {
+            // A std enum variant's payload (`Component::Prefix(p)`), a
+            // workspace variant's or an `Option`'s, types `p` only where
+            // its pattern is in scope (`RustLets`); read file-wide it
+            // would retype another function's `p`.
         } else {
             local_type_map.insert(lt.var_name.as_str(), lt.type_name.as_str());
             if !lt.type_module.is_empty() {
@@ -1297,6 +1371,19 @@ pub fn propagate_types_with_fields(
                 rewrites.push((i, ty));
             }
             continue;
+        }
+
+        // `self.cache.as_ref().unwrap().peek()`: what the field's
+        // `Option` holds (see `cgg_core::OPTION_PAYLOAD_SUFFIX`).
+        if rust
+            && let Some(base) = rust_option_payload_base(rh)
+            && let Some(enc) = enclosing_def(facts, &spans, rref.site_byte)
+        {
+            let key = format!("{base}{}", cgg_core::OPTION_PAYLOAD_SUFFIX);
+            if let Some(&ty) = self_field_map.get(&(enc.start_byte, key.as_str())) {
+                rewrites.push((i, ty.to_string()));
+                continue;
+            }
         }
 
         // A lock guard (`x.lock()`, `self.store.write().unwrap()`) derefs
@@ -2584,6 +2671,11 @@ fn collect_param_types(def: &DefRecord, lang: &str) -> Vec<(u32, String, String)
     // split on every comma read `Map<String, Handler> h` as a parameter
     // `Map<String` and a parameter `Handler> h`, typing `h` as one of its
     // own type arguments (FINDINGS A2).
+    let generics = if rust {
+        rust_fn_generic_bounds(sig)
+    } else {
+        Vec::new()
+    };
     for param in param_pieces(params_str, rust) {
         let param = param.trim();
         if param.is_empty() {
@@ -2597,6 +2689,12 @@ fn collect_param_types(def: &DefRecord, lang: &str) -> Vec<(u32, String, String)
             parse_colon_param(lang, param).map(|(n, t)| (n, t, false))
         };
         if let Some((name, ty, locked)) = colon {
+            // `b: &mut B` in `fn f<B: Backend>` (or `where B: Backend`)
+            // is read as its one trait bound, like `b: &mut impl Backend`.
+            let ty = match generics.iter().find(|(p, _)| p == ty) {
+                Some((_, Some(bound))) => bound.as_str(),
+                _ => ty,
+            };
             if locked {
                 out.push((
                     def.start_byte,
@@ -3398,6 +3496,101 @@ fn parse_colon_param_rust(param: &str) -> Option<(&str, &str, bool)> {
     Some((name, ty, locked))
 }
 
+/// `fn f<B: Backend, T>(…) -> R where T: Store + Send`: each of the
+/// function's own type parameters with its one non-marker trait bound
+/// (`None` with none or several), the `where` clause's bounds of a
+/// parameter joined to the list's. Bounds on anything else (`Self`, an
+/// `impl`'s parameters) are not read.
+fn rust_fn_generic_bounds(sig: &str) -> Vec<(String, Option<String>)> {
+    let bytes = sig.as_bytes();
+    let Some(fn_at) = sig
+        .match_indices("fn ")
+        .map(|(i, _)| i)
+        .find(|&i| i == 0 || bytes[i - 1] == b' ')
+    else {
+        return Vec::new();
+    };
+    let rest = &sig[fn_at + 3..];
+    let name_len = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let Some(after) = rest[name_len..].trim_start().strip_prefix('<') else {
+        return Vec::new();
+    };
+    let mut depth = 1i32;
+    let mut close = None;
+    for (i, c) in after.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if i > 0 && after.as_bytes()[i - 1] == b'-' => {}
+            '>' | ')' | ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return Vec::new();
+    };
+    let split = |src: &str| -> Vec<(String, String)> {
+        let mut parts = Vec::new();
+        let (mut d, mut start) = (0i32, 0usize);
+        let b = src.as_bytes();
+        for (i, c) in src.char_indices() {
+            match c {
+                '<' | '(' | '[' => d += 1,
+                '>' if i > 0 && b[i - 1] == b'-' => {}
+                '>' | ')' | ']' => d -= 1,
+                ',' if d == 0 => {
+                    parts.push(&src[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&src[start..]);
+        parts
+            .into_iter()
+            .filter_map(|p| {
+                let p = p.trim();
+                let (n, b) = p.split_once(':').unwrap_or((p, ""));
+                // `B: Backend`, never `B::Item: Clone` or `for<'a> …`.
+                (!n.trim().is_empty() && !b.starts_with(':'))
+                    .then(|| (n.trim().to_string(), b.trim().to_string()))
+            })
+            .collect()
+    };
+    let mut params = split(&after[..close]);
+    if let Some((_, clause)) = after[close..].split_once(" where ") {
+        for (n, b) in split(clause) {
+            if let Some(p) = params.iter_mut().find(|(p, _)| *p == n) {
+                if !b.is_empty() {
+                    p.1 = if p.1.is_empty() {
+                        b
+                    } else {
+                        format!("{} + {b}", p.1)
+                    };
+                }
+            }
+        }
+    }
+    let list: Vec<String> = params
+        .iter()
+        .map(|(n, b)| {
+            if b.is_empty() {
+                n.clone()
+            } else {
+                format!("{n}: {b}")
+            }
+        })
+        .collect();
+    cgg_lang::plugins::rust::rust_generic_bounds(&list.join(", "))
+}
+
 /// Rust: settle the pattern bindings the plugin recorded as
 /// [`cgg_core::ARG_VAR_PREFIX`]`Some:x` / `Ok:x` (`if let Some(m) = x`):
 /// `m` has the type `x`'s declared `Option<T>` / `Result<T, _>` holds —
@@ -3412,6 +3605,19 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
     {
         return;
     }
+    // What each `Option<T>` field of a method's struct holds, keyed by
+    // the method's start (`self.cache#some` -> `Cache`; see
+    // [`cgg_core::OPTION_PAYLOAD_SUFFIX`]).
+    let payloads: HashMap<(u32, &str), &str> = facts
+        .local_types
+        .iter()
+        .filter_map(|lt| {
+            let field = lt.var_name.strip_suffix(cgg_core::OPTION_PAYLOAD_SUFFIX)?;
+            field
+                .starts_with("self.")
+                .then_some(((lt.scope_byte, field), lt.type_name.as_str()))
+        })
+        .collect();
     let mut settled: Vec<Option<String>> = Vec::with_capacity(facts.local_types.len());
     for (i, lt) in facts.local_types.iter().enumerate() {
         let Some((wrapper, src)) = lt
@@ -3443,6 +3649,16 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
                     .map(|o| format!("{wrapper}<{}>", o.type_name))
             });
         let inner = declared.and_then(|t| unwrap_option_like(&t, wrapper));
+        // `if let Some(c) = &self.cache`, `let c = self.cache.as_mut()
+        // .unwrap()`: the field's `Option` payload, in a method of the
+        // struct declaring it.
+        let inner = inner.or_else(|| {
+            if !src.starts_with("self.") || wrapper == "Ok" {
+                return None;
+            }
+            let d = enclosing?;
+            payloads.get(&(d.start_byte, src)).map(|t| t.to_string())
+        });
         let ty = inner.and_then(|t| {
             let param = format!("x: {t}");
             parse_colon_param_rust(&param).map(|(_, ty, _)| ty.to_string())
@@ -3457,6 +3673,16 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
         match s {
             None => keep.push(lt),
             Some(ty) if !ty.is_empty() => {
+                // `Some:`/`Ok:` mark a pattern; `Unwrap:` a `let`.
+                let pattern = lt
+                    .type_name
+                    .strip_prefix(cgg_core::ARG_VAR_PREFIX)
+                    .is_some_and(|r| !r.starts_with("Unwrap:"));
+                if pattern {
+                    facts
+                        .rust_pattern_locals
+                        .push((lt.var_name.clone(), lt.scope_byte));
+                }
                 lt.type_name = ty;
                 keep.push(lt);
             }
@@ -3466,19 +3692,22 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
     facts.local_types = keep;
 }
 
-/// `Option<&T>` (for `Some`) / `Result<T, E>` (for `Ok`), references
-/// first stripped: the `T`. `None` for any other shape.
+/// `Option<&T>` (for `Some`) / `Result<T, E>` (for `Ok`), either (for
+/// `Unwrap`, an `.unwrap()`/`.expect(..)`), references first stripped:
+/// the `T`. `None` for any other shape.
 fn unwrap_option_like(ty: &str, wrapper: &str) -> Option<String> {
     let ty = ty.trim().trim_start_matches('&').trim_start();
     let ty = ty.strip_prefix("mut ").unwrap_or(ty).trim_start();
-    let want = match wrapper {
-        "Some" => "Option",
-        "Ok" => "Result",
+    let wants: &[&str] = match wrapper {
+        "Some" => &["Option"],
+        "Ok" => &["Result"],
+        "Unwrap" => &["Option", "Result"],
         _ => return None,
     };
     let open = ty.find('<')?;
     let head = ty[..open].trim();
-    if head.rsplit("::").next() != Some(want) || !ty.ends_with('>') {
+    let head = head.rsplit("::").next().unwrap_or(head);
+    if !wants.contains(&head) || !ty.ends_with('>') {
         return None;
     }
     let args = &ty[open + 1..ty.len() - 1];
@@ -3522,6 +3751,37 @@ fn compact_rust_type(ty: &str) -> String {
         }
     }
     out.replace("&mut", "&")
+}
+
+/// `self.cache.unwrap()`, `self.cache.as_ref().unwrap()`,
+/// `self.cache.as_mut().expect("…")` -> the `self.<field>` whose `Option`
+/// payload the value is. `None` for anything else.
+fn rust_option_payload_base(rh: &str) -> Option<&str> {
+    let mut rh = if let Some(stripped) = rh.strip_suffix(".unwrap()") {
+        stripped
+    } else if let Some(idx) = rh.rfind(".expect(")
+        && rh.ends_with(')')
+    {
+        &rh[..idx]
+    } else {
+        return None;
+    };
+    for adapter in [
+        ".as_ref()",
+        ".as_mut()",
+        ".as_deref()",
+        ".as_deref_mut()",
+        ".take()",
+        ".clone()",
+    ] {
+        if let Some(stripped) = rh.strip_suffix(adapter) {
+            rh = stripped;
+            break;
+        }
+    }
+    let field = rh.strip_prefix("self.")?;
+    (!field.is_empty() && field.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then_some(rh)
 }
 
 /// `x.lock()`, `self.inner.write().unwrap()`, `cell.borrow_mut()` -> the
@@ -6770,6 +7030,71 @@ mod tests {
         let mut facts = mk_facts(defs, refs);
         propagate_types(&mut facts);
         assert_eq!(facts.references[0].receiver_hint, "self");
+    }
+
+    /// A Rust function's own type parameters with their one real bound,
+    /// from the parameter list and the `where` clause together.
+    #[test]
+    fn rust_function_generic_bounds_join_the_where_clause() {
+        let b = |sig: &str| rust_fn_generic_bounds(sig);
+        assert_eq!(
+            b(
+                "pub async fn f<B: Backend + Send, T>(b: &mut B, t: T) -> bool where T: Store"
+            ),
+            vec![
+                ("B".to_string(), Some("Backend".to_string())),
+                ("T".to_string(), Some("Store".to_string())),
+            ]
+        );
+        // Two real bounds, a projection bound and a `Self` bound read as
+        // none; a function with no list has none.
+        assert_eq!(
+            b("fn g<B: Backend>(b: B) where B: Audit, B::Item: Clone, Self: Sized"),
+            vec![("B".to_string(), None)]
+        );
+        assert_eq!(
+            b("fn h<F: Fn(u32) -> u32, 'a, const N: usize>(f: F)"),
+            vec![("F".to_string(), Some("Fn".to_string()))]
+        );
+        assert!(b("fn plain(x: u32)").is_empty());
+    }
+
+    /// A Rust variant binding takes the payload type its variant
+    /// declares, and stays untyped when two enums of that name disagree
+    /// on it, or none declares the field.
+    #[test]
+    fn rust_variant_bindings_settle_from_declared_payloads() {
+        let payload = |owner: &str, field: &str, ty: &str| cgg_core::FieldType {
+            owner: owner.into(),
+            field: field.into(),
+            type_name: ty.into(),
+        };
+        let binding = |var: &str, mark: &str| LocalType {
+            var_name: var.into(),
+            type_name: format!("{}Variant:{mark}", cgg_core::ARG_VAR_PREFIX),
+            scope_byte: 0,
+            type_module: String::new(),
+        };
+        let mut a = FileFacts::new(FileId::new(0), PathBuf::from("/t/a.rs"), "rust");
+        a.field_types = vec![
+            payload("Span::Status", "0", "Status"),
+            payload("Cmd::Run", "opts", "Opts"),
+        ];
+        let mut b = FileFacts::new(FileId::new(1), PathBuf::from("/t/b.rs"), "rust");
+        b.field_types = vec![payload("Cmd::Run", "opts", "Settings")];
+        b.local_types = vec![
+            binding("st", "Span::Status#0"),
+            binding("o", "Cmd::Run#opts"),
+            binding("x", "Span::Status#1"),
+        ];
+        let mut all = vec![a, b];
+        settle_rust_variant_bindings(&mut all);
+        let got: Vec<(&str, &str)> = all[1]
+            .local_types
+            .iter()
+            .map(|l| (l.var_name.as_str(), l.type_name.as_str()))
+            .collect();
+        assert_eq!(got, vec![("st", "Status")]);
     }
 
     // F10, annotation side: `parse_colon_param` cut at the first `<`, so
