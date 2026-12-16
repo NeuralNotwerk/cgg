@@ -3562,11 +3562,14 @@ pub fn resolve(
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
                     _ if untyped_fallback => Confidence::Medium,
-                    // C family: a definition found by name alone, with no
-                    // declaration in the include closure to anchor it.
-                    _ if by_name && cgg_core::same_family(&lang, "c") => {
-                        Confidence::Medium
-                    }
+                    // A definition found by name alone (step 1d), with
+                    // nothing anchoring it: in the C family no declaration
+                    // in the include closure; elsewhere, when the name is
+                    // one the file imports, the import named something
+                    // the lookup did not find (`from pkg import config`
+                    // with no `config` in `pkg`), so it vouches for
+                    // nothing found under the name elsewhere.
+                    _ if by_name => Confidence::Medium,
                     // Looked up by its exact name in the one module the
                     // call is written through, or bound by structure alone
                     // (`CertainCtx`) — through a receiver whose type is
@@ -3642,11 +3645,7 @@ pub fn resolve(
                     _ if confidence == Confidence::High => None,
                     _ if guessed => Some(Uncertainty::NameOnly),
                     _ if untyped_fallback => Some(Uncertainty::GuessedType),
-                    Some(cids)
-                        if cids.len() == 1
-                            && by_name
-                            && cgg_core::same_family(&lang, "c") =>
-                    {
+                    Some(cids) if cids.len() == 1 && by_name => {
                         Some(Uncertainty::NameOnly)
                     }
                     Some(cids)
@@ -6263,9 +6262,30 @@ fn bare_call_reaches(
         CallableKind::Method | CallableKind::Destructor | CallableKind::Property
     ) || (lang == "rust" && rust_type_owned(&c.qualified_name));
     match lang {
-        "python" | "rust" | "javascript" | "typescript" | "php" | "fsharp" | "lua" => {
-            !member
-        }
+        "python" | "rust" | "javascript" | "typescript" | "php" | "fsharp" | "lua"
+        | "powershell" => !member,
+        // Zig: a bare name is a declaration of a container lexically
+        // around the call, in the calling file; another file's function
+        // is reached only through an `@import` (`intra_file` judged the
+        // calling file's own).
+        "zig" => via_import,
+        // Fortran: a module procedure is named bare inside its module
+        // (and the procedures it contains), or where the module is
+        // `use`d.
+        "fortran" => match crate::names::split_last_segment(&c.qualified_name) {
+            None => true,
+            Some((owner, _)) => {
+                via_import
+                    || caller_qn.is_some_and(|q| {
+                        q.len() > owner.len()
+                            && q[..owner.len()].eq_ignore_ascii_case(owner)
+                            && q[owner.len()..].starts_with("::")
+                    })
+                    || unqualified_prefixes
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(owner))
+            }
+        },
         // Dart: a bare call is a library-level function, or (implicit
         // `this`) a member of the calling class or a type it inherits —
         // never a method of an unrelated class. Ruby the same: a bare
@@ -6301,13 +6321,14 @@ fn bare_call_reaches(
             caller_qn.and_then(module).as_deref() == Some(target.as_str())
                 || unqualified_prefixes.contains(&target)
         }
-        "java" | "csharp" | "scala" => {
+        "java" | "csharp" | "scala" | "apex" | "swift" | "cpp" | "objc" | "solidity"
+        | "ql" => {
             // Scala records every `def` as a function; a member is one
             // with an owner in its qualified name (`Owner::m`).
             let member = if lang == "scala" {
                 c.qualified_name.contains("::")
             } else {
-                member
+                member && !c.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR)
             };
             if !member {
                 // Scala 2 has no top-level `def`: one with no owner is a
@@ -8346,6 +8367,21 @@ fn try_resolve_ref(
         // Kotlin/Java `import com.example.Foo` + `Foo()` constructor
         // and `import com.example.helper` + `helper()` top-level fn.
         if let Some(target) = module_aliases.get(&r.name) {
+            // Zig `const config = @import("config.zig");` then `config()`:
+            // the name is the file's container type, which is not
+            // callable. No function of another file is what it calls; a
+            // file outside the tree is a dependency's.
+            if lang == "zig"
+                && let Some(stem) = target.strip_suffix(".zig")
+            {
+                let base = stem.rsplit('/').next().unwrap_or(stem);
+                if zig_packages.contains(base) {
+                    *refused_module = Some(target.clone());
+                } else {
+                    *external_out = Some(target.clone());
+                }
+                return None;
+            }
             // Try target.name (the full path IS the callable)
             if let Some(cid) = lookup_with_reexports(lang, target, by_qn, reexports) {
                 // The import names the callable's full path; copies of it
@@ -8656,6 +8692,33 @@ fn try_resolve_ref(
             || !direct_imports.is_empty()
             || !module_aliases.is_empty()
             || !unqualified_prefixes.is_empty();
+        // Rust `use crate::config;` naming a module (or a type) of the
+        // workspace, then `config()`: the value namespace holds no
+        // `crate::config` function (step 1 would have found it), so the
+        // call names nothing in the tree, never another module's
+        // `config`.
+        if lang == "rust"
+            && let Some(paths) = direct_imports.get(&r.name)
+            && !paths.is_empty()
+        {
+            let crate_root = caller_qn.and_then(|q| q.split("::").next());
+            let as_module = |p: &str| -> Option<String> {
+                let p = match (crate_root, p.strip_prefix("crate::")) {
+                    (Some(root), Some(rest)) => format!("{root}::{rest}"),
+                    _ => p.to_string(),
+                };
+                rust_path_heads.module_paths.contains(&p).then_some(p)
+            };
+            if let Some(first) = paths
+                .iter()
+                .map(|p| as_module(p))
+                .collect::<Option<Vec<String>>>()
+                .and_then(|v| v.into_iter().next())
+            {
+                *refused_module = Some(first);
+                return None;
+            }
+        }
         if has_imports && !r.paren_less {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));

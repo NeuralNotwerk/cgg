@@ -1817,7 +1817,39 @@ impl FileModules {
         rh: &str,
     ) -> Option<Scoped> {
         if rh.is_empty() {
-            return None;
+            // `local config = require("config")` then `config()`: the
+            // value the module returns. A module file of the tree returns
+            // its own function or nothing callable; a global `config` of
+            // another file is never it. A dependency's module is the
+            // dependency's.
+            if r.dot_call || self.own_defs.contains(r.name.as_str()) {
+                return None;
+            }
+            let module = self.lua.get(r.name.as_str())?;
+            let files = ix.lua_files(module);
+            if files.is_empty() {
+                return Some(Scoped::External(module.clone()));
+            }
+            let mut ids: Vec<CallableId> = files
+                .iter()
+                .flat_map(|f| {
+                    ix.by_file_simple
+                        .get(&(*f, r.name.as_str()))
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                })
+                .filter(|id| ix.qn_of.get(id).is_some_and(|qn| *qn == r.name))
+                .collect();
+            ids.sort();
+            ids.dedup();
+            return Some(match ids.len() {
+                0 => Scoped::Refused(module.clone()),
+                _ => Scoped::Bound {
+                    cids: ids,
+                    certain: false,
+                },
+            });
         }
         let head = leading_ident(rh);
         let module = self.lua.get(head)?;
@@ -2073,13 +2105,24 @@ impl FileModules {
             let path = self.py.get(r.name.as_str())?;
             let mut segs: Vec<String> = path.split('.').map(str::to_string).collect();
             let orig = segs.pop()?;
-            return ix
+            if let Some(cids) = ix
                 .py_path_lookup(file, &segs, &orig, 0, &mut seen)
                 .filter(|ids| !ids.is_empty())
-                .map(|cids| Scoped::Bound {
+            {
+                return Some(Scoped::Bound {
                     cids,
                     certain: true,
                 });
+            }
+            // The name is a module of the tree (`from pkg import config`
+            // with a `pkg/config.py`, `import pkg.config as config`) that
+            // its package does not re-bind: `config()` calls a module
+            // object, which defines no function to bind it to — never a
+            // same-named function of another file.
+            let abs: Vec<String> = path.split('.').map(str::to_string).collect();
+            let is_module = ix.py_split(file, &abs).is_some_and(|(_, k)| k == abs.len())
+                && !ix.py_package_binds(&abs);
+            return is_module.then(|| Scoped::Refused(path.clone()));
         }
         let head = leading_ident(rh);
         let bound = self.py.get(head)?;

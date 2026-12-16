@@ -54,6 +54,337 @@ fn bare_call_is_never_a_method(language: &str) -> bool {
     )
 }
 
+/// How far a bare call (no receiver) reaches into the members of the types
+/// or modules declared in its own file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MemberScope {
+    /// The calling type, the types and modules enclosing it, the types
+    /// they inherit, and (by dispatch) the overrides below them: Java,
+    /// Apex, C#, Scala, Swift, Dart, C++, Objective-C, Solidity, QL and
+    /// Fortran (a module procedure, its host module or a `use`d one).
+    Lexical,
+    /// The calling type or module itself and what it inherits or mixes
+    /// in; nesting gives no access (Ruby: method lookup is not lexical;
+    /// Elixir: a nested module does not see its parent's functions).
+    Own,
+    /// As `Lexical`, but a lambda with receiver (Kotlin's `with(x) { … }`,
+    /// any `T.() -> R` parameter) or a closure delegate (Groovy) can
+    /// supply another receiver: a member outside that scope is kept, at
+    /// `medium`.
+    Delegating,
+    /// Never a member: F# and PowerShell members need a self identifier
+    /// or their type (`this.M()`, `$this.M()`, `[T]::M()`).
+    Never,
+    /// Zig: qualified names carry no container, so the container is read
+    /// from `FileFacts::type_spans`. A declaration of a container is in
+    /// scope by bare name only inside it.
+    Span,
+}
+
+fn member_scope(language: &str) -> Option<MemberScope> {
+    Some(match language {
+        "java" | "apex" | "csharp" | "scala" | "swift" | "dart" | "cpp" | "objc"
+        | "solidity" | "ql" | "fortran" => MemberScope::Lexical,
+        "ruby" | "elixir" => MemberScope::Own,
+        "kotlin" | "groovy" => MemberScope::Delegating,
+        "fsharp" | "powershell" => MemberScope::Never,
+        "zig" => MemberScope::Span,
+        _ => return None,
+    })
+}
+
+/// Import-record kinds that describe the file itself (its package,
+/// module or library, what it exports) rather than an import.
+const DECLARATION_RECORD_KINDS: &[&str] = &[
+    "package",
+    "package-root",
+    "package-path",
+    "package-name",
+    "package-export",
+    "scala-package",
+    "elixir-module",
+    "perl-package",
+    "zig-module",
+    "crate-root",
+    "library",
+    "local-export",
+    "re-export",
+    "pub-use",
+    "__all__",
+    "view",
+    "mvc-view",
+    "throw",
+    "advice",
+    "anon",
+];
+
+/// A type's or module's name as the file's bases name it: the last path
+/// segment, without type or constructor arguments.
+fn bare_type_name(t: &str) -> &str {
+    let t = t.split(['<', '[', '(']).next().unwrap_or(t).trim();
+    t.rsplit(['.', ':', '\\']).next().unwrap_or(t).trim()
+}
+
+/// The callers a bare call is written in: the enclosing definition and
+/// the definitions around it (a closure minted inside a method, a local
+/// function), innermost first.
+fn caller_chain<'d>(
+    defs: &'d [DefRecord],
+    nesting: &Nesting,
+    enclosing: Option<usize>,
+) -> Vec<&'d DefRecord> {
+    let mut out = Vec::new();
+    let mut cur = enclosing;
+    while let Some(i) = cur {
+        if defs[i]
+            .attributes
+            .iter()
+            .any(|a| a == cgg_core::MODULE_SCOPE_ATTR)
+        {
+            break;
+        }
+        out.push(&defs[i]);
+        cur = nesting.parent[i];
+    }
+    out
+}
+
+/// What one file says about which members a bare call can reach: each
+/// type's bases (class records and the bases its members carry) and the
+/// names its imports write.
+struct MemberReach {
+    bases: std::collections::HashMap<String, Vec<String>>,
+    import_segments: std::collections::HashSet<String>,
+}
+
+impl MemberReach {
+    fn build(facts: &FileFacts) -> Self {
+        let mut bases: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let mut push = |owner: &str, b: &str| {
+            let b = bare_type_name(b);
+            if b.is_empty() {
+                return;
+            }
+            let slot = bases.entry(bare_type_name(owner).to_string()).or_default();
+            if !slot.iter().any(|x| x == b) {
+                slot.push(b.to_string());
+            }
+        };
+        for c in &facts.classes {
+            for b in &c.base_types {
+                push(&c.class_qn, b);
+            }
+        }
+        for d in &facts.definitions {
+            if d.base_types.is_empty() {
+                continue;
+            }
+            if let Some((owner, _)) = crate::names::split_last_segment(&d.qualified_name)
+            {
+                for b in &d.base_types {
+                    push(owner, b);
+                }
+            }
+        }
+        let fold = facts.language == "fortran";
+        let mut import_segments = std::collections::HashSet::new();
+        for imp in &facts.imports {
+            // Records of what the file itself declares or exports, not
+            // of names it brings into scope.
+            if DECLARATION_RECORD_KINDS.contains(&imp.kind.as_str()) {
+                continue;
+            }
+            for seg in imp
+                .path
+                .split(['.', ':', '/', '\\', ' ', ',', '{', '}', '*'])
+                .chain(std::iter::once(imp.alias.as_str()))
+            {
+                let seg = seg.trim();
+                if !seg.is_empty() {
+                    import_segments.insert(if fold {
+                        seg.to_ascii_lowercase()
+                    } else {
+                        seg.to_string()
+                    });
+                }
+            }
+        }
+        MemberReach {
+            bases,
+            import_segments,
+        }
+    }
+
+    /// The types reached from `start` through at least one recorded base
+    /// (depth 8).
+    fn ancestors(&self, start: &[&str]) -> std::collections::HashSet<String> {
+        let mut seen: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut reached: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut frontier: Vec<String> = start.iter().map(|s| s.to_string()).collect();
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            for t in std::mem::take(&mut frontier) {
+                if !seen.insert(t.clone()) {
+                    continue;
+                }
+                if let Some(bs) = self.bases.get(&t) {
+                    for b in bs {
+                        reached.insert(b.clone());
+                        next.push(b.clone());
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        reached
+    }
+
+    /// Whether a bare call at `site`, written in `callers` (innermost
+    /// first), can name `d` unqualified. Anything that is not a member of
+    /// a type or module (a free function, a constructor, which a
+    /// construction names by its class) is not judged here.
+    fn in_scope(
+        &self,
+        scope: MemberScope,
+        facts: &FileFacts,
+        callers: &[&DefRecord],
+        d: &DefRecord,
+        site: u32,
+    ) -> bool {
+        if d.variant == DefVariant::Constructor {
+            return true;
+        }
+        if scope == MemberScope::Span {
+            // The innermost container holding the declaration must hold
+            // the call too.
+            let container = facts
+                .type_spans
+                .iter()
+                .filter(|t| t.start_byte <= d.start_byte && d.end_byte <= t.end_byte)
+                .min_by_key(|t| t.end_byte - t.start_byte);
+            return container.is_none_or(|t| t.start_byte <= site && site < t.end_byte);
+        }
+        // A definition nested in the calling one is in its lexical scope,
+        // whatever its qualified name says.
+        if callers
+            .iter()
+            .any(|c| c.start_byte <= d.start_byte && d.end_byte <= c.end_byte)
+        {
+            return true;
+        }
+        // Scala, Elixir and Fortran record a member as a function with an
+        // owner in its qualified name; elsewhere the variant says.
+        let owner_named =
+            matches!(facts.language.as_str(), "scala" | "elixir" | "fortran");
+        let member = if owner_named {
+            crate::names::split_last_segment(&d.qualified_name).is_some()
+        } else {
+            (is_method_variant(d.variant) || is_async_method(d))
+                && !d.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR)
+        };
+        if !member {
+            return true;
+        }
+        if scope == MemberScope::Never {
+            return false;
+        }
+        // Outside every definition (a module or class body under
+        // `--module-scope-calls`): which type or module the call is
+        // written in is not known from the qualified names; not judged.
+        if callers.is_empty() {
+            return true;
+        }
+        let Some((owner_path, _)) = crate::names::split_last_segment(&d.qualified_name)
+        else {
+            return true;
+        };
+        // A Kotlin companion object's members are its class's.
+        let owner_path = if facts.language == "kotlin" {
+            owner_path.strip_suffix(".Companion").unwrap_or(owner_path)
+        } else {
+            owner_path
+        };
+        let strip_anon = |s: &str| -> String {
+            if facts.language == "cpp" {
+                without_anonymous(s)
+            } else {
+                s.to_string()
+            }
+        };
+        let owner_path = strip_anon(owner_path);
+        let owner = bare_type_name(&owner_path).to_string();
+        // The owner paths of the calling definitions: the type each one is
+        // a member of and every type or module enclosing that.
+        let mut own_paths: Vec<String> = Vec::new();
+        let mut enclosing: Vec<String> = Vec::new();
+        for c in callers {
+            let qn = strip_anon(&c.qualified_name);
+            if let Some((p, _)) = crate::names::split_last_segment(&qn) {
+                own_paths.push(p.to_string());
+            }
+            let mut cut = qn.as_str();
+            while let Some((prefix, _)) = crate::names::split_last_segment(cut) {
+                let o = bare_type_name(prefix);
+                if !o.is_empty() && !enclosing.iter().any(|e| e == o) {
+                    enclosing.push(o.to_string());
+                }
+                cut = prefix;
+            }
+            // The bases a definition's own record names: a Java anonymous
+            // class body's base, an extension's conformances.
+            for b in &c.base_types {
+                let b = bare_type_name(b);
+                if !b.is_empty() && !enclosing.iter().any(|e| e == b) {
+                    enclosing.push(b.to_string());
+                }
+            }
+        }
+        let reached = match scope {
+            MemberScope::Own => {
+                own_paths.contains(&owner_path) || {
+                    let own: Vec<&str> =
+                        own_paths.iter().map(|p| bare_type_name(p)).collect();
+                    self.ancestors(&own).contains(&owner)
+                }
+            }
+            _ => {
+                own_paths.iter().any(|p| {
+                    *p == owner_path
+                        || p.strip_prefix(owner_path.as_str())
+                            .is_some_and(|r| r.starts_with('.') || r.starts_with(':'))
+                }) || {
+                    let enc: Vec<&str> = enclosing.iter().map(String::as_str).collect();
+                    // Inherited by the calling type or one enclosing it,
+                    // or (by dispatch) an override below it.
+                    self.ancestors(&enc).contains(&owner)
+                        || self
+                            .ancestors(&[owner.as_str()])
+                            .iter()
+                            .any(|a| enclosing.contains(a))
+                }
+            }
+        };
+        if reached {
+            return true;
+        }
+        // Brought into scope by an import the file writes (`using static
+        // A.Other;`, `import static p.Other.helper;`, `import Other`,
+        // `use other`, `import Obj._`).
+        let key = if facts.language == "fortran" {
+            owner.to_ascii_lowercase()
+        } else {
+            owner.clone()
+        };
+        self.import_segments.contains(&key)
+    }
+}
+
 /// How a file's definitions nest, computed once per file: each
 /// definition's innermost strictly-enclosing definition (an identical
 /// span — an overload, a re-declaration — does not enclose).
@@ -258,6 +589,8 @@ pub fn link_file_with_cap(
     for v in calls_named.values_mut() {
         v.sort_unstable();
     }
+    // Built on the first bare call that needs it.
+    let mut member_reach: Option<MemberReach> = None;
     let calls_between = |name: &str, from: u32, to: u32| -> bool {
         calls_named.get(name).is_some_and(|v| {
             let i = v.partition_point(|&b| b < from);
@@ -462,6 +795,44 @@ pub fn link_file_with_cap(
             candidates
                 .retain(|(_, d)| !is_method_variant(d.variant) && !is_async_method(d));
             methods_out_of_scope = (before - candidates.len()) as u32;
+        }
+
+        // A bare call reaches the members of the calling type, the types
+        // enclosing it, the types they inherit and (by dispatch) the
+        // overrides below them, never a member of an unrelated type of
+        // the same file: `Helper()` in `Svc.Run` is not `Other.Helper`.
+        // A member the file's own structure does not show in scope is
+        // left to cross-file, which judges it with every file's bases;
+        // where a lambda with receiver or a closure delegate can supply
+        // the receiver (Kotlin, Groovy) it is kept, but never `high`.
+        let mut member_doubt = false;
+        if rref.receiver_hint.is_empty()
+            && !rref.dot_call
+            && let Some(scope) = member_scope(&facts.language)
+            && !candidates.is_empty()
+        {
+            let reach = member_reach.get_or_insert_with(|| MemberReach::build(facts));
+            let callers = caller_chain(&facts.definitions, &nesting, enclosing);
+            let before = candidates.len();
+            let mut doubt = false;
+            candidates.retain(|(i, d)| {
+                // A definition nested in another is a local function, which
+                // the lexical scoping below judges (a Kotlin primary
+                // constructor spans its class: no function holds members).
+                if nesting.parent[*i as usize].is_some_and(|p| {
+                    facts.definitions[p].variant != DefVariant::Constructor
+                }) || reach.in_scope(scope, facts, &callers, d, rref.site_byte)
+                {
+                    return true;
+                }
+                if scope == MemberScope::Delegating {
+                    doubt = true;
+                    return true;
+                }
+                false
+            });
+            member_doubt = doubt;
+            methods_out_of_scope += (before - candidates.len()) as u32;
         }
 
         // Perl resolves a bare sub name in the calling package only:
@@ -896,11 +1267,12 @@ pub fn link_file_with_cap(
                 // One candidate is certain only through a receiver whose
                 // type is known rather than guessed (`weak_receiver_type`,
                 // as cross-file requires) and a name that is in scope.
-                let confidence = if rref.weak_receiver_type || lexically_hidden {
-                    Confidence::Medium
-                } else {
-                    Confidence::High
-                };
+                let confidence =
+                    if rref.weak_receiver_type || lexically_hidden || member_doubt {
+                        Confidence::Medium
+                    } else {
+                        Confidence::High
+                    };
                 out.edges.push(CallEdge {
                     src: src_id,
                     dst: dst_id,
@@ -912,7 +1284,7 @@ pub fn link_file_with_cap(
                     weight: 1,
                     uncertain: if rref.weak_receiver_type {
                         Some(Uncertainty::GuessedType)
-                    } else if lexically_hidden {
+                    } else if lexically_hidden || member_doubt {
                         Some(Uncertainty::OutOfScope)
                     } else {
                         None
@@ -2054,8 +2426,15 @@ mod tests {
     fn an_overload_set_binds_every_overload_at_medium() {
         // `matrix4::element(int, int)` and its `const` twin: one callee,
         // unknown overload. Dropping it as ambiguous lost every call.
+        // The caller is a member of `matrix4`, where a bare name reaches
+        // the class's members.
         let defs = vec![
-            mk_def("caller", "m::caller", DefVariant::FreeFunction, (0, 50)),
+            mk_def(
+                "caller",
+                "matrix4::caller",
+                DefVariant::InherentMethod,
+                (0, 50),
+            ),
             mk_def(
                 "element",
                 "matrix4::element",
@@ -2204,8 +2583,16 @@ mod tests {
         // both candidates are genuinely in scope and the ambiguity is
         // real. In Rust the same source resolves to neither — see
         // `a_bare_call_does_not_reach_a_method`.
+        // The caller's class includes both modules.
+        let mut caller = mk_def(
+            "caller",
+            "m::C::caller",
+            DefVariant::InherentMethod,
+            (0, 50),
+        );
+        caller.base_types = vec!["A".into(), "B".into()];
         let defs = vec![
-            mk_def("caller", "m::caller", DefVariant::FreeFunction, (0, 50)),
+            caller,
             mk_def("m", "m::A::m", DefVariant::InherentMethod, (50, 80)),
             mk_def("m", "m::B::m", DefVariant::InherentMethod, (80, 110)),
         ];
@@ -2316,6 +2703,125 @@ mod tests {
             out.unresolved[0].reason,
             UnresolvedReason::NotInScopeForBareCall { methods: 1 }
         );
+    }
+
+    /// A bare call in a member reaches the members of its own type, the
+    /// types enclosing it, its bases and imports — never those of an
+    /// unrelated type of the same file, which bound `high` before 0.18.2.
+    /// Kotlin and Groovy keep it (a lambda with receiver or a closure
+    /// delegate may supply the receiver), at medium.
+    #[test]
+    fn a_bare_call_reaches_only_members_in_scope() {
+        for (lang, sep, want) in [
+            ("java", ".", None),
+            ("csharp", ".", None),
+            ("swift", ".", None),
+            ("dart", "::", None),
+            ("cpp", "::", None),
+            ("ruby", "::", None),
+            ("solidity", ".", None),
+            ("ql", "::", None),
+            ("fsharp", ".", None),
+            ("powershell", ".", None),
+            ("kotlin", ".", Some(Confidence::Medium)),
+            ("groovy", ".", Some(Confidence::Medium)),
+        ] {
+            let q = |o: &str, n: &str| format!("{o}{sep}{n}");
+            let defs = vec![
+                mk_def(
+                    "helper",
+                    &q("Other", "helper"),
+                    DefVariant::InherentMethod,
+                    (0, 20),
+                ),
+                mk_def(
+                    "run",
+                    &q("Svc", "run"),
+                    DefVariant::InherentMethod,
+                    (30, 60),
+                ),
+            ];
+            let facts = facts_with_lang(lang, defs, vec![mk_ref("helper", 40)]);
+            let out = link_file(&facts, &mk_map(&facts));
+            let got = out.edges.first().map(|e| e.confidence);
+            assert_eq!(got, want, "{lang}: {:?}", out.edges);
+            if want.is_none() {
+                assert_eq!(
+                    out.unresolved[0].reason,
+                    UnresolvedReason::NotInScopeForBareCall { methods: 1 },
+                    "{lang}"
+                );
+            }
+            // Near miss: the caller's own type, an enclosing type and a
+            // base stay `high` (F# and PowerShell need `this`/`$this`).
+            if matches!(lang, "fsharp" | "powershell") {
+                continue;
+            }
+            let mut run = mk_def(
+                "run",
+                &q("Svc", "run"),
+                DefVariant::InherentMethod,
+                (30, 60),
+            );
+            run.base_types = vec!["Base".into()];
+            let inner = q(&q("Svc", "Inner"), "go");
+            let defs = vec![
+                mk_def("own", &q("Svc", "own"), DefVariant::InherentMethod, (0, 10)),
+                mk_def(
+                    "inh",
+                    &q("Base", "inh"),
+                    DefVariant::InherentMethod,
+                    (10, 20),
+                ),
+                run,
+                mk_def("go", &inner, DefVariant::InherentMethod, (70, 90)),
+            ];
+            let refs = vec![mk_ref("own", 40), mk_ref("inh", 45), mk_ref("own", 80)];
+            let facts = facts_with_lang(lang, defs, refs);
+            let out = link_file(&facts, &mk_map(&facts));
+            let got: Vec<(u32, u32, Confidence)> = out
+                .edges
+                .iter()
+                .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
+                .collect();
+            // Ruby method lookup is not lexical: `Svc::Inner#go` does not
+            // see `Svc#own`.
+            let mut expect = vec![(40, 0, Confidence::High), (45, 1, Confidence::High)];
+            if lang != "ruby" {
+                expect.push((80, 0, Confidence::High));
+            }
+            assert_eq!(got, expect, "{lang}");
+        }
+    }
+
+    /// Zig: a container's declaration is in scope by bare name only inside
+    /// that container.
+    #[test]
+    fn a_zig_bare_call_stays_in_its_container() {
+        let defs = vec![
+            mk_def("helper", "helper", DefVariant::FreeFunction, (10, 20)),
+            mk_def("run", "run", DefVariant::FreeFunction, (40, 60)),
+            mk_def("own", "own", DefVariant::FreeFunction, (65, 70)),
+        ];
+        let mut facts =
+            facts_with_lang("zig", defs, vec![mk_ref("helper", 50), mk_ref("own", 55)]);
+        let span = |name: &str, start: u32, end: u32| cgg_core::TypeSpan {
+            name: name.into(),
+            start_byte: start,
+            end_byte: end,
+            kind: String::new(),
+            bases: Vec::new(),
+            package: String::new(),
+            decls: Vec::new(),
+        };
+        facts.type_spans = vec![span("Other", 0, 30), span("Svc", 35, 80)];
+        let out = link_file(&facts, &mk_map(&facts));
+        let got: Vec<(u32, u32)> = out
+            .edges
+            .iter()
+            .map(|e| (e.site_byte, e.dst.as_u32()))
+            .collect();
+        assert_eq!(got, vec![(55, 2)]);
     }
 
     #[test]
