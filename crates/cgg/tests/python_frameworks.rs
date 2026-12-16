@@ -604,11 +604,10 @@ fn stdlib_http_socket_and_wsgi_servers_enter_their_handlers() {
     }
 }
 
-/// aiohttp's `app.router.add_route` and FastAPI/Starlette's `add_route`
-/// share a verb: in a file importing aiohttp it is aiohttp's alone, and
-/// in a FastAPI file FastAPI's alone.
+/// aiohttp, Falcon, FastAPI/Starlette and Robyn share `add_route`: in a
+/// project using all four, each file's route is its own framework's alone.
 #[test]
-fn aiohttp_and_fastapi_add_route_stay_with_their_own_files() {
+fn add_route_stays_with_the_framework_its_file_imports() {
     let (g, err) = run(&[
         (
             "aio.py",
@@ -624,10 +623,25 @@ fn aiohttp_and_fastapi_add_route_stay_with_their_own_files() {
              async def health(request):\n    return {}\n\n\
              app.add_route('/health', health)\n",
         ),
+        (
+            "fal.py",
+            "import falcon\n\n\
+             class Things:\n    def on_get(self, req, resp):\n        pass\n\n\
+             app = falcon.App()\n\
+             app.add_route('/things', Things())\n",
+        ),
+        (
+            "rob.py",
+            "from robyn import Robyn\n\n\
+             app = Robyn(__file__)\n\n\
+             async def h(request):\n    return ''\n\n\
+             app.add_route('GET', '/r', h)\n",
+        ),
     ]);
     let nodes = entry_nodes(&g);
     assert_entries(&err, "aiohttp", "network", 1);
     assert_entries(&err, "fastapi", "network", 1);
+    assert_entries(&err, "robyn", "network", 1);
     assert!(
         nodes
             .iter()
@@ -640,9 +654,19 @@ fn aiohttp_and_fastapi_add_route_stay_with_their_own_files() {
             .any(|n| n.contains("fastapi::add_route('/health')")),
         "{nodes:?}"
     );
+    assert!(
+        nodes.iter().any(|n| n.contains("robyn::add_route('/r')")),
+        "{nodes:?}"
+    );
     for wrong in [
         "fastapi::add_route('/mcp')",
+        "falcon::add_route('/mcp')",
+        "robyn::add_route('/mcp')",
         "aiohttp::add_route('/health')",
+        "falcon::add_route('/health')",
+        "robyn::add_route('/health')",
+        "falcon::add_route('/r')",
+        "fastapi::add_route('/r')",
     ] {
         assert!(
             !nodes.iter().any(|n| n.contains(wrong)),

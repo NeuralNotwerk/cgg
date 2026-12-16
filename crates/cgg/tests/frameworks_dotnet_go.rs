@@ -685,6 +685,43 @@ func main() {
         present: &["gorilla-mux::handlefunc('/')"],
         absent: &["net-http::handlefunc('/')"],
     },
+    // asynq's task mux spells `HandleFunc` too: its task type is no HTTP
+    // route.
+    Case {
+        name: "net-http-yields-to-asynq/go",
+        files: &[
+            (
+                "worker.go",
+                "package main
+import (
+	\"context\"
+	\"github.com/hibiken/asynq\"
+)
+func deliver(ctx context.Context, t *asynq.Task) error { return nil }
+func main() {
+	mux := asynq.NewServeMux()
+	mux.HandleFunc(\"email:deliver\", deliver)
+	srv := asynq.NewServer(asynq.RedisClientOpt{Addr: \":6379\"}, asynq.Config{})
+	srv.Run(mux)
+}
+",
+            ),
+            (
+                "web.go",
+                "package main
+import \"net/http\"
+func health(w http.ResponseWriter, r *http.Request) {}
+func serve() { http.HandleFunc(\"/health\", health) }
+",
+            ),
+        ],
+        coverage: "asynq (queue, 1 entry)",
+        present: &[
+            "asynq::handlefunc('email:deliver')",
+            "net-http::handlefunc('/health')",
+        ],
+        absent: &["net-http::handlefunc('email:deliver')"],
+    },
 ];
 
 #[test]

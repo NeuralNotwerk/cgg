@@ -3479,7 +3479,7 @@ fn node_core_servers_enter_their_listeners() {
 }
 
 /// koa-route's `app.use(route.get("/pets/:id", show))` is a Koa route;
-/// Express, which yields to it, does not take it, and an Express
+/// Express and restify, which yield to it, do not take it, and an Express
 /// `router.route("/x")` object's `.get(h)` is not one.
 #[test]
 fn koa_route_verbs_are_koa_routes() {
@@ -3506,8 +3506,31 @@ fn koa_route_verbs_are_koa_routes() {
          route.get(page);\n\
          module.exports = router;\n",
     );
+    // restify, used elsewhere in the project, takes neither them nor a
+    // koa-router route.
+    write(
+        tmp.path(),
+        "items.js",
+        "const Router = require('koa-router');\n\
+         const router = new Router();\n\
+         function items(ctx) { ctx.body = []; }\n\
+         router.get('/items', items);\n\
+         module.exports = router;\n",
+    );
+    write(
+        tmp.path(),
+        "api.js",
+        "const restify = require('restify');\n\
+         const server = restify.createServer();\n\
+         function ping(req, res, next) { res.send('pong'); next(); }\n\
+         server.get('/ping', ping);\n",
+    );
     let (g, err) = run(tmp.path(), &[]);
-    assert!(err.contains("koa (network, 2 entries)"), "{err}");
+    assert!(err.contains("koa (network, 3 entries)"), "{err}");
+    assert!(g.contains("koa::get('/items')"), "{g}");
+    assert!(g.contains("restify::get('/ping')"), "{g}");
+    assert!(!g.contains("restify::get('/pets/:id')"), "{g}");
+    assert!(!g.contains("restify::get('/items')"), "{g}");
     assert!(g.contains("koa::get('/pets/:id')"), "{g}");
     assert!(g.contains("koa::post('/pets')"), "{g}");
     assert!(!g.contains("express::get('/pets/:id')"), "{g}");

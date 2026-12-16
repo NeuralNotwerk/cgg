@@ -28892,29 +28892,39 @@ pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
 
 /// Imports that hand a file to another framework: a rule sharing verbs
 /// with it (`router.post("x", fn)`) does not match there unless the file
-/// carries the rule's own evidence too. Express yields to Koa; FastAPI and
-/// Starlette, whose `add_route` aiohttp's router shares, yield to aiohttp
-/// and aiohttp to them; `net/http`'s `Handle`/`HandleFunc` yield to the
-/// Go routers spelling the same verbs (see
+/// carries the rule's own evidence too. Express, restify and polka, which
+/// take a `router`/`route` receiver's verbs, yield to Koa; the Python
+/// frameworks sharing `add_route` (aiohttp, Falcon, FastAPI/Starlette,
+/// Robyn) yield to each other; `net/http`'s `Handle`/`HandleFunc` yield to the
+/// Go routers and task muxes spelling the same verbs (asynq's
+/// `mux.HandleFunc("email:deliver", h)` is no HTTP route; see
 /// [`yields_unless_through_own_import`]).
 pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
-        ("express", "javascript" | "typescript") => {
+        ("express" | "restify" | "polka", "javascript" | "typescript") => {
             &["koa", "koa-router", "@koa/router", "koa-route"]
         }
-        ("fastapi" | "starlette", "python") => &["aiohttp"],
-        ("aiohttp", "python") => &["fastapi", "starlette"],
+        // Python's `x.add_route(…)` family: each claims the verb through
+        // any receiver, so each yields to the others' files. FastAPI and
+        // Starlette, one stack, do not yield to each other.
+        ("fastapi" | "starlette", "python") => &["aiohttp", "falcon", "robyn"],
+        ("aiohttp", "python") => &["fastapi", "starlette", "falcon", "robyn"],
+        ("falcon", "python") => &["aiohttp", "fastapi", "starlette", "robyn"],
+        ("robyn", "python") => &["aiohttp", "fastapi", "starlette", "falcon"],
         ("net-http", "go") => &[
             "github.com/julienschmidt/httprouter",
             "github.com/go-chi/chi",
             "github.com/gorilla/mux",
+            "github.com/gin-gonic/gin",
+            "github.com/cloudwego/hertz",
+            "github.com/hibiken/asynq",
         ],
         _ => &[],
     }
 }
 
 /// Rules whose own evidence every file of the frameworks they yield to
-/// carries (an httprouter, chi or gorilla handler takes `net/http`
+/// may carry (an httprouter, chi or gorilla handler takes `net/http`
 /// types): in such a file a registration counts only when written
 /// through the rule's own import (`http.Handle`), never through a router
 /// variable (`router.Handle("GET", "/x", h)`).
