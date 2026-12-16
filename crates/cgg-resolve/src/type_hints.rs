@@ -385,6 +385,7 @@ pub fn settle_python_member_refs(
         }
     }
     let locals = crate::scope::FileLocals::build(facts);
+    let mut written: Vec<(u32, String, String)> = Vec::new();
     for r in &mut facts.references {
         // The alias rewrite. A value reference or a paren-less site is
         // not a call; a typed local already routes through the call
@@ -429,12 +430,14 @@ pub fn settle_python_member_refs(
                 && ty.chars().next().is_some_and(|c| c.is_uppercase())
                 && ty != r.receiver_hint
             {
-                r.receiver_hint = ty;
+                let as_written = std::mem::replace(&mut r.receiver_hint, ty);
+                written.push((r.site_byte, r.name.clone(), as_written));
                 r.typed_receiver = true;
                 r.weak_receiver_type = true;
             }
         }
     }
+    facts.written_receivers.append(&mut written);
 }
 
 /// C++ type alias → the class it names, run-wide, first definition wins.
@@ -1854,7 +1857,16 @@ pub fn propagate_types_with_fields(
         if go && facts.references[i].receiver_hint != ty {
             facts.references[i].retyped_receiver = true;
         }
-        facts.references[i].receiver_hint = ty;
+        // The receiver as written, for the externals pass (never read by
+        // a resolver).
+        if facts.references[i].receiver_hint != ty {
+            let r = &mut facts.references[i];
+            let as_written = std::mem::replace(&mut r.receiver_hint, ty);
+            let entry = (r.site_byte, r.name.clone(), as_written);
+            facts.written_receivers.push(entry);
+        } else {
+            facts.references[i].receiver_hint = ty;
+        }
         // The module the type was written through (`sampler` retyped
         // `Sampler` from `pkg.samplers.Sampler(...)`): carried beside
         // the bare hint, which owner lookups key on. A ref rewritten from
@@ -2417,7 +2429,10 @@ pub fn settle_implicit_receivers(all_facts: &mut [FileFacts]) {
 /// Returns owned strings rather than writing borrowed ones into a map: the
 /// caller needs them to outlive its borrow of `facts`, and owning them
 /// there is what lets the caller free them. See the call site.
-fn collect_param_types(def: &DefRecord, lang: &str) -> Vec<(u32, String, String)> {
+pub(crate) fn collect_param_types(
+    def: &DefRecord,
+    lang: &str,
+) -> Vec<(u32, String, String)> {
     let cpp = lang == "cpp";
     let rust = lang == "rust";
     let mut out = Vec::new();
@@ -2504,7 +2519,7 @@ fn collect_param_types(def: &DefRecord, lang: &str) -> Vec<(u32, String, String)
 /// (`int`, `error`, [`cgg_core::stdlib::GO_PREDECLARED_TYPES`]), one of
 /// the function's own type parameters, and any composite type (slice,
 /// map, channel, function, interface literal) type nothing.
-fn go_param_types(def: &DefRecord) -> Vec<(u32, String, String)> {
+pub(crate) fn go_param_types(def: &DefRecord) -> Vec<(u32, String, String)> {
     let mut out = Vec::new();
     let sig = def.signature_hint.trim();
     let sig = sig.strip_prefix("func").map_or(sig, str::trim_start);
@@ -2605,7 +2620,7 @@ fn go_typed_names(
 /// annotation; only splitting on every comma, which this replaces, ever
 /// recovered the parameters behind it. A list that never closes (a
 /// truncated signature) runs to the last `)`, as it did.
-fn param_list(sig: &str) -> Option<&str> {
+pub(crate) fn param_list(sig: &str) -> Option<&str> {
     param_list_span(sig).map(|(open, end)| &sig[open + 1..end])
 }
 
