@@ -3876,15 +3876,15 @@ fn factories_returning_functions(
             ) else {
                 continue;
             };
-            let mut targets: Vec<CallableId> = Vec::new();
+            // The factory, whose call the route names and whose code an
+            // inline closure is, then each nested callable it returns by
+            // name, whose code is its own.
+            let mut targets: Vec<CallableId> = vec![id];
             for s in served {
-                let t = match s {
-                    Served::Inline => id,
-                    Served::Named(name) => {
-                        nested_callable(node, siblings, &name).unwrap_or(id)
-                    }
-                };
-                if !targets.contains(&t) {
+                if let Served::Named(name) = s
+                    && let Some(t) = nested_callable(node, siblings, &name)
+                    && !targets.contains(&t)
+                {
                     targets.push(t);
                 }
             }

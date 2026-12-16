@@ -3631,10 +3631,13 @@ fn match_registrars(
             // A call written as the handler (`makeHandler(db)`): the
             // wrapper descent also records its callee as a handler value
             // when it wraps none. That reading names the factory by name
-            // alone, whatever it returns; the factory record below binds
-            // it through the call's own resolution and enters it only
-            // when it returns a function (`bindIgnErr(Form{})` returns
-            // the library's handler and runs once at setup).
+            // alone, whatever it returns. Once the call itself has bound
+            // to one in-tree function (`crate::factories`), the factory
+            // record below answers instead, entering the function only
+            // when it returns one (`bindIgnErr(Form{})` returns the
+            // library's handler and runs once at setup; `bp("/x")` builds
+            // the path). An undecided call (a construction, a name the
+            // resolver could not pin down) keeps the by-name reading.
             let is_factory = f
                 .handler_factories
                 .iter()
@@ -3642,9 +3645,11 @@ fn match_registrars(
             if is_value
                 && !is_factory
                 && !r.value_ref
-                && f.handler_factories
-                    .iter()
-                    .any(|h| h.record.site_byte == r.site_byte && h.record.name == r.name)
+                && f.handler_factories.iter().any(|h| {
+                    h.record.site_byte == r.site_byte
+                        && h.record.name == r.name
+                        && factories.contains_key(&(f.file, r.site_byte, r.name.clone()))
+                })
             {
                 continue;
             }

@@ -115,8 +115,13 @@ fn express_factories_enter_what_they_return() {
     let got = entries(tmp.path());
     let factories = factory_targets(tmp.path());
     // `run()` and `auth()` return closures written inline: the factory is
-    // the entry. `makeHandler` returns its local `h`, its own callable.
-    assert_eq!(factories, set(&["run", "auth", "h"]), "{got:#?}");
+    // the entry. `makeHandler` returns its local `h`, its own callable,
+    // which is entered beside it.
+    assert_eq!(
+        factories,
+        set(&["run", "auth", "makeHandler", "h"]),
+        "{got:#?}"
+    );
     let targets = all_targets(tmp.path());
     // A factory returning a number, and a library factory, are not entries.
     assert!(!targets.contains("notFactory"), "{got:#?}");
@@ -197,9 +202,47 @@ fn python_view_factories() {
     );
     assert_eq!(
         factory_targets(tmp.path()),
-        set(&["views.make_view", "app.local_view.view"])
+        set(&["views.make_view", "app.local_view", "app.local_view.view"])
     );
     assert!(!all_targets(tmp.path()).contains("views.make_label"));
+}
+
+/// A construction handed to a router (`add_route("/x", Resource())`) is
+/// no factory: the resource's responders keep their entries.
+#[test]
+fn a_construction_keeps_its_reading() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app.py",
+        "import falcon\n\n\
+         class ThingsResource:\n    def __init__(self, db):\n        self.db = db\n\n\
+         \x20   def on_get(self, req, resp):\n        resp.media = []\n\n\
+         app = falcon.App()\napp.add_route(\"/things\", ThingsResource(None))\n",
+    );
+    let targets = all_targets(tmp.path());
+    assert!(
+        targets.contains("app.ThingsResource.on_get"),
+        "{targets:#?}"
+    );
+    assert!(factory_targets(tmp.path()).is_empty());
+}
+
+/// A call building the route's path (`bp("/x")`) runs at setup.
+#[test]
+fn a_path_builder_is_not_entered() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "main.go",
+        "package main\n\nimport \"net/http\"\n\n\
+         func index(w http.ResponseWriter, r *http.Request) {}\n\n\
+         func main() {\n\tbp := func(p string) string { return \"/base\" + p }\n\
+         \thttp.HandleFunc(bp(\"/\"), index)\n}\n",
+    );
+    let targets = all_targets(tmp.path());
+    assert!(targets.contains("main.index"), "{targets:#?}");
+    assert!(!targets.contains("main.bp"), "{targets:#?}");
 }
 
 #[test]
@@ -247,7 +290,7 @@ fn go_handler_factories() {
     // rule; the factory returning a struct is not an entry.
     assert_eq!(
         factory_targets(tmp.path()),
-        set(&["main.makeHandler", "main.h"])
+        set(&["main.makeHandler", "main.server.handleIndex", "main.h"])
     );
     assert!(!all_targets(tmp.path()).contains("main.newObj"));
 }

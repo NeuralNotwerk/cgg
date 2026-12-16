@@ -48,11 +48,15 @@ pub struct BoundFactory {
     pub target: CallableId,
 }
 
-/// Factories confirmed to return a function, keyed as the framework
-/// pass reads a factory record: `(file, record site byte, name)`, with
-/// the callables the route runs: the factory itself when the function
-/// it returns is written inline, or the nested callable it returns by
-/// name (`def view(): …; return view`).
+/// Every handler factory whose call bound to one in-tree callable, keyed
+/// as the framework pass reads a factory record: `(file, record site
+/// byte, name)`, with the callables the route runs. Those are the
+/// factory itself, plus the nested callable it returns by name (`def
+/// view(): …; return view`), when its body returns a function written
+/// in it; none when it returns anything else (`bindIgnErr(Form{})`
+/// returning a library's handler, a path builder returning a string).
+/// A factory absent from the map is undecided: its call bound to
+/// nothing, to several callables, to a constructor or only by name.
 pub type FactoryTargets = HashMap<(FileId, u32, String), Vec<CallableId>>;
 
 /// Merge the intra-file and cross-file top-level bindings: the file's
@@ -168,17 +172,18 @@ pub fn bound_factories(
     out
 }
 
-/// The framework pass's lookup: each bound factory whose target
-/// returns a function, with the callables `served` names for it.
+/// The framework pass's lookup: every bound factory, with the callables
+/// `served` names for its target (none when the target returns no
+/// function).
 pub fn factory_targets(
     bound: &[BoundFactory],
     served: &HashMap<CallableId, Vec<CallableId>>,
 ) -> FactoryTargets {
     bound
         .iter()
-        .filter_map(|b| {
-            let targets = served.get(&b.target)?;
-            Some(((b.file, b.site_byte, b.name.clone()), targets.clone()))
+        .map(|b| {
+            let targets = served.get(&b.target).cloned().unwrap_or_default();
+            ((b.file, b.site_byte, b.name.clone()), targets)
         })
         .collect()
 }
