@@ -304,8 +304,9 @@ fn members_and_references_handed_to_a_library_are_handoffs() {
 
 #[test]
 fn a_module_level_construction_types_its_calls_and_handoffs() {
-    // `const hub = new Hub()` at module level: propagation leaves `hub`
-    // as written; the file's types still say it is a `fancyfw` Hub.
+    // `const hub = new Hub()` at module level types `hub` inside the
+    // module's functions as a function's own `const` would: the call is
+    // attributed exactly as the function-local construction's is.
     let tmp = TempDir::new().unwrap();
     write(
         tmp.path(),
@@ -318,11 +319,11 @@ fn a_module_level_construction_types_its_calls_and_handoffs() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|s| s["symbol"] == "Hub.on")
+        .filter(|s| s["symbol"] == "on")
         .collect();
     assert_eq!(on.len(), 1, "{lib:#}");
-    assert_eq!(on[0]["evidence"], "constructed-receiver");
-    assert_eq!(on[0]["confidence"], "medium");
+    assert_eq!(on[0]["evidence"], "qualified-import");
+    assert_eq!(on[0]["caller_qualified_name"], "A.start");
     let handoffs = lib["handoffs"].as_array().unwrap();
     assert_eq!(handoffs[0]["qualified_name"], "A.h");
 }
