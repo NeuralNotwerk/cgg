@@ -96,6 +96,31 @@ their qualified name, outside test code. `--source 'public:^yaml\.@*'`
 treats every argument a caller of the library passes as untrusted, the
 question to ask of a library, whose callers are not in the tree; its
 findings are candidates to read, not reachable flows.
+`receiver:NAME` (sources only) selects request data a Python framework puts
+on a handler method's receiver. It applies to methods whose class reaches
+one of the source's base classes through its in-tree base chain, the base
+read through the declaring file's imports (`import a.b`, `import a.b as c`,
+`from a.b import C [as D]`) and through an in-tree module that re-exports
+it; a bare base name no import binds matches nothing. In those methods the
+listed `self.<member>` reads are tainted on entry (and reach in-tree helpers
+through `self`), and the listed `self.<call>(…)` results are tainted. Other
+unknown methods of `self` (`self.render_string(…)`) do not return that data.
+The built-in sources:
+
+| Source | Bases | Methods | Members | Calls |
+| --- | --- | --- | --- | --- |
+| `receiver:http.server` | `http.server` `BaseHTTPRequestHandler`, `SimpleHTTPRequestHandler`, `CGIHTTPRequestHandler` (and their Python 2 modules) | `do_*` | `path`, `headers`, `rfile`, `requestline`, `raw_requestline`, `command`, `request_version` | |
+| `receiver:socketserver` | `socketserver` `BaseRequestHandler`, `StreamRequestHandler`, `DatagramRequestHandler` (and `SocketServer`) | `handle` | `request`, `rfile` | |
+| `receiver:tornado` | `tornado.web.RequestHandler`, `tornado.websocket.WebSocketHandler` | every method | `request`, `path_args`, `path_kwargs` | `get_argument(s)`, `get_query_argument(s)`, `get_body_argument(s)`, `get_cookie` |
+| `receiver:aiohttp` | `aiohttp.web.View` (`aiohttp.web_urldispatcher.View`) | `get`, `post`, `put`, `patch`, `delete`, `head`, `options` | `request` | |
+
+A rules file can define its own in place of a source string:
+`{"receiver": "NAME", "bases": ["pkg.mod.Base"], "methods": ["on_*"],
+"members": ["payload"], "calls": ["read_param"]}`. `methods` patterns take
+`*` for any run of characters, and an empty or missing list means every
+method; a definition needs a base and a member or call, and may not reuse
+a built-in name. Findings name it `receiver:NAME`.
+
 `--rules FILE` adds a JSON rules file (`{"rules": [...], "transforms":
 [...], "tito": [...], "models": [...]}`) of named rules, each with its own
 sources, sinks and sanitizers. A rule may carry a `provenance` string, which
@@ -190,6 +215,19 @@ pass argument taint to their result, dynamic method fan-out is capped at 64
 candidates, and closures, decorators and higher-order calls are inlined at
 most three levels deep. Every run's report repeats these in `limitations`. A
 clean report is not proof that no flow exists.
+
+A Python method call cgg left without an edge fans out to every in-tree
+method of its name only where cgg could not tell the receiver's type (it
+refused the site for the fan-out cap or as ambiguous, or the receiver is
+untyped). A call through a module, an external import or a typed receiver
+none of whose in-tree classes defines the method (an inherited external
+`save`) is an unknown call instead, unless the class defines `__getattr__`.
+A constructor whose class's base chain leaves the tree stores what it hands
+the outside base's `__init__` on the object, as a direct construction of
+that base would: `super().__init__(*args, **kwargs)` or
+`Base.__init__(self, data)`. Tuple and list targets bind element by element
+(`NAME, FETCH = "x", lambda u: …`, nested too) when the right side is a
+literal of the same length.
 
 When a bounded abstraction fills, the tracer widens instead of dropping facts:
 a parameter's label set merges into "anywhere in that parameter", a
