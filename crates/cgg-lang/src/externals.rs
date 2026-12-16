@@ -238,6 +238,10 @@ pub const HANDOFF_OWN: &str = "callback-member";
 /// `log_request::log_requests`); `ExternalUse::alias` holds that
 /// qualifier as written.
 pub const HANDOFF_PATH: &str = "callback-path";
+/// `ExternalUse::form` of a constructor reference (Java `T::new`, Kotlin
+/// `::T`), named by its class: the only form whose callable is a
+/// constructor named like its class (`typeid(T)` hands over a type).
+pub const HANDOFF_NEW: &str = "callback-constructor";
 
 /// What the hand-off reading of a file needs: the file's own callables
 /// (simple names) and the names its imports bind. Both empty skips it.
@@ -507,6 +511,8 @@ enum Through<'s> {
     Own,
     /// A member through a module, package, type or path, as written.
     Path(&'s str),
+    /// A constructor reference, named by its class.
+    New,
 }
 
 /// A callable an argument hands over, as written.
@@ -572,9 +578,38 @@ fn callback_args(
         return;
     };
     let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
+    // A PHP string names a function only where the callee takes a
+    // callable (`array_map('f', $xs)`); elsewhere it is data
+    // (`array_column($rows, 'name')`, `relationLoaded('x')`).
+    let php_callback = (language == "php")
+        .then(|| {
+            let strip = |t: &str| t.trim_start_matches('\\').to_string();
+            let name = call.child_by_field_name("name").map(text);
+            let key = match (call.kind(), name) {
+                ("scoped_call_expression", Some(m)) => format!(
+                    "{}::{m}",
+                    strip(call.child_by_field_name("scope").map(text).unwrap_or(""))
+                ),
+                _ => strip(call.child_by_field_name("function").map(text)?),
+            };
+            cgg_core::stdlib::PHP_CALLABLE_ARG_FUNCS
+                .iter()
+                .find(|(f, _)| f.eq_ignore_ascii_case(&key))
+                .map(|&(_, pos)| pos)
+        })
+        .flatten();
     let mut c = args.walk();
     let mut passed: Vec<(Passed, u32)> = Vec::new();
-    for a in args.named_children(&mut c) {
+    for (idx, a) in args.named_children(&mut c).enumerate() {
+        if language == "php"
+            && matches!(
+                a.named_child(0).map(|v| v.kind()),
+                Some("string" | "encapsed_string")
+            )
+            && php_callback != Some(idx)
+        {
+            continue;
+        }
         let a = match a.kind() {
             // Python `cb=f`, Kotlin/Swift/C# labelled arguments, Go and
             // Rust have none.
@@ -602,6 +637,7 @@ fn callback_args(
         }
         let keep = match p.through {
             Through::Own => names.callables.contains(p.name),
+            Through::New => true,
             Through::Bare => {
                 p.explicit
                     || names.callables.contains(p.name)
@@ -643,6 +679,7 @@ fn callback_args(
             Through::Bare => (HANDOFF_BARE, ""),
             Through::Own => (HANDOFF_OWN, ""),
             Through::Path(q) => (HANDOFF_PATH, q),
+            Through::New => (HANDOFF_NEW, ""),
         };
         out.push(ExternalUse {
             kind: ExternalUseKind::CallbackArg,
@@ -1004,19 +1041,44 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<Passed<'s>>
                 Some(path(plain_path(obj, src)?, name, false))
             }
         }
-        // Java `this::m`, `T::m`, `super::m`; Kotlin `::f`, `T::f`.
+        // Java `this::m`, `T::m`, `super::m`, `T::new`; Kotlin `::f`,
+        // `T::f`, `::T`.
         "method_reference" | "callable_reference" => {
+            let mut c = a.walk();
+            let tokens: Vec<&str> = a.children(&mut c).map(|n| n.kind()).collect();
+            // A class literal (`T::class`) names a class, not a callable.
+            if tokens.contains(&"class") {
+                return None;
+            }
             let name = last_named(a)?;
             if !matches!(name.kind(), "identifier" | "simple_identifier") {
                 return None;
             }
             let name = text(name)?;
-            let first = a.named_child(0)?;
-            if first.id() == last_named(a)?.id() {
-                // Kotlin `::f`.
+            if tokens.contains(&"new") {
+                // Java `T::new`: the class's constructor.
                 return Some(Passed {
                     name,
-                    through: Through::Bare,
+                    through: Through::New,
+                    explicit: true,
+                });
+            }
+            let first = a.named_child(0)?;
+            if first.id() == last_named(a)?.id() {
+                // Only Kotlin's `::f` has no receiver.
+                if tokens.first() != Some(&"::") {
+                    return None;
+                }
+                // Kotlin `::f`; `::T` is `T`'s constructor.
+                return Some(Passed {
+                    name,
+                    through: if language == "kotlin"
+                        && name.starts_with(|ch: char| ch.is_uppercase())
+                    {
+                        Through::New
+                    } else {
+                        Through::Bare
+                    },
                     explicit: true,
                 });
             }
@@ -1179,6 +1241,49 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<Passed<'s>>
                 }
                 Some(_) => None,
             }
+        }
+        // Groovy `this.&m`, `T.&m`, and Groovy 3 `this::m`, `T::m`,
+        // `T::new`.
+        "method_pointer_expression" | "method_reference_expression"
+            if language == "groovy" =>
+        {
+            let obj = a
+                .child_by_field_name("object")
+                .or_else(|| a.child_by_field_name("target"))?;
+            let name = a
+                .child_by_field_name("method")
+                .or_else(|| a.child_by_field_name("name"));
+            if name.is_none_or(|n| n.kind() == "new") {
+                // `T::new`: the reference names only its class.
+                return (a.kind() == "method_reference_expression"
+                    && obj.kind() == "identifier")
+                    .then(|| text(obj))
+                    .flatten()
+                    .map(|name| Passed {
+                        name,
+                        through: Through::New,
+                        explicit: true,
+                    });
+            }
+            let name = name?;
+            if name.kind() != "identifier" {
+                return None;
+            }
+            let name = text(name)?;
+            if is_self(obj) {
+                Some(own(name))
+            } else {
+                Some(path(plain_path(obj, src)?, name, true))
+            }
+        }
+        // Dart `T.new`: a tear-off of the class's unnamed constructor.
+        "constructor_tearoff" if language == "dart" && a.named_child_count() == 1 => {
+            let ty = a.named_child(0)?;
+            text(ty).map(|name| Passed {
+                name,
+                through: Through::New,
+                explicit: true,
+            })
         }
         // PHP `'f'`: a function named by a string.
         "string" | "encapsed_string" if language == "php" => php_string(a, src).map(bare),
@@ -1993,7 +2098,20 @@ mod tests {
                 "<?php class A { function f() { $hub->register([$this, 'h']); $hub->register('top'); $hub->register($this->g(...)); $hub->register([self::class, 'g']); $hub->register([$o, 'h']); $hub->register(\"x $h\"); } }\n",
                 &["h", "g", "top"]
             ),
-            pairs(&["h", "top", "g", "g"], "register")
+            pairs(&["h", "g", "g"], "register")
+        );
+        // A PHP string is a callable only where the callee takes one.
+        assert_eq!(
+            run(
+                "php",
+                "<?php function f($rows) { array_map('top', $rows); array_column($rows, 'top'); \\array_filter($rows, 'top'); usort($rows, 'top'); $m->relationLoaded('top'); }\n",
+                &["top"]
+            ),
+            vec![
+                ("top".to_string(), "array_map".to_string()),
+                ("top".to_string(), "array_filter".to_string()),
+                ("top".to_string(), "usort".to_string())
+            ]
         );
         // Rust's `self.h` is a field read, not a method handed over.
         assert!(
@@ -2046,6 +2164,82 @@ mod tests {
         assert_eq!(
             handoffs("python", "hub.register(on_tick)\n", &[], &["on_tick"]),
             one("on_tick", "register", HANDOFF_BARE, "")
+        );
+        // Groovy method pointers and references; Dart `T.new`.
+        assert_eq!(
+            handoffs(
+                "groovy",
+                "class G { def f() { hub.register(this.&run); hub.register(Handlers.&onTick); hub.register(Handlers::onMsg); hub.register(Widget::new) } }\n",
+                &["run", "f"],
+                &[]
+            ),
+            vec![
+                (
+                    "run".to_string(),
+                    "register".to_string(),
+                    HANDOFF_OWN.to_string(),
+                    String::new()
+                ),
+                (
+                    "onTick".to_string(),
+                    "register".to_string(),
+                    HANDOFF_PATH.to_string(),
+                    "Handlers".to_string()
+                ),
+                (
+                    "onMsg".to_string(),
+                    "register".to_string(),
+                    HANDOFF_PATH.to_string(),
+                    "Handlers".to_string()
+                ),
+                (
+                    "Widget".to_string(),
+                    "register".to_string(),
+                    HANDOFF_NEW.to_string(),
+                    String::new()
+                )
+            ]
+        );
+        assert_eq!(
+            handoffs(
+                "dart",
+                "void f() { fancy.register(Widget.new); }\n",
+                &["f"],
+                &[]
+            ),
+            one("Widget", "register", HANDOFF_NEW, "")
+        );
+        // A constructor reference, named by its class.
+        assert_eq!(
+            handoffs(
+                "java",
+                "class A { void f() { Hub.register(Widget::new); } }\n",
+                &["f"],
+                &[]
+            ),
+            one("Widget", "register", HANDOFF_NEW, "")
+        );
+        assert_eq!(
+            handoffs(
+                "kotlin",
+                "fun f() { hub.register(::Widget); hub.register(::onTick); hub.check(Widget::class) }\n",
+                &["f"],
+                &[]
+            ),
+            vec![
+                (
+                    "Widget".to_string(),
+                    "register".to_string(),
+                    HANDOFF_NEW.to_string(),
+                    String::new()
+                ),
+                (
+                    "onTick".to_string(),
+                    "register".to_string(),
+                    HANDOFF_BARE.to_string(),
+                    String::new()
+                )
+            ]
         );
         assert_eq!(
             handoffs("typescript", "bus.on('x', onTick);\n", &[], &["onTick"]),

@@ -8,8 +8,11 @@
 //!
 //! * every record is first read as the value reference it is, through
 //!   [`crate::value_refs::prune`] — a name a parameter or local in scope
-//!   binds, a field or property, a name no callable of the language
-//!   carries is data, not a callable, and names nothing;
+//!   binds (whatever the file imports), a field or property, a name no
+//!   callable of the language carries is data, not a callable, and names
+//!   nothing; so is a property or getter, whose reading is its value,
+//!   and a constructor named by its class (`typeid(T)`), which is a type
+//!   unless written as a constructor reference (`T::new`, Kotlin `::T`);
 //! * a bare name the file defines is the file's one callable of that
 //!   name (several are not guessed at); a member of the object itself
 //!   (`self.m`, `this::m`) is the one callable of that name owned by a
@@ -17,9 +20,10 @@
 //! * anything else — a name an import binds, a path through a module,
 //!   package or type — is bound only where the resolver binds it to
 //!   exactly one callable with certainty: the module-scoped lookup
-//!   ([`crate::modules::FileModules`]) for Python, JS/TS, Go and Lua, and
-//!   for every other language a `high` edge of [`crate::cross_file`],
-//!   run over the hand-off records alone.
+//!   ([`crate::modules::FileModules`]) for Python, JS/TS, Go and Lua
+//!   (which alone judges a name their imports bind), and otherwise a
+//!   `high` edge of [`crate::cross_file`], run over the hand-off records
+//!   alone.
 //!
 //! Every fact's references are swapped out for the hand-off records while
 //! this runs and restored before it returns; it adds no edge to the graph
@@ -37,6 +41,7 @@ use cgg_core::{FileFacts, RefRecord};
 const FORM_BARE: &str = "callback-argument";
 const FORM_OWN: &str = "callback-member";
 const FORM_PATH: &str = "callback-path";
+const FORM_NEW: &str = "callback-constructor";
 
 /// Languages whose module-scoped lookup [`crate::modules::FileModules`]
 /// judges: a hand-off through one of their imports is bound there, at
@@ -49,6 +54,73 @@ const MODULE_LANGS: &[&str] = &["python", "javascript", "typescript", "go", "lua
 const CLASS_SCOPE_LANGS: &[&str] = &[
     "csharp", "swift", "dart", "scala", "cpp", "kotlin", "solidity",
 ];
+
+/// What the scoping of a bare name reads off one file: the names it is
+/// importable under and the classes it declares.
+#[derive(Default)]
+struct FileScope {
+    packages: Vec<String>,
+    classes: HashSet<String>,
+}
+
+impl FileScope {
+    fn of(f: &FileFacts) -> Self {
+        FileScope {
+            packages: f.packages.clone(),
+            classes: f.classes.iter().map(|c| c.class_qn.clone()).collect(),
+        }
+    }
+}
+
+/// A property or getter: naming one reads its value (`self.xyxy`, a
+/// Python `@property`), which is not handing the callable over.
+fn is_property(c: &CallableNode) -> bool {
+    c.kind == CallableKind::Property
+        || (c.language == "python"
+            && c.attributes.iter().any(|a| {
+                let a = a.trim_start_matches('@');
+                let a = a.split('(').next().unwrap_or(a);
+                a.ends_with("property")
+                    || a.ends_with(".setter")
+                    || a.ends_with(".getter")
+                    || a.ends_with(".deleter")
+            }))
+}
+
+/// Whether a hand-off written as `form` naming `name` can be `t`: never a
+/// property; a constructor only through a constructor reference, or
+/// where the constructor has a name of its own (`X.__init__`) — a class
+/// name alone is a type (`typeid(T)`, `EXPECT_THROW(…, E)`, `nameof(T)`).
+/// A method named like its class is a constructor (Dart's `W::W`).
+fn fits(form: Form, name: &str, t: &CallableNode) -> bool {
+    if t.simple_name != name || is_property(t) {
+        return false;
+    }
+    let named_like_class = container(t)
+        .and_then(|c| {
+            c.rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .next()
+        })
+        .is_some_and(|class| class == t.simple_name);
+    let ctor = t.kind == CallableKind::Constructor
+        || (t.kind == CallableKind::Method && named_like_class);
+    if form == Form::New {
+        return ctor;
+    }
+    !ctor || !named_like_class
+}
+
+/// Whether an import of `f` binds `name` at `site` (the names
+/// [`crate::scope::FileLocals`] reads off an import's alias list).
+fn import_binds(f: &FileFacts, name: &str, site: u32) -> bool {
+    f.imports.iter().any(|imp| {
+        imp.visible_at(site)
+            && imp.alias.split(',').any(|item| {
+                let item = item.trim();
+                item.rsplit_once(" as ").map_or(item, |(_, a)| a.trim()) == name
+            })
+    })
+}
 
 /// What `c`'s qualified name holds before its simple name (`app.main` of
 /// `app.main.helper`, `Demo.Svc` of `Demo.Svc.Go`, empty for a bare
@@ -85,7 +157,7 @@ fn visible_bare(
     t: &CallableNode,
     site: u32,
     own: &[&CallableNode],
-    packages: &[String],
+    scope_of: &FileScope,
 ) -> bool {
     let Some(scope) = container(t) else {
         return false;
@@ -94,13 +166,16 @@ fn visible_bare(
         .iter()
         .filter(|c| c.start_byte <= site && site < c.end_byte)
         .collect();
-    let member = matches!(
+    // A member: by its kind, or by its container being one of the file's
+    // classes (a Python method the plugin reads as a function).
+    let member = (matches!(
         t.kind,
         CallableKind::Method
             | CallableKind::Constructor
             | CallableKind::Destructor
             | CallableKind::Property
-    ) && !packages.iter().any(|p| p == scope);
+    ) || scope_of.classes.contains(scope))
+        && !scope_of.packages.iter().any(|p| p == scope);
     if member {
         return CLASS_SCOPE_LANGS.contains(&t.language.as_str())
             && enclosing.iter().any(|e| within(&e.qualified_name, scope));
@@ -143,6 +218,9 @@ enum Form {
     Bare,
     Own,
     Path,
+    /// A constructor reference (`T::new`, Kotlin `::T`), named by its
+    /// class.
+    New,
 }
 
 /// A hand-off record as the value reference it is.
@@ -155,7 +233,7 @@ fn record(
     byte: u32,
 ) -> RefRecord {
     let receiver_hint = match form {
-        Form::Bare => String::new(),
+        Form::Bare | Form::New => String::new(),
         // Only its being a receiver matters (`value_refs::prune` reads a
         // member of the object itself as no bare name).
         Form::Own => if matches!(lang, "python" | "swift" | "rust") {
@@ -174,7 +252,10 @@ fn record(
         receiver_hint,
         site_line: line,
         site_byte: byte,
-        value_ref: true,
+        // A constructor reference reads as the construction it stands
+        // for (`new T()`, Kotlin `T()`), which the resolver binds to the
+        // constructor; every other record as a value.
+        value_ref: form != Form::New,
         ..Default::default()
     }
 }
@@ -211,6 +292,7 @@ pub fn bind(
                 FORM_BARE => Form::Bare,
                 FORM_OWN => Form::Own,
                 FORM_PATH => Form::Path,
+                FORM_NEW => Form::New,
                 _ => continue,
             };
             if forms.insert((f.file, u.site_byte), form).is_some() {
@@ -230,6 +312,27 @@ pub fn bind(
     // A name a local or parameter binds, a field, a name no callable
     // carries: data, never a callable (the value-reference reading).
     crate::value_refs::prune(facts);
+    // A parameter or local in scope is the value handed over even where
+    // the file imports the name (a pytest fixture taken as a parameter).
+    for f in facts.iter_mut() {
+        if f.references.is_empty() {
+            continue;
+        }
+        let locals = crate::scope::FileLocals::build(f);
+        let file = f.file;
+        let keep: Vec<bool> = f
+            .references
+            .iter()
+            .map(|r| {
+                !matches!(
+                    forms.get(&(file, r.site_byte)),
+                    Some(Form::Bare | Form::New)
+                ) || !crate::value_refs::value_shadowed(f, &locals, r)
+            })
+            .collect();
+        let mut keep = keep.into_iter();
+        f.references.retain(|_| keep.next().unwrap_or(false));
+    }
 
     // The run's callables per file, by span and by simple name.
     let mut by_file: HashMap<FileId, Vec<&cgg_core::graph::CallableNode>> =
@@ -237,22 +340,27 @@ pub fn bind(
     for c in graph.callables.values().filter(|c| !c.synthetic) {
         by_file.entry(c.file).or_default().push(c);
     }
-    let callable_names: HashMap<CallableId, &str> = graph
-        .callables
-        .values()
-        .map(|c| (c.id, c.simple_name.as_str()))
-        .collect();
+    let scopes: HashMap<FileId, FileScope> =
+        facts.iter().map(|f| (f.file, FileScope::of(f))).collect();
+    let no_scope = FileScope::default();
+    // Whether the callable `id` is one the record at `site` can name.
+    let fits_at = |site: &(FileId, u32), name: &str, id: &CallableId| {
+        forms.get(site).is_some_and(|&form| {
+            graph.callables.get(id).is_some_and(|t| fits(form, name, t))
+        })
+    };
 
     // Same-file readings, and which records go to the resolver.
     let mut cross: HashSet<(FileId, u32)> = HashSet::new();
     for f in facts.iter() {
         let own = by_file.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
+        let scope_of = scopes.get(&f.file).unwrap_or(&no_scope);
         for r in &f.references {
             let Some(&form) = forms.get(&(f.file, r.site_byte)) else {
                 continue;
             };
             let named: Vec<&&cgg_core::graph::CallableNode> =
-                own.iter().filter(|c| c.simple_name == r.name).collect();
+                own.iter().filter(|c| fits(form, &r.name, c)).collect();
             match form {
                 Form::Own => {
                     // The classes whose bodies hold the site.
@@ -281,13 +389,17 @@ pub fn bind(
                         _ => {}
                     }
                 }
-                Form::Bare => {
+                Form::Bare | Form::New => {
                     // The file's one callable of that name the site can
-                    // see; several are not guessed at, and none leaves the
-                    // name to an import.
+                    // see (a constructor wherever its class is); several
+                    // are not guessed at, and none leaves the name to an
+                    // import.
                     let seen: Vec<_> = named
                         .iter()
-                        .filter(|c| visible_bare(c, r.site_byte, own, &f.packages))
+                        .filter(|c| {
+                            form == Form::New
+                                || visible_bare(c, r.site_byte, own, scope_of)
+                        })
                         .collect();
                     match seen.as_slice() {
                         [one] => {
@@ -332,7 +444,7 @@ pub fn bind(
             };
             let hits: Vec<_> = edges
                 .iter()
-                .filter(|e| callable_names.get(&e.dst) == Some(name))
+                .filter(|e| fits_at(&site, name, &e.dst))
                 .collect();
             if let [e] = hits.as_slice()
                 && e.confidence == Confidence::High
@@ -377,6 +489,13 @@ pub fn bind(
                         decided.insert((f.file, r.site_byte));
                         continue;
                     }
+                    // A name an import binds is the module lookup's alone:
+                    // one it cannot place (a module imported by name, `from
+                    // pkg import config`) names no callable.
+                    if r.receiver_hint.is_empty() && import_binds(f, &r.name, r.site_byte)
+                    {
+                        decided.insert((f.file, r.site_byte));
+                    }
                     let Some(scoped) =
                         mods.resolve(&ix, &f.language, f.file, r, None, &[], &|_, _| {
                             None
@@ -392,7 +511,7 @@ pub fn bind(
                         certain: true,
                     } = scoped
                         && let [one] = cids.as_slice()
-                        && callable_names.get(one) == Some(&r.name.as_str())
+                        && fits_at(&(f.file, r.site_byte), &r.name, one)
                     {
                         out.by_site.insert((f.file, r.site_byte), *one);
                     }
@@ -447,8 +566,10 @@ pub fn bind(
                 let Some(&dst) = dsts.iter().next() else {
                     continue;
                 };
-                let named = names.get(&site);
-                if named.is_none() || callable_names.get(&dst) != named {
+                let Some(name) = names.get(&site) else {
+                    continue;
+                };
+                if !fits_at(&site, name, &dst) {
                     continue;
                 }
                 // A bare name the resolver read as one of the file's own
@@ -457,13 +578,9 @@ pub fn bind(
                     && let Some(t) = graph.callables.get(&dst)
                     && t.file == site.0
                 {
-                    let packages = facts
-                        .iter()
-                        .find(|f| f.file == site.0)
-                        .map(|f| f.packages.as_slice())
-                        .unwrap_or(&[]);
                     let own = by_file.get(&site.0).map(Vec::as_slice).unwrap_or(&[]);
-                    if !visible_bare(t, site.1, own, packages) {
+                    let scope_of = scopes.get(&site.0).unwrap_or(&no_scope);
+                    if !visible_bare(t, site.1, own, scope_of) {
                         continue;
                     }
                 }
