@@ -21,7 +21,7 @@ use cgg_core::audit::{AuditFileRecord, AuditUnresolvedCall};
 use cgg_core::externals::{ExternalEvidence, ExternalKind, ReceiverBinding};
 use cgg_core::stdlib::{
     LIBRARY_LOAD_APIS, RECEIVER_DATA_FUNCTIONS, RECEIVER_ELEMENT_ACCESSORS,
-    RECEIVER_PAYLOAD_MEMBERS, RECEIVER_UNIVERSAL_METHODS,
+    RECEIVER_PAYLOAD_MEMBERS, RECEIVER_PLAIN_DATA_METHODS, is_receiver_universal_method,
 };
 use cgg_core::{FileFacts, LocalBinding, RefRecord};
 
@@ -216,7 +216,7 @@ impl<'a> Receivers<'a> {
         }
         // A method every value has belongs to no one library.
         let tail = c.name.rsplit(['.', ':']).next().unwrap_or(&c.name);
-        if RECEIVER_UNIVERSAL_METHODS.contains(&tail) {
+        if is_receiver_universal_method(self.lang, tail) {
             return None;
         }
         let written = self.as_written(c, r).unwrap_or(hint);
@@ -424,7 +424,9 @@ impl Follow<'_, '_> {
                 }
                 (Value::Lib(mut o), Link::Call) => {
                     let name = last_member.take()?;
-                    if returns_data(&name) || !self.rv.left_tree(&name, span) {
+                    if returns_data(self.rv.lang, &name)
+                        || !self.rv.left_tree(&name, span)
+                    {
                         return None;
                     }
                     if let Some(p) = o.path.last_mut() {
@@ -505,7 +507,7 @@ impl Follow<'_, '_> {
         if (b.module_binding
             && members.len() == 1
             && RECEIVER_DATA_FUNCTIONS.contains(&callee))
-            || ((members.len() >= 2 || type_head) && returns_data(callee))
+            || ((members.len() >= 2 || type_head) && returns_data(lang, callee))
         {
             return None;
         }
@@ -816,17 +818,20 @@ fn local_at(l: &LocalBinding) -> u32 {
 /// whole trailing segments.
 /// Whether a chained call (`qual` its receiver as written, `name` the
 /// method) reads a value that is no longer the head library's object: a
-/// method every value has, or a chain through a call that returns data
-/// (`h.digest("hex").padStart(8)`), a payload member or an index. A
+/// method the language gives every value (`RECEIVER_UNIVERSAL_METHODS`),
+/// or a chain through a call that returns plain data
+/// (`h.digest("hex").padStart(8)`, `RECEIVER_PLAIN_DATA_METHODS`). A
 /// module's own first call is judged by `RECEIVER_DATA_FUNCTIONS`
-/// (`requests.get(u).json()` stays the module's).
+/// (`json.loads(s).get(k)`), so `requests.get(u).json()` stays requests'.
+/// Element accessors (`get`, `first`) do not stop a chain: they are a
+/// fluent API's own verbs as often (`request(app).get(u).expect(200)`).
 pub(super) fn chain_leaves_library(
     lang: &str,
     qual: &str,
     name: &str,
     module_binding: bool,
 ) -> bool {
-    if RECEIVER_UNIVERSAL_METHODS.contains(&name) {
+    if is_receiver_universal_method(lang, name) {
         return true;
     }
     let Some(chain) = parse_chain(lang, qual) else {
@@ -843,11 +848,11 @@ pub(super) fn chain_leaves_library(
             }
             Link::Call => {
                 let callee = last.unwrap_or(chain.head.as_str());
-                let first_module_call = calls == 0 && module_binding && members <= 1;
-                let data = if first_module_call {
+                let data = if calls == 0 && module_binding && members <= 1 {
                     RECEIVER_DATA_FUNCTIONS.contains(&callee)
                 } else {
-                    returns_data(callee)
+                    RECEIVER_PLAIN_DATA_METHODS.contains(&callee)
+                        || is_receiver_universal_method(lang, callee)
                 };
                 if data {
                     return true;
@@ -855,7 +860,7 @@ pub(super) fn chain_leaves_library(
                 calls += 1;
                 last = None;
             }
-            Link::Index => return true,
+            Link::Index => {}
         }
     }
     false
@@ -892,10 +897,10 @@ fn is_import_call(v: &str) -> bool {
 /// Whether a method's result is the program's data rather than another
 /// object of the library: an element or payload accessor (`q.get()`,
 /// `r.json()`, `resp.getBody()`).
-fn returns_data(name: &str) -> bool {
+fn returns_data(lang: &str, name: &str) -> bool {
     if RECEIVER_ELEMENT_ACCESSORS.contains(&name)
         || RECEIVER_PAYLOAD_MEMBERS.contains(&name)
-        || RECEIVER_UNIVERSAL_METHODS.contains(&name)
+        || is_receiver_universal_method(lang, name)
     {
         return true;
     }

@@ -165,13 +165,16 @@ const ROWS: &[Row] = &[
              const hub = new fancyjs.Hub();\nhub.register(h);\n\
              class Svc {\n  constructor() { this.client = new fancyjs.Client(); }\n  run() { this.client.send(1); }\n}\n\
              function later() {\n  const p = fancyjs.start();\n  p.then(h);\n}\n\
-             function code() {\n  return fancyjs.hash().update(1).digest(\"hex\").padStart(8).toUpperCase();\n}\n",
+             function code() {\n  return fancyjs.hash().update(1).digest(\"hex\").padStart(8).toUpperCase();\n}\n\
+             function api() {\n  return fancyjs(app).get(\"/x\").expect(200);\n}\n",
         )],
         expect: &[
             ("express(…).get", "call-result-receiver"),
             ("Router(…).post", "call-result-receiver"),
             ("Hub.register", "constructed-receiver"),
             ("Client.send", "constructed-receiver"),
+            // A fluent API's own `get` does not end its chain.
+            ("fancyjs(…).expect", "chain-head"),
         ],
         // A promise's `then` is no library's, nor a string's methods once
         // a digest made one.
@@ -228,13 +231,15 @@ const ROWS: &[Row] = &[
         files: &[(
             "App.kt",
             "import okhttp3.OkHttpClient\n\nclass App {\n    private val ok = OkHttpClient()\n\
-             \x20   fun go() {\n        val b = ok.newBuilder()\n        b.build()\n    }\n}\n",
+             \x20   fun go() {\n        val b = ok.newBuilder()\n        b.build()\n    }\n\
+             \x20   fun more() {\n        OkHttpClient.Builder().build().also { }\n    }\n}\n",
         )],
         expect: &[
             ("OkHttpClient.newBuilder", "constructed-receiver"),
             ("OkHttpClient.newBuilder(…).build", "call-result-receiver"),
         ],
-        unattributed: &[],
+        // A scope function is Kotlin's, whatever value it runs on.
+        unattributed: &["also"],
     },
     Row {
         lang: "scala",

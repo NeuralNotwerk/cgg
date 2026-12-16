@@ -827,42 +827,58 @@ pub const RECEIVER_ELEMENT_ACCESSORS: &[&str] = &[
     "hexdigest",
 ];
 
-/// Methods every object (or every value of a language) has, whatever
-/// library made it: a promise's `then`, Kotlin's scope functions, Java's
-/// `toString`, and the methods of a language's own strings and numbers
-/// (`toUpperCase`, `padStart`, `toFixed`), which a library's value
-/// reaches only once it has become one. The `--externals` pass never
-/// names a receiver's library for one of these, nor follows a value
-/// through one.
-pub const RECEIVER_UNIVERSAL_METHODS: &[&str] = &[
+/// Methods a language gives every value, or every value of a kind a
+/// library can hand back (a promise, a string, a number), whatever
+/// library made it: a JavaScript promise's `then`, a string's
+/// `toUpperCase`, Kotlin's scope functions, Java's final `getClass`.
+/// Per language, because the same name is a library's own method
+/// elsewhere (Mockito's and Brigadier's `then`, actix's `run`, pandas'
+/// `apply`), and never a method a library class overrides (`toString`
+/// of a `UUID` is `java.util`'s). The `--externals` pass never names a
+/// receiver's library for one of these, nor follows a value through one.
+pub const RECEIVER_UNIVERSAL_METHODS: &[(&str, &[&str])] = &[
+    ("javascript", JS_UNIVERSAL_METHODS),
+    ("typescript", JS_UNIVERSAL_METHODS),
+    (
+        "kotlin",
+        &[
+            "let",
+            "run",
+            "apply",
+            "also",
+            "takeIf",
+            "takeUnless",
+            "use",
+            "javaClass",
+        ],
+    ),
+    ("java", &["getClass"]),
+    ("groovy", &["getClass", "with", "tap"]),
+    ("scala", &["getClass"]),
+    (
+        "python",
+        &[
+            "__str__",
+            "__repr__",
+            "__enter__",
+            "__exit__",
+            "__aenter__",
+            "__aexit__",
+        ],
+    ),
+    ("rust", &["to_owned", "fmt"]),
+];
+
+/// JavaScript's promise methods and the string and number methods a
+/// library's value reaches only once it has become one.
+const JS_UNIVERSAL_METHODS: &[&str] = &[
     "then",
     "catch",
     "finally",
-    "let",
-    "run",
-    "apply",
-    "also",
-    "takeIf",
-    "takeUnless",
-    "use",
-    "toString",
-    "hashCode",
-    "equals",
-    "getClass",
-    "__str__",
-    "__repr__",
-    "__enter__",
-    "__exit__",
-    "__aenter__",
-    "__aexit__",
-    "to_owned",
-    "fmt",
     "toUpperCase",
     "toLowerCase",
     "toLocaleUpperCase",
     "toLocaleLowerCase",
-    "to_uppercase",
-    "to_lowercase",
     "trimStart",
     "trimEnd",
     "padStart",
@@ -877,9 +893,38 @@ pub const RECEIVER_UNIVERSAL_METHODS: &[&str] = &[
     "localeCompare",
     "startsWith",
     "endsWith",
-    "startswith",
-    "endswith",
 ];
+
+/// Calls whose result is plain data in every library that offers them
+/// (a hash's `digest`, `toString`, `decode`, a model's `to_dict`): a chain
+/// written through one (`h.digest("hex").padStart(8)`) has left the
+/// library of its head. Narrower than `RECEIVER_ELEMENT_ACCESSORS`, whose
+/// `get`, `first` or `find` are a fluent API's own verbs as often
+/// (`request(app).get(u).expect(200)`).
+pub const RECEIVER_PLAIN_DATA_METHODS: &[&str] = &[
+    "digest",
+    "hexdigest",
+    "toString",
+    "to_string",
+    "toJSON",
+    "to_json",
+    "decode",
+    "encode",
+    "getvalue",
+    "splitlines",
+    "tolist",
+    "to_dict",
+    "todict",
+    "model_dump",
+    "asdict",
+];
+
+/// Whether `name` is one of `RECEIVER_UNIVERSAL_METHODS` in `lang`.
+pub fn is_receiver_universal_method(lang: &str, name: &str) -> bool {
+    RECEIVER_UNIVERSAL_METHODS
+        .iter()
+        .any(|(l, names)| *l == lang && names.contains(&name))
+}
 
 /// Functions a module offers that return plain data (`json.loads(s)`,
 /// `yaml.safe_load(f)`, `os.getenv(k)`): a value one of them returned is
