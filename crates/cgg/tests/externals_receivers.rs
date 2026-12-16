@@ -497,8 +497,20 @@ fn the_trees_own_modules_and_namespaces_are_no_library() {
          class H\n{\n    public function __construct(private Repo $repo) {}\n\n\
          \x20   public function run()\n    {\n        $w = $this->repo->findOneBy([]);\n        $w->getUser();\n    }\n}\n",
     );
+    // A namespace's ancestor is not the namespace: a package below a
+    // namespace the tree declares stays a library.
+    write(
+        tmp.path(),
+        "config/app.php",
+        "<?php\nnamespace Vendorx;\n\nuse function Vendorx\\Common\\helper;\n\n\
+         function boot()\n{\n    return helper();\n}\n",
+    );
     let doc = report(tmp.path());
     let libs = library_names(&doc);
+    assert!(
+        libs.iter().any(|l| l == "Vendorx\\Common"),
+        "a package below a declared namespace lost: {libs:?}"
+    );
     assert!(
         !libs.iter().any(|l| l.starts_with("acme-svc")),
         "a go.mod module's package named as a library: {libs:?}"

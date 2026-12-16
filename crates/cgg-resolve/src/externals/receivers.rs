@@ -539,12 +539,20 @@ impl Follow<'_, '_> {
         if chain.new && constructed.is_none() {
             return None;
         }
-        if let Some(ty) = constructed {
+        if constructed.is_some() {
+            // The type as written below the module it came through
+            // (`client.HTTPConnection` for `http.client.HTTPConnection()`),
+            // without a Ruby/Rust `new`.
+            let mut path: Vec<String> = Vec::new();
+            if !b.module_binding || type_head {
+                path.push(chain.head.clone());
+            }
+            path.extend(members.iter().map(|m| m.to_string()));
+            if callee == "new" && matches!(lang, "ruby" | "rust") {
+                path.pop();
+            }
             return Some((
-                Value::Lib(origin(
-                    ExternalEvidence::ConstructedReceiver,
-                    vec![ty.to_string()],
-                )),
+                Value::Lib(origin(ExternalEvidence::ConstructedReceiver, path)),
                 rest,
             ));
         }
