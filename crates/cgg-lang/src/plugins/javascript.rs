@@ -137,6 +137,29 @@ pub(crate) fn push_package_name(
     }
 }
 
+/// The span a declaration statement outside every function is visible
+/// over: the file, for a statement of the program (exported, or `declare`d
+/// ambient, too); a namespace's body for one written directly in it
+/// (TypeScript `namespace N { … }`). `None` for a declaration inside a
+/// function, a class or a block: the locals table covers those, and a
+/// top-level block's binding is the block's.
+fn module_level_scope(decl: Node) -> Option<Node> {
+    let mut p = decl.parent()?;
+    while matches!(p.kind(), "export_statement" | "ambient_declaration") {
+        p = p.parent()?;
+    }
+    match p.kind() {
+        "program" => Some(p),
+        "statement_block"
+            if p.parent()
+                .is_some_and(|q| matches!(q.kind(), "internal_module" | "module")) =>
+        {
+            Some(p)
+        }
+        _ => None,
+    }
+}
+
 pub(crate) struct JsWalker<'a> {
     source: &'a [u8],
     /// Per-run extraction switches; see `crate::ExtractCtx`.
@@ -160,6 +183,14 @@ pub(crate) struct JsWalker<'a> {
     /// assignments recorded: scoped after the walk to the local `x` they
     /// write, if any ([`scope_assigned_requires`]).
     pub(crate) assigned_requires: Vec<usize>,
+    /// Every name an assignment anywhere in the file writes (`x = …`,
+    /// `x += …`, `[x] = …`): a module-level `let`/`var` constructed once
+    /// and written again holds no one type ([`Self::finish_module_types`]).
+    assigned_names: std::collections::HashSet<String>,
+    /// Module-level [`cgg_core::ModuleType`]s read off a construction (not
+    /// an annotation), by index into `facts.module_types`: dropped after
+    /// the walk when the binding is mutable and assigned again.
+    constructed_module_types: Vec<usize>,
 }
 
 impl<'a> JsWalker<'a> {
@@ -178,6 +209,8 @@ impl<'a> JsWalker<'a> {
             registrar_aliases: std::collections::HashMap::new(),
             minted_methods: std::collections::HashSet::new(),
             assigned_requires: Vec::new(),
+            assigned_names: std::collections::HashSet::new(),
+            constructed_module_types: Vec::new(),
         }
     }
 
@@ -382,6 +415,12 @@ impl<'a> JsWalker<'a> {
             self.registrar_aliases =
                 super::registrar::file_aliases(&self.ctx, node, self.source);
             self.record_aura_object(node);
+            if self.ctx.reference_sites {
+                self.capture_value_positions(node);
+            }
+            self.walk_children(node);
+            self.finish_module_types();
+            return;
         }
         if self.ctx.reference_sites {
             self.capture_value_positions(node);
@@ -466,10 +505,14 @@ impl<'a> JsWalker<'a> {
                 self.walk_children(node);
                 return;
             }
-            "assignment_expression" => {
+            "assignment_expression" | "augmented_assignment_expression" => {
+                if let Some(left) = node.child_by_field_name("left") {
+                    self.note_assigned_names(left);
+                }
                 if let Some(left) = node
                     .child_by_field_name("left")
                     .filter(|l| l.kind() == "identifier")
+                    .filter(|_| node.kind() == "assignment_expression")
                 {
                     let name = self.text(left).to_string();
                     if self.constructed_mutable.contains(&name) {
@@ -579,6 +622,25 @@ impl<'a> JsWalker<'a> {
             if by_construction && mutable {
                 self.constructed_mutable.insert(var_name.clone());
             }
+            // Outside every function: the module's own binding, which a
+            // function's body sees wherever none of its locals or
+            // parameters is named the same (the resolver checks that).
+            if let Some(scope) = module_level_scope(node)
+                && crate::longest_line_bytes(self.source) <= crate::MINIFIED_LINE_BYTES
+            {
+                if by_construction {
+                    self.constructed_module_types
+                        .push(self.facts.module_types.len());
+                }
+                self.facts.module_types.push(cgg_core::ModuleType {
+                    var_name: var_name.clone(),
+                    type_name: type_name.clone(),
+                    decl_byte: node.start_byte() as u32,
+                    start_byte: scope.start_byte() as u32,
+                    end_byte: scope.end_byte() as u32,
+                    mutable,
+                });
+            }
             // At the declaration statement, where the scope-spanned
             // binding of the name records its declaration.
             self.facts.local_types.push(cgg_core::LocalType {
@@ -588,6 +650,66 @@ impl<'a> JsWalker<'a> {
                 type_module: String::new(),
             });
         }
+    }
+
+    /// The names an assignment's left side writes: an identifier, or the
+    /// identifiers of a destructuring pattern (`[a, b] = …`, `({ a } =
+    /// …)`). A member (`o.x = …`) writes no binding.
+    fn note_assigned_names(&mut self, left: Node) {
+        match left.kind() {
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                self.assigned_names.insert(self.text(left).to_string());
+            }
+            "array_pattern"
+            | "object_pattern"
+            | "pair_pattern"
+            | "rest_pattern"
+            | "assignment_pattern"
+            | "object_assignment_pattern"
+            | "parenthesized_expression" => {
+                let mut c = left.walk();
+                let parts: Vec<Node> = left.named_children(&mut c).collect();
+                for p in parts {
+                    // `{ key: value }`: the key is a property name.
+                    if left.kind() == "pair_pattern"
+                        && left
+                            .child_by_field_name("key")
+                            .is_some_and(|k| k.id() == p.id())
+                    {
+                        continue;
+                    }
+                    self.note_assigned_names(p);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// After the walk: a module-level `let`/`var` typed by the class it
+    /// was constructed from, that the file assigns again anywhere (inside
+    /// a function, or above the declaration), holds no one type, so it
+    /// types nothing — as a function's reassigned local does
+    /// ([`cgg_core::REASSIGNED_LOCAL`]). An annotated one keeps its
+    /// declared type.
+    fn finish_module_types(&mut self) {
+        let drop: std::collections::HashSet<usize> = self
+            .constructed_module_types
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let m = &self.facts.module_types[i];
+                m.mutable && self.assigned_names.contains(&m.var_name)
+            })
+            .collect();
+        if drop.is_empty() {
+            return;
+        }
+        let mut i = 0;
+        self.facts.module_types.retain(|_| {
+            let keep = !drop.contains(&i);
+            i += 1;
+            keep
+        });
     }
 
     /// Value positions, when the run records reference sites: a function

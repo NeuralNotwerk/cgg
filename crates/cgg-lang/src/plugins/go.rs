@@ -813,6 +813,7 @@ impl<'a> Walker<'a> {
     }
 
     fn record_var_type(&mut self, node: Node) {
+        self.record_var_values(node);
         if let Some(scope) = Self::decl_scope(node)
             && scope.kind() != "source_file"
         {
@@ -861,6 +862,144 @@ impl<'a> Walker<'a> {
                 scope_byte: node.start_byte() as u32,
                 type_module: String::new(),
             });
+        }
+    }
+
+    /// `var c *pkg.Client`, `var c = pkg.NewClient()`, `var c = &pkg.T{}`,
+    /// `var s = load()`: a `var` typed the way a `:=` local is — its
+    /// package-qualified declared type, or what made its value through a
+    /// package or by a bare call of this package (see
+    /// [`Self::package_made_type`], [`Self::same_package_call`]).
+    ///
+    /// Inside a function, recorded as `:=` records its local (from the
+    /// statement's end, ended where its block ends). At package level the
+    /// variable is the package's: recorded in `FileFacts::module_types`
+    /// over the whole file, its own in-package declared type (`var s
+    /// *store`) too. A Go variable's type never changes, so it is no
+    /// guess that the variable is assigned elsewhere.
+    fn record_var_values(&mut self, node: Node) {
+        let Some(scope) = Self::decl_scope(node) else {
+            return;
+        };
+        let package_level = scope.kind() == "source_file";
+        let mut specs: Vec<Node> = Vec::new();
+        let mut c = node.walk();
+        for spec in node.named_children(&mut c) {
+            if spec.kind() == "var_spec_list" {
+                let mut sc = spec.walk();
+                specs.extend(
+                    spec.named_children(&mut sc)
+                        .filter(|n| n.kind() == "var_spec"),
+                );
+            } else if spec.kind() == "var_spec" {
+                specs.push(spec);
+            }
+        }
+        for spec in specs {
+            let mut nc = spec.walk();
+            let names: Vec<Node> = spec.children_by_field_name("name", &mut nc).collect();
+            let values: Vec<Node> = spec
+                .child_by_field_name("value")
+                .map(|v| {
+                    if v.kind() == "expression_list" {
+                        let mut vc = v.walk();
+                        v.named_children(&mut vc).collect()
+                    } else {
+                        vec![v]
+                    }
+                })
+                .unwrap_or_default();
+            let declared = spec
+                .child_by_field_name("type")
+                .and_then(|t| self.declared_var_type(t, package_level));
+            for (k, name) in names.iter().enumerate() {
+                let var_name = self.text(*name).to_string();
+                if var_name.is_empty() || var_name == "_" {
+                    continue;
+                }
+                // A typed `var` of several names shares the type; values
+                // pair by position (`var a, b = f(), g()`), and a single
+                // call of several results (`var a, err = f()`) types the
+                // first name only.
+                let value = if values.len() == names.len() {
+                    values.get(k).copied()
+                } else if k == 0 {
+                    values.first().copied()
+                } else {
+                    None
+                };
+                let ty = declared.clone().or_else(|| {
+                    value.and_then(|v| {
+                        self.package_made_type(v)
+                            .or_else(|| self.same_package_call(v, names.len() <= 1))
+                    })
+                });
+                let Some(ty) = ty else {
+                    continue;
+                };
+                if package_level {
+                    if crate::longest_line_bytes(self.source) > crate::MINIFIED_LINE_BYTES
+                    {
+                        continue;
+                    }
+                    self.facts.module_types.push(cgg_core::ModuleType {
+                        var_name,
+                        type_name: ty,
+                        decl_byte: node.start_byte() as u32,
+                        start_byte: scope.start_byte() as u32,
+                        end_byte: scope.end_byte() as u32,
+                        mutable: false,
+                    });
+                } else if ty.contains('.') || ty.ends_with(')') {
+                    // As `:=` records a package-made value: from the
+                    // statement's end to its block's.
+                    self.facts.local_types.push(cgg_core::LocalType {
+                        var_name: var_name.clone(),
+                        type_name: ty,
+                        scope_byte: node.end_byte() as u32,
+                        type_module: String::new(),
+                    });
+                    if let Some(block) = node.parent() {
+                        self.facts.local_types.push(cgg_core::LocalType {
+                            var_name,
+                            type_name: String::new(),
+                            scope_byte: block.end_byte() as u32,
+                            type_module: String::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// A `var`'s declared type as a receiver type: `pkg.T` / `*pkg.T` /
+    /// `pkg.T[X]` through a package this file imports; at package level
+    /// also a type of this package (`*store`, `Client`), never a
+    /// predeclared one. A slice, map, channel, function or interface
+    /// literal type names no receiver type.
+    fn declared_var_type(&self, t: Node, package_level: bool) -> Option<String> {
+        match t.kind() {
+            "pointer_type" | "parenthesized_type" => {
+                let mut c = t.walk();
+                let inner = t.named_children(&mut c).next()?;
+                self.declared_var_type(inner, package_level)
+            }
+            "generic_type" => t
+                .child_by_field_name("type")
+                .and_then(|n| self.declared_var_type(n, package_level)),
+            "qualified_type" => {
+                let text = self.text(t).trim();
+                let pkg = text.split('.').next().unwrap_or("");
+                self.imports_bind(pkg).then(|| text.to_string())
+            }
+            "type_identifier" if package_level => {
+                let text = self.text(t).trim();
+                (!text.is_empty()
+                    && text != "_"
+                    && !cgg_core::stdlib::GO_PREDECLARED_TYPES.contains(&text))
+                .then(|| text.to_string())
+            }
+            _ => None,
         }
     }
 
