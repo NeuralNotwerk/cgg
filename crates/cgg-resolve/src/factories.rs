@@ -1,0 +1,184 @@
+//! Handler factories: a registrar argument that is a call
+//! (`app.get("/x", makeHandler(db))`) registers whatever the call
+//! returns. When the call binds, by the ordinary resolution of its own
+//! call site, to exactly one in-tree callable at `high`, and that
+//! callable's body returns a function, the route is served by code
+//! written inside the factory — so the factory is the route's entry
+//! (`EntryShape::HandlerFactory`). Under the closure model a closure's
+//! calls belong to the function holding it, so no node is minted for
+//! the returned closure.
+//!
+//! This module joins the two halves: which callable each recorded
+//! factory call bound to ([`bound_factories`]), and the framework pass's
+//! lookup of the factories that passed the return check
+//! ([`FactoryTargets`]). Whether a body returns a function is read off
+//! the tree by `cgg_lang::factories`, in the driver, for the few
+//! callables [`bound_factories`] names.
+
+use std::collections::{HashMap, HashSet};
+
+use cgg_core::graph::{Confidence, Graph, Via};
+use cgg_core::{CallableId, FileFacts, FileId};
+
+/// A call outside every callable (no edge has a source to hang on),
+/// written as a handler factory, and what its resolver bound it to.
+/// Recorded by `intra_file` and `cross_file` for exactly the sites
+/// [`FileFacts::factory_call_sites`] names; read only here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopLevelBinding {
+    pub file: FileId,
+    pub site_byte: u32,
+    pub name: String,
+    /// Every candidate the resolver kept, in its order. An intra-file
+    /// set it could not narrow is recorded too (at `medium`), so a
+    /// cross-file reading never overrides the file's own declarations.
+    pub targets: Vec<CallableId>,
+    pub confidence: Confidence,
+}
+
+/// One handler factory whose call bound to a single callable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundFactory {
+    /// The factory record's key in the framework pass: its file, the
+    /// first byte of the call, and the callee's name.
+    pub file: FileId,
+    pub site_byte: u32,
+    pub name: String,
+    /// The callable the call binds to.
+    pub target: CallableId,
+}
+
+/// Factories confirmed to return a function, keyed as the framework
+/// pass reads a factory record: `(file, record site byte, name)`, with
+/// the callables the route runs: the factory itself when the function
+/// it returns is written inline, or the nested callable it returns by
+/// name (`def view(): …; return view`).
+pub type FactoryTargets = HashMap<(FileId, u32, String), Vec<CallableId>>;
+
+/// Merge the intra-file and cross-file top-level bindings: the file's
+/// own reading wins, as it does for a call inside a callable.
+pub fn merge_top_level(
+    intra: Vec<TopLevelBinding>,
+    cross: Vec<TopLevelBinding>,
+) -> Vec<TopLevelBinding> {
+    let seen: HashSet<(FileId, u32, String)> = intra
+        .iter()
+        .map(|b| (b.file, b.site_byte, b.name.clone()))
+        .collect();
+    let mut out = intra;
+    out.extend(
+        cross
+            .into_iter()
+            .filter(|b| !seen.contains(&(b.file, b.site_byte, b.name.clone()))),
+    );
+    out
+}
+
+/// Each recorded handler factory whose call bound, structurally
+/// certain, to exactly one callable of the name it calls: a call inside
+/// a callable through the graph's edges at its site, one at top level
+/// through `top_level`. A guessed, fanned-out or refused call binds
+/// nothing, and neither does a construction (`Handler()` landing on a
+/// constructor of another name). In input order.
+pub fn bound_factories(
+    graph: &Graph,
+    facts: &[FileFacts],
+    top_level: &[TopLevelBinding],
+) -> Vec<BoundFactory> {
+    // A call site or factory record: its file, first byte and name.
+    type Site<'a> = (FileId, u32, &'a str);
+    // The call sites wanted, with the factory each answers for.
+    let mut wanted: HashMap<Site, Vec<Site>> = HashMap::new();
+    for f in facts {
+        for h in &f.handler_factories {
+            let Some(i) = f.factory_call_site(h) else {
+                continue;
+            };
+            let call = &f.references[i];
+            wanted
+                .entry((f.file, call.site_byte, call.name.as_str()))
+                .or_default()
+                .push((f.file, h.record.site_byte, h.record.name.as_str()));
+        }
+    }
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    // Every direct edge at a wanted site, by (file, byte, callee name).
+    let mut at_site: HashMap<Site, Vec<(CallableId, Confidence)>> = HashMap::new();
+    for e in &graph.edges {
+        if !matches!(e.via, Via::Direct) {
+            continue;
+        }
+        let (Some(src), Some(dst)) =
+            (graph.callables.get(&e.src), graph.callables.get(&e.dst))
+        else {
+            continue;
+        };
+        let key = (src.file, e.site_byte, dst.simple_name.as_str());
+        if wanted.contains_key(&key) {
+            at_site.entry(key).or_default().push((e.dst, e.confidence));
+        }
+    }
+    let top: HashMap<Site, &TopLevelBinding> = top_level
+        .iter()
+        .map(|b| ((b.file, b.site_byte, b.name.as_str()), b))
+        .collect();
+
+    let mut out = Vec::new();
+    for f in facts {
+        for h in &f.handler_factories {
+            let Some(i) = f.factory_call_site(h) else {
+                continue;
+            };
+            let call = &f.references[i];
+            let key = (f.file, call.site_byte, call.name.as_str());
+            let target = if let Some(edges) = at_site.get(&key) {
+                match edges.as_slice() {
+                    [(id, Confidence::High)] => Some(*id),
+                    _ => None,
+                }
+            } else if let Some(b) = top.get(&key) {
+                match b.targets.as_slice() {
+                    [id] if b.confidence == Confidence::High => Some(*id),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            // The callee must carry the name the call writes: step 6's
+            // `Widget()` → `Widget.__init__` is a construction, and an
+            // object is not a function the router calls.
+            let Some(target) = target.filter(|t| {
+                graph
+                    .callables
+                    .get(t)
+                    .is_some_and(|n| n.simple_name == call.name && !n.synthetic)
+            }) else {
+                continue;
+            };
+            out.push(BoundFactory {
+                file: f.file,
+                site_byte: h.record.site_byte,
+                name: h.record.name.clone(),
+                target,
+            });
+        }
+    }
+    out
+}
+
+/// The framework pass's lookup: each bound factory whose target
+/// returns a function, with the callables `served` names for it.
+pub fn factory_targets(
+    bound: &[BoundFactory],
+    served: &HashMap<CallableId, Vec<CallableId>>,
+) -> FactoryTargets {
+    bound
+        .iter()
+        .filter_map(|b| {
+            let targets = served.get(&b.target)?;
+            Some(((b.file, b.site_byte, b.name.clone()), targets.clone()))
+        })
+        .collect()
+}

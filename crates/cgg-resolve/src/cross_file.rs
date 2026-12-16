@@ -415,6 +415,10 @@ pub struct CrossFileOutput {
     /// earlier pass recorded either. Currently only module-scope value
     /// references — see the `VALUE_REF_HINT` arm in [`resolve`].
     pub unresolved: Vec<AuditUnresolvedCall>,
+    /// Handler-factory calls outside every callable and what this pass
+    /// bound them to (`crate::factories`): with no caller there is no
+    /// edge to carry the binding.
+    pub top_level: Vec<crate::factories::TopLevelBinding>,
 }
 
 /// What a language calls the method a constructor call lands on.
@@ -2822,7 +2826,8 @@ pub fn resolve(
 
             drop(_sp_imports);
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
-            for r in &facts.references {
+            let factory_sites = facts.factory_call_sites();
+            for (ri, r) in facts.references.iter().enumerate() {
                 // A string literal that names a callable is never a call.
                 // §8 is explicit: string routing may lower confidence, it
                 // must not manufacture an edge.
@@ -3723,6 +3728,15 @@ pub fn resolve(
                         },
                     ));
                 } else if let Some(cids) = resolved {
+                    if enclosing.is_none() && factory_sites.contains(&ri) {
+                        out.top_level.push(crate::factories::TopLevelBinding {
+                            file: facts.file,
+                            site_byte: r.site_byte,
+                            name: r.name.clone(),
+                            targets: cids.clone(),
+                            confidence,
+                        });
+                    }
                     if let Some(cands) = fanout_rec.take()
                         && let Some(src) = enclosing
                     {
@@ -3888,6 +3902,7 @@ pub fn resolve(
                     out.edges.append(&mut o.edges);
                     out.unresolved.append(&mut o.unresolved);
                     out.fanout_sets.append(&mut o.fanout_sets);
+                    out.top_level.append(&mut o.top_level);
                 }
                 out
             }
@@ -3897,6 +3912,7 @@ pub fn resolve(
         out.edges.append(&mut o.edges);
         out.unresolved.append(&mut o.unresolved);
         out.fanout_sets.append(&mut o.fanout_sets);
+        out.top_level.append(&mut o.top_level);
     }
 
     // The facade/delegatee narrowing (`RECEIVER_METHOD_LANGS`), over the merged

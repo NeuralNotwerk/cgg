@@ -38,6 +38,9 @@ pub type DefIdMap = std::collections::HashMap<(FileId, u32), CallableId>;
 pub struct LinkOutcome {
     pub edges: Vec<CallEdge>,
     pub unresolved: Vec<AuditUnresolvedCall>,
+    /// Handler-factory calls outside every callable and what they bound
+    /// to (`crate::factories`); empty in a file with no handler factory.
+    pub top_level: Vec<crate::factories::TopLevelBinding>,
 }
 
 /// Languages where a bare `name(...)` can never reach an instance
@@ -264,7 +267,25 @@ pub fn link_file_with_cap(
             v.get(i).is_some_and(|&b| b < to)
         })
     };
-    for rref in &facts.references {
+    // Handler-factory calls (`app.get("/x", makeHandler())`): at top
+    // level a binding has no edge to carry it, so it is reported apart.
+    let factory_sites = facts.factory_call_sites();
+    let top_level_binding = |ri: usize,
+                             rref: &cgg_core::RefRecord,
+                             targets: Vec<CallableId>,
+                             confidence: Confidence|
+     -> Option<crate::factories::TopLevelBinding> {
+        factory_sites
+            .contains(&ri)
+            .then(|| crate::factories::TopLevelBinding {
+                file: facts.file,
+                site_byte: rref.site_byte,
+                name: rref.name.clone(),
+                targets,
+                confidence,
+            })
+    };
+    for (ri, rref) in facts.references.iter().enumerate() {
         let enclosing = enclosing_def_index(&facts.definitions, &spans, rref);
         let src = enclosing.and_then(|i| def_ids.get(&(facts.file, i as u32)).copied());
 
@@ -880,6 +901,17 @@ pub fn link_file_with_cap(
                         // source; record it as unresolved with a
                         // specific reason so Task 6's resolver can
                         // pick it up.
+                        let confidence = if rref.weak_receiver_type || lexically_hidden {
+                            Confidence::Medium
+                        } else {
+                            Confidence::High
+                        };
+                        out.top_level.extend(top_level_binding(
+                            ri,
+                            rref,
+                            vec![def_ids[&(facts.file, *cand_idx)]],
+                            confidence,
+                        ));
                         out.unresolved.push(AuditUnresolvedCall::new(
                             None,
                             facts.file,
@@ -1044,6 +1076,19 @@ pub fn link_file_with_cap(
                 }
             }
             _ => {
+                // Several same-file candidates: the file's own
+                // declarations answer the call, and no single one does.
+                if src.is_none() && module_src.is_none() {
+                    out.top_level.extend(top_level_binding(
+                        ri,
+                        rref,
+                        candidates
+                            .iter()
+                            .map(|(i, _)| def_ids[&(facts.file, *i)])
+                            .collect(),
+                        Confidence::Medium,
+                    ));
+                }
                 let mut rec = AuditUnresolvedCall::new(
                     src,
                     facts.file,
