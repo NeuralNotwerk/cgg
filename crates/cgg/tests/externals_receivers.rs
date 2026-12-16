@@ -505,11 +505,24 @@ fn the_trees_own_modules_and_namespaces_are_no_library() {
         "<?php\nnamespace Vendorx;\n\nuse function Vendorx\\Common\\helper;\n\n\
          function boot()\n{\n    return helper();\n}\n",
     );
+    // A file may declare a package's own namespace to call its functions
+    // (Symfony's PHP config files): the function is still the package's.
+    write(
+        tmp.path(),
+        "config/services.php",
+        "<?php\nnamespace Fancydi\\Loader\\Configurator;\n\n\
+         use function Fancydi\\Loader\\Configurator\\service;\n\n\
+         function configure()\n{\n    return service('x');\n}\n",
+    );
     let doc = report(tmp.path());
     let libs = library_names(&doc);
     assert!(
         libs.iter().any(|l| l == "Vendorx\\Common"),
         "a package below a declared namespace lost: {libs:?}"
+    );
+    assert!(
+        libs.iter().any(|l| l == "Fancydi\\Loader"),
+        "a package function called from its own namespace lost: {libs:?}"
     );
     assert!(
         !libs.iter().any(|l| l.starts_with("acme-svc")),

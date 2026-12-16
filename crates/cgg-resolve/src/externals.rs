@@ -363,20 +363,24 @@ impl TreeNames {
         self.declared.get(lang).is_some_and(|s| s.contains(name))
     }
 
-    /// Whether a PHP name is a namespace the tree declares or lies
-    /// directly in one (`App\Repository\X` under `namespace
-    /// App\Repository;`), compared ignoring case as PHP does. Only the
-    /// name's own namespace counts, never an ancestor: a tree declaring
-    /// `namespace Vendor\App;` may still use a package's
-    /// `Vendor\App\Common\f`.
+    /// Whether a PHP name is a namespace the tree declares, or a class or
+    /// function the tree declares directly in one (`App\Repository\X`
+    /// under `namespace App\Repository;` with a class `X`), compared
+    /// ignoring case as PHP does. Only the name's own namespace counts,
+    /// never an ancestor (a tree declaring `namespace Vendor\App;` may
+    /// still use a package's `Vendor\App\Common\f`), and the name must
+    /// be the tree's too: Symfony's PHP config files declare the
+    /// package's own `namespace …\Loader\Configurator;` to call its
+    /// `service()`.
     fn declares_php_namespace(&self, name: &str) -> bool {
         if self.php_namespaces.is_empty() {
             return false;
         }
         let n = name.trim().trim_start_matches('\\').to_ascii_lowercase();
         self.php_namespaces.contains(&n)
-            || n.rsplit_once('\\')
-                .is_some_and(|(ns, _)| self.php_namespaces.contains(ns))
+            || n.rsplit_once('\\').is_some_and(|(ns, last)| {
+                self.php_namespaces.contains(ns) && self.names_lower.contains(last)
+            })
     }
 
     fn knows(&self, lang: &str, name: &str) -> bool {
