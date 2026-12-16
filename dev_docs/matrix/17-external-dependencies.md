@@ -102,7 +102,15 @@ library's own method elsewhere: a JavaScript promise's `then` and a
 string's or number's `toUpperCase`, `padStart`, `toFixed`; Kotlin's
 scope functions; Java's final `getClass`; never a method a library class
 overrides, such as `toString`) is never named after the receiver's
-library. A file or directory named
+library. Of these, Kotlin's `also`/`apply`/`takeIf`/`takeUnless` and
+Groovy's `tap` hand back their receiver (`RECEIVER_PASSTHROUGH_METHODS`),
+so a chain through one stays on it. A JVM `equals`, `hashCode`,
+`toString` or `compareTo` (`RECEIVER_OBJECT_METHODS`) is named after the
+library only on a declared or constructed value or its own field, never
+on what a member or a call handed back (`xmlr.getLocalName().equals(x)`
+is a `String`'s). A module's data function stops a chain only through a
+lowercase head: `json.loads(s)` returns data, `Instant.parse(s)` and
+`ET.parse(p)` return objects of their library. A file or directory named
 like the receiver's head counts as a name in scope only where files are
 modules (OCaml, F#, Erlang, Elixir, Haskell, Lean, Rust) or autoload
 classes (Ruby, PHP, Perl): `TreeNames::names_in_scope`.
