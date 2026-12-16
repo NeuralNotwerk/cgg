@@ -2201,6 +2201,57 @@ mod tests {
     }
 
     #[test]
+    fn class_body_handoffs_record_their_class() {
+        let one = |m: &str, form: &str, q: &str| {
+            vec![(
+                m.to_string(),
+                "register".to_string(),
+                form.to_string(),
+                q.to_string(),
+            )]
+        };
+        // A field initializer: the class the tree puts it in.
+        assert_eq!(
+            handoffs(
+                "typescript",
+                "class Page {\n  build(x) { return x; }\n  cached = hub.register(this.build);\n}\n",
+                &["build"],
+                &[]
+            ),
+            one("build", HANDOFF_OWN, "Page")
+        );
+        assert_eq!(
+            handoffs(
+                "csharp",
+                "class Cb {\n  static void Begin() {}\n  static object A = Hub.register(Begin);\n}\n",
+                &["Begin"],
+                &[]
+            ),
+            one("Begin", HANDOFF_BARE, "Cb")
+        );
+        // `this` in an anonymous class body is that class: no name.
+        assert_eq!(
+            handoffs(
+                "java",
+                "class Svc {\n  void run() {}\n  Object o = new Object() { void f() { hub.register(this::run); } };\n}\n",
+                &["run", "f"],
+                &[]
+            ),
+            one("run", HANDOFF_OWN, "")
+        );
+        // `nameof(M)` hands nothing over.
+        assert!(
+            handoffs(
+                "csharp",
+                "class Cb {\n  static void Begin() {}\n  string N() { return nameof(Begin); }\n}\n",
+                &["Begin", "N"],
+                &[]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
     fn handoffs_through_imports_and_paths_record_their_qualifier() {
         let one = |m: &str, s: &str, form: &str, q: &str| {
             vec![(
@@ -2228,7 +2279,8 @@ mod tests {
                     "run".to_string(),
                     "register".to_string(),
                     HANDOFF_OWN.to_string(),
-                    String::new()
+                    // The class the tree puts the site in.
+                    "G".to_string()
                 ),
                 (
                     "onTick".to_string(),
@@ -2348,7 +2400,8 @@ mod tests {
                     "onTick".into(),
                     "register".into(),
                     HANDOFF_BARE.into(),
-                    String::new()
+                    // The class the tree puts the site in.
+                    "A".into()
                 ),
                 (
                     "onMsg".into(),
