@@ -866,16 +866,52 @@ pub const RECEIVER_UNIVERSAL_METHODS: &[(&str, &[&str])] = &[
             "__aexit__",
         ],
     ),
-    ("rust", &["to_owned", "fmt"]),
+    (
+        "rust",
+        &[
+            "to_owned",
+            "fmt",
+            // `Option`/`Result` methods: std's, on whatever a library
+            // call returned.
+            "unwrap",
+            "expect",
+            "unwrap_or",
+            "unwrap_or_else",
+            "unwrap_or_default",
+            "map_err",
+            "ok_or",
+            "ok_or_else",
+            "is_some",
+            "is_none",
+            "is_ok",
+            "is_err",
+        ],
+    ),
 ];
 
 /// Methods of `RECEIVER_UNIVERSAL_METHODS` that hand back the value they
 /// ran on (Kotlin's `also`/`apply`/`takeIf`/`takeUnless`, Groovy's
-/// `tap`): a chain through one is still on that value, so
-/// `File(p).apply { mkdirs() }.toPath()` is `java.io`'s `toPath`.
+/// `tap`) or the value it wrapped (Rust's `unwrap`): a chain through one
+/// is still on that value, so `File(p).apply { mkdirs() }.toPath()` is
+/// `java.io`'s `toPath`.
 pub const RECEIVER_PASSTHROUGH_METHODS: &[(&str, &[&str])] = &[
     ("kotlin", &["also", "apply", "takeIf", "takeUnless"]),
     ("groovy", &["tap"]),
+    // The value a library call wrapped in an `Option`/`Result`:
+    // `reqwest::get(u).unwrap().text()` is reqwest's `text`.
+    (
+        "rust",
+        &[
+            "unwrap",
+            "expect",
+            "unwrap_or",
+            "unwrap_or_else",
+            "unwrap_or_default",
+            "map_err",
+            "ok_or",
+            "ok_or_else",
+        ],
+    ),
 ];
 
 /// Whether `name` is one of `RECEIVER_PASSTHROUGH_METHODS` in `lang`.
@@ -998,6 +1034,8 @@ pub const RECEIVER_PAYLOAD_MEMBERS: &[&str] = &[
     "rows", "row", "records", "record", "message", "error", "errors", "status", "locals",
     "globals", "context", "ctx", "env", "config", "settings", "options", "opts", "store",
     "cache", "registry", "parent", "children", "target", "source", "detail", "details",
+    // Scala's converters: a Java value seen as a Scala collection.
+    "asScala", "asJava",
 ];
 
 /// Objective-C functions that make a selector from a string

@@ -291,16 +291,20 @@ const ROWS: &[Row] = &[
             ),
             (
                 "src/lib.rs",
-                "use reqwest::Client;\n\npub struct S { c: Client }\n\n\
-                 impl S {\n    pub async fn go(&self, other: &reqwest::Client) {\n        other.post(\"u\");\n        self.c.head(\"v\");\n    }\n}\n",
+                "use reqwest::Client;\nuse reqwest::blocking;\n\npub struct S { c: Client }\n\n\
+                 impl S {\n    pub async fn go(&self, other: &reqwest::Client) {\n        other.post(\"u\");\n        self.c.head(\"v\");\n    }\n}\n\n\
+                 pub fn fetch() {\n    let r = blocking::get(\"u\").unwrap();\n    r.text();\n    let s = blocking::get(\"v\");\n    s.is_ok();\n}\n",
             ),
         ],
         // Receivers propagation typed: a type it inferred, never `high`.
         expect: &[
             ("Client::post", "typed-receiver"),
             ("Client::head", "typed-receiver"),
+            // `unwrap` hands back what the library call returned.
+            ("blocking::get(…)::text", "call-result-receiver"),
         ],
-        unattributed: &[],
+        // `Option`/`Result` methods are std's.
+        unattributed: &["unwrap", "is_ok"],
     },
     Row {
         lang: "lua",

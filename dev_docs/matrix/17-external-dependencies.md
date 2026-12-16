@@ -102,9 +102,13 @@ library's own method elsewhere: a JavaScript promise's `then` and a
 string's or number's `toUpperCase`, `padStart`, `toFixed`; Kotlin's
 scope functions; Java's final `getClass`; never a method a library class
 overrides, such as `toString`) is never named after the receiver's
-library. Of these, Kotlin's `also`/`apply`/`takeIf`/`takeUnless` and
-Groovy's `tap` hand back their receiver (`RECEIVER_PASSTHROUGH_METHODS`),
-so a chain through one stays on it. A JVM `equals`, `hashCode`,
+library. Rust's `Option`/`Result` methods (`unwrap`, `expect`, `map_err`,
+`is_ok`, …) are std's. Of these, Kotlin's `also`/`apply`/`takeIf`/
+`takeUnless`, Groovy's `tap` and Rust's `unwrap`/`expect`/`map_err`/
+`ok_or`/`unwrap_or…` hand back their receiver or the value it wrapped
+(`RECEIVER_PASSTHROUGH_METHODS`), so a chain through one stays on it
+(`reqwest::get(u).unwrap().text()` is reqwest's `text`). Scala's
+`asScala`/`asJava` converters stop a member chain like a payload member. A JVM `equals`, `hashCode`,
 `toString` or `compareTo` (`RECEIVER_OBJECT_METHODS`) is named after the
 library only on a declared or constructed value or its own field, never
 on what a member or a call handed back (`xmlr.getLocalName().equals(x)`
