@@ -493,19 +493,6 @@ reading the 0.18.1 facts. Same scope rule as the section above:
 deterministic facts only, computed inside `--externals`, default output
 unchanged.
 
-- **Calls through a local assigned from a library call's result are not
-  attributed.** `conn = psycopg2.connect("d"); cur = conn.cursor();
-  cur.execute(s)`; `const app = express(); app.get('/x', h)`; Go
-  `r := gin.Default(); g := r.Group("/api"); g.POST("/y", h)` (`r.GET` is
-  covered by chain-head, `g.POST` is not). Proposal: new evidence
-  `call-result-receiver` (medium, never high), following assignment chains
-  within the file.
-- **A receiver typed by propagation is left unattributed.**
-  `self._c = httpx.AsyncClient()` in `__init__`, then
-  `await self._c.post("u")` in another method: the audit shows hint
-  `AsyncClient`, reason `NoCandidateInFile`, and there is no externals
-  site. Attribute it as `constructed-receiver` when the propagated type
-  came from a third-party construction.
 - **TS/JS arrow functions passed at module scope get no callable node.**
   `hub.register((e: any) => e)` at module level produces no closure, so
   its body is outside the graph (inside a function the closure exists).
@@ -513,11 +500,26 @@ unchanged.
   listing a hand-off for an inline closure when its node exists
   (`bus.on('tick', (e) => e.id)`); today inline closures are excluded by
   design.
-- **Minor attribution gaps.** `const hub = new fancyjs.Hub()` through a
-  CommonJS `require` gets no constructed-receiver attribution (the
-  `import { Hub }` form does); a local named like an in-tree file module
-  (`hub` with `hub.ts` present) stays unattributed.
-
+- **Member chains that cross libraries** are named after the head's
+  library: rxjs `subscribe` after Angular `MatDialog.open()`, std
+  `Iterator::find` after `Url::query_pairs()`, vert.x core vs ext, gin
+  `c.Request.Context`. Needs return-type knowledge per library (the
+  chain-head rung has had this since 0.18.1, the 0.19.0 receiver follower
+  too).
+- **Receiver-follower gaps** (`externals/receivers.rs`): inherited-method
+  attribution through a base chain (Doctrine `findOneBy` on an in-tree
+  repository extending a library class); loaders `LIBRARY_LOAD_APIS` does
+  not list (`ffi.loadlib`); a C# fluent chain through `global::System`;
+  Perl and PowerShell bindings; bluebird/Q `then` is the library's own
+  (211 sites given up), Spring `UriComponents.encode()` returns an
+  object (13), and libloading/`NewLazyDLL`/koffi handles are no longer
+  followed; `r = s.get(u); r.json()` and JVM `toString` on a member chain
+  stop the follower. The bindings walk costs time in TS-heavy repos with
+  little output (rn-expensify +6.3% under `--externals=all`).
+- **Externals classification nits.** Java/Kotlin head-segment
+  classification (`com`/`org` through `knows(head)`) is coarse; Zig
+  constructed symbols repeat `Ast.Ast` (`symbol_for`); PHP library names
+  differ in case (`GuzzleHttp\Client` vs `guzzlehttp\client`).
 - **Hand-off gaps left by 0.19.0** (`cgg_resolve::handoffs::bind` lists
   a callable only for one certain in-tree target):
   - a hand-off through a typed variable (`x::m`, a C# `x.M` method group)
@@ -543,10 +545,6 @@ and published CVEs (DSVW, Juice Shop, DVPWA, django-debug-toolbar) and a
 12-repo noise corpus. The wrong fact comes first, then the rest by how
 many known vulnerabilities each one hides from the tracer.
 
-- **Attribute calls on a parameter typed with a library class**:
-  `def setup(app: web.Application): app.router.add_get(...)` is
-  `NoCandidateInFile` with no library. Once attributed, the `handoffs`
-  fact names the handlers passed to the registrar.
 - **The callee text (or span) on every call record**, spelled as
   the tracer's `written` name, so a selector built from a site always
   matches it. Re-reading source lines instead fails for notebook cells,
