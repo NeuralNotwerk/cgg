@@ -14,6 +14,7 @@
 
 mod class_scope;
 pub mod components;
+mod crate_scope;
 pub mod cross_file;
 pub mod deadcode;
 pub mod descriptor;

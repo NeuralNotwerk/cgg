@@ -88,6 +88,9 @@ impl LanguagePlugin for RustPlugin {
                 site_byte: 0,
             });
         }
+        // The crate's dependency tables, so the resolver can keep a call
+        // inside the crate's dependency closure.
+        facts.manifest_deps = cargo_manifest_deps(path);
         let mut scope: Vec<ScopeSegment> = vec![ScopeSegment::Crate(crate_root)];
         for seg in module_segments {
             scope.push(ScopeSegment::Mod(seg));
@@ -558,6 +561,349 @@ fn cargo_dependency_renames(path: &Path) -> Vec<(String, String)> {
     renames.sort();
     renames.dedup();
     renames
+}
+
+/// The dependency tables of the file's crate (`Cargo.toml`), by package
+/// name (a rename's `package`, a `{ workspace = true }` entry's package
+/// from the workspace root's `[workspace.dependencies]`), the packages its
+/// workspace redirects (`[patch.…]`, `[replace]`, in the crate's own
+/// manifest or the workspace root's), and the kind of target the file is
+/// compiled into. `None` when the file is in no crate whose manifest
+/// names its package.
+fn cargo_manifest_deps(path: &Path) -> Option<cgg_core::ManifestDeps> {
+    let (_, crate_dir) = crate_dir_for(path)?;
+    let text = std::fs::read_to_string(crate_dir.join("Cargo.toml")).ok()?;
+    let mut entries = parse_dependency_tables(&text, false);
+    // The workspace root: the crate's own manifest when it declares
+    // `[workspace]` (a detached workspace), else the nearest ancestor
+    // that does. Its renamed entries give an inherited entry its
+    // package, and its patches are the workspace's.
+    let is_root = |t: &str| t.lines().any(|l| l.trim() == "[workspace]");
+    let mut ws_packages: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let root = if is_root(&text) {
+        Some(text.clone())
+    } else {
+        let mut dir = crate_dir.parent();
+        let mut found = None;
+        while let Some(d) = dir {
+            if let Ok(root) = std::fs::read_to_string(d.join("Cargo.toml"))
+                && is_root(&root)
+            {
+                found = Some(root);
+                break;
+            }
+            dir = d.parent();
+        }
+        if let Some(root) = &found {
+            entries.extend(
+                parse_dependency_tables(root, false)
+                    .into_iter()
+                    .filter(|e| e.kind == DepKind::Patch),
+            );
+        }
+        found
+    };
+    if let Some(root) = &root
+        && entries.iter().any(|e| e.inherited)
+    {
+        for e in parse_dependency_tables(root, true) {
+            if let Some(pkg) = e.package {
+                ws_packages.insert(e.key, pkg);
+            }
+        }
+    }
+    let mut deps = cgg_core::ManifestDeps::default();
+    for e in entries {
+        let package = e
+            .package
+            .or_else(|| {
+                e.inherited
+                    .then(|| ws_packages.get(&e.key).cloned())
+                    .flatten()
+            })
+            .unwrap_or(e.key);
+        // A `[replace]` key names a version too: `"foo:0.1.0"`.
+        let package = package
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .replace('-', "_");
+        if package.is_empty() {
+            continue;
+        }
+        let list = match e.kind {
+            DepKind::Normal => &mut deps.normal,
+            DepKind::Dev => &mut deps.dev,
+            DepKind::Build => &mut deps.build,
+            DepKind::Patch => &mut deps.patched,
+        };
+        if !list.contains(&package) {
+            list.push(package);
+        }
+    }
+    for list in [
+        &mut deps.normal,
+        &mut deps.dev,
+        &mut deps.build,
+        &mut deps.patched,
+    ] {
+        list.sort();
+    }
+    deps.target = cargo_target_of(path, &crate_dir, &text);
+    Some(deps)
+}
+
+/// Which target of its package a file is compiled into: a test, bench or
+/// example (`tests/`, `benches/`, `examples/`, or a `[[test]]`,
+/// `[[bench]]` or `[[example]]` `path`), the build script (`build.rs`,
+/// or the `[package] build` path), or the library and binaries.
+fn cargo_target_of(
+    path: &Path,
+    crate_dir: &Path,
+    manifest: &str,
+) -> cgg_core::ManifestTarget {
+    use cgg_core::ManifestTarget;
+    let Ok(rel) = path.strip_prefix(crate_dir) else {
+        return ManifestTarget::Lib;
+    };
+    let rel_text: String = rel
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    let norm = |p: &str| p.trim().trim_start_matches("./").replace('\\', "/");
+    if let Some(build) = section_value(manifest, "package", "build")
+        && norm(&build) == rel_text
+    {
+        return ManifestTarget::Build;
+    }
+    if rel_text == "build.rs" {
+        return ManifestTarget::Build;
+    }
+    if matches!(
+        rel_text.split('/').next(),
+        Some("tests" | "benches" | "examples")
+    ) {
+        return ManifestTarget::Dev;
+    }
+    // `[[test]] path = "…"` and its kin.
+    let mut in_dev_target = false;
+    for line in manifest.lines() {
+        let t = line.split('#').next().unwrap_or("").trim();
+        if t.starts_with('[') {
+            in_dev_target = matches!(t, "[[test]]" | "[[bench]]" | "[[example]]");
+            continue;
+        }
+        if in_dev_target
+            && let Some((k, v)) = t.split_once('=')
+            && k.trim() == "path"
+            && let Some(v) = v.trim().strip_prefix('"')
+            && let Some(end) = v.find('"')
+            && norm(&v[..end]) == rel_text
+        {
+            return ManifestTarget::Dev;
+        }
+    }
+    ManifestTarget::Lib
+}
+
+/// Which dependency table an entry is declared in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DepKind {
+    Normal,
+    Dev,
+    Build,
+    /// `[patch.<registry>]` or `[replace]`: not a dependency, a package
+    /// the workspace builds from this source wherever its dependency
+    /// graph reaches it.
+    Patch,
+}
+
+/// One dependency entry of a manifest (see [`parse_dependency_tables`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DepEntry {
+    /// The key it is declared under, `-` kept.
+    key: String,
+    /// `package = "…"`, when the key renames the package.
+    package: Option<String>,
+    /// `{ workspace = true }` / `key.workspace = true`.
+    inherited: bool,
+    kind: DepKind,
+}
+
+/// Every entry of a manifest's dependency tables: `[dependencies]`,
+/// `[dev-dependencies]`, `[build-dependencies]` (and their `_` spellings),
+/// the same under `[target.'cfg(…)'.…]`, inline (`a = "1"`,
+/// `a = { … }`), dotted (`a.workspace = true`, `a.package = "b"`) and
+/// table form (`[dependencies.a]`), plus the packages `[patch.<registry>]`
+/// (`[patch.<registry>.a]`) and `[replace]` redirect. `workspace` reads
+/// `[workspace.dependencies]` instead. Read line by line, as the rest of
+/// the manifest reading here is: a line that is no entry is skipped, and
+/// a stray key read as an entry only widens what is reachable.
+fn parse_dependency_tables(text: &str, workspace: bool) -> Vec<DepEntry> {
+    let kind_of = |h: &str| -> Option<DepKind> {
+        if workspace {
+            return (h == "workspace.dependencies").then_some(DepKind::Normal);
+        }
+        if h.starts_with("workspace.") {
+            return None;
+        }
+        if h.ends_with("dev-dependencies") || h.ends_with("dev_dependencies") {
+            Some(DepKind::Dev)
+        } else if h.ends_with("build-dependencies") || h.ends_with("build_dependencies") {
+            Some(DepKind::Build)
+        } else if h.ends_with("dependencies") {
+            Some(DepKind::Normal)
+        } else {
+            None
+        }
+    };
+    let unquote = |v: &str| -> Option<String> {
+        let v = v.trim().strip_prefix('"')?;
+        Some(v[..v.find('"')?].to_string())
+    };
+    // `key = "value"` inside an inline table, at a word boundary.
+    let inline_value = |spec: &str, key: &str| -> Option<String> {
+        spec.match_indices(key).find_map(|(i, _)| {
+            let before_ok = spec[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+            let rest = spec[i + key.len()..].trim_start().strip_prefix('=')?;
+            before_ok.then(|| unquote(rest)).flatten()
+        })
+    };
+    let inline_true = |spec: &str, key: &str| -> bool {
+        spec.match_indices(key).any(|(i, _)| {
+            let before_ok = spec[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+            before_ok
+                && spec[i + key.len()..]
+                    .trim_start()
+                    .strip_prefix('=')
+                    .is_some_and(|r| r.trim_start().starts_with("true"))
+        })
+    };
+    let mut out: Vec<DepEntry> = Vec::new();
+    // The table we are in: a dependency table's kind, or the entry a
+    // `[dependencies.a]` header opened.
+    let mut table: Option<DepKind> = None;
+    let mut entry: Option<usize> = None;
+    for line in text.lines() {
+        let t = line.split('#').next().unwrap_or("").trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some(h) = t.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            let h = h.trim();
+            table = None;
+            entry = None;
+            if h.starts_with('[') {
+                continue;
+            }
+            if !workspace && h == "replace" {
+                table = Some(DepKind::Patch);
+                continue;
+            }
+            // `patch.<registry>` and `patch.<registry>.<package>`; the
+            // registry may be a quoted URL holding dots.
+            if !workspace && let Some(rest) = h.strip_prefix("patch.") {
+                let after = match rest.strip_prefix('"') {
+                    Some(q) => q.find('"').map_or("", |e| &q[e + 1..]),
+                    None => rest.split_once('.').map_or("", |(_, b)| b),
+                };
+                let key = after
+                    .trim()
+                    .trim_start_matches('.')
+                    .trim()
+                    .trim_matches('"');
+                if key.is_empty() {
+                    table = Some(DepKind::Patch);
+                } else {
+                    out.push(DepEntry {
+                        key: key.to_string(),
+                        package: None,
+                        inherited: false,
+                        kind: DepKind::Patch,
+                    });
+                    entry = Some(out.len() - 1);
+                }
+                continue;
+            }
+            if let Some(kind) = kind_of(h) {
+                table = Some(kind);
+            } else if let Some((tab, key)) = h.rsplit_once('.')
+                && let Some(kind) = kind_of(tab.trim())
+            {
+                out.push(DepEntry {
+                    key: key.trim().trim_matches('"').to_string(),
+                    package: None,
+                    inherited: false,
+                    kind,
+                });
+                entry = Some(out.len() - 1);
+            }
+            continue;
+        }
+        let Some((k, v)) = t.split_once('=') else {
+            continue;
+        };
+        let k = k.trim();
+        if let Some(i) = entry {
+            match k {
+                "package" => out[i].package = unquote(v),
+                "workspace" => out[i].inherited = v.trim().starts_with("true"),
+                _ => {}
+            }
+            continue;
+        }
+        let Some(kind) = table else {
+            continue;
+        };
+        // `"a" = …`, `a = …`, `a.sub = …`.
+        let (key, sub) = if let Some(q) = k.strip_prefix('"') {
+            let end = q.find('"').unwrap_or(q.len());
+            let rest = q[end..].trim_start_matches('"').trim();
+            (q[..end].to_string(), rest.strip_prefix('.').map(str::trim))
+        } else {
+            match k.split_once('.') {
+                Some((a, b)) => (a.trim().to_string(), Some(b.trim())),
+                None => (k.to_string(), None),
+            }
+        };
+        if key.is_empty() {
+            continue;
+        }
+        let i = match out.iter().position(|e| e.key == key && e.kind == kind) {
+            Some(i) => i,
+            None => {
+                out.push(DepEntry {
+                    key,
+                    package: None,
+                    inherited: false,
+                    kind,
+                });
+                out.len() - 1
+            }
+        };
+        match sub {
+            Some("package") => out[i].package = unquote(v),
+            Some("workspace") => out[i].inherited = v.trim().starts_with("true"),
+            Some(_) => {}
+            None => {
+                if let Some(pkg) = inline_value(v, "package") {
+                    out[i].package = Some(pkg);
+                } else if inline_true(v, "workspace") {
+                    out[i].inherited = true;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// `key = "value"` inside `[section]`.
@@ -4155,6 +4501,96 @@ path = "../fx"
             ws_renames,
             [("shared".to_string(), "nkb_shared".to_string())]
         );
+    }
+
+    /// Every dependency table a crate manifest can declare one in, by the
+    /// package the code names: normal (platform-specific too, inline,
+    /// dotted and table form), dev and build, renames read through
+    /// `package` and a workspace-inherited entry through the workspace's.
+    #[test]
+    fn cargo_dependency_tables_are_read_by_kind() {
+        let crate_toml = r#"
+[package]
+name = "server"
+build = "tools/gen.rs"
+[dependencies]
+common = { package = "nkb-common", path = "../common" }
+serde = "1"
+"quoted-dep" = "1"
+dotted.path = "../dotted"
+shared = { workspace = true }
+inherits.workspace = true
+features-test = { version = "1", features = [
+    "a",
+] }
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-only = { path = "../lx" }
+[target.'cfg(unix)'.dependencies.unix-table]
+path = "../ux"
+[dev-dependencies.fixtures]
+package = "test-fixtures"
+path = "../fx"
+[dev_dependencies]
+old-dev = "1"
+[build-dependencies]
+codegen = { path = "../codegen" }
+[[test]]
+name = "it"
+path = "checks/it.rs"
+[workspace.dependencies]
+not-mine = "1"
+[patch.crates-io]
+bigint-core = { path = "../vendor/bigint" }
+[patch."https://example.com/git/curve.git".curve-impl]
+path = "../vendor/curve"
+[replace]
+"old-dep:0.1.0" = { path = "../vendor/old" }
+"#;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"server\"]\n[workspace.dependencies]\n\
+             shared = { package = \"nkb-shared\", path = \"x\" }\ninherits = \"1\"\n\
+             [patch.crates-io]\nroot-patched = { path = \"p\" }\n",
+        )
+        .unwrap();
+        let dir = root.join("server");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), crate_toml).unwrap();
+        let deps = cargo_manifest_deps(&dir.join("src/lib.rs")).expect("manifest read");
+        assert_eq!(
+            deps.normal,
+            [
+                "dotted",
+                "features_test",
+                "inherits",
+                "linux_only",
+                "nkb_common",
+                "nkb_shared",
+                "quoted_dep",
+                "serde",
+                "unix_table"
+            ]
+        );
+        assert_eq!(deps.dev, ["old_dev", "test_fixtures"]);
+        assert_eq!(deps.build, ["codegen"]);
+        assert_eq!(
+            deps.patched,
+            ["bigint_core", "curve_impl", "old_dep", "root_patched"]
+        );
+        assert_eq!(deps.target, cgg_core::ManifestTarget::Lib);
+        let target = |rel: &str| cargo_manifest_deps(&dir.join(rel)).unwrap().target;
+        use cgg_core::ManifestTarget::{Build, Dev, Lib};
+        assert_eq!(target("tests/a.rs"), Dev);
+        assert_eq!(target("benches/b.rs"), Dev);
+        assert_eq!(target("examples/e/main.rs"), Dev);
+        assert_eq!(target("checks/it.rs"), Dev, "a [[test]] path");
+        assert_eq!(target("tools/gen.rs"), Build, "the [package] build path");
+        assert_eq!(target("src/bin/x.rs"), Lib);
+        // No crate manifest: nothing is known.
+        let loose = tempfile::tempdir().unwrap();
+        assert_eq!(cargo_manifest_deps(&loose.path().join("x.rs")), None);
     }
 
     #[test]

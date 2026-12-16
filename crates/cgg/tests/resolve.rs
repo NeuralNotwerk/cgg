@@ -10712,3 +10712,107 @@ fn scala_explicit_import_binds_only_that_package_type() {
     assert_eq!(to("M::e"), ["flat/Q2.scala"], "{edges:#?}");
     assert!(to("N::b").is_empty(), "{edges:#?}");
 }
+
+/// A Rust crate calls only into itself and its dependency closure: in a
+/// workspace where `store` has no dependencies, an untyped `c.peek()` there
+/// never binds a sibling crate's `Meter::peek`, while `app`, which depends
+/// on both, reaches both. A dev-dependency counts for the crate's
+/// `tests/` target only, and a dependency reached through another crate
+/// (`app` → `mid` → `leaf`) counts too.
+#[test]
+fn rust_candidates_stay_inside_the_dependency_closure() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(t, "Cargo.toml", b"[workspace]\nmembers = [\"*\"]\n");
+    write(
+        t,
+        "store/Cargo.toml",
+        b"[package]\nname = \"store\"\nversion = \"0.1.0\"\n\n\
+          [dev-dependencies]\nextras = { path = \"../extras\" }\n",
+    );
+    write(
+        t,
+        "store/src/lib.rs",
+        b"pub struct Cache;\nimpl Cache {\n    pub fn peek(&self) -> u32 { 1 }\n}\n\
+          pub fn look(cs: Vec<u32>) {\n    for c in cs {\n        c.peek();\n    }\n}\n",
+    );
+    write(
+        t,
+        "store/tests/it.rs",
+        b"fn probe(ms: Vec<u32>) {\n    for m in ms {\n        m.peek();\n    }\n}\n",
+    );
+    write(
+        t,
+        "extras/Cargo.toml",
+        b"[package]\nname = \"extras\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        t,
+        "extras/src/lib.rs",
+        b"pub struct Meter;\nimpl Meter {\n    pub fn peek(&self) -> u32 { 2 }\n}\n",
+    );
+    write(
+        t,
+        "leaf/Cargo.toml",
+        b"[package]\nname = \"leaf\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        t,
+        "leaf/src/lib.rs",
+        b"pub struct Gauge;\nimpl Gauge {\n    pub fn peek(&self) -> u32 { 3 }\n}\n",
+    );
+    write(
+        t,
+        "mid/Cargo.toml",
+        b"[package]\nname = \"mid\"\nversion = \"0.1.0\"\n\n\
+          [target.'cfg(unix)'.dependencies]\nleaf.path = \"../leaf\"\n",
+    );
+    write(t, "mid/src/lib.rs", b"pub fn noop() {}\n");
+    write(
+        t,
+        "app/Cargo.toml",
+        b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n\
+          store = { path = \"../store\" }\nmeters = { package = \"extras\", path = \"../extras\" }\n\
+          mid = { path = \"../mid\" }\n",
+    );
+    write(
+        t,
+        "app/src/main.rs",
+        b"fn main() {\n    let x = make();\n    x.peek();\n}\nfn make() -> u32 { 0 }\n",
+    );
+    let edges = edge_confidences(t);
+    let callees = |src: &str| -> Vec<String> {
+        let mut v: Vec<String> = edges
+            .iter()
+            .filter(|(s, _, _)| s == src)
+            .map(|(_, d, _)| d.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        callees("store::look"),
+        vec!["store::Cache::peek"],
+        "{edges:?}"
+    );
+    assert_eq!(
+        confidence_of(&edges, "store::look", "store::Cache::peek"),
+        "medium",
+        "narrowed by crate scope, never more certain than the set"
+    );
+    assert_eq!(
+        callees("store::tests::it::probe"),
+        vec!["extras::Meter::peek", "store::Cache::peek"],
+        "a tests/ target reaches its dev-dependencies"
+    );
+    assert_eq!(
+        callees("app::main"),
+        vec![
+            "app::make",
+            "extras::Meter::peek",
+            "leaf::Gauge::peek",
+            "store::Cache::peek"
+        ],
+        "a renamed dependency and a dependency's own dependency count"
+    );
+}

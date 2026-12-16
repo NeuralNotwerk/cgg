@@ -865,6 +865,50 @@ pub struct FileFacts {
     /// [`Self::fn_macros`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macro_invocations: Vec<MacroInvocation>,
+    /// The dependencies the file's package manifest declares, for a
+    /// language whose calls cannot leave the package and its dependency
+    /// closure (Rust: the crate's `Cargo.toml`). `None` when no manifest
+    /// was read; the resolver then narrows nothing for the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_deps: Option<ManifestDeps>,
+}
+
+/// A package manifest's dependencies, by package name as the language
+/// writes it in code (Rust: `-` read as `_`), and which of the package's
+/// targets the file belongs to (see [`FileFacts::manifest_deps`]).
+/// Dependencies outside the tree are listed too; only names some file of
+/// the tree is the package of mean anything to the resolver.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestDeps {
+    /// `[dependencies]`, platform-specific ones included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub normal: Vec<String>,
+    /// `[dev-dependencies]`: tests, benches, examples and test-only code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dev: Vec<String>,
+    /// `[build-dependencies]`: the build script.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub build: Vec<String>,
+    /// `[patch.<registry>]` and `[replace]` entries of the crate's own
+    /// manifest or its workspace root's: packages the workspace builds
+    /// from the tree wherever a dependency outside the tree pulls them in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patched: Vec<String>,
+    pub target: ManifestTarget,
+}
+
+/// The kind of target a file of a package is compiled into, which
+/// decides the dependency tables its code can reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManifestTarget {
+    /// The library or a binary: `normal`, plus `dev` in test-only code.
+    #[default]
+    Lib,
+    /// A test, bench or example target: `normal` and `dev`.
+    Dev,
+    /// The build script: `build` (and `normal`, read conservatively).
+    Build,
 }
 
 /// A function-like preprocessor macro (see [`FileFacts::fn_macros`]).
@@ -1304,6 +1348,7 @@ impl FileFacts {
             closure_args: Vec::new(),
             fn_macros: Vec::new(),
             macro_invocations: Vec::new(),
+            manifest_deps: None,
         }
     }
 

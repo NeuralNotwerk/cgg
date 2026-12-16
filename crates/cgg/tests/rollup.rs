@@ -47,12 +47,12 @@ fn fixture() -> tempfile::TempDir {
     write(
         tmp.path(),
         "beta/Cargo.toml",
-        "[package]\nname = \"beta\"\n",
+        "[package]\nname = \"beta\"\n\n[dependencies]\nalpha = { path = \"../alpha\" }\n",
     );
     write(
         tmp.path(),
         "beta/src/lib.rs",
-        "pub fn entry() { crate::one::helper(); }\npub fn other() { entry(); }\n",
+        "pub fn entry() { alpha::one::helper(); }\npub fn other() { entry(); }\n",
     );
     // Bulk, so folding actually pays. On a handful of callables the
     // three-line banner and the per-node member tags cost more than the

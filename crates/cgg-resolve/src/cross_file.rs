@@ -1928,6 +1928,8 @@ pub fn resolve(
         include_by_last.add(f);
     }
     let ql_scope = QlScope::build(facts, &include_by_last);
+    // Rust: the crates each file's code can call into.
+    let rust_crates = crate::crate_scope::RustCrateScope::build(facts);
     // No sort here on purpose. The comment above promises "lowest FileId
     // among the matches"; `facts` arrives in walk order and the loop
     // above pushes in that order, so each bucket already holds it — the
@@ -3551,6 +3553,28 @@ pub fn resolve(
                     }
                     other => other,
                 };
+                // Rust: a candidate in a crate outside the caller's
+                // dependency closure is no call target (`crate_scope`).
+                // A path the source writes (`module_certain`) stands; what
+                // the narrowing leaves is never more certain than the set
+                // it came from, so it stays `medium`.
+                let mut crate_narrowed = false;
+                let resolved = match resolved {
+                    Some(cids) if lang == "rust" && !module_certain => {
+                        let kept: Vec<CallableId> = cids
+                            .iter()
+                            .copied()
+                            .filter(|c| {
+                                graph.callables.get(c).is_none_or(|n| {
+                                    rust_crates.reaches(facts.file, n.file)
+                                })
+                            })
+                            .collect();
+                        crate_narrowed = kept.len() < cids.len();
+                        (!kept.is_empty()).then_some(kept)
+                    }
+                    other => other,
+                };
                 // An unambiguous binding is not a guess. A bare name
                 // bound by `from x import y` in this very file, or a
                 // module alias resolving to exactly one callable, is as
@@ -3561,7 +3585,7 @@ pub fn resolve(
                 // fan-out, and fan-out is a hypothesis.
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
-                    _ if untyped_fallback => Confidence::Medium,
+                    _ if untyped_fallback || crate_narrowed => Confidence::Medium,
                     // C family: a definition found by name alone, with no
                     // declaration in the include closure to anchor it.
                     _ if by_name && cgg_core::same_family(&lang, "c") => {
