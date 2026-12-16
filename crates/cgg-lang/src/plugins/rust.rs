@@ -1288,11 +1288,17 @@ impl<'a> Walker<'a> {
                 if let Some(rec) = self.named_closure(node) {
                     self.facts.definitions.push(rec);
                 }
+                let typed_before = self.facts.local_types.len();
                 self.infer_let_type(node);
                 if let Some(p) = node.child_by_field_name("pattern") {
                     self.bind_std_variant(p);
                     if let Some(v) = node.child_by_field_name("value") {
                         self.bind_unwrapped(p, v);
+                        // `let c = self.cache.as_mut().unwrap();`, unless
+                        // the `let` was typed some other way.
+                        if self.facts.local_types.len() == typed_before {
+                            self.bind_unwrap_call(p, v);
+                        }
                     }
                 }
                 self.walk_children(node);
@@ -1314,6 +1320,19 @@ impl<'a> Walker<'a> {
             "match_pattern" => {
                 if let Some(p) = node.named_child(0) {
                     self.bind_std_variant(p);
+                    // `match self.cache.as_ref() { Some(c) => … }`: the
+                    // arm's pattern unwraps the scrutinee, as an `if let`
+                    // does its value. A guard (`Some(c) if …`) is the
+                    // pattern's sibling, never the pattern.
+                    let scrutinee = node
+                        .parent()
+                        .and_then(|arm| arm.parent())
+                        .and_then(|block| block.parent())
+                        .filter(|m| m.kind() == "match_expression")
+                        .and_then(|m| m.child_by_field_name("value"));
+                    if let Some(v) = scrutinee {
+                        self.bind_unwrapped(p, v);
+                    }
                 }
                 self.walk_children(node);
                 return;
@@ -1910,7 +1929,7 @@ impl<'a> Walker<'a> {
             && f.child_by_field_name("field").is_some_and(|m| {
                 matches!(
                     self.text(m),
-                    "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "clone"
+                    "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "clone" | "take"
                 )
             })
             && let Some(recv) = f.child_by_field_name("value")
@@ -1933,6 +1952,82 @@ impl<'a> Walker<'a> {
             scope_byte: bound.start_byte() as u32,
             type_module: String::new(),
         });
+    }
+
+    /// `let c = x.unwrap();`, `let c = self.cache.as_mut().expect("…");`:
+    /// `c` is what the variable's `Option` (or `Result`) holds, recorded
+    /// as [`cgg_core::ARG_VAR_PREFIX`]`Unwrap:src` for type propagation to
+    /// settle, as [`Self::bind_unwrapped`] records a pattern's binding.
+    fn bind_unwrap_call(&mut self, pattern: Node, value: Node) {
+        let mut bound = pattern;
+        if bound.kind() == "mut_pattern"
+            && let Some(n) = bound.named_child(0)
+        {
+            bound = n;
+        }
+        if bound.kind() != "identifier" {
+            return;
+        }
+        let Some(src) = self.unwrapped_source(value) else {
+            return;
+        };
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name: self.text(bound).to_string(),
+            type_name: format!("{}Unwrap:{src}", cgg_core::ARG_VAR_PREFIX),
+            scope_byte: bound.start_byte() as u32,
+            type_module: String::new(),
+        });
+    }
+
+    /// The variable or `self.<field>` an `.unwrap()` / `.expect(..)` call
+    /// takes its value out of, seen through one `as_ref`, `as_mut`,
+    /// `as_deref`, `as_deref_mut`, `clone` or `take`: `self.cache` for
+    /// `self.cache.as_mut().unwrap()`. `.await` and `?` are not seen
+    /// through (they unwrap something else).
+    fn unwrapped_source(&self, value: Node) -> Option<String> {
+        if value.kind() != "call_expression" {
+            return None;
+        }
+        let f = value.child_by_field_name("function")?;
+        if f.kind() != "field_expression" {
+            return None;
+        }
+        let method = self.text(f.child_by_field_name("field")?);
+        let args = value.child_by_field_name("arguments")?;
+        let arity_ok = match method {
+            "unwrap" => args.named_child_count() == 0,
+            "expect" => args.named_child_count() == 1,
+            _ => false,
+        };
+        if !arity_ok {
+            return None;
+        }
+        let mut v = f.child_by_field_name("value")?;
+        if v.kind() == "call_expression"
+            && v.child_by_field_name("arguments")
+                .is_some_and(|a| a.named_child_count() == 0)
+            && let Some(g) = v.child_by_field_name("function")
+            && g.kind() == "field_expression"
+            && g.child_by_field_name("field").is_some_and(|m| {
+                matches!(
+                    self.text(m),
+                    "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "clone" | "take"
+                )
+            })
+            && let Some(recv) = g.child_by_field_name("value")
+        {
+            v = recv;
+        }
+        match v.kind() {
+            "identifier" => Some(self.text(v).to_string()),
+            "field_expression"
+                if v.child_by_field_name("value")
+                    .is_some_and(|b| b.kind() == "self") =>
+            {
+                Some(self.text(v).split_whitespace().collect())
+            }
+            _ => None,
+        }
     }
 
     /// `Component::Prefix(p)`, `IpAddr::V4(a)`, `Entry::Occupied(e)`: a
@@ -2796,6 +2891,25 @@ impl<'a> Walker<'a> {
                 if guarded {
                     fields.push((format!("{fname_s}{GUARD_SUFFIX}"), ftype_s.clone()));
                 }
+                // `cache: Option<Cache>`: what a borrow or adapter of the
+                // field reaches (`if let Some(c) = &self.cache`), under
+                // its own key; the field itself stays `Option`.
+                if let Some(payload) = option_payload(raw) {
+                    let mut ty = simplify_rust_type(payload);
+                    let bound = generics.get(&ty).cloned();
+                    if let Some(bound) = bound {
+                        ty = bound.unwrap_or_default();
+                    }
+                    let generic_assoc = ty.split("::").next().is_some_and(|head| {
+                        ty.contains("::") && generics.contains_key(head)
+                    });
+                    if !ty.is_empty() && !generic_assoc {
+                        fields.push((
+                            format!("{fname_s}{}", cgg_core::OPTION_PAYLOAD_SUFFIX),
+                            ty,
+                        ));
+                    }
+                }
                 fields.push((fname_s, ftype_s));
             }
         }
@@ -3343,6 +3457,29 @@ fn simplify_rust_type(raw: &str) -> String {
         s.truncate(idx);
     }
     s.trim().to_string()
+}
+
+/// `Option<T>` (`std::option::Option<T>`, `core::option::Option<T>`) as
+/// written for a field: the `T`, else `None`.
+fn option_payload(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    let open = s.find('<')?;
+    let head = s[..open].trim();
+    if !matches!(
+        head,
+        "Option"
+            | "std::option::Option"
+            | "core::option::Option"
+            | "::std::option::Option"
+    ) {
+        return None;
+    }
+    let end = matching_angle(&s[open + 1..])?;
+    if open + 1 + end + 1 != s.len() {
+        return None;
+    }
+    let inner = s[open + 1..open + 1 + end].trim();
+    (!inner.is_empty()).then_some(inner)
 }
 
 /// Given a string like `T, U>` (positioned just after the opening `<`),

@@ -10866,3 +10866,80 @@ fn rust_method_call_never_binds_a_free_function() {
         "{edges:?}"
     );
 }
+
+/// An `Option<T>` field reached through a borrow, an adapter, a `match`
+/// or an `.unwrap()` is a `T`: each form binds `Cache`'s method only,
+/// never the same-named method of another type. The field itself stays
+/// an `Option`, so `self.cache.is_some()` is not `Cache::is_some`.
+#[test]
+fn rust_option_field_payload_types_its_binding() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(
+        t,
+        "Cargo.toml",
+        b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        t,
+        "src/lib.rs",
+        b"pub mod meter;\n\
+pub struct Cache;\n\
+impl Cache {\n\
+    pub fn peek(&self) -> u32 { 1 }\n\
+    pub fn fill(&mut self, x: u32) -> bool { x > 3 }\n\
+    pub fn is_some(&self) -> bool { true }\n\
+}\n\
+pub struct Tiered { cache: Option<Cache>, boxed: Option<Box<Cache>> }\n\
+impl Tiered {\n\
+    pub fn by_ref(&self) -> u32 {\n\
+        if let Some(c) = &self.cache { return c.peek(); }\n\
+        match self.cache.as_ref() { Some(c) => c.peek(), None => 0 }\n\
+    }\n\
+    pub fn by_mut(&mut self, x: u32) -> bool {\n\
+        if let Some(c) = self.cache.as_mut() { return c.fill(x); }\n\
+        let c = self.cache.as_mut().unwrap();\n\
+        c.fill(x)\n\
+    }\n\
+    pub fn chained(&mut self) -> u32 {\n\
+        let d = self.boxed.as_deref().expect(\"boxed\");\n\
+        d.peek() + self.cache.as_ref().unwrap().peek()\n\
+    }\n\
+    pub fn container(&self) -> bool { self.cache.is_some() }\n\
+}\n",
+    );
+    write(
+        t,
+        "src/meter.rs",
+        b"pub struct Meter;\nimpl Meter {\n    pub fn peek(&self) -> u32 { 2 }\n\
+          pub fn fill(&mut self, _x: u32) -> bool { false }\n\
+          pub fn is_some(&self) -> bool { false }\n}\n",
+    );
+    let edges = edge_confidences(t);
+    let callees = |src: &str| -> std::collections::BTreeSet<&str> {
+        edges
+            .iter()
+            .filter(|(s, _, _)| s == src)
+            .map(|(_, d, _)| d.as_str())
+            .collect()
+    };
+    assert_eq!(
+        callees("app::Tiered::by_ref"),
+        ["app::Cache::peek"].into(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        callees("app::Tiered::by_mut"),
+        ["app::Cache::fill"].into(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        callees("app::Tiered::chained"),
+        ["app::Cache::peek"].into(),
+        "{edges:?}"
+    );
+    assert!(
+        !callees("app::Tiered::container").contains("app::Cache::is_some"),
+        "the field is an Option, not its payload: {edges:?}"
+    );
+}

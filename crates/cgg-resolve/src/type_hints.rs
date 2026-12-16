@@ -1299,6 +1299,19 @@ pub fn propagate_types_with_fields(
             continue;
         }
 
+        // `self.cache.as_ref().unwrap().peek()`: what the field's
+        // `Option` holds (see `cgg_core::OPTION_PAYLOAD_SUFFIX`).
+        if rust
+            && let Some(base) = rust_option_payload_base(rh)
+            && let Some(enc) = enclosing_def(facts, &spans, rref.site_byte)
+        {
+            let key = format!("{base}{}", cgg_core::OPTION_PAYLOAD_SUFFIX);
+            if let Some(&ty) = self_field_map.get(&(enc.start_byte, key.as_str())) {
+                rewrites.push((i, ty.to_string()));
+                continue;
+            }
+        }
+
         // A lock guard (`x.lock()`, `self.store.write().unwrap()`) derefs
         // to what the lock holds; the plugin and the parameter parser
         // record that type under `<base>#guard` wherever a declared type
@@ -3271,6 +3284,19 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
     {
         return;
     }
+    // What each `Option<T>` field of a method's struct holds, keyed by
+    // the method's start (`self.cache#some` -> `Cache`; see
+    // [`cgg_core::OPTION_PAYLOAD_SUFFIX`]).
+    let payloads: HashMap<(u32, &str), &str> = facts
+        .local_types
+        .iter()
+        .filter_map(|lt| {
+            let field = lt.var_name.strip_suffix(cgg_core::OPTION_PAYLOAD_SUFFIX)?;
+            field
+                .starts_with("self.")
+                .then_some(((lt.scope_byte, field), lt.type_name.as_str()))
+        })
+        .collect();
     let mut settled: Vec<Option<String>> = Vec::with_capacity(facts.local_types.len());
     for (i, lt) in facts.local_types.iter().enumerate() {
         let Some((wrapper, src)) = lt
@@ -3302,6 +3328,16 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
                     .map(|o| format!("{wrapper}<{}>", o.type_name))
             });
         let inner = declared.and_then(|t| unwrap_option_like(&t, wrapper));
+        // `if let Some(c) = &self.cache`, `let c = self.cache.as_mut()
+        // .unwrap()`: the field's `Option` payload, in a method of the
+        // struct declaring it.
+        let inner = inner.or_else(|| {
+            if !src.starts_with("self.") || wrapper == "Ok" {
+                return None;
+            }
+            let d = enclosing?;
+            payloads.get(&(d.start_byte, src)).map(|t| t.to_string())
+        });
         let ty = inner.and_then(|t| {
             let param = format!("x: {t}");
             parse_colon_param_rust(&param).map(|(_, ty, _)| ty.to_string())
@@ -3325,19 +3361,22 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
     facts.local_types = keep;
 }
 
-/// `Option<&T>` (for `Some`) / `Result<T, E>` (for `Ok`), references
-/// first stripped: the `T`. `None` for any other shape.
+/// `Option<&T>` (for `Some`) / `Result<T, E>` (for `Ok`), either (for
+/// `Unwrap`, an `.unwrap()`/`.expect(..)`), references first stripped:
+/// the `T`. `None` for any other shape.
 fn unwrap_option_like(ty: &str, wrapper: &str) -> Option<String> {
     let ty = ty.trim().trim_start_matches('&').trim_start();
     let ty = ty.strip_prefix("mut ").unwrap_or(ty).trim_start();
-    let want = match wrapper {
-        "Some" => "Option",
-        "Ok" => "Result",
+    let wants: &[&str] = match wrapper {
+        "Some" => &["Option"],
+        "Ok" => &["Result"],
+        "Unwrap" => &["Option", "Result"],
         _ => return None,
     };
     let open = ty.find('<')?;
     let head = ty[..open].trim();
-    if head.rsplit("::").next() != Some(want) || !ty.ends_with('>') {
+    let head = head.rsplit("::").next().unwrap_or(head);
+    if !wants.contains(&head) || !ty.ends_with('>') {
         return None;
     }
     let args = &ty[open + 1..ty.len() - 1];
@@ -3381,6 +3420,37 @@ fn compact_rust_type(ty: &str) -> String {
         }
     }
     out.replace("&mut", "&")
+}
+
+/// `self.cache.unwrap()`, `self.cache.as_ref().unwrap()`,
+/// `self.cache.as_mut().expect("…")` -> the `self.<field>` whose `Option`
+/// payload the value is. `None` for anything else.
+fn rust_option_payload_base(rh: &str) -> Option<&str> {
+    let mut rh = if let Some(stripped) = rh.strip_suffix(".unwrap()") {
+        stripped
+    } else if let Some(idx) = rh.rfind(".expect(")
+        && rh.ends_with(')')
+    {
+        &rh[..idx]
+    } else {
+        return None;
+    };
+    for adapter in [
+        ".as_ref()",
+        ".as_mut()",
+        ".as_deref()",
+        ".as_deref_mut()",
+        ".take()",
+        ".clone()",
+    ] {
+        if let Some(stripped) = rh.strip_suffix(adapter) {
+            rh = stripped;
+            break;
+        }
+    }
+    let field = rh.strip_prefix("self.")?;
+    (!field.is_empty() && field.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then_some(rh)
 }
 
 /// `x.lock()`, `self.inner.write().unwrap()`, `cell.borrow_mut()` -> the

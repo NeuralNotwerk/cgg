@@ -1412,6 +1412,15 @@ pub const PARTIAL_DECLARATION: &str = "partial-declaration";
 /// read as a call on `Kernel`.
 pub const DEREF_SUFFIX: &str = "#deref";
 
+/// Key suffix under which the Rust plugin records what an `Option<T>`
+/// struct field holds: `cache#some` is the `Cache` of
+/// `cache: Option<Cache>`, and `self.cache#some` that field's payload in
+/// each of the struct's methods. Read only where the code reaches the
+/// payload (`if let Some(c) = &self.cache`, `self.cache.as_ref()`,
+/// `.unwrap()`); the field's own type stays `Option`, so
+/// `self.cache.take()` is never read as a call on `Cache`.
+pub const OPTION_PAYLOAD_SUFFIX: &str = "#some";
+
 /// [`LocalType::type_name`] of an assignment to a JS/TS `let`/`var`
 /// local declared from a construction: the local may hold another value
 /// from there on, so the construction no longer types it anywhere in its
