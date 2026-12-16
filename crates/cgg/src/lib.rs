@@ -1395,6 +1395,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         String,
         Vec<cgg_core::graph::CallEdge>,
         cgg_core::external::ClassifyResult,
+        Vec<cgg_resolve::factories::TopLevelBinding>,
     );
     let linked: Vec<LinkRow> = {
         let _s = cgg_core::profile::span("resolve::intra-file-parallel");
@@ -1420,6 +1421,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     facts.language.clone(),
                     outcome.edges,
                     classified,
+                    outcome.top_level,
                 )
             })
             .collect()
@@ -1433,7 +1435,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .map(|(i, r)| (r.file, i))
         .collect();
 
-    for (file, lang, edges, classified) in linked {
+    let mut intra_top_level: Vec<cgg_resolve::factories::TopLevelBinding> = Vec::new();
+    for (file, lang, edges, classified, top_level) in linked {
+        intra_top_level.extend(top_level);
         let lang_bucket = metrics.by_language.entry(lang.clone()).or_default();
         lang_bucket.edges += edges.len() as u64;
         for e in &edges {
@@ -1508,6 +1512,25 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     }
     metrics.edges += cf_out.edges.len() as u64;
     graph.edges.extend(cf_out.edges);
+
+    // Handler factories (`app.get("/x", makeHandler(db))`): which
+    // in-tree function each such call binds to, read now, while the
+    // graph holds exactly what the call-site resolvers bound, and which
+    // of those return a function written inside them. Only the
+    // framework pass reads the answer.
+    let factory_targets = if opts.no_entry_nodes {
+        cgg_resolve::factories::FactoryTargets::new()
+    } else {
+        let _s = cgg_core::profile::span("resolve::handler-factories");
+        let top_level = cgg_resolve::factories::merge_top_level(
+            std::mem::take(&mut intra_top_level),
+            cf_out.top_level,
+        );
+        let bound =
+            cgg_resolve::factories::bound_factories(&graph, &all_facts, &top_level);
+        let returning = factories_returning_functions(&graph, &pool, &bound);
+        cgg_resolve::factories::factory_targets(&bound, &returning)
+    };
 
     // --- Phase 3c-bis: property edges --------------------------------------
     // Attribute reads that run code (`x.shape` on a `@property`), minted
@@ -2080,6 +2103,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &ng_templates,
             &spring_cfg,
             &sls_manifests,
+            &factory_targets,
         )
     };
     // `--no-test-entries`: a harness case keeps its test-root mark but
@@ -3806,6 +3830,262 @@ fn add_external_leaves(
     }
 }
 
+/// How many calls deep a factory returning another's call is followed
+/// (`HandleX()` returning `actionHandlerFactory(…)`).
+const FACTORY_DELEGATE_DEPTH: u8 = 3;
+
+/// The handler factories' targets whose bodies return a function
+/// written inside them (`cgg_lang::factories`), or the call of an
+/// in-tree function that does, read off a fresh parse of each target's
+/// file; each mapped to the callables the route runs (the factory, then
+/// any nested callable it returns by name). Only files whose bytes are
+/// what was extracted are read: a template or notebook was rewritten
+/// before extraction, and its spans name the rewrite (none registers
+/// handlers anyway).
+fn factories_returning_functions(
+    graph: &Graph,
+    pool: &ParserPool<'_>,
+    bound: &[cgg_resolve::factories::BoundFactory],
+) -> HashMap<CallableId, Vec<CallableId>> {
+    use cgg_lang::factories::Served;
+    let mut read: HashMap<CallableId, Option<Vec<Served>>> = HashMap::new();
+    // A returned call: the one in-tree function it binds to, if any.
+    let mut delegates: HashMap<(CallableId, u32), Option<CallableId>> = HashMap::new();
+    let mut pending: Vec<CallableId> = Vec::new();
+    for b in bound {
+        if !pending.contains(&b.target) {
+            pending.push(b.target);
+        }
+    }
+    for _ in 0..=FACTORY_DELEGATE_DEPTH {
+        if pending.is_empty() {
+            break;
+        }
+        read_factory_bodies(graph, pool, &pending, &mut read);
+        // The calls those bodies return, bound as the resolvers bound
+        // them: one direct `high` edge from the factory at the call to a
+        // callable of the name written.
+        let mut wanted: HashMap<CallableId, Vec<(String, u32, u32)>> = HashMap::new();
+        for id in &pending {
+            for s in read.get(id).into_iter().flatten().flatten() {
+                if let Served::Delegate { name, start, end } = s {
+                    wanted
+                        .entry(*id)
+                        .or_default()
+                        .push((name.clone(), *start, *end));
+                }
+            }
+        }
+        // Per returned call: each bound edge's site, callee and whether
+        // it is `high`.
+        type Hits = Vec<(u32, CallableId, bool)>;
+        let mut found: HashMap<(CallableId, u32), Hits> = HashMap::new();
+        if !wanted.is_empty() {
+            for e in &graph.edges {
+                let Some(calls) = wanted.get(&e.src) else {
+                    continue;
+                };
+                if !matches!(e.via, cgg_core::graph::Via::Direct) {
+                    continue;
+                }
+                let Some(dst) = graph.callables.get(&e.dst) else {
+                    continue;
+                };
+                for (name, start, end) in calls {
+                    if (*start..*end).contains(&e.site_byte) && dst.simple_name == *name {
+                        found.entry((e.src, *start)).or_default().push((
+                            e.site_byte,
+                            e.dst,
+                            e.confidence == cgg_core::graph::Confidence::High,
+                        ));
+                    }
+                }
+            }
+        }
+        let mut next: Vec<CallableId> = Vec::new();
+        for (id, calls) in &wanted {
+            for (_, start, _) in calls {
+                let hits = found.get(&(*id, *start)).map(Vec::as_slice).unwrap_or(&[]);
+                // The call's own site: the first byte any hit sits at.
+                let first = hits.iter().map(|h| h.0).min();
+                let mut at: Vec<(CallableId, bool)> = hits
+                    .iter()
+                    .filter(|h| Some(h.0) == first)
+                    .map(|h| (h.1, h.2))
+                    .collect();
+                at.sort();
+                at.dedup();
+                let target = match at.as_slice() {
+                    [(t, true)]
+                        if !graph.callables.get(t).is_some_and(|n| n.synthetic) =>
+                    {
+                        Some(*t)
+                    }
+                    _ => None,
+                };
+                if let Some(t) = target
+                    && !read.contains_key(&t)
+                    && !next.contains(&t)
+                {
+                    next.push(t);
+                }
+                delegates.insert((*id, *start), target);
+            }
+        }
+        pending = next;
+    }
+    // The callables of the files read, for a function returned by name.
+    let files: HashSet<FileId> = read
+        .keys()
+        .filter_map(|id| graph.callables.get(id).map(|n| n.file))
+        .collect();
+    let mut in_file: HashMap<FileId, Vec<&CallableNode>> = HashMap::new();
+    for node in graph.callables.values() {
+        if files.contains(&node.file) && !node.synthetic {
+            in_file.entry(node.file).or_default().push(node);
+        }
+    }
+    let mut out = HashMap::new();
+    for b in bound {
+        if out.contains_key(&b.target)
+            || !factory_returns_function(b.target, &read, &delegates, &mut Vec::new())
+        {
+            continue;
+        }
+        let Some(node) = graph.callables.get(&b.target) else {
+            continue;
+        };
+        let siblings = in_file.get(&node.file).map(Vec::as_slice).unwrap_or(&[]);
+        // The factory, whose call the route names and whose code an
+        // inline closure is, then each nested callable it returns by
+        // name, whose code is its own.
+        let mut targets: Vec<CallableId> = vec![b.target];
+        for s in read.get(&b.target).into_iter().flatten().flatten() {
+            if let Served::Named(name) = s
+                && let Some(t) = nested_callable(node, siblings, name)
+                && !targets.contains(&t)
+            {
+                targets.push(t);
+            }
+        }
+        out.insert(b.target, targets);
+    }
+    out
+}
+
+/// Whether every value `id`'s body returns is a function: written in
+/// it, or the result of a call bound to a function that returns one.
+fn factory_returns_function(
+    id: CallableId,
+    read: &HashMap<CallableId, Option<Vec<cgg_lang::factories::Served>>>,
+    delegates: &HashMap<(CallableId, u32), Option<CallableId>>,
+    visiting: &mut Vec<CallableId>,
+) -> bool {
+    use cgg_lang::factories::Served;
+    let Some(Some(served)) = read.get(&id) else {
+        return false;
+    };
+    if visiting.contains(&id) || visiting.len() > FACTORY_DELEGATE_DEPTH as usize {
+        return false;
+    }
+    visiting.push(id);
+    let ok = served.iter().all(|s| match s {
+        Served::Inline | Served::Named(_) => true,
+        Served::Delegate { start, .. } => match delegates.get(&(id, *start)) {
+            Some(Some(t)) => factory_returns_function(*t, read, delegates, visiting),
+            _ => false,
+        },
+    });
+    visiting.pop();
+    ok
+}
+
+/// Read what each of `ids` returns into `read` (`None` for a body this
+/// cannot read), parsing each file once.
+fn read_factory_bodies(
+    graph: &Graph,
+    pool: &ParserPool<'_>,
+    ids: &[CallableId],
+    read: &mut HashMap<CallableId, Option<Vec<cgg_lang::factories::Served>>>,
+) {
+    // The answer is a map: the order files are read in does not show.
+    let mut by_file: HashMap<FileId, Vec<CallableId>> = HashMap::new();
+    for &id in ids {
+        read.insert(id, None);
+        let Some(node) = graph.callables.get(&id) else {
+            continue;
+        };
+        if cgg_lang::factories::FACTORY_LANGS.contains(&node.language.as_str()) {
+            by_file.entry(node.file).or_default().push(id);
+        }
+    }
+    for (file, ids) in by_file {
+        let Some(rec) = graph.files.get(&file) else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(&rec.path) else {
+            continue;
+        };
+        // A rewritten source (a template, a notebook) hashes otherwise:
+        // its spans are not the file's bytes.
+        if blake3::hash(&bytes).to_hex().as_str() != rec.blake3 {
+            continue;
+        }
+        let Some(plugin) = pool.plugin(&rec.language) else {
+            continue;
+        };
+        let rewritten = plugin.parse_source(&rec.path, &bytes);
+        let Ok(parsed) = pool.parse_file(
+            plugin.id(),
+            Some(&rec.path),
+            rewritten.as_deref().unwrap_or(&bytes),
+        ) else {
+            continue;
+        };
+        if cgg_lang::exceeds_depth(&parsed.tree, MAX_TREE_DEPTH) {
+            continue;
+        }
+        for id in ids {
+            let Some(node) = graph.callables.get(&id) else {
+                continue;
+            };
+            read.insert(
+                id,
+                cgg_lang::factories::returned_functions(
+                    &node.language,
+                    parsed.tree.root_node(),
+                    &bytes,
+                    node.start_byte,
+                    node.end_byte,
+                ),
+            );
+        }
+    }
+}
+
+/// The one callable named `name` written inside `outer` and inside no
+/// other callable there: the function a factory returns by name. `None`
+/// when there is none (its code is then `outer`'s) or several.
+fn nested_callable(
+    outer: &CallableNode,
+    siblings: &[&CallableNode],
+    name: &str,
+) -> Option<CallableId> {
+    let inside = |n: &CallableNode, o: &CallableNode| {
+        n.id != o.id && n.start_byte >= o.start_byte && n.end_byte <= o.end_byte
+    };
+    let nested: Vec<&CallableNode> = siblings
+        .iter()
+        .copied()
+        .filter(|n| inside(n, outer))
+        .collect();
+    let mut found = nested.iter().filter(|n| {
+        n.simple_name == name && !nested.iter().any(|m| inside(n, m) && !inside(m, n))
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first.id)
+}
+
 /// Synthesize `<framework-entry>` nodes — the mirror of
 /// [`synthesize_exit_nodes`].
 ///
@@ -3826,6 +4106,9 @@ fn synthesize_entry_nodes(
     use cgg_core::frameworks::FRAMEWORK_ENTRY_SENTINEL;
 
     let resolver = ResolverId::new("framework-entry");
+    // An entry through a handler factory says so on its edge: the route
+    // runs the closure the target returns, not the target's own body.
+    let factory_resolver = ResolverId::new("framework-entry:handler-factory");
     let mut node_ids: HashMap<String, CallableId> = HashMap::new();
     let mut sentinel: Option<FileId> = None;
     let mut edges: Vec<CallEdge> = Vec::new();
@@ -3886,7 +4169,11 @@ fn synthesize_entry_nodes(
             site_byte: 0,
             confidence: Confidence::Low,
             via: Via::FrameworkEntry(entry.framework.clone()),
-            resolver: resolver.clone(),
+            resolver: if entry.shape == cgg_core::frameworks::EntryShape::HandlerFactory {
+                factory_resolver.clone()
+            } else {
+                resolver.clone()
+            },
             weight: 1,
             uncertain: None,
         });

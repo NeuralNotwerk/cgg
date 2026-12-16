@@ -246,7 +246,7 @@ impl<'a> Walker<'a> {
                     self.facts.references.push(r);
                     let extra =
                         super::registrar::capture(&self.ctx, node, self.source, &context);
-                    self.facts.references.extend(extra);
+                    extra.into_facts(self.facts);
                     self.extract_inline_handler(node, &context);
                 }
                 self.walk_children(node);

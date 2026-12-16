@@ -24,7 +24,7 @@
 //! inert — value refs already never reach the unresolved buckets, and
 //! string refs never become edges at all.
 
-use cgg_core::{RefRecord, STRING_REF_HINT, VALUE_REF_HINT};
+use cgg_core::{HandlerFactory, RefRecord, STRING_REF_HINT, VALUE_REF_HINT};
 use tree_sitter::Node;
 
 /// Node kinds holding an argument list, across the grammars cgg links.
@@ -95,6 +95,8 @@ const CALL_KINDS: &[&str] = &[
     "function_call_expression",
     "method_call",
     "scoped_call_expression",
+    // Lua.
+    "function_call",
 ];
 
 /// Node kinds that are an anonymous function written in place.
@@ -646,8 +648,10 @@ pub(crate) fn capture(
     call: Node,
     source: &[u8],
     context: &str,
-) -> Vec<RefRecord> {
-    let mut out = Vec::new();
+) -> Captured {
+    let mut captured = Captured::default();
+    let out = &mut captured.refs;
+    let fac = &mut captured.factories;
     // Only calls whose verb some framework rule could match. Without
     // this gate every `foo(x)` in the tree pays for an argument scan and
     // contributes an inert record — measured on TypeORM that was the
@@ -655,11 +659,11 @@ pub(crate) fn capture(
     if !admits(ctx, context)
         || !named_registration_ok(ctx.language, context, call, source)
     {
-        return out;
+        return captured;
     }
     let _s = cgg_core::profile::span("extract::registrar-capture");
     let Some(args) = arguments_of(call) else {
-        return out;
+        return captured;
     };
     let mut route = route_for(call, source);
     if route.is_empty() {
@@ -721,15 +725,32 @@ pub(crate) fn capture(
             continue;
         }
 
-        collect_value_refs(ctx, arg, source, context, &route, line, &mut out, 0);
+        collect_value_refs(ctx, arg, source, context, &route, line, out, fac, 0);
     }
     let name = name_arg_of(call, source);
     if !name.is_empty() {
-        for r in &mut out {
+        for r in out.iter_mut().chain(fac.iter_mut().map(|f| &mut f.record)) {
             r.name_arg = name.clone();
         }
     }
-    out
+    captured
+}
+
+/// What [`capture`] records for one registration: the handler values and
+/// strings (`refs`, extended into `FileFacts::references`) and the calls
+/// written as handlers (`factories`, `FileFacts::handler_factories`).
+#[derive(Default)]
+pub(crate) struct Captured {
+    pub(crate) refs: Vec<RefRecord>,
+    pub(crate) factories: Vec<HandlerFactory>,
+}
+
+impl Captured {
+    /// Hand both parts to the file's facts.
+    pub(crate) fn into_facts(self, facts: &mut cgg_core::FileFacts) {
+        facts.references.extend(self.refs);
+        facts.handler_factories.extend(self.factories);
+    }
 }
 
 /// File-level aliases of a registrar: `const useAction = useCopilotAction
@@ -987,7 +1008,17 @@ pub(crate) fn capture_value_refs(
             continue;
         }
         let line = (arg.start_position().row as u32) + 1;
-        collect_value_refs(ctx, arg, source, context, "", line, &mut out, 0);
+        collect_value_refs(
+            ctx,
+            arg,
+            source,
+            context,
+            "",
+            line,
+            &mut out,
+            &mut Vec::new(),
+            0,
+        );
     }
     // `collect_value_refs` still mints string refs from inside
     // containers (`[C::class, 'method']`). Those belong to the gated
@@ -1016,7 +1047,17 @@ pub(crate) fn capture_value_position(
 ) -> Vec<RefRecord> {
     let mut out = Vec::new();
     let line = (node.start_position().row as u32) + 1;
-    collect_value_refs(ctx, node, source, context, "", line, &mut out, 0);
+    collect_value_refs(
+        ctx,
+        node,
+        source,
+        context,
+        "",
+        line,
+        &mut out,
+        &mut Vec::new(),
+        0,
+    );
     out.retain(|r| r.receiver_hint == VALUE_REF_HINT);
     out
 }
@@ -1032,6 +1073,28 @@ pub(crate) fn capture_value_position(
 // process-globals, and bundling the walk state into a struct to satisfy a
 // count would put the state back behind an indirection.
 #[allow(clippy::too_many_arguments)]
+/// A `VALUE_REF_HINT` record of `name` handed to a registration.
+fn value_record(
+    name: &str,
+    line: u32,
+    byte: u32,
+    context: &str,
+    route: &str,
+) -> RefRecord {
+    RefRecord {
+        name: name.to_string(),
+        receiver_hint: VALUE_REF_HINT.to_string(),
+        site_line: line,
+        site_byte: byte,
+        context: context.to_string(),
+        route: route.to_string(),
+        ..RefRecord::default()
+    }
+}
+
+// One over clippy's argument threshold: the handler factories joined the
+// records this descent already collected.
+#[allow(clippy::too_many_arguments)]
 fn collect_value_refs(
     ctx: &crate::ExtractCtx<'_>,
     arg: Node,
@@ -1040,6 +1103,7 @@ fn collect_value_refs(
     route: &str,
     line: u32,
     out: &mut Vec<RefRecord>,
+    fac: &mut Vec<HandlerFactory>,
     depth: u8,
 ) {
     let kind = arg.kind();
@@ -1144,6 +1208,7 @@ fn collect_value_refs(
         // and no slot, so a slotted rule never takes it.
         let label = slot_label(arg);
         let before = out.len();
+        let fac_before = fac.len();
         let mut cursor = arg.walk();
         for child in arg.named_children(&mut cursor) {
             if let Some(s) = string_within(child, source) {
@@ -1177,7 +1242,9 @@ fn collect_value_refs(
                     slot: String::new(),
                 });
             } else {
-                collect_value_refs(ctx, child, source, context, route, line, out, depth);
+                collect_value_refs(
+                    ctx, child, source, context, route, line, out, fac, depth,
+                );
             }
         }
         // The outermost label wins: `Agent(tools=[{"f": f}])` passed `f`
@@ -1186,7 +1253,11 @@ fn collect_value_refs(
             let slot = slot_text(l, source);
             let at = l.start_byte() as u32;
             if !slot.is_empty() {
-                for r in out[before..].iter_mut().filter(|r| r.site_byte != at) {
+                for r in out[before..]
+                    .iter_mut()
+                    .chain(fac[fac_before..].iter_mut().map(|f| &mut f.record))
+                    .filter(|r| r.site_byte != at)
+                {
                     r.slot.clone_from(&slot);
                 }
             }
@@ -1198,7 +1269,7 @@ fn collect_value_refs(
     // of the first, and only its right-hand side is a value.
     if kind == "assignment" {
         if let Some(rhs) = arg.child_by_field_name("right") {
-            collect_value_refs(ctx, rhs, source, context, route, line, out, depth);
+            collect_value_refs(ctx, rhs, source, context, route, line, out, fac, depth);
         }
         return;
     }
@@ -1244,7 +1315,9 @@ fn collect_value_refs(
                     slot: String::new(),
                 });
             } else {
-                collect_value_refs(ctx, child, source, context, route, line, out, depth);
+                collect_value_refs(
+                    ctx, child, source, context, route, line, out, fac, depth,
+                );
             }
         }
         return;
@@ -1281,7 +1354,28 @@ fn collect_value_refs(
         if (route.is_empty() && !macro_wrapper) || depth >= MAX_WRAPPER_DEPTH {
             return;
         }
-        if callee.is_empty() || ctx.is_registrar_verb(last_segment(&callee)) {
+        if callee.is_empty() {
+            return;
+        }
+        // The call may build the handler: `app.get("/x", makeHandler(db))`
+        // registers whatever `makeHandler` returns. Whether it does is
+        // settled after resolution (the call must bind one in-tree
+        // function that returns a function), so record every such call,
+        // a registrar-named one too (`run()`), and let the framework
+        // pass decide. A cast macro names no function.
+        if !route.is_empty() && !macro_wrapper {
+            fac.push(HandlerFactory {
+                record: value_record(
+                    last_segment(&callee),
+                    line,
+                    arg.start_byte() as u32,
+                    context,
+                    route,
+                ),
+                end_byte: arg.end_byte() as u32,
+            });
+        }
+        if ctx.is_registrar_verb(last_segment(&callee)) {
             return;
         }
         let before = out.len();
@@ -1296,6 +1390,7 @@ fn collect_value_refs(
                     route,
                     line,
                     out,
+                    fac,
                     depth + 1,
                 );
             }
@@ -1390,13 +1485,13 @@ fn collect_value_refs(
             .is_some_and(|o| o.kind() == "&")
     {
         if let Some(inner) = arg.child_by_field_name("argument") {
-            collect_value_refs(ctx, inner, source, context, route, line, out, depth);
+            collect_value_refs(ctx, inner, source, context, route, line, out, fac, depth);
         }
         return;
     }
     if kind == "cast_expression" {
         if let Some(inner) = arg.child_by_field_name("value") {
-            collect_value_refs(ctx, inner, source, context, route, line, out, depth);
+            collect_value_refs(ctx, inner, source, context, route, line, out, fac, depth);
         }
         return;
     }
@@ -1577,6 +1672,7 @@ mod tests {
         let verbs: std::collections::HashSet<String> = ["agent".to_string()].into();
         let ctx = crate::ExtractCtx::new(false, &verbs);
         capture(&ctx, call, src.as_bytes(), "Agent")
+            .refs
             .into_iter()
             .filter(|r| r.receiver_hint == VALUE_REF_HINT)
             .map(|r| (r.name, r.slot))

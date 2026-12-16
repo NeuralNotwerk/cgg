@@ -354,6 +354,31 @@ impl<'a> JuliaWalker<'a> {
         };
         let mut out: Vec<RefRecord> = Vec::new();
         for arg in &items {
+            // A call written as the handler (`route("/x", make_handler(db))`)
+            // may build it: recorded for the framework pass, which enters
+            // the callee only when it returns a function written inside it
+            // (`cgg_resolve::factories`).
+            if !route.is_empty()
+                && arg.kind() == "call_expression"
+                && let Some(callee) = arg.named_child(0)
+                && matches!(callee.kind(), "identifier" | "field_expression")
+            {
+                let name = super::registrar::last_segment(self.text(callee)).to_string();
+                if !name.is_empty() {
+                    self.facts.handler_factories.push(cgg_core::HandlerFactory {
+                        record: RefRecord {
+                            name,
+                            receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                            site_line: (arg.start_position().row as u32) + 1,
+                            site_byte: arg.start_byte() as u32,
+                            context: context.to_string(),
+                            route: route.clone(),
+                            ..Default::default()
+                        },
+                        end_byte: arg.end_byte() as u32,
+                    });
+                }
+            }
             if let Some(name) = self.value_name(*arg) {
                 out.push(RefRecord {
                     name,

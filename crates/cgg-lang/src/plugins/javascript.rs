@@ -2007,7 +2007,7 @@ impl<'a> JsWalker<'a> {
         // position, where the callee alone says nothing.
         let context = self.registrar_context(context);
         let extra = super::registrar::capture(&self.ctx, node, self.source, &context);
-        self.facts.references.extend(extra);
+        extra.into_facts(self.facts);
     }
 
     /// Shape C — an anonymous handler written in place.

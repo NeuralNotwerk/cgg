@@ -483,7 +483,7 @@ impl<'a> RubyWalker<'a> {
         // becomes an edge — only an entry node, once a rule supplies
         // the premise that Rails invokes it.
         let extra = super::registrar::capture(&self.ctx, node, self.source, &context);
-        self.facts.references.extend(extra);
+        extra.into_facts(self.facts);
         self.extract_inline_handler(node, &context);
     }
 

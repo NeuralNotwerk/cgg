@@ -3198,16 +3198,17 @@ fn macaron_handlers_are_entries_and_factories_are_not() {
     write(
         tmp.path(),
         "routes/routes.go",
-        "package routes\n\nimport (\n\t\"gitea.com/macaron/macaron\"\n\n\t\"example.com/app/admin\"\n\
+        "package routes\n\nimport (\n\t\"gitea.com/macaron/macaron\"\n\t\"github.com/go-macaron/binding\"\n\n\t\"example.com/app/admin\"\n\
          \tuserSetting \"example.com/app/user\"\n)\n\ntype Form struct{}\n\n\
          func bindForm(f Form) macaron.Handler { return func() {} }\n\
+         func bindLib(f Form) macaron.Handler { return binding.Bind(f) }\n\
          func reqSignIn(ctx interface{}) {}\n\n\
          func Register(m *macaron.Macaron) {\n\
          \tm.Use(macaron.Logger())\n\
          \tm.Use(reqSignIn)\n\
          \tm.Get(\"/\", func(ctx interface{}) {})\n\
          \tm.Post(\"/login\", bindForm(Form{}), userSetting.SignIn)\n\
-         \tm.Post(\"/admin/login\", admin.SignIn)\n\
+         \tm.Post(\"/admin/login\", bindLib(Form{}), admin.SignIn)\n\
          \tm.Combo(\"/settings\", reqSignIn).Get(userSetting.Settings).\n\
          \t\tPost(bindForm(Form{}), userSetting.Profile)\n\
          \tm.Group(\"/admin\", func() {\n\
@@ -3231,13 +3232,18 @@ fn macaron_handlers_are_entries_and_factories_are_not() {
     assert!(has("post('/admin/login')", "admin.SignIn"), "{e:?}");
     assert!(has("get('/settings')", "user.Settings"), "{e:?}");
     assert!(has("post('/settings')", "user.Profile"), "{e:?}");
-    assert!(has("get('/')", "routes.handler_at_18"), "{e:?}");
+    assert!(has("get('/')", "routes.handler_at_20"), "{e:?}");
     assert!(e.iter().any(|(_, b)| b == "admin.Dashboard"), "{e:?}");
     assert!(e.iter().any(|(_, b)| b == "user.Missing"), "{e:?}");
     assert!(e.iter().any(|(_, b)| b == "routes.reqSignIn"), "{e:?}");
-    // Factories, the group's builder closure and a file without Macaron.
-    assert!(!e.iter().any(|(_, b)| b == "routes.bindForm"), "{e:?}");
-    assert!(!e.iter().any(|(_, b)| b == "routes.handler_at_23"), "{e:?}");
+    // An in-tree factory returning a closure serves the route through
+    // it (`cgg_resolve::factories`); one returning the binding
+    // library's handler runs once at setup and is not an entry.
+    assert!(has("post('/login')", "routes.bindForm"), "{e:?}");
+    assert!(has("post('/settings')", "routes.bindForm"), "{e:?}");
+    assert!(!e.iter().any(|(_, b)| b == "routes.bindLib"), "{e:?}");
+    // The group's builder closure and a file without Macaron.
+    assert!(!e.iter().any(|(_, b)| b == "routes.handler_at_25"), "{e:?}");
     assert!(!e.iter().any(|(_, b)| b == "other.Run2"), "{e:?}");
 }
 

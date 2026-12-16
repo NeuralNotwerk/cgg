@@ -211,6 +211,12 @@ pub enum EntryShape {
     /// **F** — a separate unit named by path or pragma:
     /// `new Worker('./w.js')`, `__global__`.
     ModulePath,
+    /// **B′** — a call builds the handler: `app.get("/x",
+    /// makeHandler(db))`, where `makeHandler` is the one in-tree function
+    /// the call binds to and returns a function written inside it. The
+    /// target is the factory: the closure it returns has no node of its
+    /// own, and its calls are the factory's.
+    HandlerFactory,
 }
 
 impl EntryShape {
@@ -222,6 +228,7 @@ impl EntryShape {
             EntryShape::BaseType => "base-type",
             EntryShape::StringTarget => "string-target",
             EntryShape::ModulePath => "module-path",
+            EntryShape::HandlerFactory => "handler-factory",
         }
     }
 }

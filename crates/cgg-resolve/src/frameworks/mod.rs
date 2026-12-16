@@ -87,6 +87,7 @@ pub fn detect(
         &[],
         &cgg_lang::spring::SpringConfig::default(),
         &[],
+        &crate::factories::FactoryTargets::new(),
     )
 }
 
@@ -102,6 +103,7 @@ pub fn detect_with_templates(
     ng_templates: &[cgg_lang::angularjs::Template],
     spring_cfg: &cgg_lang::spring::SpringConfig,
     sls_manifests: &[serverless_plugins::Manifest],
+    factories: &crate::factories::FactoryTargets,
 ) -> FrameworkOutcome {
     let mut all: Vec<FrameworkRule> = user_rules.to_vec();
     all.extend(rules::builtin());
@@ -199,6 +201,7 @@ pub fn detect_with_templates(
                     &harness,
                     &evidence,
                     &in_tree_imports,
+                    factories,
                     &mut entries,
                 );
             }
@@ -2103,7 +2106,11 @@ impl<'a> RegistrarIndex<'a> {
                 continue;
             }
             let value_refs = VALUE_REF_REGISTRAR_LANGS.contains(&language);
-            for r in &f.references {
+            // A handler factory (`makeHandler(db)` handed to a
+            // registrar) is matched like a handler value; whether it
+            // binds is `match_registrars`' to say.
+            let factories = f.handler_factories.iter().map(|h| &h.record);
+            for r in f.references.iter().chain(factories) {
                 if r.receiver_hint != VALUE_REF_HINT
                     && r.receiver_hint != STRING_REF_HINT
                     && !(value_refs && r.value_ref)
@@ -3534,6 +3541,7 @@ fn match_registrars(
     harness: &HarnessChoice,
     evidence: &Detection,
     imports: &InTreeImports,
+    factories: &crate::factories::FactoryTargets,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.registrars.is_empty() {
@@ -3626,20 +3634,27 @@ fn match_registrars(
             {
                 continue;
             }
-            // A handler factory (Macaron's `bindIgnErr(Form{})`,
-            // `context.RepoRef()`): the wrapper descent records the call's
-            // own callee as the target when it wraps no handler value, at
-            // the byte where the walker recorded the call itself. Under a
-            // rule whose handlers are values, that callee runs once at
-            // setup and is not an entry.
+            // A call written as the handler (`makeHandler(db)`): the
+            // wrapper descent also records its callee as a handler value
+            // when it wraps none. That reading names the factory by name
+            // alone, whatever it returns. Once the call itself has bound
+            // to one in-tree function (`crate::factories`), the factory
+            // record below answers instead, entering the function only
+            // when it returns one (`bindIgnErr(Form{})` returns the
+            // library's handler and runs once at setup; `bp("/x")` builds
+            // the path). An undecided call (a construction, a name the
+            // resolver could not pin down) keeps the by-name reading.
+            let is_factory = f
+                .handler_factories
+                .iter()
+                .any(|h| std::ptr::eq(&h.record, r));
             if is_value
-                && rules::registrar_calls_are_factories(&rule.id, &rule.language)
-                && f.references.iter().any(|c| {
-                    c.site_byte == r.site_byte
-                        && c.name == r.name
-                        && !c.value_ref
-                        && c.receiver_hint != VALUE_REF_HINT
-                        && c.receiver_hint != STRING_REF_HINT
+                && !is_factory
+                && !r.value_ref
+                && f.handler_factories.iter().any(|h| {
+                    h.record.site_byte == r.site_byte
+                        && h.record.name == r.name
+                        && factories.contains_key(&(f.file, r.site_byte, r.name.clone()))
                 })
             {
                 continue;
@@ -3722,6 +3737,43 @@ fn match_registrars(
                 && rules::named_receivers_need_file_evidence(&rule.id, &rule.language)
                 && !evidence.file_carries(&rule.id, &rule.language, f.file)
             {
+                continue;
+            }
+
+            // **Shape B′** — the handler is what an in-tree factory
+            // returns (`crate::factories`).
+            if is_factory {
+                let key = (f.file, r.site_byte, r.name.clone());
+                let Some(targets) = factories.get(&key) else {
+                    continue;
+                };
+                for &target in targets {
+                    let Some(node) = graph.callables.get(&target) else {
+                        continue;
+                    };
+                    let route = if rule.kind == TrustKind::Tool {
+                        tool_route(&r.name_arg, &r.route, node.simple_name.as_str())
+                    } else if r.route.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}(\"{}\")", verb.to_ascii_lowercase(), r.route)
+                    };
+                    out.push(FrameworkEntry {
+                        framework: rule.id.clone(),
+                        kind: rule.kind,
+                        shape: EntryShape::HandlerFactory,
+                        route,
+                        target,
+                        target_name: node.qualified_name.clone(),
+                        evidence: format!(
+                            "`{}(…)` handed to `{}(\"{}\")` returns the handler",
+                            r.name, r.context, r.route
+                        ),
+                        file: f.file,
+                        site_line: r.site_line,
+                        node: rule.node,
+                    });
+                }
                 continue;
             }
 
@@ -4619,19 +4671,17 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
     // A harness entry never competes with a framework one: a route
     // registered on a test fixture is still how a request reaches it,
     // and "the test runner calls it" must not evict that.
-    let mut best: HashMap<(CallableId, bool), EntryShape> = HashMap::new();
+    // Shapes of equal rank stand side by side.
+    let mut best: HashMap<(CallableId, bool), u8> = HashMap::new();
     for e in entries.iter() {
         let rank = shape_rank(e.shape);
         best.entry((e.target, e.kind == TrustKind::Test))
-            .and_modify(|s| {
-                if rank < shape_rank(*s) {
-                    *s = e.shape;
-                }
-            })
-            .or_insert(e.shape);
+            .and_modify(|r| *r = (*r).min(rank))
+            .or_insert(rank);
     }
-    entries
-        .retain(|e| best.get(&(e.target, e.kind == TrustKind::Test)) == Some(&e.shape));
+    entries.retain(|e| {
+        best.get(&(e.target, e.kind == TrustKind::Test)) == Some(&shape_rank(e.shape))
+    });
 
     // Then one entry per (target, framework, route). Two rules can
     // legitimately match the same handler — a project using both FastAPI
@@ -4657,11 +4707,13 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
 fn shape_rank(s: EntryShape) -> u8 {
     match s {
         EntryShape::Attribute => 0,
-        EntryShape::Registrar => 1,
-        EntryShape::Closure => 2,
-        EntryShape::StringTarget => 3,
-        EntryShape::ModulePath => 4,
-        EntryShape::BaseType => 5,
+        // A factory call bound to its one in-tree definition names the
+        // handler as surely as a handler value does.
+        EntryShape::Registrar | EntryShape::HandlerFactory => 1,
+        EntryShape::Closure => 3,
+        EntryShape::StringTarget => 4,
+        EntryShape::ModulePath => 5,
+        EntryShape::BaseType => 6,
     }
 }
 

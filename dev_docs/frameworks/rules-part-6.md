@@ -65,7 +65,7 @@ tables in `rules.rs`; the doc comment of each says more):
   `test_files_need_evidence`, `named_receivers_need_file_evidence`
   (`app.use` needs the framework's own evidence), `yields_in_files_importing`
   (Express yields to Koa), `registrars_bare_only` (Ktor's DSL),
-  `builder_verbs`, `registrar_calls_are_factories` and
+  `builder_verbs` and
   `routeless_in_framework_files` (Macaron).
 
 ## Version notes
@@ -168,7 +168,7 @@ f8b235bb values.
 | `hotchocolate` (rules.rs:22979) | csharp | Network | true | **imports:** `HotChocolate`<br>**side tables:** `GRAPHQL_SERVER_RULES`, `STRUCTURAL_ENTRY_RULES` | enumerating (structural reader) | APPS_UNVERIFIED | — |
 | `signalr-client` (rules.rs:24221) | csharp | Network | true | **imports:** `Microsoft.AspNetCore.SignalR.Client`<br>**calls (registrars):** `On`<br>**side tables:** `CHANNEL_SERVERS`, `foreign_receiver_modules`, `registrars_need_file_evidence` | enumerating | `app-ombi-quartz`, `app-reaparr-fastendpoints` | — |
 | `gqlgen` (rules.rs:19283) | go | Network | true | **imports:** `github.com/99designs/gqlgen`<br>**side tables:** `GRAPHQL_SERVER_RULES`, `STRUCTURAL_ENTRY_RULES` | enumerating (structural reader) | APPS_UNVERIFIED | — |
-| `macaron` (rules.rs:5319) | go | Network | true | **imports:** `gopkg.in/macaron.v1`, `gitea.com/macaron/macaron`, `github.com/go-macaron/macaron`<br>**calls (registrars):** `Get`, `Post`, `Put`, `Delete`, `Patch`, `Head`, `Options`, `Any`, `Route`, `Combo`, `Group`, `NotFound`, `Use`<br>**side tables:** `registrar_calls_are_factories`, `routeless_in_framework_files`, `builder_verbs`, `registrars_need_file_evidence` | enumerating | `app-gitea-macaron` | — |
+| `macaron` (rules.rs:5319) | go | Network | true | **imports:** `gopkg.in/macaron.v1`, `gitea.com/macaron/macaron`, `github.com/go-macaron/macaron`<br>**calls (registrars):** `Get`, `Post`, `Put`, `Delete`, `Patch`, `Head`, `Options`, `Any`, `Route`, `Combo`, `Group`, `NotFound`, `Use`<br>**side tables:** `routeless_in_framework_files`, `builder_verbs`, `registrars_need_file_evidence` | enumerating | `app-gitea-macaron` | — |
 | `log4j-plugins` (rules.rs:22700) | java | Lifecycle | false | **imports:** `org.apache.logging.log4j`<br>**attributes:** `PluginFactory`, `PluginBuilderFactory`<br>**base types:** `StrLookup`, `AbstractLookup`, `AbstractConfigurationAwareLookup`, `PatternConverter`, `LogEventPatternConverter`, `AbstractPatternConverter`<br>**methods:** `lookup`, `format`, `newInstance` | enumerating | `app-ksql-kafkastreams` | — |
 | `react-native` (rules.rs:11629) | java | Ffi | true | **imports:** `com.facebook.react`<br>**attributes:** `ReactMethod` | enumerating | `app-rn-expensify`, `app-rocketchat-reactnative` | — |
 | `socket-io` (rules.rs:6860) | java | Network | true | **imports:** `io.socket.client`, `com.corundumstudio.socketio`<br>**attributes:** `OnEvent`<br>**calls (registrars):** `on`, `once`, `addEventListener`<br>**side tables:** `CHANNEL_SERVERS`, `foreign_receiver_modules`, `foreign_routes`, `registrars_need_file_evidence` | enumerating | `~js-polka`, `~js-restify`, `app-insights-feathers`, `~app-waifuvault-tsed` (+1) | — |

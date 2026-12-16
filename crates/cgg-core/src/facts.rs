@@ -891,6 +891,65 @@ pub struct FileFacts {
     /// [`Self::fn_macros`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macro_invocations: Vec<MacroInvocation>,
+    /// Calls written as a registrar's handler argument
+    /// (`app.get("/x", makeHandler(db))`): the function called there may
+    /// be a handler factory, whose returned closure serves the route.
+    /// Read only by the framework matcher (`cgg_resolve::frameworks`),
+    /// which enters the called function when the call binds to exactly
+    /// one in-tree callable whose body returns a function. No resolver
+    /// reads it: the call itself is an ordinary reference.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handler_factories: Vec<HandlerFactory>,
+}
+
+/// A call written as a registrar's handler argument (see
+/// [`FileFacts::handler_factories`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HandlerFactory {
+    /// The registration as the framework matcher reads a handler value:
+    /// `name` is the callee's last segment, `receiver_hint` is
+    /// [`crate::VALUE_REF_HINT`], `site_byte` the call's first byte, and
+    /// `context`, `route`, `slot` and `name_arg` those of the registrar
+    /// call.
+    pub record: RefRecord,
+    /// One past the call's last byte. The call site the plugin recorded
+    /// for it (`record.name` at a byte in `record.site_byte..end_byte`)
+    /// is what the resolvers bound.
+    pub end_byte: u32,
+}
+
+impl FileFacts {
+    /// The index in [`Self::references`] of the call each handler factory
+    /// was recorded as: a call (not a value, string or property read) of
+    /// the factory's name inside its span, the outermost such. `None` for
+    /// a factory whose call the plugin did not record.
+    pub fn factory_call_site(&self, factory: &HandlerFactory) -> Option<usize> {
+        let r = &factory.record;
+        self.references
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.name == r.name
+                    && !c.value_ref
+                    && !c.property_read
+                    && c.receiver_hint != crate::VALUE_REF_HINT
+                    && c.receiver_hint != crate::STRING_REF_HINT
+                    && c.site_byte >= r.site_byte
+                    && c.site_byte < factory.end_byte
+            })
+            .min_by_key(|(_, c)| c.site_byte)
+            .map(|(i, _)| i)
+    }
+
+    /// [`Self::factory_call_site`] of every handler factory: the reference
+    /// indices the resolvers report a top-level binding for. Empty, and
+    /// free, in a file with no handler factory.
+    pub fn factory_call_sites(&self) -> std::collections::HashSet<usize> {
+        self.handler_factories
+            .iter()
+            .filter_map(|f| self.factory_call_site(f))
+            .collect()
+    }
 }
 
 /// A function-like preprocessor macro (see [`FileFacts::fn_macros`]).
@@ -1351,6 +1410,7 @@ impl FileFacts {
             closure_args: Vec::new(),
             fn_macros: Vec::new(),
             macro_invocations: Vec::new(),
+            handler_factories: Vec::new(),
         }
     }
 

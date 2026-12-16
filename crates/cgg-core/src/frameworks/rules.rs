@@ -5364,7 +5364,9 @@ pub const SPECS: &[RuleSpec] = &[
         // `m.Get("/x", mw…, h)`, `m.Combo("/x", mw…).Get(h).Post(h)`,
         // `m.Group("/x", func() { … }, mw…)`, `m.NotFound(h)`. A handler
         // factory (`bindIgnErr(Form{})`, a call returning the handler)
-        // runs at setup: only its returned closure serves requests.
+        // runs at setup: only its returned closure serves requests, so it
+        // is an entry only when it is in the tree and returns a closure
+        // written in it (`cgg_resolve::factories`), as for every rule.
         id: "macaron",
         language: "go",
         kind: TrustKind::Network,
@@ -28500,13 +28502,6 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
         ("express", "javascript" | "typescript") => &["koa", "koa-router", "@koa/router"],
         _ => &[],
     }
-}
-
-/// Rules whose handlers are passed as values, so a call written as a
-/// registrar argument is a factory run at setup (`m.Post("/x",
-/// bindIgnErr(Form{}), h)`), never the request handler itself.
-pub fn registrar_calls_are_factories(id: &str, language: &str) -> bool {
-    matches!((id, language), ("macaron", "go"))
 }
 
 /// Rules whose registrations often carry no route of their own (an empty

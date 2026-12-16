@@ -24,6 +24,7 @@ pub mod eex;
 pub mod embedded_sql;
 pub mod erb;
 pub mod externals;
+pub mod factories;
 pub mod graphql_ops;
 pub mod grpc;
 pub mod haml;

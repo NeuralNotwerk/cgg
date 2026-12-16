@@ -177,7 +177,7 @@ impl<'a> CWalker<'a> {
                     let context = self.text(callee).to_string();
                     let extra =
                         super::registrar::capture(&self.ctx, node, self.source, &context);
-                    self.facts.references.extend(extra);
+                    extra.into_facts(self.facts);
                 }
                 self.walk_children(node);
                 return;
