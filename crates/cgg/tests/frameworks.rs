@@ -3477,3 +3477,42 @@ fn node_core_servers_enter_their_listeners() {
     assert!(!g.contains("notHandler ⟨"), "{g}");
     assert!(!g.contains("node-http::plugin"), "{g}");
 }
+
+/// koa-route's `app.use(route.get("/pets/:id", show))` is a Koa route;
+/// Express, which yields to it, does not take it, and an Express
+/// `router.route("/x")` object's `.get(h)` is not one.
+#[test]
+fn koa_route_verbs_are_koa_routes() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "server.js",
+        "const Koa = require('koa');\n\
+         const route = require('koa-route');\n\
+         const app = new Koa();\n\
+         function show(ctx, id) { ctx.body = id; }\n\
+         function list(ctx) { ctx.body = []; }\n\
+         app.use(route.get('/pets/:id', show));\n\
+         app.use(route.post('/pets', list));\n\
+         app.listen(3000);\n",
+    );
+    write(
+        tmp.path(),
+        "web.js",
+        "const express = require('express');\n\
+         const router = express.Router();\n\
+         function page(req, res) { res.end(); }\n\
+         const route = router.route('/page');\n\
+         route.get(page);\n\
+         module.exports = router;\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(err.contains("koa (network, 2 entries)"), "{err}");
+    assert!(g.contains("koa::get('/pets/:id')"), "{g}");
+    assert!(g.contains("koa::post('/pets')"), "{g}");
+    assert!(!g.contains("express::get('/pets/:id')"), "{g}");
+    assert!(
+        !g.contains("koa::server.page") && !g.contains("koa::web.page"),
+        "{g}"
+    );
+}
