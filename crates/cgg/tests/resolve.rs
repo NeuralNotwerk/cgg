@@ -6709,6 +6709,88 @@ fn ts_module_level_bindings_yield_to_locals_and_reassignment() {
     }
 }
 
+/// A call through a receiver is certain by a module alias only when an
+/// import binds that name and no local hides it. A Ruby `require` binds
+/// no name, nor does a Lua `require` assigned to nothing, so `redis.f()`
+/// after `require "redis"` keeps the by-name reading any untyped receiver
+/// gets; a local named like an import (`redis = make()`) is the local,
+/// whatever the import. Before: each of these bound an unrelated in-tree
+/// method at `high`.
+#[test]
+fn require_and_shadowed_aliases_never_make_a_receiver_call_certain() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "rb/main.rb",
+        concat!(
+            "require \"redis\"\nrequire_relative \"store\"\n\n",
+            "def rb_bare(k)\n  redis.fetch_all(k)\nend\n\n",
+            "def rb_local(k)\n  redis = make\n  redis.fetch_all(k)\nend\n\n",
+            "def rb_rel(k)\n  store.fetch_all(k)\nend\n\n",
+            "def rb_typed(k)\n  Store.new.fetch_all(k)\nend\n",
+        )
+        .as_bytes(),
+    );
+    write(
+        tmp.path(),
+        "rb/store.rb",
+        b"class Store\n  def fetch_all(k)\n    k\n  end\nend\n",
+    );
+    write(
+        tmp.path(),
+        "lua/main.lua",
+        concat!(
+            "require \"redis\"\nlocal store = require \"store\"\n\n",
+            "function lua_bare(k)\n  return redis.fetch_all(k)\nend\n\n",
+            "function lua_shadow(k)\n  local store = make()\n  return store.fetch_all(k)\nend\n\n",
+            "function lua_ok(k)\n  return store.fetch_all(k)\nend\n",
+        )
+        .as_bytes(),
+    );
+    write(
+        tmp.path(),
+        "lua/store.lua",
+        b"local Store = {}\nfunction Store.fetch_all(k)\n  return k\nend\nreturn Store\n",
+    );
+    write(
+        tmp.path(),
+        "py/main.py",
+        concat!(
+            "import redis\nimport other\n\n\n",
+            "def py_shadow(k):\n    redis = make()\n    return redis.fetch_all(k)\n\n\n",
+            "def py_module_shadow(k):\n    other = make()\n    return other.fetch_all(k)\n\n\n",
+            "def py_ok():\n    return other.helper()\n",
+        )
+        .as_bytes(),
+    );
+    write(
+        tmp.path(),
+        "py/other.py",
+        b"def helper():\n    return 1\n\n\nclass Store:\n    def fetch_all(self, k):\n        return k\n",
+    );
+    let e = cpp_edges(tmp.path());
+    let to = |src: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, d, _)| {
+                s == src && (d.contains("fetch_all") || d.contains("helper"))
+            })
+            .map(|(_, d, c)| format!("{d} {c}"))
+            .collect()
+    };
+    for f in ["rb_bare", "rb_local", "rb_rel"] {
+        assert_eq!(to(f), vec!["Store::fetch_all@store.rb medium"], "{f}");
+    }
+    assert_eq!(to("rb_typed"), vec!["Store::fetch_all@store.rb high"]);
+    for f in ["lua_bare", "lua_shadow"] {
+        assert_eq!(to(f), vec!["Store.fetch_all@store.lua medium"], "{f}");
+    }
+    assert_eq!(to("lua_ok"), vec!["Store.fetch_all@store.lua high"]);
+    for f in ["main.py_shadow", "main.py_module_shadow"] {
+        assert_eq!(to(f), vec!["other.Store.fetch_all@other.py medium"], "{f}");
+    }
+    assert_eq!(to("main.py_ok"), vec!["other.helper@other.py high"]);
+}
+
 /// Go `var`s are typed as `:=` locals are: a package-level `var c =
 /// redis.NewClient()`, `var c *redis.Client` or `var c = &redis.Client{}`
 /// (and the same inside a function) is `external-module`, never fanned

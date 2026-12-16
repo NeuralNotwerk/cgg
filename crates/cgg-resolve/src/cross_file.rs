@@ -2027,6 +2027,12 @@ pub fn resolve(
             let mut include_visited = IncludeClosure::default();
             let _sp_imports = cgg_core::profile::span("xfile::import-table");
             let mut module_aliases: HashMap<String, String> = HashMap::new();
+            // Aliases no source text binds: the last segment of a Ruby
+            // `require` or a Lua `require` assigned to nothing. A call
+            // through one is looked up as before, but the name is no
+            // evidence of the module, so it never makes the call certain.
+            let mut implicit_aliases: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             // Namespace prefixes that bring symbols into scope unqualified —
             // e.g. Haskell `import Data.Map`, OCaml `open Foo`, Elixir
             // `import Foo`, F# `open System`, PowerShell `using namespace`.
@@ -2400,6 +2406,7 @@ pub fn resolve(
                             if !last.is_empty() {
                                 module_aliases
                                     .insert(last.to_string(), req_path.to_string());
+                                implicit_aliases.insert(last.to_string());
                             }
                         }
                         unqualified_prefixes.push(req_path.to_string());
@@ -3597,6 +3604,11 @@ pub fn resolve(
                                     &file_mods,
                                 )
                                 || !r.receiver_hint.is_empty()
+                                    // A local of the name is not the
+                                    // module, and a name no import binds
+                                    // is no evidence of it.
+                                    && !locals.shadows_receiver_head(r)
+                                    && !implicit_aliases.contains(r.receiver_hint.as_str())
                                     && module_aliases
                                         .get(r.receiver_hint.as_str())
                                         .is_some_and(|target| {
