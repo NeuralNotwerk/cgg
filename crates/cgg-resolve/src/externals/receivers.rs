@@ -21,7 +21,8 @@ use cgg_core::audit::{AuditFileRecord, AuditUnresolvedCall};
 use cgg_core::externals::{ExternalEvidence, ExternalKind, ReceiverBinding};
 use cgg_core::stdlib::{
     LIBRARY_LOAD_APIS, RECEIVER_DATA_FUNCTIONS, RECEIVER_ELEMENT_ACCESSORS,
-    RECEIVER_PAYLOAD_MEMBERS, RECEIVER_PLAIN_DATA_METHODS, is_receiver_universal_method,
+    RECEIVER_PAYLOAD_MEMBERS, RECEIVER_PLAIN_DATA_METHODS, is_receiver_object_method,
+    is_receiver_passthrough_method, is_receiver_universal_method,
 };
 use cgg_core::{FileFacts, LocalBinding, RefRecord};
 
@@ -221,6 +222,20 @@ impl<'a> Receivers<'a> {
         }
         let written = self.as_written(c, r).unwrap_or(hint);
         let chain = parse_chain(self.lang, written)?;
+        // `equals`/`toString` on what a member or a call handed back (a
+        // getter's `String`), not on a declared value or its own field.
+        if is_receiver_object_method(self.lang, tail) {
+            let own = usize::from(matches!(chain.head.as_str(), "this" | "self"));
+            let members = chain
+                .links
+                .iter()
+                .filter(|l| matches!(l, Link::Member(_)))
+                .count();
+            if members > own || chain.links.iter().any(|l| !matches!(l, Link::Member(_)))
+            {
+                return None;
+            }
+        }
         if chain.new {
             return None;
         }
@@ -493,7 +508,9 @@ impl Follow<'_, '_> {
                 return None;
             }
             let mut path = vec![];
-            if !b.module_binding || type_head {
+            if !b.module_binding
+                || (type_head && !module_alias(lang, &b.module, &chain.head))
+            {
                 path.push(chain.head.clone());
             }
             path.extend(members.iter().map(|m| m.to_string()));
@@ -505,6 +522,7 @@ impl Follow<'_, '_> {
         // method of something the module holds returning an element
         // (`os.environ.get(k)`, `Registry.instance().get(k)`).
         if (b.module_binding
+            && !type_head
             && members.len() == 1
             && RECEIVER_DATA_FUNCTIONS.contains(&callee))
             || ((members.len() >= 2 || type_head) && returns_data(lang, callee))
@@ -546,7 +564,9 @@ impl Follow<'_, '_> {
             // (`client.HTTPConnection` for `http.client.HTTPConnection()`),
             // without a Ruby/Rust `new`.
             let mut path: Vec<String> = Vec::new();
-            if !b.module_binding || type_head {
+            if !b.module_binding
+                || (type_head && !module_alias(lang, &b.module, &chain.head))
+            {
                 path.push(chain.head.clone());
             }
             path.extend(members.iter().map(|m| m.to_string()));
@@ -571,7 +591,10 @@ impl Follow<'_, '_> {
         // part of the symbol; a type (`Javalin.create`) or a default
         // export (`express()`) is.
         let mut path: Vec<String> = Vec::new();
-        if !b.module_binding || members.is_empty() || type_head {
+        if !b.module_binding
+            || members.is_empty()
+            || (type_head && !module_alias(lang, &b.module, &chain.head))
+        {
             path.push(chain.head.clone());
         }
         path.extend(members.iter().map(|m| m.to_string()));
@@ -816,6 +839,18 @@ fn local_at(l: &LocalBinding) -> u32 {
 /// Whether a call written `segments` (`ffi`, `load`) is one of the
 /// language's library-load APIs (`LIBRARY_LOAD_APIS`), compared on
 /// whole trailing segments.
+/// Whether `head` is a Python alias of the module it binds (`ET` for
+/// `import xml.etree.ElementTree as ET`): the module path already names
+/// it. Elsewhere a capitalized binding names a type or a default export
+/// (`import Redis from "ioredis"`), which the symbol keeps.
+fn module_alias(lang: &str, module: &str, head: &str) -> bool {
+    lang == "python"
+        && module
+            .rsplit(['.', ':', '/', '\\'])
+            .next()
+            .is_some_and(|last| last != head)
+}
+
 /// Whether a chained call (`qual` its receiver as written, `name` the
 /// method) reads a value that is no longer the head library's object: a
 /// method the language gives every value (`RECEIVER_UNIVERSAL_METHODS`),
@@ -848,7 +883,17 @@ pub(super) fn chain_leaves_library(
             }
             Link::Call => {
                 let callee = last.unwrap_or(chain.head.as_str());
-                let data = if calls == 0 && module_binding && members <= 1 {
+                if is_receiver_passthrough_method(lang, callee) {
+                    last = None;
+                    continue;
+                }
+                // A module's data function (`json.loads`), never a type's
+                // or an alias's parser (`Instant.parse`, `ET.parse`).
+                let module_call = calls == 0
+                    && module_binding
+                    && members <= 1
+                    && !chain.head.starts_with(char::is_uppercase);
+                let data = if module_call {
                     RECEIVER_DATA_FUNCTIONS.contains(&callee)
                 } else {
                     RECEIVER_PLAIN_DATA_METHODS.contains(&callee)
@@ -898,6 +943,9 @@ fn is_import_call(v: &str) -> bool {
 /// object of the library: an element or payload accessor (`q.get()`,
 /// `r.json()`, `resp.getBody()`).
 fn returns_data(lang: &str, name: &str) -> bool {
+    if is_receiver_passthrough_method(lang, name) {
+        return false;
+    }
     if RECEIVER_ELEMENT_ACCESSORS.contains(&name)
         || RECEIVER_PAYLOAD_MEMBERS.contains(&name)
         || is_receiver_universal_method(lang, name)

@@ -869,6 +869,44 @@ pub const RECEIVER_UNIVERSAL_METHODS: &[(&str, &[&str])] = &[
     ("rust", &["to_owned", "fmt"]),
 ];
 
+/// Methods of `RECEIVER_UNIVERSAL_METHODS` that hand back the value they
+/// ran on (Kotlin's `also`/`apply`/`takeIf`/`takeUnless`, Groovy's
+/// `tap`): a chain through one is still on that value, so
+/// `File(p).apply { mkdirs() }.toPath()` is `java.io`'s `toPath`.
+pub const RECEIVER_PASSTHROUGH_METHODS: &[(&str, &[&str])] = &[
+    ("kotlin", &["also", "apply", "takeIf", "takeUnless"]),
+    ("groovy", &["tap"]),
+];
+
+/// Whether `name` is one of `RECEIVER_PASSTHROUGH_METHODS` in `lang`.
+pub fn is_receiver_passthrough_method(lang: &str, name: &str) -> bool {
+    RECEIVER_PASSTHROUGH_METHODS
+        .iter()
+        .any(|(l, names)| *l == lang && names.contains(&name))
+}
+
+/// Methods every JVM object has and any class may override. Called on a
+/// value the `--externals` pass followed through a member or a call
+/// (`xmlr.getLocalName().equals("x")`, `info.label.toString()`), they are
+/// never named after the receiver's library: that value may be a `String`
+/// or another library's object. On a declared or constructed value
+/// (`path.toString()`, `this.items.equals(o)`) they are.
+pub const RECEIVER_OBJECT_METHODS: &[(&str, &[&str])] = &[
+    ("java", JVM_OBJECT_METHODS),
+    ("kotlin", JVM_OBJECT_METHODS),
+    ("scala", JVM_OBJECT_METHODS),
+    ("groovy", JVM_OBJECT_METHODS),
+];
+
+const JVM_OBJECT_METHODS: &[&str] = &["equals", "hashCode", "toString", "compareTo"];
+
+/// Whether `name` is one of `RECEIVER_OBJECT_METHODS` in `lang`.
+pub fn is_receiver_object_method(lang: &str, name: &str) -> bool {
+    RECEIVER_OBJECT_METHODS
+        .iter()
+        .any(|(l, names)| *l == lang && names.contains(&name))
+}
+
 /// JavaScript's promise methods and the string and number methods a
 /// library's value reaches only once it has become one.
 const JS_UNIVERSAL_METHODS: &[&str] = &[

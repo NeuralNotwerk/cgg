@@ -116,6 +116,11 @@ const ROWS: &[Row] = &[
                 "plot.py",
                 "import fancyplot.graph_objects as fgo\n\ndef draw():\n    fig = fgo.Figure()\n    fig.add_trace(1)\n",
             ),
+            // A capitalized module alias is no type: the module names it.
+            (
+                "tree.py",
+                "import fancyxml.etree.Tree as ET\n\ndef root(p):\n    tree = ET.parse(p)\n    return tree.getroot()\n",
+            ),
             // A loaded native library's functions are not the loader's.
             (
                 "native.py",
@@ -131,6 +136,7 @@ const ROWS: &[Row] = &[
             ("Application.freeze", "typed-receiver"),
             ("Hub.emit", "constructed-receiver"),
             ("graph_objects.Figure.add_trace", "constructed-receiver"),
+            ("etree.Tree.parse(…).getroot", "call-result-receiver"),
         ],
         unattributed: &[
             "commit", "rollback", "process", "keys_of", "close", "deflate", "printf",
@@ -204,14 +210,17 @@ const ROWS: &[Row] = &[
             "package com.acme;\n\nimport okhttp3.OkHttpClient;\nimport okhttp3.Request;\nimport io.javalin.Javalin;\n\n\
              public class App {\n    private OkHttpClient client = new OkHttpClient();\n\n\
              \x20   void fetch(Request req) {\n        client.newCall(req).execute();\n        req.url();\n    }\n\n\
-             \x20   void start() {\n        var app = Javalin.create();\n        var rt = app.router();\n        rt.mount(\"/x\");\n    }\n}\n",
+             \x20   void start() {\n        var app = Javalin.create();\n        var rt = app.router();\n        rt.mount(\"/x\");\n    }\n\n\
+             \x20   boolean named(Request req) {\n        return req.method().equals(\"GET\");\n    }\n\n\
+             \x20   long when(String s) {\n        return org.joda.time.Instant.parse(s).getMillis();\n    }\n}\n",
         )],
         expect: &[
             ("OkHttpClient.newCall(…).execute", "call-result-receiver"),
             ("Javalin.create(…).router(…).mount", "call-result-receiver"),
             ("Request.url", "typed-receiver"),
         ],
-        unattributed: &[],
+        // `equals` on what a getter returned may be a `String`'s.
+        unattributed: &["equals"],
     },
     Row {
         lang: "groovy",
@@ -232,11 +241,14 @@ const ROWS: &[Row] = &[
             "App.kt",
             "import okhttp3.OkHttpClient\n\nclass App {\n    private val ok = OkHttpClient()\n\
              \x20   fun go() {\n        val b = ok.newBuilder()\n        b.build()\n    }\n\
-             \x20   fun more() {\n        OkHttpClient.Builder().build().also { }\n    }\n}\n",
+             \x20   fun more() {\n        OkHttpClient.Builder().build().also { }\n    }\n\n\
+             \x20   fun kept() {\n        OkHttpClient.Builder().apply { }.build()\n    }\n}\n",
         )],
         expect: &[
             ("OkHttpClient.newBuilder", "constructed-receiver"),
             ("OkHttpClient.newBuilder(…).build", "call-result-receiver"),
+            // `apply` hands back its receiver: the chain stays on it.
+            ("OkHttpClient(…).build", "chain-head"),
         ],
         // A scope function is Kotlin's, whatever value it runs on.
         unattributed: &["also"],
