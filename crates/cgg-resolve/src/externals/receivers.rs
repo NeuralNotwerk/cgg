@@ -814,6 +814,53 @@ fn local_at(l: &LocalBinding) -> u32 {
 /// Whether a call written `segments` (`ffi`, `load`) is one of the
 /// language's library-load APIs (`LIBRARY_LOAD_APIS`), compared on
 /// whole trailing segments.
+/// Whether a chained call (`qual` its receiver as written, `name` the
+/// method) reads a value that is no longer the head library's object: a
+/// method every value has, or a chain through a call that returns data
+/// (`h.digest("hex").padStart(8)`), a payload member or an index. A
+/// module's own first call is judged by `RECEIVER_DATA_FUNCTIONS`
+/// (`requests.get(u).json()` stays the module's).
+pub(super) fn chain_leaves_library(
+    lang: &str,
+    qual: &str,
+    name: &str,
+    module_binding: bool,
+) -> bool {
+    if RECEIVER_UNIVERSAL_METHODS.contains(&name) {
+        return true;
+    }
+    let Some(chain) = parse_chain(lang, qual) else {
+        return false;
+    };
+    let mut members = 0usize;
+    let mut calls = 0usize;
+    let mut last: Option<&str> = None;
+    for link in &chain.links {
+        match link {
+            Link::Member(m) => {
+                members += 1;
+                last = Some(m.as_str());
+            }
+            Link::Call => {
+                let callee = last.unwrap_or(chain.head.as_str());
+                let first_module_call = calls == 0 && module_binding && members <= 1;
+                let data = if first_module_call {
+                    RECEIVER_DATA_FUNCTIONS.contains(&callee)
+                } else {
+                    returns_data(callee)
+                };
+                if data {
+                    return true;
+                }
+                calls += 1;
+                last = None;
+            }
+            Link::Index => return true,
+        }
+    }
+    false
+}
+
 pub(super) fn is_library_load(lang: &str, segments: &[&str]) -> bool {
     LIBRARY_LOAD_APIS
         .iter()

@@ -822,12 +822,18 @@ pub const RECEIVER_ELEMENT_ACCESSORS: &[&str] = &[
     "into",
     "as_ref",
     "as_mut",
+    // A hash's digest is bytes or a string, not the hash.
+    "digest",
+    "hexdigest",
 ];
 
 /// Methods every object (or every value of a language) has, whatever
 /// library made it: a promise's `then`, Kotlin's scope functions, Java's
-/// `toString`. The `--externals` pass never names a receiver's library
-/// for one of these, nor follows a value through one.
+/// `toString`, and the methods of a language's own strings and numbers
+/// (`toUpperCase`, `padStart`, `toFixed`), which a library's value
+/// reaches only once it has become one. The `--externals` pass never
+/// names a receiver's library for one of these, nor follows a value
+/// through one.
 pub const RECEIVER_UNIVERSAL_METHODS: &[&str] = &[
     "then",
     "catch",
@@ -851,6 +857,28 @@ pub const RECEIVER_UNIVERSAL_METHODS: &[&str] = &[
     "__aexit__",
     "to_owned",
     "fmt",
+    "toUpperCase",
+    "toLowerCase",
+    "toLocaleUpperCase",
+    "toLocaleLowerCase",
+    "to_uppercase",
+    "to_lowercase",
+    "trimStart",
+    "trimEnd",
+    "padStart",
+    "padEnd",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "substring",
+    "substr",
+    "toFixed",
+    "toPrecision",
+    "localeCompare",
+    "startsWith",
+    "endsWith",
+    "startswith",
+    "endswith",
 ];
 
 /// Functions a module offers that return plain data (`json.loads(s)`,

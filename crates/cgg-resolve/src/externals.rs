@@ -1580,6 +1580,18 @@ impl Pass {
                 let type_head = head.starts_with(char::is_uppercase);
                 if chain && !b.module_binding && !type_head {
                     // fall through to the rungs below
+                } else if chain
+                    && receivers::follows(lang)
+                    && receivers::chain_leaves_library(
+                        lang,
+                        &qual,
+                        &name,
+                        b.module_binding,
+                    )
+                {
+                    // The chain reached a value that is no longer the
+                    // library's (`h.digest("hex").padStart(8)`): the
+                    // rungs below judge it as written.
                 } else {
                     let ev = if chain {
                         ExternalEvidence::ChainHead

@@ -164,7 +164,8 @@ const ROWS: &[Row] = &[
              function inner() {\n  const r = express.Router();\n  r.post('/y', h);\n}\n\
              const hub = new fancyjs.Hub();\nhub.register(h);\n\
              class Svc {\n  constructor() { this.client = new fancyjs.Client(); }\n  run() { this.client.send(1); }\n}\n\
-             function later() {\n  const p = fancyjs.start();\n  p.then(h);\n}\n",
+             function later() {\n  const p = fancyjs.start();\n  p.then(h);\n}\n\
+             function code() {\n  return fancyjs.hash().update(1).digest(\"hex\").padStart(8).toUpperCase();\n}\n",
         )],
         expect: &[
             ("express(…).get", "call-result-receiver"),
@@ -172,8 +173,9 @@ const ROWS: &[Row] = &[
             ("Hub.register", "constructed-receiver"),
             ("Client.send", "constructed-receiver"),
         ],
-        // A promise's `then` is no library's.
-        unattributed: &["then"],
+        // A promise's `then` is no library's, nor a string's methods once
+        // a digest made one.
+        unattributed: &["then", "padStart", "toUpperCase"],
     },
     Row {
         lang: "go",
