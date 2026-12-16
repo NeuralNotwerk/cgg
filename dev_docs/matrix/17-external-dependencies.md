@@ -67,7 +67,7 @@ Strongest evidence first; the first rung that applies wins.
 | 3 | `selective-import`: a bare name the file imports by name | high |
 | 4 | `foreign-declaration` / `literal-argument` / `system-interface`: FFI declarations, literal programs or libraries, syscall instructions and OS API tables | high |
 | 5 | `typed-receiver`: a receiver type bound by an import (low when propagation guessed it); a receiver type propagation wrote in place of the one the source wrote is this rung, never `qualified-import`, and so is a parameter or field declared with an imported type (`app: web.Application`, then `app.router.add_get`) | medium |
-| 6 | `chain-head`: a chain headed by an imported module or type | medium |
+| 6 | `chain-head`: a chain headed by an imported module or type, up to the first call that returns data, an index, or a method every value has (the follower's stops below; a module's own first call is judged by `RECEIVER_DATA_FUNCTIONS`, so `requests.get(u).json()` stays requests', while `crypto.createHash(…).digest("hex").padStart(8)` is no library's: 0.18.2) | medium |
 | 6b | `constructed-receiver`: the receiver is a local or field constructed through an import (`hub = fancyfw.Hub()`, then `hub.expose`; `self._c = httpx.AsyncClient()`, then `self._c.post`), read from the receiver module type propagation records or followed back through the file's bindings | medium |
 | 6c | `call-result-receiver`: the receiver holds what a call through an imported module, type or default export returned (`conn = psycopg2.connect(…)`, `cur = conn.cursor()`, then `cur.execute`: symbol `connect(…).cursor(…).execute`) | medium |
 | 7 | `name-prefix`, `undefined-instance`, `stdlib-screen` | medium |
@@ -98,7 +98,8 @@ one whose result is data: `RECEIVER_ELEMENT_ACCESSORS` (`get`, `next`,
 a module's own `RECEIVER_DATA_FUNCTIONS` (`json.loads`); a payload member
 read (`resp.data`) or an index stops it too, and a method every value has
 (`RECEIVER_UNIVERSAL_METHODS`: a promise's `then`, Kotlin's `let`/`apply`,
-`toString`) is never named after the receiver's library. A file or directory named
+`toString`, a string's or number's own methods such as `toUpperCase`,
+`padStart`, `toFixed`) is never named after the receiver's library. A file or directory named
 like the receiver's head counts as a name in scope only where files are
 modules (OCaml, F#, Erlang, Elixir, Haskell, Lean, Rust) or autoload
 classes (Ruby, PHP, Perl): `TreeNames::names_in_scope`.
@@ -140,7 +141,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 13 | ruby | `require` | `system`, `spawn`, `Open3`, backticks | `ffi_lib`, `Fiddle` | `Etc`, `Fcntl` | |
 | 14 | swift | `import` | `Process`, `posix_spawn` | `dlopen` | `Darwin`, `Glibc` | Unimported type heads go to the only external import |
 | 15 | lua | `require` | `os.execute`, `io.popen` | LuaJIT `ffi.load` | `os` | |
-| 16 | php | `use`, `require` | `exec`, `shell_exec`, `proc_open`, backticks | `FFI::cdef`, `FFI::load` | — | Library = `Vendor\\Package`; a name directly in a namespace a file of the tree declares (`namespace App\\Repository;`, ignoring case; never an ancestor namespace) is internal (0.18.2) |
+| 16 | php | `use`, `require` | `exec`, `shell_exec`, `proc_open`, backticks | `FFI::cdef`, `FFI::load` | — | Library = `Vendor\\Package`; a declared namespace, or a class or function the tree declares (compared as written) directly in a namespace a file of the tree declares (`namespace App\\Repository;`, ignoring case; never an ancestor namespace), is internal; a package function called from a file that declares the package's own namespace (Symfony's `…\\Loader\\Configurator` config files) stays the package's (0.18.2) |
 | 17 | dart | `import` (`package:`, `dart:`) | `Process.run`/`start` | `DynamicLibrary.open` | `dart:io` | |
 | 18 | scala | `import` | as java | `System.loadLibrary` | — | |
 | 19 | hcl | `module` `source`, `provider`, `required_providers` (side channel) | — | — | — | Providers and remote modules are third-party |
