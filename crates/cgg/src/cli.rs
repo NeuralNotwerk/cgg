@@ -264,7 +264,9 @@ pub struct Cli {
     #[arg(long = "include-tests", action = ArgAction::SetTrue)]
     pub include_tests: bool,
 
-    /// Path to an additional ignore file (gitignore syntax).
+    /// Path to an additional ignore file (gitignore syntax). Its patterns
+    /// are anchored at the file's own directory when that directory holds
+    /// the analysis root, otherwise at the root.
     #[arg(long = "ignore-file", value_name = "PATH")]
     pub ignore_file: Option<PathBuf>,
 
