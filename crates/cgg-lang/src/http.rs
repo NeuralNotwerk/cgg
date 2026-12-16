@@ -38,9 +38,9 @@ use std::sync::LazyLock;
 use cgg_core::FileFacts;
 use cgg_core::facts::{ImportRecord, ViewRef};
 use cgg_core::frameworks::rules::{
-    HTTP_CLIENTS, HTTP_DECLARATIVE_ANNOTATIONS, HTTP_DECLARATIVE_CLASS_MARKERS,
-    HTTP_DECLARATIVE_IMPORTS, HTTP_PREFIX_ANNOTATIONS, HTTP_SERVER_RECEIVERS, HttpCall,
-    HttpClient, HttpMethodFrom,
+    HTTP_CLIENT_INTERFACE_MARKERS, HTTP_CLIENTS, HTTP_DECLARATIVE_ANNOTATIONS,
+    HTTP_DECLARATIVE_CLASS_MARKERS, HTTP_DECLARATIVE_IMPORTS, HTTP_PREFIX_ANNOTATIONS,
+    HTTP_SERVER_RECEIVERS, HttpCall, HttpClient, HttpMethodFrom,
 };
 use regex::Regex;
 use tree_sitter::Node;
@@ -55,6 +55,13 @@ pub const SPACE: &str = "route";
 /// `ViewRef::kind` of a class-level route prefix (`name` the prefix as
 /// written, `detail` `class=<simple name>`).
 pub const PREFIX_KIND: &str = "http-prefix";
+
+/// `ViewRef::kind` of a method of a declarative HTTP client interface
+/// (`HTTP_CLIENT_INTERFACE_MARKERS`, or any interface in a Retrofit or
+/// Refit file): `name` the method, at its first byte. Its mapping
+/// annotation describes the request it sends, so a server framework's
+/// rule never enters it.
+pub const DECL_CLIENT_KIND: &str = "http-decl-client";
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -1228,7 +1235,12 @@ fn class_prefix_and_clients(
     let marked = anns
         .iter()
         .any(|(a, _)| HTTP_DECLARATIVE_CLASS_MARKERS.contains(&a.as_str()));
-    if !is_interface || !(marked || declarative_import) {
+    let client_interface = is_interface
+        && (declarative_import
+            || anns
+                .iter()
+                .any(|(a, _)| HTTP_CLIENT_INTERFACE_MARKERS.contains(&a.as_str())));
+    if !client_interface {
         return;
     }
     let Some(body) = body else { return };
@@ -1244,6 +1256,19 @@ fn class_prefix_and_clients(
                 .find(|n| matches!(n.kind(), "simple_identifier" | "identifier"))
         });
         let Some(mname) = mname else { continue };
+        out.push(ViewRef {
+            kind: DECL_CLIENT_KIND.into(),
+            name: text(mname, src).trim().to_string(),
+            site_line: m.start_position().row as u32 + 1,
+            site_byte: m.start_byte() as u32,
+            detail: String::new(),
+        });
+        // Requests only where the method's own annotation carries the
+        // path (`@GetMapping("/x")`, `@GET("x")`); a MicroProfile client's
+        // JAX-RS `@GET` beside a `@Path` is not read as one.
+        if !(marked || declarative_import) {
+            continue;
+        }
         let mheader =
             std::str::from_utf8(&src[m.start_byte()..mname.start_byte()]).unwrap_or("");
         for (ann, args) in annotations(mheader) {

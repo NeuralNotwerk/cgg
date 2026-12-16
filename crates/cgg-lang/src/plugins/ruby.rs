@@ -53,8 +53,11 @@ impl LanguagePlugin for RubyPlugin {
             scope: Vec::new(),
             bases: Vec::new(),
             locals: vec![HashSet::new()],
+            vis: Vec::new(),
+            named_vis: Vec::new(),
         };
         w.walk(tree.root_node());
+        w.apply_named_vis();
         if ctx.deadcode_signals {
             facts.dyn_uses = super::dynuse::extract(tree, source, "ruby");
         }
@@ -79,6 +82,12 @@ struct RubyWalker<'a> {
     /// otherwise; the grammar does not, so the walker does. `def`, `class`
     /// and `module` open a fresh scope; a block sees its enclosing one.
     locals: Vec<HashSet<String>>,
+    /// The visibility a `def` takes in each enclosing class or module
+    /// body, innermost last: `Unknown` (public, the default) until a bare
+    /// `private`/`protected` line switches it, `public` switching back.
+    vis: Vec<cgg_core::Vis>,
+    /// `private :a, :b` after the fact: (qualified name, visibility).
+    named_vis: Vec<(String, cgg_core::Vis)>,
 }
 
 impl<'a> RubyWalker<'a> {
@@ -174,6 +183,87 @@ impl<'a> RubyWalker<'a> {
         }
     }
 
+    /// Run `f` in a class or module body, whose `def`s start public.
+    fn in_body(&mut self, f: impl FnOnce(&mut Self)) {
+        self.vis.push(cgg_core::Vis::Unknown);
+        f(self);
+        self.vis.pop();
+    }
+
+    /// The visibility a keyword names: Ruby's `private`, `protected`, or
+    /// `public` (recorded as unknown, the default).
+    fn vis_keyword(word: &str) -> Option<cgg_core::Vis> {
+        match word {
+            "private" => Some(cgg_core::Vis::Private),
+            "protected" => Some(cgg_core::Vis::Protected),
+            "public" => Some(cgg_core::Vis::Unknown),
+            _ => None,
+        }
+    }
+
+    /// A bare `private`/`protected`/`public` line of a class or module
+    /// body: the `def`s after it take that visibility.
+    fn record_vis_line(&mut self, node: Node) {
+        let Some(v) = Self::vis_keyword(self.text(node)) else {
+            return;
+        };
+        let in_body = node.parent().is_some_and(|p| {
+            p.kind() == "body_statement"
+                && p.parent().is_some_and(|c| {
+                    matches!(c.kind(), "class" | "module" | "singleton_class")
+                })
+        });
+        if in_body && let Some(top) = self.vis.last_mut() {
+            *top = v;
+        }
+    }
+
+    /// `private def x … end` names its own method's visibility, `private
+    /// :a, :b` (and `private "a"`) those of methods of the enclosing body.
+    fn record_vis_call(&mut self, node: Node, method: &str) {
+        let Some(v) = Self::vis_keyword(method) else {
+            return;
+        };
+        if node.child_by_field_name("receiver").is_some() || self.vis.is_empty() {
+            return;
+        }
+        let Some(args) = node.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut c = args.walk();
+        for a in args.named_children(&mut c) {
+            let name = match a.kind() {
+                "simple_symbol" => self.text(a).trim_start_matches(':').to_string(),
+                "string" => self.text(a).trim_matches(['"', '\'']).to_string(),
+                _ => continue,
+            };
+            if !name.is_empty() {
+                let qn = self.qn(&name);
+                self.named_vis.push((qn, v));
+            }
+        }
+    }
+
+    /// The visibility of a `def` written as the argument of `private`,
+    /// `protected` or `public`.
+    fn inline_vis(&self, node: Node) -> Option<cgg_core::Vis> {
+        let call = node.parent().filter(|p| p.kind() == "argument_list")?.parent()?;
+        if call.kind() != "call" || call.child_by_field_name("receiver").is_some() {
+            return None;
+        }
+        Self::vis_keyword(self.text(call.child_by_field_name("method")?))
+    }
+
+    fn apply_named_vis(&mut self) {
+        for (qn, v) in std::mem::take(&mut self.named_vis) {
+            for d in self.facts.definitions.iter_mut() {
+                if d.qualified_name == qn && d.variant == DefVariant::InherentMethod {
+                    d.vis = v;
+                }
+            }
+        }
+    }
+
     fn walk(&mut self, node: Node) {
         match node.kind() {
             "class" | "singleton_class" => {
@@ -201,13 +291,15 @@ impl<'a> RubyWalker<'a> {
                 }
                 self.bases.push(bases);
                 self.in_scope(false, None, |w| {
-                    if !name.is_empty() {
-                        w.scope.push(name);
-                        w.walk_children(node);
-                        w.scope.pop();
-                    } else {
-                        w.walk_children(node);
-                    }
+                    w.in_body(|w| {
+                        if !name.is_empty() {
+                            w.scope.push(name);
+                            w.walk_children(node);
+                            w.scope.pop();
+                        } else {
+                            w.walk_children(node);
+                        }
+                    })
                 });
                 self.bases.pop();
                 return;
@@ -218,13 +310,15 @@ impl<'a> RubyWalker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 self.in_scope(false, None, |w| {
-                    if !name.is_empty() {
-                        w.scope.push(name);
-                        w.walk_children(node);
-                        w.scope.pop();
-                    } else {
-                        w.walk_children(node);
-                    }
+                    w.in_body(|w| {
+                        if !name.is_empty() {
+                            w.scope.push(name);
+                            w.walk_children(node);
+                            w.scope.pop();
+                        } else {
+                            w.walk_children(node);
+                        }
+                    })
                 });
                 return;
             }
@@ -267,11 +361,13 @@ impl<'a> RubyWalker<'a> {
                 return;
             }
             "identifier" if bare_call_position(node) => {
+                self.record_vis_line(node);
                 self.record_bare_identifier(node);
                 return;
             }
             "call" => {
                 self.record_call(node);
+                self.record_undispatched_block(node);
                 self.walk_children(node);
                 return;
             }
@@ -333,8 +429,47 @@ impl<'a> RubyWalker<'a> {
             visibility: String::new(),
             attributes: Vec::new(),
             base_types: self.bases.last().cloned().unwrap_or_default(),
+            // `private` and `protected` are recorded; a public method
+            // (Ruby's default) keeps `Unknown`, as a singleton method does.
+            vis: if variant == DefVariant::InherentMethod {
+                self.inline_vis(node)
+                    .unwrap_or_else(|| self.vis.last().copied().unwrap_or_default())
+            } else {
+                cgg_core::Vis::Unknown
+            },
             ..Default::default()
         });
+    }
+
+    /// A block whose methods a host dispatching public methods skips
+    /// (Thor's `no_commands do … end`,
+    /// `cgg_core::frameworks::rules::RUBY_UNDISPATCHED_BLOCKS`), recorded
+    /// as a container named by its call.
+    fn record_undispatched_block(&mut self, node: Node) {
+        if node.child_by_field_name("receiver").is_some() {
+            return;
+        }
+        let Some(method) = node.child_by_field_name("method") else {
+            return;
+        };
+        let name = self.text(method);
+        if !cgg_core::frameworks::rules::RUBY_UNDISPATCHED_BLOCKS.contains(&name) {
+            return;
+        }
+        let has_block = {
+            let mut c = node.walk();
+            node.children(&mut c)
+                .any(|k| matches!(k.kind(), "do_block" | "block"))
+        };
+        if has_block {
+            self.facts
+                .attributed_containers
+                .push(cgg_core::AttributedContainer {
+                    start_byte: node.start_byte() as u32,
+                    end_byte: node.end_byte() as u32,
+                    attributes: vec![name.to_string()],
+                });
+        }
     }
 
     /// Modules mixed in at the top of a class body — `include
