@@ -91,6 +91,12 @@ impl LanguagePlugin for RustPlugin {
         // The crate's dependency tables, so the resolver can keep a call
         // inside the crate's dependency closure.
         facts.manifest_deps = cargo_manifest_deps(path);
+        facts.module_path = Some(
+            std::iter::once(crate_root.as_str())
+                .chain(module_segments.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("::"),
+        );
         let mut scope: Vec<ScopeSegment> = vec![ScopeSegment::Crate(crate_root)];
         for seg in module_segments {
             scope.push(ScopeSegment::Mod(seg));

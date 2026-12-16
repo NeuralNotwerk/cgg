@@ -871,6 +871,12 @@ pub struct FileFacts {
     /// was read; the resolver then narrows nothing for the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_deps: Option<ManifestDeps>,
+    /// The module the file's top-level items are declared in, where the
+    /// plugin derives it from the file's place (Rust: `report::views` for
+    /// `report/src/views/mod.rs`). Read for files whose definitions
+    /// cannot say (a `mod.rs` that only declares and re-exports).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_path: Option<String>,
 }
 
 /// A package manifest's dependencies, by package name as the language
@@ -1349,6 +1355,7 @@ impl FileFacts {
             fn_macros: Vec::new(),
             macro_invocations: Vec::new(),
             manifest_deps: None,
+            module_path: None,
         }
     }
 

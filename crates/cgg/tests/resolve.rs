@@ -10943,3 +10943,79 @@ impl Tiered {\n\
         "the field is an Option, not its payload: {edges:?}"
     );
 }
+
+/// A module path call through a module's `pub use` (`views::build` with
+/// `pub use model::build;` in `views/mod.rs`, a file defining nothing
+/// itself) binds the one item re-exported there, at `high` like any
+/// call a `use` anchors; a same-named function of another crate the
+/// caller depends on is not a candidate.
+#[test]
+fn rust_module_path_call_follows_the_modules_pub_use() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(
+        t,
+        "Cargo.toml",
+        b"[workspace]\nmembers = [\"report\", \"extras\", \"app\"]\n",
+    );
+    write(t, "report/Cargo.toml", b"[package]\nname = \"report\"\n");
+    write(t, "report/src/lib.rs", b"pub mod views;\n");
+    write(
+        t,
+        "report/src/views/mod.rs",
+        b"mod doc;\npub mod model;\npub use doc::{plain, Span};\npub use model::build;\n",
+    );
+    write(
+        t,
+        "report/src/views/model.rs",
+        b"pub fn build(n: u32) -> u32 { n + 1 }\n",
+    );
+    write(
+        t,
+        "report/src/views/doc.rs",
+        b"pub struct Span;\npub fn plain(_s: &[Span]) -> String { String::new() }\n",
+    );
+    write(t, "extras/Cargo.toml", b"[package]\nname = \"extras\"\n");
+    write(
+        t,
+        "extras/src/lib.rs",
+        b"pub mod inventory;\npub fn build() -> u32 { 0 }\npub fn plain() {}\n",
+    );
+    write(
+        t,
+        "extras/src/inventory.rs",
+        b"pub fn build() -> u32 { 0 }\n",
+    );
+    write(
+        t,
+        "app/Cargo.toml",
+        b"[package]\nname = \"app\"\n[dependencies]\nreport = { path = \"../report\" }\n\
+          extras = { path = \"../extras\" }\n",
+    );
+    write(
+        t,
+        "app/src/main.rs",
+        b"use report::views;\nfn main() {\n    let n = views::build(1);\n    let p = views::plain(&[]);\n}\n",
+    );
+    let edges = edge_confidences(t);
+    let callees: std::collections::BTreeSet<&str> = edges
+        .iter()
+        .filter(|(s, _, _)| s == "app::main")
+        .map(|(_, d, _)| d.as_str())
+        .collect();
+    assert_eq!(
+        callees,
+        ["report::views::doc::plain", "report::views::model::build"]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        confidence_of(&edges, "app::main", "report::views::model::build"),
+        "high"
+    );
+    assert_eq!(
+        confidence_of(&edges, "app::main", "report::views::doc::plain"),
+        "high"
+    );
+}

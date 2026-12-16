@@ -1085,6 +1085,13 @@ pub const DEFAULT_FANOUT_CAP: usize = 5;
 /// resolved edge set, and that belongs in a change measured on its
 /// own rather than folded into this one.
 fn rust_own_module(facts: &FileFacts, crate_root: &str) -> String {
+    // No definition to read it from (a `mod.rs` that only declares and
+    // re-exports): the module the plugin derived from the file's place.
+    if facts.definitions.is_empty()
+        && let Some(m) = facts.module_path.as_deref().filter(|m| !m.is_empty())
+    {
+        return m.to_string();
+    }
     let mut prefix: Option<Vec<&str>> = None;
     for d in &facts.definitions {
         let mut segs: Vec<&str> = d.qualified_name.split("::").collect();
@@ -1806,6 +1813,16 @@ pub fn resolve(
             if imp.kind == "pub-use" {
                 let alias_qn = format!("{crate_root}::{exported_name}");
                 reexports.insert(("rust".to_string(), alias_qn), target.clone());
+                // The item is exported by the module writing the `pub use`
+                // (`report::views::build` for `pub use model::build;` in
+                // `views/mod.rs`), not only at the crate root. A name the
+                // module defines itself is found before any re-export.
+                let module_qn = format!("{own_module}::{exported_name}");
+                if own_module != crate_root && module_qn != target {
+                    reexports
+                        .entry(("rust".to_string(), module_qn))
+                        .or_insert_with(|| target.clone());
+                }
             }
             // A `use` of a module (private too) names the module inside
             // the module that writes it: `use llm_v2 as llm;` in the crate
