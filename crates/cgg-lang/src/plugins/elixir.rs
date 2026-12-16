@@ -551,7 +551,7 @@ impl<'a> ElixirWalker<'a> {
             return;
         }
         let extra = super::registrar::capture(&self.ctx, node, self.source, context);
-        self.facts.references.extend(extra);
+        extra.into_facts(self.facts);
 
         let mut cursor = args.walk();
         let mut owner: Option<String> = None;

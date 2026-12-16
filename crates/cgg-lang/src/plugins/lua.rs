@@ -425,7 +425,7 @@ impl<'a> LuaWalker<'a> {
             return;
         }
         let extra = super::registrar::capture(&self.ctx, node, self.source, &context);
-        self.facts.references.extend(extra);
+        extra.into_facts(self.facts);
         let Some(args) = node.child_by_field_name("arguments") else {
             return;
         };

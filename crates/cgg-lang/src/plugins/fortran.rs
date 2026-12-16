@@ -289,7 +289,7 @@ impl<'a> FortranWalker<'a> {
                         site_byte: node.start_byte() as u32,
                         ..Default::default()
                     });
-                    self.facts.references.extend(extra);
+                    extra.into_facts(self.facts);
                 }
                 return;
             }

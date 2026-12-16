@@ -312,7 +312,7 @@ impl<'a> Walker<'a> {
                             self.source,
                             &context,
                         );
-                        self.facts.references.extend(extra);
+                        extra.into_facts(self.facts);
                         context
                     }
                     // The callee is not a plain name —

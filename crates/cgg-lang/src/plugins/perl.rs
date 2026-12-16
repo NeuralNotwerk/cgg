@@ -674,6 +674,27 @@ impl<'a> PerlWalker<'a> {
                 continue;
             }
 
+            // A call written as the handler (`get '/x' => make_handler($db)`)
+            // may build it: recorded for the framework pass, which enters
+            // the callee only when it returns a sub written inside it
+            // (`cgg_resolve::factories`).
+            if !route.is_empty()
+                && let Some(name) = self.factory_callee(*arg)
+            {
+                self.facts.handler_factories.push(cgg_core::HandlerFactory {
+                    record: RefRecord {
+                        name,
+                        receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                        site_line: line,
+                        site_byte: byte,
+                        context: context.to_string(),
+                        route: route.clone(),
+                        ..Default::default()
+                    },
+                    end_byte: arg.end_byte() as u32,
+                });
+            }
+
             if let Some(name) = self.value_ref_name(*arg, i, &items) {
                 out.push(RefRecord {
                     property_read: false,
@@ -708,6 +729,23 @@ impl<'a> PerlWalker<'a> {
         }
         self.facts.references.extend(out);
         self.extract_inline_handler(&items, &route, context);
+    }
+
+    /// The sub a call argument calls, named as `record_call` and
+    /// `record_method_call` record it: `make_handler($db)`,
+    /// `$self->handler`.
+    fn factory_callee(&self, arg: Node) -> Option<String> {
+        let name = match arg.kind() {
+            "call_expression"
+            | "call_expression_with_args_with_brackets"
+            | "call_expression_with_spaced_args" => self.text(arg.child(0)?),
+            "method_call_expression" => self.text(
+                arg.child_by_field_name("function_name")
+                    .or_else(|| arg.child_by_field_name("method"))?,
+            ),
+            _ => return None,
+        };
+        (!name.is_empty()).then(|| name.to_string())
     }
 
     /// The sub a single argument slot names, if it names one.

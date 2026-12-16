@@ -620,7 +620,7 @@ impl<'a> JavaWalker<'a> {
         // Shape B/C: a handler passed in argument position. Inert unless
         // a detected framework's rule names this call.
         let extra = super::registrar::capture(&self.ctx, node, self.source, &context);
-        self.facts.references.extend(extra);
+        extra.into_facts(self.facts);
     }
 
     /// A method reference names a method without calling it. It is

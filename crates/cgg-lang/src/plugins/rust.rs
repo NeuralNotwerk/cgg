@@ -119,6 +119,11 @@ impl LanguagePlugin for RustPlugin {
             .classes
             .extend(rust_type_links(tree.root_node(), source));
 
+        // Handler factories count only under a registrar verb.
+        facts.handler_factories.retain(|h| {
+            let verb = h.record.context.rsplit(['.', ':']).next().unwrap_or("");
+            !verb.is_empty() && ctx.is_registrar_verb(verb.trim())
+        });
         // Without reference sites, only values handed to a registrar
         // verb (`add_systems(Update, (a, b))`) are recorded: the framework
         // matcher reads them as it reads a bare argument; a file calling
@@ -2746,6 +2751,36 @@ impl<'a> Walker<'a> {
         };
         let mut cursor = args.walk();
         for arg in args.named_children(&mut cursor) {
+            // A call written as the handler (`get(make_handler(state))`)
+            // may build it: recorded for the framework pass, which
+            // enters the callee only when it returns a closure
+            // (`cgg_resolve::factories`). Kept only under a registrar
+            // verb, once extraction is done.
+            if arg.kind() == "call_expression"
+                && !route.is_empty()
+                && let Some(callee) = arg.child_by_field_name("function")
+                && matches!(
+                    callee.kind(),
+                    "identifier" | "scoped_identifier" | "field_expression"
+                )
+            {
+                let name = super::registrar::last_segment(self.text(callee)).to_string();
+                if name.starts_with(|c: char| c.is_lowercase() || c == '_') {
+                    self.facts.handler_factories.push(cgg_core::HandlerFactory {
+                        record: RefRecord {
+                            name,
+                            receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                            site_line: (arg.start_position().row as u32) + 1,
+                            site_byte: arg.start_byte() as u32,
+                            context: context.clone(),
+                            route: route.clone(),
+                            name_arg: super::registrar::name_arg_of(call, self.source),
+                            ..Default::default()
+                        },
+                        end_byte: arg.end_byte() as u32,
+                    });
+                }
+            }
             // Only a bare `identifier` / `scoped_identifier` standing
             // alone is a function-as-value reference; calls, literals,
             // closures, field accesses etc. are not.

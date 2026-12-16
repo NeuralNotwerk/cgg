@@ -532,7 +532,7 @@ impl<'a> PhpWalker<'a> {
         // `[Controller::class, 'method']` arrays (>= L8); WordPress
         // needs `add_action('hook', 'fn')`. All three arrive here.
         let extra = super::registrar::capture(&self.ctx, node, self.source, &context);
-        self.facts.references.extend(extra);
+        extra.into_facts(self.facts);
         self.extract_inline_handlers(node, &context);
     }
 }
