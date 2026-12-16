@@ -66,12 +66,40 @@ Strongest evidence first; the first rung that applies wins.
 | 2 | `qualified-import`: the receiver head / qualifier is bound by an import, or the language names the module outright (Erlang `m:f`, Elixir `Mod.f`, OCaml `M.f`, Perl `Pkg::f`, R `pkg::f`, Rust `crate::path`) | high |
 | 3 | `selective-import`: a bare name the file imports by name | high |
 | 4 | `foreign-declaration` / `literal-argument` / `system-interface`: FFI declarations, literal programs or libraries, syscall instructions and OS API tables | high |
-| 5 | `typed-receiver`: a receiver type bound by an import (low when propagation guessed it) | medium |
+| 5 | `typed-receiver`: a receiver type bound by an import (low when propagation guessed it); a receiver type propagation wrote in place of the one the source wrote is this rung, never `qualified-import`, and so is a parameter or field declared with an imported type (`app: web.Application`, then `app.router.add_get`) | medium |
 | 6 | `chain-head`: a chain headed by an imported module or type | medium |
-| 6b | `constructed-receiver`: the receiver is a local constructed through an import (`hub = fancyfw.Hub()`, then `hub.expose`), read from the receiver module type propagation records | medium |
+| 6b | `constructed-receiver`: the receiver is a local or field constructed through an import (`hub = fancyfw.Hub()`, then `hub.expose`; `self._c = httpx.AsyncClient()`, then `self._c.post`), read from the receiver module type propagation records or followed back through the file's bindings | medium |
+| 6c | `call-result-receiver`: the receiver holds what a call through an imported module, type or default export returned (`conn = psycopg2.connect(…)`, `cur = conn.cursor()`, then `cur.execute`: symbol `connect(…).cursor(…).execute`) | medium |
 | 7 | `name-prefix`, `undefined-instance`, `stdlib-screen` | medium |
 | 8 | `sole-wildcard`: the only external wildcard / open import | low |
 | 9 | none → `unattributed` | low |
+
+### Following a receiver back
+
+Rungs 5, 6b and 6c read the receiver as the source wrote it (type
+propagation may have replaced it: `FileFacts::written_receivers`) and
+follow its head through `FileFacts::receiver_bindings`, recorded only
+under `--externals` by `cgg_lang::receiver_bindings` for Python, JS/TS,
+Go, Java, Groovy, Kotlin, Scala, PHP, Rust and Lua (`BINDING_LANGS`; C#,
+Swift, Dart and Ruby record bindings too, but a wildcard import or a
+`require` binds no type to a library). Code:
+`crates/cgg-resolve/src/externals/receivers.rs`. A name is followed only
+through the one binding its innermost scope makes: two bindings (a
+reassignment, an `if`/`else`), a parameter with no declared type, a loop
+or pattern variable, or a binding written after the use stops it. A field
+(`self.x`, `this.x`, `@x`, `$this->x`, a Go or Rust struct field, an
+implicit-`this` field in Java, Groovy, Kotlin, Scala, Swift, Dart and C#)
+is followed through its declared type, else the one value every
+assignment of it agrees on. Each call on the way must have left the tree
+(be in the file's external or stdlib bucket); a call through a function
+taken out of a module (`from m import f; f().x()`) is never followed, nor
+one whose result is data: `RECEIVER_ELEMENT_ACCESSORS` (`get`, `next`,
+`first`, `json`…), getters of `RECEIVER_PAYLOAD_MEMBERS` (`getBody`), and
+a module's own `RECEIVER_DATA_FUNCTIONS` (`json.loads`); a payload member
+read (`resp.data`) or an index stops it too. A file or directory named
+like the receiver's head counts as a name in scope only where files are
+modules (OCaml, F#, Erlang, Elixir, Haskell, Lean, Rust) or autoload
+classes (Ruby, PHP, Perl): `TreeNames::names_in_scope`.
 
 ## Kinds and the report
 

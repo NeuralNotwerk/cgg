@@ -31,6 +31,9 @@ use cgg_core::{FileFacts, RefRecord};
 
 use crate::heads::{FileHeads, WorkspaceVocab};
 
+mod receivers;
+use receivers::Receivers;
+
 /// A shown site, for the graph: one edge from `caller` (or the file's
 /// top level) to the `(kind, library, symbol)` leaf.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -590,6 +593,10 @@ struct FileCtx<'a> {
     /// `fancyfw`): variable → that head. Read when type propagation left
     /// the receiver as written.
     constructed: HashMap<&'a str, &'a str>,
+    /// JS/TS names bound to a module's default export (`import express
+    /// from "express"`): the library's own entry point, read like the
+    /// module itself when a receiver is followed back to a call of it.
+    default_imports: HashSet<String>,
 }
 
 struct Pass {
@@ -825,6 +832,7 @@ impl Pass {
             wildcards: BTreeSet::new(),
             imports: Vec::new(),
             c_headers: Vec::new(),
+            default_imports: HashSet::new(),
             refs: facts
                 .references
                 .iter()
@@ -960,6 +968,13 @@ impl Pass {
                     }
                     // `from m import a as b`: the bound name is the last word.
                     for item in alias.split(',') {
+                        if let Some((a, b)) = item.split_once(" as ")
+                            && a.trim() == "default"
+                            && matches!(lang, "javascript" | "typescript")
+                            && class != Class::Internal
+                        {
+                            ctx.default_imports.insert(b.trim().to_string());
+                        }
                         if let Some((_, b)) = item.split_once(" as ") {
                             bind(
                                 &mut ctx,
@@ -1396,9 +1411,17 @@ impl Pass {
         ctx: &FileCtx,
         c: &AuditUnresolvedCall,
         bucket_stdlib: bool,
+        recv: Option<&Receivers>,
     ) -> Attributed {
         let lang = ctx.lang;
         let r = ctx.refs.get(&(c.site_byte, c.name.as_str())).copied();
+        // Type propagation replaced the receiver the source wrote with a
+        // type it inferred (`self._c` → `AsyncClient`): what the import
+        // binds is then the type's library, not a path the call writes.
+        let rewritten = recv.is_some_and(|rv| rv.as_written(c, r).is_some())
+            || r.is_some_and(|r| {
+                !c.receiver_hint.is_empty() && r.receiver_hint != c.receiver_hint
+            });
         let (qual, name): (String, String) = if !c.receiver_hint.is_empty() {
             (c.receiver_hint.clone(), c.name.clone())
         } else if matches!(lang, "r" | "julia") && !c.name.contains("::") {
@@ -1490,6 +1513,20 @@ impl Pass {
                 ExternalEvidence::ResolverRefusal,
             ));
         }
+        // A receiver type propagation rewrote is first followed as the
+        // source wrote it: what it holds (a construction, a call's
+        // result, a declared type) names the value better than the type
+        // inferred for it.
+        let mut followed: Option<Vec<String>> = None;
+        if found.is_none()
+            && rewritten
+            && !qual.is_empty()
+            && let Some(rv) = recv
+            && let Some(o) = rv.site_origin(ctx, c, r, &qual)
+        {
+            followed = Some(o.path);
+            found = Some((o.kind, o.library, o.module, o.evidence));
+        }
         if found.is_none() && !qual.is_empty() && !head.is_empty() {
             if let Some(b) = ctx.binds.get(&head)
                 && b.class != Class::Internal
@@ -1504,9 +1541,11 @@ impl Pass {
                 } else {
                     let ev = if chain {
                         ExternalEvidence::ChainHead
-                    } else if r.is_some_and(|r| {
-                        r.typed_receiver || r.weak_receiver_type || r.retyped_receiver
-                    }) {
+                    } else if rewritten
+                        || r.is_some_and(|r| {
+                            r.typed_receiver || r.weak_receiver_type || r.retyped_receiver
+                        })
+                    {
                         ExternalEvidence::TypedReceiver
                     } else {
                         ExternalEvidence::QualifiedImport
@@ -1561,11 +1600,18 @@ impl Pass {
                 if path_written {
                     let class = self.classify(lang, "import", &qual);
                     if class != Class::Internal {
+                        // A path type propagation wrote in place of the
+                        // receiver is a type it inferred.
+                        let ev = if rewritten {
+                            ExternalEvidence::TypedReceiver
+                        } else {
+                            ExternalEvidence::QualifiedImport
+                        };
                         found = Some((
                             kind_of(class),
                             library_of(lang, &qual, class),
                             qual.clone(),
-                            ExternalEvidence::QualifiedImport,
+                            ev,
                         ));
                     }
                 } else if self.is_stdlib(lang, &head)
@@ -1690,6 +1736,18 @@ impl Pass {
                     ExternalEvidence::ConstructedReceiver,
                 ));
             }
+        }
+        // A receiver that is a local, parameter or field holding a value
+        // a library made: followed back through the file's bindings to
+        // the construction, declared type or call it came from.
+        if found.is_none()
+            && followed.is_none()
+            && !qual.is_empty()
+            && let Some(rv) = recv
+            && let Some(o) = rv.site_origin(ctx, c, r, &qual)
+        {
+            followed = Some(o.path);
+            found = Some((o.kind, o.library, o.module, o.evidence));
         }
         // Assembly calls a C library function by its symbol.
         if found.is_none() && qual.is_empty() && lang == "asm" {
@@ -1885,6 +1943,12 @@ impl Pass {
             return mk(ExternalKind::Native, lib.clone(), lib, via, ev);
         }
         match found {
+            Some((kind, library, module, evidence)) if followed.is_some() => {
+                let mut parts = followed.unwrap_or_default();
+                parts.push(name.clone());
+                parts.retain(|p| !p.is_empty());
+                mk(kind, library, module, parts.join(sep), evidence)
+            }
             Some((kind, library, module, evidence)) => {
                 let q = constructed_type.unwrap_or(&qual);
                 let symbol =
@@ -2276,12 +2340,17 @@ pub fn inventory(
                     confidence: a.confidence,
                 });
             };
+        // Receivers to follow back: only a file that records bindings or
+        // had a receiver rewritten has any.
+        let recv = (receivers::follows(&lang)
+            && (!rec.external_calls.is_empty() || !rec.stdlib_calls.is_empty()))
+        .then(|| Receivers::build(f, rec));
         let mut bucket_bytes: HashSet<(u32, &str)> = HashSet::new();
         for (calls, is_std) in [(&rec.stdlib_calls, true), (&rec.external_calls, false)] {
             for c in calls {
                 bucket_bytes.insert((c.site_byte, c.name.as_str()));
                 let site_ctx = ctx_at(c.site_byte);
-                let a = pass.attribute(site_ctx, c, is_std);
+                let a = pass.attribute(site_ctx, c, is_std, recv.as_ref());
                 let caller = c.src.or_else(|| enclosing(file_spans, c.site_byte));
                 // In-tree callables passed to this call as values: handed
                 // to the library it is attributed to.
@@ -2460,7 +2529,8 @@ pub fn inventory(
                     {
                         continue;
                     }
-                    let a = pass.attribute(ctx, &c, pass.is_stdlib(&lang, &u.module));
+                    let a =
+                        pass.attribute(ctx, &c, pass.is_stdlib(&lang, &u.module), None);
                     let caller = enclosing(file_spans, u.site_byte);
                     record(
                         a,

@@ -1,0 +1,437 @@
+//! `--externals`: calls through a receiver that is a local, a parameter or
+//! a field, followed back to the value the source bound it to.
+//!
+//! One row per language whose bindings `cgg_lang::receiver_bindings`
+//! records. A row names the sites that must reach a library through their
+//! receiver (`symbol`, `evidence`), always at `medium` and never `high`,
+//! and the calls that must stay unattributed: a reassigned name, a
+//! parameter with no declared type, a function taken out of a module
+//! (`from m import f; f().x()`), an element or payload accessor's result.
+//! `every_binding_language_has_a_row_or_a_reason` keeps the table whole.
+
+use assert_cmd::Command;
+use std::fs;
+use std::path::Path;
+use tempfile::TempDir;
+
+fn write(dir: &Path, name: &str, body: &str) {
+    let p = dir.join(name);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(p, body).unwrap();
+}
+
+fn run(dir: &Path, args: &[&str]) -> Vec<u8> {
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "cgg failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+fn report(dir: &Path) -> serde_json::Value {
+    let out = run(
+        dir,
+        &[
+            "--externals=all",
+            "--externals-format",
+            "json",
+            "--no-graph",
+            "-q",
+        ],
+    );
+    serde_json::from_slice(&out).expect("externals JSON on stdout")
+}
+
+/// `(symbol, evidence, confidence)` of every attributed site.
+fn sites(doc: &serde_json::Value) -> Vec<(String, String, String)> {
+    doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| l["sites"].as_array().unwrap().iter())
+        .map(|s| {
+            (
+                s["symbol"].as_str().unwrap().to_string(),
+                s["evidence"].as_str().unwrap().to_string(),
+                s["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The names of the unattributed sites.
+fn unattributed(doc: &serde_json::Value) -> Vec<String> {
+    doc["unattributed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+struct Row {
+    lang: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    /// `(symbol, evidence)` sites that must be reported at `medium`.
+    expect: &'static [(&'static str, &'static str)],
+    /// Call names that must stay unattributed.
+    unattributed: &'static [&'static str],
+}
+
+const ROWS: &[Row] = &[
+    Row {
+        lang: "python",
+        files: &[
+            (
+                "app.py",
+                "import psycopg2\nimport httpx\nimport queue\nimport requests\n\
+                 from aiohttp import web\nfrom psycopg2 import connect\n\n\
+                 def run(s):\n    conn = psycopg2.connect(\"d\")\n    cur = conn.cursor()\n    cur.execute(s)\n\n\
+                 def reassigned(s, other):\n    conn = psycopg2.connect(\"d\")\n    conn = other\n    conn.commit()\n\n\
+                 def param_shadow(conn):\n    conn.rollback()\n\n\
+                 def element():\n    q = queue.Queue()\n    item = q.get()\n    item.process()\n\n\
+                 def payload(u):\n    r = requests.get(u)\n    r.json().keys_of()\n\n\
+                 def selective():\n    c = connect(\"d\")\n    c.close()\n\n\
+                 class Client:\n    def __init__(self):\n        self._c = httpx.AsyncClient()\n\n\
+                 \x20   async def go(self):\n        return await self._c.post(\"u\")\n\n\
+                 def setup(app: web.Application):\n    app.router.add_get(\"/x\", setup)\n    app.freeze()\n",
+            ),
+            // A file named like the local: not a name in Python's scope.
+            ("hub.py", "def helper():\n    return 1\n"),
+            (
+                "main.py",
+                "from fancypy import Hub\n\nhub = Hub()\n\ndef go():\n    hub.emit(\"a\")\n",
+            ),
+        ],
+        expect: &[
+            ("connect(…).cursor", "call-result-receiver"),
+            ("connect(…).cursor(…).execute", "call-result-receiver"),
+            ("get(…).json", "call-result-receiver"),
+            ("AsyncClient.post", "constructed-receiver"),
+            ("Application.router.add_get", "typed-receiver"),
+            ("Application.freeze", "typed-receiver"),
+            ("Hub.emit", "constructed-receiver"),
+        ],
+        unattributed: &["commit", "rollback", "process", "keys_of", "close"],
+    },
+    Row {
+        lang: "typescript",
+        files: &[
+            ("hub.ts", "export function x() { return 1; }\n"),
+            (
+                "main.ts",
+                "import { Hub } from \"fancyjs\";\nimport express from \"express\";\n\
+                 const hub = new Hub();\nexport function go() {\n  hub.emit(\"a\");\n}\n\
+                 export function srv() {\n  const app = express();\n  app.listen(3);\n}\n\
+                 class K {\n  private h: Hub;\n  constructor() { this.h = new Hub(); }\n  run() { this.h.fire(); }\n}\n",
+            ),
+        ],
+        expect: &[
+            ("Hub.emit", "constructed-receiver"),
+            ("express(…).listen", "call-result-receiver"),
+            ("Hub.fire", "typed-receiver"),
+        ],
+        unattributed: &[],
+    },
+    Row {
+        lang: "javascript",
+        files: &[(
+            "main.js",
+            "const express = require('express');\nconst fancyjs = require('fancyjs');\nfunction h() {}\n\
+             const app = express();\napp.get('/x', h);\n\
+             function inner() {\n  const r = express.Router();\n  r.post('/y', h);\n}\n\
+             const hub = new fancyjs.Hub();\nhub.register(h);\n\
+             class Svc {\n  constructor() { this.client = new fancyjs.Client(); }\n  run() { this.client.send(1); }\n}\n",
+        )],
+        expect: &[
+            ("express(…).get", "call-result-receiver"),
+            ("Router(…).post", "call-result-receiver"),
+            ("Hub.register", "constructed-receiver"),
+            ("Client.send", "constructed-receiver"),
+        ],
+        unattributed: &[],
+    },
+    Row {
+        lang: "go",
+        files: &[(
+            "main.go",
+            "package main\n\nimport (\n\t\"github.com/gin-gonic/gin\"\n\t\"github.com/redis/go-redis/v9\"\n)\n\n\
+             type S struct {\n\tc *redis.Client\n}\n\n\
+             func (s *S) get() {\n\ts.c.Set(nil, \"k\", 1, 0)\n}\n\n\
+             func main() {\n\tr := gin.Default()\n\tg := r.Group(\"/api\")\n\tg.POST(\"/y\", nil)\n}\n",
+        )],
+        expect: &[
+            ("Default(…).Group(…).POST", "call-result-receiver"),
+            ("Client.Set", "typed-receiver"),
+        ],
+        unattributed: &[],
+    },
+    Row {
+        lang: "java",
+        files: &[(
+            "com/acme/App.java",
+            "package com.acme;\n\nimport okhttp3.OkHttpClient;\nimport okhttp3.Request;\nimport io.javalin.Javalin;\n\n\
+             public class App {\n    private OkHttpClient client = new OkHttpClient();\n\n\
+             \x20   void fetch(Request req) {\n        client.newCall(req).execute();\n        req.url();\n    }\n\n\
+             \x20   void start() {\n        var app = Javalin.create();\n        var rt = app.router();\n        rt.mount(\"/x\");\n    }\n}\n",
+        )],
+        expect: &[
+            ("OkHttpClient.newCall(…).execute", "call-result-receiver"),
+            ("Javalin.create(…).router(…).mount", "call-result-receiver"),
+            ("Request.url", "typed-receiver"),
+        ],
+        unattributed: &[],
+    },
+    Row {
+        lang: "groovy",
+        files: &[(
+            "App.groovy",
+            "import okhttp3.OkHttpClient\n\nclass App {\n    OkHttpClient client = new OkHttpClient()\n\
+             \x20   def go() {\n        def b = client.newBuilder()\n        b.build()\n    }\n}\n",
+        )],
+        expect: &[
+            ("OkHttpClient.newBuilder", "typed-receiver"),
+            ("OkHttpClient.newBuilder(…).build", "call-result-receiver"),
+        ],
+        unattributed: &[],
+    },
+    Row {
+        lang: "kotlin",
+        files: &[(
+            "App.kt",
+            "import okhttp3.OkHttpClient\n\nclass App {\n    private val ok = OkHttpClient()\n\
+             \x20   fun go() {\n        val b = ok.newBuilder()\n        b.build()\n    }\n}\n",
+        )],
+        expect: &[
+            ("OkHttpClient.newBuilder", "constructed-receiver"),
+            ("OkHttpClient.newBuilder(…).build", "call-result-receiver"),
+        ],
+        unattributed: &[],
+    },
+    Row {
+        lang: "scala",
+        files: &[(
+            "App.scala",
+            "import akka.actor.ActorSystem\nimport sttp.client3.HttpClientSyncBackend\n\n\
+             class App(sys: ActorSystem) {\n  private val backend = HttpClientSyncBackend()\n\
+             \x20 def go(): Unit = {\n    backend.close()\n    val d = sys.dispatcher\n    d.execute(null)\n  }\n}\n",
+        )],
+        expect: &[
+            ("HttpClientSyncBackend.close", "constructed-receiver"),
+            ("ActorSystem.dispatcher.execute", "typed-receiver"),
+        ],
+        unattributed: &[],
+    },
+    Row {
+        lang: "php",
+        files: &[(
+            "App.php",
+            "<?php\nnamespace App;\nuse GuzzleHttp\\Client;\n\nclass App {\n    private $client;\n\
+             \x20   function __construct() { $this->client = new Client(); }\n\
+             \x20   function go() {\n        $this->client->request('GET', 'u');\n        $r = $this->client->get('u');\n        $r->getBody();\n    }\n}\n",
+        )],
+        expect: &[
+            ("Client::request", "constructed-receiver"),
+            ("Client::get", "constructed-receiver"),
+        ],
+        // `get` hands back the program's response, not a client.
+        unattributed: &["getBody"],
+    },
+    Row {
+        lang: "rust",
+        files: &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "use reqwest::Client;\n\npub struct S { c: Client }\n\n\
+                 impl S {\n    pub async fn go(&self, other: &reqwest::Client) {\n        other.post(\"u\");\n        self.c.head(\"v\");\n    }\n}\n",
+            ),
+        ],
+        // Receivers propagation typed: a type it inferred, never `high`.
+        expect: &[
+            ("Client::post", "typed-receiver"),
+            ("Client::head", "typed-receiver"),
+        ],
+        unattributed: &[],
+    },
+    Row {
+        lang: "lua",
+        files: &[(
+            "main.lua",
+            "local redis = require(\"redis\")\n\nlocal function go()\n  local client = redis.connect(\"127.0.0.1\", 6379)\n  client:ping()\nend\n\nreturn { go = go }\n",
+        )],
+        expect: &[("connect(…).ping", "call-result-receiver")],
+        unattributed: &[],
+    },
+];
+
+/// Binding languages with no row, and why.
+const NA: &[(&str, &str)] = &[
+    (
+        "csharp",
+        "a `using` imports a whole namespace, so a bare type names no library; the existing sole-wildcard rung is all a file with one `using` can say",
+    ),
+    (
+        "swift",
+        "`import M` imports a whole module, so a bare type names no library",
+    ),
+    (
+        "dart",
+        "an unprefixed `import` imports a whole library, so a bare type names no library; a prefixed one is already a qualified import",
+    ),
+    (
+        "ruby",
+        "`require` binds no constant, so no receiver's head is bound to a library",
+    ),
+];
+
+fn check(row: &Row) -> Result<(), String> {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in row.files {
+        write(tmp.path(), name, body);
+    }
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    let unattr = unattributed(&doc);
+    let mut errs = Vec::new();
+    for (symbol, evidence) in row.expect {
+        match got.iter().find(|(s, e, _)| s == symbol && e == evidence) {
+            None => errs.push(format!("missing {symbol} ({evidence})")),
+            Some((_, _, c)) if c != "medium" => {
+                errs.push(format!("{symbol} ({evidence}) at {c}, not medium"))
+            }
+            _ => {}
+        }
+    }
+    for name in row.unattributed {
+        if !unattr.iter().any(|u| u == name) {
+            errs.push(format!("`{name}` attributed"));
+        }
+    }
+    for (s, e, c) in &got {
+        let followed = matches!(
+            e.as_str(),
+            "call-result-receiver" | "constructed-receiver" | "typed-receiver"
+        );
+        if followed && c == "high" {
+            errs.push(format!("{s} ({e}) is high"));
+        }
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: {} — got {got:?}, unattributed {unattr:?}",
+            row.lang,
+            errs.join("; ")
+        ))
+    }
+}
+
+#[test]
+fn receivers_reach_the_library_that_made_their_value() {
+    let failures: Vec<String> = ROWS.iter().filter_map(|r| check(r).err()).collect();
+    assert!(
+        failures.is_empty(),
+        "{} of {} languages failed:\n{}",
+        failures.len(),
+        ROWS.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn every_binding_language_has_a_row_or_a_reason() {
+    let missing: Vec<&str> = cgg_lang::receiver_bindings::BINDING_LANGS
+        .iter()
+        .copied()
+        .filter(|l| !ROWS.iter().any(|r| r.lang == *l) && !NA.iter().any(|(n, _)| n == l))
+        .collect();
+    assert!(missing.is_empty(), "no row or reason for {missing:?}");
+}
+
+#[test]
+fn following_receivers_changes_no_edge_of_the_default_run() {
+    let key = |e: &serde_json::Value| {
+        (
+            e["src"].as_str().unwrap().to_string(),
+            e["dst"].as_str().unwrap().to_string(),
+            e["site_byte"].as_u64().unwrap(),
+            e["confidence"].as_str().unwrap().to_string(),
+        )
+    };
+    for row in ROWS {
+        let tmp = TempDir::new().unwrap();
+        for (name, body) in row.files {
+            write(tmp.path(), name, body);
+        }
+        let plain: serde_json::Value =
+            serde_json::from_slice(&run(tmp.path(), &["-t", "json", "-q"])).unwrap();
+        let sink = TempDir::new().unwrap();
+        let rep = sink.path().join("externals.txt");
+        let ext: serde_json::Value = serde_json::from_slice(&run(
+            tmp.path(),
+            &[
+                "-t",
+                "json",
+                "-q",
+                "--externals=all",
+                "--externals-report",
+                rep.to_str().unwrap(),
+            ],
+        ))
+        .unwrap();
+        let ext_edges: std::collections::HashSet<_> =
+            ext["edges"].as_array().unwrap().iter().map(key).collect();
+        for e in plain["edges"].as_array().unwrap() {
+            assert!(
+                ext_edges.contains(&key(e)),
+                "{}: default edge {e} lost under --externals",
+                row.lang
+            );
+        }
+        for id in plain["callables"].as_object().unwrap().keys() {
+            assert!(
+                ext["callables"].get(id).is_some(),
+                "{}: callable {id} lost",
+                row.lang
+            );
+        }
+    }
+}
+
+#[test]
+fn the_report_does_not_depend_on_worker_count() {
+    for row in ROWS {
+        let tmp = TempDir::new().unwrap();
+        for (name, body) in row.files {
+            write(tmp.path(), name, body);
+        }
+        let args = |jobs: &'static str| {
+            [
+                "--externals=all",
+                "--externals-format",
+                "json",
+                "--no-graph",
+                "-q",
+                "--jobs",
+                jobs,
+            ]
+        };
+        let one = run(tmp.path(), &args("1"));
+        let four = run(tmp.path(), &args("4"));
+        assert_eq!(one, four, "{}: report differs by --jobs", row.lang);
+    }
+}
