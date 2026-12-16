@@ -28,3 +28,16 @@ origin/pr/28 — GitHub's ref of PR #28 (superseded by the flask-appbuilder row,
 origin/pr/29 — GitHub's ref of PR #29 (its engine is the cgg-taint-trace crate, 0.16.0)
 origin/pr/34 — GitHub's ref of PR #34 (open; closure model, see the PR #34 line)
 origin/pr/35 — GitHub's ref of PR #35 (open; closure model, see the PR #35 line)
+#34 — open; attributes JS/TS callback calls to the callback, while cgg attributes closure calls to the enclosing function (closure model, decided 2026-12-08)
+#35 — open; attributes C++ lambda calls to the lambda, for the same closure-model reason as #34
+#42 — draft opened 2026-12-13, first of a nine-branch recall stack (C macro invocation sites); not reviewed in time for 0.19.0, which was cut to unblock a downstream caller; review is scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-01-c-macro-sites — PR #42's branch (draft); review scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-02-receiver-dispatch — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-03-indirect-registries — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-04-python-precision — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-05-c-field-wrappers — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-06-c-callback-parameters — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-07-c-tokenizer-tables — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-08-c-build-profile — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
+cybersharkvin/cgg draft/recall-09-c-encoding-conversion — draft recall stack, stacked on #42, no PR yet; review scheduled for 0.19.1
+cybersharkvin/cgg evidence/recall-v018-draft-verification — the recall stack's evidence branch (trace comparisons against 0.18.x), never code to merge

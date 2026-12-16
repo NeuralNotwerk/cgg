@@ -260,6 +260,14 @@ first touch.
 
 ## Engine and cross-cutting
 
+- **Review the contributor recall stack (PR #42 and eight stacked
+  branches).** Nine draft branches, `draft/recall-01` … `recall-09`, add
+  C call-graph recall: macro invocation sites, receiver dispatch, indirect
+  registries, field wrappers, callback parameters, tokenizer tables, build
+  profiles and encoding conversion, plus a Python precision step. They
+  were opened 2026-12-13 and acknowledged unreviewed for 0.19.0. Judge
+  each one on its own, against the closure model and the
+  all-languages rule, and run a full-corpus A/B for false edges.
 - **Foreign-receiver registrar refusal for PHP and Rust.** 0.19.0's
   `ImportHeads::foreign` (a registrar through a receiver bound to an
   unrelated library is not the rule's) covers Python, JS/TS, Go, Java,
@@ -651,6 +659,12 @@ many known vulnerabilities each one hides from the tracer.
 
 ### Python
 
+- **A Sphinx `app.connect("event", f)` is labelled `django-hooks`.** A
+  receiver-qualified `connect` needs no Django evidence in its file, so
+  the `setup(app)` hooks in py-falcon's `docs/ext/*.py` are Django
+  lifecycle entries. They are real run-time hooks, so they are right as
+  roots, but the framework is wrong. Require the rule's evidence for
+  `connect` in the file, or add a `sphinx-extension` row.
 - **Python member alias through a `self.` field.** `f = self.loader.load; f()`
   stays untyped; resolve the alias head through the field's type so `f()` binds
   `Loader.load`.
