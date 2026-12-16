@@ -1685,7 +1685,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             .iter()
             .any(|v| v.kind == cgg_lang::jsp::TAG_KIND)
     }) {
-        let libs = tag_libraries(&outcome.candidates);
+        let libs = tag_libraries(&outcome.candidates, &id_roots);
         ffi_out
             .edges
             .extend(cgg_resolve::frameworks::jsp_tags::tag_edges(
@@ -3345,8 +3345,11 @@ fn angular_templates(
             if !cgg_lang::angularjs::is_template_candidate(&bytes) {
                 return None;
             }
+            // Matched against `templateUrl`s by suffix: inside the tree, so
+            // a directory the tree sits in never completes a URL and the
+            // root's own name does under every spelling.
             let mut t = cgg_lang::angularjs::read_template(
-                &cand.path.to_string_lossy().replace('\\', "/"),
+                &stable_ids::tree_path(&cand.path, id_roots),
                 &bytes,
             )?;
             t.label = stable_ids::id_path(&cand.path, id_roots);
@@ -3419,7 +3422,10 @@ fn salesforce_markup(
 
 /// Every walked tag library descriptor (`.tld`) and `web.xml` `<taglib>`
 /// mapping.
-fn tag_libraries(candidates: &[cgg_walk::FileCandidate]) -> cgg_lang::jsp::TagLibraries {
+fn tag_libraries(
+    candidates: &[cgg_walk::FileCandidate],
+    id_roots: &[stable_ids::IdRoot],
+) -> cgg_lang::jsp::TagLibraries {
     let mut out = cgg_lang::jsp::TagLibraries::default();
     for c in candidates {
         let is_tld = c.path.extension().is_some_and(|e| e == "tld");
@@ -3432,10 +3438,10 @@ fn tag_libraries(candidates: &[cgg_walk::FileCandidate]) -> cgg_lang::jsp::TagLi
         };
         let text = String::from_utf8_lossy(&bytes);
         if is_tld {
+            // Matched against taglib locations by suffix: inside the tree,
+            // as the AngularJS templates above.
             out.libs.push((
-                cgg_walk::portable_path(&c.path)
-                    .to_string_lossy()
-                    .into_owned(),
+                stable_ids::tree_path(&c.path, id_roots),
                 cgg_lang::jsp::read_tld(&text),
             ));
         } else {
