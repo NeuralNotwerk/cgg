@@ -38,7 +38,9 @@ impl LanguagePlugin for NixPlugin {
         let mut w = NixWalker {
             source,
             facts: &mut facts,
+            import_aliases: Vec::new(),
         };
+        w.collect_import_aliases(tree.root_node());
         w.walk(tree.root_node());
         facts
     }
@@ -47,7 +49,21 @@ impl LanguagePlugin for NixPlugin {
 struct NixWalker<'a> {
     source: &'a [u8],
     facts: &'a mut FileFacts,
+    /// `helpers = import ./lib.nix;`: names bound to an imported file, by
+    /// the path written. Read for `with helpers;` and `inherit (helpers)
+    /// f;`. A name bound twice to different files names neither.
+    import_aliases: Vec<(String, Option<String>)>,
 }
+
+/// A `with` whose environment is an imported file (`with import ./f.nix;`,
+/// `with helpers;`): the file's attributes are in scope by bare name over
+/// the body, and only there. Not an include: a plain `import` brings no
+/// name into scope.
+pub const WITH_IMPORT_KIND: &str = "nix-with";
+/// `inherit (import ./f.nix) a;` (or through a name bound to the import):
+/// the file's attribute `a` is in scope by bare name, recorded once per
+/// name in the import's `alias`.
+pub const INHERIT_IMPORT_KIND: &str = "nix-inherit";
 
 impl<'a> NixWalker<'a> {
     fn text(&self, n: Node) -> &str {
@@ -68,7 +84,103 @@ impl<'a> NixWalker<'a> {
         None
     }
 
+    /// The file an expression imports: `import ./f.nix` (with or without
+    /// arguments: `import ./f.nix { }`), parenthesized or not, or a name
+    /// bound to one.
+    fn imported_path(&self, mut e: Node) -> Option<String> {
+        for _ in 0..8 {
+            match e.kind() {
+                "parenthesized_expression" => e = e.child_by_field_name("expression")?,
+                "apply_expression" => {
+                    let f = e.child_by_field_name("function")?;
+                    let is_import = f.kind() == "variable_expression"
+                        && f.child_by_field_name("name")
+                            .is_some_and(|n| self.text(n) == "import");
+                    if is_import {
+                        let target = self.text(e.child_by_field_name("argument")?).trim();
+                        let target = target
+                            .trim_matches(|c: char| c == '<' || c == '>' || c == '"');
+                        return (!target.is_empty()).then(|| target.to_string());
+                    }
+                    e = f;
+                }
+                "variable_expression" => {
+                    let name = self.text(e.child_by_field_name("name")?);
+                    return self
+                        .import_aliases
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .and_then(|(_, p)| p.clone());
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn collect_import_aliases(&mut self, root: Node) {
+        let mut stack = vec![root];
+        let mut found: Vec<(String, Option<String>)> = Vec::new();
+        while let Some(n) = stack.pop() {
+            if n.kind() == "binding"
+                && let (Some(path), Some(value)) = (
+                    n.child_by_field_name("attrpath"),
+                    n.child_by_field_name("expression"),
+                )
+                && let Some(target) = self.imported_path(value)
+            {
+                let name = self.text(path).to_string();
+                match found.iter_mut().find(|(k, _)| *k == name) {
+                    Some((_, p)) if p.as_deref() != Some(target.as_str()) => *p = None,
+                    Some(_) => {}
+                    None => found.push((name, Some(target))),
+                }
+            }
+            let mut c = n.walk();
+            stack.extend(n.named_children(&mut c));
+        }
+        self.import_aliases = found;
+    }
+
     fn walk(&mut self, node: Node) {
+        match node.kind() {
+            "with_expression" => {
+                if let (Some(env), Some(body)) = (
+                    node.child_by_field_name("environment"),
+                    node.child_by_field_name("body"),
+                ) && let Some(path) = self.imported_path(env)
+                {
+                    self.facts.imports.push(ImportRecord {
+                        scope: Some((body.start_byte() as u32, body.end_byte() as u32)),
+                        kind: WITH_IMPORT_KIND.into(),
+                        path,
+                        alias: String::new(),
+                        site_line: (node.start_position().row as u32) + 1,
+                        site_byte: node.start_byte() as u32,
+                    });
+                }
+            }
+            "inherit_from" => {
+                if let (Some(e), Some(attrs)) = (
+                    node.child_by_field_name("expression"),
+                    node.child_by_field_name("attrs"),
+                ) && let Some(path) = self.imported_path(e)
+                {
+                    let mut c = attrs.walk();
+                    for a in attrs.named_children(&mut c).filter(|a| a.kind() == "identifier") {
+                        self.facts.imports.push(ImportRecord {
+                            scope: None,
+                            kind: INHERIT_IMPORT_KIND.into(),
+                            path: path.clone(),
+                            alias: self.text(a).to_string(),
+                            site_line: (a.start_position().row as u32) + 1,
+                            site_byte: a.start_byte() as u32,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
         match node.kind() {
             "binding" => {
                 if let Some(rhs) = self.binding_value(node)

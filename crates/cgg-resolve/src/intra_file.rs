@@ -475,6 +475,22 @@ pub(crate) fn lexically_scoped(language: &str) -> bool {
     )
 }
 
+/// Lua: where a `local` function's binding comes into scope, `None` for
+/// any other definition. `local function f` is in scope from its own
+/// start (its body may recurse); `local f = function … end` only after the
+/// declaration. The plugin reads both signatures off the declaration, so
+/// both start `local `.
+pub(crate) fn lua_local_scope_start(d: &DefRecord) -> Option<u32> {
+    let sig = d.signature_hint.trim_start();
+    if sig.starts_with("local function") {
+        Some(d.start_byte)
+    } else if sig.starts_with("local ") {
+        Some(d.end_byte)
+    } else {
+        None
+    }
+}
+
 /// Whether a definition is a member of a type rather than a free
 /// function.
 /// A same-name candidate: its index in `definitions`, and the record.
@@ -888,6 +904,15 @@ pub fn link_file_with_cap(
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
 
+        // Lua: a `local` binding is in scope from its declaration on. A
+        // call written before `local function f` (or inside or before
+        // `local f = function … end`, whose own body does not see it) is
+        // the global `f`'s, never that local's.
+        if rref.receiver_hint.is_empty() && !rref.dot_call && facts.language == "lua" {
+            let site = rref.site_byte;
+            candidates.retain(|(_, d)| lua_local_scope_start(d).is_none_or(|from| from <= site));
+        }
+
         // Lexical scope for a bare call (Python; WS14: every language in
         // `lexically_scoped`). A function nested inside
         // another is visible by name only within it, and the innermost
@@ -1002,6 +1027,15 @@ pub fn link_file_with_cap(
         } else {
             rref.receiver_hint.as_str()
         };
+        // Nix: `x.f` selects the attribute `f` of the set `x` is, and the
+        // file's definitions are named by attribute path (`attrs.inner.fn`,
+        // `self.f`): only the definition of that exact path can be it.
+        // `self` is no receiver of its own, and a `let` binding (`inner`)
+        // is no attribute of any set (`self.inner` bound it, at high).
+        if !rh.is_empty() && facts.language == "nix" {
+            let want = format!("{rh}.{}", rref.name);
+            candidates.retain(|(_, d)| d.qualified_name == want);
+        }
         // C++ unqualified name lookup inside a member function searches the
         // enclosing class before the enclosing namespace: `get_binary(...)`
         // in `binary_reader::get_bson_binary` is `binary_reader::get_binary`

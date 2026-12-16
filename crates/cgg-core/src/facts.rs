@@ -890,6 +890,15 @@ pub struct FileFacts {
     /// `check_phase`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_returns: Vec<(String, String)>,
+    /// Lua: the dotted paths under a host global
+    /// ([`crate::stdlib::LUA_HOST_GLOBALS`]) this file writes, as written
+    /// less a leading `_G.` (`kong.db` for `kong.db = DB.new()`,
+    /// `ngx.req.get_headers` for `function ngx.req.get_headers() … end`).
+    /// The tree supplies that part of the host's table, so a call written
+    /// through it keeps its in-tree reading; a call through any other part
+    /// of the table is the host's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_global_writes: Vec<String>,
     /// File-scope locals bound to a member of another file-scope name
     /// (Lua `local check_phase = phase_checker.check`): a bare call through
     /// one is the call `head.member(…)`.
@@ -1570,6 +1579,7 @@ impl FileFacts {
             cypress_commands: Vec::new(),
             type_spans: Vec::new(),
             module_returns: Vec::new(),
+            host_global_writes: Vec::new(),
             member_aliases: Vec::new(),
             module_scope: None,
             attributed_containers: Vec::new(),

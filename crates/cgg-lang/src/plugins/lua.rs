@@ -119,6 +119,30 @@ fn chunk_bindings(root: Node, source: &[u8], facts: &mut FileFacts) {
     }
 }
 
+/// The member path `text` writes or reads under a host global
+/// (`ngx.req.get_headers`), when it is one: whitespace dropped, `:` read
+/// as `.`, a leading `_G.` dropped and anything from the first `[` cut.
+/// `None` for the bare global and for any other head.
+pub fn host_global_path(text: &str) -> Option<String> {
+    let mut path: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some(i) = path.find('[') {
+        path.truncate(i);
+    }
+    let path = path.replace(':', ".");
+    let path = path
+        .strip_prefix(cgg_core::stdlib::LUA_GLOBAL_TABLE)
+        .and_then(|p| p.strip_prefix('.'))
+        .unwrap_or(&path)
+        .to_string();
+    let (head, rest) = path.split_once('.')?;
+    (cgg_core::stdlib::LUA_HOST_GLOBALS.contains(&head)
+        && !rest.is_empty()
+        && rest
+            .split('.')
+            .all(|s| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')))
+    .then_some(path)
+}
+
 struct LuaWalker<'a> {
     /// Per-run extraction switches: which calls are registrations.
     ctx: crate::ExtractCtx<'a>,
@@ -149,6 +173,7 @@ impl<'a> LuaWalker<'a> {
         match node.kind() {
             "function_declaration" => {
                 if let Some(name) = node.child_by_field_name("name") {
+                    self.record_host_global_write(name);
                     self.record_named_def(name, node);
                 }
                 self.walk_children(node);
@@ -163,14 +188,34 @@ impl<'a> LuaWalker<'a> {
                 let values = node
                     .children(&mut node.walk())
                     .find(|c| c.kind() == "expression_list");
+                if let Some(targets) = targets {
+                    for t in targets.named_children(&mut targets.walk()) {
+                        self.record_host_global_write(t);
+                    }
+                }
                 if let (Some(targets), Some(values)) = (targets, values) {
                     let names: Vec<Node> =
                         targets.named_children(&mut targets.walk()).collect();
                     let vals: Vec<Node> =
                         values.named_children(&mut values.walk()).collect();
+                    // `local f = function … end` is as private to the file
+                    // (and as positional) as `local function f`: its
+                    // signature is read from the declaration, so it starts
+                    // `local ` as that one's does (`lua_local_scope_start`).
+                    let local = node
+                        .parent()
+                        .filter(|p| p.kind() == "variable_declaration");
                     for (name, val) in names.iter().zip(vals.iter()) {
                         if val.kind() == "function_definition" {
+                            let before = self.facts.definitions.len();
                             self.record_named_def(*name, *val);
+                            if let Some(decl) = local
+                                && self.facts.definitions.len() > before
+                                && let Some(d) = self.facts.definitions.last_mut()
+                            {
+                                d.signature_hint =
+                                    super::extract_signature(decl.utf8_text(self.source).unwrap_or(""));
+                            }
                         }
                     }
                 }
@@ -298,6 +343,25 @@ impl<'a> LuaWalker<'a> {
                     break;
                 }
             }
+        }
+    }
+
+    /// A write into a host global's table (`kong.db = …`, `function
+    /// love.update(dt)`, `_G.ngx.ctx.x = …`): the path written, less a
+    /// leading `_G.` and anything from the first `[` on, when it names a
+    /// member of a [`cgg_core::stdlib::LUA_HOST_GLOBALS`] table
+    /// ([`FileFacts::host_global_writes`]).
+    fn record_host_global_write(&mut self, target: Node) {
+        if !matches!(
+            target.kind(),
+            "dot_index_expression" | "method_index_expression" | "bracket_index_expression"
+        ) {
+            return;
+        }
+        if let Some(path) = host_global_path(self.text(target))
+            && !self.facts.host_global_writes.contains(&path)
+        {
+            self.facts.host_global_writes.push(path);
         }
     }
 
@@ -573,6 +637,36 @@ mod tests {
             &tree,
             src.as_bytes(),
         )
+    }
+
+    #[test]
+    fn writes_into_a_host_global_table_are_recorded() {
+        let src = "kong.db = {}\n_G.ngx.ctx.x = 1\nngx.var[\"a\"] = 2\nfunction love.update(dt) end\nfunction kong.foo:bar() end\nngx = {}\nlocal t = {}\nt.x = 1\nlocal priv = function() end\nlocal function lf() end\n";
+        let f = extract_spec(src);
+        assert_eq!(
+            f.host_global_writes,
+            vec![
+                "kong.db".to_string(),
+                "ngx.ctx.x".to_string(),
+                "ngx.var".to_string(),
+                "love.update".to_string(),
+                "kong.foo.bar".to_string(),
+            ]
+        );
+        // A local function value reads its signature off the declaration,
+        // as `local function` does: both are private to the file.
+        let sig = |n: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.simple_name == n)
+                .map(|d| d.signature_hint.clone())
+                .unwrap()
+        };
+        assert!(sig("priv").starts_with("local priv"), "{}", sig("priv"));
+        assert!(sig("lf").starts_with("local function"), "{}", sig("lf"));
+        assert_eq!(host_global_path("_G.vim.api"), Some("vim.api".into()));
+        assert_eq!(host_global_path("vim"), None);
+        assert_eq!(host_global_path("other.api"), None);
     }
 
     #[test]

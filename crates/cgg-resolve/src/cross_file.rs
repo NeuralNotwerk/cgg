@@ -2601,6 +2601,49 @@ pub fn resolve(
                             StarlarkLoad::Nothing => {}
                         }
                     }
+                    // Nix `with import ./f.nix; body` (or `with h;`, `h`
+                    // bound to the import): the file's names over the
+                    // body. The record is scoped, so only the body's sites
+                    // see it.
+                    k if lang == "nix" && k == cgg_lang::plugins::nix::WITH_IMPORT_KIND => {
+                        let cleaned = imp.path.trim();
+                        for try_path in [cleaned.to_string(), format!("{cleaned}/default.nix")] {
+                            collect_include_defs(
+                                &try_path,
+                                facts,
+                                &include_by_exact,
+                                &include_by_last,
+                                &mut direct_imports,
+                                1,
+                                &mut include_visited,
+                            );
+                        }
+                    }
+                    // Nix `inherit (import ./f.nix) a;`: that file's `a`.
+                    k if lang == "nix" && k == cgg_lang::plugins::nix::INHERIT_IMPORT_KIND => {
+                        let cleaned = imp.path.trim();
+                        let mut from: HashMap<String, Vec<String>> = HashMap::new();
+                        let mut visited = IncludeClosure::default();
+                        for try_path in [cleaned.to_string(), format!("{cleaned}/default.nix")] {
+                            collect_include_defs(
+                                &try_path,
+                                facts,
+                                &include_by_exact,
+                                &include_by_last,
+                                &mut from,
+                                1,
+                                &mut visited,
+                            );
+                        }
+                        if let Some(qns) = from.remove(&imp.alias) {
+                            let slot = direct_imports.entry(imp.alias.clone()).or_default();
+                            for qn in qns.into_iter().filter(|q| *q == imp.alias) {
+                                if !slot.contains(&qn) {
+                                    slot.push(qn);
+                                }
+                            }
+                        }
+                    }
                     "open" => {
                         // OCaml / F#: `open Module` — brings every symbol in
                         // `Module` into scope unqualified.
@@ -2715,8 +2758,14 @@ pub fn resolve(
                                     }
                                 }
                             }
-                            // Dart / Solidity / Nix: file-relative paths.
-                            "dart" | "solidity" | "nix" => {
+                            // Nix: `import ./f.nix` is a value, not an
+                            // include. The file's attributes are reached
+                            // through it (`h.f x`), or by bare name only
+                            // under a `with` or an `inherit` of it (the
+                            // `nix-with`/`nix-inherit` records below).
+                            "nix" => {}
+                            // Dart / Solidity: file-relative paths.
+                            "dart" | "solidity" => {
                                 let cleaned = path.trim_matches(|c| {
                                     c == '\'' || c == '"' || c == '<' || c == '>'
                                 });
@@ -7394,6 +7443,35 @@ pub(crate) fn one_method(graph: &Graph, cids: &[CallableId], fanout_cap: usize) 
         })
 }
 
+/// Lua: the host global a call's receiver is headed by, and the member
+/// path it is written through (`kong.db.users` for
+/// `kong.db.users:select()`, `_G.` dropped), when the head is one of
+/// [`cgg_core::stdlib::LUA_HOST_GLOBALS`] the file does not rebind: no
+/// local (a cached `local ngx = ngx` is not one) and no `require` names it.
+fn lua_host_receiver(
+    r: &cgg_core::RefRecord,
+    heads: &crate::heads::FileHeads,
+    file_mods: &crate::modules::FileModules,
+) -> Option<(String, String)> {
+    let rh = r.receiver_hint.trim();
+    if rh.is_empty() || r.value_ref || rh == cgg_core::STRING_REF_HINT {
+        return None;
+    }
+    let bare = format!("{rh}.x");
+    let path = cgg_lang::plugins::lua::host_global_path(&bare)?;
+    let path = path.strip_suffix(".x")?.to_string();
+    let host = path.split('.').next()?.to_string();
+    let written_head = rh
+        .split(['.', ':'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if heads.locals.shadows_receiver_head(r) || file_mods.binds_lua(written_head) {
+        return None;
+    }
+    Some((host, path))
+}
+
 /// The lexically scoped languages whose nested functions
 /// [`nested_function_ids`] reads off the spans. Not Scala, Kotlin, Swift,
 /// Dart or Rust: their member names carry their type, not the function a
@@ -7429,6 +7507,19 @@ pub(crate) fn nested_function_ids(
         }
     }
     let mut out = std::collections::HashSet::new();
+    // Lua: a `local function f` (or `local f = function … end`) is private
+    // to its file, wherever in it it sits; no other file names it.
+    out.extend(
+        graph
+            .callables
+            .values()
+            .filter(|c| {
+                !c.synthetic
+                    && c.language == "lua"
+                    && c.signature_hint.trim_start().starts_with("local ")
+            })
+            .map(|c| c.id),
+    );
     // Clojure (WS37): a `letfn` function is local to its form, wherever
     // the form sits; no other Clojure definition nests.
     out.extend(
@@ -8272,6 +8363,38 @@ fn try_resolve_ref(
         }
     }
 
+    // Lua: a call through a global the host program installs (`ngx.say()`,
+    // `love.graphics.draw()`, `vim.api.nvim_create_autocmd()`) is the
+    // host's. The tree's own definition of that very member (a patch,
+    // `function ngx.req.set_body_data(…)`, or a stub) is what it reaches;
+    // where the tree writes into that part of the table (`kong.db = …`,
+    // a `vim/lsp.lua` module) the call keeps its reading below; anything
+    // else is external, never a same-named function of the tree.
+    if lang == "lua"
+        && let Some((host, path)) = lua_host_receiver(r, heads, file_mods)
+    {
+        let want = format!("{path}.{}", r.name);
+        let exact: Vec<CallableId> = by_simple
+            .get(&(lang.to_string(), r.name.clone()))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|c| {
+                graph.callables.get(c).is_some_and(|n| {
+                    cgg_lang::plugins::lua::host_global_path(&n.qualified_name).as_deref()
+                        == Some(want.as_str())
+                })
+            })
+            .collect();
+        if !exact.is_empty() {
+            return Some(exact);
+        }
+        if !vocab.lua_host_supplies(&path) {
+            *external_out = Some(host);
+            return None;
+        }
+    }
+
     // Step 0c: a call written through an import of a workspace module
     // (`svc.f()`, `legacy.run()`, `helpers.f()`, `pkg.mod.Cls().m()`,
     // `jobs.NewRunner().M()`) is looked up in the file that module is,
@@ -9040,6 +9163,13 @@ fn try_resolve_ref(
         // it refers or `:use`s whole (step 1b) — otherwise `clojure.core`'s
         // or a local's, never another namespace's same-named var.
         if lang == "clojure" {
+            return None;
+        }
+        // Nix: a bare name is a binding of its own file (the intra-file
+        // pass) or an attribute a `with` or an `inherit` of an imported
+        // file brings into scope (step 1) — never another file's
+        // attribute found by name, imported or not.
+        if lang == "nix" {
             return None;
         }
         // A Zig value named bare is a declaration of its own file (bound

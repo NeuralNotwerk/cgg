@@ -720,12 +720,95 @@ fn a_required_lua_files_local_function_is_not_in_scope() {
             "local function log()\nend\nfunction glob()\nend\n",
         ),
     ]);
-    // At most a by-name guess, never the include's certainty.
-    assert!(
-        !conf(&edges, "main", "log").contains(&"high".to_string()),
+    // Not a guess either: no other file can name it.
+    assert!(conf(&edges, "main", "log").is_empty(), "{edges:#?}");
+    assert_eq!(conf(&edges, "main", "glob"), high(), "{edges:#?}");
+}
+
+/// Lua: `local f = function … end` is as private to its file as `local
+/// function f`, whether the file is required or not. Near miss: the
+/// global `function g()` of the same file is reached.
+#[test]
+fn a_lua_local_function_value_is_private_to_its_file() {
+    let edges = graph(&[
+        (
+            "main.lua",
+            "local lib = require(\"lib\")\nfunction main()\n  hidden()\n  helper()\n  g()\nend\n",
+        ),
+        (
+            "lib.lua",
+            "local M = {}\nlocal hidden = function() end\nlocal function helper() end\nfunction g() end\nreturn M\n",
+        ),
+        ("other.lua", "function caller()\n  hidden()\nend\n"),
+    ]);
+    assert!(conf(&edges, "main", "hidden").is_empty(), "{edges:#?}");
+    assert!(conf(&edges, "main", "helper").is_empty(), "{edges:#?}");
+    assert!(conf(&edges, "caller", "hidden").is_empty(), "{edges:#?}");
+    assert_eq!(conf(&edges, "main", "g"), high(), "{edges:#?}");
+}
+
+/// Lua: a `local` is in scope from its declaration on. A call written
+/// before `local function helper` (in an earlier function, or before a
+/// same-named local of its own function) is the global's, never the later
+/// local's. Near miss: a call after the declaration binds the local, and a
+/// `local function` may call itself.
+#[test]
+fn a_lua_call_before_a_local_declaration_is_not_that_local() {
+    let edges = graph(&[(
+        "a.lua",
+        "function outer() end\nfunction run()\n  outer()\n  local outer = function() end\n  outer()\nend\nfunction late()\n  helper()\nend\nlocal function helper(n)\n  if n then helper() end\nend\nfunction after()\n  helper()\nend\n",
+    )]);
+    let to = |src: &str| -> Vec<(String, usize)> {
+        edges
+            .iter()
+            .filter(|e| e.src == src)
+            .map(|e| (e.dst.clone(), 0))
+            .collect()
+    };
+    // `run` calls the global `outer` first, then its own local.
+    assert_eq!(to("run").len(), 2, "{edges:#?}");
+    assert!(conf(&edges, "late", "helper").is_empty(), "{edges:#?}");
+    assert_eq!(conf(&edges, "after", "helper"), high(), "{edges:#?}");
+    assert_eq!(conf(&edges, "helper", "helper"), high(), "{edges:#?}");
+}
+
+/// Lua: a call through a global the host program installs (`ngx`, `kong`,
+/// `love`, `vim`) is the host's, never a same-named function of the tree:
+/// `ngx.req.get_headers()` bound a module's `M.get_headers`, and
+/// `love.graphics.push()` every `:push` method. Near misses: the tree's own
+/// definition of that very member (a patch) is reached; a part of the
+/// table the tree writes (`kong.db = …`) keeps its by-name reading; a
+/// cached `local ngx = ngx` is still the global, and a `require`d `ngx`
+/// is the module.
+#[test]
+fn a_lua_host_global_call_never_binds_a_same_named_tree_function() {
+    let edges = graph(&[
+        (
+            "util.lua",
+            "local M = {}\nfunction M.get_headers() end\nfunction M.push() end\nfunction M.nvim_create_autocmd() end\nfunction M.err() end\nfunction M.find(x) end\nreturn M\n",
+        ),
+        (
+            "patch.lua",
+            "function ngx.req.set_body_data(d) end\nkong.db = {}\n",
+        ),
+        (
+            "handler.lua",
+            "local ngx = ngx\nlocal kong = _G.kong\nfunction handle()\n  ngx.req.get_headers()\n  love.graphics.push()\n  vim.api.nvim_create_autocmd(\"x\", {})\n  kong.log.err(\"e\")\n  ngx.req.set_body_data(\"x\")\nend\n",
+        ),
+        (
+            "mod.lua",
+            "local ngx = require(\"util\")\nfunction viamod()\n  ngx.get_headers()\nend\n",
+        ),
+    ]);
+    for dst in ["M.get_headers", "M.push", "M.nvim_create_autocmd", "M.err"] {
+        assert!(conf(&edges, "handle", dst).is_empty(), "{dst}: {edges:#?}");
+    }
+    assert_eq!(
+        conf(&edges, "handle", "ngx.req.set_body_data"),
+        medium(),
         "{edges:#?}"
     );
-    assert_eq!(conf(&edges, "main", "glob"), high(), "{edges:#?}");
+    assert_eq!(conf(&edges, "viamod", "M.get_headers"), high(), "{edges:#?}");
 }
 
 /// Lua: a file-scope `local log = ngx.log` is a value the file holds; a

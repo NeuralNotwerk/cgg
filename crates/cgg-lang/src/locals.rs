@@ -3727,6 +3727,11 @@ fn lua_chunk_locals(tree: &Tree, source: &[u8], out: &mut Vec<LocalBinding>) {
             let Some(value) = values.get(i).copied() else {
                 continue;
             };
+            // `local ngx = ngx`, `local kong = _G.kong`: the global itself,
+            // cached. A call through the name is the global's.
+            if is_global_identity(value, &name, source) {
+                continue;
+            }
             let value = Some(value);
             if let Some(v) = value
                 && matches!(v.kind(), "dot_index_expression" | "method_index_expression")
@@ -3754,6 +3759,22 @@ fn lua_chunk_locals(tree: &Tree, source: &[u8], out: &mut Vec<LocalBinding>) {
                 param: false,
             });
         }
+    }
+}
+
+/// A Lua value that is the global `name` itself: `name` or `_G.name`.
+fn is_global_identity(value: Node<'_>, name: &str, source: &[u8]) -> bool {
+    let text = |n: Node<'_>| n.utf8_text(source).unwrap_or("").trim();
+    match value.kind() {
+        "identifier" => text(value) == name,
+        "dot_index_expression" => {
+            value.child_by_field_name("table").is_some_and(|t| {
+                t.kind() == "identifier" && text(t) == cgg_core::stdlib::LUA_GLOBAL_TABLE
+            }) && value
+                .child_by_field_name("field")
+                .is_some_and(|f| text(f) == name)
+        }
+        _ => false,
     }
 }
 
@@ -4376,16 +4397,18 @@ mod tests {
     /// earlier local holding a call's result is an alias, not a binding.
     #[test]
     fn lua_file_scope_locals() {
-        let src = "local t = require('m')\nlocal log = ngx.log\nlocal eq = t.eq\nlocal g = require('m').g\nlocal n = 1\nlocal later\nfunction f() log(1) end\n";
+        let src = "local t = require('m')\nlocal log = ngx.log\nlocal eq = t.eq\nlocal g = require('m').g\nlocal n = 1\nlocal later\nlocal ngx = ngx\nlocal kong = _G.kong\nlocal pairs2 = pairs\nfunction f() log(1) end\n";
         let mut p = tree_sitter::Parser::new();
         p.set_language(&tree_sitter_lua::LANGUAGE.into()).unwrap();
         let tree = p.parse(src, None).unwrap();
         let got = collect("lua", &tree, src.as_bytes());
         let names: Vec<&str> = got.iter().map(|b| b.name.as_str()).collect();
-        for want in ["t", "log", "n"] {
+        for want in ["t", "log", "n", "pairs2"] {
             assert!(names.contains(&want), "{want} in {got:?}");
         }
-        for not in ["eq", "g", "later"] {
+        // A cached global (`local ngx = ngx`, `local kong = _G.kong`) is
+        // the global itself, no binding of its own.
+        for not in ["eq", "g", "later", "ngx", "kong"] {
             assert!(!names.contains(&not), "{not} in {got:?}");
         }
         let log = got.iter().find(|b| b.name == "log").unwrap();
