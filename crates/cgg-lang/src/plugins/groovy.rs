@@ -67,6 +67,62 @@ const TYPE_DECLARATIONS: &[&str] = &[
     "annotation_type_declaration",
 ];
 
+/// Type declarations that may declare constructors. An interface, a trait
+/// or an annotation type declares none (Groovy rejects one), and an
+/// anonymous class body (`new Base() { … }`) has no name to give one.
+const CONSTRUCTOR_OWNERS: &[&str] = &[
+    "class_declaration",
+    "enum_declaration",
+    "record_declaration",
+];
+
+/// The type declaration whose body holds the member `node`: the class,
+/// enum, record, interface, trait or annotation type of a `class_body` or
+/// `enum_body`, looking through ERROR nodes error recovery puts between
+/// them. `None` at script level and in an anonymous class body.
+fn member_owner(node: Node) -> Option<Node> {
+    let mut p = node.parent()?;
+    while p.kind() == "ERROR" {
+        p = p.parent()?;
+    }
+    if !matches!(p.kind(), "class_body" | "enum_body") {
+        return None;
+    }
+    let mut owner = p.parent()?;
+    while owner.kind() == "ERROR" {
+        owner = owner.parent()?;
+    }
+    TYPE_DECLARATIONS.contains(&owner.kind()).then_some(owner)
+}
+
+/// Whether the member declaration `node` is a constructor, by Groovy's
+/// own rule (Apache's `AstBuilder`): no return type, a body, and the
+/// simple name of the class, enum or record whose body holds it. The
+/// grammar reads every member with modifiers or annotations and no return
+/// type as a `constructor_declaration` (`public m() { … }`, `private
+/// static n() { … }`, `@A f(x) { … }`; dekobon-tree-sitter-groovy issue
+/// #91), and `def Foo(…) { … }`, a constructor of `Foo` since `def` is a
+/// modifier, as a `method_declaration`; the node kind decides neither.
+fn is_constructor(node: Node, src: &[u8]) -> bool {
+    if node.child_by_field_name("return_type").is_some()
+        || node.child_by_field_name("body").is_none()
+    {
+        return false;
+    }
+    let Some(name) = node
+        .child_by_field_name("name")
+        .filter(|n| n.kind() == "identifier")
+    else {
+        return false;
+    };
+    member_owner(node).is_some_and(|owner| {
+        CONSTRUCTOR_OWNERS.contains(&owner.kind())
+            && owner
+                .child_by_field_name("name")
+                .is_some_and(|n| n.utf8_text(src).ok() == name.utf8_text(src).ok())
+    })
+}
+
 /// Member accesses through which a call names its method: the receiver is
 /// `object`, the name `field` or `property`.
 const MEMBER_ACCESSES: &[&str] = &[
@@ -211,7 +267,20 @@ impl<'a> GroovyWalker<'a> {
                 }
                 return;
             }
-            "method_declaration" => self.record_method(node),
+            // `Box(int x) { … }`, `def Box() { … }`: a constructor, named
+            // after its class as Java's is, so `new Box(…)` and `this(…)`
+            // reach it. Any other member is a method, whichever of the two
+            // node kinds the grammar gave it (`is_constructor`).
+            "method_declaration" | "constructor_declaration" => {
+                if is_constructor(node, self.source) {
+                    if let Some(n) = node.child_by_field_name("name") {
+                        let name = self.text(n);
+                        self.record_def(node, name, DefVariant::Constructor);
+                    }
+                } else {
+                    self.record_method(node);
+                }
+            }
             // `static { … }`: run when the class loads (see the Java plugin).
             "static_initializer" => {
                 let at = self.facts.definitions.len();
@@ -226,16 +295,6 @@ impl<'a> GroovyWalker<'a> {
                         cgg_core::STATIC_INITIALIZER_NAME,
                         d.start_line
                     );
-                }
-            }
-            // `Box(int x) { … }`: a constructor, named after its class as
-            // Java's is, so `new Box(…)` and `this(…)` reach it.
-            "constructor_declaration" => {
-                if let Some(n) = node.child_by_field_name("name") {
-                    let name = self.text(n);
-                    if !name.is_empty() {
-                        self.record_def(node, name, DefVariant::Constructor);
-                    }
                 }
             }
             // `new Box(…)`: a call of `Box`'s constructor, looked up on the
@@ -526,17 +585,17 @@ impl<'a> GroovyWalker<'a> {
         let stmt = node
             .parent()
             .filter(|p| p.kind() == "expression_statement")?;
+        // A constructor by Groovy's rule, not by node kind: in `public m()
+        // { this(1) }`, a method, `this(1)` calls the object.
         let ctor = stmt
             .parent()
             .filter(|b| b.kind() == "block")?
             .parent()
-            .filter(|c| c.kind() == "constructor_declaration")?;
-        let class = ctor.parent().and_then(|b| b.parent()).filter(|c| {
-            matches!(
-                c.kind(),
-                "class_declaration" | "enum_declaration" | "record_declaration"
-            )
-        })?;
+            .filter(|c| {
+                matches!(c.kind(), "constructor_declaration" | "method_declaration")
+                    && is_constructor(*c, self.source)
+            })?;
+        let class = member_owner(ctor)?;
         let (name, receiver_hint) = match self.text(kw) {
             "this" => (
                 self.text(class.child_by_field_name("name")?).to_string(),
@@ -985,6 +1044,185 @@ mod tests {
                 .iter()
                 .any(|r| (r.1 == "super" && r.0 != "B") || r.0 == "super"),
             "{refs:?}"
+        );
+    }
+
+    /// (qualified name, variant) of every definition the walker records
+    /// (generated members excluded).
+    fn variants(f: &FileFacts) -> Vec<(&str, DefVariant)> {
+        f.definitions
+            .iter()
+            .filter(|d| !d.attributes.iter().any(|a| a.starts_with("derive:")))
+            .map(|d| (d.qualified_name.as_str(), d.variant))
+            .collect()
+    }
+
+    /// dekobon-tree-sitter-groovy #91: a member with modifiers or
+    /// annotations and no return type (`public m() { … }`, `private static
+    /// n() { … }`, `@A p(x) { … }`) parses as a `constructor_declaration`.
+    /// Groovy makes it a method unless it is named after its class
+    /// (Apache's `AstBuilder`), and so does the plugin: an instance method,
+    /// or a static one with `static`, with the method's attributes,
+    /// signature and arity.
+    #[test]
+    fn untyped_members_with_modifiers_are_methods() {
+        let f = extract(
+            "class Foo {\n\
+             \x20 public m() { n() }\n\
+             \x20 private static n() { 1 }\n\
+             \x20 def o() { m() }\n\
+             \x20 @Deprecated p(x) { x }\n\
+             \x20 @Override public String toString() { 'x' }\n\
+             \x20 @Override public equals(Object other) { false }\n\
+             \x20 final q() { 2 }\n\
+             \x20 synchronized r(a, b) { 3 }\n\
+             \x20 protected <T> s(T t) { t }\n\
+             }\n",
+        );
+        assert_eq!(
+            variants(&f),
+            vec![
+                ("Foo.m", DefVariant::InherentMethod),
+                ("Foo.n", DefVariant::StaticMethod),
+                ("Foo.o", DefVariant::InherentMethod),
+                ("Foo.p", DefVariant::InherentMethod),
+                ("Foo.toString", DefVariant::InherentMethod),
+                ("Foo.equals", DefVariant::InherentMethod),
+                ("Foo.q", DefVariant::InherentMethod),
+                ("Foo.r", DefVariant::InherentMethod),
+                ("Foo.s", DefVariant::InherentMethod),
+            ]
+        );
+        let def = |qn: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.qualified_name == qn)
+                .unwrap()
+        };
+        assert!(def("Foo.p").attributes.iter().any(|a| a == "@Deprecated"));
+        assert!(
+            def("Foo.equals")
+                .attributes
+                .iter()
+                .any(|a| a == "@Override")
+        );
+        assert_eq!(def("Foo.r").signature_hint, "synchronized r(a, b)");
+        assert!(def("Foo.m").attributes.iter().all(|a| a != "abstract"));
+        // The calls inside them are still read.
+        let calls: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(calls, vec!["n", "m"]);
+    }
+
+    /// The constructors Groovy declares: a member with no return type
+    /// named after its class, enum or record, `def` included (a modifier,
+    /// not a type), overloaded or not, in a nested or inner class too
+    /// (named after that class). A member named after an enclosing class
+    /// other than its own, any member of an anonymous class, interface or
+    /// trait, and a script's untyped functions are methods.
+    #[test]
+    fn constructors_are_the_members_named_after_their_type() {
+        let f = extract(
+            "class Outer {\n\
+             \x20 Outer() { }\n\
+             \x20 public Outer(int a) { this() }\n\
+             \x20 def Outer(String s) { this(1) }\n\
+             \x20 @Inject protected Outer(List l) { }\n\
+             \x20 class Inner {\n\
+             \x20   public Inner() { }\n\
+             \x20   public Inner(int a) { this() }\n\
+             \x20   public Outer() { }\n\
+             \x20   public im() { }\n\
+             \x20 }\n\
+             \x20 static class Nested { protected Nested(int x) { } ; protected nm() { } }\n\
+             \x20 void run() { new Object() { public helper() { } ; public Object() { } } }\n\
+             }\n\
+             enum E { A, B; private E() { } ; public em() { 1 } ; static es() { 2 } }\n\
+             record R(int x) { public rm() { 1 } ; R(String s) { this(1) } }\n\
+             trait T { public tm() { 1 } }\n\
+             interface I { public I() { } }\n",
+        );
+        let got = variants(&f);
+        let ctor = DefVariant::Constructor;
+        let method = DefVariant::InherentMethod;
+        assert_eq!(
+            got,
+            vec![
+                ("Outer.Outer", ctor),
+                ("Outer.Outer", ctor),
+                ("Outer.Outer", ctor),
+                ("Outer.Outer", ctor),
+                ("Outer.Inner.Inner", ctor),
+                ("Outer.Inner.Inner", ctor),
+                ("Outer.Inner.Outer", method),
+                ("Outer.Inner.im", method),
+                ("Outer.Nested.Nested", ctor),
+                ("Outer.Nested.nm", method),
+                ("Outer.run", method),
+                ("Outer.helper", method),
+                ("Outer.Object", method),
+                ("E.E", ctor),
+                ("E.em", method),
+                ("E.es", DefVariant::StaticMethod),
+                ("R.rm", method),
+                ("R.R", ctor),
+                ("T.tm", method),
+                ("I.I", method),
+            ]
+        );
+        // `this(…)` in each constructor delegates to its own class's.
+        let delegations: Vec<(&str, u32)> = f
+            .references
+            .iter()
+            .filter(|r| r.not_def.is_some())
+            .map(|r| (r.name.as_str(), r.site_line))
+            .collect();
+        assert_eq!(
+            delegations,
+            vec![("Outer", 3), ("Outer", 4), ("Inner", 8), ("R", 16)]
+        );
+    }
+
+    /// Near miss: `this(…)` in a method the grammar read as a constructor
+    /// calls the object (`this.call(…)`), never a constructor, so it
+    /// records no delegation; nor does `super(…)` there.
+    #[test]
+    fn this_call_in_an_untyped_method_is_no_delegation() {
+        let f = extract(
+            "class B { B(int n) { } }\n\
+             class C extends B {\n\
+             \x20 C() { super(1) }\n\
+             \x20 public m() { this(1) }\n\
+             \x20 private n() { super(2) }\n\
+             }\n",
+        );
+        let refs: Vec<(&str, &str, u32)> = f
+            .references
+            .iter()
+            .map(|r| (r.name.as_str(), r.receiver_hint.as_str(), r.site_line))
+            .collect();
+        assert_eq!(refs, vec![("B", "super", 3)]);
+        assert_eq!(
+            variants(&f),
+            vec![
+                ("B.B", DefVariant::Constructor),
+                ("C.C", DefVariant::Constructor),
+                ("C.m", DefVariant::InherentMethod),
+                ("C.n", DefVariant::InherentMethod),
+            ]
+        );
+    }
+
+    /// A script's untyped functions with modifiers (`public m() { … }`,
+    /// which the grammar reads as methods there) are free functions.
+    #[test]
+    fn script_functions_with_modifiers_are_free_functions() {
+        let f = extract("public m() { n() }\nprivate static n() { 1 }\nm()\n");
+        assert_eq!(
+            variants(&f),
+            vec![
+                ("m", DefVariant::FreeFunction),
+                ("n", DefVariant::FreeFunction),
+            ]
         );
     }
 
