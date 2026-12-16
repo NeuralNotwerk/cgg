@@ -3186,3 +3186,241 @@ fn a_dynamic_attribute_class_keeps_the_name_fan_out() {
     );
     assert!(flagged_in(&report, "proxied"), "{report:#?}");
 }
+
+/// The `(callable, line)` of each finding, sorted.
+fn flagged(report: &cgg_taint_trace::TaintReport) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = report
+        .findings
+        .iter()
+        .map(|finding| (finding.callable.clone(), finding.line))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+const SUBPROCESS_SINK: &str = "subprocess\\.call$@#0";
+
+#[test]
+fn http_server_and_socketserver_handlers_read_request_data_off_self() {
+    let report = analyze_files(
+        &[(
+            "app.py",
+            "import subprocess\n\
+             import socketserver\n\
+             from http.server import BaseHTTPRequestHandler\n\n\
+             class Handler(BaseHTTPRequestHandler):\n\
+             \x20   def do_GET(self):\n\
+             \x20       subprocess.call(self.path, shell=True)\n\n\
+             \x20   def do_PUT(self):\n\
+             \x20       self.run_it()\n\n\
+             \x20   def run_it(self):\n\
+             \x20       subprocess.call(self.headers['X'], shell=True)\n\n\
+             \x20   def helper(self):\n\
+             \x20       subprocess.call(self.path, shell=True)\n\n\
+             class Base(BaseHTTPRequestHandler):\n    pass\n\n\
+             class Derived(Base):\n\
+             \x20   def do_POST(self):\n\
+             \x20       subprocess.call(self.rfile.read(10), shell=True)\n\n\
+             class TCP(socketserver.BaseRequestHandler):\n\
+             \x20   def handle(self):\n\
+             \x20       subprocess.call(self.request.recv(1024), shell=True)\n\n\
+             class NotAHandler:\n\
+             \x20   def do_GET(self):\n\
+             \x20       subprocess.call(self.path, shell=True)\n",
+        )],
+        &["receiver:http.server", "receiver:socketserver"],
+        &[SUBPROCESS_SINK],
+    );
+    assert_eq!(
+        flagged(&report),
+        vec![
+            ("app.Derived.do_POST".to_string(), 23),
+            ("app.Handler.do_GET".to_string(), 7),
+            ("app.Handler.do_PUT".to_string(), 10),
+            ("app.TCP.handle".to_string(), 27),
+        ],
+        "{report:#?}"
+    );
+    let get = report
+        .findings
+        .iter()
+        .find(|finding| finding.callable == "app.Handler.do_GET")
+        .unwrap();
+    assert_eq!(get.source, "receiver:http.server");
+    assert!(
+        get.trace[0].operation.contains("(self.path)"),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn tornado_and_aiohttp_handlers_read_request_data_off_self() {
+    let report = analyze_files(
+        &[(
+            "app.py",
+            "import subprocess\n\
+             import tornado.web\n\
+             from aiohttp import web\n\
+             from tornado.web import RequestHandler as RH\n\n\
+             class Search(tornado.web.RequestHandler):\n\
+             \x20   def get(self):\n\
+             \x20       subprocess.call(self.get_argument('q'), shell=True)\n\n\
+             \x20   def post(self):\n\
+             \x20       subprocess.call(self.request.body.decode(), shell=True)\n\n\
+             \x20   def put(self):\n\
+             \x20       subprocess.call(self.render_string('x.html'), shell=True)\n\n\
+             class Aliased(RH):\n\
+             \x20   def patch(self):\n\
+             \x20       subprocess.call(self.get_query_argument('x'), shell=True)\n\n\
+             class Item(web.View):\n\
+             \x20   async def get(self):\n\
+             \x20       subprocess.call(self.request.query['x'], shell=True)\n\n\
+             \x20   async def helper(self):\n\
+             \x20       subprocess.call(self.request.query['x'], shell=True)\n\n\
+             class RequestHandler:\n\
+             \x20   pass\n\n\
+             class Local(RequestHandler):\n\
+             \x20   def get(self):\n\
+             \x20       subprocess.call(self.get_argument('q'), shell=True)\n",
+        )],
+        &["receiver:tornado", "receiver:aiohttp"],
+        &[SUBPROCESS_SINK],
+    );
+    assert_eq!(
+        flagged(&report),
+        vec![
+            ("app.Aliased.patch".to_string(), 18),
+            ("app.Item.get".to_string(), 22),
+            ("app.Search.get".to_string(), 8),
+            ("app.Search.post".to_string(), 11),
+        ],
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_rules_file_defines_its_own_receiver_source() {
+    let body = "import subprocess\n\
+                from myframework.handlers import Endpoint\n\n\
+                class Thing(Endpoint):\n\
+                \x20   def on_message(self):\n\
+                \x20       subprocess.call(self.payload, shell=True)\n\n\
+                \x20   def on_close(self):\n\
+                \x20       subprocess.call(self.payload, shell=True)\n\n\
+                \x20   def on_query(self):\n\
+                \x20       subprocess.call(self.read_param('x'), shell=True)\n";
+    let rules = r#"{"rules": [{"id": "custom",
+        "sources": [{"receiver": "myframework",
+                     "bases": ["myframework.handlers.Endpoint"],
+                     "methods": ["on_message", "on_query"],
+                     "members": ["payload"],
+                     "calls": ["read_param"]}],
+        "sinks": ["subprocess\\.call$@#0"]}]}"#;
+    let report = analyze_rules(body, rules);
+    assert_eq!(
+        flagged(&report),
+        vec![
+            ("app.Thing.on_message".to_string(), 6),
+            ("app.Thing.on_query".to_string(), 12),
+        ],
+        "{report:#?}"
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.source == "receiver:myframework")
+    );
+
+    let reused = rules.replace("\"myframework\",", "\"tornado\",");
+    let error = analyze_rules_checked(body, &reused).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("name of its own"),
+        "{error:#}"
+    );
+    let baseless = rules.replace("\"myframework.handlers.Endpoint\"", "");
+    let error = analyze_rules_checked(body, &baseless).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("at least one base"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn a_receiver_selector_is_a_known_source_only() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), "def f():\n    pass\n").unwrap();
+    let error = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["receiver:flask".into()],
+            sinks: vec![SUBPROCESS_SINK.into()],
+            ..empty()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("receiver:http.server"),
+        "{error:#}"
+    );
+    let error = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["receiver:tornado".into()],
+            sinks: vec!["receiver:tornado".into()],
+            ..empty()
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("source only"), "{error:#}");
+}
+
+#[test]
+fn a_handler_base_is_read_through_imports_and_in_tree_modules() {
+    let report = analyze_files(
+        &[
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/compat.py",
+                "try:\n    from http.server import BaseHTTPRequestHandler\n\
+                 except ImportError:\n    from BaseHTTPServer import BaseHTTPRequestHandler\n",
+            ),
+            (
+                "pkg/base.py",
+                "import http.server as hs\n\n\
+                 class AppHandler(hs.BaseHTTPRequestHandler):\n    pass\n",
+            ),
+            (
+                "pkg/other.py",
+                "import subprocess\n\n\
+                 class AppHandler:\n    pass\n\n\
+                 class Lookalike(AppHandler):\n\
+                 \x20   def do_GET(self):\n\
+                 \x20       subprocess.call(self.path, shell=True)\n",
+            ),
+            (
+                "pkg/views.py",
+                "import subprocess\n\
+                 from pkg.base import AppHandler\n\
+                 from pkg.compat import BaseHTTPRequestHandler\n\n\
+                 class Real(AppHandler):\n\
+                 \x20   def do_GET(self):\n\
+                 \x20       subprocess.call(self.path, shell=True)\n\n\
+                 class ViaCompat(BaseHTTPRequestHandler):\n\
+                 \x20   def do_GET(self):\n\
+                 \x20       subprocess.call(self.path, shell=True)\n",
+            ),
+        ],
+        &["receiver:http.server"],
+        &[SUBPROCESS_SINK],
+    );
+    assert_eq!(
+        flagged(&report),
+        vec![
+            ("pkg.views.Real.do_GET".to_string(), 7),
+            ("pkg.views.ViaCompat.do_GET".to_string(), 11),
+        ],
+        "{report:#?}"
+    );
+}

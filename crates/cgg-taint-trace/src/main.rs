@@ -43,8 +43,10 @@ struct Cli {
 
     /// Source selector: a regex over qualified call names, `@return`
     /// (default) or `@#N`/`@name`/`@*` for a callable's parameters;
-    /// `global:` and `literal:` prefixes, and `public:REGEX@*` for every
-    /// parameter of the library's public functions. Repeatable.
+    /// `global:` and `literal:` prefixes, `public:REGEX@*` for every
+    /// parameter of the library's public functions, and
+    /// `receiver:http.server`/`socketserver`/`tornado`/`aiohttp` for
+    /// request data on a handler's `self`. Repeatable.
     #[arg(long = "source", value_name = "SELECTOR")]
     sources: Vec<String>,
 

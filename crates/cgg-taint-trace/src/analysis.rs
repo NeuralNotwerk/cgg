@@ -8,6 +8,7 @@ mod engine;
 mod flow;
 mod javascript;
 mod python;
+mod receivers;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -358,10 +359,34 @@ struct Selector {
     /// top-level functions and methods with no `_`-private segment in
     /// their name, outside test code. Parameter sources only.
     public: bool,
+    /// `receiver:NAME` (or a rules file's receiver object): request data a
+    /// framework puts on a handler method's receiver. Sources only; it
+    /// matches no call name.
+    receiver: Option<std::rc::Rc<receivers::ReceiverSpec>>,
 }
 
 impl Selector {
     fn parse(raw: &str, source: bool) -> Result<Self> {
+        if let Some(name) = raw.strip_prefix("receiver:") {
+            if !source {
+                bail!(
+                    "invalid taint selector {raw:?}: `receiver:` selects request data on a \
+                     handler's receiver, so it is a source only"
+                );
+            }
+            let Some(spec) = receivers::builtin(name) else {
+                bail!(
+                    "unknown receiver source {raw:?}: the built-in ones are {}; a rules \
+                     file can define its own",
+                    receivers::builtin_names()
+                        .iter()
+                        .map(|name| format!("receiver:{name}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            };
+            return Ok(Self::receiver(raw, spec));
+        }
         let (public, rest) = match raw.strip_prefix("public:") {
             Some(rest) => (true, rest),
             None => (false, raw),
@@ -398,17 +423,35 @@ impl Selector {
             global,
             literal,
             public,
+            receiver: None,
         })
+    }
+
+    /// A receiver source shown as `raw` (`receiver:NAME`).
+    fn receiver(raw: &str, spec: receivers::ReceiverSpec) -> Self {
+        Self {
+            raw: raw.to_string(),
+            pattern: NamePattern::Exact("".into()),
+            port: Port::Return,
+            global: false,
+            literal: false,
+            public: false,
+            receiver: Some(std::rc::Rc::new(spec)),
+        }
     }
 
     fn matches<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
         !self.global
             && !self.literal
+            && self.receiver.is_none()
             && names.into_iter().any(|name| self.pattern.is_match(name))
     }
 
     fn matches_callable(&self, name: &str) -> bool {
-        !self.global && !self.literal && self.pattern.is_match(name)
+        !self.global
+            && !self.literal
+            && self.receiver.is_none()
+            && self.pattern.is_match(name)
     }
 
     #[cfg(test)]

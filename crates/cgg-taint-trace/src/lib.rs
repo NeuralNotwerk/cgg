@@ -95,7 +95,8 @@ pub struct TraceOptions {
     /// directory cgg ran in for a JSON graph, the tree to reanalyze for a
     /// mermaid one. Default `.`.
     pub root: PathBuf,
-    /// Source selectors (`pattern[@port]`, `global:`/`literal:` prefixes).
+    /// Source selectors (`pattern[@port]`, `global:`/`literal:`/`public:`
+    /// prefixes, `receiver:NAME`).
     pub sources: Vec<String>,
     /// Sink selectors (`pattern[@#N|@name|@*]`).
     pub sinks: Vec<String>,
