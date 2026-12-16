@@ -159,6 +159,50 @@ fn main() {
 }
 ";
 
+/// A class field's initializer is outside every callable: the member is
+/// the enclosing class's (`this.build`); `this.missing` names nothing.
+const TS_PAGE: &str = "import { register } from 'fancyfw';
+export class Page {
+  build(x: number) { return x; }
+  private cached = register(this.build);
+  private other = register(this.missing);
+}
+";
+
+/// A member the class inherits from a base declared beside it.
+const PY_POP: &str = "import fancyfw
+
+
+class Base:
+    def check(self, *a):
+        return 1
+
+
+class Child(Base):
+    def __init__(self):
+        fancyfw.register(self.check)
+";
+
+/// A static field naming a member through the file's own type.
+const JAVA_HOLDER: &str = "package demo;
+import io.fancy.Hub;
+public class Holder {
+    static final Object BY = Hub.of(Holder::size);
+    long size() { return 1; }
+}
+";
+
+/// A field initializer's method group; `nameof(M)` hands nothing over.
+const CS_CB: &str = "using Fancy;
+namespace Demo {
+    public class Cb {
+        static void Begin() {}
+        static object A = Hub.Wrap(Begin);
+        string N() { return Hub.Name(nameof(Begin)); }
+    }
+}
+";
+
 const JAVA_SVC: &str = "package demo;
 import org.springframework.util.Assert;
 import io.fancy.Hub; import demo.w.Widget;
@@ -337,6 +381,7 @@ const CASES: &[Case] = &[
             ("app/config.py", "X = 1\n"),
             ("tests/other.py", "def config():\n    return 1\n"),
             ("app/main.py", PY_MAIN),
+            ("app/pop.py", PY_POP),
         ],
         // The parameters `name` (line 7), `helper` (line 16) and the
         // imported `on_tick` taken as one (line 27) are not; nor the
@@ -348,6 +393,7 @@ const CASES: &[Case] = &[
             ("fancyfw", "app.handlers.on_tick", 21),
             ("fancyfw", "app.main.name", 22),
             ("fancyfw", "app.main.Ops.ingest", 42),
+            ("fancyfw", "app.pop.Base.check", 11),
         ],
     },
     Case {
@@ -358,11 +404,13 @@ const CASES: &[Case] = &[
                 "export function onTick(e: any) { return e; }\n",
             ),
             ("src/main.ts", TS_MAIN),
+            ("src/page.ts", TS_PAGE),
         ],
         want: &[
             ("fancyfw", "onTick", 7),
             ("fancyfw", "onTick", 8),
             ("fancyfw", "value", 10),
+            ("fancyfw", "Page.build", 4),
         ],
     },
     Case {
@@ -410,12 +458,14 @@ const CASES: &[Case] = &[
                 "package demo.w;\npublic class Widget { public Widget() {} }\n",
             ),
             ("demo/Svc.java", JAVA_SVC),
+            ("demo/Holder.java", JAVA_HOLDER),
         ],
         // `Assert.hasText(name, …)` hands over the parameter, not `Svc.name`.
         want: &[
             ("io.fancy", "demo.Handlers.onTick", 7),
             ("io.fancy", "demo.Svc.name", 8),
             ("io.fancy", "demo.w.Widget.Widget", 9),
+            ("io.fancy", "demo.Holder.size", 4),
         ],
     },
     Case {
@@ -443,11 +493,13 @@ const CASES: &[Case] = &[
                 "namespace Demo.Handlers {\n    public static class Ticks { public static void OnTick(string e) {} }\n}\n",
             ),
             ("Svc.cs", CS_SVC),
+            ("Cb.cs", CS_CB),
         ],
         // `Helper` is this class's property, not `Other.Helper`.
         want: &[
             ("Fancy", "Demo.Handlers.Ticks.OnTick", 9),
             ("Fancy", "Demo.Svc.Go", 11),
+            ("Fancy", "Demo.Cb.Begin", 5),
         ],
     },
     Case {
