@@ -2155,6 +2155,10 @@ impl<'a> RegistrarIndex<'a> {
     fn build(facts: &'a [FileFacts], language: &str) -> Self {
         let mut by_verb: HashMap<String, Vec<(&'a FileFacts, &'a cgg_core::RefRecord)>> =
             HashMap::new();
+        // Built on first need: only a registrar call through `self`/`this`
+        // (or, where a bare call reaches the class's members, a bare one)
+        // asks whether the class declares the verb itself.
+        let mut own: Option<OwnMembers> = None;
         for f in facts {
             if f.language != language {
                 continue;
@@ -2179,6 +2183,16 @@ impl<'a> RegistrarIndex<'a> {
                     .rsplit(['.', ':', '-', '>'])
                     .next()
                     .unwrap_or(&r.context);
+                // `self.add_route("/p", self.h)` in a class that declares
+                // `add_route` itself (or inherits it from an in-tree base)
+                // calls the class's own method, not a framework's.
+                if own_receiver_call(language, &r.context, verb)
+                    && own
+                        .get_or_insert_with(|| OwnMembers::build(facts, language))
+                        .declares_at(f, r.site_byte, verb)
+                {
+                    continue;
+                }
                 by_verb
                     .entry(verb.to_ascii_lowercase())
                     .or_default()
@@ -2235,6 +2249,139 @@ impl<'a> RegistrarIndex<'a> {
         }
         out
     }
+}
+
+/// Receivers that name the calling object (or its base) itself:
+/// `self.add_route(…)`, `this.get(…)`, `$this->get(…)`, `super.on(…)`.
+const OWN_RECEIVERS: &[&str] = &[
+    "self", "this", "cls", "$this", "$self", "Self", "static", "super", "parent",
+];
+
+/// Languages whose bare call reaches the calling class's own members
+/// first (an implicit `this`): a bare `get("/x", h)` in a class declaring
+/// `get` is that class's call.
+const BARE_CALL_REACHES_MEMBERS: &[&str] = &[
+    "java", "csharp", "kotlin", "scala", "ruby", "swift", "dart", "cpp", "groovy",
+];
+
+/// Whether a registrar call written as `context` is made on the calling
+/// object itself: through `self`/`this`/… or, in a language whose bare
+/// calls reach the class's members, bare.
+fn own_receiver_call(language: &str, context: &str, verb: &str) -> bool {
+    let receiver = context
+        .strip_suffix(verb)
+        .unwrap_or("")
+        .trim_end_matches(['.', ':', '-', '>'])
+        .trim();
+    if receiver.is_empty() {
+        return context == verb && BARE_CALL_REACHES_MEMBERS.contains(&language);
+    }
+    OWN_RECEIVERS.contains(&receiver)
+}
+
+/// Every in-tree type's members and declared bases, for one language:
+/// whether the class a registrar call is written in declares the verb.
+struct OwnMembers {
+    /// Full owner path -> lowercased simple names of its members.
+    members: HashMap<String, HashSet<String>>,
+    /// Full owner path -> declared bases as written.
+    bases: HashMap<String, Vec<String>>,
+    /// Owner's last segment -> every full owner path of that name.
+    by_last: HashMap<String, Vec<String>>,
+}
+
+impl OwnMembers {
+    fn build(facts: &[FileFacts], language: &str) -> Self {
+        let mut members: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+        let mut add_bases = |owner: &str, declared: &[String]| {
+            let list = bases.entry(owner.to_string()).or_default();
+            for b in declared {
+                if !list.contains(b) {
+                    list.push(b.clone());
+                }
+            }
+        };
+        for f in facts.iter().filter(|f| f.language == language) {
+            for d in &f.definitions {
+                let Some((owner, name)) = crate::names::split_last_segment(&d.qualified_name)
+                else {
+                    continue;
+                };
+                members
+                    .entry(owner.to_string())
+                    .or_default()
+                    .insert(name.to_ascii_lowercase());
+                if !d.base_types.is_empty() {
+                    add_bases(owner, &d.base_types);
+                }
+            }
+            for c in &f.classes {
+                add_bases(&c.class_qn, &c.base_types);
+            }
+        }
+        let mut by_last: HashMap<String, Vec<String>> = HashMap::new();
+        for owner in members.keys().chain(bases.keys()) {
+            let last = own_last_segment(owner).to_string();
+            let list = by_last.entry(last).or_default();
+            if !list.contains(owner) {
+                list.push(owner.clone());
+            }
+        }
+        for list in by_last.values_mut() {
+            list.sort();
+        }
+        Self {
+            members,
+            bases,
+            by_last,
+        }
+    }
+
+    /// Whether a class enclosing byte `at` of `f` declares or inherits,
+    /// from an in-tree base, a member named `verb`.
+    fn declares_at(&self, f: &FileFacts, at: u32, verb: &str) -> bool {
+        let verb = verb.to_ascii_lowercase();
+        f.definitions
+            .iter()
+            .filter(|d| d.start_byte <= at && at < d.end_byte)
+            .filter_map(|d| crate::names::split_last_segment(&d.qualified_name))
+            .any(|(owner, _)| {
+                let mut seen = HashSet::new();
+                self.declares(owner, &verb, 0, &mut seen)
+            })
+    }
+
+    fn declares(&self, owner: &str, verb: &str, depth: u8, seen: &mut HashSet<String>) -> bool {
+        if !seen.insert(owner.to_string()) {
+            return false;
+        }
+        if self.members.get(owner).is_some_and(|m| m.contains(verb)) {
+            return true;
+        }
+        if depth >= 8 {
+            return false;
+        }
+        let Some(declared) = self.bases.get(owner) else {
+            return false;
+        };
+        declared.iter().any(|b| {
+            let last = own_last_segment(b);
+            self.by_last.get(last).is_some_and(|cands| {
+                cands
+                    .iter()
+                    .any(|c| self.declares(c, verb, depth + 1, seen))
+            })
+        })
+    }
+}
+
+/// A type name's last segment, generic arguments and constructor
+/// arguments dropped: `pkg.Base[T]` -> `Base`, `ns::Base<T>` -> `Base`.
+fn own_last_segment(name: &str) -> &str {
+    let n = name.trim().trim_start_matches('\\');
+    let n = n.split(['<', '[', '(']).next().unwrap_or(n).trim();
+    n.rsplit(['.', ':', '\\']).next().unwrap_or(n)
 }
 
 /// An in-tree type's (full owner path, declared bases, declaring file).
@@ -3748,6 +3895,20 @@ fn receiver_is_a_call_result(context: &str) -> bool {
     receiver.contains('(')
 }
 
+/// The head of a JS/TS registrar call's receiver: `process` of
+/// `process.on`, `$` of `$(document).on`, `window` of
+/// `window.addEventListener`; empty for a bare call.
+fn js_receiver_head(context: &str) -> &str {
+    let end = context
+        .char_indices()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
+        .map_or(context.len(), |(i, _)| i);
+    if end == context.len() {
+        return "";
+    }
+    &context[..end]
+}
+
 /// The leading identifier of a registrar call written through a receiver
 /// (`atexit` of `atexit.register`, `admin` of `admin.site.register`);
 /// empty for a receiver-less call and for `self`/`this`-like heads, which
@@ -3911,6 +4072,38 @@ fn match_registrars(
             if !receiverless && import_heads.foreign(rule, f, r) {
                 continue;
             }
+            // A server or queue takes no route a client names with a
+            // scheme (`$ua->get("https://…")`), and no POSIX signal
+            // (`x.on("SIGTERM", h)`): those are requests and the
+            // process's own lifecycle.
+            if matches!(rule.kind, TrustKind::Network | TrustKind::Queue)
+                && rules::route_is_not_served(&r.route)
+            {
+                continue;
+            }
+            // Nor a registration through Node's `process` or the DOM
+            // (`process.on("exit", h)`, `$(document).on("click", h)`).
+            if matches!(rule.kind, TrustKind::Network | TrustKind::Queue)
+                && matches!(rule.language.as_str(), "javascript" | "typescript")
+                && !receiverless
+                && !names_receiver(rule, &r.context)
+                && rules::HOST_EVENT_RECEIVERS.contains(&js_receiver_head(&r.context))
+            {
+                continue;
+            }
+            // A verb that registers an HTTP route only with a path (Hono's
+            // `on`), and one corroborated only by the file's own imports
+            // (Bull's `process`).
+            if eq_any_ci(rules::verbs_need_path_route(&rule.id, &rule.language), verb)
+                && !r.route.starts_with('/')
+            {
+                continue;
+            }
+            if eq_any_ci(rules::verbs_need_file_evidence(&rule.id, &rule.language), verb)
+                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            {
+                continue;
+            }
             // A route group's own closure (`m.Group("/x", func() { … },
             // mw)`) runs once at setup to register the routes inside it;
             // only the group's other arguments serve requests.
@@ -3996,8 +4189,9 @@ fn match_registrars(
             // supertest or a test-server helper), not a route: there it
             // counts only where the file carries the rule's own evidence
             // (a test building `express()` imports Express).
-            if !receiverless
-                && rules::test_files_need_evidence(&rule.id, &rule.language)
+            // Bare DSL verbs too: a Rails request spec's `get "/x"` and a
+            // Rack::Test `get "/"` are requests.
+            if rules::test_files_need_evidence(&rule.id, &rule.language)
                 && graph
                     .files
                     .get(&f.file)

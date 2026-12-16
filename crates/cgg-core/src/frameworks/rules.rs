@@ -4848,7 +4848,9 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["Worker", "process", "on"],
+        // `on` is every emitter's verb (`worker.on("completed", …)` is a
+        // listener, not a job handler).
+        registrars: &["Worker", "process"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -4865,7 +4867,9 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["Worker", "process", "on"],
+        // `on` is every emitter's verb (`worker.on("completed", …)` is a
+        // listener, not a job handler).
+        registrars: &["Worker", "process"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -28902,10 +28906,67 @@ pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
 /// `mux.HandleFunc("email:deliver", h)` is no HTTP route; see
 /// [`yields_unless_through_own_import`]).
 pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static str] {
+    // The JS/TS routers share their verbs (`router.get("/x", h)`): each
+    // takes a file importing another of them only when it carries its
+    // own evidence too.
     match (id, language) {
-        ("express" | "restify" | "polka", "javascript" | "typescript") => {
-            &["koa", "koa-router", "@koa/router", "koa-route"]
+        ("express", "javascript" | "typescript") => &[
+            "koa",
+            "koa-router",
+            "@koa/router",
+            "koa-route",
+            "restify",
+            "polka",
+            "hono",
+            "@hono",
+            "elysia",
+        ],
+        ("koa", "javascript" | "typescript") => {
+            &["express", "restify", "polka", "hono", "@hono", "elysia"]
         }
+        ("restify", "javascript" | "typescript") => &[
+            "koa",
+            "koa-router",
+            "@koa/router",
+            "koa-route",
+            "express",
+            "polka",
+            "hono",
+            "@hono",
+            "elysia",
+        ],
+        ("polka", "javascript" | "typescript") => &[
+            "koa",
+            "koa-router",
+            "@koa/router",
+            "koa-route",
+            "express",
+            "restify",
+            "hono",
+            "@hono",
+            "elysia",
+        ],
+        ("hono", "javascript" | "typescript") => &[
+            "koa",
+            "koa-router",
+            "@koa/router",
+            "koa-route",
+            "express",
+            "restify",
+            "polka",
+            "elysia",
+        ],
+        ("elysia", "javascript" | "typescript") => &[
+            "koa",
+            "koa-router",
+            "@koa/router",
+            "koa-route",
+            "express",
+            "restify",
+            "polka",
+            "hono",
+            "@hono",
+        ],
         // Python's `x.add_route(…)` family: each claims the verb through
         // any receiver, so each yields to the others' files. FastAPI and
         // Starlette, one stack, do not yield to each other.
@@ -28948,11 +29009,14 @@ pub fn registrar_strings_are_not_routes(
 }
 
 /// Rules whose registrations often carry no route of their own (an empty
-/// `""` inside a group, `m.Use(mw)`, `m.NotFound(h)`) through a receiver
-/// no rule names: a route-less ambiguous verb counts in a file carrying
-/// the rule's own evidence.
+/// `""` inside a group, `m.Use(mw)`, `m.NotFound(h)`, Bull's
+/// `queue.process(fn)`) through a receiver no rule names: a route-less
+/// ambiguous verb counts in a file carrying the rule's own evidence.
 pub fn routeless_in_framework_files(id: &str, language: &str) -> bool {
-    matches!((id, language), ("macaron", "go"))
+    matches!(
+        (id, language),
+        ("macaron", "go") | ("bullmq", "javascript" | "typescript")
+    )
 }
 
 /// Registrar verbs whose closure argument builds routes at setup rather
@@ -28994,17 +29058,87 @@ pub fn router_receiver_tokens(id: &str, language: &str) -> &'static [&'static st
     }
 }
 
-/// Rules whose receiver-qualified route verbs in a test file are a test
-/// client's requests unless the file carries the rule's own evidence.
+/// Server rules whose route verbs are every test client's verbs too: in
+/// a test file a `get "/x", params: {…}` (Rails request spec), a
+/// `$this->get('/x')` (Laravel feature test) or a `server.get("/api/x",
+/// user)` (supertest) is a request, not a route, unless the file carries
+/// the rule's own evidence (a test building `express()` imports Express).
 pub fn test_files_need_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         (
-            "express" | "koa" | "fastify" | "hapi" | "restify" | "polka",
+            "express" | "koa" | "fastify" | "hapi" | "restify" | "polka" | "hono" | "elysia",
             "javascript" | "typescript"
-        )
+        ) | (
+            "gin" | "echo" | "fiber" | "macaron" | "chi" | "martini" | "hertz" | "httprouter",
+            "go"
+        ) | ("rails" | "sinatra" | "grape", "ruby")
+            | ("laravel" | "codeigniter", "php")
+            | ("axum" | "salvo", "rust")
+            | ("aiohttp", "python")
+            | ("ktor", "kotlin")
+            | ("phoenix" | "plug-router", "elixir")
+            | ("mojolicious" | "dancer2", "perl")
+            | ("compojure", "clojure")
+            | ("oxygen", "julia")
     )
 }
+
+/// Registrar verbs of a rule that count only when the call states an
+/// HTTP route (a `/path`): Hono's `app.on("PURGE", "/x", h)` /
+/// `app.on(["GET", "POST"], "/x", h)`, never an emitter's `x.on("data",
+/// h)`.
+pub fn verbs_need_path_route(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("hono", "javascript" | "typescript") => &["on"],
+        _ => &[],
+    }
+}
+
+/// Registrar verbs of a rule that count only in a file carrying the
+/// rule's own evidence: Bull's `queue.process(fn)` is every processor's
+/// `process`, corroborated only where the file imports Bull.
+pub fn verbs_need_file_evidence(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("bullmq", "javascript" | "typescript") => &["process"],
+        _ => &[],
+    }
+}
+
+/// Whether a registration's route string names nothing a server or a
+/// queue serves: a URL with a scheme (`https://api.x/y`, `ws://…`), which
+/// only a client requests, or a POSIX signal (`SIGTERM`), which the
+/// process itself receives.
+pub fn route_is_not_served(route: &str) -> bool {
+    let r = route.trim();
+    if let Some((scheme, rest)) = r.split_once("://") {
+        let mut chars = scheme.chars();
+        if chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+            && !rest.is_empty()
+        {
+            return true;
+        }
+    }
+    POSIX_SIGNALS.contains(&r)
+}
+
+/// POSIX (and Windows `SIGBREAK`) signal names a process registers
+/// handlers for.
+pub const POSIX_SIGNALS: &[&str] = &[
+    "SIGABRT", "SIGALRM", "SIGBREAK", "SIGBUS", "SIGCHLD", "SIGCONT", "SIGEMT", "SIGFPE",
+    "SIGHUP", "SIGILL", "SIGINFO", "SIGINT", "SIGIO", "SIGKILL", "SIGLOST", "SIGPIPE",
+    "SIGPOLL", "SIGPROF", "SIGPWR", "SIGQUIT", "SIGSEGV", "SIGSTKFLT", "SIGSTOP", "SIGSYS",
+    "SIGTERM", "SIGTRAP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGUSR1", "SIGUSR2",
+    "SIGVTALRM", "SIGWINCH", "SIGXCPU", "SIGXFSZ",
+];
+
+/// Receivers no network or queue rule takes a registration through:
+/// Node's `process` object (`process.on("SIGTERM", h)`) and the DOM and
+/// jQuery globals (`$(document).on("click", h)`, `window.addEventListener`),
+/// whose events are the runtime's, not a server's. Compared with the
+/// receiver's head identifier.
+pub const HOST_EVENT_RECEIVERS: &[&str] = &["process", "document", "window", "$", "jQuery"];
 
 pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(
