@@ -599,3 +599,58 @@ fn prism_handlers_in_every_callable_form_are_tool_entries() {
     }
     assert!(dead.contains("Searcher::unused"), "{dead:?}");
 }
+
+/// WEBrick: a servlet's `do_<METHOD>` answers the request method, and a
+/// `mount_proc` block serves its path; another class's `do_GET` is not.
+#[test]
+fn webrick_servlets_and_mount_proc_blocks_are_entries() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "srv.rb",
+        "require 'webrick'\n\n\
+         class Hello < WEBrick::HTTPServlet::AbstractServlet\n\
+         \x20 def do_GET(req, res)\n    res.body = helper\n  end\n\n\
+         \x20 def helper\n    'x'\n  end\nend\n\n\
+         server = WEBrick::HTTPServer.new(Port: 8000)\n\
+         server.mount '/hello', Hello\n\
+         server.mount '/files', Files\n\
+         server.mount_proc '/' do |req, res|\n  res.body = 'root'\nend\n\
+         server.start\n",
+    );
+    write(
+        tmp.path(),
+        "files.rb",
+        "require 'webrick'\n\n\
+         class Files < WEBrick::HTTPServlet::FileHandler\n\
+         \x20 def do_GET(req, res)\n    super\n  end\nend\n\n\
+         class Handler < FileHandler\n  def do_GET(req, res)\n    1\n  end\nend\n",
+    );
+    write(
+        tmp.path(),
+        "other.rb",
+        "class Plain\n  def do_GET(req)\n    1\n  end\nend\n",
+    );
+    let (names, err) = entries(tmp.path());
+    assert!(err.contains("webrick (network, 3 entries)"), "{err}");
+    assert!(
+        names.iter().any(|n| n.contains("webrick::Files::do_GET")),
+        "{names:?}"
+    );
+    // A bare `FileHandler` is not WEBrick's.
+    assert!(
+        !names.iter().any(|n| n.contains("Handler::do_GET")),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.contains("webrick::Hello::do_GET")),
+        "{names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|n| n.contains("webrick::mount_proc(\"/\")")),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|n| n.contains("Plain")), "{names:?}");
+}

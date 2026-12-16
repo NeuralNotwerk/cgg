@@ -559,7 +559,7 @@ fn php_new_class(node: Node, source: &[u8]) -> Option<String> {
 /// entry node would be an anonymous `get`, and a list of anonymous
 /// routes is not an attack-surface map.
 fn route_for(call: Node, source: &[u8]) -> String {
-    if let Some(s) = string_arg_of(call, source) {
+    if let Some(s) = route_string_of(call, source) {
         return s;
     }
     let mut cur = call;
@@ -569,12 +569,59 @@ fn route_for(call: Node, source: &[u8]) -> String {
         let Some(parent) = enclosing_call(cur) else {
             break;
         };
-        if let Some(s) = string_arg_of(parent, source) {
+        if let Some(s) = route_string_of(parent, source) {
             return s;
         }
         cur = parent;
     }
     String::new()
+}
+
+/// HTTP method names a registration may write before its path: aiohttp's
+/// `add_route("GET", "/x", h)` and `web.route("*", "/x", h)`, chi's
+/// `Method("GET", "/x", h)`, httprouter's `Handle("GET", "/x", h)`. Upper
+/// case only (and `*`, any method): a lower-case first string is as
+/// likely a name (`tool("delete", "Delete a file", …)`).
+const LEADING_METHOD_TOKENS: &[&str] = &[
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE", "*",
+];
+
+/// A call's route string: its first string argument, or the second when
+/// the first is an HTTP method ([`LEADING_METHOD_TOKENS`]) and the second
+/// is a URL path: the path is the route, not the method.
+fn route_string_of(call: Node, source: &[u8]) -> Option<String> {
+    let args = arguments_of(call)?;
+    let mut cursor = args.walk();
+    let mut strings = args
+        .named_children(&mut cursor)
+        .filter_map(|a| string_within(a, source));
+    let first = strings.next()?;
+    if LEADING_METHOD_TOKENS.contains(&first.as_str())
+        && let Some(path) = strings.next().filter(|p| is_url_path(p))
+    {
+        return Some(path);
+    }
+    Some(first)
+}
+
+/// A string written as a URL path (`/users/{id}`), the only thing a
+/// leading method gives way to: `Route(methods: ['GET', 'POST'])` and
+/// `cors_origins="*", cors_methods=["get"]` keep their first string.
+fn is_url_path(s: &str) -> bool {
+    s.starts_with('/')
+}
+
+/// The HTTP method [`route_string_of`] stepped over, when it did.
+fn leading_method_of(call: Node, source: &[u8]) -> Option<String> {
+    let args = arguments_of(call)?;
+    let mut cursor = args.walk();
+    let mut strings = args
+        .named_children(&mut cursor)
+        .filter_map(|a| string_within(a, source));
+    let first = strings.next()?;
+    (LEADING_METHOD_TOKENS.contains(&first.as_str())
+        && strings.next().is_some_and(|p| is_url_path(&p)))
+    .then_some(first)
 }
 
 /// The route a chained registration inherits from a registrar call in
@@ -669,6 +716,9 @@ pub(crate) fn capture(
     if route.is_empty() {
         route = receiver_route(ctx, call, source);
     }
+    // `add_route("GET", "/x", h)`: the method before the path is neither
+    // the route nor a handler string.
+    let mut method = leading_method_of(call, source);
     let mut seen_first_string = false;
     let arg_count = {
         let mut c = args.walk();
@@ -689,6 +739,10 @@ pub(crate) fn capture(
             // string. Dropping it would leave the worker module with no
             // caller at all — the case where an entire file reads as
             // dead.
+            if !seen_first_string && method.as_deref() == Some(s.as_str()) {
+                method = None;
+                continue;
+            }
             if !seen_first_string && s == route && arg_count > 1 {
                 seen_first_string = true;
                 continue;
@@ -1734,6 +1788,67 @@ mod tests {
             ),
             "dart",
         );
+    }
+
+    /// The route and records of the first call to `name` in `src`.
+    fn routes_of(
+        lang: tree_sitter::Language,
+        src: &str,
+        name: &str,
+    ) -> (String, Vec<String>) {
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&lang).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        fn find<'t>(n: Node<'t>, src: &[u8], name: &str) -> Option<Node<'t>> {
+            if is_kind(n, CALL_KINDS)
+                && callee_of(n)
+                    .and_then(|c| c.utf8_text(src).ok())
+                    .is_some_and(|t| last_segment(t) == name)
+            {
+                return Some(n);
+            }
+            let mut c = n.walk();
+            let kids: Vec<Node> = n.children(&mut c).collect();
+            kids.into_iter().find_map(|k| find(k, src, name))
+        }
+        let call = find(tree.root_node(), src.as_bytes(), name).expect("the call");
+        let verbs: std::collections::HashSet<String> = [name.to_ascii_lowercase()].into();
+        let ctx = crate::ExtractCtx::new(false, &verbs);
+        let recs = capture(&ctx, call, src.as_bytes(), name);
+        let route = recs.first().map(|r| r.route.clone()).unwrap_or_default();
+        (route, recs.into_iter().map(|r| r.name).collect())
+    }
+
+    #[test]
+    fn a_leading_http_method_is_not_the_route() {
+        let py = || -> tree_sitter::Language { tree_sitter_python::LANGUAGE.into() };
+        // aiohttp: the path after the method is the route, and neither
+        // string is taken for a handler.
+        let (route, names) =
+            routes_of(py(), "r.add_route('GET', '/d', d)\n", "add_route");
+        assert_eq!(route, "/d");
+        assert_eq!(names, vec!["d".to_string()]);
+        let (route, _) = routes_of(py(), "web.route('*', '/f', f)\n", "route");
+        assert_eq!(route, "/f");
+        // A lone method string stays the route; so does a lower-case
+        // first string, which is as likely a name as a method.
+        let (route, _) = routes_of(py(), "r.add_route('GET', h)\n", "add_route");
+        assert_eq!(route, "GET");
+        let (route, _) =
+            routes_of(py(), "s.tool('delete', 'Delete a file', h)\n", "tool");
+        assert_eq!(route, "delete");
+        // Only a URL path takes the route from a leading method.
+        let (route, _) = routes_of(py(), "r.route('GET', 'POST', h)\n", "route");
+        assert_eq!(route, "GET");
+        let (route, _) = routes_of(py(), "f.on_request('*', 'get')\n", "on_request");
+        assert_eq!(route, "*");
+        // Go: chi's `Method("GET", "/x", h)`.
+        let (route, _) = routes_of(
+            tree_sitter_go::LANGUAGE.into(),
+            "package m\nfunc f() { r.Method(\"GET\", \"/x\", h) }\n",
+            "Method",
+        );
+        assert_eq!(route, "/x");
     }
 
     #[test]

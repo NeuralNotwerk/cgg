@@ -568,6 +568,160 @@ const CASES: &[Case] = &[
         present: &["tool::eino::"],
         absent: &[],
     },
+    // `http.HandleFunc` in a file that imports chi is net/http's own
+    // registration: chi's rule does not take a call written through the
+    // `net/http` import.
+    Case {
+        name: "chi-beside-net-http/go",
+        files: &[(
+            "main.go",
+            "package main
+import (
+	\"net/http\"
+	\"github.com/go-chi/chi/v5\"
+)
+func root(w http.ResponseWriter, r *http.Request) {}
+func health(w http.ResponseWriter, r *http.Request) {}
+func main() {
+	r := chi.NewRouter()
+	r.Get(\"/\", root)
+	http.HandleFunc(\"/health\", health)
+	http.ListenAndServe(\":3000\", r)
+}
+",
+        )],
+        coverage: "chi (network, 1 entry)",
+        present: &["chi::get('/')", "net-http::handlefunc('/health')"],
+        absent: &["chi::handlefunc"],
+    },
+    // `http.HandlerFunc(f)` makes `f` a handler net/http serves; another
+    // router's own `HandlerFunc` verb stays that router's, and theirs
+    // never takes the `net/http` conversion.
+    Case {
+        name: "net-http-handlerfunc/go",
+        files: &[(
+            "m.go",
+            "package m
+import (
+	\"net/http\"
+	\"net/http/httptest\"
+	\"github.com/julienschmidt/httprouter\"
+)
+func logged(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+	})
+}
+func named(w http.ResponseWriter, r *http.Request) {}
+func setup() *httptest.Server {
+	router := httprouter.New()
+	router.HandlerFunc(\"GET\", \"/x\", named)
+	return httptest.NewServer(http.HandlerFunc(named))
+}
+",
+        )],
+        coverage: "net-http (network, 2 entries)",
+        present: &[
+            "net-http::m.handler_at_8",
+            "net-http::m.named",
+            "httprouter::handlerfunc('/x')",
+        ],
+        absent: &["httprouter::m.handler_at_8", "httprouter::m.named"],
+    },
+    // In a file importing httprouter, `router.Handle("GET", "/x", h)` is
+    // httprouter's alone; `net/http`'s own `http.Handle` stays net-http.
+    Case {
+        name: "net-http-yields-to-httprouter/go",
+        files: &[(
+            "main.go",
+            "package main
+import (
+	\"net/http\"
+	\"github.com/julienschmidt/httprouter\"
+)
+type api struct{}
+func (api) ServeHTTP(w http.ResponseWriter, r *http.Request) {}
+func info() http.Handler { return api{} }
+func main() {
+	router := httprouter.New()
+	router.Handle(\"GET\", \"/info\", show)
+	http.Handle(\"/metrics\", info())
+	http.HandleFunc(\"/health\", health)
+	http.ListenAndServe(\":3000\", router)
+}
+func show(w http.ResponseWriter, r *http.Request, p httprouter.Params) {}
+func health(w http.ResponseWriter, r *http.Request) {}
+",
+        )],
+        coverage: "httprouter (network, 1 entry)",
+        present: &[
+            "httprouter::handle('/info')",
+            "net-http::handlefunc('/health')",
+        ],
+        absent: &[
+            "net-http::handle('/info')",
+            "httprouter::handlefunc('/health')",
+        ],
+    },
+    // The same in a gorilla/mux file: `r.HandleFunc` is gorilla's.
+    Case {
+        name: "net-http-yields-to-gorilla/go",
+        files: &[(
+            "main.go",
+            "package main
+import (
+	\"net/http\"
+	\"github.com/gorilla/mux\"
+)
+func home(w http.ResponseWriter, r *http.Request) {}
+func main() {
+	r := mux.NewRouter()
+	r.HandleFunc(\"/\", home)
+	http.ListenAndServe(\":3000\", r)
+}
+",
+        )],
+        coverage: "gorilla-mux (network, 1 entry)",
+        present: &["gorilla-mux::handlefunc('/')"],
+        absent: &["net-http::handlefunc('/')"],
+    },
+    // asynq's task mux spells `HandleFunc` too: its task type is no HTTP
+    // route.
+    Case {
+        name: "net-http-yields-to-asynq/go",
+        files: &[
+            (
+                "worker.go",
+                "package main
+import (
+	\"context\"
+	\"github.com/hibiken/asynq\"
+)
+func deliver(ctx context.Context, t *asynq.Task) error { return nil }
+func main() {
+	mux := asynq.NewServeMux()
+	mux.HandleFunc(\"email:deliver\", deliver)
+	srv := asynq.NewServer(asynq.RedisClientOpt{Addr: \":6379\"}, asynq.Config{})
+	srv.Run(mux)
+}
+",
+            ),
+            (
+                "web.go",
+                "package main
+import \"net/http\"
+func health(w http.ResponseWriter, r *http.Request) {}
+func serve() { http.HandleFunc(\"/health\", health) }
+",
+            ),
+        ],
+        coverage: "asynq (queue, 1 entry)",
+        present: &[
+            "asynq::handlefunc('email:deliver')",
+            "net-http::handlefunc('/health')",
+        ],
+        absent: &["net-http::handlefunc('email:deliver')"],
+    },
 ];
 
 #[test]

@@ -109,11 +109,16 @@ pub fn detect_with_templates(
     all.extend(rules::builtin());
 
     let _sp = cgg_core::profile::span("frameworks::total");
+    let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
     let evidence = {
         let _s = cgg_core::profile::span("frameworks::detect-scan");
-        let vocab = crate::heads::WorkspaceVocab::build(graph, facts);
         Detection::scan(graph, facts, &all, &vocab)
     };
+    let import_heads = {
+        let _s = cgg_core::profile::span("frameworks::import-heads");
+        ImportHeads::build(facts, &vocab)
+    };
+    drop(vocab);
     let called_in_file = callees_within_their_file(graph);
     let in_tree_imports = {
         let _s = cgg_core::profile::span("frameworks::in-tree-imports");
@@ -202,6 +207,7 @@ pub fn detect_with_templates(
                     &evidence,
                     &in_tree_imports,
                     factories,
+                    &import_heads,
                     &mut entries,
                 );
             }
@@ -418,6 +424,22 @@ impl Detection {
                         import_hits.extend(ids.iter().copied().filter(|i| {
                             !in_tree || own_vocabulary.defines(head, &all[*i])
                         }));
+                    }
+                }
+                // `from aiohttp import web` imports the module
+                // `aiohttp.web`: a prefix naming a submodule
+                // (`aiohttp.web`, `http.server`) is met by a from-import
+                // of it out of its package.
+                if f.language == "python" && imp.kind == "from-import" && !in_tree {
+                    for (_, orig) in import_names("python", imp) {
+                        let sub = format!("{raw}.{orig}");
+                        for key in prefix_keys(&sub).filter(|k| k.len() > raw.len()) {
+                            if let Some(ids) =
+                                prefix_index.get(&(f.language.as_str(), key))
+                            {
+                                import_hits.extend(ids.iter().copied());
+                            }
+                        }
                     }
                 }
                 // A Rust crate re-exporting a framework (`use
@@ -1535,7 +1557,7 @@ fn match_attributes(
                     &node.simple_name,
                 )
             } else {
-                match attribute_string_arg(attr) {
+                match attribute_route_arg(attr) {
                     Some(path) => format!("{verb}(\"{path}\")"),
                     None => String::new(),
                 }
@@ -1558,6 +1580,38 @@ fn match_attributes(
             // identical markers still collapse.
         }
     }
+}
+
+/// HTTP method names a route decorator may write before its path
+/// (aiohttp's `@routes.route("GET", "/x")`); `*` is any method. The
+/// registrar capture steps over the same tokens.
+const LEADING_METHOD_TOKENS: &[&str] = &[
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE", "*",
+];
+
+/// An attribute's route: its first string argument, or the second when
+/// the first is an HTTP method ([`LEADING_METHOD_TOKENS`]) and the second
+/// is a URL path.
+fn attribute_route_arg(attr: &str) -> Option<String> {
+    let first = attribute_string_arg(attr)?;
+    if !LEADING_METHOD_TOKENS.contains(&first.as_str()) {
+        return Some(first);
+    }
+    // The text after the first string's closing quote, read as the
+    // argument list it continues.
+    let open = attr.find('(')?;
+    let body = &attr[open + 1..];
+    let quote_at = body.find(['"', '\''])?;
+    let rest = &body[quote_at + 1..];
+    let close = rest.find(&body[quote_at..quote_at + 1])?;
+    let after = format!("({}", &rest[close + 1..]);
+    // Only a URL path takes the route from the method:
+    // `Route(methods: ['GET', 'POST'])` is not routed `POST`.
+    Some(
+        attribute_string_arg(&after)
+            .filter(|p| p.starts_with('/'))
+            .unwrap_or(first),
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -2229,6 +2283,51 @@ impl BaseTypeIndex {
                     let list = by_owner.entry(owner.to_string()).or_default();
                     if !list.iter().any(|(o, _, _)| o == full) {
                         list.push((full.to_string(), declared, f.file));
+                    }
+                }
+            }
+        }
+        // Perl names a package's bases in import-like statements (`use
+        // parent`, `use base`, `extends`, `@ISA`), recorded as `perl-isa`
+        // imports (path = base, alias = package): every sub of the
+        // package carries them.
+        if language == "perl" {
+            for f in facts {
+                if f.language != language {
+                    continue;
+                }
+                let mut isa: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+                for imp in f.imports.iter().filter(|i| i.kind == "perl-isa") {
+                    let list = isa.entry(imp.alias.trim()).or_default();
+                    let base = imp.path.trim().to_string();
+                    if !base.is_empty() && !list.contains(&base) {
+                        list.push(base);
+                    }
+                }
+                if isa.is_empty() {
+                    continue;
+                }
+                for d in &f.definitions {
+                    let Some((pkg, _)) =
+                        crate::names::split_last_segment(&d.qualified_name)
+                    else {
+                        continue;
+                    };
+                    let Some(declared) = isa.get(pkg) else {
+                        continue;
+                    };
+                    let entry = bases.entry((f.file, d.start_byte)).or_default();
+                    for b in declared {
+                        if !entry.contains(b) {
+                            entry.push(b.clone());
+                        }
+                    }
+                }
+                for (pkg, declared) in &isa {
+                    let owner = pkg.rsplit("::").next().unwrap_or(pkg);
+                    let list = by_owner.entry(owner.to_string()).or_default();
+                    if !list.iter().any(|(o, _, _)| o == pkg) {
+                        list.push((pkg.to_string(), declared.clone(), f.file));
                     }
                 }
             }
@@ -3522,6 +3621,167 @@ fn foreign_receiver(
     })
 }
 
+/// The import bindings of every file that writes a registrar call
+/// through a receiver an import may bind, judged against the tree
+/// ([`crate::heads::FileHeads`]: an import of a module the tree does not
+/// declare is external). Built once per run, read by every rule.
+struct ImportHeads {
+    by_file: HashMap<FileId, crate::heads::FileHeads>,
+}
+
+impl ImportHeads {
+    /// The languages [`crate::heads::FileHeads`] reads import bindings of.
+    const LANGS: &'static [&'static str] = &[
+        "python",
+        "javascript",
+        "typescript",
+        "go",
+        "java",
+        "kotlin",
+        "scala",
+        "csharp",
+    ];
+
+    fn build(facts: &[FileFacts], vocab: &crate::heads::WorkspaceVocab) -> Self {
+        let by_file = facts
+            .par_iter()
+            .filter(|f| Self::LANGS.contains(&f.language.as_str()) && Self::needs(f))
+            .map(|f| (f.file, crate::heads::FileHeads::build(f, vocab)))
+            .collect();
+        Self { by_file }
+    }
+
+    /// Whether some registrar reference of `f` is written through a
+    /// receiver whose head some import of the file spells — the only
+    /// files whose bindings [`Self::foreign`] can need.
+    fn needs(f: &FileFacts) -> bool {
+        f.references.iter().any(|r| {
+            if r.context.is_empty()
+                || !(r.receiver_hint == VALUE_REF_HINT
+                    || r.receiver_hint == STRING_REF_HINT
+                    || r.value_ref)
+            {
+                return false;
+            }
+            let head = receiver_head(&r.context);
+            !head.is_empty()
+                && f.imports
+                    .iter()
+                    .any(|i| i.alias.contains(head) || i.path.contains(head))
+        })
+    }
+
+    /// Whether registrar reference `r` of `f` is written through a
+    /// receiver whose head is bound to an import `rule`'s `detect`
+    /// prefixes cover (`http` of `http.Handle` for `net/http`).
+    fn through_own_import(
+        &self,
+        rule: &FrameworkRule,
+        f: &FileFacts,
+        r: &cgg_core::RefRecord,
+    ) -> bool {
+        let Some(heads) = self.by_file.get(&f.file) else {
+            return false;
+        };
+        let head = receiver_head(&r.context);
+        if head.is_empty() || heads.locals.binds(head, r.site_byte) {
+            return false;
+        }
+        heads
+            .binding(head)
+            .is_some_and(|(module, _, _)| module_relates_to_detect(module, rule))
+    }
+
+    /// Whether registrar reference `r` of `f` is written through a
+    /// receiver whose head is bound to an import of an external module
+    /// that none of `rule`'s `detect` prefixes covers: `atexit.register`
+    /// for Django, `http.HandleFunc` for chi, `router.get` through an
+    /// imported HTTP client's `router`. A rule naming the receiver in its
+    /// registrars (`atexit.register`) keeps it, as does a receiver a
+    /// parameter or local of the same name shadows, an in-tree module
+    /// (which may re-export the framework's objects) and a rule with no
+    /// import evidence to compare against.
+    fn foreign(
+        &self,
+        rule: &FrameworkRule,
+        f: &FileFacts,
+        r: &cgg_core::RefRecord,
+    ) -> bool {
+        // A test harness's verbs (`describe.serial`, `it.each`) are
+        // arbitrated per file by `HarnessChoice`, whatever module the
+        // harness global was imported from.
+        if rule.detect.is_empty()
+            || rule.kind == TrustKind::Test
+            || names_receiver(rule, &r.context)
+        {
+            return false;
+        }
+        let reach = rules::foreign_receivers(&rule.id, &rule.language);
+        if reach == rules::ForeignReceivers::Any {
+            return false;
+        }
+        let Some(heads) = self.by_file.get(&f.file) else {
+            return false;
+        };
+        let head = receiver_head(&r.context);
+        if head.is_empty() || heads.locals.binds(head, r.site_byte) {
+            return false;
+        }
+        let Some((module, external, module_binding)) = heads.binding(head) else {
+            return false;
+        };
+        if !external || module_relates_to_detect(module, rule) {
+            return false;
+        }
+        // An object of the other library: a name imported from it, or
+        // what one of its calls returned (`lib.make().connect(h)`).
+        let object = !module_binding || receiver_is_a_call_result(&r.context);
+        !(reach == rules::ForeignReceivers::Objects && object)
+    }
+}
+
+/// The receiver of a registrar call is what some call returned
+/// (`chokidar.watch(dir).on`): a parenthesis before the verb's own
+/// segment.
+fn receiver_is_a_call_result(context: &str) -> bool {
+    let receiver = context.rsplit_once('.').map_or("", |(r, _)| r);
+    receiver.contains('(')
+}
+
+/// The leading identifier of a registrar call written through a receiver
+/// (`atexit` of `atexit.register`, `admin` of `admin.site.register`);
+/// empty for a receiver-less call and for `self`/`this`-like heads, which
+/// no import binds.
+fn receiver_head(context: &str) -> &str {
+    let end = context
+        .char_indices()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
+        .map_or(context.len(), |(i, _)| i);
+    if end == context.len() {
+        return "";
+    }
+    let head = &context[..end];
+    if matches!(head, "self" | "this" | "cls" | "super" | "Self") {
+        return "";
+    }
+    head
+}
+
+/// Whether an imported module is, or is under, one of `rule`'s `detect`
+/// prefixes — or holds one (`from concurrent import futures` binds a
+/// name out of `concurrent`, the parent of a `concurrent.futures`
+/// prefix). A `*` prefix is a name pattern matched against each segment.
+fn module_relates_to_detect(module: &str, rule: &FrameworkRule) -> bool {
+    let module = module.trim().trim_matches(|c| c == '"' || c == '\'');
+    rule.detect.iter().any(|p| {
+        if p.contains('*') {
+            import_segments(module).any(|seg| name_pattern_matches(p, seg))
+        } else {
+            import_matches(module, p) || import_matches(p, module)
+        }
+    })
+}
+
 /// **Shapes B, C and E** — the handler sits in argument position.
 ///
 /// All three arrive as `RefRecord`s carrying a `context` (the registrar
@@ -3542,6 +3802,7 @@ fn match_registrars(
     evidence: &Detection,
     imports: &InTreeImports,
     factories: &crate::factories::FactoryTargets,
+    import_heads: &ImportHeads,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.registrars.is_empty() {
@@ -3569,7 +3830,11 @@ fn match_registrars(
                     .iter()
                     .any(|p| cgg_lang::channels::import_has_prefix(&i.path, p))
             })
-            && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            && !(if rules::yields_unless_through_own_import(&rule.id, &rule.language) {
+                import_heads.through_own_import(rule, f, r)
+            } else {
+                evidence.file_carries(&rule.id, &rule.language, f.file)
+            })
         {
             continue;
         }
@@ -3592,6 +3857,22 @@ fn match_registrars(
                 tail
             } else {
                 verb
+            };
+            // A verb whose strings name no route (`make_server("localhost",
+            // 8000, app)`) registers its handler route-less.
+            let routeless;
+            let r = if !r.route.is_empty()
+                && rules::registrar_strings_are_not_routes(&rule.id, &rule.language)
+                    .iter()
+                    .any(|v| v.eq_ignore_ascii_case(verb))
+            {
+                routeless = cgg_core::RefRecord {
+                    route: String::new(),
+                    ..r.clone()
+                };
+                &routeless
+            } else {
+                r
             };
             // An ambiguous verb needs corroboration — see AMBIGUOUS_VERBS.
             let receiverless = r.context.eq_ignore_ascii_case(verb);
@@ -3620,6 +3901,14 @@ fn match_registrars(
                         rules::foreign_receiver_modules(&rule.id, &rule.language),
                     ))
             {
+                continue;
+            }
+            // A registration written through another library's module or
+            // class (`atexit.register(f)` in a file that imports Django,
+            // `http.HandleFunc` in a file that imports chi) is that
+            // library's, not this rule's — unless the rule names the
+            // receiver itself (`atexit.register`).
+            if !receiverless && import_heads.foreign(rule, f, r) {
                 continue;
             }
             // A route group's own closure (`m.Group("/x", func() { … },
@@ -3814,6 +4103,19 @@ fn match_registrars(
                 }
             }
 
+            // A verb that registers a class under a URL prefix (Django REST
+            // framework's `router.register("users", UserViewSet)`) counts
+            // only with that prefix, and only for a class (below): a
+            // `register(f)` naming no prefix is some other registry's —
+            // `admin.site.register(Model, ModelAdmin)`,
+            // `checks.register(f)`, `atexit.register(f)`.
+            let takes_type = rules::registrar_verbs_take_types(&rule.id, &rule.language)
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(verb));
+            if takes_type && (r.route.is_empty() || !is_value) {
+                continue;
+            }
+
             // A reference that names a *type* rather than a callable:
             // `path("/x", SiteView.as_view())`, `router.register("s",
             // SiteViewSet)`. cgg has no node for a type, so the entry is
@@ -3853,7 +4155,7 @@ fn match_registrars(
                         node: rule.node,
                     });
                 }
-                if any {
+                if any || takes_type {
                     continue;
                 }
             }
@@ -7193,5 +7495,221 @@ mod tests {
             Some(vec!["string".to_string(), "ILambdaContext".to_string()])
         );
         assert_eq!(declared_param_types("void Other()", "Missing"), None);
+    }
+
+    #[test]
+    fn a_receiver_head_is_the_leading_identifier_of_a_qualified_call() {
+        assert_eq!(receiver_head("atexit.register"), "atexit");
+        assert_eq!(receiver_head("admin.site.register"), "admin");
+        assert_eq!(receiver_head("register"), "");
+        assert_eq!(receiver_head("self.app.router.add_get"), "");
+        assert_eq!(receiver_head("this.server.get"), "");
+    }
+
+    #[test]
+    fn an_imported_module_relates_to_a_rule_by_its_detect_prefixes() {
+        let mut rule = user_rule("r", "python", "concurrent.futures");
+        rule.detect.push("aiohttp.web".into());
+        assert!(module_relates_to_detect("concurrent.futures.thread", &rule));
+        // `from concurrent import futures` binds a name out of the parent.
+        assert!(module_relates_to_detect("concurrent", &rule));
+        assert!(module_relates_to_detect("aiohttp", &rule));
+        assert!(!module_relates_to_detect("atexit", &rule));
+        assert!(!module_relates_to_detect("aiohttp_cors", &rule));
+        let mut stubs = user_rule("g", "python", "*_pb2_grpc");
+        stubs.detect = vec!["*_pb2_grpc".into()];
+        assert!(module_relates_to_detect("svc.greeter_pb2_grpc", &stubs));
+        assert!(!module_relates_to_detect("svc.greeter_pb2", &stubs));
+    }
+
+    #[test]
+    fn an_attribute_route_steps_over_a_leading_http_method() {
+        assert_eq!(
+            attribute_route_arg("@routes.route('POST', '/b')").as_deref(),
+            Some("/b")
+        );
+        assert_eq!(
+            attribute_route_arg("@routes.get(\"/a\")").as_deref(),
+            Some("/a")
+        );
+        assert_eq!(
+            attribute_route_arg("@x.route('GET')").as_deref(),
+            Some("GET")
+        );
+        assert_eq!(
+            attribute_route_arg("@tool('delete', 'Delete it')").as_deref(),
+            Some("delete")
+        );
+        assert_eq!(
+            attribute_route_arg("#[Route(methods: ['GET', 'POST'])]").as_deref(),
+            Some("GET")
+        );
+        assert_eq!(
+            attribute_route_arg("@on_request(cors=o(origins=\"*\", methods=[\"get\"]))")
+                .as_deref(),
+            Some("*")
+        );
+    }
+
+    /// `atexit.register(f)` in a file importing Django is the standard
+    /// library's: the receiver is bound to an import of a module none of
+    /// the rule's prefixes covers. A rule naming the receiver keeps it, as
+    /// does a receiver an in-tree import or a local binds.
+    #[test]
+    fn a_registrar_through_a_foreign_import_is_not_the_rules() {
+        let h = node(0, "urls._cleanup", "_cleanup", "python");
+        let g = graph_with(vec![h]);
+        let mk = |module: &str| {
+            let mut f = py_import(0, "urls.py", "import", "django", "");
+            f.imports.push(ImportRecord {
+                scope: None,
+                kind: "import".into(),
+                path: module.into(),
+                alias: String::new(),
+                site_line: 2,
+                site_byte: 10,
+            });
+            f.references.push(RefRecord {
+                name: "_cleanup".into(),
+                receiver_hint: VALUE_REF_HINT.to_string(),
+                site_line: 6,
+                site_byte: 60,
+                context: "atexit.register".into(),
+                ..Default::default()
+            });
+            f
+        };
+        let mut bare = user_rule("web", "python", "django");
+        bare.registrars = vec!["register".into()];
+        let mut named = user_rule("exit", "python", "django");
+        named.registrars = vec!["atexit.register".into()];
+        let ours = |out: &FrameworkOutcome, id: &str| {
+            out.entries.iter().filter(|e| e.framework == id).count()
+        };
+        let out = detect(&g, &[mk("atexit")], &[bare.clone(), named]);
+        assert_eq!(ours(&out, "web"), 0);
+        assert_eq!(ours(&out, "exit"), 1);
+        // A module the tree declares may re-export the framework's object.
+        let own = FileFacts::new(FileId::new(1), PathBuf::from("atexit.py"), "python");
+        let out = detect(&g, &[mk("atexit"), own], &[bare.clone()]);
+        assert_eq!(ours(&out, "web"), 1);
+        // A parameter or local of the receiver's name is not the import.
+        let mut shadowed = mk("atexit");
+        shadowed.locals.push(cgg_core::LocalBinding {
+            name: "atexit".into(),
+            start_byte: 50,
+            end_byte: 100,
+            decl_byte: 50,
+            param: true,
+        });
+        let out = detect(&g, &[shadowed], &[bare]);
+        assert_eq!(ours(&out, "web"), 1);
+    }
+    /// A rule whose verb is a protocol other libraries' objects implement
+    /// keeps them: an `EventEmitter` from any module, a third-party Django
+    /// app's signal. Another library's module function stays refused for
+    /// the signal rule, and a test harness's verbs are never refused.
+    #[test]
+    fn protocol_verbs_reach_other_libraries_objects() {
+        let one = |lang: &str,
+                   imports: &[(&str, &str, &str)],
+                   context: &str,
+                   rule: FrameworkRule| {
+            let h = node(0, "m.h", "h", lang);
+            let g = graph_with(vec![h]);
+            let mut f = FileFacts::new(FileId::new(0), PathBuf::from("m.src"), lang);
+            for (kind, path, alias) in imports {
+                f.imports.push(ImportRecord {
+                    scope: None,
+                    kind: (*kind).into(),
+                    path: (*path).into(),
+                    alias: (*alias).into(),
+                    site_line: 1,
+                    site_byte: 0,
+                });
+            }
+            f.references.push(RefRecord {
+                name: "h".into(),
+                receiver_hint: VALUE_REF_HINT.to_string(),
+                site_line: 6,
+                site_byte: 60,
+                context: context.into(),
+                route: "x".into(),
+                ..Default::default()
+            });
+            let id = rule.id.clone();
+            let out = detect(&g, &[f], &[rule]);
+            out.entries.iter().filter(|e| e.framework == id).count()
+        };
+        let mut emitter = user_rule("node-event-emitter", "javascript", "events");
+        emitter.kind = TrustKind::Lifecycle;
+        emitter.registrars = vec!["on".into()];
+        let js = [
+            ("from-import", "events", "EventEmitter"),
+            ("from-import", "worker_threads", "parentPort"),
+            ("from-import", "process", "default as process"),
+        ];
+        assert_eq!(one("javascript", &js, "parentPort.on", emitter.clone()), 1);
+        assert_eq!(one("javascript", &js, "process.on", emitter.clone()), 1);
+        // The same verb under another rule id is that library's own.
+        let mut queue = emitter.clone();
+        queue.id = "q".into();
+        assert_eq!(one("javascript", &js, "parentPort.on", queue), 0);
+
+        let mut signals = user_rule("django-hooks", "python", "django");
+        signals.kind = TrustKind::Lifecycle;
+        signals.registrars = vec!["connect".into()];
+        let py = [
+            ("import", "django", ""),
+            ("from-import", "allauth.account.signals", "user_signed_up"),
+            ("import", "websockets", ""),
+        ];
+        assert_eq!(
+            one("python", &py, "user_signed_up.connect", signals.clone()),
+            1
+        );
+        assert_eq!(
+            one("python", &py, "websockets.client.connect", signals.clone()),
+            0
+        );
+        assert_eq!(one("python", &py, "websockets.make().connect", signals), 1);
+
+        let mut harness = user_rule("jest", "javascript", "@jest/globals");
+        harness.kind = TrustKind::Test;
+        harness.registrars = vec!["describe".into()];
+        let bun = [("from-import", "bun:test", "describe")];
+        assert!(!foreign_refuses_test(&harness, &bun));
+    }
+
+    /// The refusal never applies to a test rule (checked without running
+    /// detection, whose test arbitration needs a classified test file).
+    fn foreign_refuses_test(
+        rule: &FrameworkRule,
+        imports: &[(&str, &str, &str)],
+    ) -> bool {
+        let mut f =
+            FileFacts::new(FileId::new(0), PathBuf::from("a.test.js"), "javascript");
+        for (kind, path, alias) in imports {
+            f.imports.push(ImportRecord {
+                scope: None,
+                kind: (*kind).into(),
+                path: (*path).into(),
+                alias: (*alias).into(),
+                site_line: 1,
+                site_byte: 0,
+            });
+        }
+        let r = RefRecord {
+            name: "h".into(),
+            context: "describe.serial".into(),
+            site_byte: 60,
+            ..Default::default()
+        };
+        f.references.push(r.clone());
+        let g = graph_with(vec![node(0, "m.h", "h", "javascript")]);
+        let facts = vec![f];
+        let vocab = crate::heads::WorkspaceVocab::build(&g, &facts);
+        let heads = ImportHeads::build(&facts, &vocab);
+        heads.foreign(rule, &facts[0], &r)
     }
 }

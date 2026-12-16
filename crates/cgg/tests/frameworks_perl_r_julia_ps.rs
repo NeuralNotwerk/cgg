@@ -418,3 +418,34 @@ fn julia_methods_of_external_generics_are_roots() {
     assert!(dead.contains("MyPkg.Unknown.k"), "{dead:?}");
     assert!(dead.contains("MyPkg.plain"), "{dead:?}");
 }
+
+/// HTTP::Server::Simple calls a subclass's `handle_request`; a package
+/// with another base keeps its own `handle_request` out.
+#[test]
+fn http_server_simple_handle_request_is_an_entry() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "lib/Srv.pm",
+        "package Srv;\nuse strict;\nuse base qw(HTTP::Server::Simple::CGI);\n\n\
+         sub handle_request {\n    my ($self, $cgi) = @_;\n    $self->helper();\n}\n\n\
+         sub helper { return 1; }\n\n1;\n",
+    );
+    write(
+        tmp.path(),
+        "lib/Other.pm",
+        "package Other;\nuse parent 'Some::Base';\n\nsub handle_request { return 1; }\n\n1;\n",
+    );
+    let (names, err) = entries(tmp.path());
+    assert!(
+        err.contains("http-server-simple (network, 1 entry)"),
+        "{err}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|n| n.contains("http-server-simple::Srv::handle_request")),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|n| n.contains("Other")), "{names:?}");
+}

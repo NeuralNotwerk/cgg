@@ -3389,3 +3389,159 @@ fn synthetic_kind_tells_minted_code_from_sentinels() {
         "{kinds:?}"
     );
 }
+
+// ---------------------------------------------------------------------
+// A registrar written through another library's import
+// ---------------------------------------------------------------------
+
+/// `router.get("/x", h)` through a `router` imported from an HTTP client
+/// library is that library's call, not an Express route, even in a tree
+/// that uses Express; through an in-tree module (which may re-export the
+/// app's router) it stays a route.
+#[test]
+fn a_registrar_through_another_librarys_import_is_not_the_rules() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "server.js",
+        "import express from 'express';\nconst app = express();\n\
+         function home(req, res) { res.send('x'); }\n\
+         app.get('/home', home);\nexport const router = express.Router();\n",
+    );
+    write(
+        tmp.path(),
+        "page.js",
+        "import { router } from '@inertiajs/react';\n\
+         function onDone(page) { return page; }\n\
+         router.get('/dashboard', onDone);\n",
+    );
+    write(
+        tmp.path(),
+        "routes.js",
+        "import { router } from './server';\n\
+         function list(req, res) { res.send('l'); }\n\
+         router.get('/list', list);\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(g.contains("express::get('/home')"), "{g}");
+    assert!(g.contains("express::get('/list')"), "{g}");
+    assert!(!g.contains("'/dashboard'"), "{g}");
+    assert!(err.contains("express (network, 2 entries)"), "{err}");
+}
+
+/// Node's core servers: `http.createServer(listener)` (and `https`,
+/// `http2`, `net`) enters the listener, named or written in place; a
+/// bare `createServer` counts in a file importing the module, and
+/// another library's `createServer` (Vite, restify) is not the rule's.
+#[test]
+fn node_core_servers_enter_their_listeners() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.js",
+        "const http = require('http');\nconst net = require('net');\n\
+         const restify = require('restify');\n\
+         function onRequest(req, res) { res.end('x'); }\n\
+         function onSocket(sock) { sock.end(); }\n\
+         function notHandler(opts) { return opts; }\n\
+         http.createServer(onRequest).listen(8080);\n\
+         net.createServer(onSocket);\n\
+         http.createServer((req, res) => {\n  res.end('inline');\n});\n\
+         const api = restify.createServer({ name: 'x', formatter: notHandler });\n",
+    );
+    write(
+        tmp.path(),
+        "b.ts",
+        "import { createServer } from 'node:http';\n\
+         function handle(req: any, res: any) { res.end('b'); }\n\
+         createServer(handle).listen(3000);\n",
+    );
+    write(
+        tmp.path(),
+        "c.js",
+        "import { createServer } from 'vite';\n\
+         function plugin() { return {}; }\n\
+         createServer({ configure: plugin });\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(
+        err.contains("node-http/javascript (network, 3 entries)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("node-http/typescript (network, 1 entry)"),
+        "{err}"
+    );
+    for want in [
+        "node-http::onRequest",
+        "node-http::onSocket",
+        "node-http::handler_at_",
+        "node-http::handle ",
+    ] {
+        assert!(g.contains(want), "{want}:\n{g}");
+    }
+    assert!(!g.contains("notHandler ⟨"), "{g}");
+    assert!(!g.contains("node-http::plugin"), "{g}");
+}
+
+/// koa-route's `app.use(route.get("/pets/:id", show))` is a Koa route;
+/// Express and restify, which yield to it, do not take it, and an Express
+/// `router.route("/x")` object's `.get(h)` is not one.
+#[test]
+fn koa_route_verbs_are_koa_routes() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "server.js",
+        "const Koa = require('koa');\n\
+         const route = require('koa-route');\n\
+         const app = new Koa();\n\
+         function show(ctx, id) { ctx.body = id; }\n\
+         function list(ctx) { ctx.body = []; }\n\
+         app.use(route.get('/pets/:id', show));\n\
+         app.use(route.post('/pets', list));\n\
+         app.listen(3000);\n",
+    );
+    write(
+        tmp.path(),
+        "web.js",
+        "const express = require('express');\n\
+         const router = express.Router();\n\
+         function page(req, res) { res.end(); }\n\
+         const route = router.route('/page');\n\
+         route.get(page);\n\
+         module.exports = router;\n",
+    );
+    // restify, used elsewhere in the project, takes neither them nor a
+    // koa-router route.
+    write(
+        tmp.path(),
+        "items.js",
+        "const Router = require('koa-router');\n\
+         const router = new Router();\n\
+         function items(ctx) { ctx.body = []; }\n\
+         router.get('/items', items);\n\
+         module.exports = router;\n",
+    );
+    write(
+        tmp.path(),
+        "api.js",
+        "const restify = require('restify');\n\
+         const server = restify.createServer();\n\
+         function ping(req, res, next) { res.send('pong'); next(); }\n\
+         server.get('/ping', ping);\n",
+    );
+    let (g, err) = run(tmp.path(), &[]);
+    assert!(err.contains("koa (network, 3 entries)"), "{err}");
+    assert!(g.contains("koa::get('/items')"), "{g}");
+    assert!(g.contains("restify::get('/ping')"), "{g}");
+    assert!(!g.contains("restify::get('/pets/:id')"), "{g}");
+    assert!(!g.contains("restify::get('/items')"), "{g}");
+    assert!(g.contains("koa::get('/pets/:id')"), "{g}");
+    assert!(g.contains("koa::post('/pets')"), "{g}");
+    assert!(!g.contains("express::get('/pets/:id')"), "{g}");
+    assert!(
+        !g.contains("koa::server.page") && !g.contains("koa::web.page"),
+        "{g}"
+    );
+}

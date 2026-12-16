@@ -374,3 +374,303 @@ fn mock_patch_decorators_are_not_http_patch_routes() {
     ]);
     assert_entries(&err, "fastapi", "network", 1);
 }
+
+/// The entry node names of a mermaid graph: `<framework-entry>::…` lines.
+fn entry_nodes(g: &str) -> Vec<String> {
+    g.lines()
+        .filter(|l| l.contains("framework-entry") && !l.contains("-->"))
+        .map(|l| l.replace("&lt;", "<").replace("&gt;", ">"))
+        .collect()
+}
+
+#[test]
+fn django_register_takes_a_viewset_under_a_prefix_and_nothing_else() {
+    let (g, err) = run(&[
+        (
+            "urls.py",
+            "import atexit\nimport codecs\n\
+             from django.urls import path\n\
+             from django.contrib import admin\n\
+             from django.core import checks\n\
+             from rest_framework import routers\n\
+             from . import views\n\
+             from .models import Order, OrderAdmin\n\n\
+             def _cleanup():\n    pass\n\n\
+             def _search(name):\n    return None\n\n\
+             def view(request):\n    return 1\n\n\
+             def other_check(app_configs, **kwargs):\n    return []\n\n\
+             atexit.register(_cleanup)\n\
+             atexit.register(_cleanup, 'tmpdir')\n\
+             codecs.register(_search)\n\
+             checks.register(other_check)\n\
+             admin.site.register(Order, OrderAdmin)\n\
+             router = routers.DefaultRouter()\n\
+             router.register(r'orders', views.OrderViewSet, basename='order')\n\
+             urlpatterns = [path('v/', view)]\n",
+        ),
+        (
+            "views.py",
+            "from rest_framework import viewsets\n\n\
+             class OrderViewSet(viewsets.ModelViewSet):\n\
+             \x20   def list(self, request):\n        return 1\n\
+             \x20   def create(self, request):\n        return 2\n\
+             \x20   def helper(self):\n        return 3\n",
+        ),
+        (
+            "models.py",
+            "from django.db import models\nfrom django.contrib import admin\n\n\
+             class Order(models.Model):\n\
+             \x20   def delete(self):\n        return 1\n\
+             \x20   def get(self):\n        return 2\n\n\
+             class OrderAdmin(admin.ModelAdmin):\n\
+             \x20   def get_queryset(self, request):\n        return 1\n",
+        ),
+    ]);
+    let nodes = entry_nodes(&g);
+    // `path('v/')`, and the router's prefix entering the viewset's list
+    // and create; the model, the admin, an `atexit`, `codecs` or
+    // `checks` registration are not request handlers.
+    assert_entries(&err, "django", "network", 3);
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.contains("django::register('orders')")),
+        "{nodes:?}"
+    );
+    for wrong in [
+        "django::urls._cleanup",
+        "django::register('tmpdir')",
+        "django::urls._search",
+        "django::urls.other_check",
+        "django::models.Order",
+    ] {
+        assert!(
+            !nodes.iter().any(|n| n.contains(wrong)),
+            "{wrong}: {nodes:?}"
+        );
+    }
+    // `atexit.register` stays the lifecycle rule's: it names the receiver.
+    assert!(
+        nodes.iter().any(|n| n.contains("py-atexit::urls._cleanup")),
+        "{nodes:?}"
+    );
+}
+
+#[test]
+fn aiohttp_server_routes_views_middlewares_and_signals() {
+    let (g, err) = run(&[
+        (
+            "server.py",
+            "from aiohttp import web\n\n\
+             routes = web.RouteTableDef()\n\n\
+             @routes.get('/a')\nasync def a(request):\n    return web.Response()\n\n\
+             @routes.route('POST', '/b')\nasync def b(request):\n    return web.Response()\n\n\
+             async def c(request):\n    return web.Response()\n\n\
+             async def d(request):\n    return web.Response()\n\n\
+             async def e(request):\n    return web.Response()\n\n\
+             async def f(request):\n    return web.Response()\n\n\
+             @web.middleware\nasync def mw(request, handler):\n    return await handler(request)\n\n\
+             async def mw2(request, handler):\n    return await handler(request)\n\n\
+             async def on_prepare(request, response):\n    pass\n\n\
+             async def init_db(app):\n    pass\n\n\
+             async def close_db(app):\n    pass\n\n\
+             class ItemView(web.View):\n\
+             \x20   async def get(self):\n        return web.Response()\n\
+             \x20   async def post(self):\n        return web.Response()\n\
+             \x20   def helper(self):\n        return 1\n\n\
+             def not_a_handler(x):\n    return x\n\n\
+             def make_app():\n\
+             \x20   app = web.Application(middlewares=[mw])\n\
+             \x20   app.middlewares.append(mw2)\n\
+             \x20   app.router.add_get('/c', c)\n\
+             \x20   app.router.add_route('GET', '/d', d)\n\
+             \x20   app.router.add_view('/items', ItemView)\n\
+             \x20   app.add_routes([web.get('/e', e), web.route('*', '/f', f)])\n\
+             \x20   app.add_routes(routes)\n\
+             \x20   app.on_startup.append(init_db)\n\
+             \x20   app.on_cleanup.append(close_db)\n\
+             \x20   app.on_response_prepare.append(on_prepare)\n\
+             \x20   items = []\n\
+             \x20   items.append(not_a_handler)\n\
+             \x20   return app\n",
+        ),
+        (
+            "client.py",
+            "import aiohttp\n\n\
+             def parse(x):\n    return x\n\n\
+             async def fetch(url):\n\
+             \x20   async with aiohttp.ClientSession() as s:\n\
+             \x20       async with s.get(url) as r:\n\
+             \x20           return parse(await r.text())\n",
+        ),
+    ]);
+    let nodes = entry_nodes(&g);
+    // a, b, c, d, e, f, mw, mw2, on_prepare, ItemView.get/.post (through
+    // `add_view` and the base): the route is the path, never the method.
+    assert_entries(&err, "aiohttp", "network", 13);
+    assert_entries(&err, "aiohttp-signals", "lifecycle", 2);
+    for want in [
+        "aiohttp::get('/a')",
+        "aiohttp::route('/b')",
+        "aiohttp::add_get('/c')",
+        "aiohttp::add_route('/d')",
+        "aiohttp::get('/e')",
+        "aiohttp::route('/f')",
+        "aiohttp::add_view('/items')",
+        "aiohttp::server.mw ",
+        "aiohttp::server.mw2",
+        "aiohttp::server.on_prepare",
+        "aiohttp-signals::server.init_db",
+        "aiohttp-signals::server.close_db",
+    ] {
+        assert!(nodes.iter().any(|n| n.contains(want)), "{want}: {nodes:?}");
+    }
+    for wrong in ["not_a_handler", "helper", "client.", "('GET')", "('*')"] {
+        assert!(
+            !nodes.iter().any(|n| n.contains(wrong)),
+            "{wrong}: {nodes:?}"
+        );
+    }
+}
+
+#[test]
+fn an_aiohttp_client_alone_is_no_server() {
+    let (g, err) = run(&[(
+        "client.py",
+        "import aiohttp\nfrom aiohttp import ClientSession\n\n\
+         class View:\n    def get(self):\n        return 1\n\n\
+         async def fetch(url):\n\
+         \x20   async with ClientSession() as s:\n\
+         \x20       return await s.get(url)\n",
+    )]);
+    assert!(!err.contains("aiohttp (network"), "{err}");
+    assert!(entry_nodes(&g).is_empty(), "{g}");
+}
+
+#[test]
+fn stdlib_http_socket_and_wsgi_servers_enter_their_handlers() {
+    let (g, err) = run(&[
+        (
+            "srv.py",
+            "import http.server\nimport socketserver\n\
+             from wsgiref.simple_server import make_server\n\n\
+             class H(http.server.BaseHTTPRequestHandler):\n\
+             \x20   def do_GET(self):\n        self.helper()\n\
+             \x20   def do_POST(self):\n        pass\n\
+             \x20   def helper(self):\n        pass\n\n\
+             class Sub(H):\n    def do_PUT(self):\n        pass\n\n\
+             class T(socketserver.StreamRequestHandler):\n\
+             \x20   def handle(self):\n        pass\n\
+             \x20   def other(self):\n        pass\n\n\
+             def app(environ, start_response):\n\
+             \x20   start_response('200 OK', [])\n    return [b'']\n\n\
+             def main():\n\
+             \x20   with socketserver.TCPServer(('', 8000), T) as s:\n        s.serve_forever()\n\
+             \x20   with make_server('localhost', 8000, app) as httpd:\n        httpd.serve_forever()\n",
+        ),
+        (
+            "py2.py",
+            "import BaseHTTPServer\n\n\
+             class Old(BaseHTTPServer.BaseHTTPRequestHandler):\n\
+             \x20   def do_HEAD(self):\n        pass\n",
+        ),
+        (
+            "lookalike.py",
+            "class BaseHTTPRequestHandler:\n    pass\n\n\
+             class Mine(BaseHTTPRequestHandler):\n    def do_GET(self):\n        pass\n\n\
+             class RequestHandler:\n    def handle(self):\n        pass\n",
+        ),
+    ]);
+    let nodes = entry_nodes(&g);
+    assert_entries(&err, "py-http-server", "network", 4);
+    assert_entries(&err, "py-socketserver", "network", 1);
+    assert_entries(&err, "py-wsgiref", "network", 1);
+    for want in [
+        "py-http-server::srv.H.do_GET",
+        "py-http-server::srv.H.do_POST",
+        "py-http-server::srv.Sub.do_PUT",
+        "py-http-server::py2.Old.do_HEAD",
+        "py-socketserver::srv.T.handle",
+        "py-wsgiref::srv.app",
+    ] {
+        assert!(nodes.iter().any(|n| n.contains(want)), "{want}: {nodes:?}");
+    }
+    // The host `make_server` binds is not a route.
+    for wrong in ["helper", "T.other", "lookalike.", "localhost"] {
+        assert!(
+            !nodes.iter().any(|n| n.contains(wrong)),
+            "{wrong}: {nodes:?}"
+        );
+    }
+}
+
+/// aiohttp, Falcon, FastAPI/Starlette and Robyn share `add_route`: in a
+/// project using all four, each file's route is its own framework's alone.
+#[test]
+fn add_route_stays_with_the_framework_its_file_imports() {
+    let (g, err) = run(&[
+        (
+            "aio.py",
+            "from aiohttp import web\n\n\
+             async def mcp(request):\n    return web.Response()\n\n\
+             app = web.Application()\n\
+             app.router.add_route('*', '/mcp', mcp)\n",
+        ),
+        (
+            "api.py",
+            "from fastapi import FastAPI\n\n\
+             app = FastAPI()\n\n\
+             async def health(request):\n    return {}\n\n\
+             app.add_route('/health', health)\n",
+        ),
+        (
+            "fal.py",
+            "import falcon\n\n\
+             class Things:\n    def on_get(self, req, resp):\n        pass\n\n\
+             app = falcon.App()\n\
+             app.add_route('/things', Things())\n",
+        ),
+        (
+            "rob.py",
+            "from robyn import Robyn\n\n\
+             app = Robyn(__file__)\n\n\
+             async def h(request):\n    return ''\n\n\
+             app.add_route('GET', '/r', h)\n",
+        ),
+    ]);
+    let nodes = entry_nodes(&g);
+    assert_entries(&err, "aiohttp", "network", 1);
+    assert_entries(&err, "fastapi", "network", 1);
+    assert_entries(&err, "robyn", "network", 1);
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.contains("aiohttp::add_route('/mcp')")),
+        "{nodes:?}"
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n.contains("fastapi::add_route('/health')")),
+        "{nodes:?}"
+    );
+    assert!(
+        nodes.iter().any(|n| n.contains("robyn::add_route('/r')")),
+        "{nodes:?}"
+    );
+    for wrong in [
+        "fastapi::add_route('/mcp')",
+        "falcon::add_route('/mcp')",
+        "robyn::add_route('/mcp')",
+        "aiohttp::add_route('/health')",
+        "falcon::add_route('/health')",
+        "robyn::add_route('/health')",
+        "falcon::add_route('/r')",
+        "fastapi::add_route('/r')",
+    ] {
+        assert!(
+            !nodes.iter().any(|n| n.contains(wrong)),
+            "{wrong}: {nodes:?}"
+        );
+    }
+}
