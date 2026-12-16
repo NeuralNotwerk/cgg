@@ -10763,7 +10763,8 @@ fn js_harness_global_receivers_are_external() {
 /// A Cypress custom command the run registers is project code: `cy.x()`,
 /// or `.x()` chained off `cy`, keeps its by-name reading when some file
 /// writes `Cypress.Commands.add("x", …)`. A commented-out registration
-/// does not count, and an unregistered name stays Cypress's.
+/// does not count, and an unregistered name, or a built-in another file
+/// overwrites (`request`), stays Cypress's.
 #[test]
 fn a_registered_cypress_command_keeps_its_reading() {
     let tmp = TempDir::new().unwrap();
@@ -10771,7 +10772,7 @@ fn a_registered_cypress_command_keeps_its_reading() {
     write(
         dir,
         "src/button.ts",
-        b"export class Button {\n  click() { return 1; }\n}\nexport class LoginPage {\n  login() { return 2; }\n}\n",
+        b"export class Button {\n  click() { return 1; }\n}\nexport class LoginPage {\n  login() { return 2; }\n}\nexport class ApiClient {\n  request() { return 3; }\n}\n",
     );
     write(
         dir,
@@ -10779,12 +10780,13 @@ fn a_registered_cypress_command_keeps_its_reading() {
         b"export function visitProcess(name: string) {\n  return cy.visit('/p/' + name);\n}\n\
           Cypress.Commands.add('visitProcess', visitProcess);\n\
           // Cypress.Commands.add('login', (email, password) => { ... })\n\
-          /* Cypress.Commands.add(\"login\", login) */\n",
+          /* Cypress.Commands.add(\"login\", login) */\n\
+          Cypress.Commands.overwrite('request', (orig, ...args) => orig(...args));\n",
     );
     write(
         dir,
         "cypress/e2e/process.cy.ts",
-        b"export function opens() {\n  cy.visitProcess('a');\n  cy.get('b').visitProcess('c');\n  cy.get('d').click();\n  cy.login();\n}\n",
+        b"export function opens() {\n  cy.visitProcess('a');\n  cy.get('b').visitProcess('c');\n  cy.get('d').click();\n  cy.login();\n  cy.request('/api');\n}\n",
     );
     let (mut dsts, ext) = edges_and_external(dir, "opens");
     dsts.dedup();
@@ -10793,7 +10795,7 @@ fn a_registered_cypress_command_keeps_its_reading() {
         vec!["visitProcess".to_string()],
         "only the registered command reaches the tree"
     );
-    for name in ["click", "login"] {
+    for name in ["click", "login", "request"] {
         assert!(
             ext.contains(&(name.to_string(), "cypress".to_string())),
             "{name} is not a registered command: {ext:?}"

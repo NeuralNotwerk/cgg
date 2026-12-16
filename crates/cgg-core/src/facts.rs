@@ -815,7 +815,7 @@ pub struct FileFacts {
     pub harness_globals: Vec<String>,
     /// JavaScript/TypeScript: the Cypress custom commands this file
     /// registers, the string first argument of each
-    /// `Cypress.Commands.add/overwrite/addQuery/overwriteQuery(…)` call
+    /// `Cypress.Commands.add(…)`/`addQuery(…)` call
     /// ([`crate::stdlib::CYPRESS_COMMAND_REGISTRARS`]), read from the tree
     /// (a commented-out registration never counts); sorted, no repeats.
     /// Read run-wide: `cy.x()` naming one keeps its by-name reading.

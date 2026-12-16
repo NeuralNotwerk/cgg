@@ -1007,13 +1007,16 @@ pub fn js_harness_global(name: &str) -> Option<&'static str> {
 /// of being the library's.
 pub const CYPRESS_COMMAND_RECEIVER: &str = "cy";
 
-/// The object and methods that register a Cypress custom command under
-/// the string written as their first argument:
-/// `Cypress.Commands.add("login", fn)`, `overwrite` (a built-in such as
-/// `visit` replaced), and the query forms `addQuery`/`overwriteQuery`.
+/// The object and methods that register a new Cypress custom command
+/// under the string written as their first argument:
+/// `Cypress.Commands.add("login", fn)` and the query form `addQuery`.
+/// Never `overwrite`/`overwriteQuery`: they wrap a command that already
+/// exists, a built-in (`request`, `visit`, `log`) whose name application
+/// code also uses, with a function handed the original, so the by-name
+/// reading of `cy.request()` reaches only unrelated `request` methods and
+/// the call stays Cypress's.
 pub const CYPRESS_COMMANDS_OBJECT: (&str, &str) = ("Cypress", "Commands");
-pub const CYPRESS_COMMAND_REGISTRARS: &[&str] =
-    &["add", "overwrite", "addQuery", "overwriteQuery"];
+pub const CYPRESS_COMMAND_REGISTRARS: &[&str] = &["add", "addQuery"];
 
 /// Python's mocking modules. A decorator reached through a name a file
 /// binds to one of them (`@patch(...)`, `@mock.patch(...)`,

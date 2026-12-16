@@ -581,9 +581,9 @@ pub fn js_harness_globals(tree: &Tree, source: &[u8]) -> Vec<String> {
 }
 
 /// The Cypress custom commands a JavaScript/TypeScript file registers:
-/// the string-literal first argument of each `Cypress.Commands.add(…)`,
-/// `overwrite`, `addQuery` or `overwriteQuery` call
-/// ([`cgg_core::stdlib::CYPRESS_COMMAND_REGISTRARS`]). Read from the
+/// the string-literal first argument of each `Cypress.Commands.add(…)`
+/// or `addQuery(…)` call ([`cgg_core::stdlib::CYPRESS_COMMAND_REGISTRARS`];
+/// never an `overwrite` of an existing command). Read from the
 /// tree, so a registration inside a comment never counts; a name built
 /// at run time (a variable, an interpolated template) is not read.
 /// Sorted, without repeats (`cgg_core::FileFacts::cypress_commands`).
@@ -4037,14 +4037,14 @@ mod tests {
         assert_eq!(
             parse(
                 "Cypress.Commands.add('visitProcess', visitProcess);\n\
-                 Cypress.Commands.overwrite(\"visit\", (orig, url) => orig(url));\n\
                  Cypress.Commands.add(`getCy`, { prevSubject: 'optional' }, (s) => s);\n\
                  Cypress.Commands.addQuery('byTestId', (id) => () => id);\n\
                  Cypress.Commands.add('visitProcess', other);"
             ),
-            vec!["byTestId", "getCy", "visit", "visitProcess"]
+            vec!["byTestId", "getCy", "visitProcess"]
         );
-        // Commented out, built at run time, or not Cypress's commands.
+        // Commented out, built at run time, an existing command wrapped,
+        // or not Cypress's commands.
         assert!(
             parse(
                 "// Cypress.Commands.add('login', (email, pw) => {})\n\
@@ -4052,6 +4052,8 @@ mod tests {
                  Cypress.Commands.add(name, fn);\n\
                  Cypress.Commands.add(`cmd${n}`, fn);\n\
                  Other.Commands.add('x', fn);\n\
+                 Cypress.Commands.overwrite(\"visit\", (orig, url) => orig(url));\n\
+                 Cypress.Commands.overwriteQuery('get', (orig) => orig);\n\
                  Cypress.Commands.remove('y');"
             )
             .is_empty()
