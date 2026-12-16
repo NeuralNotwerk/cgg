@@ -362,6 +362,60 @@ mod tests {
         }
     }
 
+    /// The path below the root carries nothing of the root, with one root
+    /// or several: neither the directories the tree sits in nor the root's
+    /// own name.
+    #[test]
+    fn root_relative_drops_the_root_whatever_its_spelling() {
+        use std::path::{Path, PathBuf};
+        for (root, file) in [
+            ("/home/me/test/proj", "/home/me/test/proj/pkg/m.py"),
+            ("test/proj", "test/proj/pkg/m.py"),
+            ("", "pkg/m.py"),
+        ] {
+            let roots = vec![IdRoot {
+                display: PathBuf::from(root),
+                prefix: String::new(),
+                name: "proj".into(),
+            }];
+            assert_eq!(
+                root_relative(Path::new(file), &roots),
+                Path::new("pkg/m.py"),
+                "{root:?}"
+            );
+        }
+        let several = vec![
+            IdRoot {
+                display: PathBuf::from("test/src"),
+                prefix: "src/".into(),
+                name: "src".into(),
+            },
+            IdRoot {
+                display: PathBuf::from("test/tests"),
+                prefix: "tests/".into(),
+                name: "tests".into(),
+            },
+        ];
+        assert_eq!(
+            root_relative(Path::new("test/tests/m.py"), &several),
+            Path::new("m.py")
+        );
+        assert_eq!(
+            id_path(Path::new("test/tests/m.py"), &several),
+            "tests/m.py"
+        );
+        // A file given as the root is its own name.
+        let file_root = vec![IdRoot {
+            display: PathBuf::from("test/a.py"),
+            prefix: String::new(),
+            name: "test".into(),
+        }];
+        assert_eq!(
+            root_relative(Path::new("test/a.py"), &file_root),
+            Path::new("a.py")
+        );
+    }
+
     /// With one root the root is stripped entirely, so the same tree
     /// gives the same ids wherever it is checked out.
     #[test]

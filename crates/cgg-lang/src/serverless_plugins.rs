@@ -280,6 +280,17 @@ fn join(dir: &str, rel: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A `..` that leaves the directory the path started in stays: from
+    /// a root given as `.` it is not the tree's own `x`.
+    #[test]
+    fn join_keeps_a_climb_out_of_the_start() {
+        assert_eq!(join("", "../x"), "../x");
+        assert_eq!(join("a", "../../x"), "../x");
+        assert_eq!(join("a/b", "../x"), "a/x");
+        assert_eq!(join("/r/a", "../x"), "/r/x");
+        assert_eq!(join("proj", "./plugins/p"), "proj/plugins/p");
+    }
+
     #[test]
     fn plugins_json_paths_are_relative_to_it() {
         let m = manifest_modules(

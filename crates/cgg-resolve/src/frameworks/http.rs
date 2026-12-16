@@ -462,6 +462,28 @@ pub fn edges(
 mod tests {
     use super::*;
 
+    /// A route's reach is read off its path below the root: a `test/` or
+    /// `mock/` directory the tree sits in confines nothing.
+    #[test]
+    fn test_and_mock_servers_are_read_below_the_root() {
+        assert_eq!(
+            test_dir("test/proj/api/app.js", "api/app.js", "javascript"),
+            None
+        );
+        assert_eq!(
+            test_dir("/x/mock/proj/app.js", "app.js", "javascript"),
+            None
+        );
+        assert_eq!(
+            test_dir("p/mock/server.js", "mock/server.js", "javascript"),
+            Some("p/mock".to_string())
+        );
+        assert_eq!(
+            test_dir("p/tests/app.test.js", "tests/app.test.js", "javascript"),
+            Some("p/tests/app.test.js".to_string())
+        );
+    }
+
     fn segs(p: &str) -> Vec<String> {
         server_segments(p).unwrap()
     }

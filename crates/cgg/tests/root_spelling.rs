@@ -429,3 +429,149 @@ fn discovery_does_not_depend_on_the_roots_spelling() {
         );
     }
 }
+
+/// Directories that give a file a role (`templates/`, `helpers/`,
+/// `pages/`, `routes/`, `views/`) above the root are not the tree's: an
+/// HTML file is no Jinja template, a Ruby module no Rails view helper,
+/// under any spelling of the root. (Under the absolute spelling 0.18.1
+/// read `index.html` as a template and linked the view to the helper.)
+#[test]
+fn role_directories_above_the_root_change_nothing() {
+    let td = tempfile::tempdir().unwrap();
+    let base = td.path();
+    let above = "app/pages/routes/views/templates/helpers";
+    let proj = base.join(above).join("proj");
+    write(&proj, "main.py", "def main():\n    pass\n");
+    write(&proj, "index.html", "<p>{{ main() }}</p>\n");
+    write(
+        &proj,
+        "lib/format_helper.rb",
+        "module FormatHelper\n  def shout(x)\n    x.upcase\n  end\nend\n",
+    );
+    write(&proj, "show.html.erb", "<%= shout(\"hi\") %>\n");
+    let abs = cgg_walk::portable_path(&base.canonicalize().unwrap())
+        .to_string_lossy()
+        .into_owned();
+    let abs_proj = format!("{abs}/{above}/proj");
+    let abs_prefix = format!("{abs_proj}/");
+    let rel_prefix = format!("{above}/proj/");
+
+    let reference = graph(&proj, ".", "");
+    let langs: Vec<(String, String)> = reference["files"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap().to_string(),
+                f["language"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        !langs.iter().any(|(p, _)| p == "index.html"),
+        "an HTML file outside any `templates/` of the tree is no template: {langs:?}"
+    );
+    assert_eq!(
+        reference["edges"].as_array().map(Vec::len),
+        Some(0),
+        "a module outside any `helpers/` of the tree is no view helper"
+    );
+    let rel_root = format!("{above}/proj");
+    for (cwd, root, prefix) in [
+        (base.to_path_buf(), rel_root.as_str(), rel_prefix.as_str()),
+        (base.join(above), "proj", "proj/"),
+        (base.to_path_buf(), abs_proj.as_str(), abs_prefix.as_str()),
+    ] {
+        assert_eq!(
+            graph(&cwd, root, prefix),
+            reference,
+            "root {root:?} (from {cwd:?}) gave a different graph than `.`"
+        );
+    }
+}
+
+/// Manifests and packages above the root (`go.mod`, `Cargo.toml`,
+/// `package.json`, a Python package's `__init__.py`) name the code the
+/// same way under every spelling: from `.` the walk up used to stop at
+/// the working directory. A `.h` at the top of a `.` root reads its
+/// same-stem `.cpp` sibling too.
+#[test]
+fn manifests_above_the_root_are_read_under_every_spelling() {
+    let td = tempfile::tempdir().unwrap();
+    let base = td.path();
+    let ws = base.join("ws");
+    write(&ws, "go.mod", "module example.com/ws\n\ngo 1.22\n");
+    write(
+        &ws,
+        "Cargo.toml",
+        "[package]\nname = \"ws-crate\"\nversion = \"0.1.0\"\n",
+    );
+    write(&ws, "package.json", "{\"name\": \"ws-js\"}\n");
+    write(&ws, "__init__.py", "");
+    let inner = ws.join("inner");
+    write(&inner, "__init__.py", "");
+    write(
+        &inner,
+        "m.py",
+        "def f():\n    g()\n\n\ndef g():\n    pass\n",
+    );
+    write(
+        &inner,
+        "a.go",
+        "package inner\n\nfunc F() { G() }\n\nfunc G() {}\n",
+    );
+    write(&inner, "lib.rs", "pub fn f() { g() }\n\nfn g() {}\n");
+    write(
+        &inner,
+        "a.js",
+        "export function f() { g(); }\nfunction g() {}\n",
+    );
+    write(&inner, "shape.h", "int area(int w, int h);\n");
+    write(
+        &inner,
+        "shape.cpp",
+        "#include \"shape.h\"\nint area(int w, int h) { return w * h; }\n",
+    );
+    std::fs::create_dir_all(ws.join("other")).unwrap();
+    let abs = cgg_walk::portable_path(&base.canonicalize().unwrap())
+        .to_string_lossy()
+        .into_owned();
+    let abs_inner = format!("{abs}/ws/inner");
+    let abs_prefix = format!("{abs_inner}/");
+
+    let reference = graph(base, "ws/inner", "ws/inner/");
+    let qns: Vec<String> = reference["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| c["qualified_name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        qns.iter().any(|q| q == "ws.inner.m.f"),
+        "the Python module is named by its packages above the root: {qns:?}"
+    );
+    assert!(
+        qns.iter().any(|q| q.starts_with("ws_crate::")),
+        "the Rust crate is named by the Cargo.toml above the root: {qns:?}"
+    );
+    let header_lang = reference["files"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|f| f["path"] == "shape.h")
+        .map(|f| f["language"].clone());
+    assert_eq!(header_lang, Some(serde_json::json!("cpp")));
+    for (cwd, root, prefix) in [
+        (inner.clone(), ".", ""),
+        (ws.clone(), "inner", "inner/"),
+        (ws.join("other"), "../inner", "../inner/"),
+        (base.to_path_buf(), abs_inner.as_str(), abs_prefix.as_str()),
+    ] {
+        assert_eq!(
+            graph(&cwd, root, prefix),
+            reference,
+            "root {root:?} (from {cwd:?}) gave a different graph than `ws/inner`"
+        );
+    }
+}
