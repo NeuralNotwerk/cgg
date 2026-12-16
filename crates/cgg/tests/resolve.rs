@@ -12235,3 +12235,74 @@ void blocks(void) { void (^k)(int) = ^(int y) { y(1); }; k(2); }
         );
     }
 }
+
+/// C# 14 extension blocks: a member is an extension method of the block's
+/// receiver, so a call through a receiver of that type binds it (step 4d),
+/// a static member is reached through the type, and the receiver
+/// parameter types calls in the member's body. Nothing is a constructor
+/// named `extension`, and a same-named method of another class is not the
+/// callee.
+#[test]
+fn csharp_extension_block_members_are_extension_methods() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Ext.cs",
+        br#"namespace N {
+public static class Ext {
+    extension(Widget w) {
+        public void Grow() { w.Resize(2); }
+    }
+    extension(Widget) {
+        public static Widget Make() { return null; }
+    }
+}
+public class Widget { public void Resize(int n) { } }
+public class Other { public void Resize(int n) { } public void Grow() { } }
+public class User {
+    public void Use(Widget w) { w.Grow(); var m = Widget.Make(); }
+}
+}
+"#,
+    );
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        !g["callables"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|c| c["qualified_name"].as_str().unwrap().ends_with("extension")),
+        "{}",
+        g["callables"]
+    );
+    let edges: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect();
+    for (s, d) in [
+        ("N.User.Use", "N.Ext.Grow"),
+        ("N.User.Use", "N.Ext.Make"),
+        ("N.Ext.Grow", "N.Widget.Resize"),
+    ] {
+        assert!(edges.iter().any(|(a, b)| a == s && b == d), "{s} -> {d}: {edges:?}");
+    }
+    for (s, d) in [("N.User.Use", "N.Other.Grow"), ("N.Ext.Grow", "N.Other.Resize")] {
+        assert!(!edges.iter().any(|(a, b)| a == s && b == d), "{s} -> {d}: {edges:?}");
+    }
+}

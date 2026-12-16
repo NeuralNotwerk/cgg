@@ -90,6 +90,14 @@ impl LanguagePlugin for CSharpPlugin {
         tree_sitter_c_sharp::LANGUAGE.into()
     }
 
+    /// C# 14 extension blocks (`extension(Widget w) { … }`), which the
+    /// grammar reads as a broken constructor named `extension`: parsed as
+    /// a nested type, see [`extension_blocks`].
+    fn parse_source(&self, _path: &Path, source: &[u8]) -> Option<Vec<u8>> {
+        let blocks = extension_blocks(source);
+        (!blocks.is_empty()).then(|| rewrite_extension_blocks(source, &blocks))
+    }
+
     fn extract(
         &self,
         ctx: &crate::ExtractCtx<'_>,
@@ -99,10 +107,18 @@ impl LanguagePlugin for CSharpPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "csharp");
+        // C# 14 extension blocks: the tree was parsed from a rewrite that
+        // reads each block as a nested type (`parse_source`); a re-parse
+        // below starts from the same rewrite, and the walker knows each
+        // block by where it starts.
+        let extensions = extension_blocks(source);
+        let rewritten = (!extensions.is_empty())
+            .then(|| rewrite_extension_blocks(source, &extensions));
         // A tree the grammar could not parse because `#if`/`#else` split a
         // statement or a declaration is re-read from a copy with the
         // directives blanked out (byte offsets and lines unchanged).
-        let reparsed = reparse_without_conditionals(tree, source);
+        let reparsed =
+            reparse_without_conditionals(tree, rewritten.as_deref().unwrap_or(source));
         let (tree, source) = match &reparsed {
             Some((t, s)) => (t, s.as_slice()),
             None => (tree, source),
@@ -113,6 +129,7 @@ impl LanguagePlugin for CSharpPlugin {
             facts: &mut facts,
             scope: Vec::new(),
             bases: Vec::new(),
+            extensions: &extensions,
         };
         w.walk(tree.root_node());
         // A positional record's constructor and `Deconstruct`/…: call
@@ -160,6 +177,8 @@ struct Walker<'a> {
     /// Base list of the enclosing type, innermost last — `: IJob` is
     /// what makes `Execute` an entry point, and only the type says so.
     bases: Vec<Vec<String>>,
+    /// The file's C# 14 extension blocks, by where each starts.
+    extensions: &'a [ExtensionBlock],
 }
 
 impl<'a> Walker<'a> {
@@ -215,6 +234,19 @@ impl<'a> Walker<'a> {
         });
     }
 
+    /// The extension block `member` is declared directly in (a method of
+    /// `extension(Widget w) { … }`), if any.
+    fn extension_of(&self, member: Node) -> Option<&'a ExtensionBlock> {
+        if member.kind() != "method_declaration" {
+            return None;
+        }
+        let block = member
+            .parent()
+            .filter(|p| p.kind() == "declaration_list")?
+            .parent()?;
+        self.extensions.iter().find(|b| b.at == block.start_byte())
+    }
+
     fn walk(&mut self, node: Node) {
         crate::closure_types::record("csharp", node, self.source, self.facts);
         match node.kind() {
@@ -247,6 +279,18 @@ impl<'a> Walker<'a> {
                 } else {
                     self.walk_children(node);
                 }
+                return;
+            }
+            // A C# 14 extension block, read as a nested type: its members
+            // are members of the enclosing static class, each an extension
+            // method of the receiver (see `record_named`).
+            "class_declaration"
+                if self
+                    .extensions
+                    .iter()
+                    .any(|b| b.at == node.start_byte()) =>
+            {
+                self.walk_children(node);
                 return;
             }
             "class_declaration"
@@ -534,7 +578,13 @@ impl<'a> Walker<'a> {
             end_line: el,
             start_byte: node.start_byte() as u32,
             end_byte: node.end_byte() as u32,
-            signature_hint: super::extract_signature(self.text(node)),
+            signature_hint: {
+                let sig = super::extract_signature(self.text(node));
+                match self.extension_of(node) {
+                    Some(block) => block.method_signature(&sig),
+                    None => sig,
+                }
+            },
             visibility: String::new(),
             vis: csharp_vis(node),
             // Verbatim, so `[HttpGet("/users")]` keeps its route.
@@ -1024,6 +1074,219 @@ fn line_range(n: Node) -> (u32, u32) {
 /// `cgg_core::PARTIAL_DECLARATION`.
 use cgg_core::PARTIAL_DECLARATION;
 
+/// A C# 14 extension block (`extension<T>(IEnumerable<T> source) { … }`
+/// inside a static class): its members are extension members of the
+/// receiver type, which the compiler lowers to static methods taking the
+/// receiver as a first `this` parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExtensionBlock {
+    /// Byte of the `extension` keyword.
+    at: usize,
+    /// End of the receiver's `)`.
+    params_end: usize,
+    /// The block's own type parameters as written between `<` and `>`
+    /// (`T`, `K, V`), empty for none.
+    type_params: String,
+    /// The receiver as written (`Widget w`, `Widget`, `IEnumerable<T>
+    /// source`), its `ref`/`in`/`scoped` modifiers dropped.
+    receiver: String,
+}
+
+impl ExtensionBlock {
+    /// A member's signature written as the static method the compiler
+    /// lowers it to: `public void Grow()` in `extension(Widget w)` is
+    /// `public void Grow(this Widget w)`, and a block's type parameters
+    /// join the method's (`T First<T>(this IEnumerable<T> source)`). Step
+    /// 4d of the resolver binds a call on a receiver typed `Widget` to it,
+    /// and the arity rules read the `this` parameter as the receiver.
+    fn method_signature(&self, sig: &str) -> String {
+        let mut depth = 0i32;
+        let Some(open) = sig.char_indices().find_map(|(i, c)| {
+            match c {
+                '<' | '[' => depth += 1,
+                '>' | ']' => depth -= 1,
+                '(' if depth <= 0 => return Some(i),
+                _ => {}
+            }
+            None
+        }) else {
+            return sig.to_string();
+        };
+        let head = sig[..open].trim_end();
+        let rest = &sig[open + 1..];
+        let head = if self.type_params.is_empty() {
+            head.to_string()
+        } else if let Some(h) = head.strip_suffix('>') {
+            format!("{h}, {}>", self.type_params)
+        } else {
+            format!("{head}<{}>", self.type_params)
+        };
+        let sep = if rest.trim_start().starts_with(')') {
+            ""
+        } else {
+            ", "
+        };
+        format!("{head}(this {}{sep}{rest}", self.receiver)
+    }
+}
+
+/// The C# 14 extension blocks of `source`: an `extension` keyword at
+/// member position (after `{`, `}` or `;`), optional type parameters, one
+/// parenthesized receiver, optional `where` clauses and the block's `{`.
+/// The grammar predates them and reads one as a constructor named
+/// `extension` whose body swallows (or spills) the members.
+fn extension_blocks(source: &[u8]) -> Vec<ExtensionBlock> {
+    const KW: &[u8] = b"extension";
+    let mut out = Vec::new();
+    if !source.windows(KW.len()).any(|w| w == KW) {
+        return out;
+    }
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'@';
+    let skip_ws = |mut i: usize| {
+        while i < source.len() && source[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        i
+    };
+    // The index just after the bracket closing the one at `i`.
+    let close = |i: usize, o: u8, c: u8| {
+        let mut depth = 0i32;
+        let mut j = i;
+        while j < source.len() {
+            if source[j] == o {
+                depth += 1;
+            } else if source[j] == c {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j + 1);
+                }
+            } else if matches!(source[j], b'{' | b'}' | b';') {
+                return None;
+            }
+            j += 1;
+        }
+        None
+    };
+    let mut from = 0usize;
+    while let Some(off) = source[from..].windows(KW.len()).position(|w| w == KW) {
+        let at = from + off;
+        from = at + KW.len();
+        if at > 0 && word(source[at - 1]) {
+            continue;
+        }
+        if source.get(at + KW.len()).is_some_and(|&b| word(b)) {
+            continue;
+        }
+        // Member position: the previous non-blank byte ends a member or
+        // opens a body.
+        let prev = source[..at]
+            .iter()
+            .rev()
+            .find(|b| !b.is_ascii_whitespace())
+            .copied();
+        if !matches!(prev, Some(b'{' | b'}' | b';')) {
+            continue;
+        }
+        let mut i = skip_ws(at + KW.len());
+        let mut type_params = String::new();
+        if source.get(i) == Some(&b'<') {
+            let Some(end) = close(i, b'<', b'>') else {
+                continue;
+            };
+            type_params = String::from_utf8_lossy(&source[i + 1..end - 1])
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            i = skip_ws(end);
+        }
+        if source.get(i) != Some(&b'(') {
+            continue;
+        }
+        let Some(params_end) = close(i, b'(', b')') else {
+            continue;
+        };
+        let inner = String::from_utf8_lossy(&source[i + 1..params_end - 1]);
+        let mut receiver = inner.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Attribute sections on the receiver (`[NotNullWhen(true)] T1 t1`).
+        while receiver.starts_with('[') {
+            let mut depth = 0i32;
+            let Some(end) = receiver.char_indices().find_map(|(k, c)| {
+                match c {
+                    '[' => depth += 1,
+                    ']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(k + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            }) else {
+                break;
+            };
+            receiver = receiver[end..].trim_start().to_string();
+        }
+        for m in ["scoped ", "ref readonly ", "ref ", "in ", "readonly "] {
+            if let Some(r) = receiver.strip_prefix(m) {
+                receiver = r.to_string();
+            }
+        }
+        // One receiver parameter: no comma outside its type arguments.
+        let mut angle = 0i32;
+        let several = receiver.chars().any(|c| {
+            match c {
+                '<' | '(' | '[' => angle += 1,
+                '>' | ')' | ']' => angle -= 1,
+                ',' if angle == 0 => return true,
+                _ => {}
+            }
+            false
+        });
+        if receiver.is_empty() || several {
+            continue;
+        }
+        // `where` clauses, then the body.
+        let mut j = skip_ws(params_end);
+        if source[j..].starts_with(b"where") {
+            while j < source.len() && !matches!(source[j], b'{' | b';' | b'}') {
+                j += 1;
+            }
+        }
+        if source.get(j) != Some(&b'{') {
+            continue;
+        }
+        out.push(ExtensionBlock {
+            at,
+            params_end,
+            type_params,
+            receiver,
+        });
+    }
+    out
+}
+
+/// `source` with each extension block's header written as a nested type
+/// the grammar reads (`extension<T>(IEnumerable<T> s)` becomes `class
+/// Ext<T>` and blanks), every byte offset and line unchanged.
+fn rewrite_extension_blocks(source: &[u8], blocks: &[ExtensionBlock]) -> Vec<u8> {
+    let mut out = source.to_vec();
+    for b in blocks {
+        out[b.at..b.at + 9].copy_from_slice(b"class Ext");
+        // The receiver: from its `(` (type parameters hold none) to `)`.
+        let open = source[b.at + 9..b.params_end]
+            .iter()
+            .position(|&c| c == b'(')
+            .map_or(b.params_end, |p| b.at + 9 + p);
+        for c in &mut out[open..b.params_end] {
+            if *c != b'\n' && *c != b'\r' {
+                *c = b' ';
+            }
+        }
+    }
+    out
+}
+
 /// Re-parse a C# file whose tree has errors after blanking its
 /// conditional-compilation directives — first keeping every branch, then,
 /// if that still does not parse, keeping only the first branch of each
@@ -1197,6 +1460,86 @@ mod tests {
             &tree,
             src.as_bytes(),
         )
+    }
+
+    fn extract_parsed(src: &str) -> FileFacts {
+        let mut p = Parser::new();
+        p.set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let path = PathBuf::from("/tmp/__cgg_test__/x.cs");
+        let rewritten = CSharpPlugin.parse_source(&path, src.as_bytes());
+        let tree = p
+            .parse(rewritten.as_deref().unwrap_or(src.as_bytes()), None)
+            .unwrap();
+        CSharpPlugin.extract(
+            &crate::ExtractCtx::plain(),
+            FileId::new(0),
+            &path,
+            &tree,
+            src.as_bytes(),
+        )
+    }
+
+    /// C# 14 extension blocks: each member is an extension method of the
+    /// receiver, named under the static class and written as the static
+    /// method the compiler lowers it to; nothing is a constructor named
+    /// `extension`, and the class keeps its other members.
+    #[test]
+    fn extension_blocks_are_extension_methods() {
+        let src = "namespace N;\n\
+                   public static class Ext\n{\n\
+                   private static readonly int[] _x = [1];\n\
+                   extension(Widget w)\n    {\n\
+                   /// <summary>doc</summary>\n\
+                   public bool IsBig => w.Size > 10;\n\
+                   public void Grow() { w.Resize(2); }\n\
+                   public int Twice(int n) => n * 2;\n    }\n\
+                   extension(Widget)\n    {\n\
+                   public static Widget Make() { return new Widget(); }\n    }\n\
+                   extension<T>([NotNullWhen(true)] IList<T> items) where T : class\n    {\n\
+                   public T First() => items[0];\n\
+                   public U Map<U>(U u) => u;\n    }\n\
+                   public static void Classic(this Widget w) { }\n\
+                   static void Body() { extension(1); }\n}\n";
+        let f = extract_parsed(src);
+        let sig = |n: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.simple_name == n)
+                .map(|d| (d.qualified_name.clone(), d.signature_hint.clone(), d.variant))
+                .unwrap_or_else(|| panic!("{n}: {:?}", f.definitions))
+        };
+        assert!(
+            !f.definitions.iter().any(|d| d.simple_name == "extension"),
+            "{:?}",
+            f.definitions
+        );
+        assert_eq!(sig("Grow").0, "Ext.Grow");
+        assert_eq!(sig("Grow").1, "public void Grow(this Widget w)");
+        assert_eq!(sig("Grow").2, DefVariant::InherentMethod);
+        assert!(sig("Twice").1.starts_with("public int Twice(this Widget w, int n) =>"));
+        assert_eq!(sig("Make").1, "public static Widget Make(this Widget)");
+        assert!(sig("First").1.starts_with("public T First<T>(this IList<T> items) =>"));
+        assert!(
+            sig("Map")
+                .1
+                .starts_with("public U Map<U, T>(this IList<T> items, U u) =>")
+        );
+        assert_eq!(sig("Classic").1, "public static void Classic(this Widget w)");
+        assert_eq!(sig("Body").0, "Ext.Body");
+        assert!(
+            !f.classes.iter().any(|c| c.class_qn.contains("Ext.")),
+            "{:?}",
+            f.classes
+        );
+        // The receiver's members are called through it.
+        assert!(
+            f.references
+                .iter()
+                .any(|r| r.name == "Resize" && r.receiver_hint == "w")
+        );
+        // A call named `extension` in a body is no block.
+        assert!(f.references.iter().any(|r| r.name == "extension"));
     }
 
     #[test]
