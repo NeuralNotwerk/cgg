@@ -2017,6 +2017,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let handoffs = cgg_resolve::handoffs::bind(
             &graph,
             &mut all_facts,
+            &def_ids,
             opts.fanout_cap as usize,
             &components,
         );

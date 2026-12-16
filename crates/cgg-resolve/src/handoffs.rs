@@ -110,6 +110,13 @@ fn fits(form: Form, name: &str, t: &CallableNode) -> bool {
     !ctor || !named_like_class
 }
 
+/// A qualified name with `::`, `\\` and `/` separators read as `.`.
+fn dotted(q: &str) -> String {
+    q.trim_start_matches(['\\', ':'])
+        .replace("::", ".")
+        .replace(['\\', '/'], ".")
+}
+
 /// Whether an import of `f` binds `name` at `site` (the names
 /// [`crate::scope::FileLocals`] reads off an import's alias list).
 fn import_binds(f: &FileFacts, name: &str, site: u32) -> bool {
@@ -148,6 +155,31 @@ fn within(qn: &str, scope: &str) -> bool {
         })
 }
 
+/// A class member: by its kind, or by its container being one of the
+/// file's classes (a Python method the plugin reads as a function); never
+/// a function of a package (a Kotlin top-level function).
+fn is_member(c: &CallableNode, scope_of: &FileScope) -> bool {
+    let Some(k) = container(c) else {
+        return false;
+    };
+    (matches!(
+        c.kind,
+        CallableKind::Method
+            | CallableKind::Constructor
+            | CallableKind::Destructor
+            | CallableKind::Property
+    ) || scope_of.classes.contains(k))
+        && !scope_of.packages.iter().any(|p| p == k)
+}
+
+/// A container's last segment: the class name a qualified container
+/// (`pkg.Outer.Inner`, `ns::T`) ends with.
+fn last_segment(q: &str) -> &str {
+    q.rsplit(['.', ':', '/', '#', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(q)
+}
+
 /// Whether a bare name at `site` of this file can name `t`, one of the
 /// file's callables, by the language's scoping: a member only from inside
 /// its own class, and only where class bodies are scopes; anything else
@@ -156,6 +188,7 @@ fn within(qn: &str, scope: &str) -> bool {
 fn visible_bare(
     t: &CallableNode,
     site: u32,
+    class: Option<&str>,
     own: &[&CallableNode],
     scope_of: &FileScope,
 ) -> bool {
@@ -166,19 +199,10 @@ fn visible_bare(
         .iter()
         .filter(|c| c.start_byte <= site && site < c.end_byte)
         .collect();
-    // A member: by its kind, or by its container being one of the file's
-    // classes (a Python method the plugin reads as a function).
-    let member = (matches!(
-        t.kind,
-        CallableKind::Method
-            | CallableKind::Constructor
-            | CallableKind::Destructor
-            | CallableKind::Property
-    ) || scope_of.classes.contains(scope))
-        && !scope_of.packages.iter().any(|p| p == scope);
-    if member {
+    if is_member(t, scope_of) {
         return CLASS_SCOPE_LANGS.contains(&t.language.as_str())
-            && enclosing.iter().any(|e| within(&e.qualified_name, scope));
+            && (enclosing.iter().any(|e| within(&e.qualified_name, scope))
+                || (enclosing.is_empty() && class == Some(last_segment(scope))));
     }
     if enclosing.is_empty() {
         return !own.iter().any(|c| {
@@ -254,8 +278,11 @@ fn record(
         site_byte: byte,
         // A constructor reference reads as the construction it stands
         // for (`new T()`, Kotlin `T()`), which the resolver binds to the
-        // constructor; every other record as a value.
-        value_ref: form != Form::New,
+        // constructor, and a member through the object itself as the call
+        // `this.m()`, which reaches an inherited member through the base
+        // chain (as a value it is never certain); every other record as a
+        // value.
+        value_ref: !matches!(form, Form::New | Form::Own),
         ..Default::default()
     }
 }
@@ -264,6 +291,7 @@ fn record(
 pub fn bind(
     graph: &Graph,
     facts: &mut [FileFacts],
+    def_ids: &crate::intra_file::DefIdMap,
     fanout_cap: usize,
     components: &crate::components::ComponentRoots,
 ) -> HandoffBindings {
@@ -280,6 +308,9 @@ pub fn bind(
     // Each file's records stand in for its references while this runs.
     let mut saved: Vec<Vec<RefRecord>> = Vec::with_capacity(facts.len());
     let mut forms: HashMap<(FileId, u32), Form> = HashMap::new();
+    // The class whose body holds a bare or own-member hand-off, by the
+    // tree (`ExternalUse::alias`), for a site outside every callable.
+    let mut class_of: HashMap<(FileId, u32), String> = HashMap::new();
     for f in facts.iter_mut() {
         let lang = f.language.clone();
         let mut synth: Vec<RefRecord> = Vec::new();
@@ -297,6 +328,9 @@ pub fn bind(
             };
             if forms.insert((f.file, u.site_byte), form).is_some() {
                 continue;
+            }
+            if matches!(form, Form::Bare | Form::Own) && !u.alias.is_empty() {
+                class_of.insert((f.file, u.site_byte), u.alias.clone());
             }
             synth.push(record(
                 &lang,
@@ -355,6 +389,11 @@ pub fn bind(
     for f in facts.iter() {
         let own = by_file.get(&f.file).map(Vec::as_slice).unwrap_or(&[]);
         let scope_of = scopes.get(&f.file).unwrap_or(&no_scope);
+        let locals = f
+            .references
+            .iter()
+            .any(|r| forms.get(&(f.file, r.site_byte)) == Some(&Form::Path))
+            .then(|| crate::scope::FileLocals::build(f));
         for r in &f.references {
             let Some(&form) = forms.get(&(f.file, r.site_byte)) else {
                 continue;
@@ -363,19 +402,33 @@ pub fn bind(
                 own.iter().filter(|c| fits(form, &r.name, c)).collect();
             match form {
                 Form::Own => {
-                    // The classes whose bodies hold the site.
-                    let owners: HashSet<&str> = own
+                    // The classes whose bodies hold the site: those of the
+                    // members enclosing it, or, outside every callable (a
+                    // field initializer), the class its members surround
+                    // it with.
+                    let enclosing: Vec<_> = own
                         .iter()
                         .filter(|c| {
                             c.start_byte <= r.site_byte && r.site_byte < c.end_byte
                         })
-                        .filter_map(|c| crate::names::owner_from_qn(&c.qualified_name))
                         .collect();
+                    let classes: HashSet<&str> = enclosing
+                        .iter()
+                        .filter(|e| is_member(e, scope_of))
+                        .filter_map(|e| container(e))
+                        .collect();
+                    let class = enclosing
+                        .is_empty()
+                        .then(|| class_of.get(&(f.file, r.site_byte)))
+                        .flatten();
                     let hits: Vec<_> = named
                         .iter()
                         .filter(|c| {
-                            crate::names::owner_from_qn(&c.qualified_name)
-                                .is_some_and(|o| owners.contains(o))
+                            is_member(c, scope_of)
+                                && container(c).is_some_and(|k| {
+                                    classes.contains(k)
+                                        || class.is_some_and(|n| last_segment(k) == n)
+                                })
                         })
                         .collect();
                     match hits.as_slice() {
@@ -398,7 +451,15 @@ pub fn bind(
                         .iter()
                         .filter(|c| {
                             form == Form::New
-                                || visible_bare(c, r.site_byte, own, scope_of)
+                                || visible_bare(
+                                    c,
+                                    r.site_byte,
+                                    class_of
+                                        .get(&(f.file, r.site_byte))
+                                        .map(String::as_str),
+                                    own,
+                                    scope_of,
+                                )
                         })
                         .collect();
                     match seen.as_slice() {
@@ -412,7 +473,39 @@ pub fn bind(
                     }
                 }
                 Form::Path => {
-                    cross.insert((f.file, r.site_byte));
+                    // Through a type this file declares (`T::m` in a
+                    // static field of `T`, where no callable holds the
+                    // site for the resolver to read from): that type's
+                    // one member of the name. A qualifier an import or a
+                    // local binds is not the file's type.
+                    let q = dotted(&r.receiver_hint);
+                    let head = q.split('.').next().unwrap_or("");
+                    let bound_head = import_binds(f, head, r.site_byte)
+                        || locals.as_ref().is_some_and(|l| l.binds(head, r.site_byte));
+                    // A Go qualifier is a package, never the file's own.
+                    let hits: Vec<_> = if bound_head || q.is_empty() || f.language == "go"
+                    {
+                        Vec::new()
+                    } else {
+                        named
+                            .iter()
+                            .filter(|c| {
+                                container(c).is_some_and(|k| {
+                                    let k = dotted(k);
+                                    k == q || k.ends_with(&format!(".{q}"))
+                                })
+                            })
+                            .collect()
+                    };
+                    match hits.as_slice() {
+                        [one] => {
+                            out.by_site.insert((f.file, r.site_byte), one.id);
+                        }
+                        [] => {
+                            cross.insert((f.file, r.site_byte));
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -518,11 +611,50 @@ pub fn bind(
                 }
             }
         }
+        // A member of the object itself that its own class does not
+        // declare (inherited): the intra-file link first, as for the call
+        // `self.m()`, which follows a base declared in the same file.
+        for f in facts.iter_mut() {
+            let file = f.file;
+            let own_sites: Vec<RefRecord> = f
+                .references
+                .iter()
+                .filter(|r| {
+                    forms.get(&(file, r.site_byte)) == Some(&Form::Own)
+                        && cross.contains(&(file, r.site_byte))
+                        && !decided.contains(&(file, r.site_byte))
+                })
+                .cloned()
+                .collect();
+            if own_sites.is_empty() {
+                continue;
+            }
+            let all = std::mem::replace(&mut f.references, own_sites);
+            let link = crate::intra_file::link_file_with_cap(f, def_ids, fanout_cap);
+            f.references = all;
+            let mut at: HashMap<u32, (HashSet<CallableId>, bool)> = HashMap::new();
+            for e in &link.edges {
+                let slot = at
+                    .entry(e.site_byte)
+                    .or_insert_with(|| (HashSet::new(), true));
+                slot.0.insert(e.dst);
+                slot.1 &= e.confidence == Confidence::High;
+            }
+            for (byte, (dsts, certain)) in at {
+                decided.insert((file, byte));
+                if let (true, [dst]) =
+                    (certain, dsts.iter().collect::<Vec<_>>().as_slice())
+                    && let Some(r) = f.references.iter().find(|r| r.site_byte == byte)
+                    && fits_at(&(file, byte), &r.name, dst)
+                {
+                    out.by_site.insert((file, byte), **dst);
+                }
+            }
+        }
         // Every other site — other languages, a member of the object
-        // itself (inherited, through the base chain), a name no module
-        // binding covers: the cross-file resolver over these records
-        // alone, keeping a site it binds to exactly one callable with
-        // certainty.
+        // itself inherited from another file, a name no module binding
+        // covers: the cross-file resolver over these records alone,
+        // keeping a site it binds to exactly one callable with certainty.
         let mut any = false;
         for f in facts.iter_mut() {
             let file = f.file;
@@ -580,7 +712,8 @@ pub fn bind(
                 {
                     let own = by_file.get(&site.0).map(Vec::as_slice).unwrap_or(&[]);
                     let scope_of = scopes.get(&site.0).unwrap_or(&no_scope);
-                    if !visible_bare(t, site.1, own, scope_of) {
+                    let class = class_of.get(&site).map(String::as_str);
+                    if !visible_bare(t, site.1, class, own, scope_of) {
                         continue;
                     }
                 }

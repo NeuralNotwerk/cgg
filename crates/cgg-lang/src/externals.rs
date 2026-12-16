@@ -578,6 +578,13 @@ fn callback_args(
         return;
     };
     let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
+    // C# `nameof(M)` is an operator that yields the name as a string: it
+    // hands nothing over.
+    if language == "csharp"
+        && call.child_by_field_name("function").map(text) == Some("nameof")
+    {
+        return;
+    }
     // A PHP string names a function only where the callee takes a
     // callable (`array_map('f', $xs)`); elsewhere it is data
     // (`array_column($rows, 'name')`, `relationLoaded('x')`).
@@ -674,10 +681,14 @@ fn callback_args(
     if symbol.is_empty() || passed.iter().any(|(p, _)| p.name == symbol) {
         return;
     }
+    // A bare name or `this.m` in a class body outside every member (a
+    // field initializer) names the class the tree puts it in; the record
+    // carries that class's name where the qualifier would go.
+    let class = enclosing_class(call, src).unwrap_or("");
     for (p, byte) in passed {
         let (form, alias) = match p.through {
-            Through::Bare => (HANDOFF_BARE, ""),
-            Through::Own => (HANDOFF_OWN, ""),
+            Through::Bare => (HANDOFF_BARE, class),
+            Through::Own => (HANDOFF_OWN, class),
             Through::Path(q) => (HANDOFF_PATH, q),
             Through::New => (HANDOFF_NEW, ""),
         };
@@ -691,6 +702,45 @@ fn callback_args(
             site_byte: byte,
         });
     }
+}
+
+/// The name of the class, struct or object whose body holds `n`, nearest
+/// first; `None` inside an anonymous class body (`this` is that class) or
+/// where no named type encloses it.
+fn enclosing_class<'a>(n: Node, src: &'a [u8]) -> Option<&'a str> {
+    let mut cur = n.parent();
+    while let Some(p) = cur {
+        match p.kind() {
+            "class_declaration"
+            | "class_definition"
+            | "class"
+            | "abstract_class_declaration"
+            | "class_specifier"
+            | "struct_specifier"
+            | "struct_declaration"
+            | "record_declaration"
+            | "enum_declaration"
+            | "interface_declaration"
+            | "object_declaration"
+            | "object_definition"
+            | "trait_definition"
+            | "mixin_declaration" => {
+                let name = p.child_by_field_name("name").or_else(|| {
+                    let mut c = p.walk();
+                    p.named_children(&mut c).find(|k| {
+                        matches!(k.kind(), "type_identifier" | "simple_identifier")
+                    })
+                })?;
+                return std::str::from_utf8(&src[name.byte_range()]).ok();
+            }
+            // Java/C# `new T() { … }`, Kotlin `object : T { … }`.
+            "object_creation_expression"
+            | "anonymous_object_creation_expression"
+            | "object_literal" => return None,
+            _ => cur = p.parent(),
+        }
+    }
+    None
 }
 
 /// Whether a bare argument name is data the tree itself shows, where
