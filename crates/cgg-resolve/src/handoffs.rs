@@ -76,6 +76,8 @@ impl FileScope {
 /// Python `@property`), which is not handing the callable over.
 fn is_property(c: &CallableNode) -> bool {
     c.kind == CallableKind::Property
+        || accessor_signature(c)
+        || reads_without_arguments(c)
         || (c.language == "python"
             && c.attributes.iter().any(|a| {
                 let a = a.trim_start_matches('@');
@@ -87,6 +89,68 @@ fn is_property(c: &CallableNode) -> bool {
             }))
 }
 
+/// A getter or setter declared with the accessor keyword before its name
+/// (Dart `T get x`, JS/TS `get x()`, Groovy and Kotlin alike): naming it
+/// reads its value.
+fn accessor_signature(c: &CallableNode) -> bool {
+    let mut prev = "";
+    for word in c
+        .signature_hint
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+        .filter(|w| !w.is_empty())
+    {
+        if word == c.simple_name {
+            return matches!(prev, "get" | "set");
+        }
+        prev = word;
+    }
+    false
+}
+
+/// A Scala method with no parameter list (`def size: Int`): named, it is
+/// called (`this.toArray`, `tabulate(size)`), never handed over. One with
+/// an empty list (`def run(): Unit`) is eta-expanded where a function is
+/// expected, so it stays.
+fn reads_without_arguments(c: &CallableNode) -> bool {
+    if c.language != "scala" {
+        return false;
+    }
+    let sig = c.signature_hint.as_str();
+    let Some(at) = sig
+        .match_indices(c.simple_name.as_str())
+        .map(|(i, _)| i + c.simple_name.len())
+        .find(|&end| {
+            !sig[end..]
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+        })
+    else {
+        return false;
+    };
+    let mut rest = sig[at..].trim_start();
+    // Type parameters: `def f[T](x: T)`.
+    if rest.starts_with('[') {
+        let mut depth = 0usize;
+        let mut end = rest.len();
+        for (i, ch) in rest.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = i + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = rest[end..].trim_start();
+    }
+    !rest.starts_with('(')
+}
+
 /// Whether a hand-off written as `form` naming `name` can be `t`: never a
 /// property; a constructor only through a constructor reference, or
 /// where the constructor has a name of its own (`X.__init__`) — a class
@@ -94,6 +158,12 @@ fn is_property(c: &CallableNode) -> bool {
 /// A method named like its class is a constructor (Dart's `W::W`).
 fn fits(form: Form, name: &str, t: &CallableNode) -> bool {
     if t.simple_name != name || is_property(t) {
+        return false;
+    }
+    // A misparse naming a function after a C type (`void`).
+    if matches!(t.language.as_str(), "c" | "cpp" | "objc")
+        && cgg_core::stdlib::C_TYPE_NAMES.contains(&name)
+    {
         return false;
     }
     let named_like_class = container(t)
@@ -192,25 +262,39 @@ fn visible_bare(
     own: &[&CallableNode],
     scope_of: &FileScope,
 ) -> bool {
-    let Some(scope) = container(t) else {
-        return false;
-    };
     let enclosing: Vec<&&CallableNode> = own
         .iter()
         .filter(|c| c.start_byte <= site && site < c.end_byte)
         .collect();
+    let nested = || {
+        own.iter().any(|c| {
+            c.id != t.id
+                && c.start_byte <= t.start_byte
+                && t.end_byte <= c.end_byte
+                && (c.start_byte, c.end_byte) != (t.start_byte, t.end_byte)
+        })
+    };
+    let Some(scope) = container(t) else {
+        // A callable named by itself alone: from a top-level site, when no
+        // other callable holds it and it is no member of a class the
+        // qualified name leaves out (a JS anonymous class's method).
+        return enclosing.is_empty()
+            && !matches!(
+                t.kind,
+                CallableKind::Method
+                    | CallableKind::Constructor
+                    | CallableKind::Destructor
+                    | CallableKind::Property
+            )
+            && !nested();
+    };
     if is_member(t, scope_of) {
         return CLASS_SCOPE_LANGS.contains(&t.language.as_str())
             && (enclosing.iter().any(|e| within(&e.qualified_name, scope))
                 || (enclosing.is_empty() && class == Some(last_segment(scope))));
     }
     if enclosing.is_empty() {
-        return !own.iter().any(|c| {
-            c.id != t.id
-                && c.start_byte <= t.start_byte
-                && t.end_byte <= c.end_byte
-                && (c.start_byte, c.end_byte) != (t.start_byte, t.end_byte)
-        });
+        return !nested();
     }
     enclosing.iter().any(|e| within(&e.qualified_name, scope))
 }
@@ -726,4 +810,100 @@ pub fn bind(
         f.references = refs;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn callable(lang: &str, qn: &str, kind: CallableKind, sig: &str) -> CallableNode {
+        CallableNode {
+            qualified_name: qn.to_string(),
+            simple_name: last_segment(qn).to_string(),
+            kind,
+            language: lang.to_string(),
+            signature_hint: sig.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn accessors_are_read_never_handed_over() {
+        let getter = callable(
+            "dart",
+            "Rec::last",
+            CallableKind::Method,
+            "static bool get last => true;",
+        );
+        let method = callable(
+            "dart",
+            "Rec::flag",
+            CallableKind::Method,
+            "static bool flag() => true;",
+        );
+        let js = callable(
+            "javascript",
+            "Page.title",
+            CallableKind::Method,
+            "get title()",
+        );
+        let named_get =
+            callable("javascript", "Store.get", CallableKind::Method, "get(key)");
+        assert!(!fits(Form::Path, "last", &getter));
+        assert!(fits(Form::Path, "flag", &method));
+        assert!(!fits(Form::Own, "title", &js));
+        assert!(fits(Form::Own, "get", &named_get));
+    }
+
+    #[test]
+    fn a_scala_method_without_a_parameter_list_is_called() {
+        let total = callable(
+            "scala",
+            "A::total",
+            CallableKind::Function,
+            "def total: Int = 1",
+        );
+        let typed = callable(
+            "scala",
+            "A::first",
+            CallableKind::Function,
+            "def first[T]: T",
+        );
+        let run = callable(
+            "scala",
+            "A::run",
+            CallableKind::Function,
+            "def run(): Unit = ()",
+        );
+        let with_args = callable(
+            "scala",
+            "A::map",
+            CallableKind::Function,
+            "def map[T](f: T => T)",
+        );
+        assert!(!fits(Form::Own, "total", &total));
+        assert!(!fits(Form::Own, "first", &typed));
+        assert!(fits(Form::Own, "run", &run));
+        assert!(fits(Form::Own, "map", &with_args));
+    }
+
+    #[test]
+    fn constructors_only_through_constructor_references() {
+        let ctor = callable("java", "demo.W.W", CallableKind::Constructor, "public W()");
+        let dart_ctor = callable("dart", "Box::Box", CallableKind::Method, "Box()");
+        let init = callable(
+            "python",
+            "m.W.__init__",
+            CallableKind::Method,
+            "def __init__(self)",
+        );
+        assert!(fits(Form::New, "W", &ctor));
+        assert!(!fits(Form::Bare, "W", &ctor));
+        assert!(fits(Form::New, "Box", &dart_ctor));
+        assert!(!fits(Form::Path, "Box", &dart_ctor));
+        assert!(fits(Form::Path, "__init__", &init));
+        // A misparse naming a function after a C type.
+        let void = callable("c", "void", CallableKind::Function, "void");
+        assert!(!fits(Form::Bare, "void", &void));
+    }
 }
