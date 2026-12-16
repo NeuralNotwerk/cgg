@@ -5425,7 +5425,12 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["HandleFunc", "Handle"],
+        // `http.HandlerFunc(f)` makes `f` a `Handler` the server calls on
+        // every request (middleware returns one wrapping the next handler;
+        // tests hand one to `httptest.NewServer`). Other routers' own
+        // `HandlerFunc` verbs (httprouter's `r.HandlerFunc(method, path,
+        // h)`, `micro.HandlerFunc`) stay theirs: the receiver is named.
+        registrars: &["HandleFunc", "Handle", "http.HandlerFunc"],
         // Go interfaces are structural: nothing in the source says
         // `Handler implements http.Handler`, so there is no base type to
         // match on and the method name is the only available signal.
@@ -16725,7 +16730,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "Go's func values and implicit interfaces hide callers cgg cannot recover. A func literal handed to a route registrar (`r.GET(\"/x\", func(c) { … })`) gets a `handler_at_<line>` node, but any other is not extracted as a callable, so the bodies of `go func(){ … }()`, `defer func(){ … }()`, `sync.Once.Do(func(){ … })`, `sort.Slice(x, func(i, j int) bool { … })`, `http.HandlerFunc(func(w, r){ … })` and `errgroup.Go(func() error { … })` have no node in the graph at all. A func value stored in a struct field, map or slice is invoked through the variable, never through the name. And nothing in Go source declares that a type implements an interface, so Read / Write / Close / Error / String / Len / Less / Swap / ServeHTTP / Scan / Value implementations are called by the standard library with no textual call site — cgg's rules cover only ServeHTTP (net/http) and the encoding Marshal/Unmarshal family, because the remaining names are too common to match safely. Scan the file for `func(` in argument position, and for method sets matching an interface the type is passed to, and treat those bodies as roots.",
+        gap: "Go's func values and implicit interfaces hide callers cgg cannot recover. A func literal handed to a route registrar (`r.GET(\"/x\", func(c) { … })`) gets a `handler_at_<line>` node, but any other is not extracted as a callable, so the bodies of `go func(){ … }()`, `defer func(){ … }()`, `sync.Once.Do(func(){ … })`, `sort.Slice(x, func(i, j int) bool { … })` and `errgroup.Go(func() error { … })` have no node in the graph at all. A func value stored in a struct field, map or slice is invoked through the variable, never through the name. And nothing in Go source declares that a type implements an interface, so Read / Write / Close / Error / String / Len / Less / Swap / ServeHTTP / Scan / Value implementations are called by the standard library with no textual call site — cgg's rules cover only ServeHTTP (net/http) and the encoding Marshal/Unmarshal family, because the remaining names are too common to match safely. Scan the file for `func(` in argument position, and for method sets matching an interface the type is passed to, and treat those bodies as roots.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -28448,6 +28453,50 @@ pub fn foreign_routes(id: &str, language: &str) -> &'static [&'static str] {
             "pipe",
             "unpipe",
         ],
+        _ => &[],
+    }
+}
+
+/// How far a rule's receiver-qualified registrar verbs reach past the
+/// libraries its `detect` prefixes name, when the receiver's head is bound
+/// to an import of another library (`atexit.register`, `needle.get`,
+/// `slog.Any`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignReceivers {
+    /// Not the rule's registration: the verb belongs to that library.
+    Refused,
+    /// An object another library exports still counts (a name imported
+    /// from it, or a call's result), while that library's own module
+    /// functions do not.
+    Objects,
+    /// Every receiver counts: the verb is a protocol any library's objects
+    /// implement, so where the receiver came from decides nothing.
+    Any,
+}
+
+/// The [`ForeignReceivers`] reach of a rule. Node's `EventEmitter` is
+/// subscribed the same way on a worker port, a stream, a file watcher, an
+/// updater or the `process` module itself; a third-party Django app's
+/// signals are `django.dispatch.Signal`s, though another library's module
+/// function named `connect` (`websockets.connect(url)`) is not one.
+pub fn foreign_receivers(id: &str, language: &str) -> ForeignReceivers {
+    match (id, language) {
+        ("node-event-emitter", "javascript" | "typescript") => ForeignReceivers::Any,
+        ("django-hooks", "python") => ForeignReceivers::Objects,
+        _ => ForeignReceivers::Refused,
+    }
+}
+
+/// Registrar verbs that hand over a class under a URL prefix written
+/// first: Django REST framework's `router.register(prefix, ViewSet)`,
+/// whose router serves the class's action methods. Such a call counts only
+/// when it names a prefix and only for a class whose entry methods the
+/// rule lists, never for a function: `admin.site.register(Model,
+/// ModelAdmin)`, `checks.register(f)`, `atexit.register(f)` and a plugin
+/// registry's `register(f)` name no URL and serve no request.
+pub fn registrar_verbs_take_types(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("django", "python") => &["register"],
         _ => &[],
     }
 }

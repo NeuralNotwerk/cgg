@@ -568,6 +568,66 @@ const CASES: &[Case] = &[
         present: &["tool::eino::"],
         absent: &[],
     },
+    // `http.HandleFunc` in a file that imports chi is net/http's own
+    // registration: chi's rule does not take a call written through the
+    // `net/http` import.
+    Case {
+        name: "chi-beside-net-http/go",
+        files: &[(
+            "main.go",
+            "package main
+import (
+	\"net/http\"
+	\"github.com/go-chi/chi/v5\"
+)
+func root(w http.ResponseWriter, r *http.Request) {}
+func health(w http.ResponseWriter, r *http.Request) {}
+func main() {
+	r := chi.NewRouter()
+	r.Get(\"/\", root)
+	http.HandleFunc(\"/health\", health)
+	http.ListenAndServe(\":3000\", r)
+}
+",
+        )],
+        coverage: "chi (network, 1 entry)",
+        present: &["chi::get('/')", "net-http::handlefunc('/health')"],
+        absent: &["chi::handlefunc"],
+    },
+    // `http.HandlerFunc(f)` makes `f` a handler net/http serves; another
+    // router's own `HandlerFunc` verb stays that router's, and theirs
+    // never takes the `net/http` conversion.
+    Case {
+        name: "net-http-handlerfunc/go",
+        files: &[(
+            "m.go",
+            "package m
+import (
+	\"net/http\"
+	\"net/http/httptest\"
+	\"github.com/julienschmidt/httprouter\"
+)
+func logged(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+	})
+}
+func named(w http.ResponseWriter, r *http.Request) {}
+func setup() *httptest.Server {
+	router := httprouter.New()
+	router.HandlerFunc(\"GET\", \"/x\", named)
+	return httptest.NewServer(http.HandlerFunc(named))
+}
+",
+        )],
+        coverage: "net-http (network, 2 entries)",
+        present: &[
+            "net-http::m.handler_at_8",
+            "net-http::m.named",
+            "httprouter::handlerfunc('/x')",
+        ],
+        absent: &["httprouter::m.handler_at_8", "httprouter::m.named"],
+    },
 ];
 
 #[test]
