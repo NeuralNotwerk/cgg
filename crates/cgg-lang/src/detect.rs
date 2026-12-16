@@ -394,8 +394,18 @@ fn header_verdict(path: &Path) -> DetectResult {
     const CPP_EXTS: &[&str] = &[
         ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".C", ".cu", ".cuh", ".hip",
     ];
-    if let (Some(stem), Some(dir)) = (path.file_stem(), path.parent())
-        && let Ok(entries) = fs::read_dir(dir)
+    // A file at the top of a root given as `.` has the empty parent,
+    // which names no directory to read: it is the working directory.
+    if let (Some(stem), Some(dir)) = (
+        path.file_stem(),
+        path.parent().map(|d| {
+            if d.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                d
+            }
+        }),
+    ) && let Ok(entries) = fs::read_dir(dir)
     {
         for e in entries.flatten() {
             let p = e.path();

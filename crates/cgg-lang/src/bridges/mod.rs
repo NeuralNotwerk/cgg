@@ -70,7 +70,9 @@ pub fn collect(language: &str, src: &[u8], facts: &mut FileFacts) {
         gpu::collect(&src, &mut out);
     }
     if shaders::applies(language, text) {
-        let path = facts.path.to_string_lossy().replace('\\', "/");
+        // Inside the tree: a directory the tree sits in must not complete
+        // a loader's path.
+        let path = facts.path_in_tree().replace('\\', "/");
         shaders::collect(language, &path, &src, &mut out);
     }
     facts.view_refs.extend(out);

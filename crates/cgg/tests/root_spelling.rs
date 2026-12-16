@@ -214,3 +214,218 @@ fn the_directories_above_the_root_do_not_change_the_graph() {
         "a tree under `repos/` resolved differently from one under `plain/`"
     );
 }
+
+/// Every string in `v` with `prefix` removed wherever it occurs (paths in
+/// the dead-code report sit inside `detail` text too).
+fn strip_everywhere(v: &mut serde_json::Value, prefix: &str) {
+    match v {
+        serde_json::Value::String(s) if !prefix.is_empty() => {
+            *s = s.replace(prefix, "");
+        }
+        serde_json::Value::Object(m) => {
+            m.values_mut().for_each(|x| strip_everywhere(x, prefix))
+        }
+        serde_json::Value::Array(a) => {
+            a.iter_mut().for_each(|x| strip_everywhere(x, prefix))
+        }
+        _ => {}
+    }
+}
+
+/// The dead-code report's findings and roots, paths stripped of `prefix`.
+fn dead_code(cwd: &Path, root: &str, prefix: &str) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_cgg"))
+        .current_dir(cwd)
+        .args([
+            root,
+            "--dead-code",
+            "--no-graph",
+            "--dead-code-format",
+            "json",
+            "--dead-code-confidence",
+            "low",
+            "--quiet",
+        ])
+        .output()
+        .expect("cgg runs");
+    assert!(out.status.success(), "cgg {root}: {out:?}");
+    let d: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json report");
+    let mut v = serde_json::json!({ "findings": d["findings"], "roots": d["roots"] });
+    strip_everywhere(&mut v, prefix);
+    v
+}
+
+/// A tree that sits in a directory named like a test directory is not
+/// test code. Test files were classified on the path as walked, so
+/// `cgg test/proj` (or its absolute path) made every file of the tree
+/// test code — `test_role: directory`, harness verbs (`describe`, `it`)
+/// admitted as registrars in production files, every finding hidden from
+/// the dead-code report — while `cd test/proj && cgg .` made none.
+#[test]
+fn a_test_directory_above_the_root_is_not_the_trees() {
+    let td = tempfile::tempdir().unwrap();
+    let base = td.path();
+    let proj = base.join("test").join("proj");
+    write(
+        &proj,
+        "app/service.py",
+        "def used():\n    return helper()\n\n\ndef helper():\n    return 1\n\n\ndef unused():\n    return 2\n",
+    );
+    write(
+        &proj,
+        "tests/test_service.py",
+        "from app.service import used\n\n\ndef test_used():\n    assert used() == 1\n",
+    );
+    // Harness verbs in a production file mint nothing.
+    write(
+        &proj,
+        "app/widget.js",
+        "export function setup() {}\ndescribe(\"x\", () => { it(\"y\", () => { setup(); }); });\n",
+    );
+    // A real test-support file of the tree keeps its role.
+    write(
+        &proj,
+        "app/__mocks__/widget.js",
+        "export function setup() {}\n",
+    );
+    let abs = cgg_walk::portable_path(&base.canonicalize().unwrap())
+        .to_string_lossy()
+        .into_owned();
+    let abs_proj = format!("{abs}/test/proj");
+    let abs_prefix = format!("{abs_proj}/");
+
+    let reference = graph(&proj, ".", "");
+    let roles: Vec<(String, serde_json::Value)> = reference["files"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|f| {
+            (
+                f["path"].as_str().unwrap().to_string(),
+                f["test_role"].clone(),
+            )
+        })
+        .collect();
+    for (path, role) in &roles {
+        let want_test = path.starts_with("tests/") || path.contains("__mocks__");
+        assert_eq!(
+            !role.is_null(),
+            want_test,
+            "{path}: test_role {role} (every role: {roles:?})"
+        );
+    }
+    let dead_reference = dead_code(&proj, ".", "");
+    assert!(
+        dead_reference["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["qualified_name"] == "service.unused"),
+        "the production tree's dead function is reported: {dead_reference}"
+    );
+
+    for (cwd, root, prefix) in [
+        (base.to_path_buf(), "test/proj", "test/proj/"),
+        (base.to_path_buf(), "./test/proj", "test/proj/"),
+        (base.to_path_buf(), "test/proj/", "test/proj/"),
+        (base.join("test"), "proj", "proj/"),
+        (base.join("test"), "../test/proj", "../test/proj/"),
+        (base.to_path_buf(), abs_proj.as_str(), abs_prefix.as_str()),
+    ] {
+        assert_eq!(
+            graph(&cwd, root, prefix),
+            reference,
+            "root {root:?} (from {cwd:?}) gave a different graph than `.`"
+        );
+        assert_eq!(
+            dead_code(&cwd, root, prefix),
+            dead_reference,
+            "root {root:?} (from {cwd:?}) gave a different dead-code report than `.`"
+        );
+    }
+}
+
+/// File discovery does not depend on the root's spelling either: a tree
+/// under a directory the deny list names (a scratch tree under some
+/// `target/`, a checkout under `~/build/`) and below an ignore file that
+/// covers that directory is walked the same from every spelling.
+#[test]
+fn discovery_does_not_depend_on_the_roots_spelling() {
+    let td = tempfile::tempdir().unwrap();
+    let base = td.path();
+    std::fs::create_dir_all(base.join(".git")).unwrap();
+    write(
+        base,
+        ".gitignore",
+        "target/\n*.gen.py\n/target/scratch/proj/out/\n",
+    );
+    let proj = base.join("target").join("scratch").join("proj");
+    write(&proj, "a.py", "def a():\n    b()\n\n\ndef b():\n    pass\n");
+    write(&proj, "skip.gen.py", "def g():\n    pass\n");
+    write(&proj, "out/o.py", "def o():\n    pass\n");
+    write(&proj, "build/x.py", "def x():\n    pass\n");
+    write(&proj, "ign.py", "def i():\n    pass\n");
+    write(&proj, "keep.py", "def k():\n    pass\n");
+    write(base, "ci/cgg.ignore", "/ign.py\n");
+    let abs = cgg_walk::portable_path(&base.canonicalize().unwrap())
+        .to_string_lossy()
+        .into_owned();
+    let abs_proj = format!("{abs}/target/scratch/proj");
+    let abs_prefix = format!("{abs_proj}/");
+    let abs_ignore = format!("{abs}/ci/cgg.ignore");
+
+    let files = |cwd: &Path, root: &str, prefix: &str, ignore: &str| -> Vec<String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_cgg"))
+            .current_dir(cwd)
+            .args([root, "-t", "json", "--quiet", "--ignore-file", ignore])
+            .output()
+            .expect("cgg runs");
+        assert!(out.status.success(), "cgg {root}: {out:?}");
+        let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let mut v: Vec<String> = g["files"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|f| f["path"].as_str())
+            .filter(|p| !p.starts_with('<'))
+            .map(|p| p.strip_prefix(prefix).unwrap_or(p).to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    let want = ["a.py", "keep.py"];
+    for (cwd, root, prefix, ignore) in [
+        (proj.clone(), ".", "", abs_ignore.as_str()),
+        (proj.clone(), ".", "", "../../../ci/cgg.ignore"),
+        (
+            base.to_path_buf(),
+            "target/scratch/proj",
+            "target/scratch/proj/",
+            "ci/cgg.ignore",
+        ),
+        (
+            base.join("target"),
+            "scratch/proj",
+            "scratch/proj/",
+            "../ci/cgg.ignore",
+        ),
+        (
+            base.join("ci"),
+            "../target/scratch/proj",
+            "../target/scratch/proj/",
+            "cgg.ignore",
+        ),
+        (
+            base.to_path_buf(),
+            abs_proj.as_str(),
+            abs_prefix.as_str(),
+            abs_ignore.as_str(),
+        ),
+    ] {
+        assert_eq!(
+            files(&cwd, root, prefix, ignore),
+            want,
+            "root {root:?} from {cwd:?} with --ignore-file {ignore:?}"
+        );
+    }
+}

@@ -120,18 +120,21 @@ impl WorkspaceVocab {
         let mut go_modules: HashSet<String> = HashSet::new();
         let mut cs_global: HashSet<String> = HashSet::new();
         let mut js_alias: HashSet<String> = HashSet::new();
+        // Paths inside the tree: a directory the tree merely sits in
+        // (`~/django/proj/`) names no workspace module.
+        let tree =
+            |f: &FileFacts| std::path::PathBuf::from(f.path_in_tree().into_owned());
         let py_package_dirs: HashSet<String> = facts
             .iter()
             .filter(|f| f.language == "python")
             .filter(|f| f.path.file_name().is_some_and(|n| n == "__init__.py"))
-            .filter_map(|f| f.path.parent())
-            .map(|d| normal_components(d).join("/"))
+            .filter_map(|f| tree(f).parent().map(|d| normal_components(d).join("/")))
             .collect();
         for f in facts {
             match f.language.as_str() {
                 "python" => {
-                    path_names(&f.path, &mut v.py_names);
-                    py_module_keys(&f.path, &py_package_dirs, &mut v.py_modules);
+                    path_names(&tree(f), &mut v.py_names);
+                    py_module_keys(&tree(f), &py_package_dirs, &mut v.py_modules);
                 }
                 "rust" => {
                     for imp in f.imports.iter().filter(|i| i.kind == "crate-root") {
@@ -139,7 +142,7 @@ impl WorkspaceVocab {
                     }
                 }
                 "javascript" | "typescript" => {
-                    path_names(&f.path, &mut v.js_names);
+                    path_names(&tree(f), &mut v.js_names);
                     for p in &f.packages {
                         match p.split_once('*') {
                             Some((prefix, _)) => js_alias.insert(prefix.to_string()),
@@ -150,7 +153,7 @@ impl WorkspaceVocab {
                 }
                 "go" => {
                     go_modules.extend(f.packages.iter().cloned());
-                    if let Some(dir) = f.path.parent() {
+                    if let Some(dir) = tree(f).parent() {
                         let segs: Vec<String> = normal_components(dir);
                         for i in 0..segs.len() {
                             v.go_dir_suffixes.insert(segs[i..].join("/"));
@@ -202,7 +205,7 @@ impl WorkspaceVocab {
                 }
                 "ql" => {
                     let mut components: Vec<String> =
-                        normal_components(&f.path).into_iter().collect();
+                        normal_components(&tree(f)).into_iter().collect();
                     if let Some(last) = components.last_mut() {
                         if let Some(stem) = last.strip_suffix(".qll") {
                             *last = stem.to_string();

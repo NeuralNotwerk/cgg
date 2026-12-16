@@ -74,7 +74,10 @@ pub fn entries(
             }
             paths
                 .entry(f.file)
-                .or_insert_with(|| f.path.to_string_lossy().replace('\\', "/"));
+                // Inside the tree: an alias's trailing segments are scored
+                // against the tree's own directories, and a `..` climbs
+                // out of it the same way under every spelling of the root.
+                .or_insert_with(|| f.path_in_tree().replace('\\', "/"));
             let owner = field(&v.detail, "owner").unwrap_or("");
             let path = field(&v.detail, "path").unwrap_or("");
             let o = owners.entry((f.file, owner)).or_default();

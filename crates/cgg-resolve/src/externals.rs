@@ -245,14 +245,17 @@ impl TreeNames {
                 }
                 add(&cap);
             }
-            for c in f.path.parent().into_iter().flat_map(|p| p.components()) {
+            // Inside the tree only: the directories it sits in are not
+            // the tree's names.
+            let tree = std::path::PathBuf::from(f.path_in_tree().into_owned());
+            for c in tree.parent().into_iter().flat_map(|p| p.components()) {
                 if let std::path::Component::Normal(s) = c
                     && let Some(s) = s.to_str()
                 {
                     add(s);
                 }
             }
-            let p = f.path.with_extension("");
+            let p = tree.with_extension("");
             t.paths.push(p.to_string_lossy().replace('\\', "/"));
         }
         t.paths.sort();

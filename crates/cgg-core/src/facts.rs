@@ -644,6 +644,14 @@ pub struct FileFacts {
     /// directories above the root cannot change the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tree_path: String,
+    /// The path below the analysis root, with nothing of the root itself
+    /// (`pkg/mod.py`): what a decision about a file's *role* reads (a
+    /// test, template, helper or route directory), since neither the
+    /// directories a tree sits in nor the name its checkout was given say
+    /// anything about the code. Set by the driver; empty in facts built
+    /// elsewhere, where readers fall back to [`Self::path`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub root_path: String,
     pub language: String,
     pub definitions: Vec<DefRecord>,
     pub references: Vec<RefRecord>,
@@ -1178,6 +1186,24 @@ pub struct MemberPtrTake {
 }
 
 impl FileFacts {
+    /// [`Self::tree_path`], or the path as walked where none was set.
+    pub fn path_in_tree(&self) -> std::borrow::Cow<'_, str> {
+        if self.tree_path.is_empty() {
+            self.path.to_string_lossy()
+        } else {
+            std::borrow::Cow::Borrowed(&self.tree_path)
+        }
+    }
+
+    /// [`Self::root_path`], or the path as walked where none was set.
+    pub fn path_below_root(&self) -> std::borrow::Cow<'_, str> {
+        if self.root_path.is_empty() {
+            self.path.to_string_lossy()
+        } else {
+            std::borrow::Cow::Borrowed(&self.root_path)
+        }
+    }
+
     /// Append the synthetic module-scope definition when the file has
     /// references outside every real definition (top-level statements,
     /// `if __name__ == "__main__"` blocks): a caller of last resort, so
@@ -1266,6 +1292,7 @@ impl FileFacts {
             file,
             path,
             tree_path: String::new(),
+            root_path: String::new(),
             language: language.into(),
             definitions: Vec::new(),
             references: Vec::new(),

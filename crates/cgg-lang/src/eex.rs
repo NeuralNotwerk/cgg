@@ -422,7 +422,7 @@ pub fn settle_views(facts: &mut [&mut cgg_core::FileFacts]) {
     if !facts.iter().any(|f| is_eex(&f.path)) {
         return;
     }
-    let path_str = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let below_root = |f: &cgg_core::FileFacts| f.path_below_root().replace('\\', "/");
     let mut modules: Vec<(String, String)> = Vec::new();
     let mut file_of: std::collections::BTreeMap<String, usize> = Default::default();
     for (i, f) in facts.iter().enumerate() {
@@ -430,7 +430,9 @@ pub fn settle_views(facts: &mut [&mut cgg_core::FileFacts]) {
             continue;
         }
         for imp in f.imports.iter().filter(|r| r.kind == "elixir-module") {
-            modules.push((imp.path.clone(), path_str(&f.path)));
+            // Below the root: a `templates/` directory the tree sits in
+            // is not the tree's.
+            modules.push((imp.path.clone(), below_root(f)));
             file_of.entry(imp.path.clone()).or_insert(i);
         }
     }
@@ -448,7 +450,7 @@ pub fn settle_views(facts: &mut [&mut cgg_core::FileFacts]) {
             continue;
         }
         let mut add: Vec<ImportRecord> = Vec::new();
-        for owner in owner_modules(&path_str(&f.path), &modules) {
+        for owner in owner_modules(&below_root(f), &modules) {
             add.push(ImportRecord {
                 scope: None,
                 kind: "import".into(),

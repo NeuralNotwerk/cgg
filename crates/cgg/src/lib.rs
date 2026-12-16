@@ -417,7 +417,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             let det = detector.detect(&cand.path);
             let jinja = jinja_on
                 && matches!(det.verdict, DetectVerdict::Unknown)
-                && cgg_lang::jinja::is_candidate_path(&cand.path)
+                && cgg_lang::jinja::is_candidate_path(&stable_ids::root_relative(
+                    &cand.path, &id_roots,
+                ))
                 && {
                     use std::io::Read;
                     let mut head = Vec::new();
@@ -593,7 +595,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             .for_lombok(lombok.as_ref())
                             .for_language(lang)
                             .for_test_file(
-                                cgg_core::classify_test_file(&cand.path, lang).is_some(),
+                                cgg_core::classify_test_file(
+                                    &stable_ids::root_relative(&cand.path, &id_roots),
+                                    lang,
+                                )
+                                .is_some(),
                             )
                             .for_template(
                                 cgg_lang::jsp::is_jsp(&cand.path)
@@ -610,6 +616,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             &out.tree,
                             &bytes,
                         );
+                        // Where the file sits in the tree, before any pass
+                        // reads its path (the bridges below key shaders by
+                        // it; the settle passes look for `helpers/` and
+                        // `templates/` directories).
+                        f.tree_path = stable_ids::tree_path(&cand.path, &id_roots);
+                        f.root_path = stable_ids::root_relative(&cand.path, &id_roots)
+                            .to_string_lossy()
+                            .into_owned();
                         // AngularJS registrations, routes and injections
                         // (`cgg_lang::angularjs`), a side channel.
                         // Not in a minified bundle: its closures are all
@@ -1062,11 +1076,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 let relative_path = stable_ids::id_path(&fr.path, &id_roots);
                 let file_id = stable_ids.file(&relative_path);
                 let tree_path = stable_ids::tree_path(&fr.path, &id_roots);
+                let root_path = stable_ids::root_relative(&fr.path, &id_roots);
 
                 // Classify test code once, from (path, language), and
                 // record it on both the graph and the audit so the
                 // reason is inspectable rather than merely asserted.
-                let test_role = cgg_core::classify_test_file(&fr.path, &fr.lang);
+                // The path below the root: a `test/` directory the tree
+                // merely sits in is not the tree's.
+                let test_role = cgg_core::classify_test_file(&root_path, &fr.lang);
 
                 graph.add_file(GraphFileRecord {
                     id: file_id,
@@ -1079,7 +1096,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                     parse_ms: fr.parse_ms,
                     parse_status: fr.parse_status.clone(),
                     test_role,
-                    ..Default::default()
+                    tree_path,
+                    root_path: root_path.to_string_lossy().into_owned(),
                 });
 
                 let mut file_audit = AuditFileRecord {
@@ -1104,7 +1122,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 if let Some(mut facts) = fr.facts {
                     // Fix the file ID (was placeholder 0 during parallel phase).
                     facts.file = file_id;
-                    facts.tree_path = tree_path;
                     // --module-scope-calls: give references outside every
                     // real definition a caller. Before the minting loop,
                     // so the module scope gets a CallableId like any
@@ -1604,12 +1621,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // Salesforce markup (Visualforce pages, Aura bundles): entries and
     // the Aura → Apex calls. Read only when the run holds Apex.
     let sf_markup = if graph.callables.values().any(|c| c.language == "apex")
-        || outcome
-            .candidates
-            .iter()
-            .any(|c| cgg_lang::salesforce::is_lwc_module(&c.path))
-    {
-        salesforce_markup(&outcome.candidates)
+        || outcome.candidates.iter().any(|c| {
+            cgg_lang::salesforce::is_lwc_module(&stable_ids::root_relative(
+                &c.path, &id_roots,
+            ))
+        }) {
+        salesforce_markup(&outcome.candidates, &id_roots)
     } else {
         Vec::new()
     };
@@ -3340,16 +3357,22 @@ fn angular_templates(
 
 /// The Visualforce pages and Aura bundles among the walked files, in walk
 /// order; an Aura bundle carries its JavaScript's `c.method` sites.
+/// Bundles are recognised by their directories below the root (`lwc/<c>/`).
 fn salesforce_markup(
     candidates: &[cgg_walk::FileCandidate],
+    id_roots: &[stable_ids::IdRoot],
 ) -> Vec<cgg_resolve::frameworks::salesforce::MarkupDoc> {
     let _s = cgg_core::profile::span("frameworks::salesforce-markup");
     candidates
         .par_iter()
-        .filter(|c| cgg_lang::salesforce::is_markup(&c.path))
+        .filter(|c| {
+            cgg_lang::salesforce::is_markup(&stable_ids::root_relative(&c.path, id_roots))
+        })
         .filter_map(|cand| {
             let bytes = read_file(&cand.path).ok()?;
-            if cgg_lang::salesforce::is_lwc_module(&cand.path) {
+            if cgg_lang::salesforce::is_lwc_module(&stable_ids::root_relative(
+                &cand.path, id_roots,
+            )) {
                 // The bundle's templates sit beside its main module.
                 let mut html: Vec<std::path::PathBuf> = cand
                     .path

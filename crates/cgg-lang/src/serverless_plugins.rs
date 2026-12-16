@@ -245,9 +245,19 @@ fn join(dir: &str, rel: &str) -> String {
     for seg in rel.split('/') {
         match seg {
             "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
+            // Out of the directory the path started in is kept as `..`:
+            // from a root given as `.` (`dir` empty) a `../x` is not the
+            // tree's `x`, as it is not from `/abs/root` either.
+            ".." => match parts.last() {
+                Some(&p) if !p.is_empty() && p != ".." => {
+                    parts.pop();
+                }
+                _ if !(dir.starts_with('/') || rel.starts_with('/')) => {
+                    parts.retain(|p| !p.is_empty());
+                    parts.push("..");
+                }
+                _ => {}
+            },
             s => parts.push(s),
         }
     }

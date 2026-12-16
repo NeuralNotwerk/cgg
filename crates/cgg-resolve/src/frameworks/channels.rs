@@ -794,10 +794,12 @@ pub fn edges(
                 && f.language == "go"
                 && !matches!(protocol, "aws-lambda" | "durable-functions")
             {
+                // Inside the tree: a root-level file's package is the
+                // root's own directory, however the root was written.
                 let dir_of = |file: FileId| {
                     let p = by_file
                         .get(&file)
-                        .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+                        .map(|f| f.path_in_tree().replace('\\', "/"))
                         .unwrap_or_default();
                     p.rsplit_once('/')
                         .map_or(String::new(), |(d, _)| d.to_string())
@@ -975,7 +977,7 @@ pub fn edges(
                     graph.callables.get(id).map_or(0, |c| {
                         let path = by_file
                             .get(&c.file)
-                            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+                            .map(|f| f.path_in_tree().replace('\\', "/"))
                             .unwrap_or_default();
                         trailing_dirs(import, &path)
                     })

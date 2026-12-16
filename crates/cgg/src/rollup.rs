@@ -978,7 +978,27 @@ struct PackageProbe {
 impl PackageProbe {
     fn package_of(&mut self, path: &Path, roots: &[crate::stable_ids::IdRoot]) -> String {
         let dir = path.parent().unwrap_or(Path::new(""));
-        match self.nearest_manifest_dir(dir) {
+        // Inside the file's own root only: a manifest above it is not the
+        // tree's, and was reached under some spellings of the root and not
+        // others (`.` has no parent to climb to).
+        let root = roots
+            .iter()
+            .find(|r| path.starts_with(&r.display))
+            .map(|r| r.display.as_path());
+        match self.nearest_manifest_dir(dir, root) {
+            Some(found) if root == Some(found.as_path()) => {
+                // The root itself is the package named like its directory,
+                // as `cgg proj` and `cgg /abs/proj` always named it.
+                let name = roots
+                    .iter()
+                    .find(|r| r.display == found)
+                    .map_or("", |r| r.name.as_str());
+                if name.is_empty() {
+                    ".".into()
+                } else {
+                    name.to_string()
+                }
+            }
             Some(found) => {
                 let rel = crate::stable_ids::id_path(&found, roots);
                 if rel.is_empty() { ".".into() } else { rel }
@@ -991,17 +1011,31 @@ impl PackageProbe {
         }
     }
 
-    fn nearest_manifest_dir(&mut self, dir: &Path) -> Option<PathBuf> {
+    fn nearest_manifest_dir(
+        &mut self,
+        dir: &Path,
+        root: Option<&Path>,
+    ) -> Option<PathBuf> {
         if let Some(hit) = self.cache.get(dir) {
             return hit.clone();
         }
-        let answer = if dir.as_os_str().is_empty() {
+        let inside = root.is_some_and(|r| dir.starts_with(r));
+        // The empty directory is the working directory (a root given as
+        // `.`), which `read_dir` and `join` do not read as such.
+        let probe = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        let answer = if !inside {
             None
-        } else if has_manifest(dir) {
+        } else if has_manifest(probe) {
             Some(dir.to_path_buf())
+        } else if root == Some(dir) {
+            None
         } else {
             match dir.parent() {
-                Some(parent) => self.nearest_manifest_dir(parent),
+                Some(parent) => self.nearest_manifest_dir(parent, root),
                 None => None,
             }
         };
