@@ -795,22 +795,27 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             // No hand-offs in a minified file: every name
                             // is a letter or two, so they would name
                             // anything (value references skip them too).
-                            let callables: std::collections::HashSet<&str> =
-                                if cgg_lang::longest_line_bytes(&bytes)
-                                    <= MINIFIED_LINE_BYTES
-                                {
-                                    f.definitions
+                            let names = if cgg_lang::longest_line_bytes(&bytes)
+                                <= MINIFIED_LINE_BYTES
+                            {
+                                cgg_lang::externals::HandoffNames {
+                                    callables: f
+                                        .definitions
                                         .iter()
                                         .map(|d| d.simple_name.as_str())
-                                        .collect()
-                                } else {
-                                    std::collections::HashSet::new()
-                                };
+                                        .collect(),
+                                    imported: cgg_lang::externals::import_names(
+                                        &f.imports,
+                                    ),
+                                }
+                            } else {
+                                Default::default()
+                            };
                             let mut uses = cgg_lang::externals::extract(
                                 &f.language,
                                 &out.tree,
                                 &bytes,
-                                &callables,
+                                &names,
                             );
                             f.external_uses.append(&mut uses);
                         }
@@ -1454,6 +1459,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // not on `RunOptions` at all — `From<&Cli>` discards it explicitly.
 
     // --- Phase 3c: cross-file import-chain resolver -----------------------
+    let components = cgg_resolve::components::ComponentRoots::from_paths(
+        outcome.candidates.iter().map(|c| c.path.as_path()),
+    );
     let cf_out = {
         let _s = cgg_core::profile::span("resolve::cross-file");
         cgg_resolve::cross_file::resolve(
@@ -1462,9 +1470,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             opts.fanout_cap as usize,
             opts.dynamic_dispatch,
             opts.guess_unique_names,
-            &cgg_resolve::components::ComponentRoots::from_paths(
-                outcome.candidates.iter().map(|c| c.path.as_path()),
-            ),
+            &components,
         )
     };
     for e in &cf_out.edges {
@@ -2006,8 +2012,22 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // read. Reads the buckets, the facts and the graph; writes none of
     // them.
     let mut externals_inventory = opts.externals.as_ref().map(|spec| {
+        // Which in-tree callable each hand-off argument names, by the
+        // resolver's own reading; adds nothing to the graph.
+        let handoffs = cgg_resolve::handoffs::bind(
+            &graph,
+            &mut all_facts,
+            opts.fanout_cap as usize,
+            &components,
+        );
         let _s = cgg_core::profile::span("post::externals::attribute");
-        cgg_resolve::externals::inventory(&graph, &all_facts, &file_records, spec)
+        cgg_resolve::externals::inventory(
+            &graph,
+            &all_facts,
+            &file_records,
+            spec,
+            &handoffs,
+        )
     });
 
     // Synthesize external/stdlib exit nodes from the *post-reconciliation*

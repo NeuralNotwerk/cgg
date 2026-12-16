@@ -1936,6 +1936,7 @@ pub fn inventory(
     facts: &[FileFacts],
     records: &[AuditFileRecord],
     spec: &ExternalsSpec,
+    handoffs: &crate::handoffs::HandoffBindings,
 ) -> ExternalsInventory {
     let pass = {
         let _s = cgg_core::profile::span("post::externals::vocab");
@@ -2084,11 +2085,6 @@ pub fn inventory(
             });
         }
         let file_spans = spans.get(&rec.file).map(Vec::as_slice).unwrap_or(&[]);
-        // The file's callables by simple name, `None` for a name several
-        // carry; built on the first hand-off, so a file with none pays
-        // nothing.
-        let mut by_name: Option<HashMap<&str, Option<&cgg_core::graph::CallableNode>>> =
-            None;
         let mut record =
             |a: Attributed,
              caller: Option<CallableId>,
@@ -2195,23 +2191,11 @@ pub fn inventory(
                     for u in uses.iter().filter(|u| {
                         u.kind == ExternalUseKind::CallbackArg && u.symbol == tail
                     }) {
-                        // The file's one callable of that name; a name
-                        // several definitions carry is not guessed at.
-                        let names = by_name.get_or_insert_with(|| {
-                            let mut m: HashMap<
-                                &str,
-                                Option<&cgg_core::graph::CallableNode>,
-                            > = HashMap::new();
-                            for (_, _, id) in file_spans {
-                                if let Some(n) = graph.callables.get(id) {
-                                    m.entry(n.simple_name.as_str())
-                                        .and_modify(|e| *e = None)
-                                        .or_insert(Some(n));
-                                }
-                            }
-                            m
-                        });
-                        let Some(Some(target)) = names.get(u.module.as_str()).copied()
+                        // The callable the argument names, as the resolver
+                        // reads it (`crate::handoffs`); none, no hand-off.
+                        let Some(target) = handoffs
+                            .get(rec.file, u.site_byte)
+                            .and_then(|id| graph.callables.get(&id))
                         else {
                             continue;
                         };

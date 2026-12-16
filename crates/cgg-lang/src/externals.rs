@@ -226,16 +226,78 @@ fn cmake_command(n: Node, src: &[u8]) -> Option<String> {
     None
 }
 
+/// `ExternalUse::form` of a [`ExternalUseKind::CallbackArg`] naming its
+/// callable bare (`on_tick`, `&f`, Kotlin `::f`, Scala `f _`, PHP `'f'`).
+pub const HANDOFF_BARE: &str = "callback-argument";
+/// `ExternalUse::form` of a hand-off naming a member of the object itself
+/// (`self.m`, `this::m`, Go `s.m` through the method's receiver, Ruby
+/// `method(:m)`, PHP `[$this, 'm']`).
+pub const HANDOFF_OWN: &str = "callback-member";
+/// `ExternalUse::form` of a hand-off naming its callable through a module,
+/// package, type or path (`handlers.on_tick`, `Handlers::onTick`,
+/// `log_request::log_requests`); `ExternalUse::alias` holds that
+/// qualifier as written.
+pub const HANDOFF_PATH: &str = "callback-path";
+
+/// What the hand-off reading of a file needs: the file's own callables
+/// (simple names) and the names its imports bind. Both empty skips it.
+#[derive(Debug, Default)]
+pub struct HandoffNames<'a> {
+    pub callables: std::collections::HashSet<&'a str>,
+    pub imported: std::collections::HashSet<&'a str>,
+}
+
+/// The local names a file's imports may bind, generously: every alias
+/// item (`a as b` is `b`) and the first and last segment of every path
+/// (`import pkg.handlers` binds `pkg`, `import "x/handlers"` `handlers`).
+/// Only a filter on which hand-off arguments are worth recording; the
+/// resolver decides what each names.
+pub fn import_names(
+    imports: &[cgg_core::ImportRecord],
+) -> std::collections::HashSet<&str> {
+    let mut out = std::collections::HashSet::new();
+    let seg = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    };
+    for i in imports {
+        for item in i.alias.split(',') {
+            let item = item.trim().trim_matches(['{', '}', ' ']);
+            let local = item.rsplit_once(" as ").map_or(item, |(_, a)| a).trim();
+            if seg(local) {
+                out.insert(local);
+            }
+        }
+        let path = i.path.trim().trim_matches(['"', '\'', '`', '<', '>']);
+        let mut parts = path.split(['/', '.', ':', '\\']).filter(|s| !s.is_empty());
+        if let Some(first) = parts.next() {
+            if seg(first) {
+                out.insert(first);
+            }
+            if let Some(last) = parts.next_back()
+                && seg(last)
+            {
+                out.insert(last);
+            }
+        }
+    }
+    out
+}
+
 /// Extract process-spawn and library-load uses.
 ///
-/// `callables` names the file's own callables (simple names): a call
-/// handed one as a plain argument (`hub.register(on_tick)`) is recorded as
-/// a [`ExternalUseKind::CallbackArg`]. Empty skips that.
+/// A call handed a callable as a plain argument (`hub.register(on_tick)`)
+/// is recorded as a [`ExternalUseKind::CallbackArg`] when the argument
+/// names one of the file's own callables, or a name or path through an
+/// import, a type or an explicit reference syntax (`Handlers::onTick`)
+/// that may name one in another file. Which callable it is, if any, is
+/// the resolver's to say (`cgg_resolve::handoffs`).
 pub fn extract(
     language: &str,
     tree: &Tree,
     src: &[u8],
-    callables: &std::collections::HashSet<&str>,
+    names: &HandoffNames<'_>,
 ) -> Vec<ExternalUse> {
     let spawn = externals_table(PROCESS_SPAWN_APIS, language);
     let load = externals_table(LIBRARY_LOAD_APIS, language);
@@ -263,7 +325,7 @@ pub fn extract(
     let mentions_api = tails
         .iter()
         .any(|t| !t.is_empty() && memmem(src, t.as_bytes()));
-    let handoffs = !callables.is_empty();
+    let handoffs = !names.callables.is_empty() || !names.imported.is_empty();
     let walk =
         want_declares || mentions_api || shell_out || handoffs || language == "haskell";
     let spawn_u: Vec<(String, &str)> = spawn.iter().map(|e| (unify(e), *e)).collect();
@@ -343,7 +405,7 @@ pub fn extract(
             continue;
         }
         if handoffs && is_call(k) {
-            callback_args(n, src, language, callables, &mut out);
+            callback_args(n, src, language, names, &mut out);
         }
         if !mentions_api || !is_call(k) {
             continue;
@@ -436,15 +498,60 @@ pub fn extract(
     out
 }
 
-/// The file's own callables a call is handed as plain arguments: an
-/// identifier argument, or the value of a keyword argument, naming one.
-/// The callee is recorded by its last identifier, which is how the call's
-/// audit site names it.
+/// How a hand-off argument names its callable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Through<'s> {
+    /// A bare name.
+    Bare,
+    /// A member of the object itself.
+    Own,
+    /// A member through a module, package, type or path, as written.
+    Path(&'s str),
+}
+
+/// A callable an argument hands over, as written.
+#[derive(Clone, Copy, Debug)]
+struct Passed<'s> {
+    name: &'s str,
+    through: Through<'s>,
+    /// Written in a syntax that only ever names a callable (`T::m`,
+    /// `&f`, Kotlin `::f`, a Rust or C++ `a::b` path, Ruby
+    /// `X.method(:m)`, PHP `[X::class, 'm']`), not a member read.
+    explicit: bool,
+}
+
+/// Languages where a bare name in argument position is never a
+/// reference to a function: Java, Groovy and Apex name a method only as
+/// `T::m` / `this.&m`, Kotlin only as `::f`, and a bare Ruby name is a
+/// call (`register(on_tick)` passes what `on_tick` returns) or a local.
+fn bare_names_are_values(language: &str) -> bool {
+    matches!(
+        language,
+        "java" | "kotlin" | "groovy" | "apex" | "ruby"
+            // No function values at all, or only through a form of their
+            // own (Elixir `&f/1`, Erlang `fun f/1`).
+            | "glsl" | "elixir" | "erlang" | "hcl" | "verilog" | "vhdl" | "sql" | "ql"
+    )
+}
+
+/// Languages whose bare names reach another file's functions with no
+/// import naming them: C, C++ and Objective-C through the `#include`
+/// closure, Go through the package. Every bare argument is recorded there,
+/// and the resolver says which, if any, names a function.
+fn bare_names_cross_files(language: &str) -> bool {
+    matches!(language, "c" | "cpp" | "objc" | "go")
+}
+
+/// The calls of a file a callable is handed to as a plain argument: an
+/// identifier argument, or the value of a keyword argument, naming one
+/// (see [`HandoffNames`] for which are kept). The callee is recorded by
+/// its last identifier, which is how the call's audit site names it;
+/// `site_byte` is the argument's, `site_line` the call's.
 fn callback_args(
     call: Node,
     src: &[u8],
     language: &str,
-    callables: &std::collections::HashSet<&str>,
+    names: &HandoffNames<'_>,
     out: &mut Vec<ExternalUse>,
 ) {
     // Kotlin keeps its arguments in `call_suffix` → `value_arguments`.
@@ -466,7 +573,7 @@ fn callback_args(
     };
     let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
     let mut c = args.walk();
-    let mut passed: Vec<&str> = Vec::new();
+    let mut passed: Vec<(Passed, u32)> = Vec::new();
     for a in args.named_children(&mut c) {
         let a = match a.kind() {
             // Python `cb=f`, Kotlin/Swift/C# labelled arguments, Go and
@@ -484,11 +591,39 @@ fn callback_args(
             }
             _ => a,
         };
-        if let Some(t) = passed_name(a, src, language)
-            && callables.contains(t)
-            && !passed.contains(&t)
+        let Some(p) = passed_name(a, src, language) else {
+            continue;
+        };
+        if p.through == Through::Bare
+            && ((!p.explicit && bare_names_are_values(language))
+                || names_data(a, src, language, p.name))
         {
-            passed.push(t);
+            continue;
+        }
+        let keep = match p.through {
+            Through::Own => names.callables.contains(p.name),
+            Through::Bare => {
+                p.explicit
+                    || names.callables.contains(p.name)
+                    || names.imported.contains(p.name)
+                    || bare_names_cross_files(language)
+            }
+            Through::Path(q) => {
+                let head = q
+                    .split(['.', ':', '\\', '/'])
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                p.explicit
+                    || names.imported.contains(head)
+                    || head.starts_with(|c: char| c.is_uppercase())
+            }
+        };
+        if keep
+            && !passed
+                .iter()
+                .any(|(q, _)| q.name == p.name && q.through == p.through)
+        {
+            passed.push((p, a.start_byte() as u32));
         }
     }
     if passed.is_empty() {
@@ -500,33 +635,336 @@ fn callback_args(
         .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
         .find(|x| !x.is_empty())
         .unwrap_or("");
-    if symbol.is_empty() || passed.contains(&symbol) {
+    if symbol.is_empty() || passed.iter().any(|(p, _)| p.name == symbol) {
         return;
     }
-    for p in passed {
+    for (p, byte) in passed {
+        let (form, alias) = match p.through {
+            Through::Bare => (HANDOFF_BARE, ""),
+            Through::Own => (HANDOFF_OWN, ""),
+            Through::Path(q) => (HANDOFF_PATH, q),
+        };
         out.push(ExternalUse {
             kind: ExternalUseKind::CallbackArg,
-            module: p.to_string(),
+            module: p.name.to_string(),
             symbol: symbol.to_string(),
-            alias: String::new(),
-            form: "callback-argument".to_string(),
+            alias: alias.to_string(),
+            form: form.to_string(),
             site_line: call.start_position().row as u32 + 1,
-            site_byte: call.start_byte() as u32,
+            site_byte: byte,
         });
     }
 }
 
-/// The function name an argument hands over, when it names one: a bare
-/// name (`f`), a member of the object itself (`self.m`, `this.m`, C#
+/// Whether a bare argument name is data the tree itself shows, where
+/// the resolver's tables do not: an Objective-C parameter of the
+/// enclosing function or method (the ObjC plugin records no locals), or
+/// a field or property a class enclosing the site declares (C#, Swift,
+/// Dart, Scala and C++, whose bare names reach their class's members;
+/// `FileFacts::data_members` holds these only under reference sites). A
+/// C++ method defined outside its class (`void A::go()`) sees the fields
+/// of the class `A` this file declares.
+fn names_data(arg: Node, src: &[u8], language: &str, name: &str) -> bool {
+    match language {
+        "objc" => objc_parameter(arg, src, name),
+        "csharp" | "swift" | "dart" | "scala" | "cpp" => {
+            let mut p = arg.parent();
+            while let Some(n) = p {
+                if member_data_in(n, src, language, name) {
+                    return true;
+                }
+                if language == "cpp"
+                    && n.kind() == "function_definition"
+                    && let Some(class) = cpp_out_of_class_owner(n, src)
+                    && cpp_class_declares(n, src, class, name)
+                {
+                    return true;
+                }
+                p = n.parent();
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn node_is(n: Option<Node>, src: &[u8], name: &str) -> bool {
+    n.is_some_and(|n| std::str::from_utf8(&src[n.byte_range()]).ok() == Some(name))
+}
+
+/// Whether `body`, when it is a class body, declares the field or
+/// property `name`.
+fn member_data_in(body: Node, src: &[u8], language: &str, name: &str) -> bool {
+    fn kids(n: Node<'_>) -> Vec<Node<'_>> {
+        let mut c = n.walk();
+        n.named_children(&mut c).collect()
+    }
+    match (language, body.kind()) {
+        ("csharp", "declaration_list")
+            if body.parent().is_some_and(|p| {
+                matches!(
+                    p.kind(),
+                    "class_declaration"
+                        | "struct_declaration"
+                        | "record_declaration"
+                        | "record_struct_declaration"
+                        | "interface_declaration"
+                )
+            }) =>
+        {
+            // A primary constructor's parameters are in scope in the body.
+            let ctor = body
+                .parent()
+                .into_iter()
+                .flat_map(kids)
+                .filter(|k| k.kind() == "parameter_list");
+            let params = ctor
+                .flat_map(kids)
+                .filter(|k| k.kind() == "parameter")
+                .any(|p| node_is(p.child_by_field_name("name"), src, name));
+            params
+                || kids(body).into_iter().any(|m| match m.kind() {
+                    "field_declaration" | "event_field_declaration" => kids(m)
+                        .into_iter()
+                        .filter(|v| v.kind() == "variable_declaration")
+                        .flat_map(kids)
+                        .filter(|d| d.kind() == "variable_declarator")
+                        .any(|d| {
+                            node_is(
+                                d.child_by_field_name("name")
+                                    .or_else(|| d.named_child(0)),
+                                src,
+                                name,
+                            )
+                        }),
+                    "property_declaration" | "event_declaration" => {
+                        node_is(m.child_by_field_name("name"), src, name)
+                    }
+                    _ => false,
+                })
+        }
+        ("swift", "class_body" | "enum_class_body" | "protocol_body") => {
+            kids(body).into_iter().any(|m| {
+                m.kind() == "property_declaration" && {
+                    let mut c = m.walk();
+                    m.children_by_field_name("name", &mut c).any(|pat| {
+                        node_is(pat.child_by_field_name("bound_identifier"), src, name)
+                    })
+                }
+            })
+        }
+        ("dart", "class_body" | "extension_body" | "enum_body") => {
+            kids(body).into_iter().any(|member| {
+                kids(member).into_iter().any(|ch| match ch.kind() {
+                    "declaration" => kids(ch)
+                        .into_iter()
+                        .filter(|l| {
+                            matches!(
+                                l.kind(),
+                                "initialized_identifier_list"
+                                    | "static_final_declaration_list"
+                            )
+                        })
+                        .flat_map(kids)
+                        .any(|item| {
+                            node_is(
+                                item.child_by_field_name("name")
+                                    .or_else(|| item.named_child(0))
+                                    .filter(|n| n.kind() == "identifier"),
+                                src,
+                                name,
+                            )
+                        }),
+                    // A getter reads as data.
+                    "method_declaration" => ch
+                        .child_by_field_name("signature")
+                        .into_iter()
+                        .flat_map(kids)
+                        .filter(|g| g.kind() == "getter_signature")
+                        .any(|g| node_is(g.child_by_field_name("name"), src, name)),
+                    _ => false,
+                })
+            })
+        }
+        ("scala", "template_body") => {
+            // Class parameters, `val`/`var` members.
+            let params = body
+                .parent()
+                .and_then(|c| c.child_by_field_name("class_parameters"))
+                .into_iter()
+                .flat_map(kids)
+                .filter(|p| p.kind() == "class_parameter")
+                .any(|p| node_is(p.child_by_field_name("name"), src, name));
+            params
+                || kids(body).into_iter().any(|m| match m.kind() {
+                    "val_definition" | "var_definition" => {
+                        node_is(m.child_by_field_name("pattern"), src, name)
+                    }
+                    "val_declaration" | "var_declaration" => {
+                        node_is(m.child_by_field_name("name"), src, name)
+                    }
+                    _ => false,
+                })
+        }
+        ("cpp", "field_declaration_list") => cpp_fields_declare(body, src, name),
+        _ => false,
+    }
+}
+
+/// Whether a C++ `field_declaration_list` declares the data member
+/// `name` (a function pointer included, a method declaration not).
+fn cpp_fields_declare(list: Node, src: &[u8], name: &str) -> bool {
+    let mut c = list.walk();
+    list.named_children(&mut c)
+        .filter(|m| m.kind() == "field_declaration")
+        .any(|m| {
+            let mut c = m.walk();
+            m.children_by_field_name("declarator", &mut c).any(|mut d| {
+                loop {
+                    match d.kind() {
+                        "field_identifier" | "identifier" => {
+                            break node_is(Some(d), src, name);
+                        }
+                        // `void go();` declares a method: its name sits right
+                        // under the function declarator.
+                        "function_declarator" => {
+                            match d.child_by_field_name("declarator") {
+                                Some(inner)
+                                    if !matches!(
+                                        inner.kind(),
+                                        "field_identifier" | "identifier"
+                                    ) =>
+                                {
+                                    d = inner;
+                                }
+                                _ => break false,
+                            }
+                        }
+                        _ => match d.child_by_field_name("declarator").or_else(|| {
+                            let mut c = d.walk();
+                            d.named_children(&mut c).find(|k| {
+                                k.kind().ends_with("declarator")
+                                    || k.kind() == "field_identifier"
+                            })
+                        }) {
+                            Some(inner) => d = inner,
+                            None => break false,
+                        },
+                    }
+                }
+            })
+        })
+}
+
+/// The class a C++ function definition written outside it belongs to
+/// (`void A::go() {…}` is `A`'s).
+fn cpp_out_of_class_owner<'s>(def: Node, src: &'s [u8]) -> Option<&'s str> {
+    let mut d = def.child_by_field_name("declarator")?;
+    while d.kind() != "function_declarator" {
+        d = d.child_by_field_name("declarator")?;
+    }
+    let q = d.child_by_field_name("declarator")?;
+    if q.kind() != "qualified_identifier" {
+        return None;
+    }
+    let scope = q.child_by_field_name("scope")?;
+    let t = std::str::from_utf8(&src[scope.byte_range()]).ok()?;
+    let last = t.rsplit("::").next()?.trim();
+    (!last.is_empty()).then_some(last)
+}
+
+/// Whether a class or struct named `class` that this file declares
+/// (outside any function body) has the data member `name`.
+fn cpp_class_declares(from: Node, src: &[u8], class: &str, name: &str) -> bool {
+    let mut root = from;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "compound_statement" | "function_definition" => continue,
+            "class_specifier" | "struct_specifier" | "union_specifier"
+                if node_is(n.child_by_field_name("name"), src, class)
+                    && n.child_by_field_name("body")
+                        .is_some_and(|b| cpp_fields_declare(b, src, name)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+    false
+}
+
+/// Whether `name` is a parameter of the Objective-C function or method
+/// enclosing `arg` (the ObjC plugin records no locals).
+fn objc_parameter(arg: Node, src: &[u8], name: &str) -> bool {
+    let mut p = arg.parent();
+    while let Some(n) = p {
+        if matches!(n.kind(), "function_definition" | "method_definition") {
+            break;
+        }
+        p = n.parent();
+    }
+    let Some(f) = p else { return false };
+    // Every identifier a parameter declaration of the function holds:
+    // C's `parameter_declaration` (through its declarator), an ObjC
+    // method's `method_parameter`.
+    let mut stack = vec![f];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "compound_statement" {
+            continue;
+        }
+        if matches!(n.kind(), "parameter_declaration" | "method_parameter") {
+            let mut inner = vec![n];
+            while let Some(m) = inner.pop() {
+                if m.kind() == "identifier"
+                    && std::str::from_utf8(&src[m.byte_range()]).ok() == Some(name)
+                {
+                    return true;
+                }
+                let mut c = m.walk();
+                inner.extend(m.named_children(&mut c));
+            }
+            continue;
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+    false
+}
+
+/// A qualifier written as a plain dotted path of identifiers (`pkg.mod`,
+/// `Handlers`), never a call, index or literal.
+fn plain_path<'s>(n: Node, src: &'s [u8]) -> Option<&'s str> {
+    let t = std::str::from_utf8(&src[n.byte_range()]).ok()?;
+    (!t.is_empty()
+        && t.len() < 200
+        && t.split('.').all(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        }))
+    .then_some(t)
+}
+
+/// The callable an argument hands over, when it names one: a bare name
+/// (`f`), a member of the object itself (`self.m`, `this.m`, C#
 /// `this.M`, Swift `self.m`, Scala `this.m`), a method reference
-/// (`this::m`, `T::m`, Kotlin `::f`), an address (`&f`, `&T::m`), any of
-/// these bound (`f.bind(x)`, `this.m.bind(this)`), a Go method value
-/// through the enclosing method's receiver (`s.m`), a Scala method value
-/// (`m _`), Ruby `method(:m)` (and `&method(:m)`), and PHP callables
-/// (`'f'`, `[$this, 'm']`, `[self::class, 'm']`, `f(...)`,
-/// `$this->m(...)`). A member through any other receiver is not read:
-/// which callable it names is not in the file.
-fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<&'s str> {
+/// (`this::m`, `T::m`, Kotlin `::f`), an address (`&f`, `&T::m`), a Rust
+/// or C++ path (`m::f`), any of these bound (`f.bind(x)`,
+/// `this.m.bind(this)`), a Go method value through the enclosing
+/// method's receiver (`s.m`), a Scala method value (`m _`), Ruby
+/// `method(:m)` (and `&method(:m)`, `X.method(:m)`), PHP callables
+/// (`'f'`, `[$this, 'm']`, `[self::class, 'm']`, `[X::class, 'm']`,
+/// `f(...)`, `$this->m(...)`, `X::m(...)`), and a member through a
+/// plain path (`handlers.on_tick`, `Handlers.OnTick`). A member through
+/// any other receiver (`o.h`, `make().h`) is not read: which callable it
+/// names is not in the file.
+fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<Passed<'s>> {
     let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).ok();
     let is_self = |n: Node| {
         matches!(
@@ -534,37 +972,78 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<&'s str> {
             "this" | "self" | "this_expression" | "self_expression"
         ) || (n.kind() == "identifier" && matches!(text(n), Some("self" | "this")))
     };
+    let bare = |name: &'s str| Passed {
+        name,
+        through: Through::Bare,
+        explicit: false,
+    };
+    let own = |name: &'s str| Passed {
+        name,
+        through: Through::Own,
+        explicit: false,
+    };
+    let path = |q: &'s str, name: &'s str, explicit: bool| Passed {
+        name,
+        through: Through::Path(q),
+        explicit,
+    };
     match a.kind() {
-        "identifier" | "simple_identifier" => text(a),
-        // `self.m` (Python), `this.m` (JS/TS), never `other.m`. Not Rust's
+        "identifier" | "simple_identifier" => text(a).map(bare),
+        // `self.m` (Python), `this.m` (JS/TS, Dart), never `other.m`; a
+        // member through a plain path (`handlers.on_tick`). Not Rust's
         // `self.m`, a field read.
         "attribute" | "member_expression" => {
             let obj = a.child_by_field_name("object")?;
             let member = a
                 .child_by_field_name("attribute")
                 .or_else(|| a.child_by_field_name("property"))?;
-            if is_self(obj) { text(member) } else { None }
+            let name = text(member)?;
+            if is_self(obj) {
+                Some(own(name))
+            } else {
+                Some(path(plain_path(obj, src)?, name, false))
+            }
         }
         // Java `this::m`, `T::m`, `super::m`; Kotlin `::f`, `T::f`.
         "method_reference" | "callable_reference" => {
             let name = last_named(a)?;
-            matches!(name.kind(), "identifier" | "simple_identifier")
-                .then(|| text(name))
-                .flatten()
+            if !matches!(name.kind(), "identifier" | "simple_identifier") {
+                return None;
+            }
+            let name = text(name)?;
+            let first = a.named_child(0)?;
+            if first.id() == last_named(a)?.id() {
+                // Kotlin `::f`.
+                return Some(Passed {
+                    name,
+                    through: Through::Bare,
+                    explicit: true,
+                });
+            }
+            if is_self(first) || first.kind() == "super" {
+                return Some(own(name));
+            }
+            let q = plain_path(first, src)?;
+            Some(path(q, name, true))
         }
         // Kotlin `this::m`: a navigation through `this` with a `::` suffix.
+        // Swift `self.m`, and a member through a plain path (`T.m`).
         "navigation_expression" => {
             let obj = a.named_child(0)?;
             let suffix = last_named(a)?;
             let colons = suffix.child(0).is_some_and(|c| c.kind() == "::");
-            // Swift `self.m`: a `.` suffix through `self`. A Kotlin
-            // `this.m` is a property read; only `this::m` names a method.
-            let swift_self = obj.kind() == "self_expression";
-            if is_self(obj) && (colons || swift_self) {
-                last_named(suffix).and_then(text)
-            } else {
-                None
+            let dot = suffix.child(0).is_some_and(|c| c.kind() == ".");
+            let name = last_named(suffix).and_then(text)?;
+            // A Kotlin `this.m` is a property read; only `this::m` names
+            // a method.
+            let swift = language == "swift";
+            if is_self(obj) {
+                return (colons || obj.kind() == "self_expression").then(|| own(name));
             }
+            if swift && dot {
+                return Some(path(plain_path(obj, src)?, name, false));
+            }
+            None
         }
         // C/C++ `&f`, `&T::m`.
         "pointer_expression" => {
@@ -573,10 +1052,21 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<&'s str> {
             }
             let arg = a.child_by_field_name("argument")?;
             match arg.kind() {
-                "identifier" => text(arg),
-                "qualified_identifier" => arg.child_by_field_name("name").and_then(text),
+                "identifier" => text(arg).map(|name| Passed {
+                    name,
+                    through: Through::Bare,
+                    explicit: true,
+                }),
+                "qualified_identifier" => qualified(arg, src),
                 _ => None,
             }
+        }
+        // C++ `ns::f`, Rust `m::f`, `crate::m::f`, `T::f`.
+        "qualified_identifier" if language == "cpp" => qualified(a, src),
+        "scoped_identifier" if language == "rust" => {
+            let name = a.child_by_field_name("name").and_then(text)?;
+            let q = a.child_by_field_name("path").and_then(text)?;
+            Some(path(q, name, true))
         }
         // JS/TS `f.bind(x)`, `this.m.bind(this)`.
         "call_expression" => {
@@ -588,65 +1078,85 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<&'s str> {
             }
             passed_name(f.child_by_field_name("object")?, src, language)
         }
-        // C# `this.M` (a method group through the object itself).
+        // C# `this.M` (a method group through the object itself), or
+        // through a plain path (`Handlers.OnTick`).
         "member_access_expression" => {
             let obj = a.child_by_field_name("expression")?;
+            let name = a.child_by_field_name("name").and_then(text)?;
             if is_self(obj) {
-                a.child_by_field_name("name").and_then(text)
+                Some(own(name))
             } else {
-                None
+                Some(path(plain_path(obj, src)?, name, false))
             }
         }
-        // Scala `this.m`. Rust's `self.m` is a field read (its `self` is
-        // a `self` node, never an identifier), and C's field has no value.
+        // Scala `this.m`, `X.m`. Rust's `self.m` is a field read (its
+        // `self` is a `self` node, never an identifier), and C's field
+        // has no value.
         "field_expression" if language == "scala" => {
             let obj = a.child_by_field_name("value")?;
+            let name = a.child_by_field_name("field").and_then(text)?;
             if obj.kind() == "identifier" && text(obj) == Some("this") {
-                a.child_by_field_name("field").and_then(text)
+                Some(own(name))
             } else {
-                None
+                Some(path(plain_path(obj, src)?, name, false))
             }
         }
-        // Scala `m _`: eta-expansion of a method.
+        // Scala `m _`, `X.m _`: eta-expansion of a method.
         "postfix_expression" if language == "scala" => {
-            let name = a.named_child(0)?;
+            let inner = a.named_child(0)?;
             let last = last_named(a)?;
-            (name.kind() == "identifier"
-                && last.id() != name.id()
-                && text(last) == Some("_"))
-            .then(|| text(name))
-            .flatten()
+            if last.id() == inner.id() || text(last) != Some("_") {
+                return None;
+            }
+            let p = passed_name(inner, src, language)?;
+            Some(Passed {
+                explicit: !matches!(p.through, Through::Own),
+                ..p
+            })
         }
-        // Go `s.m` where `s` is the enclosing method's receiver.
+        // Go `s.m` where `s` is the enclosing method's receiver, or a
+        // member through a package (`handlers.OnTick`).
         "selector_expression" if language == "go" => {
             let obj = a.child_by_field_name("operand")?;
             if obj.kind() != "identifier" {
                 return None;
             }
+            let name = a.child_by_field_name("field").and_then(text)?;
             let mut p = a.parent();
             while let Some(n) = p {
-                if n.kind() == "method_declaration" {
+                if matches!(n.kind(), "method_declaration" | "function_declaration") {
                     break;
                 }
                 p = n.parent();
             }
-            let recv = p?.child_by_field_name("receiver")?;
-            let mut c = recv.walk();
-            let decl = recv
-                .named_children(&mut c)
-                .find(|n| n.kind() == "parameter_declaration")?;
-            let name = decl.child_by_field_name("name")?;
-            if text(name) == text(obj) {
-                a.child_by_field_name("field").and_then(text)
+            let receiver = p
+                .filter(|n| n.kind() == "method_declaration")
+                .and_then(|n| n.child_by_field_name("receiver"))
+                .and_then(|recv| {
+                    let mut c = recv.walk();
+                    recv.named_children(&mut c)
+                        .find(|n| n.kind() == "parameter_declaration")
+                })
+                .and_then(|d| d.child_by_field_name("name"))
+                .and_then(text);
+            if receiver.is_some() && receiver == text(obj) {
+                Some(own(name))
             } else {
-                None
+                Some(path(text(obj)?, name, false))
             }
+        }
+        // Lua `m.f` through a module table.
+        "dot_index_expression" if language == "lua" => {
+            let table = a.child_by_field_name("table")?;
+            let name = a.child_by_field_name("field").and_then(text)?;
+            Some(path(plain_path(table, src)?, name, false))
         }
         // Ruby `&method(:m)`.
         "block_argument" if language == "ruby" => {
             passed_name(a.named_child(0)?, src, language)
         }
-        // Ruby `method(:m)`, `self.method(:m)`, `instance_method(:m)`.
+        // Ruby `method(:m)`, `self.method(:m)`, `instance_method(:m)`,
+        // `X.method(:m)`.
         "call" if language == "ruby" => {
             let m = a.child_by_field_name("method").and_then(text)?;
             if !cgg_core::stdlib::RUBY_METHOD_NAMING_CALLS
@@ -655,21 +1165,25 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<&'s str> {
             {
                 return None;
             }
-            if let Some(r) = a.child_by_field_name("receiver")
-                && !is_self(r)
-            {
-                return None;
-            }
             let args = a.child_by_field_name("arguments")?;
             let sym = args.named_child(0)?;
             if sym.kind() != "simple_symbol" {
                 return None;
             }
-            text(sym).map(|t| t.trim_start_matches(':'))
+            let name = text(sym).map(|t| t.trim_start_matches(':'))?;
+            match a.child_by_field_name("receiver") {
+                None => Some(own(name)),
+                Some(r) if is_self(r) => Some(own(name)),
+                Some(r) if matches!(r.kind(), "constant" | "scope_resolution") => {
+                    Some(path(text(r)?, name, true))
+                }
+                Some(_) => None,
+            }
         }
         // PHP `'f'`: a function named by a string.
-        "string" | "encapsed_string" if language == "php" => php_string(a, src),
-        // PHP `[$this, 'm']`, `[self::class, 'm']`, `[static::class, 'm']`.
+        "string" | "encapsed_string" if language == "php" => php_string(a, src).map(bare),
+        // PHP `[$this, 'm']`, `[self::class, 'm']`, `[static::class, 'm']`,
+        // `[X::class, 'm']`.
         "array_creation_expression" if language == "php" => {
             let mut c = a.walk();
             let els: Vec<Node> = a
@@ -680,19 +1194,21 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<&'s str> {
                 return None;
             };
             let obj = obj.named_child(0)?;
-            let own = match obj.kind() {
-                "variable_name" => text(obj) == Some("$this"),
-                "class_constant_access_expression" => {
-                    matches!(text(obj), Some("self::class" | "static::class"))
-                }
-                _ => false,
-            };
-            if !own {
-                return None;
+            let name = php_string(name.named_child(0)?, src)?;
+            match obj.kind() {
+                "variable_name" if text(obj) == Some("$this") => Some(own(name)),
+                "class_constant_access_expression" => match text(obj)? {
+                    "self::class" | "static::class" => Some(own(name)),
+                    t => {
+                        let class = t.strip_suffix("::class")?;
+                        Some(path(class, name, true))
+                    }
+                },
+                _ => None,
             }
-            php_string(name.named_child(0)?, src)
         }
-        // PHP first-class callables `f(...)`, `$this->m(...)`, `self::m(...)`.
+        // PHP first-class callables `f(...)`, `$this->m(...)`,
+        // `self::m(...)`, `X::m(...)`.
         "function_call_expression"
         | "member_call_expression"
         | "scoped_call_expression"
@@ -709,26 +1225,53 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<&'s str> {
             match a.kind() {
                 "function_call_expression" => {
                     let f = a.child_by_field_name("function")?;
-                    (f.kind() == "name").then(|| text(f)).flatten()
+                    (f.kind() == "name")
+                        .then(|| text(f))
+                        .flatten()
+                        .map(|name| Passed {
+                            name,
+                            through: Through::Bare,
+                            explicit: true,
+                        })
                 }
                 "member_call_expression" => {
                     let obj = a.child_by_field_name("object")?;
                     if text(obj) != Some("$this") {
                         return None;
                     }
-                    a.child_by_field_name("name").and_then(text)
+                    a.child_by_field_name("name").and_then(text).map(own)
                 }
                 _ => {
                     let scope = a.child_by_field_name("scope").and_then(text)?;
-                    if !matches!(scope, "self" | "static") {
-                        return None;
+                    let name = a.child_by_field_name("name").and_then(text)?;
+                    if matches!(scope, "self" | "static") {
+                        Some(own(name))
+                    } else if scope == "parent" {
+                        None
+                    } else {
+                        Some(path(scope, name, true))
                     }
-                    a.child_by_field_name("name").and_then(text)
                 }
             }
         }
         _ => None,
     }
+}
+
+/// A C++ `ns::f` / `T::m` (also behind `&`): the scope as written and the
+/// name.
+fn qualified<'s>(q: Node, src: &'s [u8]) -> Option<Passed<'s>> {
+    let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).ok();
+    let scope = q.child_by_field_name("scope").and_then(text)?;
+    let name = q.child_by_field_name("name")?;
+    if name.kind() != "identifier" {
+        return None;
+    }
+    Some(Passed {
+        name: text(name)?,
+        through: Through::Path(scope),
+        explicit: true,
+    })
 }
 
 /// The text of a PHP string literal with no interpolation.
@@ -1297,19 +1840,37 @@ mod tests {
         extract(lang, &tree, src.as_bytes(), &Default::default())
     }
 
+    /// The hand-off records of `src`: `(callable, callee, form, qualifier)`,
+    /// with `callables` the file's own callable names and `imported` the
+    /// names its imports bind.
+    fn handoffs(
+        lang: &str,
+        src: &str,
+        callables: &[&str],
+        imported: &[&str],
+    ) -> Vec<(String, String, String, String)> {
+        let reg = crate::PluginRegistry::with_v1_plugins();
+        let p = reg.all().iter().find(|p| p.id() == lang).unwrap();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&p.ts_language()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let names = HandoffNames {
+            callables: callables.iter().copied().collect(),
+            imported: imported.iter().copied().collect(),
+        };
+        extract(lang, &tree, src.as_bytes(), &names)
+            .into_iter()
+            .filter(|u| u.kind == ExternalUseKind::CallbackArg)
+            .map(|u| (u.module, u.symbol, u.form, u.alias))
+            .collect()
+    }
+
     #[test]
     fn callables_passed_as_arguments_are_recorded() {
-        let reg = crate::PluginRegistry::with_v1_plugins();
-        let mut parser = tree_sitter::Parser::new();
-        let mut run = |lang: &str, src: &str, names: &[&str]| -> Vec<(String, String)> {
-            let p = reg.all().iter().find(|p| p.id() == lang).unwrap();
-            parser.set_language(&p.ts_language()).unwrap();
-            let tree = parser.parse(src, None).unwrap();
-            let set: std::collections::HashSet<&str> = names.iter().copied().collect();
-            extract(lang, &tree, src.as_bytes(), &set)
+        let run = |lang: &str, src: &str, names: &[&str]| -> Vec<(String, String)> {
+            handoffs(lang, src, names, &[])
                 .into_iter()
-                .filter(|u| u.kind == ExternalUseKind::CallbackArg)
-                .map(|u| (u.module, u.symbol))
+                .map(|(m, s, _, _)| (m, s))
                 .collect()
         };
         assert_eq!(
@@ -1361,6 +1922,7 @@ mod tests {
                 ("g".to_string(), "register".to_string())
             ]
         );
+        // A bare Kotlin name is a value: only `::g` names the function.
         assert_eq!(
             run(
                 "kotlin",
@@ -1369,7 +1931,6 @@ mod tests {
             ),
             vec![
                 ("h".to_string(), "register".to_string()),
-                ("g".to_string(), "register".to_string()),
                 ("g".to_string(), "register".to_string())
             ]
         );
@@ -1450,14 +2011,299 @@ mod tests {
                 ("g".to_string(), "reg".to_string())
             ]
         );
-        // A name the file does not define as a callable is not recorded.
+        // A name the file does not define as a callable, nor an import
+        // binds, is not recorded...
         assert!(
+            run("python", "def f():\n    http.handle(\"/\", h)\n", &["f"]).is_empty()
+        );
+        // ...except where a bare name reaches another file's function with
+        // no import naming it (Go's package, C's `#include` closure).
+        assert_eq!(
             run(
                 "go",
                 "package m\nfunc f() { http.HandleFunc(\"/\", h) }\n",
                 &["f"]
+            ),
+            pairs(&["h"], "HandleFunc")
+        );
+        assert_eq!(
+            run("c", "void f(void) { signal(2, on_signal); }\n", &["f"]),
+            pairs(&["on_signal"], "signal")
+        );
+    }
+
+    #[test]
+    fn handoffs_through_imports_and_paths_record_their_qualifier() {
+        let one = |m: &str, s: &str, form: &str, q: &str| {
+            vec![(
+                m.to_string(),
+                s.to_string(),
+                form.to_string(),
+                q.to_string(),
+            )]
+        };
+        // A name an import binds, bare.
+        assert_eq!(
+            handoffs("python", "hub.register(on_tick)\n", &[], &["on_tick"]),
+            one("on_tick", "register", HANDOFF_BARE, "")
+        );
+        assert_eq!(
+            handoffs("typescript", "bus.on('x', onTick);\n", &[], &["onTick"]),
+            one("onTick", "on", HANDOFF_BARE, "")
+        );
+        // Through a module, package or type.
+        assert_eq!(
+            handoffs(
+                "python",
+                "hub.register(handlers.on_tick)\n",
+                &[],
+                &["handlers"]
+            ),
+            one("on_tick", "register", HANDOFF_PATH, "handlers")
+        );
+        assert_eq!(
+            handoffs("typescript", "bus.on('x', h.onTick);\n", &[], &["h"]),
+            one("onTick", "on", HANDOFF_PATH, "h")
+        );
+        assert_eq!(
+            handoffs(
+                "go",
+                "package m\nfunc f() { hub.Register(handlers.OnTick) }\n",
+                &["f"],
+                &["handlers"]
+            ),
+            one("OnTick", "Register", HANDOFF_PATH, "handlers")
+        );
+        assert_eq!(
+            handoffs(
+                "rust",
+                "fn f() { let a = r.layer(from_fn(log_request::log_requests)); }\n",
+                &["f"],
+                &[]
+            ),
+            one("log_requests", "from_fn", HANDOFF_PATH, "log_request")
+        );
+        assert_eq!(
+            handoffs(
+                "java",
+                "class A { void f() { hub.register(Handlers::onTick); } }\n",
+                &["f"],
+                &[]
+            ),
+            one("onTick", "register", HANDOFF_PATH, "Handlers")
+        );
+        assert_eq!(
+            handoffs(
+                "kotlin",
+                "class A { fun f() { hub.register(::onTick); hub.register(Handlers::onMsg) } }\n",
+                &["f"],
+                &["onTick"]
+            ),
+            vec![
+                (
+                    "onTick".into(),
+                    "register".into(),
+                    HANDOFF_BARE.into(),
+                    String::new()
+                ),
+                (
+                    "onMsg".into(),
+                    "register".into(),
+                    HANDOFF_PATH.into(),
+                    "Handlers".into()
+                ),
+            ]
+        );
+        assert_eq!(
+            handoffs(
+                "csharp",
+                "class A { void F() { Hub.Register(Handlers.OnTick); } }\n",
+                &["F"],
+                &[]
+            ),
+            one("OnTick", "Register", HANDOFF_PATH, "Handlers")
+        );
+        assert_eq!(
+            handoffs(
+                "ruby",
+                "class A\n  def f\n    Hub.register(Handlers.method(:on_tick))\n  end\nend\n",
+                &["f"],
+                &[]
+            ),
+            one("on_tick", "register", HANDOFF_PATH, "Handlers")
+        );
+        assert_eq!(
+            handoffs(
+                "php",
+                "<?php function f() { Hub::register([Handlers::class, 'onTick']); Hub::register(Handlers::onMsg(...)); }\n",
+                &["f"],
+                &[]
+            ),
+            vec![
+                (
+                    "onTick".into(),
+                    "register".into(),
+                    HANDOFF_PATH.into(),
+                    "Handlers".into()
+                ),
+                (
+                    "onMsg".into(),
+                    "register".into(),
+                    HANDOFF_PATH.into(),
+                    "Handlers".into()
+                ),
+            ]
+        );
+        assert_eq!(
+            handoffs(
+                "swift",
+                "class A { func f() { hub.register(Handlers.onMsg) } }\n",
+                &["f"],
+                &[]
+            ),
+            one("onMsg", "register", HANDOFF_PATH, "Handlers")
+        );
+        assert_eq!(
+            handoffs(
+                "dart",
+                "void f() { hub.register(h.onMsg); }\n",
+                &["f"],
+                &["h"]
+            ),
+            one("onMsg", "register", HANDOFF_PATH, "h")
+        );
+        assert_eq!(
+            handoffs(
+                "scala",
+                "class A { def f(): Unit = hub.register(Handlers.onMsg _) }\n",
+                &["f"],
+                &[]
+            ),
+            one("onMsg", "register", HANDOFF_PATH, "Handlers")
+        );
+        // A path through a variable (lowercase, not an import) is not one.
+        assert!(
+            handoffs("python", "hub.register(obj.on_tick)\n", &["on_tick"], &[])
+                .is_empty()
+        );
+        // `site_byte` is the argument's, so two hand-offs of one call stay
+        // apart.
+        let src = "hub.register(a, b)\n";
+        let reg = crate::PluginRegistry::with_v1_plugins();
+        let p = reg.all().iter().find(|p| p.id() == "python").unwrap();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&p.ts_language()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let names = HandoffNames {
+            callables: ["a", "b"].into_iter().collect(),
+            imported: Default::default(),
+        };
+        let bytes: Vec<u32> = extract("python", &tree, src.as_bytes(), &names)
+            .into_iter()
+            .map(|u| u.site_byte)
+            .collect();
+        assert_eq!(bytes, vec![13, 16]);
+    }
+
+    #[test]
+    fn data_named_like_a_function_is_not_handed_over() {
+        // A bare name in Java, Kotlin, Groovy, Apex, Ruby, GLSL, Elixir and
+        // Erlang is a value, never a function (the parameter `name` of the
+        // method `name`).
+        for (lang, src) in [
+            (
+                "java",
+                "class Svc { String name(String name) { Assert.hasText(name, \"x\"); return name; } }\n",
+            ),
+            (
+                "kotlin",
+                "class K { fun name(name: String) { Hub.check(name) } }\n",
+            ),
+            ("groovy", "class G { def name(name) { Hub.check(name) } }\n"),
+            (
+                "ruby",
+                "class R\n  def name(name)\n    Hub.check(name)\n  end\nend\n",
+            ),
+            (
+                "glsl",
+                "float scale(float x) { return x; }\nfloat f(float scale) { return max(scale, 1.0); }\n",
+            ),
+        ] {
+            assert!(
+                handoffs(lang, src, &["name", "scale"], &[]).is_empty(),
+                "{lang}"
+            );
+        }
+        // An Objective-C parameter (the plugin records no locals).
+        assert!(
+            handoffs(
+                "objc",
+                "void cb(void) {}\nvoid use1(int cb) { NSLog(@\"%d\", cb); }\n@implementation A\n- (void)go:(int)cb { NSLog(@\"%d\", cb); }\n@end\n",
+                &["cb"],
+                &[]
             )
             .is_empty()
+        );
+        assert_eq!(
+            handoffs(
+                "objc",
+                "void cb(void) {}\nvoid use2(void) { atexit(cb); }\n",
+                &["cb"],
+                &[]
+            )
+            .len(),
+            1
+        );
+        // A field or property of a class enclosing the site.
+        for (lang, src) in [
+            (
+                "csharp",
+                "class Svc { int a; public int B { get; set; } event E c; void Run() { Hub.Register(a); Hub.Register(B); Hub.Register(c); } }\nrecord R(int d) { void Run() { Hub.Register(d); } }\n",
+            ),
+            (
+                "swift",
+                "class A { var a: Int = 0; let b = 1; func go() { hub.register(a); hub.register(b) } }\n",
+            ),
+            (
+                "dart",
+                "class A { int a = 0; final b = 1; int get d => 1; void go() { hub.register(a); hub.register(b); hub.register(d); } }\n",
+            ),
+            (
+                "scala",
+                "class A(p: Int, val q: Int) { val a = 0; var b = 1; def go(): Unit = { hub.register(a); hub.register(b); hub.register(p); hub.register(q) } }\n",
+            ),
+            (
+                "cpp",
+                "struct A { int a; void (*b)(int); void go() { reg(a); reg(b); } void out(); };\nvoid A::out() { reg(a); }\n",
+            ),
+        ] {
+            assert!(
+                handoffs(lang, src, &["a", "b", "c", "d", "p", "q", "B"], &[]).is_empty(),
+                "{lang}: {:?}",
+                handoffs(lang, src, &["a", "b", "c", "d", "p", "q", "B"], &[])
+            );
+        }
+        // A C++ method declaration is no field: a bare `go` is the method.
+        assert_eq!(
+            handoffs(
+                "cpp",
+                "struct A { void go(); void run() { reg(go); } };\n",
+                &["go"],
+                &[]
+            )
+            .len(),
+            1
+        );
+        // The same name in another class is no field of this one.
+        assert_eq!(
+            handoffs(
+                "csharp",
+                "class O { int H; }\nclass A { void F() { Hub.Register(H); } }\n",
+                &["H"],
+                &[]
+            )
+            .len(),
+            1
         );
     }
 
