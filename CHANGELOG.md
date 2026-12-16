@@ -8,6 +8,282 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.19.0] - 2026-12-16
+
+### Added
+
+- **Handler factories are entries.** A route handed the call of an in-tree
+  function (`app.get("/x", makeHandler(db))`, a Koa middleware factory,
+  `HandleX()` returning another factory's call) enters that function, as
+  `EntryShape::HandlerFactory` with resolver
+  `framework-entry:handler-factory`, when the call binds at `high` to one
+  in-tree callable and every value the function returns is a function
+  written in it (a literal, a name bound to one, a ternary, a call handed
+  a function, a cast, Ruby `lambda`/`proc`) or the bound call of another
+  such factory (3 deep). A nested function it returns by name is entered
+  beside it; no node is minted for the returned closure. The factory's
+  file is re-parsed for this (`cgg_lang::factories`, only when its blake3
+  still matches). A call to a function returning a library's handler, a
+  string, a list or a struct is no longer an entry by name (netbox's
+  `get_model_urls`, nsq's path builder); an undecided call (a
+  construction, a `medium` or ambiguous binding) keeps the old reading.
+  JS/TS, Python, Go, Ruby, PHP, Java, C#, Swift, Lua, Elixir, C++ (user
+  rules), Rust, Perl and Julia; C and Fortran have no closures, and
+  Kotlin, Scala and Dart record no registrar arguments. Replaces Macaron's
+  `registrar_calls_are_factories`.
+- **Server rules for standard-library and small HTTP servers.** New rules
+  `py-http-server`, `py-socketserver`, `py-wsgiref`, `node-http`,
+  `jdk-httpserver`, `webrick`, `http-server-simple`, `aiohttp` and
+  `aiohttp-signals`; Go `http.HandlerFunc(h)` is a `net-http` entry;
+  `koa-route`'s `route.get('/p', h)` is a Koa route.
+- **cgg-taint-trace receiver sources.** `--source receiver:NAME`
+  (`http.server`, `socketserver`, `tornado`, `aiohttp`, Python 2 module
+  names included) and rules-file `receiver` sets (`bases`, `methods`,
+  `members`, `calls`, `*` globs) make `self.<member>` reads and
+  `self.<call>()` results of a handler class's methods sources, the class
+  base read through imports and in-tree re-exports (4 hops). Opt-in, and
+  can be costly on repos with many socketserver or nested-callback
+  handlers (see *Performance*).
+- **JS/TS test-support paths.** `__mocks__/`, `__fixtures__/`, `cypress/`,
+  the Jest/Vitest/Playwright/Cypress/Karma/Mocha/AVA/WDIO/Nightwatch/
+  Protractor configs and setup files, and `.cy.`/`.bench.`/`.test-d.`
+  files are test code; so are Django `tests.py`, Surefire
+  `*TestCase.java`, JVM `src/<x>Test/` and `src/testFixtures/`, .NET
+  `*.Tests`/`*.UnitTests`/`*.IntegrationTests` projects, Flutter
+  `integration_test/` and Perl `t/` (`.storybook/` and stories are not).
+
+### Fixed
+
+#### Resolution
+
+- **A module-level instance of a library class is the library's.** A
+  call through a module-, namespace- or package-level binding
+  (`const redis = new Redis()` used inside a function, Go
+  `var c = redis.NewClient()` or `var c *T`, Python `hub = Hub()`
+  imported by another file) is typed as a function's own binding is: an
+  external type is `external-module`, never a by-name edge onto an
+  unrelated in-tree method; an in-tree type is a typed lookup. JS/TS, Go
+  and Python (~5,700 wrong edges removed over 405 repos; ~1,900 in-tree
+  `const` constructions raised to `high`, by the function-local rules). A
+  module-level binding no longer types a same-named parameter or local of
+  a function, which gave false `high` edges. Go `var` declarations inside
+  functions are typed like `:=`.
+- **A receiver spelled like a module alias is `high` only when the alias
+  is bound there.** A Ruby `require "x"` or bare Lua `require "x"` binds
+  no name, and a local or parameter of the alias's name (Python
+  `import copy` then `copy = self.copy()`, Go `io := &IOStreams{}`)
+  shadows the import; such calls keep their by-name reading at `medium`
+  (633 corpus edges were wrongly `high`).
+- **JS/TS test-harness globals are external.** `cy`, `Cypress`, `jest`,
+  `vi`, `chai`, `sinon` and `jasmine`, where the file does not bind them,
+  are library receivers, never matched by name onto in-tree methods
+  (`cy.intercept()` no longer reaches a NestJS `*Interceptor.intercept`;
+  ~17.5k by-name edges removed across Cypress and Vitest repos);
+  `--externals` attributes them (evidence `harness-global`). A
+  `cy.x()` naming a custom command some file registers with
+  `Cypress.Commands.add`/`addQuery("x", …)` keeps its by-name reading.
+- **Rust: calls stay inside the crate's dependency closure.** A call no
+  longer binds a function in a crate the caller's `Cargo.toml` cannot
+  reach (normal dependencies; dev dependencies for tests, benches,
+  examples and test code; build dependencies for `build.rs`; target
+  tables and workspace `[patch]`/`[replace]`). The narrowed set is
+  `medium`; an impl dropped that way leaves its trait's declaration, so
+  dispatch still reaches it (6,423 edges over 51 Rust repos).
+- **Rust: `x.m()` never binds a function without `self`**, and the
+  facade/delegatee narrowing CLAUDE.md documented for Rust now runs.
+- **Rust: payload types.** `if let Some(x) = self.f`, `match self.f`,
+  `.take()`, `.as_ref()` and `.unwrap()` type `x` from an `Option<T>`
+  field; an enum variant's pattern binding (`Kind::Chunked(state, _)`,
+  `Cmd::Run { opts }`, `Self::X(v)`) takes the payload type the variant
+  declares; `Some(mut x)` binds; pattern bindings type only their own
+  scope.
+- **Rust: a module path call follows the module's `pub use`**
+  (`views::build` → `views::model::build`, `high`).
+- **Rust: a receiver whose type is a type parameter with one trait bound**
+  (`<B: Backend>`, `where B: Backend`) binds the trait's declaration.
+- **A bare call no longer binds an unrelated type's member at `high`.**
+  C# and Swift bind a bare call only to what the calling scope reaches
+  (its own type, enclosing types, bases, overrides below them,
+  constructors, and types a `using`/`import` brings in); another member of
+  the same file gives no edge, and Swift joins the Java/C#/Scala check
+  across files. In C++ a member of the calling class hides the rest, and
+  any other member stays at `medium` (namespace functions and
+  argument-dependent lookup make it a guess, not a miss); a friend defined
+  in a class is a free function.
+- **Python: a module imported by name is not a function.** `from pkg
+  import config` followed by `config()`, `config` a module, no longer
+  binds another file's `config`; and a definition found by name alone is
+  `high` only when an import of the name names its path, otherwise
+  `medium` `name-only` (`flask.redirect` no longer reaches a test file's
+  `redirect` at `high`).
+- **Groovy constructors.** A member is a constructor only when it has no
+  return type, a body and its class's name: `public m() {…}`, which the
+  grammar reads as a constructor declaration (upstream #91), is a method
+  (549 corpus members), and `def Foo() {…}` in class `Foo` is a
+  constructor (24). `this(…)`/`super(…)` in a method no longer records
+  delegation (it was a wrong `high` edge).
+- **C family: a call through a header declaration reaches the body that
+  declaration was merged into**, not any same-named body in another file
+  (tfserving's `RunPredict`); a prototype in one `#if` branch and a
+  same-named macro in another both bind, at `medium` (`preprocessor`; 28
+  nanopb `pb_release` sites, ~526 over the corpus).
+- **C++ default arguments** written on a header declaration, or on an
+  in-tree base's declaration of an override, count for arity
+  (`at_cmd_println("OK")` no longer reaches the 0-argument overload;
+  `SaveLayer` now includes `flutter::DisplayListBuilder`).
+- **A bare C++ call to a member of an unrelated class is never `high`.**
+  When the target's class neither encloses the caller nor is reachable
+  through its in-tree bases, the edge is `medium` `out-of-scope` (1,150
+  corpus edges were wrongly `high`: Arduino `millis()` bound to a HAL
+  class, libc `close()`/`write()` to class members, Qt `connect`).
+  Constructions, constructors hidden behind a macro included, are exempt.
+- **A base type whose name starts with a keyword is read whole**
+  (`public virtualDevice` was base `Device`, `public_api.Base` was
+  `_api.Base`; every language reading bases through `attrs.rs`).
+
+#### Frameworks
+
+- **`atexit.register(f)` is not a Django URL.** Django's `register` verb
+  now takes only a DRF `router.register`, and a registrar whose receiver
+  is a foreign module (`atexit`, Node's `EventEmitter`, Django's
+  `objects`) is not a framework entry (`ImportHeads::foreign`).
+- **A framework sharing a route verb no longer claims another's routes**
+  in files importing it: aiohttp, Falcon, FastAPI/Starlette and Robyn
+  (`add_route`); `net/http` `Handle`/`HandleFunc` yield to httprouter,
+  chi, gorilla/mux, gin, hertz and asynq unless called through `http.`;
+  restify and polka yield to Koa, and Express, restify and polka to
+  `koa-route`. jupyterhub's proxy-table `self.add_route` is no longer a
+  FastAPI route.
+- **A leading HTTP method is not the route** (`add_route("GET", "/x", h)`
+  routes `/x`), and wsgiref's `make_server(host, port, app)` no longer
+  routes the app by its host.
+- **Perl `@ISA` bases** count for base-type rules, and a Python
+  `from X import Y` counts as evidence for a rule detecting `X.Y`.
+
+#### Paths and discovery
+
+- **A file's role no longer depends on how the root is spelled.** `cgg
+  test/proj` classed every file as test code; templates, helpers, EEx,
+  file-system routes, `detect_paths`/`method_paths_for` and view lookups
+  read the path below the root too (`FileFacts::root_path`). Module and
+  package names from `go.mod`, `Cargo.toml`, `package.json`, tsconfig,
+  pubspec and Python packages above the root are the same under every
+  spelling (0.18.1 named one module three ways), and a top-level `.h`
+  under a `.` root reads its siblings.
+- **File discovery.** The built-in deny list matched directories above the
+  root, so an absolute root under any `target/` directory analyzed
+  nothing; it now matches only the path below the root. `--ignore-file`
+  patterns anchor at the file's directory when it holds the root, else at
+  the root, and an explicit ignore file wins over an in-tree `!whitelist`.
+
+#### `--externals`
+
+- **Hand-offs name only callables.** A parameter, local, field, property,
+  getter, Scala parameterless method, module, type name, C# `nameof(M)`
+  or PHP data string is never listed under `handed` (a Java parameter
+  `name` passed to `Assert.hasText` was listed as the method `name`;
+  ~14,700 such entries over 500 repos). A callable handed over from
+  another file is listed when the resolver binds it to exactly one
+  in-tree callable with certainty: Python and JS/TS imports, Go `pkg.F`,
+  Rust paths, Java `T::m`/`T::new`, Kotlin `::f`/`::T`, C# `T.M`, Dart
+  `T.new`, Groovy `this.&m`/`T::m`, field initializers, and `self.m`
+  inherited from a base (~12,300 added). A reference through an untyped
+  variable or a type outside the tree (`x::m`, `Map.Entry::getKey`) is no
+  longer listed: it had been matched by name to an unrelated in-tree
+  method.
+- **Receivers are followed back to the library value they hold.** New
+  evidence `call-result-receiver` (`conn = psycopg2.connect(…); cur =
+  conn.cursor(); cur.execute()`); constructed and declared receivers,
+  parameters typed with a library class (`app: web.Application`, then
+  `app.router.add_get`) and fields (`self._c`, `this.x`, `@c`,
+  `$this->c`, Go and Rust struct fields) are followed too, all `medium`.
+  A receiver type propagation rewrote is read as the source wrote it and
+  is never `qualified-import` `high` (~369k Java sites move to
+  `medium`). Unattributed external sites fall by ~246k over 471 repos.
+- **Classification fixes.** Go imports bind their package name (`jwt`
+  from `github.com/golang-jwt/jwt/v5`); a dotless `go.mod` module of the
+  tree and a PHP namespace the tree declares are internal; library-load
+  handles (ctypes, LuaJIT `ffi`) are not named after the loader; a file
+  named like a local is a name in scope only where files are modules;
+  methods every value has (JS promise and string methods, Kotlin scope
+  functions, Rust `Option`/`Result` methods, JVM `equals`/`toString` on a
+  getter's result) are not named after the receiver's library; chains
+  stop at plain data and pass through scope functions and `unwrap`.
+
+#### cgg-taint-trace
+
+- Python tuple and list targets bind element by element, so a lambda
+  bound in `A, F = 1, lambda u: …` is followed.
+- An in-tree `__init__` that hands its arguments to an out-of-tree base
+  (`super().__init__(…)`, `Base.__init__(self, …)`) keeps their taint on
+  the object.
+- A method call fans out by name only where cgg recorded the receiver's
+  type as unknown; a typed in-tree receiver no longer reaches same-named
+  methods of other classes (`subprocess.run` no longer reaches an in-tree
+  `run`).
+- Calls of one chain (`View(1).run()`, `make().clean()`), which cgg
+  records at one site, no longer share edges; a constructor's value no
+  longer holds what the chained method returns (Python and JS).
+
+### Changed
+
+- `--report-unreferenced` counts interface/trait dispatch as a reference,
+  and a path query that finds no path says when one runs through dispatch
+  (rerun with `--dynamic-dispatch`); the emitted graph is unchanged.
+- Dead code: a Rust impl of an outside trait named like a type of the tree
+  is `implements-external-contract` (`medium`).
+
+### Compatibility
+
+The default graph changes. Against 0.18.1 over the 500-repository corpus
+(`scripts/graph-ab.py`, every repository finished): 256
+repositories change. 42,116 edges are dropped (41,102 of them `medium`,
+688 `low`, 326 `high`): TypeScript 12,558, Rust 9,582, JavaScript 8,209,
+C++ 5,311, Go 3,936, Python 1,098, C 649, Swift 584, C# 133, PHP 32,
+Elixir 18, Ruby 6. 14,758 are added (2,590 `high`): C++ 7,262, Go 2,762,
+JavaScript 1,291, TypeScript 1,246, Rust 874, C 570, Swift 448, Python 182,
+C# 103, and a few in Lua, Julia, Java, Objective-C, PHP and Ruby. 14,452
+keep their endpoints and change confidence or resolver: 4,785 `medium` →
+`high`, 5,357 `high` → `medium`, 2,430 change resolver at `medium`, 1,425
+change resolver at `high` (C# and Swift calls to the calling type's own
+members, now bound intra-file), 455 at `low`.
+
+- **Fewer edges, by design.** Most of the drops are edges 0.18.1 should not
+  have made: calls through a receiver bound to an outside library no
+  longer reach an in-tree method by name (TypeScript, JavaScript, Go,
+  Python); Rust calls no longer bind into crates the caller does not depend
+  on, or to `self` methods from a value with no `self`; JS/TS test-harness
+  globals (`cy`, `jest`, `vi`, …) are external; C# and Swift bare calls no
+  longer reach unrelated types' members; registrar factories no longer
+  stand in for the handlers they return.
+- **Confidence moves both ways.** Calls the scope now proves go up to
+  `high` (C-family prototypes merged into their bodies, module-level
+  bindings, Rust `Option` payloads and generic bounds); guesses that were
+  `high` go to `medium` (C++ members outside the calling scope, Python
+  names found only by name, Rust candidates narrowed by crate scope).
+- **Dead code.** Sixteen findings change, in Rust, C# and Java. Eight
+  Rust findings go from `high` to `medium`, most of them impls of traits
+  declared outside the tree. Six C# and Java findings in test fixtures are
+  now withheld as test code. One Rust method is no longer reported dead.
+  One Rust method goes from `medium` to `high`. That one is a known false
+  positive: `let x = self.m()` takes another function's file-wide `let x`
+  type, and the case is listed in BACKLOG.md.
+- **New in the JSON output.** Entry shape `handler-factory` and resolver
+  `framework-entry:handler-factory`; uncertainty `out-of-scope` on C++
+  edges. `--externals` reports carry the evidence kinds `harness-global`,
+  `typed-receiver`, `constructed-receiver` and `call-result-receiver`;
+  about 369k Java sites that 0.18.1 attributed at `high` by receiver name
+  are now `medium`, and about 246k sites that were `unattributed` are
+  attributed.
+- **cgg-taint-trace** gains `--source receiver:NAME`; existing invocations
+  report the same flows or fewer false ones.
+
+### Performance
+
+(to fill: compare-release.py vs v0.18.1; taint default path 653.0 → 548.1
+s CPU over 208 repos; receiver sources pygpt-llamaindex 43 → 520 s CPU,
+scala-spark timeout)
+
 ## [0.18.1] - 2026-12-14
 
 ### Added
