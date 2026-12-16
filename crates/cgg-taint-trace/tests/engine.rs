@@ -3045,3 +3045,64 @@ fn a_tuple_destructured_inside_a_function_keeps_each_element() {
     assert!(!flagged_in(&report, "swapped"), "{report:#?}");
     assert!(!flagged_in(&report, "values"), "{report:#?}");
 }
+
+const EXTERNAL_FORM: &str = "from django import forms\n\n\
+    def source():\n    return 'x'\n\n\
+    def sink(v):\n    pass\n\n";
+
+#[test]
+fn a_constructor_forwarding_to_an_external_base_keeps_the_taint() {
+    let report = analyze_fixture(
+        &format!(
+            "{EXTERNAL_FORM}\
+             class Forwarding(forms.Form):\n\
+             \x20   def __init__(self, *args, **kwargs):\n\
+             \x20       super().__init__(*args, **kwargs)\n\n\
+             class Explicit(forms.Form):\n\
+             \x20   def __init__(self, data):\n\
+             \x20       forms.Form.__init__(self, data)\n\n\
+             class Middle(forms.Form):\n    pass\n\n\
+             class Deep(Middle):\n\
+             \x20   def __init__(self, data=None):\n\
+             \x20       super(Deep, self).__init__(data)\n\n\
+             def direct():\n    form = forms.Form(source())\n    sink(form.cleaned_data)\n\n\
+             def forwarded():\n    form = Forwarding(source())\n    sink(form.cleaned_data)\n\n\
+             def explicit():\n    form = Explicit(source())\n    sink(form.cleaned_data)\n\n\
+             def deep():\n    form = Deep(source())\n    sink(form.cleaned_data)\n"
+        ),
+        &[],
+    );
+    for name in ["direct", "forwarded", "explicit", "deep"] {
+        assert!(flagged_in(&report, name), "{name}: {report:#?}");
+    }
+    assert!(
+        report.findings.iter().any(|finding| finding
+            .trace
+            .iter()
+            .any(|step| step.operation.contains("out-of-tree base constructor"))),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_constructor_that_drops_its_argument_or_stays_in_tree_stores_nothing() {
+    let report = analyze_fixture(
+        &format!(
+            "{EXTERNAL_FORM}\
+             class Ignoring(forms.Form):\n\
+             \x20   def __init__(self, data):\n\
+             \x20       super().__init__()\n\n\
+             class Base:\n\
+             \x20   def __init__(self, *args):\n\
+             \x20       pass\n\n\
+             class Plain(Base):\n\
+             \x20   def __init__(self, data):\n\
+             \x20       super().__init__(data)\n\n\
+             def ignoring():\n    form = Ignoring(source())\n    sink(form.cleaned_data)\n\n\
+             def plain():\n    obj = Plain(source())\n    sink(obj.cleaned_data)\n"
+        ),
+        &[],
+    );
+    assert!(!flagged_in(&report, "ignoring"), "{report:#?}");
+    assert!(!flagged_in(&report, "plain"), "{report:#?}");
+}

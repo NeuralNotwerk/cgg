@@ -2428,6 +2428,9 @@ fn is_method(function: &Function) -> bool {
 // Class and module indexes
 // ---------------------------------------------------------------------------
 
+/// Python bases whose constructors keep none of their arguments.
+const STATELESS_BASES: [&str; 4] = ["object", "ABC", "Generic", "Protocol"];
+
 #[derive(Default)]
 struct ClassInfo {
     bases: Vec<String>,
@@ -2533,6 +2536,18 @@ impl Classes {
             }
         }
         out
+    }
+
+    /// Whether some class of `class`'s in-tree chain names a base outside the
+    /// tree (other than the stateless roots, whose constructors keep no
+    /// argument): an inherited member may then live out of the tree.
+    fn leaves_tree(&self, class: &str) -> bool {
+        self.mro(class).into_iter().any(|name| {
+            self.classes[name].bases.iter().any(|base| {
+                !self.classes.contains_key(base.as_str())
+                    && !STATELESS_BASES.contains(&base.as_str())
+            })
+        })
     }
 
     fn resolve(&self, class: &str, method: &str) -> Option<CallableId> {
@@ -7090,6 +7105,78 @@ impl<'e, 'a> Frame<'e, 'a> {
         }
     }
 
+    /// `super().__init__(…)` (or `Base.__init__(self, …)` naming an
+    /// out-of-tree base) that no in-tree class answers, in a class whose base
+    /// chain leaves the tree: the out-of-tree constructor may store any
+    /// argument on the object, as a direct construction of an out-of-tree
+    /// class (or of an in-tree class with no `__init__`) yields an object
+    /// carrying its arguments.
+    fn external_base_constructor(
+        &mut self,
+        is_super: bool,
+        receiver_node: Option<Node<'a>>,
+        args: &CallArgs,
+        line: u32,
+    ) {
+        let Some(class) = self.class.clone() else {
+            return;
+        };
+        if !self.e.classes.leaves_tree(&class) {
+            return;
+        }
+        let (key, skip) = if is_super {
+            let Some(key) = args
+                .receiver
+                .as_ref()
+                .and_then(|receiver| receiver.key.clone())
+            else {
+                return;
+            };
+            (key, 0)
+        } else {
+            // `Base.__init__(self, …)`: `Base` written as an out-of-tree base
+            // of the chain, the receiver passed first.
+            let Some(base) = receiver_node.map(|node| self.text(node)) else {
+                return;
+            };
+            let base = base.rsplit('.').next().unwrap_or(base);
+            let names_base = self.e.classes.mro(&class).into_iter().any(|name| {
+                self.e.classes.classes[name]
+                    .bases
+                    .iter()
+                    .any(|written| written == base)
+            });
+            let Some(function) = self.current_function() else {
+                return;
+            };
+            let receiver = function.specs.first().map(|spec| spec.name.as_str());
+            if !names_base
+                || self.e.classes.contains(base)
+                || !is_method(function)
+                || args.positional.first().and_then(|arg| arg.key.as_deref()) != receiver
+            {
+                return;
+            }
+            (receiver.unwrap_or_default().to_string(), 1)
+        };
+        let mut stored = Taint::default();
+        for arg in args
+            .positional
+            .iter()
+            .skip(skip)
+            .chain(args.keywords.iter().map(|(_, arg)| arg))
+            .chain(&args.dsplat)
+        {
+            stored.union(&arg.value.all());
+        }
+        if stored.is_empty() {
+            return;
+        }
+        let step = self.step(line, "stored by out-of-tree base constructor".into());
+        let value = Value::from_taint(stored).with_step(&step);
+        self.bind_key(&key, value, line, false);
+    }
+
     fn super_receiver(&self) -> Option<ArgVal> {
         let function = self.current_function()?;
         let name = &function.specs.first()?.name;
@@ -7309,6 +7396,9 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else if plans.is_empty() && modeled {
             Value::default()
         } else if plans.is_empty() {
+            if method == Some("__init__") {
+                self.external_base_constructor(is_super, receiver_node, &args, line);
+            }
             self.unknown_call(&written, method, &args, &callee_value, line, &mut entries)
         } else {
             let mut result = Value::default();
