@@ -130,7 +130,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 3 | kivy | `#:import`, `#:include` (side channel) | as python | as python | as python | |
 | 4 | javascript | `import`, `require` (heads.rs judges) | `child_process.*`, `execa`, `Bun.spawn`, `Deno.Command` | `ffi-napi`, `koffi`, `process.dlopen` | `node:os` | Library = npm package root |
 | 5 | typescript | as javascript | as javascript | as javascript | as javascript | `this.<field>` calls attribute through the field's declared type (typed fields, parameter properties, `new T()`, `inject(T)`; `Partial<T>`/`Readonly<T>`/… read as `T`; 0.15.0) |
-| 6 | go | `import` (heads.rs judges; stdlib = no dot in first element) | `exec.Command` | cgo `C.f`, `syscall.LoadDLL`, `plugin.Open` | `syscall`, `golang.org/x/sys` | Library = module root by host heuristic. Since 0.16.1 an import binds a walked `vendor/<import path>` package: with `--allow-dir vendor` a call into a vendored dependency is an in-tree edge and leaves the report; without it (the default, `vendor/` is not walked) it is `third-party` (fixture `govend`: `github.com/google/uuid` 1 site by default, 0 sites and a `cross-file` edge with `--allow-dir vendor`; test `go_call_into_a_walked_vendored_module_binds`) |
+| 6 | go | `import` (heads.rs judges; stdlib = no dot in first element, unless a `go.mod` of the tree declares the module: `module mayfly-go`, 0.18.2) | `exec.Command` | cgo `C.f`, `syscall.LoadDLL`, `plugin.Open` | `syscall`, `golang.org/x/sys` | Library = module root by host heuristic. Since 0.16.1 an import binds a walked `vendor/<import path>` package: with `--allow-dir vendor` a call into a vendored dependency is an in-tree edge and leaves the report; without it (the default, `vendor/` is not walked) it is `third-party` (fixture `govend`: `github.com/google/uuid` 1 site by default, 0 sites and a `cross-file` edge with `--allow-dir vendor`; test `go_call_into_a_walked_vendored_module_binds`) |
 | 7 | java | `import` | `Runtime.exec`, `ProcessBuilder` | `native` methods, `System.loadLibrary`, JNA | — | Library = namespace root |
 | 8 | kotlin | `import` | as java | `external`, `System.loadLibrary` | — | |
 | 9 | c | `#include` (ISO vs POSIX/Win32 vs third-party headers) | `system`, `popen`, `exec*`, `posix_spawn`, `CreateProcess` | `dlopen`, `LoadLibrary` | `SYSTEM_APIS` (POSIX, Win32) | A third-party call is tied to an included header by name prefix |
@@ -140,7 +140,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 13 | ruby | `require` | `system`, `spawn`, `Open3`, backticks | `ffi_lib`, `Fiddle` | `Etc`, `Fcntl` | |
 | 14 | swift | `import` | `Process`, `posix_spawn` | `dlopen` | `Darwin`, `Glibc` | Unimported type heads go to the only external import |
 | 15 | lua | `require` | `os.execute`, `io.popen` | LuaJIT `ffi.load` | `os` | |
-| 16 | php | `use`, `require` | `exec`, `shell_exec`, `proc_open`, backticks | `FFI::cdef`, `FFI::load` | — | Library = `Vendor\\Package` |
+| 16 | php | `use`, `require` | `exec`, `shell_exec`, `proc_open`, backticks | `FFI::cdef`, `FFI::load` | — | Library = `Vendor\\Package`; a name in a namespace a file of the tree declares (`namespace App\\Repository;`, ignoring case) is internal (0.18.2) |
 | 17 | dart | `import` (`package:`, `dart:`) | `Process.run`/`start` | `DynamicLibrary.open` | `dart:io` | |
 | 18 | scala | `import` | as java | `System.loadLibrary` | — | |
 | 19 | hcl | `module` `source`, `provider`, `required_providers` (side channel) | — | — | — | Providers and remote modules are third-party |
@@ -189,6 +189,10 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
   parameters are `unattributed`. The resolver applies `global using`s
   run-wide, this pass per project directory, so the two can disagree
   (CHANGELOG 0.15.0).
+- A library load (`LIBRARY_LOAD_APIS`: `ctypes.CDLL(p)`, `ffi.load("z")`)
+  returns a handle on the loaded library: calls through it name no
+  library (the loaded one is already reported by its literal), neither
+  through a followed receiver nor the constructed-receiver rung (0.18.2).
 - No dependency manifest is read, by design.
 - Open at 0.17.1: an OCaml module nested in a file and reached through
   `open` is attributed as third-party; Scala `io.*` packages are counted
