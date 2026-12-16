@@ -967,6 +967,37 @@ pub const RUBY_METHOD_NAMING_CALLS: &[(&str, usize)] = &[
 /// stored as a value is a reference to `m`.
 pub const JS_FUNCTION_VALUE_ADAPTERS: &[&str] = &["bind"];
 
+/// JavaScript/TypeScript test-harness global objects, each with the
+/// library that injects it: Cypress's `cy` and `Cypress` in spec and
+/// support files, Jest's `jest`, Vitest's `vi` (`globals: true`), and the
+/// `chai`, `sinon` and `jasmine` objects a browser or Karma setup exposes.
+/// A receiver headed by one, in a file that neither imports nor declares
+/// the name and where no local or parameter binds it at the call
+/// (`cgg_core::FileFacts::harness_globals`), is that library's object:
+/// the resolver refuses it as `external-module`, never name-matching
+/// `cy.intercept()` onto an in-tree `intercept`, and `--externals`
+/// attributes it to the library. Only names no other common global
+/// shares: WebdriverIO's `browser` is also the WebExtensions global, and
+/// its `$`/`$$` jQuery's and the console's.
+pub const JS_HARNESS_GLOBALS: &[(&str, &str)] = &[
+    ("cy", "cypress"),
+    ("Cypress", "cypress"),
+    ("jest", "jest"),
+    ("vi", "vitest"),
+    ("chai", "chai"),
+    ("sinon", "sinon"),
+    ("jasmine", "jasmine"),
+];
+
+/// The library a JavaScript/TypeScript harness global (`cy`, `vi`, …)
+/// belongs to: [`JS_HARNESS_GLOBALS`].
+pub fn js_harness_global(name: &str) -> Option<&'static str> {
+    JS_HARNESS_GLOBALS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, lib)| *lib)
+}
+
 /// Python's mocking modules. A decorator reached through a name a file
 /// binds to one of them (`@patch(...)`, `@mock.patch(...)`,
 /// `@patch.object(...)`) replaces an object for a test; it is never a

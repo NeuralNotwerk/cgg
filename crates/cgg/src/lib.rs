@@ -851,6 +851,12 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         if f.language != "clojure"
                             && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
                         {
+                            if matches!(f.language.as_str(), "javascript" | "typescript")
+                            {
+                                f.harness_globals = cgg_lang::locals::js_harness_globals(
+                                    &out.tree, &bytes,
+                                );
+                            }
                             let own =
                                 cgg_lang::locals::collect(&f.language, &out.tree, &bytes);
                             if f.locals.is_empty() {

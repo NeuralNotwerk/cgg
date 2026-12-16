@@ -479,6 +479,9 @@ pub(crate) struct FileHeads {
     /// Solidity `using L for T;` directives as `(L, T)`, `T` being `*`
     /// for `using L for *;`. In declaration order.
     pub(crate) using_for: Vec<(String, String)>,
+    /// JS/TS: the test-harness globals the file reaches unbound
+    /// ([`cgg_core::FileFacts::harness_globals`]).
+    harness_globals: HashSet<String>,
 }
 
 impl FileHeads {
@@ -508,6 +511,7 @@ impl FileHeads {
                 .filter(|n| !n.is_empty())
                 .map(str::to_string)
                 .collect(),
+            harness_globals: facts.harness_globals.iter().cloned().collect(),
             ..FileHeads::default()
         };
         let lang = facts.language.as_str();
@@ -920,6 +924,18 @@ impl FileHeads {
         if let Some(b) = self.bound.get(head) {
             return (b.external && (path_shaped || b.module_binding))
                 .then(|| b.module.clone());
+        }
+        // A test harness's global object (`cy.intercept(…)`, `vi.fn()`),
+        // which nothing in the file binds: the library's, chained calls
+        // included (`cy.get(s).click()`). A local or parameter of the name
+        // was ruled out above; a file defining it never records it.
+        if matches!(lang, "javascript" | "typescript")
+            && self.harness_globals.contains(head)
+            && !self.own_defs.contains(head)
+            && !self.own_classes.contains(head)
+            && let Some(lib) = cgg_core::stdlib::js_harness_global(head)
+        {
+            return Some(lib.to_string());
         }
         if !path_shaped {
             return None;

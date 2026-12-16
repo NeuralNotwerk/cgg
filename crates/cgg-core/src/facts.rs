@@ -803,6 +803,16 @@ pub struct FileFacts {
     /// declares by name is a definition, not one of these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locals: Vec<LocalBinding>,
+    /// JavaScript/TypeScript: the test-harness globals
+    /// ([`crate::stdlib::JS_HARNESS_GLOBALS`]: `cy`, `vi`, …) this file
+    /// writes as a receiver (`cy.`) without declaring the name at module
+    /// level. Recorded only when the file's locals were read (it is not
+    /// minified), so a local or parameter of the name is known too: a
+    /// receiver headed by one of these that nothing binds at the call is
+    /// the library's object. Empty in facts built elsewhere, which keeps
+    /// every receiver's ordinary reading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harness_globals: Vec<String>,
     /// Named container types and the span of their body (Zig `const
     /// Surface = struct { … }`, recorded by path: `Outer.Inner`). A
     /// language whose qualified names carry no owner places a method in
@@ -1320,6 +1330,7 @@ impl FileFacts {
             call_assignments: Vec::new(),
             packages: Vec::new(),
             locals: Vec::new(),
+            harness_globals: Vec::new(),
             type_spans: Vec::new(),
             module_returns: Vec::new(),
             member_aliases: Vec::new(),

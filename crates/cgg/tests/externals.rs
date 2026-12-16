@@ -937,6 +937,50 @@ fn typescript_class_fields_type_this_receivers() {
     }
 }
 
+/// A test harness's global object (`cy`, `Cypress`, `vi`) is attributed
+/// to its library, with or without an in-tree method of the name; a file
+/// binding the name keeps it its own.
+#[test]
+fn js_harness_globals_are_their_libraries() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "src/interceptor.ts",
+        "export class AuthInterceptor {\n  intercept(req: any) { return req; }\n}\n",
+    );
+    write(
+        d,
+        "cypress/support/commands.ts",
+        "export function stubApi() {\n\
+         \x20 cy.intercept('GET', '/api/**', {});\n\
+         \x20 Cypress.Commands.add('login', () => {});\n\
+         \x20 vi.useFakeTimers();\n\
+         }\n\
+         export function local(cy: any) { cy.visitAll(); }\n",
+    );
+    let doc = report(d);
+    let cypress = symbols_of(&doc, "cypress");
+    for sym in ["intercept", "add"] {
+        assert!(
+            cypress.iter().any(|s| s.ends_with(sym)),
+            "cypress {sym}: {:?}",
+            libs(&doc)
+        );
+    }
+    assert!(
+        !cypress.iter().any(|s| s.ends_with("visitAll")),
+        "a parameter named `cy` is not Cypress: {cypress:?}"
+    );
+    assert!(
+        symbols_of(&doc, "vitest")
+            .iter()
+            .any(|s| s.ends_with("useFakeTimers")),
+        "{:?}",
+        libs(&doc)
+    );
+}
+
 /// Imports written inside a function or block (`ImportRecord::scope`):
 /// each function's sites are attributed through the imports visible
 /// there, never through a sibling's. One row per language whose plugin

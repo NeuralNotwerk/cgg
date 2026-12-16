@@ -520,6 +520,105 @@ fn spec(lang: &str) -> Option<&'static Spec> {
 
 /// Every value binding of the file, in source order. Empty for a
 /// language with no table.
+/// JavaScript/TypeScript: the test-harness globals
+/// (`cgg_core::stdlib::JS_HARNESS_GLOBALS`) the file writes as a receiver
+/// (`cy.` with no identifier character before it) and does not declare
+/// at module level: a `const`/`let`/`var` declarator (destructuring
+/// included, exported or not), a function or a class. An ambient
+/// `declare const cy: …` declares the global itself and binds nothing.
+/// Locals and parameters are the scope table's ([`collect`]); module
+/// level is read here because that table records only bindings inside
+/// functions.
+pub fn js_harness_globals(tree: &Tree, source: &[u8]) -> Vec<String> {
+    let used: Vec<&str> = cgg_core::stdlib::JS_HARNESS_GLOBALS
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| writes_receiver(source, n))
+        .collect();
+    if used.is_empty() {
+        return Vec::new();
+    }
+    let mut declared: Vec<String> = Vec::new();
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    for stmt in root.named_children(&mut cursor) {
+        let decl = if stmt.kind() == "export_statement" {
+            match stmt.child_by_field_name("declaration") {
+                Some(d) => d,
+                None => continue,
+            }
+        } else {
+            stmt
+        };
+        match decl.kind() {
+            "lexical_declaration" | "variable_declaration" => {
+                let mut c = decl.walk();
+                for d in decl.named_children(&mut c) {
+                    if d.kind() == "variable_declarator"
+                        && let Some(name) = d.child_by_field_name("name")
+                    {
+                        pattern_names(name, source, &mut declared);
+                    }
+                }
+            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "class_declaration"
+            | "abstract_class_declaration" => {
+                if let Some(name) = decl.child_by_field_name("name")
+                    && let Ok(t) = name.utf8_text(source)
+                {
+                    declared.push(t.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    used.into_iter()
+        .filter(|n| !declared.iter().any(|d| d == n))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `source` writes `name.` with no identifier character (or `.`,
+/// `$`) before `name`: `cy.get(…)`, never `this.cy.` or `fancy.`.
+fn writes_receiver(source: &[u8], name: &str) -> bool {
+    let n = name.as_bytes();
+    let mut from = 0;
+    while let Some(i) = source[from..]
+        .windows(n.len() + 1)
+        .position(|w| &w[..n.len()] == n && w[n.len()] == b'.')
+    {
+        let at = from + i;
+        let before = at.checked_sub(1).map(|j| source[j]);
+        if !before
+            .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))
+        {
+            return true;
+        }
+        from = at + 1;
+    }
+    false
+}
+
+/// Every identifier a declarator's name pattern binds (a default value's
+/// identifiers too, which only ever keeps a receiver's ordinary reading).
+fn pattern_names(node: Node<'_>, source: &[u8], out: &mut Vec<String>) {
+    if matches!(
+        node.kind(),
+        "identifier" | "shorthand_property_identifier_pattern"
+    ) {
+        if let Ok(t) = node.utf8_text(source) {
+            out.push(t.to_string());
+        }
+        return;
+    }
+    let mut c = node.walk();
+    for child in node.named_children(&mut c) {
+        pattern_names(child, source, out);
+    }
+}
+
 pub fn collect(lang: &str, tree: &Tree, source: &[u8]) -> Vec<LocalBinding> {
     if lang == "c" || lang == "cpp" {
         return collect_c(tree, source, lang == "cpp");
@@ -3805,6 +3904,29 @@ fn scope_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn js_harness_globals_are_those_written_and_not_declared() {
+        let parse = |src: &str| {
+            let mut p = tree_sitter::Parser::new();
+            p.set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+                .unwrap();
+            let t = p.parse(src, None).unwrap();
+            js_harness_globals(&t, src.as_bytes())
+        };
+        assert_eq!(
+            parse("beforeEach(() => { cy.get('a'); Cypress.env('x'); jest.fn(); });"),
+            vec!["cy", "Cypress", "jest"]
+        );
+        // Declared at module level (destructured, exported, a function),
+        // or not written as a receiver: none.
+        assert!(parse("const cy = make(); cy.get('a');").is_empty());
+        assert!(parse("export const { vi } = lib; vi.fn();").is_empty());
+        assert!(parse("function jest() {} jest.fn();").is_empty());
+        assert!(parse("this.cy.get('a'); fancy.go(); x.vi.fn();").is_empty());
+        // An ambient declaration declares the global itself.
+        assert_eq!(parse("declare const cy: any;\ncy.get('a');"), vec!["cy"]);
+    }
 
     fn names(lang: &str, ts: tree_sitter::Language, src: &str) -> Vec<String> {
         let mut p = tree_sitter::Parser::new();
