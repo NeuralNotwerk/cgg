@@ -23,7 +23,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use cgg_core::{FileFacts, FileId, ManifestTarget};
+use cgg_core::graph::Graph;
+use cgg_core::ids::CallableId;
+use cgg_core::{DefVariant, FileFacts, FileId, ManifestTarget};
 
 /// Crates of the tree each Rust file may call into (see the module docs).
 #[derive(Debug, Default)]
@@ -177,6 +179,66 @@ impl RustCrateScope {
         };
         has_bit(r, c)
     }
+}
+
+/// Rust trait method declarations by trait name (its last segment) and
+/// method: signatures (`abstract`) and default methods. Empty when the
+/// crate scope narrows nothing.
+pub(crate) struct TraitDeclarations {
+    by_trait: HashMap<(String, String), Vec<CallableId>>,
+}
+
+impl TraitDeclarations {
+    pub(crate) fn get(&self, trait_stem: &str, method: &str) -> &[CallableId] {
+        self.by_trait
+            .get(&(trait_stem.to_string(), method.to_string()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+}
+
+pub(crate) fn trait_declarations(
+    graph: &Graph,
+    facts: &[FileFacts],
+    scope: &RustCrateScope,
+) -> TraitDeclarations {
+    let mut by_trait: HashMap<(String, String), Vec<CallableId>> = HashMap::new();
+    if scope.reach.is_empty() {
+        return TraitDeclarations { by_trait };
+    }
+    // Default methods carry no marker on the graph node; the plugin's
+    // variant says which definitions a trait body holds.
+    let defaults: std::collections::HashSet<(FileId, u32)> = facts
+        .iter()
+        .filter(|f| f.language == "rust")
+        .flat_map(|f| {
+            f.definitions
+                .iter()
+                .filter(|d| d.variant == DefVariant::TraitDefaultMethod)
+                .map(move |d| (f.file, d.start_byte))
+        })
+        .collect();
+    for c in graph.callables.values() {
+        if c.language != "rust" || c.trait_impl_target.is_some() {
+            continue;
+        }
+        let declared = c.attributes.iter().any(|a| a == "abstract")
+            || defaults.contains(&(c.file, c.start_byte));
+        if !declared {
+            continue;
+        }
+        let Some(owner) = crate::names::owner_from_qn(&c.qualified_name) else {
+            continue;
+        };
+        by_trait
+            .entry((
+                crate::dispatch::type_stem(owner).to_string(),
+                c.simple_name.clone(),
+            ))
+            .or_default()
+            .push(c.id);
+    }
+    TraitDeclarations { by_trait }
 }
 
 #[cfg(test)]

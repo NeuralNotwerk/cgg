@@ -11091,3 +11091,74 @@ fn rust_enum_variant_payload_types_its_binding() {
         "{edges:?}"
     );
 }
+
+/// Crate scope and trait dispatch: generic code in an upstream crate runs
+/// the impls downstream crates write (`ep.wait_enabled()` on an endpoint
+/// a driver hands back). The downstream impl is not a candidate of the
+/// upstream call, but the trait's declaration of the method stands in for
+/// it, so the dead-code pass (dispatch fan-out from the declaration) still
+/// reaches the impl and reports neither dead.
+#[test]
+fn rust_dropped_downstream_impl_leaves_its_trait_declaration() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(
+        t,
+        "Cargo.toml",
+        b"[workspace]\nmembers = [\"usb\", \"fw\"]\n",
+    );
+    write(t, "usb/Cargo.toml", b"[package]\nname = \"usb\"\n");
+    write(
+        t,
+        "usb/src/lib.rs",
+        b"pub trait Endpoint { fn wait_enabled(&mut self); }\n\
+          pub trait Driver { type Ep: Endpoint; fn alloc(&mut self) -> Self::Ep; }\n\
+          pub struct Loop;\nimpl Endpoint for Loop { fn wait_enabled(&mut self) {} }\n\
+          pub fn run<D: Driver>(mut d: D) {\n    let mut ep = d.alloc();\n    ep.wait_enabled();\n}\n",
+    );
+    write(
+        t,
+        "fw/Cargo.toml",
+        b"[package]\nname = \"fw\"\n[dependencies]\nusb = { path = \"../usb\" }\n",
+    );
+    write(
+        t,
+        "fw/src/main.rs",
+        b"struct Ep;\nimpl usb::Endpoint for Ep { fn wait_enabled(&mut self) {} }\n\
+          struct Drv;\nimpl usb::Driver for Drv { type Ep = Ep; fn alloc(&mut self) -> Ep { Ep } }\n\
+          fn main() { usb::run(Drv); }\n",
+    );
+    let edges = edge_confidences(t);
+    let callees: std::collections::BTreeSet<&str> = edges
+        .iter()
+        .filter(|(s, _, _)| s == "usb::run")
+        .map(|(_, d, _)| d.as_str())
+        .collect();
+    assert!(callees.contains("usb::Endpoint::wait_enabled"), "{edges:?}");
+    assert!(!callees.iter().any(|d| d.starts_with("fw::")), "{edges:?}");
+
+    cgg()
+        .args([
+            "--dead-code",
+            "--dead-code-format",
+            "json",
+            "--no-graph",
+            "-o",
+        ])
+        .arg(t.join("dead.json"))
+        .arg(t)
+        .assert()
+        .success();
+    let report = fs::read_to_string(t.join("dead.json.deadcode.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let found: Vec<&str> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["qualified_name"].as_str())
+        .collect();
+    assert!(
+        !found.iter().any(|q| q.contains("wait_enabled")),
+        "{found:?}"
+    );
+}

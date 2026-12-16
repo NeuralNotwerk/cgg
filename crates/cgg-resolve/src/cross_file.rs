@@ -1947,6 +1947,8 @@ pub fn resolve(
     let ql_scope = QlScope::build(facts, &include_by_last);
     // Rust: the crates each file's code can call into.
     let rust_crates = crate::crate_scope::RustCrateScope::build(facts);
+    let rust_trait_decls =
+        crate::crate_scope::trait_declarations(graph, facts, &rust_crates);
     // No sort here on purpose. The comment above promises "lowest FileId
     // among the matches"; `facts` arrives in walk order and the loop
     // above pushes in that order, so each bucket already holds it — the
@@ -3575,19 +3577,46 @@ pub fn resolve(
                 // A path the source writes (`module_certain`) stands; what
                 // the narrowing leaves is never more certain than the set
                 // it came from, so it stays `medium`.
+                // A dropped impl of a trait method still runs here when
+                // generic code of this crate dispatches to it (an impl in a
+                // crate downstream of the trait's): the trait's own
+                // declaration of the method, where this crate reaches it,
+                // stands in for it, so `--dynamic-dispatch` (and the
+                // dead-code pass, which forces it) fans out from there.
                 let mut crate_narrowed = false;
                 let resolved = match resolved {
                     Some(cids) if lang == "rust" && !module_certain => {
-                        let kept: Vec<CallableId> = cids
-                            .iter()
-                            .copied()
-                            .filter(|c| {
-                                graph.callables.get(c).is_none_or(|n| {
-                                    rust_crates.reaches(facts.file, n.file)
-                                })
-                            })
-                            .collect();
-                        crate_narrowed = kept.len() < cids.len();
+                        let mut kept: Vec<CallableId> = Vec::with_capacity(cids.len());
+                        let mut stand_ins: Vec<CallableId> = Vec::new();
+                        for &c in &cids {
+                            let Some(n) = graph.callables.get(&c) else {
+                                kept.push(c);
+                                continue;
+                            };
+                            if rust_crates.reaches(facts.file, n.file) {
+                                kept.push(c);
+                                continue;
+                            }
+                            crate_narrowed = true;
+                            if let Some(t) = n.trait_impl_target.as_deref() {
+                                for &d in rust_trait_decls
+                                    .get(crate::dispatch::type_stem(t), &n.simple_name)
+                                {
+                                    if !stand_ins.contains(&d)
+                                        && graph.callables.get(&d).is_some_and(|dn| {
+                                            rust_crates.reaches(facts.file, dn.file)
+                                        })
+                                    {
+                                        stand_ins.push(d);
+                                    }
+                                }
+                            }
+                        }
+                        for d in stand_ins {
+                            if !kept.contains(&d) {
+                                kept.push(d);
+                            }
+                        }
                         (!kept.is_empty()).then_some(kept)
                     }
                     other => other,
