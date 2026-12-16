@@ -86,6 +86,26 @@ def run(helper):
 
 fancyfw.register(on_tick)
 fancyfw.register(name)
+from app import config
+
+
+def uses(on_tick):
+    fancyfw.register(on_tick)
+    fancyfw.check(config)
+
+
+class Ops:
+    async def list(self, body):
+        return body
+
+    @property
+    def size(self):
+        return 1
+
+    async def ingest(self, body):
+        fancyfw.check(list)
+        fancyfw.check(self.size)
+        fancyfw.register(self.ingest)
 ";
 
 const TS_MAIN: &str = "import { register, check } from 'fancyfw';
@@ -141,12 +161,13 @@ fn main() {
 
 const JAVA_SVC: &str = "package demo;
 import org.springframework.util.Assert;
-import io.fancy.Hub;
+import io.fancy.Hub; import demo.w.Widget;
 public class Svc {
     String name(String name) { Assert.hasText(name, \"x\"); return name; }
     void run(Hub hub) {
         hub.register(Handlers::onTick);
         hub.register(this::name);
+        hub.register(Widget::new);
     }
 }
 ";
@@ -155,6 +176,7 @@ const KT_MAIN: &str = "package demo
 import io.fancy.Hub
 import demo.handlers.onTick
 import demo.handlers.Handlers
+import demo.w.Widget
 class K {
     fun name(name: String) = name
     fun start(hub: Hub, name: String) {
@@ -162,6 +184,7 @@ class K {
         hub.check(name)
         hub.register(this::name)
         hub.register(Handlers::onMsg)
+        hub.register(::Widget)
     }
 }
 ";
@@ -212,9 +235,15 @@ class A {
     fancy.register(this.run);
     fancy.register(h.onMsg);
     fancy.register(free);
+    fancy.register(Box.new);
   }
   void run() {}
   void handle() {}
+}
+class Box {
+  Box() {
+    print(1);
+  }
 }
 ";
 
@@ -232,6 +261,22 @@ class A {
   }
   def run(): Unit = ()
   def handle(): Unit = ()
+}
+";
+
+const GROOVY_G: &str = "package demo
+import io.fancy.Hub
+import demo.h.Handlers
+import demo.w.Widget
+class G {
+    def name(name) { Hub.check(name) }
+    def run(Hub hub) {
+        hub.register(this.&name)
+        hub.register(Handlers.&onTick)
+        hub.register(Handlers::onTick)
+        hub.register(Widget::new)
+        hub.check(Widget)
+    }
 }
 ";
 
@@ -279,6 +324,8 @@ struct A {
 void on_tick(int) {}
 void A::go() { std::signal(SIGINT, on_tick); }
 void free_fn() { std::signal(SIGINT, on_tick); }
+struct W { W() {} };
+void w() { std::signal(SIGINT, W); }
 ";
 
 const CASES: &[Case] = &[
@@ -287,14 +334,20 @@ const CASES: &[Case] = &[
         files: &[
             ("app/__init__.py", ""),
             ("app/handlers.py", "def on_tick(e):\n    return e\n"),
+            ("app/config.py", "X = 1\n"),
+            ("tests/other.py", "def config():\n    return 1\n"),
             ("app/main.py", PY_MAIN),
         ],
-        // The parameters `name` (line 7) and `helper` (line 16) are not.
+        // The parameters `name` (line 7), `helper` (line 16) and the
+        // imported `on_tick` taken as one (line 27) are not; nor the
+        // module `config` (line 28), the builtin `list` beside a method
+        // of that name (line 40), or a property's value (line 41).
         want: &[
             ("fancyfw", "app.handlers.on_tick", 17),
             ("fancyfw", "app.handlers.on_tick", 18),
             ("fancyfw", "app.handlers.on_tick", 21),
             ("fancyfw", "app.main.name", 22),
+            ("fancyfw", "app.main.Ops.ingest", 42),
         ],
     },
     Case {
@@ -352,12 +405,17 @@ const CASES: &[Case] = &[
                 "demo/Handlers.java",
                 "package demo;\npublic class Handlers { public static void onTick(String e) {} }\n",
             ),
+            (
+                "demo/w/Widget.java",
+                "package demo.w;\npublic class Widget { public Widget() {} }\n",
+            ),
             ("demo/Svc.java", JAVA_SVC),
         ],
         // `Assert.hasText(name, …)` hands over the parameter, not `Svc.name`.
         want: &[
             ("io.fancy", "demo.Handlers.onTick", 7),
             ("io.fancy", "demo.Svc.name", 8),
+            ("io.fancy", "demo.w.Widget.Widget", 9),
         ],
     },
     Case {
@@ -367,12 +425,14 @@ const CASES: &[Case] = &[
                 "Handlers.kt",
                 "package demo.handlers\nfun onTick(e: String) = e\nobject Handlers { fun onMsg(e: String) = e }\n",
             ),
+            ("W.kt", "package demo.w\nclass Widget(val x: Int)\n"),
             ("Main.kt", KT_MAIN),
         ],
         want: &[
-            ("io.fancy", "demo.handlers.onTick", 8),
-            ("io.fancy", "demo.K.name", 10),
-            ("io.fancy", "demo.handlers.Handlers.onMsg", 11),
+            ("io.fancy", "demo.handlers.onTick", 9),
+            ("io.fancy", "demo.K.name", 11),
+            ("io.fancy", "demo.handlers.Handlers.onMsg", 12),
+            ("io.fancy", "demo.w.Widget", 13),
         ],
     },
     Case {
@@ -414,6 +474,7 @@ const CASES: &[Case] = &[
             ("fancy", "A::run", 10),
             ("fancy", "onMsg", 11),
             ("fancy", "free", 12),
+            ("fancy", "Box::Box", 13),
         ],
     },
     Case {
@@ -426,6 +487,28 @@ const CASES: &[Case] = &[
             ("A.scala", SCALA_A),
         ],
         want: &[("fancy", "A::run", 10), ("fancy", "Handlers::onMsg", 11)],
+    },
+    Case {
+        lang: "groovy",
+        files: &[
+            (
+                "demo/h/Handlers.groovy",
+                "package demo.h\nclass Handlers { static void onTick(String e) {} }\n",
+            ),
+            (
+                "demo/w/Widget.groovy",
+                "package demo.w\nclass Widget { Widget() {} }\n",
+            ),
+            ("demo/G.groovy", GROOVY_G),
+        ],
+        // The parameter `name` (line 6) and the class `Widget` (line 12)
+        // are not.
+        want: &[
+            ("io.fancy", "demo.G.name", 8),
+            ("io.fancy", "demo.h.Handlers.onTick", 9),
+            ("io.fancy", "demo.h.Handlers.onTick", 10),
+            ("io.fancy", "demo.w.Widget.Widget", 11),
+        ],
     },
     Case {
         lang: "ruby",
@@ -447,11 +530,18 @@ const CASES: &[Case] = &[
                 "<?php\nnamespace App;\nclass Handlers { public static function onTick($e) {} }\n",
             ),
             ("a.php", PHP_A),
+            (
+                "b.php",
+                "<?php\nfunction helper($r) { return $r; }\nfunction name() { return 1; }\nfunction go($rows) {\n  array_map('helper', $rows);\n  array_column($rows, 'name');\n}\n",
+            ),
         ],
+        // A string names a function only where the callee takes a
+        // callable: not `array_column`'s column (line 6 of b.php).
         want: &[
             ("Fancy\\Hub", "Handlers::onTick", 6),
             ("Fancy\\Hub", "A::run", 7),
             ("Fancy\\Hub", "Handlers::onTick", 8),
+            ("php", "helper", 5),
         ],
     },
     Case {
@@ -477,7 +567,8 @@ const CASES: &[Case] = &[
             ),
             ("main.cpp", CPP_MAIN),
         ],
-        // In `A::go` the bare `on_tick` is A's field (line 9).
+        // In `A::go` the bare `on_tick` is A's field (line 9); a class
+        // is a type, not its constructor (line 12).
         want: &[("csignal", "h::on_signal", 6), ("csignal", "on_tick", 10)],
     },
     Case {
