@@ -556,6 +556,79 @@ many known vulnerabilities each one hides from the tracer.
   checkout under a directory named `test/` would be all test code.
 - **cgg-taint-trace JS: cross-module calls** (documented limit).
 
+### Rust: crate scope, Option fields and re-exports (2026-12-16, against 0.18.1)
+
+Found by graphing a multi-crate Rust workspace. Each item reproduces on
+a four-crate workspace: `store` and `report` have no dependencies,
+`extras` is a sibling crate, and `app` depends on all three. Each item
+gives the code, cgg's edges and the fix it needs. The most general
+fix comes first.
+
+- **Candidates come from crates the caller cannot see.** A call site's
+  candidate set includes workspace crates that are not dependencies of
+  the caller's crate. In `store` (no `[dependencies]`),
+  `if let Some(c) = &self.cache { c.peek() }` binds to both
+  `store::Cache::peek` and `extras::Meter::peek`, medium `candidates`.
+  In `report`, `st.label()` reaches `extras::label`. Nothing in `extras`
+  can be called from either crate. `Cargo.toml` is already read for the
+  package name and dependency renames: also read `[dependencies]`
+  (workspace path dependencies and renames), and drop candidates outside
+  the caller's crate and its dependency closure. Most cross-crate false
+  edges in a workspace go away with this alone.
+- **A method call keeps a free-function candidate.**
+  `match sp { Span::Status(st) => st.label() }` binds to
+  `report::views::doc::Status::label` (a method) and `extras::label` (a
+  free function), both medium `candidates`. `x.m()` can never call a free
+  function. `dev_docs/languages/rust.md` says a mixed receiver set keeps
+  the methods; that rule does not run on this path.
+- **Workspace enum variant payloads are untyped.** `STD_VARIANT_PAYLOADS`
+  types std variants only. A workspace enum's tuple variant
+  (`Span::Status(st)`, `enum Span { Status(Status) }`) leaves `st`
+  untyped, and so does a struct variant
+  (`if let Cmd::Run { opts } = cmd { opts.level() }` gives medium
+  `guessed-type`). Type the binding from the variant's declaration: by
+  position for a tuple variant, by field name for a struct variant.
+- **An `Option<T>` field read through a borrow or adapter is untyped.**
+  For `struct Tiered { cache: Option<Cache> }`, all four forms fan out by
+  name, to `Cache::peek`/`fill` and to another crate's `Meter::peek`/`fill`:
+  - `if let Some(c) = &self.cache { c.peek() }`;
+  - `match self.cache.as_ref() { Some(c) => c.peek(), .. }`;
+  - `if let Some(c) = self.cache.as_mut() { c.fill(x) }`;
+  - `let c = self.cache.as_mut().unwrap(); c.fill(x)`.
+
+  `if let`/`match` bindings already settle from a parameter, `let` or
+  `Option`/`Result` source. Add a `self.<field>` source of type
+  `Option<T>`, seen through `&`, `&mut`, `.as_ref()`, `.as_mut()`,
+  `.as_deref()`, `.unwrap()` and `.expect(..)`.
+- **A call through a module's `pub use` fans out by name.** The module
+  is `report/src/views/mod.rs` with `mod doc; pub mod model;
+  pub use model::build; pub use doc::plain;`. Then
+  `use report::views; views::build(1)` binds to
+  `report::views::model::build`, `extras::build` and
+  `extras::inventory::build`, all medium `candidates`. `views::plain(..)`
+  finds the right target, but only at medium `name-only`. `use` chains
+  through a re-export already resolve high (`use alpha::exported_deep`).
+  A call with a module path should use that module's exports in the same
+  way: `views::build` resolves to `model::build` at high.
+- **Generic-bound receivers in functions** (documented as not handled).
+  `fn via_generic<B: Backend>(b: &mut B) { b.put(6) }` stays unresolved
+  (`candidates-in-other-files`, receiver `B`), even with
+  `--dynamic-dispatch`. A struct field with one bound already uses that
+  bound. Apply the same rule to a function's type parameters
+  (`<B: Backend>`, `where B: Backend`, `impl Backend` arguments). Bind
+  `b.put` to `Backend::put`, so that `--dynamic-dispatch` fans it out to
+  the impls.
+- **Trait code is misreported without `--dynamic-dispatch`.**
+  `--report-unreferenced` lists `<Mem as Backend>::put` and
+  `<Tiered as Backend>::put` under "unreferenced, and no root rule
+  explains it", although `via_dyn(b: &mut dyn Backend)` calls `b.put`.
+  With the flag, neither is listed. `--path-from '^app::via_dyn$'
+  --path-to '^store::Cache::fill$'` prints "no path" without the flag
+  and 4 hops with it. `--dead-code` already forces dispatch fan-out.
+  Do the same for `--report-unreferenced`. When a path search stops at a
+  trait declaration that has impls, say so and suggest
+  `--dynamic-dispatch`.
+
 ## Performance
 
 - **zig-zig and deer-flow near the corpus cap.** zig-zig ran ~38 s and deer-flow
