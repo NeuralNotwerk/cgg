@@ -309,7 +309,6 @@ impl<'a> JsWalker<'a> {
             }
             let t = t.split('<').next().unwrap_or(t).trim();
             let ok = !t.is_empty()
-                && !cgg_core::stdlib::TS_TYPE_OPERATORS.contains(&t)
                 && t.chars().next().is_some_and(|c| c.is_ascii_uppercase())
                 && t.chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');

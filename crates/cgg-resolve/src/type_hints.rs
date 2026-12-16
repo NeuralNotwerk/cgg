@@ -1670,7 +1670,7 @@ pub fn propagate_types_with_fields(
                         rh,
                         enclosing,
                     )?;
-                    let ty = js_plain_class_type(facts, &m.type_name)?;
+                    let ty = js_module_class_type(facts, &m.type_name)?;
                     if m.mutable {
                         weak.insert(i);
                     }
@@ -4363,10 +4363,20 @@ fn js_local_type<'a>(
 }
 
 /// A JS/TS declaration's type when it is one plain class name (`Svc`,
-/// `Svc<T>`, `Svc | null`, `Readonly<Svc>`): not an array, a union of
-/// several types, a function or object type, a qualified name, a
-/// primitive or a computed type (`ReturnType<typeof make>`).
+/// `Svc<T>`, `Svc | null`): not an array, a union of several types, a
+/// function or object type, a qualified name or a primitive.
 fn js_plain_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
+    let ty = cgg_core::declared_type(&facts.language, written)?;
+    let ty = ty.split('<').next().unwrap_or(ty).trim();
+    (is_plain_ident(ty) && ty.starts_with(char::is_uppercase) && !is_primitive(ty))
+        .then_some(ty)
+}
+
+/// A module-level binding's class ([`js_plain_class_type`]), reading a
+/// member-preserving wrapper (`Readonly<Svc>`) as what it wraps and
+/// refusing a computed type (`ReturnType<typeof make>`,
+/// [`cgg_core::stdlib::TS_TYPE_OPERATORS`]), which names no class.
+fn js_module_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
     let mut ty = cgg_core::declared_type(&facts.language, written)?.trim();
     for _ in 0..4 {
         let Some((outer, rest)) = ty.split_once('<') else {
@@ -4378,12 +4388,11 @@ fn js_plain_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a st
         let inner = rest.trim_end().strip_suffix('>').unwrap_or(rest);
         ty = inner.split(',').next().unwrap_or(inner).trim();
     }
-    let ty = ty.split('<').next().unwrap_or(ty).trim();
-    if cgg_core::stdlib::TS_TYPE_OPERATORS.contains(&ty) {
+    let outer = ty.split('<').next().unwrap_or(ty).trim();
+    if cgg_core::stdlib::TS_TYPE_OPERATORS.contains(&outer) {
         return None;
     }
-    (is_plain_ident(ty) && ty.starts_with(char::is_uppercase) && !is_primitive(ty))
-        .then_some(ty)
+    js_plain_class_type(facts, ty)
 }
 
 /// The module-level binding (see [`FileFacts::module_types`]) `name` means
