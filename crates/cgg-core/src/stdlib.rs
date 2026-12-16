@@ -1418,6 +1418,29 @@ pub const TS_MEMBER_PRESERVING_TYPES: &[&str] = &[
     "Omit",
 ];
 
+/// TypeScript utility types that compute another type (`ReturnType<typeof
+/// f>`, `Record<K, V>`, `Awaited<T>`): no class of that name exists, and
+/// the computed type is not written, so a binding annotated with one is
+/// untyped.
+pub const TS_TYPE_OPERATORS: &[&str] = &[
+    "ReturnType",
+    "InstanceType",
+    "Awaited",
+    "Parameters",
+    "ConstructorParameters",
+    "ThisParameterType",
+    "OmitThisParameter",
+    "ThisType",
+    "Record",
+    "Exclude",
+    "Extract",
+    "Uppercase",
+    "Lowercase",
+    "Capitalize",
+    "Uncapitalize",
+    "NoInfer",
+];
+
 /// C# keywords naming a `System` type: a call through one
 /// (`string.IsNullOrEmpty`, `int.Parse`) is the standard library's.
 pub const CSHARP_TYPE_KEYWORDS: &[&str] = &[

@@ -4363,11 +4363,25 @@ fn js_local_type<'a>(
 }
 
 /// A JS/TS declaration's type when it is one plain class name (`Svc`,
-/// `Svc<T>`, `Svc | null`): not an array, a union of several types, a
-/// function or object type, a qualified name or a primitive.
+/// `Svc<T>`, `Svc | null`, `Readonly<Svc>`): not an array, a union of
+/// several types, a function or object type, a qualified name, a
+/// primitive or a computed type (`ReturnType<typeof make>`).
 fn js_plain_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
-    let ty = cgg_core::declared_type(&facts.language, written)?;
+    let mut ty = cgg_core::declared_type(&facts.language, written)?.trim();
+    for _ in 0..4 {
+        let Some((outer, rest)) = ty.split_once('<') else {
+            break;
+        };
+        if !cgg_core::stdlib::TS_MEMBER_PRESERVING_TYPES.contains(&outer.trim()) {
+            break;
+        }
+        let inner = rest.trim_end().strip_suffix('>').unwrap_or(rest);
+        ty = inner.split(',').next().unwrap_or(inner).trim();
+    }
     let ty = ty.split('<').next().unwrap_or(ty).trim();
+    if cgg_core::stdlib::TS_TYPE_OPERATORS.contains(&ty) {
+        return None;
+    }
     (is_plain_ident(ty) && ty.starts_with(char::is_uppercase) && !is_primitive(ty))
         .then_some(ty)
 }

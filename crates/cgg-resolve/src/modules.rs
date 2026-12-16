@@ -195,6 +195,13 @@ pub(crate) struct ModuleIndex<'a> {
     /// an `init.lua`) → each file's path segments as a module path
     /// (`a/b.lua` and `a/b/init.lua` are both `a.b`).
     lua_by_last: HashMap<String, Vec<(Vec<String>, FileId)>>,
+    /// A file's own module- or package-level binding whose type the file
+    /// takes from a dependency (`export const redis = new Redis()` with
+    /// `Redis` from `ioredis`; Go `var c = redis.NewClient()`; Python `hub
+    /// = Hub()` with `from fancypy import Hub`): `(file, name)` → the
+    /// dependency. A call through the name from another file is that
+    /// dependency's (see [`FileModules::resolve`]).
+    module_type_deps: HashMap<(FileId, String), String>,
 }
 
 fn indexed(lang: &str) -> bool {
@@ -450,7 +457,82 @@ impl<'a> ModuleIndex<'a> {
                 ix.py_by_path.insert(rel.join("/"), file);
             }
         }
+        for f in facts {
+            if f.module_types.is_empty() || !indexed(&f.language) {
+                continue;
+            }
+            let heads = crate::heads::FileHeads::build(f, vocab);
+            // A name typed twice is a dependency's only when both say so.
+            let mut deps: Vec<(&str, Option<String>)> = Vec::new();
+            for m in &f.module_types {
+                // A copy of another file's Go `var` (`decl_byte` past the
+                // file) is that file's to judge.
+                if m.decl_byte == u32::MAX {
+                    continue;
+                }
+                let dep = heads
+                    .binding(leading_ident(&m.type_name))
+                    .filter(|(_, external, _)| *external)
+                    .map(|(module, _, _)| module.to_string());
+                match deps.iter_mut().find(|(n, _)| *n == m.var_name) {
+                    Some((_, d)) if *d != dep => *d = None,
+                    Some(_) => {}
+                    None => deps.push((m.var_name.as_str(), dep)),
+                }
+            }
+            for (name, dep) in deps {
+                if let Some(dep) = dep {
+                    ix.module_type_deps.insert((f.file, name.to_string()), dep);
+                }
+            }
+        }
         ix
+    }
+
+    /// The dependency every one of `files` takes its own binding `name`'s
+    /// type from (see [`Self::module_type_deps`]); `None` unless all agree.
+    fn module_type_dep(
+        &self,
+        files: impl IntoIterator<Item = FileId>,
+        name: &str,
+    ) -> Option<String> {
+        let mut found: Option<&String> = None;
+        let mut any = false;
+        for f in files {
+            any = true;
+            let dep = self.module_type_deps.get(&(f, name.to_string()))?;
+            if found.is_some_and(|d| d != dep) {
+                return None;
+            }
+            found = Some(dep);
+        }
+        any.then(|| found.cloned()).flatten()
+    }
+
+    /// Go: the dependency a package-level `var name` of the calling
+    /// package, declared in another of its files, is an instance of. A
+    /// test file's variables are seen only from the package's test files.
+    fn go_package_var_dep(&self, file: FileId, name: &str) -> Option<String> {
+        let (path, pkg) = (self.paths.get(&file)?, self.go_pkg.get(&file)?);
+        let dir = path.parent().map(normalize)?;
+        let is_test = |f: &FileId| {
+            self.paths
+                .get(f)
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("_test.go"))
+        };
+        let caller_test = is_test(&file);
+        let declaring: Vec<FileId> = self
+            .go_dir_files
+            .get(&dir)?
+            .iter()
+            .copied()
+            .filter(|f| *f != file && self.go_pkg.get(f) == Some(pkg))
+            .filter(|f| caller_test || !is_test(f))
+            .filter(|f| self.module_type_deps.contains_key(&(*f, name.to_string())))
+            .collect();
+        self.module_type_dep(declaring, name)
     }
 
     fn add_js_file(&mut self, f: &'a FileFacts) {
@@ -1953,6 +2035,18 @@ impl FileModules {
             return None;
         }
         let rest: Vec<String> = segs[1..].iter().map(|s| s.ident.to_string()).collect();
+        // `import { redis } from "./db"`, where the module's own `redis`
+        // is an instance of a dependency's class (`export const redis =
+        // new Redis()`, `Redis` from `ioredis`): the call is the
+        // dependency's, never a same-named function of the tree.
+        if rest.is_empty()
+            && !constructed
+            && let JsKind::Named(orig) = &b.kind
+            && let Some(dep) =
+                ix.module_type_dep(b.targets.files.iter().map(|(t, _)| *t), orig)
+        {
+            return Some(Scoped::External(dep));
+        }
         if b.targets.files.is_empty() {
             // A package the tree lacks: external. A relative module cgg did
             // not analyze (`types.d.ts`, `data.json`) is decisive only for
@@ -2136,6 +2230,14 @@ impl FileModules {
             // A class with no bases: its method set is what it declares.
             return (module_head && !based).then(|| Scoped::Refused(bound.clone()));
         }
+        // `from db import hub; hub.m()` / `db.hub.m()`, where the module's
+        // own `hub` is an instance of a dependency's class (`hub = Hub()`,
+        // `Hub` from `fancypy`): the call is the dependency's.
+        if let [name] = rest
+            && let Some(dep) = ix.module_type_dep(files.iter().copied(), name)
+        {
+            return Some(Scoped::External(dep));
+        }
         // `mod.f()` with the module itself as the receiver is decisive; a
         // path through a module-level value (`mod.instance.m()`) is not.
         (module_head && rest.is_empty()).then(|| Scoped::Refused(bound.clone()))
@@ -2163,6 +2265,18 @@ impl FileModules {
         }
         let head = leading_ident(rh);
         let Some(path) = self.go.get(head) else {
+            // `c.Get()` where `c` is a package-level `var` another file of
+            // the package declares as a dependency's type (`var c =
+            // redis.NewClient()`), which this file does not import: the
+            // call is the dependency's. (A file importing the package had
+            // the variable's type copied in: `share_go_package_types`.)
+            if rh == head
+                && !r.typed_receiver
+                && !r.retyped_receiver
+                && let Some(dep) = ix.go_package_var_dep(file, head)
+            {
+                return Some(Scoped::External(dep));
+            }
             // `getCronMap().Start()`, or a local made by that call: a bare
             // call names a function of the calling package, and its value
             // has the type that function declares it returns (WS27).

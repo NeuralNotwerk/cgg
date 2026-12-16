@@ -187,6 +187,9 @@ pub(crate) struct JsWalker<'a> {
     /// `x += …`, `[x] = …`): a module-level `let`/`var` constructed once
     /// and written again holds no one type ([`Self::finish_module_types`]).
     assigned_names: std::collections::HashSet<String>,
+    /// Names the file gives a function member (`o.f = function () {…}`):
+    /// an object used as a namespace, whatever it was built from.
+    expando_names: std::collections::HashSet<String>,
     /// Module-level [`cgg_core::ModuleType`]s read off a construction (not
     /// an annotation), by index into `facts.module_types`: dropped after
     /// the walk when the binding is mutable and assigned again.
@@ -210,6 +213,7 @@ impl<'a> JsWalker<'a> {
             minted_methods: std::collections::HashSet::new(),
             assigned_requires: Vec::new(),
             assigned_names: std::collections::HashSet::new(),
+            expando_names: std::collections::HashSet::new(),
             constructed_module_types: Vec::new(),
         }
     }
@@ -305,6 +309,7 @@ impl<'a> JsWalker<'a> {
             }
             let t = t.split('<').next().unwrap_or(t).trim();
             let ok = !t.is_empty()
+                && !cgg_core::stdlib::TS_TYPE_OPERATORS.contains(&t)
                 && t.chars().next().is_some_and(|c| c.is_ascii_uppercase())
                 && t.chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
@@ -508,6 +513,19 @@ impl<'a> JsWalker<'a> {
             "assignment_expression" | "augmented_assignment_expression" => {
                 if let Some(left) = node.child_by_field_name("left") {
                     self.note_assigned_names(left);
+                    if left.kind() == "member_expression"
+                        && let Some(obj) = left
+                            .child_by_field_name("object")
+                            .filter(|o| o.kind() == "identifier")
+                        && node.child_by_field_name("right").is_some_and(|r| {
+                            matches!(
+                                r.kind(),
+                                "function_expression" | "function" | "arrow_function"
+                            )
+                        })
+                    {
+                        self.expando_names.insert(self.text(obj).to_string());
+                    }
                 }
                 if let Some(left) = node
                     .child_by_field_name("left")
@@ -689,7 +707,9 @@ impl<'a> JsWalker<'a> {
     /// was constructed from, that the file assigns again anywhere (inside
     /// a function, or above the declaration), holds no one type, so it
     /// types nothing — as a function's reassigned local does
-    /// ([`cgg_core::REASSIGNED_LOCAL`]). An annotated one keeps its
+    /// ([`cgg_core::REASSIGNED_LOCAL`]). Nor does a construction the file
+    /// hangs function members on (`var ns = new Object(); ns.f = function
+    /// () {…}`): its calls are those members. An annotated one keeps its
     /// declared type.
     fn finish_module_types(&mut self) {
         let drop: std::collections::HashSet<usize> = self
@@ -698,7 +718,8 @@ impl<'a> JsWalker<'a> {
             .copied()
             .filter(|&i| {
                 let m = &self.facts.module_types[i];
-                m.mutable && self.assigned_names.contains(&m.var_name)
+                (m.mutable && self.assigned_names.contains(&m.var_name))
+                    || self.expando_names.contains(&m.var_name)
             })
             .collect();
         if drop.is_empty() {

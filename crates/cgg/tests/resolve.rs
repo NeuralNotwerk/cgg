@@ -10873,3 +10873,119 @@ fn scala_explicit_import_binds_only_that_package_type() {
     assert_eq!(to("M::e"), ["flat/Q2.scala"], "{edges:#?}");
     assert!(to("N::b").is_empty(), "{edges:#?}");
 }
+
+/// A module- or package-level instance of a dependency's class, declared
+/// in one file and used from another (`import { redis } from "./db"`,
+/// `from db import hub`, a Go `var` of the package in a file that does not
+/// import the type's package), is the dependency's: `external-module`,
+/// never fanned out by name. An instance of an in-tree class, or a
+/// binding the declaring module rebinds, keeps the old reading.
+#[test]
+fn module_instances_of_a_dependency_are_external_from_other_files() {
+    let tmp = TempDir::new().unwrap();
+    let util_js = b"export function fetchAll(x) { return x; }\nexport class Other { fetchAll(x) { return x; } }\n";
+    write(tmp.path(), "js/util.js", util_js);
+    write(
+        tmp.path(),
+        "js/db.js",
+        b"import Redis from \"ioredis\";\nimport { Other } from \"./util\";\nexport const redis = new Redis();\nexport const local = new Other();\n",
+    );
+    write(
+        tmp.path(),
+        "js/handler.js",
+        b"import { redis, local } from \"./db\";\nexport function load(k) { return redis.fetchAll(k); }\nexport function loadLocal(k) { return local.fetchAll(k); }\n",
+    );
+    write(
+        tmp.path(),
+        "py/util.py",
+        b"def emit_signal(x):\n    return x\n\nclass Other:\n    def emit_signal(self, x):\n        return x\n",
+    );
+    write(
+        tmp.path(),
+        "py/db.py",
+        b"from fancypy import Hub\n\nhub = Hub()\nmoved = Hub()\nmoved = make()\n",
+    );
+    write(
+        tmp.path(),
+        "py/main.py",
+        b"from db import hub, moved\n\ndef go():\n    hub.emit_signal(1)\n\ndef again():\n    moved.emit_signal(1)\n",
+    );
+    write(tmp.path(), "go.mod", b"module example.com/app\n\ngo 1.21\n");
+    write(
+        tmp.path(),
+        "util/util.go",
+        b"package util\n\ntype Store struct{}\n\nfunc (s *Store) FetchAll(k string) string { return k }\n\ntype Other struct{}\n\nfunc (o *Other) FetchAll(k string) string { return k }\n",
+    );
+    write(
+        tmp.path(),
+        "app/db.go",
+        b"package app\n\nimport \"github.com/ext/redis\"\n\nvar c = redis.NewClient()\n",
+    );
+    write(
+        tmp.path(),
+        "app/main.go",
+        b"package app\n\nfunc load() { c.FetchAll(\"k\") }\n\nfunc shadowed(c interface{ FetchAll(string) string }) { c.FetchAll(\"k\") }\n",
+    );
+    let e = cpp_edges(tmp.path());
+    let to = |src: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, d, _)| {
+                s == src
+                    && (d.to_lowercase().contains("fetchall")
+                        || d.contains("emit_signal"))
+            })
+            .map(|(_, d, c)| format!("{d} {c}"))
+            .collect()
+    };
+    for f in ["load", "main.go", "app.load"] {
+        assert_eq!(to(f), Vec::<String>::new(), "{f}");
+    }
+    // An in-tree instance from another module keeps the by-name reading.
+    assert_eq!(to("loadLocal"), vec!["Other.fetchAll@util.js medium"]);
+    // `moved` is bound twice in its module: no one instance.
+    assert_eq!(
+        to("main.again"),
+        vec!["util.Other.emit_signal@util.py medium"]
+    );
+    let (_, ext) = edges_and_external(tmp.path(), "load");
+    let mods = |name: &str| -> Vec<String> {
+        let mut v: Vec<String> = ext
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, m)| m.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(mods("fetchAll"), vec!["ioredis"]);
+    assert_eq!(mods("emit_signal"), vec!["fancypy"]);
+    assert_eq!(mods("FetchAll"), vec!["github.com/ext/redis"]);
+}
+
+/// What a module-level binding does not type: an object the file hangs
+/// function members on (a namespace built with `new Object()`), whose
+/// calls keep their reading of those members, and a computed TypeScript
+/// type (`ReturnType<typeof make>`), which names no class.
+#[test]
+fn js_ts_module_level_namespaces_and_computed_types_stay_untyped() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "ns.js",
+        b"var detector = new Object();\ndetector.offset = function (d) { return d; };\nfunction run() { return detector.offset(1); }\n",
+    );
+    write(
+        tmp.path(),
+        "sub.ts",
+        b"export class Sub { emit(x: string) { return x; } }\nexport function makeSub() { return new Sub(); }\nlet subscriber: ReturnType<typeof makeSub>;\nexport function init() { subscriber = makeSub(); }\nexport function fire() { subscriber.emit(\"a\"); }\n",
+    );
+    let e = cpp_edges(tmp.path());
+    let to = |src: &str, name: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, d, _)| s == src && d.contains(name))
+            .map(|(_, d, c)| format!("{d} {c}"))
+            .collect()
+    };
+    assert_eq!(to("run", "offset"), vec!["offset@ns.js medium"]);
+    assert_eq!(to("fire", "emit"), vec!["Sub.emit@sub.ts medium"]);
+}
