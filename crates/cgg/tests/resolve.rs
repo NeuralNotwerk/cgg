@@ -11232,3 +11232,42 @@ fn rust_generic_bound_receiver_binds_the_trait_declaration() {
         .collect();
     assert_eq!(fanned.len(), 2, "{fanned:?}");
 }
+
+/// A Rust pattern binding types its name only where the pattern is in
+/// scope: `Content::Deflate(decoder)` in one method says nothing about
+/// the untyped `decoder` of a `for` loop in another, which the file-wide
+/// reading of the name used to retype. `Some(mut w)` binds `w` as `Some(w)`
+/// does.
+#[test]
+fn rust_pattern_binding_types_only_its_own_scope() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(t, "Cargo.toml", b"[package]\nname = \"app\"\n");
+    write(
+        t,
+        "src/main.rs",
+        b"pub struct Writer;\nimpl Writer {\n    pub fn flush(&mut self) {}\n}\n\
+          pub struct Gz;\nimpl Gz {\n    pub fn flush(&mut self) {}\n}\n\
+          enum Content {\n    Deflate(Gz),\n}\n\
+          impl Content {\n    fn feed(&mut self) {\n        match self {\n            Content::Deflate(decoder) => decoder.flush(),\n        }\n    }\n}\n\
+          pub struct Dec {\n    inner: Option<Writer>,\n    list: Vec<Writer>,\n}\n\
+          impl Dec {\n    fn poll(&mut self) {\n        for decoder in self.list.iter_mut() {\n            decoder.flush();\n        }\n    }\n\
+          \x20   fn take_it(&mut self) {\n        if let Some(mut w) = self.inner.take() {\n            w.flush();\n        }\n    }\n}\n\
+          fn main() {}\n",
+    );
+    let edges = edge_confidences(t);
+    assert_eq!(
+        confidence_of(&edges, "app::Content::feed", "app::Gz::flush"),
+        "high"
+    );
+    assert!(
+        !edges
+            .iter()
+            .any(|(s, d, _)| s == "app::Dec::poll" && d == "app::Gz::flush"),
+        "{edges:?}"
+    );
+    assert_eq!(
+        confidence_of(&edges, "app::Dec::take_it", "app::Writer::flush"),
+        "high"
+    );
+}

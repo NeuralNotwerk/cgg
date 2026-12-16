@@ -1933,14 +1933,19 @@ impl<'a> Walker<'a> {
             .filter(|n| n.id() != ctor.id())
             .collect();
         let [bound] = inner.as_slice() else { return };
-        let bound = if bound.kind() == "mut_pattern" || bound.kind() == "ref_pattern" {
-            match bound.named_child(0) {
-                Some(n) => n,
-                None => return,
-            }
-        } else {
-            *bound
-        };
+        // `mut m`, `ref m`, `ref mut m`: the grammar's first named child
+        // of a `mut_pattern` is its `mutable_specifier`, not the name.
+        let mut bound = *bound;
+        while matches!(bound.kind(), "mut_pattern" | "ref_pattern") {
+            let mut w = bound.walk();
+            let Some(next) = bound
+                .named_children(&mut w)
+                .find(|n| n.kind() != "mutable_specifier")
+            else {
+                return;
+            };
+            bound = next;
+        }
         if bound.kind() != "identifier" {
             return;
         }

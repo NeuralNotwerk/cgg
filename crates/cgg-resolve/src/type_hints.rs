@@ -329,6 +329,7 @@ pub fn settle_rust_variant_bindings(all_facts: &mut [FileFacts]) {
         }
     }
     for f in all_facts.iter_mut().filter(|f| f.language == "rust") {
+        let mut bound: Vec<(String, u32)> = Vec::new();
         f.local_types.retain_mut(|lt| {
             let Some(rest) = lt
                 .type_name
@@ -343,11 +344,13 @@ pub fn settle_rust_variant_bindings(all_facts: &mut [FileFacts]) {
             match payloads.get(&(owner.to_string(), field.to_string())) {
                 Some(Some(ty)) => {
                     lt.type_name = ty.clone();
+                    bound.push((lt.var_name.clone(), lt.scope_byte));
                     true
                 }
                 _ => false,
             }
         });
+        f.rust_pattern_locals.extend(bound);
     }
 }
 
@@ -950,6 +953,11 @@ pub fn propagate_types_with_fields(
     // records one. Travels with the rewrite so a same-named class in
     // another module can be ruled out by where its file sits.
     let mut local_module_map: HashMap<&str, &str> = HashMap::new();
+    let rust_patterns: std::collections::HashSet<(&str, u32)> = facts
+        .rust_pattern_locals
+        .iter()
+        .map(|(n, b)| (n.as_str(), *b))
+        .collect();
     for lt in &facts.local_types {
         // A TypeScript class field (`this.repo`), recorded per method of
         // its class by the plugin: read like a Python `self.` field.
@@ -980,10 +988,14 @@ pub fn propagate_types_with_fields(
             // `w := &jobs.Runner{}`) is typed only where its `:=` is in
             // scope. File-wide it would retype every `r` in the file —
             // the common short names repeat across functions.
-        } else if rust && cgg_core::rust_types::is_std_variant_payload(&lt.type_name) {
-            // A std enum variant's payload (`Component::Prefix(p)`) types
-            // `p` only where its pattern is in scope (`RustLets`); read
-            // file-wide it would retype another function's `p`.
+        } else if rust
+            && (cgg_core::rust_types::is_std_variant_payload(&lt.type_name)
+                || rust_patterns.contains(&(lt.var_name.as_str(), lt.scope_byte)))
+        {
+            // A std enum variant's payload (`Component::Prefix(p)`), a
+            // workspace variant's or an `Option`'s, types `p` only where
+            // its pattern is in scope (`RustLets`); read file-wide it
+            // would retype another function's `p`.
         } else {
             local_type_map.insert(lt.var_name.as_str(), lt.type_name.as_str());
             if !lt.type_module.is_empty() {
@@ -3520,6 +3532,16 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
         match s {
             None => keep.push(lt),
             Some(ty) if !ty.is_empty() => {
+                // `Some:`/`Ok:` mark a pattern; `Unwrap:` a `let`.
+                let pattern = lt
+                    .type_name
+                    .strip_prefix(cgg_core::ARG_VAR_PREFIX)
+                    .is_some_and(|r| !r.starts_with("Unwrap:"));
+                if pattern {
+                    facts
+                        .rust_pattern_locals
+                        .push((lt.var_name.clone(), lt.scope_byte));
+                }
                 lt.type_name = ty;
                 keep.push(lt);
             }

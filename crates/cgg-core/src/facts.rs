@@ -877,6 +877,13 @@ pub struct FileFacts {
     /// cannot say (a `mod.rs` that only declares and re-exports).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_path: Option<String>,
+    /// Rust: the [`LocalType`]s (`var_name`, `scope_byte`) that a pattern
+    /// binds (`if let Some(c) = x`, `Kind::Chunked(state, _) =>`), filled
+    /// as type propagation settles them. Such a type holds only where its
+    /// pattern is in scope; the file-wide reading of a name, which a site
+    /// with no `let` of its own falls back to, never takes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rust_pattern_locals: Vec<(String, u32)>,
 }
 
 /// A package manifest's dependencies, by package name as the language
@@ -1356,6 +1363,7 @@ impl FileFacts {
             macro_invocations: Vec::new(),
             manifest_deps: None,
             module_path: None,
+            rust_pattern_locals: Vec::new(),
         }
     }
 
