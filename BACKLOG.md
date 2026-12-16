@@ -18,21 +18,38 @@ and `APPS` claims in `scripts/benchmark.sh`.
 
 ## Wrong or overconfident edges (fix first)
 
-- **C family: a prototype merged into a body forgets which body.**
-  `unify_declarations` merges a header prototype into the body of its
-  exact signature, but `FileFacts::unified_decls` keeps only the names,
-  so `c_include_copies` cannot follow it. Two cases stay refused or
-  narrow (0.18.0):
-  - Two files beside the caller each define the name with different
-    signatures. tfserving's `saved_model_warmup.cc` declares
-    `RunPredict` through `predict_util.h`, and both `predict_util.cc`
-    and `tfrt_predict_util.cc` define it. `bodies_beside_caller` refuses
-    this; it should bind the body the declaration merged into.
-  - The prototype in one `#if` branch merged into its body, with a macro
-    of the name in the other branch. The call binds only the macro. This
-    is 28 sites in nanopb's tests (app-squeezelite-espidf, `pb_release`).
-    Recording the merged-into body (file and signature) in
-    `unified_decls` fixes both.
+- **Rust: `let x = self.m()` is untyped, so `x` falls back to the
+  file-wide type of another function's `let x`.** cgg does not read the
+  declared return type of a `self.m()` call; the site then takes the
+  file-wide reading (the WS13 trade-off). ntex_bytes
+  `SharedVec::is_unique` became a `high` dead finding in 0.19.0 this way
+  (`let inner = self.as_inner()` typed as another function's
+  `Storage{…}`), once its test sites were correctly bound. Type the local
+  from `m`'s declared return type.
+- **C# 14 `extension(T x) { … }` blocks are extracted as constructors**
+  named `extension` (ql-codeql test fixtures). Read them as extension
+  members of `T`.
+- **Handler-factory qualifier by name.** `router.use("/", auth.routes())`:
+  the qualifier `auth` binds by name to an unrelated in-tree function
+  `auth`, which then gets a framework entry. A qualifier is a value, not
+  a call of that name.
+- **Koa and restify claim Express-only files' routes** where the tree
+  has all three (ql-codeql `notes-api.js`: express+restify on 89
+  handlers, express+koa+restify on 5, express+koa on 3). Have Koa and
+  restify yield to Express through `rules::yields_in_files_importing`,
+  checked over every JS/TS repo.
+- **Rust facade narrowing and newtype delegation.** With facade
+  narrowing on for Rust (0.19.0), a wrapper that delegates to its inner
+  type takes the call: `store.core_starting()` loses
+  `RunStateStore::core_starting`. Of 403 facade drops scored on the
+  corpus, 68 were right and 43 wrong. Exempt a candidate whose owner is a
+  field type of the facade's owner.
+- **Cypress custom commands are matched by name.** A `cy.x()` naming a
+  command some file registers keeps the by-name reading (~67 false edges
+  over the corpus: page objects, generated clients), and inline command
+  closures and `overwrite` wrappers are never reached. The exact link is
+  a bridge from `Cypress.Commands.add("x", f)` to `f` or its minted
+  closure.
 - **Java/C# interface-typed receiver binding a lone in-file implementation.**
   A receiver typed by an interface may bind the one implementation in the
   calling file at `high` rather than the declaration; unmeasured, so check
@@ -229,6 +246,23 @@ first touch.
 
 ## Engine and cross-cutting
 
+- **Foreign-receiver registrar refusal for PHP and Rust.** 0.19.0's
+  `ImportHeads::foreign` (a registrar through a receiver bound to an
+  unrelated library is not the rule's) covers Python, JS/TS, Go, Java,
+  Kotlin, Scala and C#; PHP and Rust need their `use` bindings read the
+  same way.
+- **Runtime HTTP servers not yet read**: JDK `createContext` handlers
+  written as lambdas, `Deno.serve`/`Bun.serve`, Erlang `inets` `httpd`.
+  Third-party Django signals are matched by name only.
+- **Include-suffix sites still read the walked path, not
+  `FileFacts::root_path`/`tree_path`**: `cross_file::collect_include_defs`
+  and `nearest_include_root`, `c_macro::Includes::resolve`,
+  `ql_import_targets`, `narrow_copies`, and `frameworks::deploy`
+  `resolve`/`resolve_ssm`. A root literally named `tests` gives no role
+  (only paths below the root count since 0.19.0), so `cgg tests` alone
+  loses directory roles (file-name rules still apply).
+- **The doc comment above `stdlib::TS_MEMBER_PRESERVING_TYPES` is
+  misplaced** (it describes another table).
 - **Partly recognised frameworks in the coverage table (downstream report,
   2026-12-04).** A framework whose routes are recognised shows no gap even
   when a second shape of the same framework (middleware, guards, filters)
@@ -472,11 +506,6 @@ unchanged.
   `AsyncClient`, reason `NoCandidateInFile`, and there is no externals
   site. Attribute it as `constructed-receiver` when the propagated type
   came from a third-party construction.
-- **Hand-offs of in-tree callables defined in another file are not
-  listed.** `from pkg.handlers import on_tick; hub.register(on_tick)`;
-  Rust path-qualified `.layer(from_fn(log_request::log_requests))`. The
-  import resolves to an in-tree callable, so which callable is named is
-  known.
 - **TS/JS arrow functions passed at module scope get no callable node.**
   `hub.register((e: any) => e)` at module level produces no closure, so
   its body is outside the graph (inside a function the closure exists).
@@ -484,19 +513,28 @@ unchanged.
   listing a hand-off for an inline closure when its node exists
   (`bus.on('tick', (e) => e.id)`); today inline closures are excluded by
   design.
-- **Java: a parameter passed as an argument is listed as a hand-off of a
-  same-named method** (wrong fact). `String name(String name) {
-  Assert.hasText(name, "x"); }` lists method `name` as handed to
-  `hasText`. A bare identifier that a parameter or local binds is a value,
-  never a method reference.
-- **Test-support paths are not classed as test code.** `__mocks__/`,
-  `setupVitest.ts`, `vitest.workspace.ts`, `playwright.config.ts`,
-  `.storybook/`: libraries imported only from these (msw, vitest,
-  testing-library in cal.com) are not `test_only`.
 - **Minor attribution gaps.** `const hub = new fancyjs.Hub()` through a
   CommonJS `require` gets no constructed-receiver attribution (the
   `import { Hub }` form does); a local named like an in-tree file module
   (`hub` with `hub.ts` present) stays unattributed.
+
+- **Hand-off gaps left by 0.19.0** (`cgg_resolve::handoffs::bind` lists
+  a callable only for one certain in-tree target):
+  - a hand-off through a typed variable (`x::m`, a C# `x.M` method group)
+    is not bound, because type propagation runs before the records exist;
+  - Java `X.this::m` and methods of anonymous JS/TS classes;
+  - wholesale imports (Dart unprefixed, Python `*`, Rust glob, Scala
+    wildcard, C# `using static`, Swift module-wide) are not followed;
+  - fields inherited from another file, and C++ fields declared only in a
+    header, are not seen as data;
+  - namespaced PHP callable strings;
+  - same-package Java/Kotlin constructor references bind only at
+    `medium`, and Dart cross-file constructor tear-offs not at all
+    (a Dart construction resolves to nothing cross-file), so neither is
+    listed;
+  - a C# top-level local function in top-level statements reads as
+    shadowed by its own block binding (`value_refs::binding_is_a_value`;
+    `--reference-edges` too).
 
 ### Entry rules and taint-trace gaps (2026-12-16, against 0.18.1)
 
@@ -505,37 +543,6 @@ and published CVEs (DSVW, Juice Shop, DVPWA, django-debug-toolbar) and a
 12-repo noise corpus. The wrong fact comes first, then the rest by how
 many known vulnerabilities each one hides from the tracer.
 
-- **`django` rule matches `register` by name alone**, so
-  `atexit.register(_cleanup, ...)` becomes a network handler. Require a
-  router receiver or exclude stdlib receivers (`atexit`, `signal`,
-  `codecs`, `copyreg`). Wrong fact; fix first among these.
-- **Entry rule: Python `http.server`.** `do_*` methods of
-  `BaseHTTPRequestHandler` / `SimpleHTTPRequestHandler` /
-  `CGIHTTPRequestHandler` subclasses (and the Python 2 modules), `handle`
-  of `socketserver.BaseRequestHandler` subclasses. The request is on the
-  receiver (`self.path`, `self.headers`, `self.rfile`), so the rule needs a
-  field saying input is on the receiver (Tornado and Jupyter Server
-  handlers share the shape). A `[[framework]]` block with `base_types` and
-  `methods = ["do_*"]` already gives the entries; with the receiver as
-  source the tracer reaches 9 sink lines on DSVW. Docs:
-  <https://docs.python.org/3/library/http.server.html>,
-  <https://docs.python.org/3/library/socketserver.html>.
-- **Handlers returned by a factory** (JS): `app.get('/run', run())`
-  where `run` returns an arrow function. No callable is minted for the
-  returned arrow and no entry for the registration. 5 vulnerabilities on
-  Juice Shop.
-- **cgg-taint-trace: instance built through an in-tree `__init__`
-  that forwards to an external base `__init__`** is not tainted
-  (`super().__init__(*args, **kwargs)`; Django forms). 3 vulnerabilities
-  on django-debug-toolbar.
-- **cgg-taint-trace: lambdas bound in a module-level tuple
-  assignment** (`NAME, FETCH = "x", lambda u: ...`) are not followed;
-  a single assignment is. 2 vulnerabilities on DSVW.
-- **Entry rule: aiohttp server** (today a `gap:` note):
-  `app.router.add_route/add_get/...`, `web.get(...)` in `add_routes`,
-  `RouteTableDef` decorators, `web.View` verb methods (request on
-  `self.request`), `@web.middleware`. Docs:
-  <https://docs.aiohttp.org/en/stable/web_reference.html>.
 - **Attribute calls on a parameter typed with a library class**:
   `def setup(app: web.Application): app.router.add_get(...)` is
   `NoCandidateInFile` with no library. Once attributed, the `handoffs`
@@ -546,88 +553,65 @@ many known vulnerabilities each one hides from the tracer.
   multi-line chains and tagged templates.
 - **cgg-taint-trace: library-qualified selectors** for calls cgg
   attributed (`requests::get` whatever the import spelling).
-- **cgg-taint-trace: dynamic method fan-out precision**: `x.save()`
-  fans out to every in-tree `save` (cap 64); prefer candidates matching
-  the receiver's inferred type, widen only when it is unknown.
 - **cgg-taint-trace: option to keep test code out of return
   propagation** (a handler's tainted return flows into tests and on; 65
   such flows on netbox).
-- **Test-file classification relative to the analysis root**: a
-  checkout under a directory named `test/` would be all test code.
 - **cgg-taint-trace JS: cross-module calls** (documented limit).
+- **cgg-taint-trace: untyped fan-out chains** are the main precision gap
+  left. An untyped receiver still fans out to every same-named method
+  (cap 64), and the hops chain across unrelated classes: on netbox, 286
+  of 303 request → `exec` findings go `instance.save()` → 57 `save`
+  candidates → … → a custom script's `exec` (cgg itself refused that site
+  at its cap). Honour cgg's candidate count, or stop a same-name hop into
+  another class.
+- **cgg-taint-trace: receiver sources can pull in giant slices.** With
+  `--source receiver:…`, pygpt-llamaindex went from 43 s to 520 s CPU (0
+  findings) and scala-spark from 72.7 s to a timeout: seeds in nested
+  callback or socketserver handlers activate a huge component. Helper
+  methods outside a set's method patterns can also carry the receiver's
+  taint through unknown `self` calls.
+- **cgg binds a dict's `params.get` to an in-tree `get` method**, which
+  the tracer then follows.
+- **cgg-taint-trace: `response_targets` and `site_claimed` match a shared
+  chain site by span only** (the edges themselves are split by callee
+  name since 0.19.0); no wrong result seen.
+- **Handler factories returning a method value.** A factory returning a
+  function declared elsewhere (`return ctrl.handleX`, `return
+  this.handle`) is not entered: the reference has an edge only under
+  `--reference-edges`/`--dead-code` (homebox lost 3 entries in 0.19.0).
+  Factories are N/A for C and Fortran (no closures); Kotlin, Scala and
+  Dart need registrar-argument capture first.
+- **HTTP linker suffix matches count targets, not routes.** A client
+  matched by path suffix may reach only one handler; a route that now
+  also enters a middleware factory has several, so 11 low client edges
+  dropped in 0.19.0 (ghost, gitea, revel, outline). Count one route.
+- **Go `x := &T{}` locals do not type their receiver** (same package):
+  `x.Run()` over two `Run` methods is `candidates-in-other-files`, and a
+  handler factory reached that way stays undecided.
 
-### Rust: crate scope, Option fields and re-exports (2026-12-16, against 0.18.1)
+### Rust: left after the 0.19.0 crate-scope work
 
-Found by graphing a multi-crate Rust workspace. Each item reproduces on
-a four-crate workspace: `store` and `report` have no dependencies,
-`extras` is a sibling crate, and `app` depends on all three. Each item
-gives the code, cgg's edges and the fix it needs. The most general
-fix comes first.
-
-- **Candidates come from crates the caller cannot see.** A call site's
-  candidate set includes workspace crates that are not dependencies of
-  the caller's crate. In `store` (no `[dependencies]`),
-  `if let Some(c) = &self.cache { c.peek() }` binds to both
-  `store::Cache::peek` and `extras::Meter::peek`, medium `candidates`.
-  In `report`, `st.label()` reaches `extras::label`. Nothing in `extras`
-  can be called from either crate. `Cargo.toml` is already read for the
-  package name and dependency renames: also read `[dependencies]`
-  (workspace path dependencies and renames), and drop candidates outside
-  the caller's crate and its dependency closure. Most cross-crate false
-  edges in a workspace go away with this alone.
-- **A method call keeps a free-function candidate.**
-  `match sp { Span::Status(st) => st.label() }` binds to
-  `report::views::doc::Status::label` (a method) and `extras::label` (a
-  free function), both medium `candidates`. `x.m()` can never call a free
-  function. `dev_docs/languages/rust.md` says a mixed receiver set keeps
-  the methods; that rule does not run on this path.
-- **Workspace enum variant payloads are untyped.** `STD_VARIANT_PAYLOADS`
-  types std variants only. A workspace enum's tuple variant
-  (`Span::Status(st)`, `enum Span { Status(Status) }`) leaves `st`
-  untyped, and so does a struct variant
-  (`if let Cmd::Run { opts } = cmd { opts.level() }` gives medium
-  `guessed-type`). Type the binding from the variant's declaration: by
-  position for a tuple variant, by field name for a struct variant.
-- **An `Option<T>` field read through a borrow or adapter is untyped.**
-  For `struct Tiered { cache: Option<Cache> }`, all four forms fan out by
-  name, to `Cache::peek`/`fill` and to another crate's `Meter::peek`/`fill`:
-  - `if let Some(c) = &self.cache { c.peek() }`;
-  - `match self.cache.as_ref() { Some(c) => c.peek(), .. }`;
-  - `if let Some(c) = self.cache.as_mut() { c.fill(x) }`;
-  - `let c = self.cache.as_mut().unwrap(); c.fill(x)`.
-
-  `if let`/`match` bindings already settle from a parameter, `let` or
-  `Option`/`Result` source. Add a `self.<field>` source of type
-  `Option<T>`, seen through `&`, `&mut`, `.as_ref()`, `.as_mut()`,
-  `.as_deref()`, `.unwrap()` and `.expect(..)`.
-- **A call through a module's `pub use` fans out by name.** The module
-  is `report/src/views/mod.rs` with `mod doc; pub mod model;
-  pub use model::build; pub use doc::plain;`. Then
-  `use report::views; views::build(1)` binds to
-  `report::views::model::build`, `extras::build` and
-  `extras::inventory::build`, all medium `candidates`. `views::plain(..)`
-  finds the right target, but only at medium `name-only`. `use` chains
-  through a re-export already resolve high (`use alpha::exported_deep`).
-  A call with a module path should use that module's exports in the same
-  way: `views::build` resolves to `model::build` at high.
-- **Generic-bound receivers in functions** (documented as not handled).
-  `fn via_generic<B: Backend>(b: &mut B) { b.put(6) }` stays unresolved
-  (`candidates-in-other-files`, receiver `B`), even with
-  `--dynamic-dispatch`. A struct field with one bound already uses that
-  bound. Apply the same rule to a function's type parameters
-  (`<B: Backend>`, `where B: Backend`, `impl Backend` arguments). Bind
-  `b.put` to `Backend::put`, so that `--dynamic-dispatch` fans it out to
-  the impls.
-- **Trait code is misreported without `--dynamic-dispatch`.**
-  `--report-unreferenced` lists `<Mem as Backend>::put` and
-  `<Tiered as Backend>::put` under "unreferenced, and no root rule
-  explains it", although `via_dyn(b: &mut dyn Backend)` calls `b.put`.
-  With the flag, neither is listed. `--path-from '^app::via_dyn$'
-  --path-to '^store::Cache::fill$'` prints "no path" without the flag
-  and 4 hops with it. `--dead-code` already forces dispatch fan-out.
-  Do the same for `--report-unreferenced`. When a path search stops at a
-  trait declaration that has impls, say so and suggest
-  `--dynamic-dispatch`.
+- **zbus `#[proxy]` generated types.** `let Some(proxy) =
+  self.proxy.as_ref()` now types `proxy` as the macro-generated
+  `…ProxyBlocking`, which is not in the tree, so the lookup is refused
+  (260 edges in app-opengamepadui-gdext). Map `{Trait}Proxy` /
+  `{Trait}ProxyBlocking` to the trait.
+- **Typed owner lookup should prefer the type the calling file
+  declares**: `BrotliEncoder<Writer>` reaches another crate's
+  `Writer::flush` at `medium`.
+- **Impl-level generic bounds** (`impl<B: Backend> S<B>` with a field of
+  type `B`) are not read; function-level ones are.
+- **A trait whose only members are async default methods** is not seen
+  as declared by the dead-code contract check.
+- **Analogues in other languages.** Crate scope: Go multi-module
+  `go.mod` require/replace, JS/TS workspace `package.json`
+  dependencies, Maven/Gradle modules, .NET `ProjectReference`. Variant
+  and optional payloads: Scala case-class patterns and `Option[T]`,
+  Kotlin `when (x) { is Foo -> }`, Swift `case .foo(let x)`,
+  OCaml/F#/Haskell constructors, TS discriminated unions, Java
+  `Optional<T>`. Generic bounds: verify TS `<T extends Foo>`,
+  Java/Kotlin `<T extends/: Foo>`, C# `where T : IFoo`, Swift `<T: P>`,
+  Scala `[T <: Foo]`, Go constraints.
 
 ## Performance
 
@@ -751,6 +735,17 @@ fix comes first.
 
 ### JavaScript and TypeScript
 
+- **An in-tree instance imported from another module keeps its by-name
+  reading** (`import { store } from "./db"` where `db` builds
+  `new Store()`); an external one is `external-module` since 0.19.0. Make
+  it a typed lookup (Python and Go the same).
+- **Computed TS types on function locals and `this.` fields**
+  (`ReturnType<…>`, `InstanceType<…>`, `Awaited<…>`) are typed as the
+  operator name; 0.19.0 refuses them only for module bindings
+  (`stdlib::TS_TYPE_OPERATORS`). Applying the refusal everywhere added
+  199 by-name edges, so it needs the declared-return reading first.
+- **TS locals assigned from a bare call are not typed from its declared
+  return type** (superset `const channel = getChannel()`).
 - **`new ns.T()` fans out.** A construction through a namespace import is not
   read as the module's `T`, so the call fans out by name; bind it like
   `ns.f()`.
@@ -964,6 +959,9 @@ fix comes first.
 
 ### Kotlin
 
+- **Top-level `val` instances used from another file are by-name.** A
+  top-level `val c = Lib()` is external in its own file, but a use from
+  another file still fans out by name (Swift globals the same).
 - **`fun f() = 1 fun g()` on one line.** 0.17.1 separates a declaration
   after a `}`, not after an expression body, so the second member is still
   lost.
@@ -1251,6 +1249,8 @@ fix comes first.
 
 ### Scala
 
+- **No local typing**: a call through a local or `object` `val` of a
+  library class fans out by name.
 - **`heads::scala_import_bindings` drops backquoted paths.** An import with a
   backquoted segment (``a.`type`.{B}``) binds nothing in the resolver, though
   the externals pass reads it since 0.17.1.
@@ -1290,6 +1290,9 @@ fix comes first.
 
 ### Swift
 
+- **Globals used from another file are by-name**, as Kotlin top-level
+  `val`s are (JS/TS, Go and Python module instances are typed since
+  0.19.0).
 - **Swift call-result locals.** `let x = mk()` (or `Engine.shared()`) leaves
   `x` untyped; annotated and constructed locals are typed since 0.17.1. Type
   it from the callee's declared return type.
@@ -1364,6 +1367,20 @@ fix comes first.
 
 ### C++
 
+- **Unqualified lookup in a member body.** When a candidate is a member
+  of the caller's class or its in-tree bases (`c_member_in_scope`),
+  narrow to those before the fan-out cap, as C++ name lookup does. It
+  would recover zrythm's `wait()` (6 candidates once
+  `Condition::wait(int us=0)` accepts 0 arguments) and pdns `getLogger`
+  (7 sites), refused at the cap in 0.19.0.
+- **Typed lookups fall back to by-name `guessed-type` for external
+  types**, function locals and module instances alike.
+- **`internal::` namespace functions** are not checked for visibility.
+- **No `ClassDecl` for C++**, so a methodless intermediate class, or a
+  macro class head (`class API Base : …`), breaks a base chain; the
+  0.19.0 `out-of-scope` demotion is then conservative.
+- **Macro-made free-function callers** (`TEST_F` bodies) are not judged
+  for member scope.
 - **libcxx → libcxxabi `std::terminate` lost.** Component scoping (0.17.1)
   refuses the by-name binding between the two separately licensed libraries
   (0.17.1 A/B); decide whether to recognise the pair or accept the loss.
@@ -1405,6 +1422,11 @@ fix comes first.
 
 ### C
 
+- **Include-copy edge cases.** `c_body_elsewhere` is checked per
+  language, not per C family; bodies beside the caller can make a bodiless
+  sibling prototype `high` (the memcpy/malloc pattern); `unify_declarations`
+  can merge a caller's libc-style prototype into a far, text-identical
+  body.
 - **musl `weak_alias` is not modelled.** `weak_alias(__f, f)` defines `f`;
   record it as an alias definition so calls to `f` reach `__f` instead of
   binding nothing (or, before 0.17.1, a sibling libc's copy).
@@ -1533,13 +1555,6 @@ fix comes first.
 - **Grammar gaps still open upstream at `dekobon-tree-sitter-groovy` 0.8.0.**
   These were probed through cgg on 2026-12-14; none of them changed the
   36-repo A/B, because the vendored grammar had them too.
-  - **Misread kind (#91).** A method written with modifiers and no return
-    type (`public m()`, `private static n()`) is extracted as a
-    **constructor**. Calls to it still bind, but the callable's kind is
-    wrong, and anything keyed on constructors (dead-code roots,
-    construction edges, `kind` in JSON) reads it wrong. A rough grep finds
-    about 590 such lines in 342 of the 11,385 corpus `.groovy`/`.gradle`
-    files.
   - **Error trees without loss in the probes.** `for (int i, x in xs)`
     (#125) and parameter modifiers in another order, `def String b` or
     untyped varargs (#98) give an error tree, but the probe's callables
@@ -1552,8 +1567,9 @@ fix comes first.
     from a fresh parse): cgg always parses fresh. #74 (modifier-led
     members parse 2–4× slower) costs time but changes no output.
 
-  Fix upstream first, then bump the crate. Re-run the Groovy graph-ab, and
-  check that `kind` changes on #91's forms.
+  Fix upstream first, then bump the crate, and re-run the Groovy
+  graph-ab. (#91, a modified method read as a constructor declaration, is
+  handled in cgg since 0.19.0: `groovy.rs::is_constructor`.)
 
 - **Jenkins shared-library steps.** Root `vars/<name>.groovy` `def call(…)`
   behind a path gate (so `template/` `call` stays out); app-saplib-jenkins has
@@ -1586,6 +1602,9 @@ fix comes first.
 
 ### Dart
 
+- **Constructions are untyped and there is no external-head refusal**, so
+  a call through a local or module-level instance of a library class fans
+  out by name.
 - **Dart facade narrowing drops mixin delegatees.** Exempt a delegatee that is a
   mixin member from facade/delegatee narrowing for untyped receivers
   (dart-flutter loses 398 edges).
