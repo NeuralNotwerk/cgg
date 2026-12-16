@@ -1864,6 +1864,39 @@ pub fn resolve(
         signatures
     };
 
+    // C++: the callables declared inside a class body
+    // (`DefRecord::class_member`).
+    let class_members: std::collections::HashSet<CallableId> = facts
+        .iter()
+        .filter(|f| f.language == "cpp")
+        .flat_map(|f| {
+            f.definitions
+                .iter()
+                .filter(|d| d.class_member)
+                .filter_map(|d| {
+                    callables_by_span.get(&(f.file, d.start_byte, d.end_byte))
+                })
+        })
+        .copied()
+        .collect();
+
+    // C++: what each type alias (`using Base = Real;`, `typedef`) names,
+    // by its last segment, every file's reading kept.
+    let mut cpp_aliases: HashMap<String, Vec<String>> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == "cpp") {
+        for a in &f.type_aliases {
+            let t = a.replacement.split('<').next().unwrap_or(&a.replacement);
+            let t = t.rsplit("::").next().unwrap_or(t).trim();
+            if t.is_empty() || t == a.name {
+                continue;
+            }
+            let slot = cpp_aliases.entry(a.name.clone()).or_default();
+            if !slot.iter().any(|x| x == t) {
+                slot.push(t.to_string());
+            }
+        }
+    }
+
     // C family: each declaration `unify_declarations` merged into bodies
     // elsewhere, by declaring file, with those bodies as callables (a
     // body is found by its file, start byte and name). Read per calling
@@ -3656,6 +3689,32 @@ pub fn resolve(
                 // could outrank the correct target at `high`. Anything
                 // with more than one candidate stays `medium`: that is
                 // fan-out, and fan-out is a hypothesis.
+                // C++: a bare call reaches a class's member only from inside
+                // the class or a class derived from it; a member another
+                // class's header declares is in the include closure, not in
+                // the call's scope. Judged only for a caller that is itself
+                // a class member: a free function calls no member bare, so
+                // one that does was made by a macro (a test fixture's case)
+                // whose class is not written.
+                let member_out_of_scope = lang == "cpp"
+                    && r.receiver_hint.is_empty()
+                    && !r.dot_call
+                    && enclosing.is_some_and(|id| class_members.contains(&id))
+                    && resolved.as_ref().is_some_and(|cids| {
+                        cids.len() == 1
+                            && class_members.contains(&cids[0])
+                            && graph.callables.get(&cids[0]).is_some_and(|n| {
+                                // A construction names its class anywhere.
+                                n.kind == CallableKind::Method
+                                    && !c_member_in_scope(
+                                        &lang,
+                                        caller_qn,
+                                        &n.qualified_name,
+                                        &bases_by_owner,
+                                        &cpp_aliases,
+                                    )
+                            })
+                    });
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
                     _ if untyped_fallback => Confidence::Medium,
@@ -3664,6 +3723,7 @@ pub fn resolve(
                     _ if by_name && cgg_core::same_family(&lang, "c") => {
                         Confidence::Medium
                     }
+                    _ if member_out_of_scope => Confidence::Medium,
                     // Looked up by its exact name in the one module the
                     // call is written through, or bound by structure alone
                     // (`CertainCtx`) — through a receiver whose type is
@@ -3746,6 +3806,7 @@ pub fn resolve(
                     {
                         Some(Uncertainty::NameOnly)
                     }
+                    _ if member_out_of_scope => Some(Uncertainty::OutOfScope),
                     // A declaration's body and the macro of its name in the
                     // other branch of the chain holding it.
                     Some(cids)
@@ -10788,6 +10849,56 @@ fn import_binding_certain(
                     && !c_body_elsewhere(graph, n, by_simple))
                 || (!cgg_core::same_family(&n.language, "c") && !copied_elsewhere()))
     })
+}
+
+/// C++: whether a bare call written in `caller_qn` can name the method
+/// `method_qn` unqualified: the caller is written inside the method's
+/// class, or inside a class whose in-tree bases reach it (the caller's
+/// own class and every class enclosing it, by last name segment, a type
+/// alias read as every type it names, depth 8). A free function names
+/// no member bare.
+fn c_member_in_scope(
+    lang: &str,
+    caller_qn: Option<&str>,
+    method_qn: &str,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    let bare = |o: &str| -> String {
+        let o = o.split('<').next().unwrap_or(o).trim();
+        o.rsplit("::").next().unwrap_or(o).to_string()
+    };
+    let Some(target) = owner_from_qn(method_qn).map(bare) else {
+        return true;
+    };
+    let Some((caller_path, _)) = caller_qn.and_then(crate::names::split_last_segment)
+    else {
+        return false;
+    };
+    let mut frontier: Vec<String> = caller_path.split("::").map(bare).collect();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for _ in 0..9 {
+        let mut next: Vec<String> = Vec::new();
+        for owner in std::mem::take(&mut frontier) {
+            if owner == target {
+                return true;
+            }
+            if !seen.insert(owner.clone()) {
+                continue;
+            }
+            if let Some(targets) = aliases.get(&owner) {
+                next.extend(targets.iter().cloned());
+            }
+            if let Some(bases) = bases_by_owner.get(&(lang.to_string(), owner)) {
+                next.extend(bases.iter().cloned());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    false
 }
 
 /// C family: whether a file other than `n`'s holds a body or macro of

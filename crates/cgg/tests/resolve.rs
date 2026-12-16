@@ -6569,6 +6569,101 @@ fn a_merged_declaration_reaches_the_body_it_was_merged_into() {
     );
 }
 
+/// A bare C++ call names a class's method only from inside the class or
+/// a class derived from it. A member another class's header declares is
+/// in the include closure but not in the call's scope (the caller's
+/// method comes from a base outside the tree): the edge is never
+/// `high`, though the header's default arguments let the call's count
+/// pick that member out. A construction names its class from anywhere,
+/// a base whose name begins with a keyword (`virtualDevice`) is still
+/// that base, and a class nested in another, or deriving from a type
+/// alias, sees what the enclosing class's or the aliased type's chain
+/// declares.
+#[test]
+fn a_bare_call_to_another_classs_member_is_out_of_scope() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "sensor/ina.h",
+        b"class Ina {\npublic:\n  void begin(int *wire = nullptr, int addr = 0);\n};\n",
+    );
+    write(
+        d,
+        "sensor/ina.cpp",
+        b"#include \"ina.h\"\nvoid Ina::begin(int *wire, int addr) {}\n",
+    );
+    write(
+        d,
+        "sensor/panel.h",
+        b"class Panel {\npublic:\n  virtual void begin(int spi, int dc, int cs) {}\n};\n",
+    );
+    write(
+        d,
+        "sensor/gauge.h",
+        b"class Gauge {\npublic:\n  Gauge(int scale);\n};\nclass virtualDevice {\npublic:\n  void ack();\n};\n",
+    );
+    write(
+        d,
+        "sensor/gauge.cpp",
+        b"#include \"gauge.h\"\nGauge::Gauge(int scale) {}\nvoid virtualDevice::ack() {}\n",
+    );
+    write(
+        d,
+        "sensor/bmm.cpp",
+        b"#include \"ina.h\"\n#include \"panel.h\"\n#include \"gauge.h\"\nclass Bmm : public Driver {\npublic:\n  int init();\n};\nint Bmm::init() { begin(); return 0; }\nclass Child : public Ina {\npublic:\n  void go();\n};\nvoid Child::go() { begin(); }\nclass Fuji : public virtualDevice {\npublic:\n  void process();\n};\nvoid Fuji::process() { ack(); new Gauge(2); }\n",
+    );
+    let init = edges_from(d, "init");
+    assert_eq!(
+        init,
+        vec![(
+            "sensor/ina.cpp".to_string(),
+            "Ina::begin".to_string(),
+            "medium".to_string(),
+            "out-of-scope".to_string()
+        )],
+    );
+    let process = edges_from(d, "process");
+    for callee in ["virtualDevice::ack", "Gauge::Gauge"] {
+        assert!(
+            process
+                .iter()
+                .any(|(_, q, _, u)| q == callee && u != "out-of-scope"),
+            "{process:?}"
+        );
+    }
+    write(
+        d,
+        "gen/gen.h",
+        b"class Gen {\npublic:\n  static int quoted(int x);\n};\nclass FileDev {\npublic:\n  void clear();\n};\nusing DriveBase = FileDev;\n",
+    );
+    write(
+        d,
+        "gen/gen.cpp",
+        b"#include \"gen.h\"\nint Gen::quoted(int x) { return x; }\nvoid FileDev::clear() {}\n",
+    );
+    write(
+        d,
+        "gen/auto.cpp",
+        b"#include \"gen.h\"\nclass Auto : public Gen {\npublic:\n  void start();\n  class Job {\n  public:\n    void run();\n  };\n};\nvoid Auto::Job::run() { quoted(1); }\nclass Drive : public DriveBase {\npublic:\n  void exec();\n};\nvoid Drive::exec() { clear(); }\n",
+    );
+    for (caller, callee) in [("run", "Gen::quoted"), ("exec", "FileDev::clear")] {
+        let got = edges_from(d, caller);
+        assert!(
+            got.iter()
+                .any(|(_, q, _, u)| q == callee && u != "out-of-scope"),
+            "{caller}: {got:?}"
+        );
+    }
+    let go = edges_from(d, "go");
+    assert!(
+        go.iter()
+            .any(|(f, q, _, _)| f == "sensor/ina.cpp" && q == "Ina::begin"),
+        "{go:?}"
+    );
+    assert!(go.iter().all(|(_, _, _, u)| u != "out-of-scope"), "{go:?}");
+}
+
 /// A body whose header prototype gives a default argument takes the
 /// shorter call, but a C++ `override` takes it too, through the default
 /// of the in-tree virtual declaration it overrides, which it does not

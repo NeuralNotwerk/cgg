@@ -501,6 +501,7 @@ impl<'a> CppWalker<'a> {
             return;
         }
         let qn = self.qualified_name(&info.qual_tail);
+        let class_member = !self.class_stack.is_empty() && !info.qual_tail.contains("::");
         let (sl, el) = line_range(node);
         let mut attributes = cuda_qualifiers(self.text(node));
         if is_virtual_method(node, self.source) {
@@ -529,6 +530,7 @@ impl<'a> CppWalker<'a> {
             decl_start,
             has_body,
             base_types: self.bases.last().cloned().unwrap_or_default(),
+            class_member,
             ..Default::default()
         });
     }
@@ -1802,6 +1804,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         carried: Vec<String>,
         bases: Vec<String>,
         defaults: Option<String>,
+        class_member: bool,
     }
     let mut merges: Vec<Merge> = Vec::new();
     for (file_idx, facts) in files.iter().enumerate() {
@@ -1874,6 +1877,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
                     carried: carried.clone(),
                     bases: bases.clone(),
                     defaults: defaults.clone(),
+                    class_member: def.class_member,
                 });
             }
             // The body may live in a file the caller never includes; keep
@@ -1910,6 +1914,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         carried,
         bases,
         defaults,
+        class_member,
     } in merges
     {
         let def = &mut files[file].definitions[def_idx];
@@ -1918,6 +1923,7 @@ pub fn unify_declarations(files: &mut [&mut FileFacts]) {
         {
             def.declared_signature = sig;
         }
+        def.class_member |= class_member;
         for m in carried {
             if !def.attributes.contains(&m) {
                 def.attributes.push(m);
@@ -3455,6 +3461,33 @@ void call_event(Module* m, int i) { (m->*table[i])(0); }
             "void boxed(int fail, int src, int dist = 0)"
         );
         assert!(boxed(&arm_module).is_empty());
+    }
+
+    /// A member written in a class body is a class member, and so is the
+    /// out-of-class body its in-class declaration is merged into; a
+    /// namespace's function is not, written in or out of the namespace.
+    #[test]
+    fn class_membership_is_recorded_and_carried_to_the_body() {
+        let mut header = extract_at(
+            "namespace hw {\nclass Ina {\npublic:\n  void begin(int addr = 0);\n  int read() { return 0; }\n};\nvoid reset();\n}\n",
+            "/tmp/__cgg_test__/ina.h",
+        );
+        let mut body = extract_at(
+            "#include \"ina.h\"\nnamespace hw {\nvoid Ina::begin(int addr) {}\nvoid reset() {}\n}\nvoid hw::helper() {}\n",
+            "/tmp/__cgg_test__/ina.cpp",
+        );
+        unify_declarations(&mut [&mut header, &mut body]);
+        let member = |f: &FileFacts, qn: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.qualified_name == qn)
+                .unwrap()
+                .class_member
+        };
+        assert!(member(&header, "hw::Ina::read"));
+        assert!(member(&body, "hw::Ina::begin"));
+        assert!(!member(&body, "hw::reset"));
+        assert!(!member(&body, "hw::helper"));
     }
 
     /// The body may be compiled as C++. The header is still the C plugin.

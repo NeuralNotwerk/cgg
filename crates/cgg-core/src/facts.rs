@@ -365,6 +365,15 @@ pub struct DefRecord {
     /// otherwise. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub declared_signature: String,
+
+    /// C++: declared inside a class body — written there, or an
+    /// out-of-class body whose in-class declaration
+    /// `unify_declarations` merged into it. A bare call names it only
+    /// from inside the class or a class derived from it. `false` for an
+    /// out-of-class body whose class the run never saw, and in every
+    /// other language. Not copied onto the graph.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub class_member: bool,
 }
 
 impl DefRecord {
