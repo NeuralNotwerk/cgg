@@ -12159,3 +12159,79 @@ fn rust_pattern_binding_types_only_its_own_scope() {
         "high"
     );
 }
+
+/// Objective-C parameters and locals shadow a same-named C function: a
+/// function-pointer parameter, a method's block parameter, a block
+/// literal's parameter and a function-pointer local. A call through one is
+/// `shadowed-by-local`, never a (wrong, `high`) edge to the function; a
+/// method that binds no such name still reaches it.
+#[test]
+fn objc_parameters_and_locals_shadow_functions() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.m",
+        br#"#import <Foundation/Foundation.h>
+void cb(void) { }
+void y(int v) { }
+void run(void (*cb)(void)) { cb(); }
+void shadow_local(void) { void (*cb)(void) = 0; cb(); }
+void blocks(void) { void (^k)(int) = ^(int y) { y(1); }; k(2); }
+@interface Foo : NSObject
+@end
+@implementation Foo
+- (void)go:(void (^)(void))cb { cb(); }
+- (void)plain { cb(); }
+@end
+"#,
+    );
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let edges: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect();
+    for (caller, callee) in [
+        ("run", "cb"),
+        ("shadow_local", "cb"),
+        ("blocks", "y"),
+        ("Foo::go", "cb"),
+    ] {
+        assert!(
+            !edges.iter().any(|(s, d)| s == caller && d == callee),
+            "{caller} -> {callee}: {edges:?}"
+        );
+    }
+    assert!(
+        edges.iter().any(|(s, d)| s == "Foo::plain" && d == "cb"),
+        "{edges:?}"
+    );
+    let shadowed: Vec<String> = g["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|u| u["reason"]["stage"] == "shadowed-by-local")
+        .map(|u| qn(&u["src"]))
+        .collect();
+    for caller in ["run", "shadow_local", "blocks", "Foo::go"] {
+        assert!(
+            shadowed.iter().any(|s| s == caller),
+            "{caller}: {shadowed:?}"
+        );
+    }
+}
