@@ -10816,3 +10816,53 @@ fn rust_candidates_stay_inside_the_dependency_closure() {
         "a renamed dependency and a dependency's own dependency count"
     );
 }
+
+/// `x.m()` is a Rust method call: it runs a method taking `self`, never a
+/// free function or an associated function without a receiver, whatever
+/// their names. An `async fn` method (labelled a function) still counts.
+/// A path call (`util::label()`) is not a method call and keeps them.
+#[test]
+fn rust_method_call_never_binds_a_free_function() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(
+        t,
+        "Cargo.toml",
+        b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        t,
+        "src/lib.rs",
+        b"pub mod status;\npub mod util;\npub mod run;\n",
+    );
+    write(
+        t,
+        "src/status.rs",
+        b"pub struct Status;\nimpl Status {\n    pub fn label(&self) -> &'static str { \"s\" }\n\
+          pub async fn fetch(&self) -> u32 { 1 }\n    pub fn build() -> Self { Status }\n}\n",
+    );
+    write(
+        t,
+        "src/util.rs",
+        b"pub fn label() -> &'static str { \"u\" }\npub fn fetch() -> u32 { 2 }\n\
+          pub fn build() -> u32 { 3 }\n",
+    );
+    write(
+        t,
+        "src/run.rs",
+        b"pub fn go(sts: Vec<u32>) {\n    for st in sts {\n        st.label();\n        st.fetch();\n        st.build();\n    }\n}\n",
+    );
+    let edges = edge_confidences(t);
+    let callees: std::collections::BTreeSet<&str> = edges
+        .iter()
+        .filter(|(s, _, _)| s == "app::run::go")
+        .map(|(_, d, _)| d.as_str())
+        .collect();
+    assert_eq!(
+        callees,
+        ["app::status::Status::fetch", "app::status::Status::label"]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+}

@@ -5864,6 +5864,73 @@ fn without_own_class(
 /// through the `use` that brought it into scope, never through the
 /// module-nesting rule an ordinary item follows — and marks it with the
 /// `"macro"` attribute for exactly this kind of downstream distinction.
+/// Whether a Rust function's signature (`fn m(&mut self, x: u32)`) takes
+/// a `self` receiver — `self`, `mut self`, `&self`, `&'a mut self`,
+/// `self: Box<Self>` — first: `Some(true)`, `Some(false)` for any other
+/// parameter list, `None` when the signature cannot be read (no `fn`, no
+/// parameter list), which no caller may read as either.
+fn rust_takes_self(sig: &str) -> Option<bool> {
+    // `fn` as a word, then the name, then generics, then `(`.
+    let at = sig.match_indices("fn").find(|(i, _)| {
+        let before = sig[..*i].chars().next_back();
+        let after = sig[i + 2..].chars().next();
+        before.is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
+            && after.is_some_and(char::is_whitespace)
+    })?;
+    let rest = &sig[at.0 + 2..];
+    let bytes = rest.as_bytes();
+    let mut depth = 0i32;
+    let mut open = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'<' => depth += 1,
+            // `->` inside a bound (`F: Fn(u32) -> u32`) closes nothing.
+            b'>' if i == 0 || bytes[i - 1] != b'-' => depth -= 1,
+            b'(' if depth == 0 => {
+                open = Some(i);
+                break;
+            }
+            b'{' | b';' => return None,
+            _ => {}
+        }
+    }
+    let params = &rest[open? + 1..];
+    // The first parameter: up to a `,` or `)` outside any bracket.
+    let mut depth = 0i32;
+    let mut end = None;
+    let pb = params.as_bytes();
+    for (i, &b) in pb.iter().enumerate() {
+        match b {
+            b'(' | b'[' | b'<' => depth += 1,
+            b'>' if i > 0 && pb[i - 1] == b'-' => {}
+            b')' | b']' | b'>' if depth > 0 => depth -= 1,
+            b',' | b')' if depth == 0 => {
+                end = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let first = params[..end?].trim();
+    let first = first.strip_prefix('&').unwrap_or(first).trim_start();
+    // A lifetime (`&'a self`).
+    let first = match first.strip_prefix('\'') {
+        Some(l) => l
+            .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+            .trim_start(),
+        None => first,
+    };
+    let first = first
+        .strip_prefix("mut")
+        .filter(|r| r.starts_with(char::is_whitespace))
+        .map_or(first, str::trim_start);
+    Some(
+        first.strip_prefix("self").is_some_and(|r| {
+            r.trim_start().is_empty() || r.trim_start().starts_with(':')
+        }),
+    )
+}
+
 fn rust_candidate_reachable(
     graph: &Graph,
     cid: CallableId,
@@ -9918,7 +9985,35 @@ fn try_resolve_ref(
                             )
                         })
                         .collect()
-                } else if RECEIVER_METHOD_LANGS.contains(&lang) {
+                } else {
+                    cids
+                };
+                // Rust: `x.m()` is a method call, and a method call runs a
+                // method taking `self` — never a free function or an
+                // associated function without a receiver (`async fn`
+                // methods are labelled functions, so the signature is read
+                // rather than the kind). A candidate whose signature cannot
+                // be read is kept. Unlike the mixed-set rule below, an
+                // all-function set is no target either: no Rust value
+                // holds a module.
+                let cids: Vec<CallableId> = if lang == "rust"
+                    && !r.path_receiver
+                    && !r.from_macro_arg
+                    && !rh.contains("::")
+                {
+                    let methods: Vec<CallableId> = cids
+                        .into_iter()
+                        .filter(|c| {
+                            graph.callables.get(c).is_none_or(|n| {
+                                rust_takes_self(&n.signature_hint) != Some(false)
+                            })
+                        })
+                        .collect();
+                    // Narrowed facade/delegatee-wise afterwards, as in the
+                    // other receiver-method languages (see below).
+                    *fanout_rec = Some(methods.clone());
+                    methods
+                } else if lang != "rust" && RECEIVER_METHOD_LANGS.contains(&lang) {
                     // An attribute call through a value (`demo.load_model()`)
                     // can only dispatch to something owned by the value's
                     // type. A module-level function of the same name is
@@ -10659,6 +10754,32 @@ mod tests {
     }
 
     use super::*;
+
+    /// Which Rust signatures take a `self` receiver first.
+    #[test]
+    fn rust_takes_self_reads_the_first_parameter() {
+        for sig in [
+            "fn a(&self)",
+            "pub fn b(&mut self, x: u32) -> bool",
+            "pub(crate) async fn c(self: Box<Self>)",
+            "fn d<'a>(&'a mut self)",
+            "fn e<F: Fn(u32) -> u32>(mut self, f: F)",
+            "unsafe extern \"C\" fn f(self)",
+        ] {
+            assert_eq!(rust_takes_self(sig), Some(true), "{sig}");
+        }
+        for sig in [
+            "fn g()",
+            "pub fn h(x: u32, s: &Self) -> u32",
+            "pub fn selfish(selfie: u32)",
+            "fn i<T: Into<String>>(t: T)",
+        ] {
+            assert_eq!(rust_takes_self(sig), Some(false), "{sig}");
+        }
+        for sig in ["", "|x| x + 1", "macro_rules! m"] {
+            assert_eq!(rust_takes_self(sig), None, "{sig:?}");
+        }
+    }
     use cgg_core::{
         DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord,
         graph::{CallableKind, CallableNode, FileRecord as GraphFileRecord},
