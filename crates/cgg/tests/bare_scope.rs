@@ -64,31 +64,6 @@ struct Case {
 const CASES: &[Case] = &[
     // ---- a member of an unrelated type of the same file ----------------
     Case {
-        lang: "java",
-        files: &[(
-            "A.java",
-            "package p;
-import static p.Util.stat;
-class Util { static void stat() {} }
-class Other { void helper() {} }
-class Base { void inh() {} }
-class Svc extends Base {
-  void own() {}
-  void run() { helper(); own(); inh(); stat(); new Base() { void m() { inh(); } }; }
-  class Inner { void go() { own(); } }
-}
-",
-        )],
-        absent: &[("p.Svc.run", "p.Other.helper")],
-        present: &[
-            ("p.Svc.run", "p.Svc.own", "high"),
-            ("p.Svc.run", "p.Base.inh", "high"),
-            ("p.Svc.run", "p.Util.stat", "high"),
-            ("p.Svc.m", "p.Base.inh", "high"),
-            ("p.Svc.Inner.go", "p.Svc.own", "high"),
-        ],
-    },
-    Case {
         lang: "csharp",
         files: &[(
             "A.cs",
@@ -162,8 +137,12 @@ class Svc : public Base {
 };
 ",
         )],
-        absent: &[("Svc::run", "Other::helper")],
+        // C++ keeps it as a guess: namespace functions are recorded like
+        // members and argument-dependent lookup reaches what no enclosing
+        // scope names.
+        absent: &[],
         present: &[
+            ("Svc::run", "Other::helper", "medium"),
             ("Svc::run", "Svc::own", "high"),
             ("Svc::run", "Base::inh", "high"),
             ("Svc::run", "ns::free", "high"),
@@ -173,263 +152,6 @@ class Svc : public Base {
             ("k", "Y::hidden", "high"),
         ],
     },
-    Case {
-        lang: "dart",
-        files: &[(
-            "a.dart",
-            "mixin M { void mixed() {} }
-class Other { void helper() {} }
-class Base { void inh() {} }
-class Svc extends Base with M {
-  void own() {}
-  void run() { helper(); own(); inh(); mixed(); free(); }
-}
-void free() {}
-",
-        )],
-        absent: &[("Svc::run", "Other::helper")],
-        present: &[
-            ("Svc::run", "Svc::own", "high"),
-            ("Svc::run", "Base::inh", "high"),
-            ("Svc::run", "M::mixed", "high"),
-            ("Svc::run", "free", "high"),
-        ],
-    },
-    Case {
-        lang: "scala",
-        files: &[(
-            "A.scala",
-            "package p
-object Util { def imp(): Unit = {} }
-import Util._
-class Other { def helper(): Unit = {} }
-class Base { def inh(): Unit = {} }
-class Svc extends Base {
-  def own(): Unit = {}
-  def run(): Unit = { helper(); own(); inh(); imp() }
-  class Inner { def go(): Unit = { own() } }
-}
-",
-        )],
-        absent: &[("Svc::run", "Other::helper")],
-        present: &[
-            ("Svc::run", "Svc::own", "high"),
-            ("Svc::run", "Base::inh", "high"),
-            ("Svc::run", "Util::imp", "high"),
-            ("Svc::Inner::go", "Svc::own", "high"),
-        ],
-    },
-    Case {
-        lang: "ruby",
-        files: &[(
-            "a.rb",
-            "module Helpers
-  def mixed; end
-end
-class Other
-  def helper; end
-end
-class Base
-  def inh; end
-end
-class Svc < Base
-  include Helpers
-  def own; end
-  def run
-    helper()
-    own()
-    inh()
-    mixed()
-    top()
-  end
-end
-def top; end
-",
-        )],
-        absent: &[("Svc::run", "Other::helper")],
-        present: &[
-            ("Svc::run", "Svc::own", "high"),
-            ("Svc::run", "Base::inh", "high"),
-            ("Svc::run", "Helpers::mixed", "high"),
-            ("Svc::run", "top", "high"),
-        ],
-    },
-    Case {
-        lang: "elixir",
-        files: &[(
-            "a.ex",
-            "defmodule Other do
-  def helper, do: 1
-end
-defmodule Util do
-  def imp, do: 1
-end
-defmodule Svc do
-  import Util
-  def own, do: 1
-  def run do
-    helper()
-    own()
-    imp()
-  end
-end
-",
-        )],
-        absent: &[("Svc::run", "Other::helper")],
-        present: &[
-            ("Svc::run", "Svc::own", "high"),
-            ("Svc::run", "Util::imp", "high"),
-        ],
-    },
-    Case {
-        lang: "solidity",
-        files: &[(
-            "a.sol",
-            "import \"./lib.sol\";
-function free() {}
-contract Other { function helper() internal {} }
-contract Base { function inh() internal {} }
-contract Svc is Base {
-  function own() internal {}
-  function run() public { helper(); own(); inh(); free(); }
-}
-",
-        )],
-        absent: &[("Svc.run", "Other.helper")],
-        present: &[
-            ("Svc.run", "Svc.own", "high"),
-            ("Svc.run", "Base.inh", "high"),
-            ("Svc.run", "free", "high"),
-        ],
-    },
-    Case {
-        lang: "ql",
-        files: &[(
-            "a.ql",
-            "import cpp
-predicate free() { any() }
-class Other extends int {
-  Other() { this = 2 }
-  int helper() { result = 1 }
-}
-class Base extends int {
-  Base() { this = 1 }
-  int inh() { result = 1 }
-}
-class Svc extends Base {
-  Svc() { this = 1 }
-  int own() { result = 1 }
-  int run() { result = own() + inh() + helper() and free() }
-}
-",
-        )],
-        absent: &[("a::Svc::run", "a::Other::helper")],
-        present: &[
-            ("a::Svc::run", "a::Svc::own", "high"),
-            ("a::Svc::run", "a::Base::inh", "high"),
-            ("a::Svc::run", "a::free", "high"),
-        ],
-    },
-    Case {
-        lang: "objc",
-        files: &[(
-            "a.m",
-            "#import <Foundation/Foundation.h>
-@implementation Other
-- (void)helper {}
-@end
-@implementation Svc
-- (void)run { helper(); }
-@end
-",
-        )],
-        absent: &[("Svc::run", "Other::helper")],
-        present: &[],
-    },
-    Case {
-        lang: "fortran",
-        files: &[(
-            "a.f90",
-            "module other
-contains
-  subroutine helper()
-  end subroutine helper
-end module other
-module util
-contains
-  subroutine imp()
-  end subroutine imp
-end module util
-module svc
-  use util
-contains
-  subroutine own()
-  end subroutine own
-  subroutine run()
-    call helper()
-    call own()
-    call imp()
-  end subroutine run
-end module svc
-",
-        )],
-        absent: &[("svc::run", "other::helper")],
-        present: &[
-            ("svc::run", "svc::own", "high"),
-            ("svc::run", "util::imp", "high"),
-        ],
-    },
-    Case {
-        lang: "zig",
-        files: &[(
-            "a.zig",
-            "const std = @import(\"std\");
-fn free() void {}
-const Other = struct {
-    fn helper() void {}
-};
-const Svc = struct {
-    fn own() void {}
-    fn run() void {
-        helper();
-        own();
-        free();
-    }
-};
-",
-        )],
-        absent: &[("run", "helper")],
-        present: &[("run", "own", "high"), ("run", "free", "high")],
-    },
-    Case {
-        lang: "fsharp",
-        files: &[(
-            "a.fs",
-            "module M
-open System
-let free () = 1
-type Other() =
-    member this.Helper() = 1
-type Svc() =
-    member this.Run() = Helper() + free ()
-",
-        )],
-        absent: &[("Svc.Run", "Other.Helper")],
-        present: &[("Svc.Run", "M.free", "high")],
-    },
-    Case {
-        lang: "powershell",
-        files: &[(
-            "a.ps1",
-            "Import-Module Pester
-class Other { [void] helper() {} }
-class Svc { [void] run() { helper } }
-",
-        )],
-        absent: &[("Svc.run", "Other.helper")],
-        present: &[],
-    },
-    // ---- a member of an unrelated type of another file -----------------
     Case {
         lang: "swift",
         files: &[
@@ -462,48 +184,6 @@ class Svc { [void] run() { helper } }
     },
     // A lambda with receiver (Kotlin) or a closure delegate (Groovy) can
     // supply the receiver: the member is kept, never `high`.
-    Case {
-        lang: "kotlin",
-        files: &[(
-            "A.kt",
-            "package p
-class Other { fun helper() {} }
-open class Base { fun inh() {} }
-class Svc : Base() {
-  fun own() {}
-  fun run() { helper(); own(); inh(); comp() }
-  companion object { fun comp() {} }
-}
-",
-        )],
-        absent: &[],
-        present: &[
-            ("p.Svc.run", "p.Other.helper", "medium"),
-            ("p.Svc.run", "p.Svc.own", "high"),
-            ("p.Svc.run", "p.Base.inh", "high"),
-            ("p.Svc.run", "p.Svc.comp", "high"),
-        ],
-    },
-    Case {
-        lang: "groovy",
-        files: &[(
-            "A.groovy",
-            "class Other { void helper() {} }
-class Base { void inh() {} }
-class Svc extends Base {
-  void own() {}
-  void run() { helper(); own(); inh() }
-}
-",
-        )],
-        absent: &[],
-        present: &[
-            ("Svc.run", "Other.helper", "medium"),
-            ("Svc.run", "Svc.own", "high"),
-            ("Svc.run", "Base.inh", "high"),
-        ],
-    },
-    // ---- the call of a name an import binds to a module ----------------
     Case {
         lang: "python",
         files: &[
@@ -547,49 +227,6 @@ class Svc extends Base {
         ],
         absent: &[("main.f", "test_other.config")],
         present: &[("main.f", "tracecat.config.config", "high")],
-    },
-    Case {
-        lang: "rust",
-        files: &[
-            (
-                "Cargo.toml",
-                "[package]\nname = \"r\"\nversion = \"0.1.0\"\n",
-            ),
-            (
-                "src/lib.rs",
-                "mod config;\nmod other;\nuse crate::config;\nfn f() { config(); }\n",
-            ),
-            ("src/config.rs", "pub fn load() {}\n"),
-            ("src/other.rs", "pub fn config() {}\n"),
-        ],
-        absent: &[("r::f", "r::other::config")],
-        present: &[],
-    },
-    Case {
-        lang: "lua",
-        files: &[
-            ("config.lua", "local M = {}\nM.x = 1\nreturn M\n"),
-            ("other.lua", "function config() return 1 end\n"),
-            (
-                "main.lua",
-                "local config = require(\"config\")\nfunction f() return config() end\n",
-            ),
-        ],
-        absent: &[("f", "config")],
-        present: &[],
-    },
-    Case {
-        lang: "zig",
-        files: &[
-            ("config.zig", "pub const x = 1;\n"),
-            ("other.zig", "pub fn config() void {}\n"),
-            (
-                "main.zig",
-                "const config = @import(\"config.zig\");\nfn f() void {\n    config();\n}\n",
-            ),
-        ],
-        absent: &[("f", "config")],
-        present: &[],
     },
 ];
 

@@ -55,40 +55,28 @@ fn bare_call_is_never_a_method(language: &str) -> bool {
 }
 
 /// How far a bare call (no receiver) reaches into the members of the types
-/// or modules declared in its own file.
+/// declared in its own file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MemberScope {
-    /// The calling type, the types and modules enclosing it, the types
-    /// they inherit, and (by dispatch) the overrides below them: Java,
-    /// Apex, C#, Scala, Swift, Dart, C++, Objective-C, Solidity, QL and
-    /// Fortran (a module procedure, its host module or a `use`d one).
+    /// The calling type, the types and namespaces enclosing it, the types
+    /// they inherit, and (by dispatch) the overrides below them: C# and
+    /// Swift.
     Lexical,
-    /// The calling type or module itself and what it inherits or mixes
-    /// in; nesting gives no access (Ruby: method lookup is not lexical;
-    /// Elixir: a nested module does not see its parent's functions).
-    Own,
-    /// As `Lexical`, but a lambda with receiver (Kotlin's `with(x) { … }`,
-    /// any `T.() -> R` parameter) or a closure delegate (Groovy) can
-    /// supply another receiver: a member outside that scope is kept, at
-    /// `medium`.
+    /// As `Lexical`, but a member outside that scope is kept, at
+    /// `medium`: C++, where namespace functions are recorded like members,
+    /// an out-of-line definition's name may lose the namespace block it
+    /// sits in, and argument-dependent lookup reaches functions no
+    /// enclosing scope names, so the qualified names cannot rule a
+    /// candidate out.
     Delegating,
-    /// Never a member: F# and PowerShell members need a self identifier
-    /// or their type (`this.M()`, `$this.M()`, `[T]::M()`).
-    Never,
-    /// Zig: qualified names carry no container, so the container is read
-    /// from `FileFacts::type_spans`. A declaration of a container is in
-    /// scope by bare name only inside it.
-    Span,
 }
 
+/// The languages whose bare calls are judged against the calling scope.
+/// Other class-scope languages keep the by-name reading for now.
 fn member_scope(language: &str) -> Option<MemberScope> {
     Some(match language {
-        "java" | "apex" | "csharp" | "scala" | "swift" | "dart" | "cpp" | "objc"
-        | "solidity" | "ql" | "fortran" => MemberScope::Lexical,
-        "ruby" | "elixir" => MemberScope::Own,
-        "kotlin" | "groovy" => MemberScope::Delegating,
-        "fsharp" | "powershell" => MemberScope::Never,
-        "zig" => MemberScope::Span,
+        "csharp" | "swift" => MemberScope::Lexical,
+        "cpp" => MemberScope::Delegating,
         _ => return None,
     })
 }
@@ -249,26 +237,22 @@ impl MemberReach {
     /// first), can name `d` unqualified. Anything that is not a member of
     /// a type or module (a free function, a constructor, which a
     /// construction names by its class) is not judged here.
-    fn in_scope(
-        &self,
-        scope: MemberScope,
-        facts: &FileFacts,
-        callers: &[&DefRecord],
-        d: &DefRecord,
-        site: u32,
-    ) -> bool {
+    fn in_scope(&self, facts: &FileFacts, callers: &[&DefRecord], d: &DefRecord) -> bool {
         if d.variant == DefVariant::Constructor {
             return true;
         }
-        if scope == MemberScope::Span {
-            // The innermost container holding the declaration must hold
-            // the call too.
-            let container = facts
-                .type_spans
-                .iter()
-                .filter(|t| t.start_byte <= d.start_byte && d.end_byte <= t.end_byte)
-                .min_by_key(|t| t.end_byte - t.start_byte);
-            return container.is_none_or(|t| t.start_byte <= site && site < t.end_byte);
+        // A function a macro defines (gtest `TEST_F(Fixture, Name)`, an
+        // ALL-CAPS name) is a member of a class the source does not
+        // write: not judged.
+        if facts.language == "cpp"
+            && callers.iter().any(|c| {
+                c.simple_name.len() > 1
+                    && c.simple_name.chars().all(|ch| {
+                        ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_'
+                    })
+            })
+        {
+            return true;
         }
         // A definition nested in the calling one is in its lexical scope,
         // whatever its qualified name says.
@@ -278,21 +262,12 @@ impl MemberReach {
         {
             return true;
         }
-        // Scala, Elixir and Fortran record a member as a function with an
-        // owner in its qualified name; elsewhere the variant says.
-        let owner_named =
-            matches!(facts.language.as_str(), "scala" | "elixir" | "fortran");
-        let member = if owner_named {
-            crate::names::split_last_segment(&d.qualified_name).is_some()
-        } else {
-            (is_method_variant(d.variant) || is_async_method(d))
-                && !d.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR)
-        };
+        // A C++ `friend` function defined in its class body is a free
+        // function of the enclosing namespace.
+        let member = (is_method_variant(d.variant) || is_async_method(d))
+            && !d.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR);
         if !member {
             return true;
-        }
-        if scope == MemberScope::Never {
-            return false;
         }
         // Outside every definition (a module or class body under
         // `--module-scope-calls`): which type or module the call is
@@ -300,16 +275,19 @@ impl MemberReach {
         if callers.is_empty() {
             return true;
         }
-        let Some((owner_path, _)) = crate::names::split_last_segment(&d.qualified_name)
-        else {
+        let d_qn = if facts.language == "cpp" {
+            without_anonymous(&d.qualified_name)
+        } else {
+            d.qualified_name.clone()
+        };
+        let Some((owner_path, simple)) = crate::names::split_last_segment(&d_qn) else {
             return true;
         };
-        // A Kotlin companion object's members are its class's.
-        let owner_path = if facts.language == "kotlin" {
-            owner_path.strip_suffix(".Companion").unwrap_or(owner_path)
-        } else {
-            owner_path
-        };
+        // A member named like its type is its constructor, which a
+        // construction names by class.
+        if bare_type_name(owner_path) == simple {
+            return true;
+        }
         let strip_anon = |s: &str| -> String {
             if facts.language == "cpp" {
                 without_anonymous(s)
@@ -323,6 +301,9 @@ impl MemberReach {
         // a member of and every type or module enclosing that.
         let mut own_paths: Vec<String> = Vec::new();
         let mut enclosing: Vec<String> = Vec::new();
+        // Types whose members the calling body sees as its own: an
+        // extension's receiver, the bases a definition records.
+        let mut receivers: Vec<String> = Vec::new();
         for c in callers {
             let qn = strip_anon(&c.qualified_name);
             if let Some((p, _)) = crate::names::split_last_segment(&qn) {
@@ -336,39 +317,38 @@ impl MemberReach {
                 }
                 cut = prefix;
             }
-            // The bases a definition's own record names: a Java anonymous
-            // class body's base, an extension's conformances.
+            // The bases a definition's own record names.
             for b in &c.base_types {
                 let b = bare_type_name(b);
-                if !b.is_empty() && !enclosing.iter().any(|e| e == b) {
-                    enclosing.push(b.to_string());
+                if !b.is_empty() && !receivers.iter().any(|e| e == b) {
+                    receivers.push(b.to_string());
                 }
             }
         }
-        let reached = match scope {
-            MemberScope::Own => {
-                own_paths.contains(&owner_path) || {
-                    let own: Vec<&str> =
-                        own_paths.iter().map(|p| bare_type_name(p)).collect();
-                    self.ancestors(&own).contains(&owner)
+        {
+            let recv: Vec<&str> = receivers.iter().map(String::as_str).collect();
+            if recv.contains(&owner.as_str()) || self.ancestors(&recv).contains(&owner) {
+                return true;
+            }
+            for r in receivers {
+                if !enclosing.contains(&r) {
+                    enclosing.push(r);
                 }
             }
-            _ => {
-                own_paths.iter().any(|p| {
-                    *p == owner_path
-                        || p.strip_prefix(owner_path.as_str())
-                            .is_some_and(|r| r.starts_with('.') || r.starts_with(':'))
-                }) || {
-                    let enc: Vec<&str> = enclosing.iter().map(String::as_str).collect();
-                    // Inherited by the calling type or one enclosing it,
-                    // or (by dispatch) an override below it.
-                    self.ancestors(&enc).contains(&owner)
-                        || self
-                            .ancestors(&[owner.as_str()])
-                            .iter()
-                            .any(|a| enclosing.contains(a))
-                }
-            }
+        }
+        let reached = own_paths.iter().any(|p| {
+            *p == owner_path
+                || p.strip_prefix(owner_path.as_str())
+                    .is_some_and(|r| r.starts_with('.') || r.starts_with(':'))
+        }) || {
+            let enc: Vec<&str> = enclosing.iter().map(String::as_str).collect();
+            // Inherited by the calling type or one enclosing it, or (by
+            // dispatch) an override below it.
+            self.ancestors(&enc).contains(&owner)
+                || self
+                    .ancestors(&[owner.as_str()])
+                    .iter()
+                    .any(|a| enclosing.contains(a))
         };
         if reached {
             return true;
@@ -376,12 +356,7 @@ impl MemberReach {
         // Brought into scope by an import the file writes (`using static
         // A.Other;`, `import static p.Other.helper;`, `import Other`,
         // `use other`, `import Obj._`).
-        let key = if facts.language == "fortran" {
-            owner.to_ascii_lowercase()
-        } else {
-            owner.clone()
-        };
-        self.import_segments.contains(&key)
+        self.import_segments.contains(&owner)
     }
 }
 
@@ -815,22 +790,58 @@ pub fn link_file_with_cap(
             let callers = caller_chain(&facts.definitions, &nesting, enclosing);
             let before = candidates.len();
             let mut doubt = false;
+            // No calling definition names a type and no recorded type body
+            // holds the call: a top-level function, or a method whose type
+            // the grammar lost (a parse error). Which it is cannot be
+            // told, so a candidate outside its reach stays a guess.
+            let typeless = callers.iter().all(|c| {
+                crate::names::split_last_segment(&without_anonymous(&c.qualified_name))
+                    .is_none()
+            }) && !facts
+                .type_spans
+                .iter()
+                .any(|t| t.start_byte <= rref.site_byte && rref.site_byte < t.end_byte);
             candidates.retain(|(i, d)| {
                 // A definition nested in another is a local function, which
                 // the lexical scoping below judges (a Kotlin primary
                 // constructor spans its class: no function holds members).
                 if nesting.parent[*i as usize].is_some_and(|p| {
                     facts.definitions[p].variant != DefVariant::Constructor
-                }) || reach.in_scope(scope, facts, &callers, d, rref.site_byte)
+                }) || reach.in_scope(facts, &callers, d)
                 {
                     return true;
                 }
-                if scope == MemberScope::Delegating {
+                if scope == MemberScope::Delegating || typeless {
                     doubt = true;
                     return true;
                 }
                 false
             });
+            // Kept out-of-scope candidates beside in-scope ones: the
+            // in-scope reading is preferred, but a receiver the source
+            // does not write (a lambda with receiver) may still supply
+            // the other, so it is not certain either.
+            if doubt {
+                let in_scope: Vec<(u32, &DefRecord)> = candidates
+                    .iter()
+                    .filter(|(i, d)| {
+                        nesting.parent[*i as usize].is_some_and(|p| {
+                            facts.definitions[p].variant != DefVariant::Constructor
+                        }) || reach.in_scope(facts, &callers, d)
+                    })
+                    .copied()
+                    .collect();
+                if !in_scope.is_empty() {
+                    candidates = in_scope;
+                    // C++ stops name lookup at the first scope declaring
+                    // the name (a class member hides namespace functions
+                    // and argument-dependent lookup): what the calling
+                    // scope reaches is the callee.
+                    if facts.language == "cpp" && !typeless {
+                        doubt = false;
+                    }
+                }
+            }
             member_doubt = doubt;
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
@@ -2709,22 +2720,15 @@ mod tests {
     /// types enclosing it, its bases and imports — never those of an
     /// unrelated type of the same file, which bound `high` before 0.18.2.
     /// Kotlin and Groovy keep it (a lambda with receiver or a closure
-    /// delegate may supply the receiver), at medium.
+    /// delegate may supply the receiver), and C++ (namespace functions
+    /// recorded like members, argument-dependent lookup), at medium.
     #[test]
     fn a_bare_call_reaches_only_members_in_scope() {
         for (lang, sep, want) in [
-            ("java", ".", None),
             ("csharp", ".", None),
             ("swift", ".", None),
-            ("dart", "::", None),
-            ("cpp", "::", None),
-            ("ruby", "::", None),
-            ("solidity", ".", None),
-            ("ql", "::", None),
-            ("fsharp", ".", None),
-            ("powershell", ".", None),
-            ("kotlin", ".", Some(Confidence::Medium)),
-            ("groovy", ".", Some(Confidence::Medium)),
+            ("cpp", "::", Some(Confidence::Medium)),
+            ("java", ".", Some(Confidence::High)),
         ] {
             let q = |o: &str, n: &str| format!("{o}{sep}{n}");
             let defs = vec![
@@ -2754,9 +2758,6 @@ mod tests {
             }
             // Near miss: the caller's own type, an enclosing type and a
             // base stay `high` (F# and PowerShell need `this`/`$this`).
-            if matches!(lang, "fsharp" | "powershell") {
-                continue;
-            }
             let mut run = mk_def(
                 "run",
                 &q("Svc", "run"),
@@ -2786,42 +2787,81 @@ mod tests {
                 .collect();
             // Ruby method lookup is not lexical: `Svc::Inner#go` does not
             // see `Svc#own`.
-            let mut expect = vec![(40, 0, Confidence::High), (45, 1, Confidence::High)];
-            if lang != "ruby" {
-                expect.push((80, 0, Confidence::High));
-            }
+            let expect = vec![
+                (40, 0, Confidence::High),
+                (45, 1, Confidence::High),
+                (80, 0, Confidence::High),
+            ];
             assert_eq!(got, expect, "{lang}");
         }
     }
 
-    /// Zig: a container's declaration is in scope by bare name only inside
-    /// that container.
+    /// C++: an anonymous namespace is transparent, and a body a macro
+    /// defines (gtest `TEST_F`) is not judged.
     #[test]
-    fn a_zig_bare_call_stays_in_its_container() {
+    fn cpp_anonymous_namespaces_and_macro_bodies_stay_in_scope() {
         let defs = vec![
-            mk_def("helper", "helper", DefVariant::FreeFunction, (10, 20)),
-            mk_def("run", "run", DefVariant::FreeFunction, (40, 60)),
-            mk_def("own", "own", DefVariant::FreeFunction, (65, 70)),
+            mk_def(
+                "helper",
+                "g::(anonymous)::helper",
+                DefVariant::InherentMethod,
+                (0, 10),
+            ),
+            mk_def(
+                "top",
+                "(anonymous)::top",
+                DefVariant::InherentMethod,
+                (10, 20),
+            ),
+            mk_def(
+                "setUp",
+                "g::Fixture::setUp",
+                DefVariant::InherentMethod,
+                (20, 30),
+            ),
+            mk_def("run", "g::run", DefVariant::InherentMethod, (40, 60)),
+            mk_def("TEST_F", "g::TEST_F", DefVariant::InherentMethod, (60, 80)),
         ];
-        let mut facts =
-            facts_with_lang("zig", defs, vec![mk_ref("helper", 50), mk_ref("own", 55)]);
-        let span = |name: &str, start: u32, end: u32| cgg_core::TypeSpan {
-            name: name.into(),
-            start_byte: start,
-            end_byte: end,
-            kind: String::new(),
-            bases: Vec::new(),
-            package: String::new(),
-            decls: Vec::new(),
-        };
-        facts.type_spans = vec![span("Other", 0, 30), span("Svc", 35, 80)];
+        let refs = vec![mk_ref("helper", 45), mk_ref("top", 50), mk_ref("setUp", 70)];
+        let facts = facts_with_lang("cpp", defs, refs);
         let out = link_file(&facts, &mk_map(&facts));
-        let got: Vec<(u32, u32)> = out
+        let got: Vec<(u32, u32, Confidence)> = out
             .edges
             .iter()
-            .map(|e| (e.site_byte, e.dst.as_u32()))
+            .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
             .collect();
-        assert_eq!(got, vec![(55, 2)]);
+        assert_eq!(
+            got,
+            vec![
+                (45, 0, Confidence::High),
+                (50, 1, Confidence::High),
+                (70, 2, Confidence::High)
+            ]
+        );
+    }
+
+    /// C++: a member of the calling class hides every other same-named
+    /// function, so it binds `high`.
+    #[test]
+    fn a_cpp_member_of_the_calling_class_hides_the_rest() {
+        let defs = vec![
+            mk_def("helper", "A::helper", DefVariant::InherentMethod, (0, 10)),
+            mk_def("helper", "B::helper", DefVariant::InherentMethod, (10, 20)),
+            mk_def("run", "A::run", DefVariant::InherentMethod, (30, 50)),
+            mk_def("go", "C::go", DefVariant::InherentMethod, (60, 80)),
+        ];
+        let refs = vec![mk_ref("helper", 40), mk_ref("helper", 70)];
+        let facts = facts_with_lang("cpp", defs, refs);
+        let out = link_file(&facts, &mk_map(&facts));
+        let got: Vec<(u32, u32, Confidence)> = out
+            .edges
+            .iter()
+            .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
+            .collect();
+        // In `C::go` both are other classes' members: ambiguous, left to
+        // cross-file.
+        assert_eq!(got, vec![(40, 0, Confidence::High)]);
+        assert!(out.unresolved.iter().any(|u| u.site_byte == 70));
     }
 
     #[test]

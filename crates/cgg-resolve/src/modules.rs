@@ -1817,39 +1817,7 @@ impl FileModules {
         rh: &str,
     ) -> Option<Scoped> {
         if rh.is_empty() {
-            // `local config = require("config")` then `config()`: the
-            // value the module returns. A module file of the tree returns
-            // its own function or nothing callable; a global `config` of
-            // another file is never it. A dependency's module is the
-            // dependency's.
-            if r.dot_call || self.own_defs.contains(r.name.as_str()) {
-                return None;
-            }
-            let module = self.lua.get(r.name.as_str())?;
-            let files = ix.lua_files(module);
-            if files.is_empty() {
-                return Some(Scoped::External(module.clone()));
-            }
-            let mut ids: Vec<CallableId> = files
-                .iter()
-                .flat_map(|f| {
-                    ix.by_file_simple
-                        .get(&(*f, r.name.as_str()))
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                })
-                .filter(|id| ix.qn_of.get(id).is_some_and(|qn| *qn == r.name))
-                .collect();
-            ids.sort();
-            ids.dedup();
-            return Some(match ids.len() {
-                0 => Scoped::Refused(module.clone()),
-                _ => Scoped::Bound {
-                    cids: ids,
-                    certain: false,
-                },
-            });
+            return None;
         }
         let head = leading_ident(rh);
         let module = self.lua.get(head)?;
