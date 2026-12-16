@@ -1469,6 +1469,45 @@ pub const TS_MEMBER_PRESERVING_TYPES: &[&str] = &[
     "Omit",
 ];
 
+/// TypeScript utility types that compute another type (`ReturnType<typeof
+/// f>`, `Record<K, V>`, `Awaited<T>`): no class of that name exists, and
+/// the computed type is not written, so a binding annotated with one is
+/// untyped.
+pub const TS_TYPE_OPERATORS: &[&str] = &[
+    "ReturnType",
+    "InstanceType",
+    "Awaited",
+    "Parameters",
+    "ConstructorParameters",
+    "ThisParameterType",
+    "OmitThisParameter",
+    "ThisType",
+    "Record",
+    "Exclude",
+    "Extract",
+    "Uppercase",
+    "Lowercase",
+    "Capitalize",
+    "Uncapitalize",
+    "NoInfer",
+];
+
+/// Classes whose instances forward every member to another object, built
+/// or found later (werkzeug `LocalProxy`, Django `SimpleLazyObject`,
+/// `wrapt.ObjectProxy`, celery's `Proxy`, a JavaScript `new Proxy(…)`): a
+/// binding built from one has the members of what it stands for, not of
+/// the proxy class, so it is never typed by it.
+pub const PROXY_CONSTRUCTORS: &[&str] = &[
+    "LocalProxy",
+    "SimpleLazyObject",
+    "LazyObject",
+    "ObjectProxy",
+    "CallableObjectProxy",
+    "Proxy",
+    "PromiseProxy",
+    "LazyProxy",
+];
+
 /// C# keywords naming a `System` type: a call through one
 /// (`string.IsNullOrEmpty`, `int.Parse`) is the standard library's.
 pub const CSHARP_TYPE_KEYWORDS: &[&str] = &[

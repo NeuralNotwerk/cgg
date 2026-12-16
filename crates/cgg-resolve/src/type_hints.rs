@@ -1592,7 +1592,23 @@ pub fn propagate_types_with_fields(
                     fallback.insert(i);
                 }
             }
-            read
+            // A package-level `var` (`var c = redis.NewClient()`, `var c
+            // *redis.Client`), where no parameter or local of the calling
+            // function binds the name: read as a `:=` local of the same
+            // declaration would be, falling back to the receiver as
+            // written when the typed lookup finds nothing.
+            read.or_else(|| {
+                let m = module_binding_type(
+                    facts,
+                    local_index_of(),
+                    rref.site_byte,
+                    rh,
+                    enclosing,
+                )?;
+                scoped_reading = true;
+                fallback.insert(i);
+                Some(m.type_name.as_str())
+            })
         } else if matches!(facts.language.as_str(), "csharp" | "kotlin" | "ql") {
             // A declaration in the calling function, before the site, is
             // the one in scope there; only without one does the file-wide
@@ -1638,11 +1654,28 @@ pub fn propagate_types_with_fields(
         } else if js {
             // JS/TS (WS23): the declaration in scope at the site, by the
             // plugin's scope-spanned bindings — never another function's
-            // local of the name.
+            // local of the name. Where no local or parameter binds the
+            // name, the module's own binding (`const c = new Client()` at
+            // the top of the file), read the same way; a `let`/`var` one
+            // is a guess (another script may write it).
             js_local_names
                 .contains(rh)
                 .then(|| js_local_type(facts, local_index_of(), rref.site_byte, rh))
                 .flatten()
+                .or_else(|| {
+                    let m = module_binding_type(
+                        facts,
+                        local_index_of(),
+                        rref.site_byte,
+                        rh,
+                        enclosing,
+                    )?;
+                    let ty = js_module_class_type(facts, &m.type_name)?;
+                    if m.mutable {
+                        weak.insert(i);
+                    }
+                    Some(ty)
+                })
                 .inspect(|_| {
                     scoped_reading = true;
                     fallback.insert(i);
@@ -2104,6 +2137,114 @@ pub fn settle_assoc_call_locals(all_facts: &mut [FileFacts]) {
                 }
             }
         }
+    }
+}
+
+/// Go package-level `var`s belong to the package, so every file of it
+/// sees them (`var db = sql.Open(…)` in one file, `db.Query()` in
+/// another): each Go file's own [`FileFacts::module_types`] are copied
+/// into the other files of its package (same directory, same `package`
+/// clause), spanning the whole file, so a file's own declaration of the
+/// name (a narrower span) wins over a copy. A type written through an
+/// import (`redis.Client`, `redis.NewClient()`) is copied only into a
+/// file importing the same path, under that file's name for it; one this
+/// file cannot name keeps the reading the site had. A `_test.go` file's
+/// variables go only to the package's other test files: a non-test build
+/// never sees them.
+pub fn share_go_package_types(all_facts: &mut [FileFacts]) {
+    fn bindings(f: &FileFacts) -> Vec<(String, &str)> {
+        f.imports
+            .iter()
+            .filter(|r| r.kind == "import")
+            .filter_map(|r| {
+                let path = r.path.trim();
+                let alias = r.alias.trim();
+                let name = if alias.is_empty() {
+                    crate::heads::go_package_name(path)
+                } else {
+                    alias.to_string()
+                };
+                (!path.is_empty() && name != "." && name != "_").then_some((name, path))
+            })
+            .collect()
+    }
+    let is_test = |f: &FileFacts| {
+        f.path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with("_test.go"))
+    };
+    let mut groups: HashMap<(std::path::PathBuf, &str), Vec<usize>> = HashMap::new();
+    for (i, f) in all_facts.iter().enumerate() {
+        if f.language != "go" {
+            continue;
+        }
+        let Some(pkg) = f.imports.iter().find(|r| r.kind == "package-root") else {
+            continue;
+        };
+        let dir = f
+            .path
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        groups.entry((dir, pkg.path.as_str())).or_default().push(i);
+    }
+    let mut adds: Vec<(usize, cgg_core::ModuleType)> = Vec::new();
+    for members in groups.values() {
+        if members.len() < 2 {
+            continue;
+        }
+        for &src in members {
+            let from = &all_facts[src];
+            if from.module_types.is_empty() {
+                continue;
+            }
+            let from_bindings = bindings(from);
+            for &dst in members {
+                let to = &all_facts[dst];
+                if dst == src || is_test(from) && !is_test(to) {
+                    continue;
+                }
+                let to_bindings = bindings(to);
+                for m in &from.module_types {
+                    let type_name = match m.type_name.split_once('.') {
+                        None => m.type_name.clone(),
+                        Some((qual, rest)) => {
+                            let Some(path) = from_bindings
+                                .iter()
+                                .find(|(n, _)| n == qual)
+                                .map(|(_, p)| *p)
+                            else {
+                                continue;
+                            };
+                            let Some((name, _)) =
+                                to_bindings.iter().find(|(_, p)| *p == path)
+                            else {
+                                continue;
+                            };
+                            format!("{name}.{rest}")
+                        }
+                    };
+                    adds.push((
+                        dst,
+                        cgg_core::ModuleType {
+                            var_name: m.var_name.clone(),
+                            type_name,
+                            decl_byte: u32::MAX,
+                            start_byte: 0,
+                            end_byte: u32::MAX,
+                            mutable: m.mutable,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    // In file order, then source order: what a file ends up holding does
+    // not depend on how the groups were hashed.
+    adds.sort_by_key(|(dst, _)| *dst);
+    for (dst, m) in adds {
+        all_facts[dst].module_types.push(m);
     }
 }
 
@@ -4184,11 +4325,24 @@ fn js_local_type<'a>(
     site: u32,
     name: &str,
 ) -> Option<&'a str> {
+    // A module-level declaration has no binding in the locals table: it
+    // is read by `module_binding_type`, never matched to some function's
+    // parameter or local of the name declared after it.
+    let module_level = |lt: &cgg_core::LocalType| {
+        facts
+            .module_types
+            .iter()
+            .any(|m| m.decl_byte == lt.scope_byte && m.var_name == lt.var_name)
+    };
     let mut decls: Vec<&'a cgg_core::LocalType> = ix
         .types(name)
         .iter()
         .copied()
-        .filter(|lt| lt.scope_byte <= site && lt.type_name != cgg_core::REASSIGNED_LOCAL)
+        .filter(|lt| {
+            lt.scope_byte <= site
+                && lt.type_name != cgg_core::REASSIGNED_LOCAL
+                && !module_level(lt)
+        })
         .collect();
     if decls.is_empty() {
         return None;
@@ -4205,10 +4359,82 @@ fn js_local_type<'a>(
     if reassigned {
         return None;
     }
-    let ty = cgg_core::declared_type(&facts.language, &decl.type_name)?;
+    js_plain_class_type(facts, &decl.type_name)
+}
+
+/// A JS/TS declaration's type when it is one plain class name (`Svc`,
+/// `Svc<T>`, `Svc | null`): not an array, a union of several types, a
+/// function or object type, a qualified name or a primitive.
+fn js_plain_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
+    let ty = cgg_core::declared_type(&facts.language, written)?;
     let ty = ty.split('<').next().unwrap_or(ty).trim();
     (is_plain_ident(ty) && ty.starts_with(char::is_uppercase) && !is_primitive(ty))
         .then_some(ty)
+}
+
+/// A module-level binding's class ([`js_plain_class_type`]), reading a
+/// member-preserving wrapper (`Readonly<Svc>`) as what it wraps and
+/// refusing a computed type (`ReturnType<typeof make>`,
+/// [`cgg_core::stdlib::TS_TYPE_OPERATORS`]), which names no class.
+fn js_module_class_type<'a>(facts: &FileFacts, written: &'a str) -> Option<&'a str> {
+    let mut ty = cgg_core::declared_type(&facts.language, written)?.trim();
+    for _ in 0..4 {
+        let Some((outer, rest)) = ty.split_once('<') else {
+            break;
+        };
+        if !cgg_core::stdlib::TS_MEMBER_PRESERVING_TYPES.contains(&outer.trim()) {
+            break;
+        }
+        let inner = rest.trim_end().strip_suffix('>').unwrap_or(rest);
+        ty = inner.split(',').next().unwrap_or(inner).trim();
+    }
+    let outer = ty.split('<').next().unwrap_or(ty).trim();
+    if cgg_core::stdlib::TS_TYPE_OPERATORS.contains(&outer) {
+        return None;
+    }
+    js_plain_class_type(facts, ty)
+}
+
+/// The module-level binding (see [`FileFacts::module_types`]) `name` means
+/// at `site`, when no local or parameter of the name hides it there: none
+/// in scope at the site, and none the callable around the site declares
+/// further on (a `var` hoists, a `let` shadows from its block's start).
+/// The innermost scope's declarations (a namespace's over the file's);
+/// `None` when they disagree on the type. (A plugin records none in a
+/// minified file, which has no scope evidence.)
+fn module_binding_type<'a>(
+    facts: &'a FileFacts,
+    ix: &LocalIndex<'_>,
+    site: u32,
+    name: &str,
+    enclosing: Option<&DefRecord>,
+) -> Option<&'a cgg_core::ModuleType> {
+    let visible = facts
+        .module_types
+        .iter()
+        .filter(|m| m.var_name == name && m.start_byte <= site && site < m.end_byte);
+    let inner = visible.clone().map(|m| m.end_byte - m.start_byte).min()?;
+    let mut found: Option<&'a cgg_core::ModuleType> = None;
+    for m in visible.filter(|m| m.end_byte - m.start_byte == inner) {
+        match found {
+            Some(f) if f.type_name != m.type_name => return None,
+            Some(f) if m.mutable && !f.mutable => found = Some(m),
+            Some(_) => {}
+            None => found = Some(m),
+        }
+    }
+    let hidden = ix.binds(name).iter().any(|b| {
+        (b.start_byte <= site && site < b.end_byte)
+            || enclosing.is_some_and(|d| {
+                d.start_byte <= b.decl_byte
+                    && b.decl_byte < d.end_byte
+                    && site < b.end_byte
+            })
+    });
+    if hidden {
+        return None;
+    }
+    found
 }
 
 /// The scope span of the binding of `name` in scope at `site`, when it is

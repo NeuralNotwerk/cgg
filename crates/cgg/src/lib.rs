@@ -1288,6 +1288,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `let x = Type::f(..)` was typed `Type`; check that against `f`'s
     // declared return type now that every file's definitions are known.
     cgg_resolve::type_hints::settle_assoc_call_locals(&mut all_facts);
+    // A Go package-level `var` is seen by every file of its package.
+    cgg_resolve::type_hints::share_go_package_types(&mut all_facts);
     // `const f = obj.load; f()` is `obj.load()` (JS/TS, Go, Swift, Dart):
     // rewritten before propagation, so the receiver is typed like any other.
     all_facts

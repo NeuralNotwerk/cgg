@@ -96,6 +96,18 @@ impl LanguagePlugin for PythonPlugin {
         walker.walk(tree.root_node());
         let local_classes = std::mem::take(&mut walker.function_local_classes);
         let mut out = facts;
+        // A module binding bound again anywhere (a second module-level
+        // assignment, a `for` target, a function's `global`) names no one
+        // instance for an importer.
+        if !out.module_types.is_empty() {
+            let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+            let mut globals: BTreeSet<String> = BTreeSet::new();
+            module_rebinds(tree.root_node(), source, true, &mut counts, &mut globals);
+            out.module_types.retain(|m| {
+                counts.get(&m.var_name).copied().unwrap_or(0) <= 1
+                    && !globals.contains(&m.var_name)
+            });
+        }
         // A class defined inside a function whose name is defined more
         // than once in the file names no single type: two tests that each
         // define a local `_CrawlSpider` share an owner name, so typing
@@ -840,6 +852,54 @@ impl<'a> Walker<'a> {
                 self.facts.module_typed_locals.push(var_name.clone());
             }
             let type_module = constructor_module(self, func).unwrap_or_default();
+            // A module's own binding (`hub = Hub()` at the top of the
+            // file): another module importing it (`from db import hub`)
+            // calls into the class it was built from. Read by the
+            // resolver's module index only, which judges the type through
+            // this file's imports; the file's own calls keep the reading
+            // `local_types` gives them.
+            // An annotation names the type when it disagrees with the
+            // constructor (`security: Manager = LocalProxy(…)`); a proxy
+            // with no annotation stands for something unknown.
+            let built = if type_module.is_empty() {
+                type_name.clone()
+            } else {
+                format!("{type_module}.{type_name}")
+            };
+            let module_type = match assign.child_by_field_name("type") {
+                Some(ann) => {
+                    let written = self.text(ann);
+                    let head = written.split('[').next().unwrap_or(written).trim();
+                    if head.rsplit('.').next() == Some(type_name.as_str()) {
+                        Some(built)
+                    } else {
+                        // As written, module path kept: the index judges
+                        // the type through the head the file imports.
+                        cgg_core::declared_type("python", written)
+                            .filter(|t| !t.contains('['))
+                            .filter(|t| {
+                                t.rsplit('.').next().is_some_and(starts_uppercase)
+                            })
+                            .map(|t| t.trim().to_string())
+                    }
+                }
+                None => (!cgg_core::stdlib::PROXY_CONSTRUCTORS
+                    .contains(&type_name.as_str()))
+                .then_some(built),
+            };
+            if let Some(scope) = node.parent().filter(|p| p.kind() == "module")
+                && let Some(module_type) = module_type
+                && crate::longest_line_bytes(self.source) <= crate::MINIFIED_LINE_BYTES
+            {
+                self.facts.module_types.push(cgg_core::ModuleType {
+                    var_name: var_name.clone(),
+                    type_name: module_type,
+                    decl_byte: node.start_byte() as u32,
+                    start_byte: scope.start_byte() as u32,
+                    end_byte: scope.end_byte() as u32,
+                    mutable: true,
+                });
+            }
             self.facts.local_types.push(LocalType {
                 var_name,
                 type_name,
@@ -1290,6 +1350,70 @@ fn constructor_type(func: Node, source: &[u8]) -> Option<String> {
 /// `None`. The qualifier travels with the assigned local's type so the
 /// resolver can tell two same-named classes apart by where their files
 /// sit (a bare spelling names no module and disambiguates nothing).
+/// Counts the names bound at module level (assignments, augmented
+/// assignments and `for` targets outside every function and class) into
+/// `counts`, and collects every name a `global` statement declares.
+fn module_rebinds(
+    node: Node,
+    src: &[u8],
+    module_level: bool,
+    counts: &mut BTreeMap<String, u32>,
+    globals: &mut BTreeSet<String>,
+) {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        let level = module_level
+            && !matches!(
+                child.kind(),
+                "function_definition" | "class_definition" | "lambda"
+            );
+        match child.kind() {
+            "global_statement" => {
+                let mut c = child.walk();
+                for id in child.named_children(&mut c) {
+                    if id.kind() == "identifier"
+                        && let Ok(t) = id.utf8_text(src)
+                    {
+                        globals.insert(t.to_string());
+                    }
+                }
+                continue;
+            }
+            "assignment" | "augmented_assignment" | "for_statement" if level => {
+                if let Some(left) = child.child_by_field_name("left") {
+                    bound_names(left, src, counts);
+                }
+            }
+            _ => {}
+        }
+        module_rebinds(child, src, level, counts, globals);
+    }
+}
+
+/// The plain names a binding target writes (`a`, `a, b`, `(a, [b])`).
+fn bound_names(target: Node, src: &[u8], counts: &mut BTreeMap<String, u32>) {
+    match target.kind() {
+        "identifier" => {
+            if let Ok(t) = target.utf8_text(src) {
+                *counts.entry(t.to_string()).or_default() += 1;
+            }
+        }
+        "pattern_list"
+        | "tuple_pattern"
+        | "list_pattern"
+        | "parenthesized_expression"
+        | "list_splat_pattern"
+        | "tuple"
+        | "list" => {
+            let mut c = target.walk();
+            for n in target.named_children(&mut c) {
+                bound_names(n, src, counts);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn constructor_module(walker: &Walker, func: Node) -> Option<String> {
     if func.kind() != "attribute" {
         return None;

@@ -6610,6 +6610,260 @@ fn ts_locals_type_their_receivers_where_they_are_in_scope() {
     );
 }
 
+/// A JS/TS module's own binding (`const redis = new Redis()` at the top
+/// of the file) types its receiver inside the module's functions as a
+/// function's local would: a class imported from a dependency is
+/// `external-module`, never fanned out by name onto a same-named
+/// function of the tree. ESM, CommonJS and TypeScript, exported or not.
+#[test]
+fn js_ts_module_level_construction_of_an_external_class_is_external() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "esm/main.js",
+        b"import Redis from \"ioredis\";\nconst redis = new Redis();\nexport async function load(k) {\n  return redis.fetchAll(k);\n}\n",
+    );
+    write(
+        tmp.path(),
+        "cjs/main.js",
+        b"const Redis = require(\"ioredis\");\nconst redis = new Redis();\nasync function loadCjs(k) { return redis.fetchAll(k); }\nmodule.exports = { loadCjs };\n",
+    );
+    write(
+        tmp.path(),
+        "ts/main.ts",
+        b"import { Hub, makeHub } from \"fancyjs\";\nexport const hub = new Hub();\nlet later: Hub;\nexport function init() { later = makeHub(); }\nexport function go() {\n  hub.fetchAll(\"a\");\n  later.fetchAll(\"b\");\n}\n",
+    );
+    let util = b"export function fetchAll(x) { return x; }\nexport class Other { fetchAll(x) { return x; } }\n";
+    write(tmp.path(), "util.js", util);
+    write(tmp.path(), "util.ts", util);
+    for src in ["load", "loadCjs", "go"] {
+        let (dsts, _) = edges_and_external(tmp.path(), src);
+        assert!(
+            dsts.iter().all(|d| !d.contains("fetchAll")),
+            "{src}: {dsts:?}"
+        );
+    }
+    let (_, ext) = edges_and_external(tmp.path(), "go");
+    let fetch: Vec<&str> = ext
+        .iter()
+        .filter(|(n, _)| n == "fetchAll")
+        .map(|(_, m)| m.as_str())
+        .collect();
+    assert_eq!(fetch, vec!["fancyjs", "fancyjs", "ioredis", "ioredis"]);
+}
+
+/// The module-level reading yields to every binding of the calling
+/// function: a parameter or local of the name (typed or not), and a
+/// module-level `let`/`var` constructed once and assigned again anywhere
+/// in the file types nothing. A module-level construction of an in-tree
+/// class is a typed lookup, at the confidence a function's own `const`
+/// gets; a namespace's binding is the namespace's.
+#[test]
+fn ts_module_level_bindings_yield_to_locals_and_reassignment() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "local.ts",
+        b"export class Local { emitSignal(x: string) { return x; } }\nexport class Third { emitSignal(x: string) { return x; } }\nexport function mk(): any { return null; }\n",
+    );
+    write(
+        tmp.path(),
+        "main.ts",
+        concat!(
+            "import { Local, mk } from \"./local\";\n",
+            "const store = new Local();\n",
+            "let moved = new Local();\n",
+            "export function reset() { moved = mk(); }\n",
+            "export function typed() { store.emitSignal(\"a\"); }\n",
+            "export function param(store: any) { store.emitSignal(\"a\"); }\n",
+            "export function untypedLocal() { const store = mk(); store.emitSignal(\"a\"); }\n",
+            "export function reassigned() { moved.emitSignal(\"a\"); }\n",
+            "namespace NS {\n  const inner = new Local();\n  export function nsUse() { inner.emitSignal(\"a\"); }\n}\n",
+            "export function outside() { inner.emitSignal(\"a\"); }\n",
+            "const proxied = new Proxy(new Local(), {});\n",
+            "export function viaProxy() { proxied.emitSignal(\"a\"); }\n",
+        )
+        .as_bytes(),
+    );
+    let e = cpp_edges(tmp.path());
+    let to = |src: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, d, _)| s == src && d.contains("emitSignal"))
+            .map(|(_, d, c)| format!("{d} {c}"))
+            .collect()
+    };
+    assert_eq!(to("typed"), vec!["Local.emitSignal@local.ts high"]);
+    assert_eq!(to("nsUse"), vec!["Local.emitSignal@local.ts high"]);
+    // Before: the module-level `store` typed the parameter and the
+    // untyped local as `Local`, at `high`.
+    // A `Proxy` stands for its target, not for the class `Proxy`.
+    for f in ["param", "untypedLocal", "reassigned", "outside", "viaProxy"] {
+        assert_eq!(
+            to(f),
+            vec![
+                "Local.emitSignal@local.ts medium",
+                "Third.emitSignal@local.ts medium"
+            ],
+            "{f}"
+        );
+    }
+}
+
+/// A call through a receiver is certain by a module alias only when an
+/// import binds that name and no local hides it. A Ruby `require` binds
+/// no name, nor does a Lua `require` assigned to nothing, so `redis.f()`
+/// after `require "redis"` keeps the by-name reading any untyped receiver
+/// gets; a local named like an import (`redis = make()`) is the local,
+/// whatever the import. Before: each of these bound an unrelated in-tree
+/// method at `high`.
+#[test]
+fn require_and_shadowed_aliases_never_make_a_receiver_call_certain() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "rb/main.rb",
+        concat!(
+            "require \"redis\"\nrequire_relative \"store\"\n\n",
+            "def rb_bare(k)\n  redis.fetch_all(k)\nend\n\n",
+            "def rb_local(k)\n  redis = make\n  redis.fetch_all(k)\nend\n\n",
+            "def rb_rel(k)\n  store.fetch_all(k)\nend\n\n",
+            "def rb_typed(k)\n  Store.new.fetch_all(k)\nend\n",
+        )
+        .as_bytes(),
+    );
+    write(
+        tmp.path(),
+        "rb/store.rb",
+        b"class Store\n  def fetch_all(k)\n    k\n  end\nend\n",
+    );
+    write(
+        tmp.path(),
+        "lua/main.lua",
+        concat!(
+            "require \"redis\"\nlocal store = require \"store\"\n\n",
+            "function lua_bare(k)\n  return redis.fetch_all(k)\nend\n\n",
+            "function lua_shadow(k)\n  local store = make()\n  return store.fetch_all(k)\nend\n\n",
+            "function lua_ok(k)\n  return store.fetch_all(k)\nend\n",
+        )
+        .as_bytes(),
+    );
+    write(
+        tmp.path(),
+        "lua/store.lua",
+        b"local Store = {}\nfunction Store.fetch_all(k)\n  return k\nend\nreturn Store\n",
+    );
+    write(
+        tmp.path(),
+        "py/main.py",
+        concat!(
+            "import redis\nimport other\n\n\n",
+            "def py_shadow(k):\n    redis = make()\n    return redis.fetch_all(k)\n\n\n",
+            "def py_module_shadow(k):\n    other = make()\n    return other.fetch_all(k)\n\n\n",
+            "def py_ok():\n    return other.helper()\n",
+        )
+        .as_bytes(),
+    );
+    write(
+        tmp.path(),
+        "py/other.py",
+        b"def helper():\n    return 1\n\n\nclass Store:\n    def fetch_all(self, k):\n        return k\n",
+    );
+    let e = cpp_edges(tmp.path());
+    let to = |src: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, d, _)| {
+                s == src && (d.contains("fetch_all") || d.contains("helper"))
+            })
+            .map(|(_, d, c)| format!("{d} {c}"))
+            .collect()
+    };
+    for f in ["rb_bare", "rb_local", "rb_rel"] {
+        assert_eq!(to(f), vec!["Store::fetch_all@store.rb medium"], "{f}");
+    }
+    assert_eq!(to("rb_typed"), vec!["Store::fetch_all@store.rb high"]);
+    for f in ["lua_bare", "lua_shadow"] {
+        assert_eq!(to(f), vec!["Store.fetch_all@store.lua medium"], "{f}");
+    }
+    assert_eq!(to("lua_ok"), vec!["Store.fetch_all@store.lua high"]);
+    for f in ["main.py_shadow", "main.py_module_shadow"] {
+        assert_eq!(to(f), vec!["other.Store.fetch_all@other.py medium"], "{f}");
+    }
+    assert_eq!(to("main.py_ok"), vec!["other.helper@other.py high"]);
+}
+
+/// Go `var`s are typed as `:=` locals are: a package-level `var c =
+/// redis.NewClient()`, `var c *redis.Client` or `var c = &redis.Client{}`
+/// (and the same inside a function) is `external-module`, never fanned
+/// out onto a same-named method of the tree; an in-tree one is a typed
+/// lookup. A parameter or local of the name hides the package's; another
+/// file of the package that imports the type's package sees it too.
+#[test]
+fn go_vars_type_their_receivers_like_short_declarations() {
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), "go.mod", b"module example.com/app\n\ngo 1.21\n");
+    write(
+        tmp.path(),
+        "util/util.go",
+        b"package util\n\ntype Store struct{}\n\nfunc New() *Store { return &Store{} }\n\nfunc (s *Store) FetchAll(k string) string { return k }\n\ntype Other struct{}\n\nfunc (o *Other) FetchAll(k string) string { return k }\n\ntype Fn func(string) string\n\nfunc Pick(k string) string { return k }\n",
+    );
+    write(
+        tmp.path(),
+        "main.go",
+        concat!(
+            "package main\n\n",
+            "import (\n\t\"example.com/app/util\"\n\t\"github.com/ext/redis\"\n)\n\n",
+            "var a = redis.NewClient()\n",
+            "var b *redis.Client\n",
+            "var (\n\tc = &redis.Client{}\n\ts = util.New()\n)\n\n",
+            "func pkgVars() { a.FetchAll(\"k\"); b.FetchAll(\"k\"); c.FetchAll(\"k\") }\n",
+            "func inTree() { s.FetchAll(\"k\") }\n",
+            "func localVars() {\n\tvar d *redis.Client\n\tvar e = redis.NewClient()\n\td.FetchAll(\"k\")\n\te.FetchAll(\"k\")\n}\n",
+            "func shadowed(a *util.Store) { a.FetchAll(\"k\") }\n",
+            "func ranged(xs []int) {\n\tfor _, a := range xs {\n\t\t_ = a\n\t}\n\ta.FetchAll(\"k\")\n}\n",
+            "func fnVar() {\n\tvar f util.Fn = util.Pick\n\tf(\"k\")\n}\n",
+        )
+        .as_bytes(),
+    );
+    write(
+        tmp.path(),
+        "other.go",
+        b"package main\n\nimport r \"github.com/ext/redis\"\n\nvar _ r.Client\n\nfunc otherFile() { a.FetchAll(\"k\") }\n",
+    );
+    let e = cpp_edges(tmp.path());
+    let to = |src: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, d, _)| s == src && d.contains("FetchAll"))
+            .map(|(_, d, c)| format!("{d} {c}"))
+            .collect()
+    };
+    for f in [
+        "main.pkgVars",
+        "main.localVars",
+        "main.ranged",
+        "main.otherFile",
+    ] {
+        assert_eq!(to(f), Vec::<String>::new(), "{f}");
+    }
+    assert_eq!(to("main.inTree"), vec!["util.Store.FetchAll@util.go high"]);
+    // A `var` holding a function: its bare call is that function's.
+    let picks: Vec<_> = e
+        .iter()
+        .filter(|(s, d, _)| s == "main.fnVar" && d.starts_with("util.Pick"))
+        .map(|(_, d, c)| format!("{d} {c}"))
+        .collect();
+    assert_eq!(picks, vec!["util.Pick@util.go high"]);
+    assert_eq!(
+        to("main.shadowed"),
+        vec!["util.Store.FetchAll@util.go high"]
+    );
+    let (_, ext) = edges_and_external(tmp.path(), "main.pkgVars");
+    let fetch = ext
+        .iter()
+        .filter(|(n, m)| n == "FetchAll" && m == "github.com/ext/redis");
+    // a, b, c; d, e; the package's `a` after the range loop; other.go's `a`.
+    assert_eq!(fetch.count(), 7);
+}
+
 /// WS23 gap 16: Swift and Groovy record a call's argument count, so a
 /// typed lookup into another file's overload set binds the overload the
 /// count admits, never one arbitrary member.
@@ -10847,4 +11101,121 @@ fn a_bound_harness_name_keeps_its_reading() {
             "{caller}: {ext:?}"
         );
     }
+}
+
+/// A module- or package-level instance of a dependency's class, declared
+/// in one file and used from another (`import { redis } from "./db"`,
+/// `from db import hub`, a Go `var` of the package in a file that does not
+/// import the type's package), is the dependency's: `external-module`,
+/// never fanned out by name. An instance of an in-tree class, or a
+/// binding the declaring module rebinds, keeps the old reading.
+#[test]
+fn module_instances_of_a_dependency_are_external_from_other_files() {
+    let tmp = TempDir::new().unwrap();
+    let util_js = b"export function fetchAll(x) { return x; }\nexport class Other { fetchAll(x) { return x; } }\n";
+    write(tmp.path(), "js/util.js", util_js);
+    write(
+        tmp.path(),
+        "js/db.js",
+        b"import Redis from \"ioredis\";\nimport { Other } from \"./util\";\nexport const redis = new Redis();\nexport const local = new Other();\n",
+    );
+    write(
+        tmp.path(),
+        "js/handler.js",
+        b"import { redis, local } from \"./db\";\nexport function load(k) { return redis.fetchAll(k); }\nexport function loadLocal(k) { return local.fetchAll(k); }\n",
+    );
+    write(
+        tmp.path(),
+        "py/util.py",
+        b"def emit_signal(x):\n    return x\n\nclass Other:\n    def emit_signal(self, x):\n        return x\n",
+    );
+    write(
+        tmp.path(),
+        "py/db.py",
+        b"from fancypy import Hub\nfrom werkzeug.local import LocalProxy\n\nhub = Hub()\nmoved = Hub()\nmoved = make()\nproxied = LocalProxy(lambda: Hub())\nnamed: Hub = LocalProxy(lambda: Hub())\n",
+    );
+    write(
+        tmp.path(),
+        "py/main.py",
+        b"from db import hub, moved, proxied, named\n\ndef go():\n    hub.emit_signal(1)\n\ndef again():\n    moved.emit_signal(1)\n\ndef via_proxy():\n    proxied.emit_signal(1)\n\ndef via_named():\n    named.emit_signal(1)\n",
+    );
+    write(tmp.path(), "go.mod", b"module example.com/app\n\ngo 1.21\n");
+    write(
+        tmp.path(),
+        "util/util.go",
+        b"package util\n\ntype Store struct{}\n\nfunc (s *Store) FetchAll(k string) string { return k }\n\ntype Other struct{}\n\nfunc (o *Other) FetchAll(k string) string { return k }\n",
+    );
+    write(
+        tmp.path(),
+        "app/db.go",
+        b"package app\n\nimport \"github.com/ext/redis\"\n\nvar c = redis.NewClient()\n",
+    );
+    write(
+        tmp.path(),
+        "app/main.go",
+        b"package app\n\nfunc load() { c.FetchAll(\"k\") }\n\nfunc shadowed(c interface{ FetchAll(string) string }) { c.FetchAll(\"k\") }\n",
+    );
+    let e = cpp_edges(tmp.path());
+    let to = |src: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, d, _)| {
+                s == src
+                    && (d.to_lowercase().contains("fetchall")
+                        || d.contains("emit_signal"))
+            })
+            .map(|(_, d, c)| format!("{d} {c}"))
+            .collect()
+    };
+    // A proxy's annotation names what it stands for (`via_named`).
+    for f in ["load", "main.go", "main.via_named", "app.load"] {
+        assert_eq!(to(f), Vec::<String>::new(), "{f}");
+    }
+    // An in-tree instance from another module keeps the by-name reading.
+    assert_eq!(to("loadLocal"), vec!["Other.fetchAll@util.js medium"]);
+    // `moved` is bound twice in its module: no one instance; a proxy
+    // with no annotation stands for something unknown.
+    for f in ["main.again", "main.via_proxy"] {
+        assert_eq!(to(f), vec!["util.Other.emit_signal@util.py medium"], "{f}");
+    }
+    let (_, ext) = edges_and_external(tmp.path(), "load");
+    let mods = |name: &str| -> Vec<String> {
+        let mut v: Vec<String> = ext
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, m)| m.clone())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(mods("fetchAll"), vec!["ioredis"]);
+    assert_eq!(mods("emit_signal"), vec!["fancypy", "fancypy"]);
+    assert_eq!(mods("FetchAll"), vec!["github.com/ext/redis"]);
+}
+
+/// What a module-level binding does not type: an object the file hangs
+/// function members on (a namespace built with `new Object()`), whose
+/// calls keep their reading of those members, and a computed TypeScript
+/// type (`ReturnType<typeof make>`), which names no class.
+#[test]
+fn js_ts_module_level_namespaces_and_computed_types_stay_untyped() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "ns.js",
+        b"var detector = new Object();\ndetector.offset = function (d) { return d; };\nfunction run() { return detector.offset(1); }\n",
+    );
+    write(
+        tmp.path(),
+        "sub.ts",
+        b"export class Sub { emit(x: string) { return x; } }\nexport function makeSub() { return new Sub(); }\nlet subscriber: ReturnType<typeof makeSub>;\nexport function init() { subscriber = makeSub(); }\nexport function fire() { subscriber.emit(\"a\"); }\n",
+    );
+    let e = cpp_edges(tmp.path());
+    let to = |src: &str, name: &str| -> Vec<String> {
+        e.iter()
+            .filter(|(s, d, _)| s == src && d.contains(name))
+            .map(|(_, d, c)| format!("{d} {c}"))
+            .collect()
+    };
+    assert_eq!(to("run", "offset"), vec!["offset@ns.js medium"]);
+    assert_eq!(to("fire", "emit"), vec!["Sub.emit@sub.ts medium"]);
 }

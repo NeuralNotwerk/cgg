@@ -667,6 +667,13 @@ pub struct FileFacts {
     /// call and still need `f`'s return type checked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assoc_call_locals: Vec<AssocCallLocal>,
+    /// Typed bindings declared outside every callable: a module's own
+    /// `const c = new Client()` (JS/TS), a package-level `var c =
+    /// pkg.NewClient()` (Go). A receiver they name, at a site where no
+    /// local or parameter of the name is in scope, is typed the way a
+    /// local's would be (see [`ModuleType`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub module_types: Vec<ModuleType>,
     /// Class fields (`StreamOutput* streams` on `Kernel`). The call is
     /// usually in another file from the declaration, so the propagator
     /// indexes these across the whole run and walks one `->` / `.` hop.
@@ -1188,6 +1195,33 @@ pub struct LocalType {
     pub type_module: String,
 }
 
+/// A typed binding declared at module, file or package level (see
+/// [`FileFacts::module_types`]). It is the binding a name means inside a
+/// callable only where no local or parameter of that callable binds the
+/// name ([`FileFacts::locals`]); the resolver checks that, the plugin
+/// records only declarations it can read a type off and drops a mutable
+/// one the file assigns again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleType {
+    pub var_name: String,
+    /// Written the way the language's [`LocalType`]s are (JS/TS: the
+    /// annotation or the class constructed; Go: the type, or the
+    /// package call that made the value, `pkg.NewClient()`).
+    pub type_name: String,
+    /// Where the declaration statement starts: the `scope_byte` of the
+    /// [`LocalType`] the plugin recorded for it too, when it did.
+    pub decl_byte: u32,
+    /// The span the binding is visible over: the file, or a namespace
+    /// body (TypeScript `namespace N { … }`).
+    pub start_byte: u32,
+    pub end_byte: u32,
+    /// A `let`/`var` (not a `const`): another script or package file may
+    /// write it, so a receiver typed through it is a guess, never `high`
+    /// ([`RefRecord::weak_receiver_type`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mutable: bool,
+}
+
 /// A [`LocalType`] read off a path call (`let x = Type::f(…)`), typed as
 /// `Type` on the assumption that `f` constructs one. The resolver checks
 /// that assumption against `f`'s declared return type once every file's
@@ -1376,6 +1410,7 @@ impl FileFacts {
             imports: Vec::new(),
             local_types: Vec::new(),
             assoc_call_locals: Vec::new(),
+            module_types: Vec::new(),
             field_types: Vec::new(),
             macro_aliases: Vec::new(),
             member_ptr_takes: Vec::new(),
