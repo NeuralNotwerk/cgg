@@ -2985,3 +2985,506 @@ fn a_language_filter_leaves_the_other_languages_out() {
         "{error:#}"
     );
 }
+
+/// Whether some finding is reported in a callable whose qualified name
+/// ends with `.name`.
+fn flagged_in(report: &cgg_taint_trace::TaintReport, name: &str) -> bool {
+    report
+        .findings
+        .iter()
+        .any(|finding| finding.callable.ends_with(&format!(".{name}")))
+}
+
+const SOURCE_AND_SINK: &str =
+    "def source():\n    return 'x'\n\ndef sink(v):\n    pass\n\n";
+
+#[test]
+fn a_lambda_bound_in_a_module_level_tuple_is_followed() {
+    let report = analyze_fixture(
+        &format!(
+            "{SOURCE_AND_SINK}\
+             NAME, FETCH = 'x', lambda u: sink(u)\n\
+             (A, (B, RUN)) = 1, (2, lambda u: sink(u))\n\
+             [LISTED, OTHER] = [lambda u: sink(u), 3]\n\
+             SAFE, KEPT = lambda u: None, lambda u: u\n\n\
+             def view():\n    FETCH(source())\n\n\
+             def nested():\n    RUN(source())\n\n\
+             def listed():\n    LISTED(source())\n\n\
+             def safe():\n    SAFE(source())\n\n\
+             def kept():\n    sink(KEPT('literal'))\n"
+        ),
+        &[],
+    );
+    assert!(flagged_in(&report, "view"), "{report:#?}");
+    assert!(flagged_in(&report, "nested"), "{report:#?}");
+    assert!(flagged_in(&report, "listed"), "{report:#?}");
+    // A lambda that drops its argument, and one handed a literal.
+    assert!(!flagged_in(&report, "safe"), "{report:#?}");
+    assert!(!flagged_in(&report, "kept"), "{report:#?}");
+}
+
+#[test]
+fn a_tuple_destructured_inside_a_function_keeps_each_element() {
+    let report = analyze_fixture(
+        &format!(
+            "{SOURCE_AND_SINK}\
+             def run():\n\
+             \x20   name, call = 'x', lambda u: sink(u)\n\
+             \x20   call(source())\n\n\
+             def swapped():\n\
+             \x20   call, other = lambda u: None, lambda u: sink(u)\n\
+             \x20   call(source())\n\n\
+             def values():\n\
+             \x20   a, b = source(), 'clean'\n\
+             \x20   sink(b)\n"
+        ),
+        &[],
+    );
+    assert!(flagged_in(&report, "run"), "{report:#?}");
+    // The element at the other index is not the one called.
+    assert!(!flagged_in(&report, "swapped"), "{report:#?}");
+    assert!(!flagged_in(&report, "values"), "{report:#?}");
+}
+
+const EXTERNAL_FORM: &str = "from django import forms\n\n\
+    def source():\n    return 'x'\n\n\
+    def sink(v):\n    pass\n\n";
+
+#[test]
+fn a_constructor_forwarding_to_an_external_base_keeps_the_taint() {
+    let report = analyze_fixture(
+        &format!(
+            "{EXTERNAL_FORM}\
+             class Forwarding(forms.Form):\n\
+             \x20   def __init__(self, *args, **kwargs):\n\
+             \x20       super().__init__(*args, **kwargs)\n\n\
+             class Explicit(forms.Form):\n\
+             \x20   def __init__(self, data):\n\
+             \x20       forms.Form.__init__(self, data)\n\n\
+             class Middle(forms.Form):\n    pass\n\n\
+             class Deep(Middle):\n\
+             \x20   def __init__(self, data=None):\n\
+             \x20       super(Deep, self).__init__(data)\n\n\
+             def direct():\n    form = forms.Form(source())\n    sink(form.cleaned_data)\n\n\
+             def forwarded():\n    form = Forwarding(source())\n    sink(form.cleaned_data)\n\n\
+             def explicit():\n    form = Explicit(source())\n    sink(form.cleaned_data)\n\n\
+             def deep():\n    form = Deep(source())\n    sink(form.cleaned_data)\n"
+        ),
+        &[],
+    );
+    for name in ["direct", "forwarded", "explicit", "deep"] {
+        assert!(flagged_in(&report, name), "{name}: {report:#?}");
+    }
+    assert!(
+        report.findings.iter().any(|finding| finding
+            .trace
+            .iter()
+            .any(|step| step.operation.contains("out-of-tree base constructor"))),
+        "{report:#?}"
+    );
+}
+
+/// cgg records every call of a chain such as `Box(1).run()` at the byte
+/// the chain starts, so the constructor call and the method call share one
+/// site. Each edge there belongs to the call written under its callee's
+/// name: the constructor's value never holds what `run` returns.
+#[test]
+fn calls_of_a_chain_sharing_a_site_keep_their_own_edges() {
+    let report = analyze_fixture(
+        &format!(
+            "{EXTERNAL_FORM}\
+             class Box:\n\
+             \x20   def __init__(self, root):\n\
+             \x20       self.root = root\n\n\
+             \x20   def run(self):\n\
+             \x20       sink(self.root)\n\
+             \x20       return Box(source())\n\n\
+             class Resp(forms.Form):\n\
+             \x20   def __init__(self, data):\n\
+             \x20       super().__init__(data)\n\n\
+             class View:\n\
+             \x20   def __init__(self, root):\n\
+             \x20       self.root = root\n\n\
+             \x20   def run(self):\n\
+             \x20       sink(self.root)\n\
+             \x20       return Resp(source())\n\n\
+             class Cmd:\n\
+             \x20   def __init__(self, x):\n\
+             \x20       self.x = x\n\n\
+             \x20   def go(self, value):\n\
+             \x20       sink(value)\n\n\
+             def chained():\n    return Box(1).run()\n\n\
+             def chained_external():\n    return View(1).run()\n\n\
+             def twice():\n    return Box(1).run().run()\n\n\
+             def argument():\n    Cmd(1).go(source())\n"
+        ),
+        &[],
+    );
+    assert!(!flagged_in(&report, "chained"), "{report:#?}");
+    assert!(!flagged_in(&report, "chained_external"), "{report:#?}");
+    // The second `run` receives the box the first one built from a source.
+    assert!(flagged_in(&report, "twice"), "{report:#?}");
+    assert!(flagged_in(&report, "argument"), "{report:#?}");
+
+    // JavaScript records a chain's calls at one byte too: the outer call
+    // is `clean`'s, never also `make`'s.
+    let report = analyze_files(
+        &[(
+            "app.js",
+            "function source() { return 'x'; }\n\
+             function sink(v) {}\n\
+             function make() { return source(); }\n\
+             function clean() { return 1; }\n\
+             function chained() { sink(make().clean()); }\n\
+             function direct() { sink(make()); }\n",
+        )],
+        &["source$@return"],
+        &["sink$@#0"],
+    );
+    assert_eq!(
+        flagged(&report),
+        vec![("direct".to_string(), 6)],
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_constructor_that_drops_its_argument_or_stays_in_tree_stores_nothing() {
+    let report = analyze_fixture(
+        &format!(
+            "{EXTERNAL_FORM}\
+             class Ignoring(forms.Form):\n\
+             \x20   def __init__(self, data):\n\
+             \x20       super().__init__()\n\n\
+             class Base:\n\
+             \x20   def __init__(self, *args):\n\
+             \x20       pass\n\n\
+             class Plain(Base):\n\
+             \x20   def __init__(self, data):\n\
+             \x20       super().__init__(data)\n\n\
+             def ignoring():\n    form = Ignoring(source())\n    sink(form.cleaned_data)\n\n\
+             def plain():\n    obj = Plain(source())\n    sink(obj.cleaned_data)\n"
+        ),
+        &[],
+    );
+    assert!(!flagged_in(&report, "ignoring"), "{report:#?}");
+    assert!(!flagged_in(&report, "plain"), "{report:#?}");
+}
+
+/// The report of `files` with the given source and sink selectors.
+fn analyze_files(
+    files: &[(&str, &str)],
+    sources: &[&str],
+    sinks: &[&str],
+) -> cgg_taint_trace::TaintReport {
+    let dir = TempDir::new().unwrap();
+    for (path, body) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: sources.iter().map(|s| s.to_string()).collect(),
+            sinks: sinks.iter().map(|s| s.to_string()).collect(),
+            ..empty()
+        },
+    )
+    .expect("taint analysis")
+}
+
+#[test]
+fn a_method_call_fans_out_by_name_only_when_the_receiver_type_is_unknown() {
+    let report = analyze_files(
+        &[
+            (
+                "models.py",
+                "from django.db import models\n\n\
+                 def sink(v):\n    pass\n\n\
+                 class Writer:\n    def persist(self, v):\n        sink(v)\n\n\
+                 class Quiet:\n    def persist(self, v):\n        return None\n\n\
+                 class Article(models.Model):\n    pass\n",
+            ),
+            (
+                "views.py",
+                "import requests\n\
+                 from django import forms\n\
+                 from models import Article, Quiet\n\n\
+                 def source():\n    return 'x'\n\n\
+                 def untyped(thing):\n    thing.persist(source())\n\n\
+                 def external_type():\n    form = forms.Form()\n    form.persist(source())\n\n\
+                 def inherited_external():\n    a = Article()\n    a.persist(source())\n\n\
+                 def typed_in_tree():\n    q = Quiet()\n    q.persist(source())\n\n\
+                 def module_receiver():\n    requests.persist(source())\n",
+            ),
+        ],
+        &["views\\.source$@return"],
+        &["models\\.sink$@#0"],
+    );
+    // Unknown type: every in-tree `persist` may run.
+    assert!(flagged_in(&report, "untyped"), "{report:#?}");
+    // Known types none of whose in-tree classes is `Writer`, and a module.
+    for name in [
+        "external_type",
+        "inherited_external",
+        "typed_in_tree",
+        "module_receiver",
+    ] {
+        assert!(!flagged_in(&report, name), "{name}: {report:#?}");
+    }
+}
+
+#[test]
+fn a_dynamic_attribute_class_keeps_the_name_fan_out() {
+    let report = analyze_fixture(
+        &format!(
+            "{SOURCE_AND_SINK}\
+             class Writer:\n    def persist(self, v):\n        sink(v)\n\n\
+             class Other:\n    def persist(self, v):\n        return None\n\n\
+             class Proxy:\n    def __getattr__(self, name):\n        return getattr(self.target, name)\n\n\
+             def make():\n    return Proxy()\n\n\
+             def proxied():\n    p = make()\n    p.persist(source())\n"
+        ),
+        &[],
+    );
+    assert!(flagged_in(&report, "proxied"), "{report:#?}");
+}
+
+/// The `(callable, line)` of each finding, sorted.
+fn flagged(report: &cgg_taint_trace::TaintReport) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = report
+        .findings
+        .iter()
+        .map(|finding| (finding.callable.clone(), finding.line))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+const SUBPROCESS_SINK: &str = "subprocess\\.call$@#0";
+
+#[test]
+fn http_server_and_socketserver_handlers_read_request_data_off_self() {
+    let report = analyze_files(
+        &[(
+            "app.py",
+            "import subprocess\n\
+             import socketserver\n\
+             from http.server import BaseHTTPRequestHandler\n\n\
+             class Handler(BaseHTTPRequestHandler):\n\
+             \x20   def do_GET(self):\n\
+             \x20       subprocess.call(self.path, shell=True)\n\n\
+             \x20   def do_PUT(self):\n\
+             \x20       self.run_it()\n\n\
+             \x20   def run_it(self):\n\
+             \x20       subprocess.call(self.headers['X'], shell=True)\n\n\
+             \x20   def helper(self):\n\
+             \x20       subprocess.call(self.path, shell=True)\n\n\
+             class Base(BaseHTTPRequestHandler):\n    pass\n\n\
+             class Derived(Base):\n\
+             \x20   def do_POST(self):\n\
+             \x20       subprocess.call(self.rfile.read(10), shell=True)\n\n\
+             class TCP(socketserver.BaseRequestHandler):\n\
+             \x20   def handle(self):\n\
+             \x20       subprocess.call(self.request.recv(1024), shell=True)\n\n\
+             class NotAHandler:\n\
+             \x20   def do_GET(self):\n\
+             \x20       subprocess.call(self.path, shell=True)\n",
+        )],
+        &["receiver:http.server", "receiver:socketserver"],
+        &[SUBPROCESS_SINK],
+    );
+    assert_eq!(
+        flagged(&report),
+        vec![
+            ("app.Derived.do_POST".to_string(), 23),
+            ("app.Handler.do_GET".to_string(), 7),
+            ("app.Handler.do_PUT".to_string(), 10),
+            ("app.TCP.handle".to_string(), 27),
+        ],
+        "{report:#?}"
+    );
+    let get = report
+        .findings
+        .iter()
+        .find(|finding| finding.callable == "app.Handler.do_GET")
+        .unwrap();
+    assert_eq!(get.source, "receiver:http.server");
+    assert!(
+        get.trace[0].operation.contains("(self.path)"),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn tornado_and_aiohttp_handlers_read_request_data_off_self() {
+    let report = analyze_files(
+        &[(
+            "app.py",
+            "import subprocess\n\
+             import tornado.web\n\
+             from aiohttp import web\n\
+             from tornado.web import RequestHandler as RH\n\n\
+             class Search(tornado.web.RequestHandler):\n\
+             \x20   def get(self):\n\
+             \x20       subprocess.call(self.get_argument('q'), shell=True)\n\n\
+             \x20   def post(self):\n\
+             \x20       subprocess.call(self.request.body.decode(), shell=True)\n\n\
+             \x20   def put(self):\n\
+             \x20       subprocess.call(self.render_string('x.html'), shell=True)\n\n\
+             class Aliased(RH):\n\
+             \x20   def patch(self):\n\
+             \x20       subprocess.call(self.get_query_argument('x'), shell=True)\n\n\
+             class Item(web.View):\n\
+             \x20   async def get(self):\n\
+             \x20       subprocess.call(self.request.query['x'], shell=True)\n\n\
+             \x20   async def helper(self):\n\
+             \x20       subprocess.call(self.request.query['x'], shell=True)\n\n\
+             class RequestHandler:\n\
+             \x20   pass\n\n\
+             class Local(RequestHandler):\n\
+             \x20   def get(self):\n\
+             \x20       subprocess.call(self.get_argument('q'), shell=True)\n",
+        )],
+        &["receiver:tornado", "receiver:aiohttp"],
+        &[SUBPROCESS_SINK],
+    );
+    assert_eq!(
+        flagged(&report),
+        vec![
+            ("app.Aliased.patch".to_string(), 18),
+            ("app.Item.get".to_string(), 22),
+            ("app.Search.get".to_string(), 8),
+            ("app.Search.post".to_string(), 11),
+        ],
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn a_rules_file_defines_its_own_receiver_source() {
+    let body = "import subprocess\n\
+                from myframework.handlers import Endpoint\n\n\
+                class Thing(Endpoint):\n\
+                \x20   def on_message(self):\n\
+                \x20       subprocess.call(self.payload, shell=True)\n\n\
+                \x20   def on_close(self):\n\
+                \x20       subprocess.call(self.payload, shell=True)\n\n\
+                \x20   def on_query(self):\n\
+                \x20       subprocess.call(self.read_param('x'), shell=True)\n";
+    let rules = r#"{"rules": [{"id": "custom",
+        "sources": [{"receiver": "myframework",
+                     "bases": ["myframework.handlers.Endpoint"],
+                     "methods": ["on_message", "on_query"],
+                     "members": ["payload"],
+                     "calls": ["read_param"]}],
+        "sinks": ["subprocess\\.call$@#0"]}]}"#;
+    let report = analyze_rules(body, rules);
+    assert_eq!(
+        flagged(&report),
+        vec![
+            ("app.Thing.on_message".to_string(), 6),
+            ("app.Thing.on_query".to_string(), 12),
+        ],
+        "{report:#?}"
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.source == "receiver:myframework")
+    );
+
+    let reused = rules.replace("\"myframework\",", "\"tornado\",");
+    let error = analyze_rules_checked(body, &reused).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("name of its own"),
+        "{error:#}"
+    );
+    let baseless = rules.replace("\"myframework.handlers.Endpoint\"", "");
+    let error = analyze_rules_checked(body, &baseless).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("at least one base"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn a_receiver_selector_is_a_known_source_only() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("app.py"), "def f():\n    pass\n").unwrap();
+    let error = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["receiver:flask".into()],
+            sinks: vec![SUBPROCESS_SINK.into()],
+            ..empty()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("receiver:http.server"),
+        "{error:#}"
+    );
+    let error = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["receiver:tornado".into()],
+            sinks: vec!["receiver:tornado".into()],
+            ..empty()
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("source only"), "{error:#}");
+}
+
+#[test]
+fn a_handler_base_is_read_through_imports_and_in_tree_modules() {
+    let report = analyze_files(
+        &[
+            ("pkg/__init__.py", ""),
+            (
+                "pkg/compat.py",
+                "try:\n    from http.server import BaseHTTPRequestHandler\n\
+                 except ImportError:\n    from BaseHTTPServer import BaseHTTPRequestHandler\n",
+            ),
+            (
+                "pkg/base.py",
+                "import http.server as hs\n\n\
+                 class AppHandler(hs.BaseHTTPRequestHandler):\n    pass\n",
+            ),
+            (
+                "pkg/other.py",
+                "import subprocess\n\n\
+                 class AppHandler:\n    pass\n\n\
+                 class Lookalike(AppHandler):\n\
+                 \x20   def do_GET(self):\n\
+                 \x20       subprocess.call(self.path, shell=True)\n",
+            ),
+            (
+                "pkg/views.py",
+                "import subprocess\n\
+                 from pkg.base import AppHandler\n\
+                 from pkg.compat import BaseHTTPRequestHandler\n\n\
+                 class Real(AppHandler):\n\
+                 \x20   def do_GET(self):\n\
+                 \x20       subprocess.call(self.path, shell=True)\n\n\
+                 class ViaCompat(BaseHTTPRequestHandler):\n\
+                 \x20   def do_GET(self):\n\
+                 \x20       subprocess.call(self.path, shell=True)\n",
+            ),
+        ],
+        &["receiver:http.server"],
+        &[SUBPROCESS_SINK],
+    );
+    assert_eq!(
+        flagged(&report),
+        vec![
+            ("pkg.views.Real.do_GET".to_string(), 7),
+            ("pkg.views.ViaCompat.do_GET".to_string(), 11),
+        ],
+        "{report:#?}"
+    );
+}

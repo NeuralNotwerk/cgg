@@ -8,6 +8,7 @@ mod engine;
 mod flow;
 mod javascript;
 mod python;
+mod receivers;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -15,6 +16,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use cgg_core::audit::{AuditUnresolvedCall, UnresolvedReason};
 use cgg_core::graph::{CallableKind, CallableNode, Graph, SyntheticKind, Via};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_lang::{PluginRegistry, parser::ParserPool};
@@ -357,10 +359,34 @@ struct Selector {
     /// top-level functions and methods with no `_`-private segment in
     /// their name, outside test code. Parameter sources only.
     public: bool,
+    /// `receiver:NAME` (or a rules file's receiver object): request data a
+    /// framework puts on a handler method's receiver. Sources only; it
+    /// matches no call name.
+    receiver: Option<std::rc::Rc<receivers::ReceiverSpec>>,
 }
 
 impl Selector {
     fn parse(raw: &str, source: bool) -> Result<Self> {
+        if let Some(name) = raw.strip_prefix("receiver:") {
+            if !source {
+                bail!(
+                    "invalid taint selector {raw:?}: `receiver:` selects request data on a \
+                     handler's receiver, so it is a source only"
+                );
+            }
+            let Some(spec) = receivers::builtin(name) else {
+                bail!(
+                    "unknown receiver source {raw:?}: the built-in ones are {}; a rules \
+                     file can define its own",
+                    receivers::builtin_names()
+                        .iter()
+                        .map(|name| format!("receiver:{name}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            };
+            return Ok(Self::receiver(raw, spec));
+        }
         let (public, rest) = match raw.strip_prefix("public:") {
             Some(rest) => (true, rest),
             None => (false, raw),
@@ -397,17 +423,35 @@ impl Selector {
             global,
             literal,
             public,
+            receiver: None,
         })
+    }
+
+    /// A receiver source shown as `raw` (`receiver:NAME`).
+    fn receiver(raw: &str, spec: receivers::ReceiverSpec) -> Self {
+        Self {
+            raw: raw.to_string(),
+            pattern: NamePattern::Exact("".into()),
+            port: Port::Return,
+            global: false,
+            literal: false,
+            public: false,
+            receiver: Some(std::rc::Rc::new(spec)),
+        }
     }
 
     fn matches<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
         !self.global
             && !self.literal
+            && self.receiver.is_none()
             && names.into_iter().any(|name| self.pattern.is_match(name))
     }
 
     fn matches_callable(&self, name: &str) -> bool {
-        !self.global && !self.literal && self.pattern.is_match(name)
+        !self.global
+            && !self.literal
+            && self.receiver.is_none()
+            && self.pattern.is_match(name)
     }
 
     #[cfg(test)]
@@ -1357,16 +1401,28 @@ fn signature_specs(callable: &cgg_core::graph::CallableNode) -> Vec<ParamSpec> {
         .collect()
 }
 
-fn call_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
+fn call_targets(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> Vec<CallableId> {
     let callee_span = call
         .child_by_field_name("function")
         .map(|node| node.start_byte()..node.end_byte())
         .unwrap_or_else(|| call.start_byte()..call.end_byte());
     let call_span = call.start_byte()..call.end_byte();
+    let mut chain = None;
     let mut out = Vec::new();
     for edge in edges.iter().filter(|edge| {
         edge_matches(edge.role, edge.site, callee_span.clone(), call_span.clone())
     }) {
+        if edge.site as usize == call.start_byte() {
+            let chain = chain.get_or_insert_with(|| same_start_chain(call));
+            if !owns_shared_site(call, chain, graph.callables.get(&edge.dst), source) {
+                continue;
+            }
+        }
         if !out.contains(&edge.dst) {
             out.push(edge.dst);
         }
@@ -1376,6 +1432,126 @@ fn call_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
     // recursive internal call. If cgg did not resolve an edge at this exact
     // callee span, the evaluator applies its conservative external TITO rule.
     out
+}
+
+const CALL_KINDS: [&str; 2] = ["call", "call_expression"];
+const MEMBER_KINDS: [&str; 2] = ["attribute", "member_expression"];
+
+/// The calls starting where `call` starts that hold it through their
+/// callee, or that it holds through its own: `View(1)` and
+/// `View(1).run(…)`, `a.b()` and `a.b().c()`. cgg records a call's site at
+/// the start of its expression, so every call of such a chain has one site
+/// byte. `call` comes first.
+fn same_start_chain(call: Node<'_>) -> Vec<Node<'_>> {
+    let start = call.start_byte();
+    let mut chain = vec![call];
+    // Down: the callee, or the object it is a member of, is a call.
+    let mut current = call;
+    while let Some(function) = current.child_by_field_name("function") {
+        let inner = if CALL_KINDS.contains(&function.kind()) {
+            Some(function)
+        } else if MEMBER_KINDS.contains(&function.kind()) {
+            function
+                .child_by_field_name("object")
+                .filter(|object| CALL_KINDS.contains(&object.kind()))
+        } else {
+            None
+        };
+        match inner {
+            Some(inner) if inner.start_byte() == start => {
+                chain.push(inner);
+                current = inner;
+            }
+            _ => break,
+        }
+    }
+    // Up: a call whose callee is this call, or a member of it.
+    let mut current = call;
+    while let Some(parent) = current.parent() {
+        let callee = if MEMBER_KINDS.contains(&parent.kind())
+            && parent
+                .child_by_field_name("object")
+                .is_some_and(|object| object.id() == current.id())
+        {
+            parent
+        } else {
+            current
+        };
+        let holder = if callee.id() == current.id() {
+            Some(parent)
+        } else {
+            parent.parent()
+        };
+        let Some(holder) = holder.filter(|holder| {
+            CALL_KINDS.contains(&holder.kind())
+                && holder.start_byte() == start
+                && holder
+                    .child_by_field_name("function")
+                    .is_some_and(|function| function.id() == callee.id())
+        }) else {
+            break;
+        };
+        chain.push(holder);
+        current = holder;
+    }
+    chain
+}
+
+/// The name a call is written under: `f` in `f(…)`, `m` in `x.m(…)`.
+fn written_call_name<'s>(call: Node<'_>, source: &'s [u8]) -> Option<&'s str> {
+    let function = call.child_by_field_name("function")?;
+    let name = match function.kind() {
+        "identifier" => function,
+        "attribute" => function.child_by_field_name("attribute")?,
+        "member_expression" => function.child_by_field_name("property")?,
+        _ => return None,
+    };
+    name.utf8_text(source).ok()
+}
+
+/// Whether `call` is written under `callee`'s name, or under its class's
+/// for a constructor (`View(…)` for `View.__init__`).
+fn names_callee(call: Node<'_>, source: &[u8], callee: &CallableNode) -> bool {
+    let Some(written) = written_call_name(call, source) else {
+        return false;
+    };
+    if callee.simple_name == written {
+        return true;
+    }
+    matches!(
+        callee.simple_name.as_str(),
+        "__init__" | "__new__" | "constructor"
+    ) && callee
+        .qualified_name
+        .strip_suffix(callee.simple_name.as_str())
+        .and_then(|owner| owner.strip_suffix('.'))
+        .and_then(|owner| owner.rsplit('.').next())
+        == Some(written)
+}
+
+/// Whether an edge at the shared site byte of `chain` is `call`'s: it
+/// belongs to the one call of the chain written under the callee's name.
+/// When no call of the chain, or several, is so named, every call whose
+/// callee holds the site keeps it, as before chains were told apart.
+fn owns_shared_site(
+    call: Node<'_>,
+    chain: &[Node<'_>],
+    callee: Option<&CallableNode>,
+    source: &[u8],
+) -> bool {
+    let Some(callee) = callee else {
+        return true;
+    };
+    if chain.len() < 2 {
+        return true;
+    }
+    let mut named = chain
+        .iter()
+        .filter(|candidate| names_callee(**candidate, source, callee));
+    match (named.next(), named.next()) {
+        (Some(only), None) => only.id() == call.id(),
+        _ => true,
+    }
 }
 /// The handlers a request/response channel edge at this call's callee
 /// reaches: their return is the call's response.
@@ -1514,6 +1690,19 @@ fn augment_dynamic_edges(
             .push(callable.id);
     }
 
+    // What cgg concluded at each call site it left unresolved, by file and
+    // byte.
+    let mut refusals: std::collections::BTreeMap<
+        (FileId, u32),
+        Vec<&AuditUnresolvedCall>,
+    > = std::collections::BTreeMap::new();
+    for record in &graph.unresolved {
+        refusals
+            .entry((record.file, record.site_byte))
+            .or_default()
+            .push(record);
+    }
+
     let mut direct_aliases = HashMap::new();
     for function in functions.values() {
         let Some(file) = files.get(&function.file) else {
@@ -1604,6 +1793,8 @@ fn augment_dynamic_edges(
                     .get(&function.id)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]),
+                graph,
+                &file.source,
             );
             for target in targets {
                 for registry in registry_returns.get(&target).into_iter().flatten() {
@@ -1655,7 +1846,9 @@ fn augment_dynamic_edges(
                 .get(&function.id)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            if !call_targets(call, base).is_empty() || site_claimed(call, base) {
+            if !call_targets(call, base, graph, &file.source).is_empty()
+                || site_claimed(call, base)
+            {
                 return;
             }
             if callee.kind() != "attribute" {
@@ -1674,6 +1867,20 @@ fn augment_dynamic_edges(
             else {
                 return;
             };
+            let at_site = refusals
+                .range(
+                    (function.file, callee.start_byte() as u32)
+                        ..(function.file, callee.end_byte() as u32),
+                )
+                .flat_map(|(_, records)| records.iter().copied());
+            if !name_fanout_allowed(
+                callee,
+                method.unwrap_or_default(),
+                at_site,
+                &file.source,
+            ) {
+                return;
+            }
             if candidates.len() > MAX_DYNAMIC_TARGETS {
                 engine::note(engine::Cap::DynamicTargets);
             } else {
@@ -1722,6 +1929,37 @@ fn augment_dynamic_edges(
         inferred_registry_edges: registry_additions.len(),
         inferred_method_edges: method_additions.len(),
         inferred_dispatch_edges,
+    }
+}
+
+/// Whether a method call cgg left without an edge may fan out to every
+/// in-tree method of its name: only when cgg could not tell the receiver's
+/// type. That is a site refused for the fan-out cap or as ambiguous, or one
+/// whose untyped receiver (the hint is the receiver as written) met a
+/// name-only screen. A site with no record cgg filed as an external or
+/// standard-library call, and a refusal through a typed receiver (the hint
+/// names the type propagation gave it: `form` read as `Form`) or a module
+/// says the method is not one of the tree's; either keeps the unknown-call
+/// policy instead.
+fn name_fanout_allowed<'g>(
+    callee: Node<'_>,
+    method: &str,
+    mut refusals: impl Iterator<Item = &'g AuditUnresolvedCall>,
+    source: &[u8],
+) -> bool {
+    let Some(record) = refusals.find(|record| record.name == method) else {
+        return false;
+    };
+    match &record.reason {
+        UnresolvedReason::FanoutCapExceeded { .. }
+        | UnresolvedReason::AmbiguousInFile => true,
+        UnresolvedReason::CandidatesInOtherFiles { .. } => callee
+            .child_by_field_name("object")
+            .and_then(|receiver| receiver.utf8_text(source).ok())
+            .is_some_and(|written| {
+                written.replace(char::is_whitespace, "") == record.receiver_hint
+            }),
+        _ => false,
     }
 }
 

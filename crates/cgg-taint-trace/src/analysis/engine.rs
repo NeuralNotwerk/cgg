@@ -28,8 +28,8 @@ use super::{
     MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port, SanitizerSelector, Selector,
     TaintFinding, TaintModel, TaintStep, access_key, access_root_and_suffix,
     call_targets, exact_node, first_named, flow::Kind as FlowKind, javascript,
-    param_specs, reference_targets, response_targets, signature_specs, site_claimed,
-    site_silent,
+    param_specs, receivers, reference_targets, response_targets, signature_specs,
+    site_claimed, site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -360,7 +360,7 @@ struct RuleSpec {
     #[serde(default)]
     provenance: Option<String>,
     #[serde(default)]
-    sources: Vec<String>,
+    sources: Vec<SourceSpec>,
     #[serde(default)]
     sinks: Vec<String>,
     #[serde(default)]
@@ -369,6 +369,31 @@ struct RuleSpec {
     transforms: Vec<String>,
     #[serde(default)]
     partner: Option<PartnerSpec>,
+}
+
+/// A source: a selector string, or a receiver source defined in place.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SourceSpec {
+    Plain(String),
+    Receiver(ReceiverSourceSpec),
+}
+
+/// `{"receiver": NAME, "bases": [...], "methods": [...], "members": [...],
+/// "calls": [...]}`: request data on the receiver of the methods `methods`
+/// names (every method when empty) of classes whose base chain reaches one
+/// of `bases`, shown as `receiver:NAME`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiverSourceSpec {
+    receiver: String,
+    bases: Vec<String>,
+    #[serde(default)]
+    methods: Vec<String>,
+    #[serde(default)]
+    members: Vec<String>,
+    #[serde(default)]
+    calls: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -455,7 +480,7 @@ impl RuleSet {
             specs.push(RuleSpec {
                 id: "default".into(),
                 provenance: None,
-                sources: sources.to_vec(),
+                sources: sources.iter().cloned().map(SourceSpec::Plain).collect(),
                 sinks: sinks.to_vec(),
                 sanitizers: sanitizers
                     .iter()
@@ -571,14 +596,22 @@ impl RuleSet {
                     spec.id
                 );
             }
-            for raw in &spec.sources {
-                add_use(
-                    &mut set.sources,
-                    &mut source_index,
-                    raw,
-                    true,
-                    (rule, false),
-                )?;
+            for source in &spec.sources {
+                match source {
+                    SourceSpec::Plain(raw) => add_use(
+                        &mut set.sources,
+                        &mut source_index,
+                        raw,
+                        true,
+                        (rule, false),
+                    )?,
+                    SourceSpec::Receiver(receiver) => add_receiver_use(
+                        &mut set.sources,
+                        &mut source_index,
+                        receiver,
+                        (rule, false),
+                    )?,
+                }
             }
             for raw in &spec.sinks {
                 add_use(&mut set.sinks, &mut sink_index, raw, false, (rule, false))?;
@@ -679,6 +712,64 @@ impl RuleSet {
             .iter()
             .any(|sink| sink.selector.matches_callable(name))
     }
+}
+
+/// A receiver source a rules file defines, under `receiver:NAME`. A name
+/// is one definition: a built-in name or a second, different definition is
+/// an error rather than a silent choice.
+fn add_receiver_use(
+    table: &mut Vec<SelectorUse>,
+    index: &mut HashMap<String, usize>,
+    spec: &ReceiverSourceSpec,
+    entry: (u16, bool),
+) -> Result<()> {
+    let name = spec.receiver.trim();
+    let raw = format!("receiver:{name}");
+    if name.is_empty() || super::receivers::builtin(name).is_some() {
+        bail!(
+            "receiver source {raw:?} needs a name of its own (the built-in ones are {})",
+            super::receivers::builtin_names().join(", ")
+        );
+    }
+    let clean = |items: &[String]| -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect()
+    };
+    let receiver = super::receivers::ReceiverSpec {
+        bases: clean(&spec.bases),
+        methods: clean(&spec.methods),
+        members: clean(&spec.members),
+        calls: clean(&spec.calls),
+    };
+    if receiver.bases.is_empty() {
+        bail!("receiver source {raw:?} needs at least one base class");
+    }
+    if receiver.members.is_empty() && receiver.calls.is_empty() {
+        bail!("receiver source {raw:?} needs at least one member or call");
+    }
+    let slot = match index.get(&raw) {
+        Some(slot) => {
+            if table[*slot].selector.receiver.as_deref() != Some(&receiver) {
+                bail!("receiver source {raw:?} is defined twice, differently");
+            }
+            *slot
+        }
+        None => {
+            table.push(SelectorUse {
+                selector: Selector::receiver(&raw, receiver),
+                uses: Vec::new(),
+            });
+            index.insert(raw, table.len() - 1);
+            table.len() - 1
+        }
+    };
+    if !table[slot].uses.contains(&entry) {
+        table[slot].uses.push(entry);
+    }
+    Ok(())
 }
 
 fn add_use(
@@ -925,6 +1016,11 @@ fn drop_covered(labels: &mut Vec<(Label, Witness)>) {
 impl Taint {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Keeps only the labels `keep` accepts.
+    fn retain(&mut self, keep: impl Fn(&Label) -> bool) {
+        self.0.retain(|(label, _)| keep(label));
     }
 
     fn position(&self, label: &Label) -> Result<usize, usize> {
@@ -2428,6 +2524,9 @@ fn is_method(function: &Function) -> bool {
 // Class and module indexes
 // ---------------------------------------------------------------------------
 
+/// Python bases whose constructors keep none of their arguments.
+const STATELESS_BASES: [&str; 4] = ["object", "ABC", "Generic", "Protocol"];
+
 #[derive(Default)]
 struct ClassInfo {
     bases: Vec<String>,
@@ -2533,6 +2632,27 @@ impl Classes {
             }
         }
         out
+    }
+
+    /// Whether some class of `class`'s in-tree chain names a base outside the
+    /// tree (other than the stateless roots, whose constructors keep no
+    /// argument): an inherited member may then live out of the tree.
+    fn leaves_tree(&self, class: &str) -> bool {
+        self.mro(class).into_iter().any(|name| {
+            self.classes[name].bases.iter().any(|base| {
+                !self.classes.contains_key(base.as_str())
+                    && !STATELESS_BASES.contains(&base.as_str())
+            })
+        })
+    }
+
+    /// Whether a value of `kind` may answer any attribute at run time: its
+    /// chain, or for declared evidence a subclass, defines `__getattr__` or
+    /// `__getattribute__`.
+    fn dynamic_attributes(&self, kind: &str) -> bool {
+        ["__getattr__", "__getattribute__"]
+            .iter()
+            .any(|hook| !self.dispatch(kind, hook, false).is_empty())
     }
 
     fn resolve(&self, class: &str, method: &str) -> Option<CallableId> {
@@ -2827,6 +2947,8 @@ struct Engine<'a> {
     global_sinks: Vec<u16>,
     literal_sinks: Vec<u16>,
     param_sources: HashMap<CallableId, Vec<(usize, u16)>>,
+    /// Receiver sources of each handler method they apply to.
+    receiver_seeds: HashMap<CallableId, ReceiverSeeds>,
     return_sinks: HashMap<CallableId, Vec<u16>>,
     reference_cache: RefCell<ReferenceCache>,
     interner: RefCell<Interner>,
@@ -2844,6 +2966,15 @@ struct Engine<'a> {
     temp: Cell<u32>,
     /// Whether an `async def` returns a coroutine (it has no `yield`).
     coroutines: RefCell<HashMap<CallableId, Option<Deferred>>>,
+}
+
+/// What receiver sources put on one method's receiver: request data in
+/// `self.<member>` on entry, and returned by `self.<call>(…)`, each with
+/// its source selector.
+#[derive(Default)]
+struct ReceiverSeeds {
+    members: Vec<(String, u16)>,
+    calls: Vec<(String, u16)>,
 }
 
 pub(super) struct Outcome {
@@ -2943,6 +3074,70 @@ pub(super) fn run(
 /// `_`-private segment in its qualified name (`pkg._impl.load`,
 /// `Loader._read`; dunders such as `__init__` are public). What a
 /// `public:` source selector matches.
+/// The methods each receiver source applies to: Python methods named by
+/// its `methods` patterns whose class reaches one of its `bases`.
+fn receiver_seeds(
+    graph: &Graph,
+    files: &HashMap<FileId, ParsedFile>,
+    functions: &HashMap<CallableId, Function>,
+    rules: &RuleSet,
+    selectors: &[u16],
+) -> HashMap<CallableId, ReceiverSeeds> {
+    let mut out: HashMap<CallableId, ReceiverSeeds> = HashMap::new();
+    if selectors.is_empty() {
+        return out;
+    }
+    let mut bases = receivers::ClassBases::default();
+    let mut file_ids: Vec<&FileId> = files.keys().collect();
+    file_ids.sort_unstable();
+    for id in file_ids {
+        let file = &files[id];
+        if file.language != AnalysisLanguage::Python {
+            continue;
+        }
+        bases.add_file(*id, &file.path, file.tree.root_node(), &file.source);
+    }
+    // Whether a class, as a file names it, reaches a selector's bases: the
+    // same for every method of the class.
+    let mut reaches: HashMap<(FileId, &str, u16), bool> = HashMap::new();
+    for function in functions.values() {
+        let Some(class) = &function.class else {
+            continue;
+        };
+        if files.get(&function.file).map(|file| file.language)
+            != Some(AnalysisLanguage::Python)
+            || !is_method(function)
+        {
+            continue;
+        }
+        let name = &graph.callables[&function.id].simple_name;
+        for &index in selectors {
+            let Some(spec) = &rules.sources[usize::from(index)].selector.receiver else {
+                continue;
+            };
+            if !(spec.methods.is_empty()
+                || spec
+                    .methods
+                    .iter()
+                    .any(|pattern| receivers::name_matches(pattern, name)))
+                || !*reaches
+                    .entry((function.file, class.as_ref(), index))
+                    .or_insert_with(|| bases.reaches(function.file, class, &spec.bases))
+            {
+                continue;
+            }
+            let seeds = out.entry(function.id).or_default();
+            seeds
+                .members
+                .extend(spec.members.iter().map(|member| (member.clone(), index)));
+            seeds
+                .calls
+                .extend(spec.calls.iter().map(|call| (call.clone(), index)));
+        }
+    }
+    out
+}
+
 fn is_public_api(graph: &Graph, function: &Function) -> bool {
     let node = &graph.callables[&function.id];
     function.parent.is_none()
@@ -2996,9 +3191,12 @@ impl<'a> Engine<'a> {
         let mut call_sources = Vec::new();
         let mut global_sources = Vec::new();
         let mut literal_sources = Vec::new();
+        let mut receiver_sources = Vec::new();
         for (index, source) in rules.sources.iter().enumerate() {
             let index = index as u16;
-            if source.selector.global {
+            if source.selector.receiver.is_some() {
+                receiver_sources.push(index);
+            } else if source.selector.global {
                 global_sources.push(index);
             } else if source.selector.literal {
                 literal_sources.push(index);
@@ -3068,12 +3266,15 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        let receiver_seeds =
+            receiver_seeds(graph, files, functions, rules, &receiver_sources);
         Self {
             graph,
             files,
             functions,
             edges,
             rules,
+            receiver_seeds,
             classes: Classes::build(graph, files, functions),
             modules,
             by_start,
@@ -3385,11 +3586,12 @@ impl<'a> Engine<'a> {
                 }
             }
             let name = &self.graph.callables[&function.id].qualified_name;
-            if self
-                .rules
-                .sources
-                .iter()
-                .any(|use_| use_.selector.matches_callable(name))
+            if self.receiver_seeds.contains_key(&function.id)
+                || self
+                    .rules
+                    .sources
+                    .iter()
+                    .any(|use_| use_.selector.matches_callable(name))
             {
                 source[left] = true;
             }
@@ -3455,7 +3657,7 @@ impl<'a> Engine<'a> {
                             }
                             targets
                         } else {
-                            call_targets(candidate, edges)
+                            call_targets(candidate, edges, self.graph, &file.source)
                         };
                         for target in &targets {
                             names.push(self.qualified(*target).to_string());
@@ -3724,6 +3926,14 @@ fn scan_unit(
 // Frames: abstract interpretation of one function body
 // ---------------------------------------------------------------------------
 
+/// A literal tuple or list evaluated element by element for a destructuring
+/// target of the same shape: the whole value, and each element's own
+/// (empty for an element bound whole).
+struct Destructured {
+    value: Value,
+    parts: Vec<Destructured>,
+}
+
 #[derive(Clone)]
 enum Bind {
     Plain,
@@ -3985,6 +4195,32 @@ impl<'e, 'a> Frame<'e, 'a> {
                 slot.types = vec![Rc::from(kind)];
             }
             self.env.insert(spec.name.clone(), slot);
+        }
+        if let Some(seeds) = self.e.receiver_seeds.get(&function.id)
+            && let Some(receiver) = function.specs.first()
+        {
+            for (member, source) in &seeds.members {
+                let key = format!("{}.{member}", receiver.name);
+                let step = self.step(
+                    line,
+                    format!(
+                        "receiver source {} ({key})",
+                        self.e.rules.sources[usize::from(*source)].selector.raw
+                    ),
+                );
+                let slot = self.env.entry(key).or_default();
+                for (rule, partner) in &self.e.rules.sources[usize::from(*source)].uses {
+                    slot.taint.insert(
+                        Label::Real {
+                            rule: *rule,
+                            source: *source,
+                            state: 0,
+                            partner: *partner,
+                        },
+                        witness_step(&None, &step),
+                    );
+                }
+            }
         }
         self.seed_defaults(function, &vec![false; function.specs.len()]);
     }
@@ -4524,7 +4760,23 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.global_sink(&key, &value, line);
         }
         if self.is_module_global(&root, suffix.is_empty()) {
-            self.e.write_global(self.file_id, &key, &value);
+            if self.module_level
+                && value
+                    .callables
+                    .iter()
+                    .any(|callee| callee.captured.is_some())
+            {
+                // A module-level lambda reads module names as globals when it
+                // runs, not from a snapshot of the module body: published
+                // without one, it is callable from every function.
+                let mut published = value.clone();
+                for callee in &mut published.callables {
+                    callee.captured = None;
+                }
+                self.e.write_global(self.file_id, &key, &published);
+            } else {
+                self.e.write_global(self.file_id, &key, &value);
+            }
         }
         if self.owner
             && (!suffix.is_empty() || !strong)
@@ -5073,6 +5325,15 @@ impl<'e, 'a> Frame<'e, 'a> {
         let Some(right) = self.assignment_right(node) else {
             return Value::default();
         };
+        if let Some(left) = self.assignment_left(node)
+            && let Some(parts) = self.eval_destructured(left, right)
+        {
+            // Every element is evaluated before any target is bound, as
+            // Python does (`a, b = b, a`).
+            let value = parts.value.clone();
+            self.bind_destructured(left, parts, line);
+            return value;
+        }
         let mut value = if self.lower(right) == FlowKind::Assign {
             self.assign(right)
         } else {
@@ -5090,6 +5351,100 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         value
+    }
+
+    /// A Python tuple or list target assigned a literal tuple or list of
+    /// the same shape, evaluated element by element (nested shapes too).
+    /// `None` when the shapes differ or either side holds a `*splat`: the
+    /// assignment then projects the whole value as before. Each element
+    /// keeps its own callables and classes, which a sequence value's
+    /// per-index taint fields do not carry, so `name, fetch = "x", lambda
+    /// u: get(u)` binds `fetch` to the lambda.
+    fn eval_destructured(
+        &mut self,
+        left: Node<'a>,
+        right: Node<'a>,
+    ) -> Option<Destructured> {
+        if self.file.language != AnalysisLanguage::Python {
+            return None;
+        }
+        let targets = self.sequence_items(left)?;
+        let right = self.unparenthesized(right);
+        if !matches!(self.lower(right), FlowKind::Tuple | FlowKind::List) {
+            return None;
+        }
+        let values = children(right);
+        if values.len() != targets.len()
+            || values
+                .iter()
+                .any(|value| self.lower(*value) == FlowKind::Spread)
+        {
+            return None;
+        }
+        let tag = if self.lower(right) == FlowKind::List {
+            "list"
+        } else {
+            "tuple"
+        };
+        let mut value = Value::default();
+        value.add_type(Rc::from(tag));
+        let mut parts = Vec::with_capacity(values.len());
+        for (position, (target, element)) in targets.into_iter().zip(values).enumerate() {
+            let part = match self.eval_destructured(target, element) {
+                Some(part) => part,
+                None => Destructured {
+                    value: self.eval(element),
+                    parts: Vec::new(),
+                },
+            };
+            let field = indexed_field(position);
+            value.field_mut(&field).union(&part.value.taint);
+            for (sub, taint) in &part.value.fields {
+                value
+                    .field_mut(&bound_path(&format!("x{field}{sub}"))[1..])
+                    .union(taint);
+            }
+            parts.push(part);
+        }
+        Some(Destructured { value, parts })
+    }
+
+    /// Binds what `eval_destructured` evaluated, target by target.
+    fn bind_destructured(&mut self, left: Node<'a>, parts: Destructured, line: u32) {
+        if parts.parts.is_empty() {
+            self.bind(left, parts.value, line);
+            return;
+        }
+        let Some(targets) = self.sequence_items(left) else {
+            return;
+        };
+        for (target, part) in targets.into_iter().zip(parts.parts) {
+            self.bind_destructured(target, part, line);
+        }
+    }
+
+    /// The targets of a tuple or list pattern with no `*rest`, through
+    /// parentheses; `None` for any other target.
+    fn sequence_items(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
+        let node = self.unparenthesized(node);
+        if !matches!(self.lower(node), FlowKind::Tuple | FlowKind::List) {
+            return None;
+        }
+        let items = children(node);
+        (!items.is_empty()
+            && items
+                .iter()
+                .all(|item| self.lower(*item) != FlowKind::Spread))
+        .then_some(items)
+    }
+
+    fn unparenthesized(&self, mut node: Node<'a>) -> Node<'a> {
+        while node.kind() == "parenthesized_expression"
+            && let Some(inner) = first_named(node)
+        {
+            node = inner;
+        }
+        node
     }
 
     fn exec_augmented(&mut self, node: Node<'a>) {
@@ -6963,6 +7318,78 @@ impl<'e, 'a> Frame<'e, 'a> {
         }
     }
 
+    /// `super().__init__(…)` (or `Base.__init__(self, …)` naming an
+    /// out-of-tree base) that no in-tree class answers, in a class whose base
+    /// chain leaves the tree: the out-of-tree constructor may store any
+    /// argument on the object, as a direct construction of an out-of-tree
+    /// class (or of an in-tree class with no `__init__`) yields an object
+    /// carrying its arguments.
+    fn external_base_constructor(
+        &mut self,
+        is_super: bool,
+        receiver_node: Option<Node<'a>>,
+        args: &CallArgs,
+        line: u32,
+    ) {
+        let Some(class) = self.class.clone() else {
+            return;
+        };
+        if !self.e.classes.leaves_tree(&class) {
+            return;
+        }
+        let (key, skip) = if is_super {
+            let Some(key) = args
+                .receiver
+                .as_ref()
+                .and_then(|receiver| receiver.key.clone())
+            else {
+                return;
+            };
+            (key, 0)
+        } else {
+            // `Base.__init__(self, …)`: `Base` written as an out-of-tree base
+            // of the chain, the receiver passed first.
+            let Some(base) = receiver_node.map(|node| self.text(node)) else {
+                return;
+            };
+            let base = base.rsplit('.').next().unwrap_or(base);
+            let names_base = self.e.classes.mro(&class).into_iter().any(|name| {
+                self.e.classes.classes[name]
+                    .bases
+                    .iter()
+                    .any(|written| written == base)
+            });
+            let Some(function) = self.current_function() else {
+                return;
+            };
+            let receiver = function.specs.first().map(|spec| spec.name.as_str());
+            if !names_base
+                || self.e.classes.contains(base)
+                || !is_method(function)
+                || args.positional.first().and_then(|arg| arg.key.as_deref()) != receiver
+            {
+                return;
+            }
+            (receiver.unwrap_or_default().to_string(), 1)
+        };
+        let mut stored = Taint::default();
+        for arg in args
+            .positional
+            .iter()
+            .skip(skip)
+            .chain(args.keywords.iter().map(|(_, arg)| arg))
+            .chain(&args.dsplat)
+        {
+            stored.union(&arg.value.all());
+        }
+        if stored.is_empty() {
+            return;
+        }
+        let step = self.step(line, "stored by out-of-tree base constructor".into());
+        let value = Value::from_taint(stored).with_step(&step);
+        self.bind_key(&key, value, line, false);
+    }
+
     fn super_receiver(&self) -> Option<ArgVal> {
         let function = self.current_function()?;
         let name = &function.specs.first()?.name;
@@ -7015,7 +7442,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         let mut args = self.eval_args(call);
         args.receiver = receiver;
         let mut graph_targets: Vec<CallableId> = if self.function.is_some() {
-            call_targets(call, self.edges)
+            call_targets(call, self.edges, self.e.graph, &self.file.source)
         } else {
             self.e.resolve_reference(self.file_id, &written).to_vec()
         };
@@ -7182,7 +7609,36 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else if plans.is_empty() && modeled {
             Value::default()
         } else if plans.is_empty() {
-            self.unknown_call(&written, method, &args, &callee_value, line, &mut entries)
+            if method == Some("__init__") {
+                self.external_base_constructor(is_super, receiver_node, &args, line);
+            }
+            if self.seeded_receiver(receiver_node) {
+                // An unknown method of the handler itself (`self.render()`,
+                // `self.get_current_user()`) does not return the request
+                // data its receiver sources put on it; only the calls the
+                // source names do.
+                let mut args = args.clone();
+                if let Some(receiver) = args.receiver.as_mut() {
+                    self.drop_receiver_sources(&mut receiver.value);
+                }
+                self.unknown_call(
+                    &written,
+                    method,
+                    &args,
+                    &callee_value,
+                    line,
+                    &mut entries,
+                )
+            } else {
+                self.unknown_call(
+                    &written,
+                    method,
+                    &args,
+                    &callee_value,
+                    line,
+                    &mut entries,
+                )
+            }
         } else {
             let mut result = Value::default();
             let ambiguous = plans.len() > 1;
@@ -7210,6 +7666,34 @@ impl<'e, 'a> Frame<'e, 'a> {
             self.apply_tito_models(&names, &args, &plans, &mut result, line);
         }
 
+        if let (Some(method), Some(receiver)) = (method, receiver_node)
+            && receiver.kind() == "identifier"
+            && self.is_self_name(self.text(receiver))
+            && let Some(seeds) =
+                self.function.and_then(|id| self.e.receiver_seeds.get(&id))
+        {
+            for (call, index) in &seeds.calls {
+                if call != method {
+                    continue;
+                }
+                let selector = &self.e.rules.sources[usize::from(*index)];
+                let step = self.step(
+                    line,
+                    format!("receiver source {} ({written})", selector.selector.raw),
+                );
+                for (rule, partner) in &selector.uses {
+                    result.taint.insert(
+                        Label::Real {
+                            rule: *rule,
+                            source: *index,
+                            state: 0,
+                            partner: *partner,
+                        },
+                        witness_step(&None, &step),
+                    );
+                }
+            }
+        }
         for &index in &self.e.call_sources {
             let selector = &self.e.rules.sources[usize::from(index)];
             if selector.selector.port != Port::Return
@@ -7460,6 +7944,24 @@ impl<'e, 'a> Frame<'e, 'a> {
                     });
                     targets.extend(typed);
                 }
+            } else if !receiver_types_widened
+                && !receiver_types.is_empty()
+                && receiver_types.iter().all(|kind| {
+                    !is_class_object(kind)
+                        && self.e.classes.contains(kind)
+                        && !self.e.classes.dynamic_attributes(kind)
+                })
+            {
+                // Complete class evidence that no in-tree class answers: the
+                // method is inherited from outside the tree (`Article(Model)`
+                // calling `save`). A same-named method of another class is
+                // not this call's; the unknown-call policy applies instead.
+                targets.retain(|target| {
+                    self.e
+                        .functions
+                        .get(target)
+                        .is_none_or(|function| function.class.is_none())
+                });
             } else if receiver_is_class {
                 if targets.is_empty()
                     && let Some(id) = receiver_node
@@ -8795,6 +9297,34 @@ impl<'e, 'a> Frame<'e, 'a> {
             key: None,
             index: arg.index.clone(),
         }
+    }
+
+    /// Whether `receiver` is the bare receiver of a method receiver
+    /// sources apply to.
+    fn seeded_receiver(&self, receiver: Option<Node<'a>>) -> bool {
+        receiver.is_some_and(|receiver| {
+            receiver.kind() == "identifier"
+                && self.is_self_name(self.text(receiver))
+                && self
+                    .function
+                    .is_some_and(|id| self.e.receiver_seeds.contains_key(&id))
+        })
+    }
+
+    /// `value` without the labels of receiver sources.
+    fn drop_receiver_sources(&self, value: &mut Value) {
+        let sources = &self.e.rules.sources;
+        let keep = |label: &Label| match label {
+            Label::Real { source, .. } => {
+                sources[usize::from(*source)].selector.receiver.is_none()
+            }
+            _ => true,
+        };
+        value.taint.retain(keep);
+        for (_, taint) in &mut value.fields {
+            taint.retain(keep);
+        }
+        value.fields.retain(|(_, taint)| !taint.is_empty());
     }
 
     fn unknown_call(
