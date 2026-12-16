@@ -1401,16 +1401,28 @@ fn signature_specs(callable: &cgg_core::graph::CallableNode) -> Vec<ParamSpec> {
         .collect()
 }
 
-fn call_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
+fn call_targets(
+    call: Node<'_>,
+    edges: &[EdgeEntry],
+    graph: &Graph,
+    source: &[u8],
+) -> Vec<CallableId> {
     let callee_span = call
         .child_by_field_name("function")
         .map(|node| node.start_byte()..node.end_byte())
         .unwrap_or_else(|| call.start_byte()..call.end_byte());
     let call_span = call.start_byte()..call.end_byte();
+    let mut chain = None;
     let mut out = Vec::new();
     for edge in edges.iter().filter(|edge| {
         edge_matches(edge.role, edge.site, callee_span.clone(), call_span.clone())
     }) {
+        if edge.site as usize == call.start_byte() {
+            let chain = chain.get_or_insert_with(|| same_start_chain(call));
+            if !owns_shared_site(call, chain, graph.callables.get(&edge.dst), source) {
+                continue;
+            }
+        }
         if !out.contains(&edge.dst) {
             out.push(edge.dst);
         }
@@ -1420,6 +1432,126 @@ fn call_targets(call: Node<'_>, edges: &[EdgeEntry]) -> Vec<CallableId> {
     // recursive internal call. If cgg did not resolve an edge at this exact
     // callee span, the evaluator applies its conservative external TITO rule.
     out
+}
+
+const CALL_KINDS: [&str; 2] = ["call", "call_expression"];
+const MEMBER_KINDS: [&str; 2] = ["attribute", "member_expression"];
+
+/// The calls starting where `call` starts that hold it through their
+/// callee, or that it holds through its own: `View(1)` and
+/// `View(1).run(…)`, `a.b()` and `a.b().c()`. cgg records a call's site at
+/// the start of its expression, so every call of such a chain has one site
+/// byte. `call` comes first.
+fn same_start_chain(call: Node<'_>) -> Vec<Node<'_>> {
+    let start = call.start_byte();
+    let mut chain = vec![call];
+    // Down: the callee, or the object it is a member of, is a call.
+    let mut current = call;
+    while let Some(function) = current.child_by_field_name("function") {
+        let inner = if CALL_KINDS.contains(&function.kind()) {
+            Some(function)
+        } else if MEMBER_KINDS.contains(&function.kind()) {
+            function
+                .child_by_field_name("object")
+                .filter(|object| CALL_KINDS.contains(&object.kind()))
+        } else {
+            None
+        };
+        match inner {
+            Some(inner) if inner.start_byte() == start => {
+                chain.push(inner);
+                current = inner;
+            }
+            _ => break,
+        }
+    }
+    // Up: a call whose callee is this call, or a member of it.
+    let mut current = call;
+    while let Some(parent) = current.parent() {
+        let callee = if MEMBER_KINDS.contains(&parent.kind())
+            && parent
+                .child_by_field_name("object")
+                .is_some_and(|object| object.id() == current.id())
+        {
+            parent
+        } else {
+            current
+        };
+        let holder = if callee.id() == current.id() {
+            Some(parent)
+        } else {
+            parent.parent()
+        };
+        let Some(holder) = holder.filter(|holder| {
+            CALL_KINDS.contains(&holder.kind())
+                && holder.start_byte() == start
+                && holder
+                    .child_by_field_name("function")
+                    .is_some_and(|function| function.id() == callee.id())
+        }) else {
+            break;
+        };
+        chain.push(holder);
+        current = holder;
+    }
+    chain
+}
+
+/// The name a call is written under: `f` in `f(…)`, `m` in `x.m(…)`.
+fn written_call_name<'s>(call: Node<'_>, source: &'s [u8]) -> Option<&'s str> {
+    let function = call.child_by_field_name("function")?;
+    let name = match function.kind() {
+        "identifier" => function,
+        "attribute" => function.child_by_field_name("attribute")?,
+        "member_expression" => function.child_by_field_name("property")?,
+        _ => return None,
+    };
+    name.utf8_text(source).ok()
+}
+
+/// Whether `call` is written under `callee`'s name, or under its class's
+/// for a constructor (`View(…)` for `View.__init__`).
+fn names_callee(call: Node<'_>, source: &[u8], callee: &CallableNode) -> bool {
+    let Some(written) = written_call_name(call, source) else {
+        return false;
+    };
+    if callee.simple_name == written {
+        return true;
+    }
+    matches!(
+        callee.simple_name.as_str(),
+        "__init__" | "__new__" | "constructor"
+    ) && callee
+        .qualified_name
+        .strip_suffix(callee.simple_name.as_str())
+        .and_then(|owner| owner.strip_suffix('.'))
+        .and_then(|owner| owner.rsplit('.').next())
+        == Some(written)
+}
+
+/// Whether an edge at the shared site byte of `chain` is `call`'s: it
+/// belongs to the one call of the chain written under the callee's name.
+/// When no call of the chain, or several, is so named, every call whose
+/// callee holds the site keeps it, as before chains were told apart.
+fn owns_shared_site(
+    call: Node<'_>,
+    chain: &[Node<'_>],
+    callee: Option<&CallableNode>,
+    source: &[u8],
+) -> bool {
+    let Some(callee) = callee else {
+        return true;
+    };
+    if chain.len() < 2 {
+        return true;
+    }
+    let mut named = chain
+        .iter()
+        .filter(|candidate| names_callee(**candidate, source, callee));
+    match (named.next(), named.next()) {
+        (Some(only), None) => only.id() == call.id(),
+        _ => true,
+    }
 }
 /// The handlers a request/response channel edge at this call's callee
 /// reaches: their return is the call's response.
@@ -1661,6 +1793,8 @@ fn augment_dynamic_edges(
                     .get(&function.id)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]),
+                graph,
+                &file.source,
             );
             for target in targets {
                 for registry in registry_returns.get(&target).into_iter().flatten() {
@@ -1712,7 +1846,9 @@ fn augment_dynamic_edges(
                 .get(&function.id)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            if !call_targets(call, base).is_empty() || site_claimed(call, base) {
+            if !call_targets(call, base, graph, &file.source).is_empty()
+                || site_claimed(call, base)
+            {
                 return;
             }
             if callee.kind() != "attribute" {

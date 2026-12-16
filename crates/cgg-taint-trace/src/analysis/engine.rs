@@ -3657,7 +3657,7 @@ impl<'a> Engine<'a> {
                             }
                             targets
                         } else {
-                            call_targets(candidate, edges)
+                            call_targets(candidate, edges, self.graph, &file.source)
                         };
                         for target in &targets {
                             names.push(self.qualified(*target).to_string());
@@ -7442,7 +7442,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         let mut args = self.eval_args(call);
         args.receiver = receiver;
         let mut graph_targets: Vec<CallableId> = if self.function.is_some() {
-            call_targets(call, self.edges)
+            call_targets(call, self.edges, self.e.graph, &self.file.source)
         } else {
             self.e.resolve_reference(self.file_id, &written).to_vec()
         };

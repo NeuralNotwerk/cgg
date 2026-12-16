@@ -3084,6 +3084,70 @@ fn a_constructor_forwarding_to_an_external_base_keeps_the_taint() {
     );
 }
 
+/// cgg records every call of a chain such as `Box(1).run()` at the byte
+/// the chain starts, so the constructor call and the method call share one
+/// site. Each edge there belongs to the call written under its callee's
+/// name: the constructor's value never holds what `run` returns.
+#[test]
+fn calls_of_a_chain_sharing_a_site_keep_their_own_edges() {
+    let report = analyze_fixture(
+        &format!(
+            "{EXTERNAL_FORM}\
+             class Box:\n\
+             \x20   def __init__(self, root):\n\
+             \x20       self.root = root\n\n\
+             \x20   def run(self):\n\
+             \x20       sink(self.root)\n\
+             \x20       return Box(source())\n\n\
+             class Resp(forms.Form):\n\
+             \x20   def __init__(self, data):\n\
+             \x20       super().__init__(data)\n\n\
+             class View:\n\
+             \x20   def __init__(self, root):\n\
+             \x20       self.root = root\n\n\
+             \x20   def run(self):\n\
+             \x20       sink(self.root)\n\
+             \x20       return Resp(source())\n\n\
+             class Cmd:\n\
+             \x20   def __init__(self, x):\n\
+             \x20       self.x = x\n\n\
+             \x20   def go(self, value):\n\
+             \x20       sink(value)\n\n\
+             def chained():\n    return Box(1).run()\n\n\
+             def chained_external():\n    return View(1).run()\n\n\
+             def twice():\n    return Box(1).run().run()\n\n\
+             def argument():\n    Cmd(1).go(source())\n"
+        ),
+        &[],
+    );
+    assert!(!flagged_in(&report, "chained"), "{report:#?}");
+    assert!(!flagged_in(&report, "chained_external"), "{report:#?}");
+    // The second `run` receives the box the first one built from a source.
+    assert!(flagged_in(&report, "twice"), "{report:#?}");
+    assert!(flagged_in(&report, "argument"), "{report:#?}");
+
+    // JavaScript records a chain's calls at one byte too: the outer call
+    // is `clean`'s, never also `make`'s.
+    let report = analyze_files(
+        &[(
+            "app.js",
+            "function source() { return 'x'; }\n\
+             function sink(v) {}\n\
+             function make() { return source(); }\n\
+             function clean() { return 1; }\n\
+             function chained() { sink(make().clean()); }\n\
+             function direct() { sink(make()); }\n",
+        )],
+        &["source$@return"],
+        &["sink$@#0"],
+    );
+    assert_eq!(
+        flagged(&report),
+        vec![("direct".to_string(), 6)],
+        "{report:#?}"
+    );
+}
+
 #[test]
 fn a_constructor_that_drops_its_argument_or_stays_in_tree_stores_nothing() {
     let report = analyze_fixture(
