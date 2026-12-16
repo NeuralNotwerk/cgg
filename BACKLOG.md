@@ -636,6 +636,17 @@ many known vulnerabilities each one hides from the tracer.
 
 ## Performance
 
+- **The handler-factory pass re-parses minified bundles, serially (0.19.0).**
+  `read_factory_bodies` (`crates/cgg/src/lib.rs`) parses again each file that
+  defines a function called as a registrar argument, one file at a time. In
+  app-kori-ktorclient (three 2.7 MB `mermaid.min.js` copies) the pass
+  (`--profile` span `resolve::handler-factories`) costs 3.4 s and the run goes
+  3.9 → 7.3 s with an identical graph. app-salvo-examples, app-aiproxy-hangfire
+  and app-gochoria-nats are over max(10%, 1 s) for the same reason. Skip files
+  over `MINIFIED_LINE_BYTES` (the factory stays undecided and keeps its by-name
+  reading), read the rest under rayon (the answer is a map), and dedupe
+  `pending` with a set. Check that the full-corpus A/B shows no change outside
+  minified files.
 - **zig-zig and deer-flow near the corpus cap.** zig-zig ran ~38 s and deer-flow
   21–45 s under load against the 60 s `CGG_REPO_TIMEOUT`; at 0.17.0 zig-zig
   still took 44.9 s (default `--jobs`, load average 14.5, 2026-12-08). On

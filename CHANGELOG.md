@@ -261,13 +261,21 @@ members, now bound intra-file), 455 at `low`.
   bindings, Rust `Option` payloads and generic bounds); guesses that were
   `high` go to `medium` (C++ members outside the calling scope, Python
   names found only by name, Rust candidates narrowed by crate scope).
-- **Dead code.** Sixteen findings change, in Rust, C# and Java. Eight
-  Rust findings go from `high` to `medium`, most of them impls of traits
-  declared outside the tree. Six C# and Java findings in test fixtures are
-  now withheld as test code. One Rust method is no longer reported dead.
-  One Rust method goes from `medium` to `high`. That one is a known false
-  positive: `let x = self.m()` takes another function's file-wide `let x`
-  type, and the case is listed in BACKLOG.md.
+- **Dead code.** Reported findings over the corpus go from 1,857,263 to
+  1,848,085, in 162 repositories (`--dead-code`, default options).
+  10,059 are no longer reported (8,311 `medium`, 1,741 `low`, 7 `high`).
+  About two thirds of these (6,625) are in test-named paths, which the new
+  test-support paths (under *Added*) class as test code, withheld unless
+  `--include-tests`. 881 are newly reported (808 `medium`, 73 `low`; Rust
+  405, TypeScript 170, C++ 146, Go 72, Swift 65, …), and 437 change
+  confidence. Among `high` findings, sixteen change, in Rust, C# and
+  Java. Eight Rust findings go from `high` to `medium`, most of them
+  impls of traits declared outside the tree. Six C# and Java findings in
+  test fixtures are now withheld as test code. One Rust method is no
+  longer reported dead. One Rust method goes from `medium` to `high`.
+  That one is a known false positive: `let x = self.m()` takes another
+  function's file-wide `let x` type, and the case is listed in
+  BACKLOG.md.
 - **New in the JSON output.** Entry shape `handler-factory` and resolver
   `framework-entry:handler-factory`; uncertainty `out-of-scope` on C++
   edges. `--externals` reports carry the evidence kinds `harness-global`,
@@ -275,14 +283,62 @@ members, now bound intra-file), 455 at `low`.
   about 369k Java sites that 0.18.1 attributed at `high` by receiver name
   are now `medium`, and about 246k sites that were `unattributed` are
   attributed.
-- **cgg-taint-trace** gains `--source receiver:NAME`; existing invocations
-  report the same flows or fewer false ones.
+- **cgg-taint-trace** gains `--source receiver:NAME`. Existing invocations
+  can report new flows (tuple targets, `__init__` forwarding) and drop
+  false ones (typed receivers, chained calls): over the corpus, findings
+  go from 283 to 279, four added and eight removed (see *Performance*).
 
 ### Performance
 
-(to fill: compare-release.py vs v0.18.1; taint default path 653.0 → 548.1
-s CPU over 208 repos; receiver sources pygpt-llamaindex 43 → 520 s CPU,
-scala-spark timeout)
+Paired corpus comparison against v0.18.1 (`scripts/compare-release.py`,
+`--jobs 1`, all 500 repositories, none excluded by the time budget):
+
+| | v0.18.1 | 0.19.0 | Delta |
+| --- | --- | --- | --- |
+| Total wall time | 549.9 s | 572.7 s | +4.1% |
+| Median per-repo delta | | | +2.3% |
+| Repos faster | | | 145 of 500 |
+| Callables | 5,933,973 | 5,935,365 | +1,392 |
+| Edges | 13,696,110 | 13,668,673 | −27,437 |
+| Entries | 962,476 | 964,309 | +1,833 |
+| Unresolved call sites | 11,739,843 | 11,724,082 | −15,761 |
+
+**Five repositories measured slower than max(10%, 1 s).** Re-timed
+paired, best of three with the order alternated:
+
+| Repository | v0.18.1 | 0.19.0 | Delta |
+| --- | --- | --- | --- |
+| app-kori-ktorclient | 3.9 s | 7.3 s | +89% |
+| app-salvo-examples | 2.5 s | 3.8 s | +52% |
+| app-aiproxy-hangfire | 3.4 s | 4.5 s | +33% |
+| app-gochoria-nats | 8.2 s | 10.6 s | +29% |
+| app-ocamlorg-dream | 10.5 s | 10.4 s | −1% |
+
+app-ocamlorg-dream's +36% in the release run was noise. In the other
+four, the cost is the new handler-factory pass (`--profile` span
+`resolve::handler-factories`, 1.1–3.4 s). The pass parses again, one file
+at a time, each file that defines a function called as a registrar
+argument. In these repositories those files include minified library
+bundles of 0.3–2.7 MB (mermaid, swagger-ui). app-kori-ktorclient's graph
+is identical to 0.18.1's. app-powertools-lambda pays the same cost
+(2.3 → 3.0 s), within the 1 s floor. Skipping minified files in that
+pass, and reading the rest in parallel, is listed in BACKLOG.md.
+
+**cgg-taint-trace, default path** (no receiver sources), measured on the
+taint branch before integration. Over the 208 corpus repositories with
+Python that both builds finished (CPU time, 150 s per repository), total
+CPU went from 653.0 s to 548.1 s (−16%). No repository is slower than
+max(10%, 1 s), and app-django-netbox, which timed out before, finishes in
+34.8 s. Findings go from 283 to 279.
+
+**Receiver sources are opt-in and can be costly.** These numbers were
+measured with `--source receiver:…` on against off, before the chain fix
+under *Fixed*, and were not re-measured after it. Most repositories were
+faster. Repositories with `http.server` or `socketserver` handlers were
+slower: a Kivy application 0.5 → 5.7 s, pdns 3.5 → 5.3 s, dagster
+2.6 → 4.5 s. pygpt-llamaindex went from 43 s to 520 s CPU with no
+findings, and scala-spark from 72.7 s to a timeout. In both, seeds in
+nested callback or socketserver handlers activate a very large slice.
 
 ## [0.18.1] - 2026-12-14
 
