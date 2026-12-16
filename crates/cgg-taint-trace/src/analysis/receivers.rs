@@ -157,8 +157,12 @@ pub(super) struct ClassBases {
     classes: HashMap<String, Vec<(FileId, Vec<String>)>>,
     /// Per file, a name an import binds to the dotted path it denotes.
     imports: HashMap<FileId, HashMap<String, String>>,
-    /// Module name (dotted) to the files declaring it.
-    modules: Vec<(String, FileId)>,
+    /// Each file's dotted module path.
+    modules: HashMap<FileId, String>,
+    /// Every dotted suffix of a module path, on segment boundaries
+    /// (`pkg.sub.mod`, `sub.mod`, `mod`), to the files it names, in file
+    /// order.
+    by_suffix: HashMap<String, Vec<FileId>>,
 }
 
 impl ClassBases {
@@ -169,7 +173,19 @@ impl ClassBases {
         root: Node<'_>,
         source: &[u8],
     ) {
-        self.modules.push((module_path(path), file));
+        let module = module_path(path);
+        let mut suffix = module.as_str();
+        loop {
+            self.by_suffix
+                .entry(suffix.to_string())
+                .or_default()
+                .push(file);
+            match suffix.split_once('.') {
+                Some((_, rest)) => suffix = rest,
+                None => break,
+            }
+        }
+        self.modules.insert(file, module);
         let imports = self.imports.entry(file).or_default();
         collect(root, source, file, &mut self.classes, imports);
     }
@@ -237,12 +253,11 @@ impl ClassBases {
     /// with `module` on a segment boundary (a source root such as `src/`
     /// before the package, or a relative import's trailing part).
     fn declares(&self, file: FileId, module: &str) -> bool {
-        self.modules.iter().any(|(declared, at)| {
-            *at == file
-                && (declared == module
-                    || declared
-                        .strip_suffix(module)
-                        .is_some_and(|head| head.ends_with('.')))
+        self.modules.get(&file).is_some_and(|declared| {
+            declared == module
+                || declared
+                    .strip_suffix(module)
+                    .is_some_and(|head| head.ends_with('.'))
         })
     }
 
@@ -258,10 +273,11 @@ impl ClassBases {
                 break;
             };
             let next = self
-                .modules
-                .iter()
-                .filter(|(_, at)| self.declares(*at, module))
-                .find_map(|(_, at)| self.imports.get(at)?.get(name).cloned());
+                .by_suffix
+                .get(module)
+                .into_iter()
+                .flatten()
+                .find_map(|at| self.imports.get(at)?.get(name).cloned());
             match next {
                 Some(next) if !out.contains(&next) => current = next,
                 _ => break,
@@ -299,6 +315,31 @@ fn module_path(path: &str) -> String {
 }
 
 fn collect(
+    root: Node<'_>,
+    source: &[u8],
+    file: FileId,
+    classes: &mut HashMap<String, Vec<(FileId, Vec<String>)>>,
+    imports: &mut HashMap<String, String>,
+) {
+    // Iterative, so a deeply nested file cannot exhaust the stack.
+    let mut cursor = root.walk();
+    loop {
+        visit(cursor.node(), source, file, classes, imports);
+        if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
+fn visit(
     node: Node<'_>,
     source: &[u8],
     file: FileId,
@@ -377,10 +418,6 @@ fn collect(
             }
         }
         _ => {}
-    }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        collect(child, source, file, classes, imports);
     }
 }
 

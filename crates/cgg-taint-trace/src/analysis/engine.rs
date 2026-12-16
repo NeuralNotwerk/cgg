@@ -3097,6 +3097,9 @@ fn receiver_seeds(
         }
         bases.add_file(*id, &file.path, file.tree.root_node(), &file.source);
     }
+    // Whether a class, as a file names it, reaches a selector's bases: the
+    // same for every method of the class.
+    let mut reaches: HashMap<(FileId, &str, u16), bool> = HashMap::new();
     for function in functions.values() {
         let Some(class) = &function.class else {
             continue;
@@ -3117,7 +3120,9 @@ fn receiver_seeds(
                     .methods
                     .iter()
                     .any(|pattern| receivers::name_matches(pattern, name)))
-                || !bases.reaches(function.file, class, &spec.bases)
+                || !*reaches
+                    .entry((function.file, class.as_ref(), index))
+                    .or_insert_with(|| bases.reaches(function.file, class, &spec.bases))
             {
                 continue;
             }
