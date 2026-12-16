@@ -31,6 +31,9 @@ use cgg_core::{FileFacts, RefRecord};
 
 use crate::heads::{FileHeads, WorkspaceVocab};
 
+mod receivers;
+use receivers::Receivers;
+
 /// A shown site, for the graph: one edge from `caller` (or the file's
 /// top level) to the `(kind, library, symbol)` leaf.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +149,13 @@ struct Bind {
     module_binding: bool,
 }
 
+/// Languages where a file or directory name is a name in scope without
+/// an import (see [`TreeNames::names_in_scope`]).
+const FILE_NAMES_IN_SCOPE: &[&str] = &[
+    "ocaml", "fsharp", "erlang", "elixir", "haskell", "lean", "rust", "ruby", "php",
+    "perl",
+];
+
 /// One classified import, for the inventory.
 #[derive(Clone, Debug)]
 struct ClassifiedImport {
@@ -170,6 +180,13 @@ struct TreeNames {
     paths: Vec<String>,
     /// PHP names, lowercased.
     names_lower: HashSet<String>,
+    /// The PHP namespaces the tree's files declare, lowercased.
+    php_namespaces: HashSet<String>,
+    /// `names` without the file stems and directory names, and without a
+    /// definition's head that is only its own file's path (Python's
+    /// `pkg.mod.f`): what code can name in a language where a file or
+    /// directory name enters scope only through an import.
+    declared: HashMap<String, HashSet<String>>,
     /// `paths` by their last segment.
     by_last: HashMap<String, Vec<String>>,
 }
@@ -192,6 +209,21 @@ impl TreeNames {
                         .insert(head.to_string());
                 }
             }
+            // The file's own path components: a definition head equal to
+            // one is the path, not a name the code declares.
+            let path_parts: HashSet<&str> = f
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .into_iter()
+                .chain(f.path.parent().into_iter().flat_map(|p| {
+                    p.components().filter_map(|c| match c {
+                        std::path::Component::Normal(s) => s.to_str(),
+                        _ => None,
+                    })
+                }))
+                .collect();
+            let mut declared: Vec<String> = Vec::new();
             let mut add = |n: &str| {
                 let n = n.trim();
                 if !n.is_empty() {
@@ -208,6 +240,9 @@ impl TreeNames {
                     .find(|s| !s.is_empty())
                     .unwrap_or("");
                 add(head);
+                if !path_parts.contains(head) {
+                    declared.push(head.to_string());
+                }
             }
             for p in &f.packages {
                 add(p);
@@ -235,6 +270,50 @@ impl TreeNames {
                     add(&imp.path);
                     add(head_segment(&imp.path));
                 }
+                if lang == "php" && imp.kind == "package" {
+                    let ns = imp.path.trim().trim_matches('\\');
+                    if !ns.is_empty() {
+                        t.php_namespaces.insert(ns.to_ascii_lowercase());
+                    }
+                }
+            }
+            {
+                let d = t.declared.entry(lang.to_string()).or_default();
+                for n in declared {
+                    d.insert(n);
+                }
+                for p in &f.packages {
+                    d.insert(p.trim().to_string());
+                    d.insert(head_segment(p).trim().to_string());
+                }
+                for u in &f.external_uses {
+                    if u.kind == ExternalUseKind::Declares {
+                        d.insert(u.module.trim().to_string());
+                    }
+                }
+                for c in &f.classes {
+                    d.insert(
+                        c.class_qn
+                            .rsplit(['.', ':', '\\'])
+                            .next()
+                            .unwrap_or("")
+                            .to_string(),
+                    );
+                }
+                for def in &f.definitions {
+                    for seg in def.qualified_name.split([':', '.', '/', '\\', '#']) {
+                        if seg.starts_with(char::is_uppercase) {
+                            d.insert(seg.split('<').next().unwrap_or(seg).to_string());
+                        }
+                    }
+                }
+                for imp in &f.imports {
+                    if imp.kind == "crate-root" {
+                        d.insert(imp.path.trim().to_string());
+                        d.insert(head_segment(&imp.path).trim().to_string());
+                    }
+                }
+                d.remove("");
             }
             if let Some(stem) = f.path.file_stem().and_then(|s| s.to_str()) {
                 add(stem);
@@ -271,6 +350,43 @@ impl TreeNames {
             .map(|n| n.to_ascii_lowercase())
             .collect();
         t
+    }
+
+    /// Whether `name`, written as the head of a receiver in `lang`, can
+    /// name something of the tree's rather than a variable of that name.
+    /// A file or directory name is in scope by itself only in the
+    /// languages whose modules are their files (OCaml, F#, Erlang,
+    /// Elixir, Haskell, Lean, Rust) or whose class names autoload from
+    /// them (Ruby, PHP, Perl); anywhere else (`hub.ts`, `hub.py`, a `hub`
+    /// directory) it takes an import, which binds the name.
+    fn names_in_scope(&self, lang: &str, name: &str) -> bool {
+        if FILE_NAMES_IN_SCOPE.contains(&lang) {
+            return self.knows(lang, name);
+        }
+        self.declared.get(lang).is_some_and(|s| s.contains(name))
+    }
+
+    /// Whether a PHP name is a namespace the tree declares, or a class or
+    /// function the tree declares directly in one (`App\Repository\X`
+    /// under `namespace App\Repository;` with a class `X`), compared
+    /// ignoring case as PHP does. Only the name's own namespace counts,
+    /// never an ancestor (a tree declaring `namespace Vendor\App;` may
+    /// still use a package's `Vendor\App\Common\f`), and the name must
+    /// be the tree's too: Symfony's PHP config files declare the
+    /// package's own `namespace …\Loader\Configurator;` to call its
+    /// `service()`.
+    fn declares_php_namespace(&self, name: &str) -> bool {
+        if self.php_namespaces.is_empty() {
+            return false;
+        }
+        let n = name.trim().trim_start_matches('\\');
+        self.php_namespaces.contains(&n.to_ascii_lowercase())
+            || n.rsplit_once('\\').is_some_and(|(ns, last)| {
+                // The name as the tree writes it: a class `Service` is
+                // not a function `service`.
+                self.php_namespaces.contains(&ns.to_ascii_lowercase())
+                    && self.names.get("php").is_some_and(|s| s.contains(last))
+            })
     }
 
     fn knows(&self, lang: &str, name: &str) -> bool {
@@ -517,6 +633,10 @@ struct FileCtx<'a> {
     /// Sites whose receiver head is one of `harness` but a local or
     /// parameter binds it there.
     harness_shadowed: HashSet<u32>,
+    /// JS/TS names bound to a module's default export (`import express
+    /// from "express"`): the library's own entry point, read like the
+    /// module itself when a receiver is followed back to a call of it.
+    default_imports: HashSet<String>,
 }
 
 struct Pass {
@@ -602,6 +722,17 @@ impl Pass {
             || m.starts_with("//")
             || m.starts_with(':') && lang == "starlark"
         {
+            return Class::Internal;
+        }
+        // A package of a module the tree's `go.mod` declares, though its
+        // first element has no dot (`module mayfly-go`), as Go's
+        // standard-library rule would read it.
+        if lang == "go" && self.vocab.go_in_module(m) {
+            return Class::Internal;
+        }
+        // A PHP namespace some file of the tree declares, or a name in
+        // one (`App\Repository\WatchlistRepository`).
+        if lang == "php" && self.tree.declares_php_namespace(m) {
             return Class::Internal;
         }
         // C#: `Microsoft` is a standard-library receiver (`csharp.txt`),
@@ -752,6 +883,7 @@ impl Pass {
             wildcards: BTreeSet::new(),
             imports: Vec::new(),
             c_headers: Vec::new(),
+            default_imports: HashSet::new(),
             refs: facts
                 .references
                 .iter()
@@ -905,6 +1037,13 @@ impl Pass {
                     }
                     // `from m import a as b`: the bound name is the last word.
                     for item in alias.split(',') {
+                        if let Some((a, b)) = item.split_once(" as ")
+                            && a.trim() == "default"
+                            && matches!(lang, "javascript" | "typescript")
+                            && class != Class::Internal
+                        {
+                            ctx.default_imports.insert(b.trim().to_string());
+                        }
                         if let Some((_, b)) = item.split_once(" as ") {
                             bind(
                                 &mut ctx,
@@ -1142,6 +1281,22 @@ impl Pass {
                                     class,
                                     true,
                                 );
+                                // The package name the resolver reads: a
+                                // major-version suffix or a `go-` prefix is
+                                // not part of it (`…/go-redis/v9` binds
+                                // `redis`).
+                                let pkg = crate::heads::go_package_name(&module);
+                                if pkg != last {
+                                    bind(
+                                        &mut ctx,
+                                        &mut scoped_names,
+                                        scoped,
+                                        &pkg.replace('-', "_"),
+                                        &module,
+                                        class,
+                                        true,
+                                    );
+                                }
                             } else {
                                 bind(
                                     &mut ctx,
@@ -1325,9 +1480,17 @@ impl Pass {
         ctx: &FileCtx,
         c: &AuditUnresolvedCall,
         bucket_stdlib: bool,
+        recv: Option<&Receivers>,
     ) -> Attributed {
         let lang = ctx.lang;
         let r = ctx.refs.get(&(c.site_byte, c.name.as_str())).copied();
+        // Type propagation replaced the receiver the source wrote with a
+        // type it inferred (`self._c` → `AsyncClient`): what the import
+        // binds is then the type's library, not a path the call writes.
+        let rewritten = recv.is_some_and(|rv| rv.as_written(c, r).is_some())
+            || r.is_some_and(|r| {
+                !c.receiver_hint.is_empty() && r.receiver_hint != c.receiver_hint
+            });
         let (qual, name): (String, String) = if !c.receiver_hint.is_empty() {
             (c.receiver_hint.clone(), c.name.clone())
         } else if matches!(lang, "r" | "julia") && !c.name.contains("::") {
@@ -1436,6 +1599,20 @@ impl Pass {
                 ExternalEvidence::HarnessGlobal,
             ));
         }
+        // A receiver type propagation rewrote is first followed as the
+        // source wrote it: what it holds (a construction, a call's
+        // result, a declared type) names the value better than the type
+        // inferred for it.
+        let mut followed: Option<Vec<String>> = None;
+        if found.is_none()
+            && rewritten
+            && !qual.is_empty()
+            && let Some(rv) = recv
+            && let Some(o) = rv.site_origin(ctx, c, r, &qual)
+        {
+            followed = Some(o.path);
+            found = Some((o.kind, o.library, o.module, o.evidence));
+        }
         if found.is_none() && !qual.is_empty() && !head.is_empty() {
             if let Some(b) = ctx.binds.get(&head)
                 && b.class != Class::Internal
@@ -1447,12 +1624,26 @@ impl Pass {
                 let type_head = head.starts_with(char::is_uppercase);
                 if chain && !b.module_binding && !type_head {
                     // fall through to the rungs below
+                } else if chain
+                    && receivers::follows(lang)
+                    && receivers::chain_leaves_library(
+                        lang,
+                        &qual,
+                        &name,
+                        b.module_binding,
+                    )
+                {
+                    // The chain reached a value that is no longer the
+                    // library's (`h.digest("hex").padStart(8)`): the
+                    // rungs below judge it as written.
                 } else {
                     let ev = if chain {
                         ExternalEvidence::ChainHead
-                    } else if r.is_some_and(|r| {
-                        r.typed_receiver || r.weak_receiver_type || r.retyped_receiver
-                    }) {
+                    } else if rewritten
+                        || r.is_some_and(|r| {
+                            r.typed_receiver || r.weak_receiver_type || r.retyped_receiver
+                        })
+                    {
                         ExternalEvidence::TypedReceiver
                     } else {
                         ExternalEvidence::QualifiedImport
@@ -1507,11 +1698,18 @@ impl Pass {
                 if path_written {
                     let class = self.classify(lang, "import", &qual);
                     if class != Class::Internal {
+                        // A path type propagation wrote in place of the
+                        // receiver is a type it inferred.
+                        let ev = if rewritten {
+                            ExternalEvidence::TypedReceiver
+                        } else {
+                            ExternalEvidence::QualifiedImport
+                        };
                         found = Some((
                             kind_of(class),
                             library_of(lang, &qual, class),
                             qual.clone(),
-                            ExternalEvidence::QualifiedImport,
+                            ev,
                         ));
                     }
                 } else if self.is_stdlib(lang, &head)
@@ -1619,9 +1817,17 @@ impl Pass {
             && let Some(m) = written_module
         {
             let mhead = leading_ident(m).trim_start_matches('$');
+            // A library load (`ctypes.CDLL(p)`) constructs a handle on
+            // the loaded library, whose functions are not the loader's.
+            let load = format!("{m}.{qual}");
+            let load: Vec<&str> = load
+                .split(['.', ':', '/', '\\'])
+                .filter(|s| !s.is_empty())
+                .collect();
             if let Some(b) = ctx.binds.get(mhead)
                 && b.class != Class::Internal
-                && !self.tree.knows(lang, &head)
+                && !self.tree.names_in_scope(lang, &head)
+                && !receivers::is_library_load(lang, &load)
             {
                 let rest = m[mhead.len()..].trim_start_matches(['.', ':', '/']);
                 let written = if rest.is_empty() || !b.module_binding {
@@ -1636,6 +1842,18 @@ impl Pass {
                     ExternalEvidence::ConstructedReceiver,
                 ));
             }
+        }
+        // A receiver that is a local, parameter or field holding a value
+        // a library made: followed back through the file's bindings to
+        // the construction, declared type or call it came from.
+        if found.is_none()
+            && followed.is_none()
+            && !qual.is_empty()
+            && let Some(rv) = recv
+            && let Some(o) = rv.site_origin(ctx, c, r, &qual)
+        {
+            followed = Some(o.path);
+            found = Some((o.kind, o.library, o.module, o.evidence));
         }
         // Assembly calls a C library function by its symbol.
         if found.is_none() && qual.is_empty() && lang == "asm" {
@@ -1831,6 +2049,18 @@ impl Pass {
             return mk(ExternalKind::Native, lib.clone(), lib, via, ev);
         }
         match found {
+            Some((kind, library, module, evidence)) if followed.is_some() => {
+                let path = followed.unwrap_or_default();
+                let mut parts = vec![followed_module(&library, &module, &path)];
+                parts.extend(path);
+                parts.push(name.clone());
+                parts.retain(|p| !p.is_empty());
+                let mut a = mk(kind, library, module, parts.join(sep), evidence);
+                // The value was followed to its own binding: a weak
+                // propagated type does not lower what that declares.
+                a.confidence = evidence.confidence();
+                a
+            }
             Some((kind, library, module, evidence)) => {
                 let q = constructed_type.unwrap_or(&qual);
                 let symbol =
@@ -1845,6 +2075,33 @@ impl Pass {
                 ExternalEvidence::None,
             ),
         }
+    }
+}
+
+/// The part of a followed value's module below its library, written
+/// before the path (`lib/go/thrift` for a `thrift.TProtocol` of
+/// `github.com/apache/thrift`, `graph_objects` for `plotly.graph_objects`),
+/// as [`symbol_for`] writes it; without its last segment when that is the
+/// path's first element (a module that is the class itself).
+fn followed_module(library: &str, module: &str, path: &[String]) -> String {
+    let m = module.trim_start_matches("::");
+    let rel = m
+        .strip_prefix(library)
+        .unwrap_or(m)
+        .trim_start_matches(['.', ':', '/', '\\']);
+    if rel.is_empty() {
+        return String::new();
+    }
+    let first = path
+        .first()
+        .map(|p| p.trim_end_matches("(…)"))
+        .unwrap_or("");
+    match rel.rfind(['.', ':', '/', '\\']) {
+        Some(i) if &rel[i + 1..] == first => {
+            rel[..i].trim_end_matches(['.', ':', '/', '\\']).to_string()
+        }
+        None if rel == first => String::new(),
+        _ => rel.to_string(),
     }
 }
 
@@ -2218,12 +2475,17 @@ pub fn inventory(
                     confidence: a.confidence,
                 });
             };
+        // Receivers to follow back: only a file that records bindings or
+        // had a receiver rewritten has any.
+        let recv = (receivers::follows(&lang)
+            && (!rec.external_calls.is_empty() || !rec.stdlib_calls.is_empty()))
+        .then(|| Receivers::build(f, rec));
         let mut bucket_bytes: HashSet<(u32, &str)> = HashSet::new();
         for (calls, is_std) in [(&rec.stdlib_calls, true), (&rec.external_calls, false)] {
             for c in calls {
                 bucket_bytes.insert((c.site_byte, c.name.as_str()));
                 let site_ctx = ctx_at(c.site_byte);
-                let a = pass.attribute(site_ctx, c, is_std);
+                let a = pass.attribute(site_ctx, c, is_std, recv.as_ref());
                 let caller = c.src.or_else(|| enclosing(file_spans, c.site_byte));
                 // In-tree callables passed to this call as values: handed
                 // to the library it is attributed to.
@@ -2390,7 +2652,8 @@ pub fn inventory(
                     {
                         continue;
                     }
-                    let a = pass.attribute(ctx, &c, pass.is_stdlib(&lang, &u.module));
+                    let a =
+                        pass.attribute(ctx, &c, pass.is_stdlib(&lang, &u.module), None);
                     let caller = enclosing(file_spans, u.site_byte);
                     record(
                         a,

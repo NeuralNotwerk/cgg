@@ -1,0 +1,1191 @@
+//! Receivers followed back to what they hold.
+//!
+//! A call whose receiver is a local, a parameter or a field
+//! (`cur.execute(…)`, `self._c.post(…)`, `app.router.add_get(…)`) names
+//! no library itself. This reads the receiver as the source wrote it
+//! (type propagation may have rewritten it: `FileFacts::written_receivers`)
+//! and follows its head through the file's bindings
+//! (`FileFacts::receiver_bindings`, recorded only under `--externals`),
+//! parameters and fields to a value made by a library: a construction
+//! (`constructed-receiver`), a declared type (`typed-receiver`) or a
+//! call's result (`call-result-receiver`). Every step must be the one
+//! binding the scope makes, so a reassigned name, a parameter or a
+//! loop variable stops it, and every call on the way must have left the
+//! tree (be in the file's external or stdlib bucket). Nothing here is
+//! ever `high`.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use cgg_core::audit::{AuditFileRecord, AuditUnresolvedCall};
+use cgg_core::externals::{ExternalEvidence, ExternalKind, ReceiverBinding};
+use cgg_core::stdlib::{
+    LIBRARY_LOAD_APIS, RECEIVER_DATA_FUNCTIONS, RECEIVER_ELEMENT_ACCESSORS,
+    RECEIVER_PAYLOAD_MEMBERS, RECEIVER_PLAIN_DATA_METHODS, is_receiver_object_method,
+    is_receiver_passthrough_method, is_receiver_universal_method,
+};
+use cgg_core::{FileFacts, LocalBinding, RefRecord};
+
+use super::{Class, FileCtx, library_of};
+
+/// Whether the pass follows receivers in `lang`: the languages whose
+/// bindings `cgg_lang::receiver_bindings` records.
+pub(super) fn follows(lang: &str) -> bool {
+    cgg_lang::receiver_bindings::BINDING_LANGS.contains(&lang)
+}
+
+/// How deep a receiver is followed through bindings.
+const MAX_DEPTH: u32 = 8;
+
+/// Languages where a bare name inside a method may be a field of its
+/// class (an implicit `this`).
+const IMPLICIT_THIS: &[&str] = &[
+    "java", "groovy", "csharp", "kotlin", "scala", "swift", "dart",
+];
+
+/// Languages whose plugins record a locals table (`FileFacts::locals`):
+/// another binding form of a name shows there.
+const LOCALS_TABLE: &[&str] = &[
+    "python",
+    "javascript",
+    "typescript",
+    "go",
+    "csharp",
+    "kotlin",
+    "scala",
+    "swift",
+    "dart",
+    "rust",
+    "groovy",
+    "lua",
+];
+
+/// Languages where calling a capitalized name constructs it
+/// (`httpx.AsyncClient()`, `OkHttpClient()`, `Dio()`).
+const CALL_CONSTRUCTS: &[&str] = &["python", "kotlin", "scala", "swift", "dart"];
+
+/// Languages that construct with `new X(…)`.
+const NEW_CONSTRUCTS: &[&str] = &[
+    "javascript",
+    "typescript",
+    "java",
+    "groovy",
+    "csharp",
+    "php",
+    "dart",
+    "scala",
+];
+
+/// One link of a receiver chain after its head.
+#[derive(Clone, Debug, PartialEq)]
+enum Link {
+    Member(String),
+    Call,
+    Index,
+}
+
+/// A receiver chain: `new`? head (`.member` | `(…)` | `[…]`)*.
+#[derive(Clone, Debug, PartialEq)]
+struct Chain {
+    new: bool,
+    head: String,
+    links: Vec<Link>,
+}
+
+/// Where a value comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Origin {
+    pub kind: ExternalKind,
+    pub library: String,
+    pub module: String,
+    pub evidence: ExternalEvidence,
+    /// The value as a symbol: the type (`AsyncClient`), or the call chain
+    /// it came from (`connect(…).cursor(…)`), with the members after it.
+    pub path: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Value {
+    Lib(Origin),
+    /// An object of an in-tree type: only its fields can be followed.
+    Tree(String),
+}
+
+/// The per-file view the follower reads.
+pub(super) struct Receivers<'a> {
+    lang: &'a str,
+    facts: &'a FileFacts,
+    by_target: HashMap<&'a str, Vec<&'a ReceiverBinding>>,
+    /// `(site_byte, name)` → the receiver as written, for receivers type
+    /// propagation rewrote (the first rewrite wins).
+    written: HashMap<(u32, &'a str), &'a str>,
+    /// Definitions as `(start, end, index)`, by start (outer first), and
+    /// each one's enclosing definition (a position in `defs`).
+    defs: Vec<(u32, u32, usize)>,
+    parent: Vec<Option<usize>>,
+    /// The file's locals, by name.
+    locals: HashMap<&'a str, Vec<&'a LocalBinding>>,
+    /// Parameter names per definition, read once.
+    params: RefCell<HashMap<usize, HashSet<String>>>,
+    /// Call names that left the tree, with their `(line, byte)`.
+    bucket: HashMap<&'a str, Vec<(u32, u32)>>,
+}
+
+impl<'a> Receivers<'a> {
+    pub(super) fn build(facts: &'a FileFacts, rec: &'a AuditFileRecord) -> Self {
+        let mut by_target: HashMap<&str, Vec<&ReceiverBinding>> = HashMap::new();
+        for b in &facts.receiver_bindings {
+            by_target.entry(b.target.as_str()).or_default().push(b);
+        }
+        let mut written: HashMap<(u32, &str), &str> = HashMap::new();
+        for (byte, name, as_written) in &facts.written_receivers {
+            written
+                .entry((*byte, name.as_str()))
+                .or_insert(as_written.as_str());
+        }
+        let mut defs: Vec<(u32, u32, usize)> = facts
+            .definitions
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.end_byte > d.start_byte)
+            .map(|(i, d)| (d.start_byte, d.end_byte, i))
+            .collect();
+        defs.sort_by_key(|&(s, e, i)| (s, std::cmp::Reverse(e), i));
+        let mut parent = Vec::with_capacity(defs.len());
+        let mut stack: Vec<usize> = Vec::new();
+        for (k, &(s, e, _)) in defs.iter().enumerate() {
+            while stack.last().is_some_and(|&t| defs[t].1 <= s) {
+                stack.pop();
+            }
+            parent.push(stack.last().copied().filter(|&t| defs[t].1 >= e));
+            stack.push(k);
+        }
+        let mut locals: HashMap<&str, Vec<&LocalBinding>> = HashMap::new();
+        for l in &facts.locals {
+            locals.entry(l.name.as_str()).or_default().push(l);
+        }
+        let mut bucket: HashMap<&str, Vec<(u32, u32)>> = HashMap::new();
+        for c in rec.stdlib_calls.iter().chain(rec.external_calls.iter()) {
+            let tail = c.name.rsplit(['.', ':', '/']).next().unwrap_or(&c.name);
+            bucket
+                .entry(tail)
+                .or_default()
+                .push((c.site_line, c.site_byte));
+        }
+        Receivers {
+            lang: facts.language.as_str(),
+            facts,
+            by_target,
+            written,
+            defs,
+            parent,
+            locals,
+            params: RefCell::new(HashMap::new()),
+            bucket,
+        }
+    }
+
+    /// The receiver as the source wrote it, when type propagation or the
+    /// resolver replaced it with a type: the one recorded at the rewrite,
+    /// else the call's own record when the audit carries another.
+    pub(super) fn as_written<'r>(
+        &'r self,
+        c: &AuditUnresolvedCall,
+        r: Option<&'r RefRecord>,
+    ) -> Option<&'r str> {
+        self.written
+            .get(&(c.site_byte, c.name.as_str()))
+            .copied()
+            .or_else(|| {
+                r.map(|r| r.receiver_hint.as_str())
+                    .filter(|h| !c.receiver_hint.is_empty() && *h != c.receiver_hint)
+            })
+    }
+
+    /// The origin of the receiver of a call no other rung attributed.
+    pub(super) fn site_origin(
+        &self,
+        ctx: &FileCtx,
+        c: &AuditUnresolvedCall,
+        r: Option<&RefRecord>,
+        hint: &str,
+    ) -> Option<Origin> {
+        // A value reference names a function; it calls nothing through
+        // its receiver.
+        if r.is_some_and(|r| r.value_ref || r.property_read) {
+            return None;
+        }
+        // A method every value has belongs to no one library.
+        let tail = c.name.rsplit(['.', ':']).next().unwrap_or(&c.name);
+        if is_receiver_universal_method(self.lang, tail) {
+            return None;
+        }
+        let written = self.as_written(c, r).unwrap_or(hint);
+        let chain = parse_chain(self.lang, written)?;
+        // `equals`/`toString` on what a member or a call handed back (a
+        // getter's `String`), not on a declared value or its own field.
+        if is_receiver_object_method(self.lang, tail) {
+            let own = usize::from(matches!(chain.head.as_str(), "this" | "self"));
+            let members = chain
+                .links
+                .iter()
+                .filter(|l| matches!(l, Link::Member(_)))
+                .count();
+            if members > own || chain.links.iter().any(|l| !matches!(l, Link::Member(_)))
+            {
+                return None;
+            }
+        }
+        if chain.new {
+            return None;
+        }
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+        };
+        let window = (c.site_line, c.site_byte);
+        let v = f.chain_value(&chain, c.site_byte, Span::Near(window), 0)?;
+        match v {
+            Value::Lib(o) if !o.path.is_empty() => Some(o),
+            _ => None,
+        }
+    }
+
+    fn innermost_def(&self, byte: u32) -> Option<usize> {
+        self.levels(byte).first().copied()
+    }
+
+    /// The definitions containing `byte`, innermost first: from the last
+    /// one starting at or before it, up its enclosing definitions.
+    fn levels(&self, byte: u32) -> Vec<usize> {
+        let mut out = Vec::new();
+        let last = self.defs.partition_point(|&(s, _, _)| s <= byte);
+        let mut k = last.checked_sub(1);
+        while let Some(i) = k {
+            let (s, e, d) = self.defs[i];
+            if s <= byte && byte < e {
+                out.push(d);
+            }
+            k = self.parent[i];
+        }
+        out
+    }
+
+    /// The locals of `name`.
+    fn locals_of(&self, name: &str) -> &[&'a LocalBinding] {
+        self.locals.get(name).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Whether a definition has a parameter `name`.
+    fn has_param(&self, def: usize, name: &str) -> bool {
+        self.params
+            .borrow_mut()
+            .entry(def)
+            .or_insert_with(|| self.param_names(def))
+            .contains(name)
+    }
+
+    /// The simple name of the type whose method holds `byte`.
+    fn owner_at(&self, byte: u32) -> Option<String> {
+        for i in self.levels(byte) {
+            let qn = &self.facts.definitions[i].qualified_name;
+            let segs: Vec<&str> = qn
+                .split(['.', ':', '\\', '#', '/'])
+                .filter(|s| !s.is_empty())
+                .collect();
+            if segs.len() >= 2 {
+                return Some(segs[segs.len() - 2].to_string());
+            }
+        }
+        None
+    }
+
+    /// Whether a call named `name` left the tree within `span`.
+    fn left_tree(&self, name: &str, span: Span) -> bool {
+        let Some(sites) = self.bucket.get(name) else {
+            return false;
+        };
+        sites.iter().any(|&(line, byte)| match span {
+            Span::Bytes(s, e) => s <= byte && byte < e,
+            Span::Near((l, _)) => line + 10 >= l && line <= l + 10,
+        })
+    }
+
+    /// The parameter names of a definition (every identifier in its
+    /// parameter lists: a type name among them only makes this stricter).
+    fn param_names(&self, def: usize) -> HashSet<String> {
+        let d = &self.facts.definitions[def];
+        let sig = d.signature_hint.as_str();
+        let mut out = HashSet::new();
+        let mut lists: Vec<&str> = Vec::new();
+        if self.lang == "go" {
+            // `func (s *S) m(…)`: the receiver list and the parameters.
+            let body = sig.split('{').next().unwrap_or(sig);
+            let mut rest = body;
+            for _ in 0..2 {
+                let Some(open) = rest.find('(') else { break };
+                let Some(close) = matching(rest, open) else {
+                    break;
+                };
+                lists.push(&rest[open + 1..close]);
+                rest = &rest[close + 1..];
+            }
+        } else if self.lang == "ruby" {
+            // A Ruby hint runs into the body; only a parenthesized list
+            // right after the name is the parameters.
+            if let Some(after) = sig.trim_start().strip_prefix("def").map(str::trim_start)
+                && let Some(open) = after.find(|ch: char| ch == '(' || ch.is_whitespace())
+                && after[open..].starts_with('(')
+                && let Some(close) = matching(after, open)
+            {
+                lists.push(&after[open + 1..close]);
+            }
+        } else if let Some(p) = crate::type_hints::param_list(sig) {
+            lists.push(p);
+        }
+        for l in lists {
+            for w in l.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+            {
+                let w = w.trim_start_matches('$');
+                if !w.is_empty() {
+                    out.insert(w.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// The declared type of parameter `name` of a definition, if any.
+    fn param_type(&self, def: usize, name: &str) -> Option<String> {
+        let d = &self.facts.definitions[def];
+        let typed = if self.lang == "go" {
+            crate::type_hints::go_param_types(d)
+        } else {
+            crate::type_hints::collect_param_types(d, self.lang)
+        };
+        typed
+            .into_iter()
+            .find(|(_, n, _)| n.trim_start_matches('$') == name)
+            .map(|(_, _, t)| t)
+    }
+}
+
+/// Where a call link must be found in the bucket.
+#[derive(Clone, Copy)]
+enum Span {
+    /// Within a binding statement.
+    Bytes(u32, u32),
+    /// Near a call site (`(line, byte)`): a receiver written in the call
+    /// itself, whose own calls sit on the call's lines.
+    Near((u32, u32)),
+}
+
+struct Follow<'p, 'a> {
+    rv: &'p Receivers<'a>,
+    ctx: &'p FileCtx<'p>,
+    visited: HashSet<(String, u32)>,
+}
+
+impl Follow<'_, '_> {
+    fn lang(&self) -> &str {
+        self.rv.lang
+    }
+
+    /// The value a chain evaluates to, its head read at `at`.
+    fn chain_value(
+        &mut self,
+        chain: &Chain,
+        at: u32,
+        span: Span,
+        depth: u32,
+    ) -> Option<Value> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let (mut value, rest): (Value, &[Link]) = if chain.head == "this" {
+            let owner = self.rv.owner_at(at)?;
+            (Value::Tree(owner), &chain.links[..])
+        } else if let Some(v) = self.import_root(chain, at, span) {
+            v
+        } else if chain.new {
+            return None;
+        } else if let Some(v) = self.name_value(&chain.head, at, depth) {
+            (v, &chain.links[..])
+        } else {
+            return None;
+        };
+        // The links after the head (or after the import root's own
+        // construction or call).
+        let mut last_member: Option<String> = None;
+        for (i, link) in rest.iter().enumerate() {
+            let called = rest.get(i + 1) == Some(&Link::Call);
+            value = match (value, link) {
+                // A method of the program's own type returns the program's
+                // value; only a field is followed.
+                (Value::Tree(_), Link::Member(_)) if called => return None,
+                (Value::Tree(owner), Link::Member(m)) => {
+                    last_member = Some(m.clone());
+                    self.field_value(&owner, m, depth + 1)?
+                }
+                (Value::Tree(_), _) => return None,
+                (Value::Lib(mut o), Link::Member(m)) => {
+                    if !called && RECEIVER_PAYLOAD_MEMBERS.contains(&m.as_str()) {
+                        return None;
+                    }
+                    o.path.push(m.clone());
+                    last_member = Some(m.clone());
+                    Value::Lib(o)
+                }
+                (Value::Lib(mut o), Link::Call) => {
+                    let name = last_member.take()?;
+                    if returns_data(self.rv.lang, &name)
+                        || !self.rv.left_tree(&name, span)
+                    {
+                        return None;
+                    }
+                    if let Some(p) = o.path.last_mut() {
+                        p.push_str("(…)");
+                    }
+                    o.evidence = ExternalEvidence::CallResultReceiver;
+                    Value::Lib(o)
+                }
+                (Value::Lib(_), Link::Index) => return None,
+            };
+        }
+        Some(value)
+    }
+
+    /// A chain headed by a name a non-internal import binds, with no
+    /// binding of the name in scope at `at`: the value of its root
+    /// (construction or call), and the links after that root.
+    fn import_root<'c>(
+        &mut self,
+        chain: &'c Chain,
+        at: u32,
+        span: Span,
+    ) -> Option<(Value, &'c [Link])> {
+        let b = self.ctx.binds.get(chain.head.as_str())?;
+        if b.class == Class::Internal || self.bound_locally(&chain.head, at) {
+            return None;
+        }
+        let lang = self.lang();
+        let kind = match b.class {
+            Class::Stdlib => ExternalKind::Stdlib,
+            Class::System => ExternalKind::System,
+            _ => ExternalKind::ThirdParty,
+        };
+        let library = library_of(lang, &b.module, b.class);
+        // The members up to the first call, and that call.
+        let first_call = chain.links.iter().position(|l| *l == Link::Call);
+        let members: Vec<&str> = chain.links[..first_call.unwrap_or(chain.links.len())]
+            .iter()
+            .filter_map(|l| match l {
+                Link::Member(m) => Some(m.as_str()),
+                _ => None,
+            })
+            .collect();
+        if members.len() != first_call.unwrap_or(chain.links.len()) {
+            // An index before any call.
+            return None;
+        }
+        let capital = |s: &str| s.starts_with(char::is_uppercase);
+        let type_head = capital(&chain.head);
+        let default_import = self.ctx.default_imports.contains(chain.head.as_str());
+        let module_root = b.module_binding || default_import;
+        let module = b.module.clone();
+        let origin = |evidence, path: Vec<String>| Origin {
+            kind,
+            library: library.clone(),
+            module: module.clone(),
+            evidence,
+            path,
+        };
+        let Some(call_at) = first_call else {
+            // No call: a member of the module or type itself
+            // (`x = np.linalg`). Read it as the chain written whole.
+            if members.is_empty() || !(module_root || type_head) {
+                return None;
+            }
+            let mut path = vec![];
+            if !b.module_binding
+                || (type_head && !module_alias(lang, &b.module, &chain.head))
+            {
+                path.push(chain.head.clone());
+            }
+            path.extend(members.iter().map(|m| m.to_string()));
+            return Some((Value::Lib(origin(ExternalEvidence::ChainHead, path)), &[]));
+        };
+        let callee = members.last().copied().unwrap_or(chain.head.as_str());
+        let rest = &chain.links[call_at + 1..];
+        // A module's own function returning data (`json.loads(s)`), or a
+        // method of something the module holds returning an element
+        // (`os.environ.get(k)`, `Registry.instance().get(k)`).
+        if (b.module_binding
+            && !type_head
+            && members.len() == 1
+            && RECEIVER_DATA_FUNCTIONS.contains(&callee))
+            || ((members.len() >= 2 || type_head) && returns_data(lang, callee))
+        {
+            return None;
+        }
+        // A library load (`ffi.load("z")`, `ctypes.CDLL(p)`): what it
+        // returns holds the loaded library's functions, not the loader's.
+        let written: Vec<&str> = std::iter::once(chain.head.as_str())
+            .chain(members.iter().copied())
+            .collect();
+        if is_library_load(lang, &written) {
+            return None;
+        }
+        // A construction: `new X(…)`, `X.new(…)`, `X::new(…)`, or a
+        // capitalized call where calling a type constructs it.
+        let constructed: Option<&str> = if chain.new && NEW_CONSTRUCTS.contains(&lang) {
+            Some(callee)
+        } else if callee == "new"
+            && matches!(lang, "ruby" | "rust")
+            && !members.is_empty()
+        {
+            let ty = if members.len() >= 2 {
+                members[members.len() - 2]
+            } else {
+                chain.head.as_str()
+            };
+            capital(ty).then_some(ty)
+        } else if CALL_CONSTRUCTS.contains(&lang) && capital(callee) {
+            Some(callee)
+        } else {
+            None
+        };
+        if chain.new && constructed.is_none() {
+            return None;
+        }
+        if constructed.is_some() {
+            // The type as written below the module it came through
+            // (`client.HTTPConnection` for `http.client.HTTPConnection()`),
+            // without a Ruby/Rust `new`.
+            let mut path: Vec<String> = Vec::new();
+            if !b.module_binding
+                || (type_head && !module_alias(lang, &b.module, &chain.head))
+            {
+                path.push(chain.head.clone());
+            }
+            path.extend(members.iter().map(|m| m.to_string()));
+            if callee == "new" && matches!(lang, "ruby" | "rust") {
+                path.pop();
+            }
+            return Some((
+                Value::Lib(origin(ExternalEvidence::ConstructedReceiver, path)),
+                rest,
+            ));
+        }
+        // A function's result: through the module itself, a type, or a
+        // default export (`express()`), never a function taken out of a
+        // module (`verify(mock)` returns the program's own value).
+        if !(module_root || type_head) {
+            return None;
+        }
+        if !self.rv.left_tree(callee, span) {
+            return None;
+        }
+        // The module a function is written through is the library, not a
+        // part of the symbol; a type (`Javalin.create`) or a default
+        // export (`express()`) is.
+        let mut path: Vec<String> = Vec::new();
+        if !b.module_binding
+            || members.is_empty()
+            || (type_head && !module_alias(lang, &b.module, &chain.head))
+        {
+            path.push(chain.head.clone());
+        }
+        path.extend(members.iter().map(|m| m.to_string()));
+        if let Some(p) = path.last_mut() {
+            p.push_str("(…)");
+        }
+        Some((
+            Value::Lib(origin(ExternalEvidence::CallResultReceiver, path)),
+            rest,
+        ))
+    }
+
+    /// Whether `name` has a binding (parameter, local, assignment) in a
+    /// definition holding `at`, or at file level.
+    fn bound_locally(&self, name: &str, at: u32) -> bool {
+        let rv = self.rv;
+        if rv.levels(at).iter().any(|&d| rv.has_param(d, name)) {
+            return true;
+        }
+        // The import's own declaration (`const m = require("m")`, Lua's
+        // `local m = require("m")`) binds the name to the import.
+        let records = rv.by_target.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        if !records.is_empty() {
+            return !records.iter().all(|b| is_import_call(&b.value));
+        }
+        rv.locals_of(name)
+            .iter()
+            .any(|l| l.start_byte <= at && at < l.end_byte)
+    }
+
+    /// The value a plain name holds at `at`: the innermost scope that
+    /// binds it decides, and it must bind it exactly once.
+    fn name_value(&mut self, name: &str, at: u32, depth: u32) -> Option<Value> {
+        if !self.visited.insert((name.to_string(), at)) {
+            return None;
+        }
+        let rv = self.rv;
+        let lang = rv.lang;
+        // A closure or lambda parameter of the name around `at`.
+        if rv
+            .locals_of(name)
+            .iter()
+            .any(|l| l.param && l.start_byte <= at && at < l.end_byte)
+        {
+            let typed = rv.levels(at).into_iter().find(|&d| rv.has_param(d, name))?;
+            return self.param_value(typed, name);
+        }
+        let levels = rv.levels(at);
+        let records = rv.by_target.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        for (n, level) in levels.iter().map(|&d| Some(d)).chain([None]).enumerate() {
+            if let Some(d) = level
+                && rv.has_param(d, name)
+            {
+                return self.param_value(d, name);
+            }
+            let here: Vec<&ReceiverBinding> = records
+                .iter()
+                .copied()
+                .filter(|b| rv.innermost_def(b.byte) == level)
+                .collect();
+            let locals = if LOCALS_TABLE.contains(&lang) {
+                rv.locals_of(name)
+                    .iter()
+                    .filter(|l| !l.param && rv.innermost_def(local_at(l)) == level)
+                    .count()
+            } else {
+                0
+            };
+            if here.is_empty() && locals == 0 {
+                continue;
+            }
+            if here.len() != 1 || locals > 1 {
+                return None;
+            }
+            let b = here[0];
+            // In the scope of the use, the binding comes first.
+            if n == 0 && b.end_byte > at {
+                return None;
+            }
+            return self.binding_value(b, depth + 1);
+        }
+        if IMPLICIT_THIS.contains(&lang) {
+            let owner = rv.owner_at(at)?;
+            return self.field_value(&owner, name, depth + 1);
+        }
+        None
+    }
+
+    fn param_value(&mut self, def: usize, name: &str) -> Option<Value> {
+        let ty = self.rv.param_type(def, name)?;
+        self.type_value(&ty)
+    }
+
+    /// The value a field of an in-tree type holds: its declared type, or
+    /// the one value every assignment of it gives it.
+    fn field_value(&mut self, owner: &str, field: &str, depth: u32) -> Option<Value> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let key = format!("this.{field}");
+        if !self.visited.insert((key.clone(), u32::MAX)) {
+            return None;
+        }
+        let rv = self.rv;
+        let mut recs: Vec<&ReceiverBinding> = rv
+            .by_target
+            .get(key.as_str())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|b| b.owner == owner)
+            .collect();
+        if IMPLICIT_THIS.contains(&rv.lang) {
+            // A bare assignment in a method of the type writes the field,
+            // unless the method has a parameter or a local of that name.
+            let plain = rv.by_target.get(field).map(Vec::as_slice).unwrap_or(&[]);
+            recs.extend(plain.iter().copied().filter(|b| {
+                if b.decl || b.owner != owner {
+                    return false;
+                }
+                let def = rv.innermost_def(b.byte);
+                let declared_here = plain
+                    .iter()
+                    .any(|o| o.decl && rv.innermost_def(o.byte) == def);
+                let local_here = rv
+                    .locals_of(field)
+                    .iter()
+                    .any(|l| rv.innermost_def(local_at(l)) == def);
+                let param = def.is_some_and(|d| rv.has_param(d, field));
+                !declared_here && !local_here && !param
+            }));
+        }
+        if recs.is_empty() {
+            return None;
+        }
+        let declared: Vec<&str> = recs
+            .iter()
+            .map(|b| b.declared.as_str())
+            .filter(|d| !d.is_empty())
+            .collect();
+        if let Some(first) = declared.first() {
+            if declared.iter().any(|d| d != first) {
+                return None;
+            }
+            return self.type_value(first);
+        }
+        let mut agreed: Option<Value> = None;
+        for b in recs {
+            // A declaration with no value (`private $client;`) or a null
+            // one holds nothing yet.
+            if b.value.is_empty() || is_null(&b.value) {
+                continue;
+            }
+            let v = self.binding_value(b, depth + 1)?;
+            match &agreed {
+                None => agreed = Some(v),
+                Some(a) if *a == v => {}
+                Some(_) => return None,
+            }
+        }
+        agreed
+    }
+
+    /// The value one binding gives its name.
+    fn binding_value(&mut self, b: &ReceiverBinding, depth: u32) -> Option<Value> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        if !b.declared.is_empty()
+            && let Some(v) = self.type_value(&b.declared)
+        {
+            return Some(v);
+        }
+        if b.value.is_empty() || is_null(&b.value) {
+            return None;
+        }
+        let chain = parse_chain(self.lang(), &b.value)?;
+        self.chain_value(&chain, b.byte, Span::Bytes(b.byte, b.end_byte), depth)
+    }
+
+    /// The value of a declared type: a library's when an import binds its
+    /// head, an in-tree type's when the tree declares it.
+    fn type_value(&mut self, raw: &str) -> Option<Value> {
+        let lang = self.lang().to_string();
+        let t = cgg_core::declared_type(&lang, raw)?;
+        let mut t = t.trim();
+        for p in [
+            "&mut ", "&", "*", "mut ", "dyn ", "impl ", "?", "^", "const ",
+        ] {
+            t = t.trim_start_matches(p).trim_start();
+        }
+        let t = t.trim_end_matches(['?', '!', '*', '&']).trim();
+        // A generic type is its outer type; a Rust one is a wrapper or a
+        // container, whose methods are not the argument's.
+        if t.contains(['<', '[', '(', '{', '|', ' ', ',']) {
+            if lang == "rust" {
+                return None;
+            }
+            let outer = t.split(['<', '[']).next().unwrap_or("").trim();
+            if outer.is_empty() || outer.contains(['(', '{', '|', ' ', ',']) {
+                return None;
+            }
+            return self.type_value(outer);
+        }
+        let segs: Vec<&str> = t
+            .split(['.', ':', '\\'])
+            .filter(|s| !s.is_empty())
+            .collect();
+        let (head, last) = (*segs.first()?, *segs.last()?);
+        if let Some(b) = self.ctx.binds.get(head)
+            && b.class != Class::Internal
+        {
+            let kind = match b.class {
+                Class::Stdlib => ExternalKind::Stdlib,
+                Class::System => ExternalKind::System,
+                _ => ExternalKind::ThirdParty,
+            };
+            return Some(Value::Lib(Origin {
+                kind,
+                library: library_of(&lang, &b.module, b.class),
+                module: b.module.clone(),
+                evidence: ExternalEvidence::TypedReceiver,
+                path: vec![last.to_string()],
+            }));
+        }
+        // Any other one-word type is the program's (or unknown): only the
+        // fields this file records for a type of that name are followed.
+        (segs.len() == 1).then(|| Value::Tree(last.to_string()))
+    }
+}
+
+/// Where a local is declared: its declaration when the table records it,
+/// else the start of its scope (inside the same definition).
+fn local_at(l: &LocalBinding) -> u32 {
+    if l.decl_byte > 0 {
+        l.decl_byte
+    } else {
+        l.start_byte
+    }
+}
+
+/// Whether a call written `segments` (`ffi`, `load`) is one of the
+/// language's library-load APIs (`LIBRARY_LOAD_APIS`), compared on
+/// whole trailing segments.
+/// Whether `head` is a Python alias of the module it binds (`ET` for
+/// `import xml.etree.ElementTree as ET`): the module path already names
+/// it. Elsewhere a capitalized binding names a type or a default export
+/// (`import Redis from "ioredis"`), which the symbol keeps.
+fn module_alias(lang: &str, module: &str, head: &str) -> bool {
+    lang == "python"
+        && module
+            .rsplit(['.', ':', '/', '\\'])
+            .next()
+            .is_some_and(|last| last != head)
+}
+
+/// Whether a chained call (`qual` its receiver as written, `name` the
+/// method) reads a value that is no longer the head library's object: a
+/// method the language gives every value (`RECEIVER_UNIVERSAL_METHODS`),
+/// or a chain through a call that returns plain data
+/// (`h.digest("hex").padStart(8)`, `RECEIVER_PLAIN_DATA_METHODS`). A
+/// module's own first call is judged by `RECEIVER_DATA_FUNCTIONS`
+/// (`json.loads(s).get(k)`), so `requests.get(u).json()` stays requests'.
+/// Element accessors (`get`, `first`) do not stop a chain: they are a
+/// fluent API's own verbs as often (`request(app).get(u).expect(200)`).
+pub(super) fn chain_leaves_library(
+    lang: &str,
+    qual: &str,
+    name: &str,
+    module_binding: bool,
+) -> bool {
+    if is_receiver_universal_method(lang, name) {
+        return true;
+    }
+    let Some(chain) = parse_chain(lang, qual) else {
+        return false;
+    };
+    let mut members = 0usize;
+    let mut calls = 0usize;
+    let mut last: Option<&str> = None;
+    for link in &chain.links {
+        match link {
+            Link::Member(m) => {
+                members += 1;
+                last = Some(m.as_str());
+            }
+            Link::Call => {
+                let callee = last.unwrap_or(chain.head.as_str());
+                if is_receiver_passthrough_method(lang, callee) {
+                    last = None;
+                    continue;
+                }
+                // A module's data function (`json.loads`), never a type's
+                // or an alias's parser (`Instant.parse`, `ET.parse`).
+                let module_call = calls == 0
+                    && module_binding
+                    && members <= 1
+                    && !chain.head.starts_with(char::is_uppercase);
+                let data = if module_call {
+                    RECEIVER_DATA_FUNCTIONS.contains(&callee)
+                } else {
+                    RECEIVER_PLAIN_DATA_METHODS.contains(&callee)
+                        || is_receiver_universal_method(lang, callee)
+                };
+                if data {
+                    return true;
+                }
+                calls += 1;
+                last = None;
+            }
+            Link::Index => {}
+        }
+    }
+    false
+}
+
+pub(super) fn is_library_load(lang: &str, segments: &[&str]) -> bool {
+    LIBRARY_LOAD_APIS
+        .iter()
+        .filter(|(l, _)| *l == lang)
+        .flat_map(|(_, apis)| apis.iter())
+        .any(|api| {
+            let parts: Vec<&str> = api
+                .split(['.', ':', '/'])
+                .filter(|p| !p.is_empty())
+                .collect();
+            parts.len() <= segments.len()
+                && segments[segments.len() - parts.len()..] == parts[..]
+        })
+}
+
+/// A value that is an import (`require("m")`, `import("m")`).
+fn is_import_call(v: &str) -> bool {
+    [
+        "require(",
+        "import(",
+        "__import__(",
+        "@import(",
+        "require_relative(",
+    ]
+    .iter()
+    .any(|p| v.starts_with(p))
+}
+
+/// Whether a method's result is the program's data rather than another
+/// object of the library: an element or payload accessor (`q.get()`,
+/// `r.json()`, `resp.getBody()`).
+fn returns_data(lang: &str, name: &str) -> bool {
+    if is_receiver_passthrough_method(lang, name) {
+        return false;
+    }
+    if RECEIVER_ELEMENT_ACCESSORS.contains(&name)
+        || RECEIVER_PAYLOAD_MEMBERS.contains(&name)
+        || is_receiver_universal_method(lang, name)
+    {
+        return true;
+    }
+    // `getBody`, `get_data`: a getter of a payload member.
+    let rest = name
+        .strip_prefix("get_")
+        .or_else(|| name.strip_prefix("get"))
+        .unwrap_or("");
+    let mut chars = rest.chars();
+    let member = match chars.next() {
+        Some(c) => c.to_lowercase().chain(chars).collect::<String>(),
+        None => return false,
+    };
+    RECEIVER_PAYLOAD_MEMBERS.contains(&member.as_str())
+}
+
+fn is_null(v: &str) -> bool {
+    matches!(
+        v.trim(),
+        "None" | "null" | "nil" | "undefined" | "NULL" | "nullptr"
+    )
+}
+
+/// The index of the bracket closing the one at `open`.
+fn matching(s: &str, open: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let (o, c) = match bytes.get(open)? {
+        b'(' => (b'(', b')'),
+        b'[' => (b'[', b']'),
+        b'{' => (b'{', b'}'),
+        b'<' => (b'<', b'>'),
+        _ => return None,
+    };
+    let mut depth = 0i32;
+    for (i, &ch) in bytes.iter().enumerate().skip(open) {
+        if ch == o {
+            depth += 1;
+        } else if ch == c {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Read a receiver or value as a chain, or `None` for anything that is
+/// not one (an operator, a literal, a lambda, a conditional).
+fn parse_chain(lang: &str, raw: &str) -> Option<Chain> {
+    let mut s = cgg_lang::receiver_bindings::normalize_value(raw);
+    if s.is_empty() {
+        return None;
+    }
+    // Wrappers that leave the value as it is.
+    loop {
+        let before = s.len();
+        for p in ["await ", "try! ", "try? ", "try ", "yield "] {
+            if let Some(r) = s.strip_prefix(p) {
+                s = r.trim_start().to_string();
+            }
+        }
+        for suf in [".await", "?", "!!", "!"] {
+            if let Some(r) = s.strip_suffix(suf) {
+                s = r.to_string();
+            }
+        }
+        if lang == "rust" {
+            for suf in [".unwrap(…)", ".expect(…)", ".clone(…)", ".await"] {
+                if let Some(r) = s.strip_suffix(suf) {
+                    s = r.to_string();
+                }
+            }
+        }
+        if s.len() == before {
+            break;
+        }
+    }
+    let mut new = false;
+    if let Some(r) = s.strip_prefix("new ") {
+        new = true;
+        s = r.trim_start().to_string();
+    }
+    // One member operator for every language.
+    let s = s
+        .replace("?.", ".")
+        .replace("!!.", ".")
+        .replace("!.", ".")
+        .replace("->", ".")
+        .replace("::", ".");
+    let s = s.trim_start_matches('.');
+    let mut rest = s;
+    // The head.
+    let head: String = match lang {
+        "php" => {
+            let r = rest.strip_prefix('$').unwrap_or(rest);
+            rest = r;
+            take_ident(&mut rest)?
+        }
+        "ruby" => {
+            if let Some(r) = rest.strip_prefix('@') {
+                if r.starts_with('@') {
+                    return None;
+                }
+                rest = r;
+                let f = take_ident(&mut rest)?;
+                return finish(new, "this".into(), Some(f), rest);
+            }
+            take_ident(&mut rest)?
+        }
+        _ => take_ident(&mut rest)?,
+    };
+    let head = match (lang, head.as_str()) {
+        ("python" | "swift" | "rust" | "lua", "self") | (_, "this") => "this".to_string(),
+        (_, "self") => return None,
+        _ => head,
+    };
+    finish(new, head, None, rest)
+}
+
+fn finish(
+    new: bool,
+    head: String,
+    first: Option<String>,
+    mut rest: &str,
+) -> Option<Chain> {
+    let mut links = Vec::new();
+    if let Some(f) = first {
+        links.push(Link::Member(f));
+    }
+    loop {
+        // Generic arguments before a call or a path step (`::<T>`,
+        // `Foo<Bar>(`) are not links.
+        if rest.starts_with('<') {
+            let close = matching(rest, 0)?;
+            rest = &rest[close + 1..];
+            continue;
+        }
+        if let Some(r) = rest.strip_prefix("(…)") {
+            links.push(Link::Call);
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("{…}") {
+            // A trailing lambda is a call's argument.
+            if links.last() != Some(&Link::Call) {
+                links.push(Link::Call);
+            }
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("[…]") {
+            links.push(Link::Index);
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix('.') {
+            rest = r;
+            let m = take_ident(&mut rest)?;
+            links.push(Link::Member(m));
+        } else if rest.is_empty() {
+            break;
+        } else {
+            return None;
+        }
+    }
+    Some(Chain { new, head, links })
+}
+
+fn take_ident(rest: &mut &str) -> Option<String> {
+    let end = rest
+        .char_indices()
+        .find(|&(_, c)| !(c.is_alphanumeric() || c == '_'))
+        .map_or(rest.len(), |(i, _)| i);
+    if end == 0 || rest.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let id = rest[..end].to_string();
+    *rest = &rest[end..];
+    Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chain(lang: &str, s: &str) -> Option<(bool, String, Vec<Link>)> {
+        parse_chain(lang, s).map(|c| (c.new, c.head, c.links))
+    }
+
+    fn m(s: &str) -> Link {
+        Link::Member(s.into())
+    }
+
+    #[test]
+    fn chains_read_every_language_shape() {
+        assert_eq!(
+            chain("python", "psycopg2.connect('d')"),
+            Some((false, "psycopg2".into(), vec![m("connect"), Link::Call]))
+        );
+        assert_eq!(
+            chain("python", "self._c"),
+            Some((false, "this".into(), vec![m("_c")]))
+        );
+        assert_eq!(
+            chain("javascript", "new fancyjs.Hub()"),
+            Some((true, "fancyjs".into(), vec![m("Hub"), Link::Call]))
+        );
+        assert_eq!(
+            chain("php", "$this->client->get('u')"),
+            Some((
+                false,
+                "this".into(),
+                vec![m("client"), m("get"), Link::Call]
+            ))
+        );
+        assert_eq!(
+            chain("ruby", "@c"),
+            Some((false, "this".into(), vec![m("c")]))
+        );
+        assert_eq!(
+            chain("rust", "reqwest::Client::new().await?"),
+            Some((
+                false,
+                "reqwest".into(),
+                vec![m("Client"), m("new"), Link::Call]
+            ))
+        );
+        assert_eq!(
+            chain("kotlin", "ok!!.newBuilder()"),
+            Some((false, "ok".into(), vec![m("newBuilder"), Link::Call]))
+        );
+        assert_eq!(
+            chain("typescript", "new Map<string, Hub>()"),
+            Some((true, "Map".into(), vec![Link::Call]))
+        );
+        assert_eq!(
+            chain("python", "await g.h()"),
+            Some((false, "g".into(), vec![m("h"), Link::Call]))
+        );
+        assert_eq!(chain("python", "a + b"), None);
+        assert_eq!(chain("python", "'x'.join(y)"), None);
+        assert_eq!(chain("python", "x if y else z"), None);
+        assert_eq!(chain("ruby", "@@count"), None);
+    }
+}

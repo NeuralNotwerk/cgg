@@ -51,7 +51,7 @@ pub use external::{
 };
 pub use externals::{
     EXTERNALS_DISCLAIMER, EXTERNALS_SCHEMA, ExternalEvidence, ExternalKind, ExternalUse,
-    ExternalUseKind, ExternalsReport, ExternalsSpec,
+    ExternalUseKind, ExternalsReport, ExternalsSpec, ReceiverBinding,
 };
 pub use facts::{
     ARG_VAR_PREFIX, AssocCallLocal, AttributedContainer, CLOJURE_LETFN_ATTR,

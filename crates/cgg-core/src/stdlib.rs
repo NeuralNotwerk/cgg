@@ -733,6 +733,311 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 /// bare calls, and a crate's own `err!` macro is a bare call.
 pub const RUST_UNTYPED_ADAPTER_METHODS: &[&str] = &["ok", "err", "as_deref"];
 
+/// Methods that hand back an element of a container or a stream rather
+/// than an object of the receiver's own library (`q.get()`, `it.next()`,
+/// `rows.first()`). The `--externals` pass follows a receiver back
+/// through a call's result only when the call is not one of these: the
+/// element is whatever the program put there.
+pub const RECEIVER_ELEMENT_ACCESSORS: &[&str] = &[
+    "get",
+    "get_nowait",
+    "getOrDefault",
+    "get_or_default",
+    "pop",
+    "popleft",
+    "popitem",
+    "peek",
+    "poll",
+    "take",
+    "next",
+    "first",
+    "last",
+    "find",
+    "remove",
+    "shift",
+    "dequeue",
+    "recv",
+    "receive",
+    "item",
+    "items",
+    "value",
+    "values",
+    "keys",
+    "iter",
+    "into_iter",
+    "iterator",
+    "stream",
+    "collect",
+    "toList",
+    "to_list",
+    "toArray",
+    "to_vec",
+    "asList",
+    "elementAt",
+    "at",
+    "current",
+    "element",
+    "result",
+    "join",
+    "wait",
+    "read",
+    "load",
+    "loads",
+    "fetchone",
+    "fetchall",
+    "fetchmany",
+    "all",
+    "tolist",
+    "to_dict",
+    "todict",
+    "dict",
+    "model_dump",
+    "asdict",
+    "decode",
+    "encode",
+    "split",
+    "splitlines",
+    "strip",
+    "lower",
+    "upper",
+    "format",
+    "getvalue",
+    "readline",
+    "readlines",
+    "readAll",
+    "read_all",
+    "bytes",
+    "string",
+    "toString",
+    "to_string",
+    "toJSON",
+    "to_json",
+    "unwrap",
+    "expect",
+    "clone",
+    "copy",
+    "deref",
+    "borrow",
+    "lock",
+    "into",
+    "as_ref",
+    "as_mut",
+    // A hash's digest is bytes or a string, not the hash.
+    "digest",
+    "hexdigest",
+];
+
+/// Methods a language gives every value, or every value of a kind a
+/// library can hand back (a promise, a string, a number), whatever
+/// library made it: a JavaScript promise's `then`, a string's
+/// `toUpperCase`, Kotlin's scope functions, Java's final `getClass`.
+/// Per language, because the same name is a library's own method
+/// elsewhere (Mockito's and Brigadier's `then`, actix's `run`, pandas'
+/// `apply`), and never a method a library class overrides (`toString`
+/// of a `UUID` is `java.util`'s). The `--externals` pass never names a
+/// receiver's library for one of these, nor follows a value through one.
+pub const RECEIVER_UNIVERSAL_METHODS: &[(&str, &[&str])] = &[
+    ("javascript", JS_UNIVERSAL_METHODS),
+    ("typescript", JS_UNIVERSAL_METHODS),
+    (
+        "kotlin",
+        &[
+            "let",
+            "run",
+            "apply",
+            "also",
+            "takeIf",
+            "takeUnless",
+            "use",
+            "javaClass",
+        ],
+    ),
+    ("java", &["getClass"]),
+    ("groovy", &["getClass", "with", "tap"]),
+    ("scala", &["getClass"]),
+    (
+        "python",
+        &[
+            "__str__",
+            "__repr__",
+            "__enter__",
+            "__exit__",
+            "__aenter__",
+            "__aexit__",
+        ],
+    ),
+    (
+        "rust",
+        &[
+            "to_owned",
+            "fmt",
+            // `Option`/`Result` methods: std's, on whatever a library
+            // call returned.
+            "unwrap",
+            "expect",
+            "unwrap_or",
+            "unwrap_or_else",
+            "unwrap_or_default",
+            "map_err",
+            "ok_or",
+            "ok_or_else",
+            "is_some",
+            "is_none",
+            "is_ok",
+            "is_err",
+        ],
+    ),
+];
+
+/// Methods of `RECEIVER_UNIVERSAL_METHODS` that hand back the value they
+/// ran on (Kotlin's `also`/`apply`/`takeIf`/`takeUnless`, Groovy's
+/// `tap`) or the value it wrapped (Rust's `unwrap`): a chain through one
+/// is still on that value, so `File(p).apply { mkdirs() }.toPath()` is
+/// `java.io`'s `toPath`.
+pub const RECEIVER_PASSTHROUGH_METHODS: &[(&str, &[&str])] = &[
+    ("kotlin", &["also", "apply", "takeIf", "takeUnless"]),
+    ("groovy", &["tap"]),
+    // The value a library call wrapped in an `Option`/`Result`:
+    // `reqwest::get(u).unwrap().text()` is reqwest's `text`.
+    (
+        "rust",
+        &[
+            "unwrap",
+            "expect",
+            "unwrap_or",
+            "unwrap_or_else",
+            "unwrap_or_default",
+            "map_err",
+            "ok_or",
+            "ok_or_else",
+        ],
+    ),
+];
+
+/// Whether `name` is one of `RECEIVER_PASSTHROUGH_METHODS` in `lang`.
+pub fn is_receiver_passthrough_method(lang: &str, name: &str) -> bool {
+    RECEIVER_PASSTHROUGH_METHODS
+        .iter()
+        .any(|(l, names)| *l == lang && names.contains(&name))
+}
+
+/// Methods every JVM object has and any class may override. Called on a
+/// value the `--externals` pass followed through a member or a call
+/// (`xmlr.getLocalName().equals("x")`, `info.label.toString()`), they are
+/// never named after the receiver's library: that value may be a `String`
+/// or another library's object. On a declared or constructed value
+/// (`path.toString()`, `this.items.equals(o)`) they are.
+pub const RECEIVER_OBJECT_METHODS: &[(&str, &[&str])] = &[
+    ("java", JVM_OBJECT_METHODS),
+    ("kotlin", JVM_OBJECT_METHODS),
+    ("scala", JVM_OBJECT_METHODS),
+    ("groovy", JVM_OBJECT_METHODS),
+];
+
+const JVM_OBJECT_METHODS: &[&str] = &["equals", "hashCode", "toString", "compareTo"];
+
+/// Whether `name` is one of `RECEIVER_OBJECT_METHODS` in `lang`.
+pub fn is_receiver_object_method(lang: &str, name: &str) -> bool {
+    RECEIVER_OBJECT_METHODS
+        .iter()
+        .any(|(l, names)| *l == lang && names.contains(&name))
+}
+
+/// JavaScript's promise methods and the string and number methods a
+/// library's value reaches only once it has become one.
+const JS_UNIVERSAL_METHODS: &[&str] = &[
+    "then",
+    "catch",
+    "finally",
+    "toUpperCase",
+    "toLowerCase",
+    "toLocaleUpperCase",
+    "toLocaleLowerCase",
+    "trimStart",
+    "trimEnd",
+    "padStart",
+    "padEnd",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "substring",
+    "substr",
+    "toFixed",
+    "toPrecision",
+    "localeCompare",
+    "startsWith",
+    "endsWith",
+];
+
+/// Calls whose result is plain data in every library that offers them
+/// (a hash's `digest`, `toString`, `decode`, a model's `to_dict`): a chain
+/// written through one (`h.digest("hex").padStart(8)`) has left the
+/// library of its head. Narrower than `RECEIVER_ELEMENT_ACCESSORS`, whose
+/// `get`, `first` or `find` are a fluent API's own verbs as often
+/// (`request(app).get(u).expect(200)`).
+pub const RECEIVER_PLAIN_DATA_METHODS: &[&str] = &[
+    "digest",
+    "hexdigest",
+    "toString",
+    "to_string",
+    "toJSON",
+    "to_json",
+    "decode",
+    "encode",
+    "getvalue",
+    "splitlines",
+    "tolist",
+    "to_dict",
+    "todict",
+    "model_dump",
+    "asdict",
+];
+
+/// Whether `name` is one of `RECEIVER_UNIVERSAL_METHODS` in `lang`.
+pub fn is_receiver_universal_method(lang: &str, name: &str) -> bool {
+    RECEIVER_UNIVERSAL_METHODS
+        .iter()
+        .any(|(l, names)| *l == lang && names.contains(&name))
+}
+
+/// Functions a module offers that return plain data (`json.loads(s)`,
+/// `yaml.safe_load(f)`, `os.getenv(k)`): a value one of them returned is
+/// not an object of that module.
+pub const RECEIVER_DATA_FUNCTIONS: &[&str] = &[
+    "load",
+    "loads",
+    "safe_load",
+    "full_load",
+    "load_all",
+    "dump",
+    "dumps",
+    "read",
+    "decode",
+    "encode",
+    "literal_eval",
+    "getenv",
+    "parse_args",
+    "readFileSync",
+    "readFile",
+    "parse",
+    "stringify",
+];
+
+/// Member names that hold the program's own data rather than an object
+/// of the library that returned it (`resp.data`, `req.body`, `r.json`).
+/// The `--externals` pass follows a member chain off a library value only
+/// through other members.
+pub const RECEIVER_PAYLOAD_MEMBERS: &[&str] = &[
+    "data", "body", "json", "text", "content", "payload", "result", "results", "items",
+    "value", "values", "params", "query", "args", "kwargs", "form", "files", "cookies",
+    "state", "user", "session", "extra", "meta", "metadata", "props", "attrs", "fields",
+    "rows", "row", "records", "record", "message", "error", "errors", "status", "locals",
+    "globals", "context", "ctx", "env", "config", "settings", "options", "opts", "store",
+    "cache", "registry", "parent", "children", "target", "source", "detail", "details",
+    // Scala's converters: a Java value seen as a Scala collection.
+    "asScala", "asJava",
+];
+
 /// Objective-C functions that make a selector from a string
 /// (`NSSelectorFromString(@"tap:")`): a literal argument names a method.
 pub const OBJC_SELECTOR_FROM_STRING: &[&str] = &["NSSelectorFromString"];

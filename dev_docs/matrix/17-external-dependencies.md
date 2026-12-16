@@ -66,12 +66,58 @@ Strongest evidence first; the first rung that applies wins.
 | 2 | `qualified-import`: the receiver head / qualifier is bound by an import, or the language names the module outright (Erlang `m:f`, Elixir `Mod.f`, OCaml `M.f`, Perl `Pkg::f`, R `pkg::f`, Rust `crate::path`) | high |
 | 3 | `selective-import`: a bare name the file imports by name | high |
 | 4 | `foreign-declaration` / `literal-argument` / `system-interface`: FFI declarations, literal programs or libraries, syscall instructions and OS API tables | high |
-| 5 | `typed-receiver`: a receiver type bound by an import (low when propagation guessed it) | medium |
-| 6 | `chain-head`: a chain headed by an imported module or type | medium |
-| 6b | `constructed-receiver`: the receiver is a local constructed through an import (`hub = fancyfw.Hub()`, then `hub.expose`), read from the receiver module type propagation records | medium |
+| 5 | `typed-receiver`: a receiver type bound by an import (low when propagation guessed it); a receiver type propagation wrote in place of the one the source wrote is this rung, never `qualified-import`, and so is a parameter or field declared with an imported type (`app: web.Application`, then `app.router.add_get`) | medium |
+| 6 | `chain-head`: a chain headed by an imported module or type, up to the first call that returns plain data (`RECEIVER_PLAIN_DATA_METHODS`: `digest`, `toString`, `decode`, `to_dict`; a module's own first call by `RECEIVER_DATA_FUNCTIONS`: `json.loads(s).get(k)`) or a method the language gives every value (`RECEIVER_UNIVERSAL_METHODS`, per language); never at an element accessor, which a fluent API uses as its own verb (`request(app).get(u).expect(200)` stays supertest's, `crypto.createHash(…).digest("hex").padStart(8)` is no library's: 0.18.2) | medium |
+| 6b | `constructed-receiver`: the receiver is a local or field constructed through an import (`hub = fancyfw.Hub()`, then `hub.expose`; `self._c = httpx.AsyncClient()`, then `self._c.post`), read from the receiver module type propagation records or followed back through the file's bindings | medium |
+| 6c | `call-result-receiver`: the receiver holds what a call through an imported module, type or default export returned (`conn = psycopg2.connect(…)`, `cur = conn.cursor()`, then `cur.execute`: symbol `connect(…).cursor(…).execute`) | medium |
 | 7 | `name-prefix`, `undefined-instance`, `stdlib-screen`, `harness-global` (JS/TS: a test harness's global object heads the receiver, `cy`/`Cypress` → `cypress`, `jest`, `vi` → `vitest`, `chai`, `sinon`, `jasmine`; `cgg_core::stdlib::JS_HARNESS_GLOBALS`, never where the file declares the name or a local binds it) | medium |
 | 8 | `sole-wildcard`: the only external wildcard / open import | low |
 | 9 | none → `unattributed` | low |
+
+### Following a receiver back
+
+Rungs 5, 6b and 6c read the receiver as the source wrote it (type
+propagation may have replaced it: `FileFacts::written_receivers`) and
+follow its head through `FileFacts::receiver_bindings`, recorded only
+under `--externals` by `cgg_lang::receiver_bindings` for Python, JS/TS,
+Go, Java, Groovy, Kotlin, Scala, PHP, Rust and Lua (`BINDING_LANGS`; C#,
+Swift, Dart and Ruby record bindings too, but a wildcard import or a
+`require` binds no type to a library). Code:
+`crates/cgg-resolve/src/externals/receivers.rs`. A name is followed only
+through the one binding its innermost scope makes: two bindings (a
+reassignment, an `if`/`else`), a parameter with no declared type, a loop
+or pattern variable, or a binding written after the use stops it. A field
+(`self.x`, `this.x`, `@x`, `$this->x`, a Go or Rust struct field, an
+implicit-`this` field in Java, Groovy, Kotlin, Scala, Swift, Dart and C#)
+is followed through its declared type, else the one value every
+assignment of it agrees on. Each call on the way must have left the tree
+(be in the file's external or stdlib bucket); a call through a function
+taken out of a module (`from m import f; f().x()`) is never followed, nor
+one whose result is data: `RECEIVER_ELEMENT_ACCESSORS` (`get`, `next`,
+`first`, `json`…), getters of `RECEIVER_PAYLOAD_MEMBERS` (`getBody`), and
+a module's own `RECEIVER_DATA_FUNCTIONS` (`json.loads`); a payload member
+read (`resp.data`) or an index stops it too, and a method every value has
+(`RECEIVER_UNIVERSAL_METHODS`, per language, because the same name is a
+library's own method elsewhere: a JavaScript promise's `then` and a
+string's or number's `toUpperCase`, `padStart`, `toFixed`; Kotlin's
+scope functions; Java's final `getClass`; never a method a library class
+overrides, such as `toString`) is never named after the receiver's
+library. Rust's `Option`/`Result` methods (`unwrap`, `expect`, `map_err`,
+`is_ok`, …) are std's. Of these, Kotlin's `also`/`apply`/`takeIf`/
+`takeUnless`, Groovy's `tap` and Rust's `unwrap`/`expect`/`map_err`/
+`ok_or`/`unwrap_or…` hand back their receiver or the value it wrapped
+(`RECEIVER_PASSTHROUGH_METHODS`), so a chain through one stays on it
+(`reqwest::get(u).unwrap().text()` is reqwest's `text`). Scala's
+`asScala`/`asJava` converters stop a member chain like a payload member. A JVM `equals`, `hashCode`,
+`toString` or `compareTo` (`RECEIVER_OBJECT_METHODS`) is named after the
+library only on a declared or constructed value or its own field, never
+on what a member or a call handed back (`xmlr.getLocalName().equals(x)`
+is a `String`'s). A module's data function stops a chain only through a
+lowercase head: `json.loads(s)` returns data, `Instant.parse(s)` and
+`ET.parse(p)` return objects of their library. A file or directory named
+like the receiver's head counts as a name in scope only where files are
+modules (OCaml, F#, Erlang, Elixir, Haskell, Lean, Rust) or autoload
+classes (Ruby, PHP, Perl): `TreeNames::names_in_scope`.
 
 ## Kinds and the report
 
@@ -100,7 +146,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 3 | kivy | `#:import`, `#:include` (side channel) | as python | as python | as python | |
 | 4 | javascript | `import`, `require` (heads.rs judges) | `child_process.*`, `execa`, `Bun.spawn`, `Deno.Command` | `ffi-napi`, `koffi`, `process.dlopen` | `node:os` | Library = npm package root |
 | 5 | typescript | as javascript | as javascript | as javascript | as javascript | `this.<field>` calls attribute through the field's declared type (typed fields, parameter properties, `new T()`, `inject(T)`; `Partial<T>`/`Readonly<T>`/… read as `T`; 0.15.0) |
-| 6 | go | `import` (heads.rs judges; stdlib = no dot in first element) | `exec.Command` | cgo `C.f`, `syscall.LoadDLL`, `plugin.Open` | `syscall`, `golang.org/x/sys` | Library = module root by host heuristic. Since 0.16.1 an import binds a walked `vendor/<import path>` package: with `--allow-dir vendor` a call into a vendored dependency is an in-tree edge and leaves the report; without it (the default, `vendor/` is not walked) it is `third-party` (fixture `govend`: `github.com/google/uuid` 1 site by default, 0 sites and a `cross-file` edge with `--allow-dir vendor`; test `go_call_into_a_walked_vendored_module_binds`) |
+| 6 | go | `import` (heads.rs judges; stdlib = no dot in first element, unless a `go.mod` of the tree declares the module: `module mayfly-go`, 0.18.2) | `exec.Command` | cgo `C.f`, `syscall.LoadDLL`, `plugin.Open` | `syscall`, `golang.org/x/sys` | Library = module root by host heuristic. Since 0.16.1 an import binds a walked `vendor/<import path>` package: with `--allow-dir vendor` a call into a vendored dependency is an in-tree edge and leaves the report; without it (the default, `vendor/` is not walked) it is `third-party` (fixture `govend`: `github.com/google/uuid` 1 site by default, 0 sites and a `cross-file` edge with `--allow-dir vendor`; test `go_call_into_a_walked_vendored_module_binds`) |
 | 7 | java | `import` | `Runtime.exec`, `ProcessBuilder` | `native` methods, `System.loadLibrary`, JNA | — | Library = namespace root |
 | 8 | kotlin | `import` | as java | `external`, `System.loadLibrary` | — | |
 | 9 | c | `#include` (ISO vs POSIX/Win32 vs third-party headers) | `system`, `popen`, `exec*`, `posix_spawn`, `CreateProcess` | `dlopen`, `LoadLibrary` | `SYSTEM_APIS` (POSIX, Win32) | A third-party call is tied to an included header by name prefix |
@@ -110,7 +156,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 13 | ruby | `require` | `system`, `spawn`, `Open3`, backticks | `ffi_lib`, `Fiddle` | `Etc`, `Fcntl` | |
 | 14 | swift | `import` | `Process`, `posix_spawn` | `dlopen` | `Darwin`, `Glibc` | Unimported type heads go to the only external import |
 | 15 | lua | `require` | `os.execute`, `io.popen` | LuaJIT `ffi.load` | `os` | |
-| 16 | php | `use`, `require` | `exec`, `shell_exec`, `proc_open`, backticks | `FFI::cdef`, `FFI::load` | — | Library = `Vendor\\Package` |
+| 16 | php | `use`, `require` | `exec`, `shell_exec`, `proc_open`, backticks | `FFI::cdef`, `FFI::load` | — | Library = `Vendor\\Package`; a declared namespace, or a class or function the tree declares (compared as written) directly in a namespace a file of the tree declares (`namespace App\\Repository;`, ignoring case; never an ancestor namespace), is internal; a package function called from a file that declares the package's own namespace (Symfony's `…\\Loader\\Configurator` config files) stays the package's (0.18.2) |
 | 17 | dart | `import` (`package:`, `dart:`) | `Process.run`/`start` | `DynamicLibrary.open` | `dart:io` | |
 | 18 | scala | `import` | as java | `System.loadLibrary` | — | |
 | 19 | hcl | `module` `source`, `provider`, `required_providers` (side channel) | — | — | — | Providers and remote modules are third-party |
@@ -159,6 +205,10 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
   parameters are `unattributed`. The resolver applies `global using`s
   run-wide, this pass per project directory, so the two can disagree
   (CHANGELOG 0.15.0).
+- A library load (`LIBRARY_LOAD_APIS`: `ctypes.CDLL(p)`, `ffi.load("z")`)
+  returns a handle on the loaded library: calls through it name no
+  library (the loaded one is already reported by its literal), neither
+  through a followed receiver nor the constructed-receiver rung (0.18.2).
 - No dependency manifest is read, by design.
 - Open at 0.17.1: an OCaml module nested in a file and reached through
   `open` is attributed as third-party; Scala `io.*` packages are counted

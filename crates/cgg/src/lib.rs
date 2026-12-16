@@ -832,6 +832,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 &names,
                             );
                             f.external_uses.append(&mut uses);
+                            // What receivers hold: the pass follows a
+                            // call's receiver back to the library call or
+                            // type bound to it. Not in a minified bundle,
+                            // whose reused short names bind everything.
+                            if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            {
+                                f.receiver_bindings =
+                                    cgg_lang::receiver_bindings::collect(
+                                        &f.language,
+                                        &out.tree,
+                                        &bytes,
+                                    );
+                            }
                         }
                         // `--property-edges` outside Python: getters and
                         // the member reads that run them (Python's plugin

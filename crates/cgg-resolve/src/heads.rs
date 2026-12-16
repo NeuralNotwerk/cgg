@@ -385,17 +385,25 @@ impl WorkspaceVocab {
         !head.is_empty() && !head.contains(':') && self.js_names.contains(head)
     }
 
+    /// Whether a Go import path is a package of a module some `go.mod`
+    /// of the tree declares (`mayfly-go/internal/x` under `module
+    /// mayfly-go`), whatever its first element looks like.
+    pub(crate) fn go_in_module(&self, path: &str) -> bool {
+        let path = path.trim();
+        self.go_modules.iter().any(|m| {
+            path == m
+                || path
+                    .strip_prefix(m.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
+    }
+
     pub(crate) fn go_workspace(&self, path: &str, file_has_module: bool) -> bool {
         let path = path.trim();
         if path.is_empty() {
             return true;
         }
-        if self.go_modules.iter().any(|m| {
-            path == m
-                || path
-                    .strip_prefix(m.as_str())
-                    .is_some_and(|r| r.starts_with('/'))
-        }) {
+        if self.go_in_module(path) {
             return true;
         }
         if self.go_dir_suffixes.contains(path) {

@@ -43,6 +43,7 @@ pub mod property_reads;
 pub mod queues;
 pub mod razor;
 pub mod receiver;
+pub mod receiver_bindings;
 pub mod salesforce;
 pub mod serverless_plugins;
 pub mod shared_state;
