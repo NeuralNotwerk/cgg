@@ -141,9 +141,9 @@ APPS=(
     "app-django-netbox|https://github.com/netbox-community/netbox.git|django,django-admin,django-hooks,django-lifecycle,drf-serializers,py-unittest,rq,strawberry,~py-argparse,~py-context-manager,~py-threading"
     "app-flaskbb-flask|https://github.com/flaskbb/flaskbb.git|celery,click,flask,~py-context-manager,sqlalchemy-events"
     "app-saleor-celery|https://github.com/saleor/saleor.git|celery,django,django-admin,django-hooks,django-lifecycle,graphene,py-context-manager,pydantic,~py-threading,~py-unittest"
-    "app-black-click|https://github.com/psf/black.git|click,py-signal,py-unittest,~py-argparse,~py-context-manager,~py-threading"
+    "app-black-click|https://github.com/psf/black.git|aiohttp,click,py-signal,py-unittest,~py-argparse,~py-context-manager,~py-threading"
     "app-torch-ultralytics|https://github.com/ultralytics/ultralytics.git|flask,py-context-manager,py-threading,rust-std-traits,torch,~py-argparse,~py-signal,~py-unittest"
-    "app-ghost-express|https://github.com/TryGhost/Ghost.git|express,mocha,node-event-emitter,node-test,playwright,react,vitest,worker-threads"
+    "app-ghost-express|https://github.com/TryGhost/Ghost.git|express,mocha,node-event-emitter,node-http,node-test,playwright,react,vitest,worker-threads"
     "app-ghostfolio-nestjs|https://github.com/ghostfolio/ghostfolio.git|angular,angular-host,angular-router,bullmq,express,jest,nestjs,nestjs-middleware,nestjs-schedule"
     "app-immich-nestjs|https://github.com/immich-app/immich.git|android-activity,android-application,android-broadcastreceiver,android-worker,bullmq,cocoa-delegate,compose,~express,fastapi,nestjs,nestjs-middleware,node-event-emitter,playwright,py-context-manager,torch,uikit-appdelegate,vitest,~java-closeable,~nestjs-schedule,~py-argparse,~py-signal,~py-threading,~py-unittest,~pydantic,~react,~uikit-lifecycle"
     "app-calcom-nextjs|https://github.com/calcom/cal.com.git|bullmq,~express,nestjs,node-event-emitter,playwright,react,trpc,vitest,wordpress,worker-threads"
@@ -503,7 +503,7 @@ APPS=(
     "app-hexstrike-mcp|https://github.com/0x4m4/hexstrike-ai.git|flask,mcp-python,py-threading,~aiohttp,~py-argparse,~py-signal"
     "app-storm-dspy|https://github.com/stanford-oval/storm.git|dspy,~dspy-tools,~py-argparse,~py-context-manager,~py-setuptools-entrypoints,~py-threading,~streamlit"
     "app-compounding-eng-dspy|https://github.com/Strategic-Automation/dspy-compounding-engineering.git|click,dspy,dspy-tools,mcp-python,py-threading,py-unittest,pytest,~py-argparse,~py-context-manager,~pydantic"
-    "app-deerflow-langchain|https://github.com/bytedance/deer-flow.git|discord-py,discord-py-extension,fastapi,js-test-globals,langchain-python,langchain-python-middleware,langgraph-python,langgraph-python-tools,mcp-python,node-event-emitter,node-test,playwright,py-argparse,py-atexit,py-context-manager,py-signal,py-threading,py-unittest,pydantic,pytest,react,sqlalchemy-events,textual,nextjs,~react-hooks,starlette"
+    "app-deerflow-langchain|https://github.com/bytedance/deer-flow.git|discord-py,discord-py-extension,fastapi,js-test-globals,langchain-python,langchain-python-middleware,langgraph-python,langgraph-python-tools,mcp-python,node-event-emitter,node-http,node-test,playwright,py-argparse,py-atexit,py-context-manager,py-http-server,py-signal,py-threading,py-unittest,pydantic,pytest,react,sqlalchemy-events,textual,nextjs,~react-hooks,starlette"
     "app-gpt-researcher-langgraph|https://github.com/assafelovic/gpt-researcher.git|express,fastapi,langchain-python,langgraph-python,node-test,py-context-manager,py-unittest,pytest,~aiohttp,~click,~langchain-python-middleware,~langgraph-python-tools,nextjs,~py-argparse,~py-threading,~pydantic,~react,~react-hooks"
     "app-mobilerun-llamaindex|https://github.com/droidrun/mobilerun.git|click,llamaindex-workflows,py-context-manager,py-threading,py-unittest,pytest,~llamaindex-tools,~mcp-python,~py-setuptools-entrypoints,~pydantic"
     "app-pygpt-llamaindex|https://github.com/szczyglis-dev/py-gpt.git|llamaindex-tools,llamaindex-workflows,node-test,openai-agents-python,py-context-manager,py-signal,py-threading,pydantic,pytest,qt,~langchain-python,~langchain-python-middleware,~mcp-python,~openai-agents-python-hooks,~py-argparse,~py-unittest,~sqlalchemy-events,~torch"
@@ -704,6 +704,12 @@ APPS=(
 #
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
+    "aiohttp-signals|no corpus application registers an aiohttp signal handler (app-black-click, the aiohttp server in APPS, appends none to on_startup/on_shutdown/on_cleanup/cleanup_ctx); verified by crates/cgg/tests/python_frameworks.rs::aiohttp_server_routes_views_middlewares_and_signals"
+    "py-socketserver|no corpus application subclasses a socketserver request handler; measured on scala-spark (benchmark REPOS row): PySpark's accumulator server, UpdateRequestHandler.handle (1 entry); verified by crates/cgg/tests/python_frameworks.rs::stdlib_http_socket_and_wsgi_servers_enter_their_handlers"
+    "py-wsgiref|no corpus application serves through wsgiref (its make_server calls are in py-falcon's docs and tests and in ql-codeql's test fixtures); verified by crates/cgg/tests/python_frameworks.rs::stdlib_http_socket_and_wsgi_servers_enter_their_handlers"
+    "jdk-httpserver|no corpus application implements com.sun.net.httpserver.HttpHandler or extends its Filter (its users, app-trailblaze-koog and app-hertzbeat-springai tests, pass lambdas to createContext through a variable receiver); verified by crates/cgg/tests/frameworks_jvm.rs"
+    "webrick|no corpus application serves with WEBrick (app-resque-sinatra and app-diaspora-sidekiq only name it as a Rack handler); measured on ruby-jekyll (benchmark REPOS row): its serve command's FileHandler servlet; verified by crates/cgg/tests/frameworks_ruby_php.rs::webrick_servlets_and_mount_proc_blocks_are_entries"
+    "http-server-simple|no corpus repository uses HTTP::Server::Simple; verified by crates/cgg/tests/frameworks_perl_r_julia_ps.rs::http_server_simple_handle_request_is_an_entry"
     "nestjs-graphql|no corpus application imports @nestjs/graphql (the NestJS apps in APPS serve REST); verified by crates/cgg/tests/channels_graphql.rs and the type-graphql row, which shares its decorators"
     "gqlgen|no corpus application uses gqlgen (no Go file imports github.com/99designs/gqlgen); verified by crates/cgg/tests/channels_graphql.rs::resolvers_are_entries_routed_by_field_coordinate_in_every_server_language"
     "spring-graphql|no corpus application uses Spring for GraphQL (@QueryMapping/@SchemaMapping appear nowhere); verified by crates/cgg/tests/channels_graphql.rs"

@@ -691,6 +691,31 @@ const CASES: &[Case] = &[
         coverage: "log4j-plugins (lifecycle, 2 entries)",
         node: "",
     },
+    // ---- JDK built-in HTTP server ----
+    Case {
+        name: "jdk-httpserver/java",
+        files: &[
+            (
+                "Srv.java",
+                "package demo;\nimport com.sun.net.httpserver.HttpServer;\nimport com.sun.net.httpserver.HttpHandler;\nimport com.sun.net.httpserver.HttpExchange;\nimport com.sun.net.httpserver.Filter;\npublic class Srv {\n  static class Root implements HttpHandler {\n    @Override public void handle(HttpExchange ex) { helper(); }\n    void helper() {}\n  }\n  static class Log extends Filter {\n    @Override public void doFilter(HttpExchange ex, Filter.Chain c) {}\n    @Override public String description() { return \"log\"; }\n  }\n}\n",
+            ),
+            (
+                "Other.java",
+                "package other;\npublic class Other {\n  interface HttpHandler { void handle(); }\n  static class Mine implements HttpHandler { public void handle() {} }\n}\n",
+            ),
+        ],
+        coverage: "jdk-httpserver (network, 2 entries)",
+        node: "jdk-httpserver::demo.Srv.Root.handle",
+    },
+    Case {
+        name: "jdk-httpserver/kotlin",
+        files: &[(
+            "Srv.kt",
+            "package demo\nimport com.sun.net.httpserver.HttpExchange\nimport com.sun.net.httpserver.HttpHandler\nclass Root : HttpHandler {\n  override fun handle(ex: HttpExchange) { helper() }\n  fun helper() {}\n}\n",
+        )],
+        coverage: "jdk-httpserver (network, 1 entry)",
+        node: "jdk-httpserver::",
+    },
 ];
 
 #[test]

@@ -421,6 +421,22 @@ impl Detection {
                         }));
                     }
                 }
+                // `from aiohttp import web` imports the module
+                // `aiohttp.web`: a prefix naming a submodule
+                // (`aiohttp.web`, `http.server`) is met by a from-import
+                // of it out of its package.
+                if f.language == "python" && imp.kind == "from-import" && !in_tree {
+                    for (_, orig) in import_names("python", imp) {
+                        let sub = format!("{raw}.{orig}");
+                        for key in prefix_keys(&sub).filter(|k| k.len() > raw.len()) {
+                            if let Some(ids) =
+                                prefix_index.get(&(f.language.as_str(), key))
+                            {
+                                import_hits.extend(ids.iter().copied());
+                            }
+                        }
+                    }
+                }
                 // A Rust crate re-exporting a framework (`use
                 // shuttle_axum::axum::routing::get`) names it after a
                 // `::` rather than at the head.
@@ -2246,6 +2262,51 @@ impl BaseTypeIndex {
                     let list = by_owner.entry(owner.to_string()).or_default();
                     if !list.iter().any(|(o, _, _)| o == full) {
                         list.push((full.to_string(), declared, f.file));
+                    }
+                }
+            }
+        }
+        // Perl names a package's bases in import-like statements (`use
+        // parent`, `use base`, `extends`, `@ISA`), recorded as `perl-isa`
+        // imports (path = base, alias = package): every sub of the
+        // package carries them.
+        if language == "perl" {
+            for f in facts {
+                if f.language != language {
+                    continue;
+                }
+                let mut isa: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+                for imp in f.imports.iter().filter(|i| i.kind == "perl-isa") {
+                    let list = isa.entry(imp.alias.trim()).or_default();
+                    let base = imp.path.trim().to_string();
+                    if !base.is_empty() && !list.contains(&base) {
+                        list.push(base);
+                    }
+                }
+                if isa.is_empty() {
+                    continue;
+                }
+                for d in &f.definitions {
+                    let Some((pkg, _)) =
+                        crate::names::split_last_segment(&d.qualified_name)
+                    else {
+                        continue;
+                    };
+                    let Some(declared) = isa.get(pkg) else {
+                        continue;
+                    };
+                    let entry = bases.entry((f.file, d.start_byte)).or_default();
+                    for b in declared {
+                        if !entry.contains(b) {
+                            entry.push(b.clone());
+                        }
+                    }
+                }
+                for (pkg, declared) in &isa {
+                    let owner = pkg.rsplit("::").next().unwrap_or(pkg);
+                    let list = by_owner.entry(owner.to_string()).or_default();
+                    if !list.iter().any(|(o, _, _)| o == pkg) {
+                        list.push((pkg.to_string(), declared.clone(), f.file));
                     }
                 }
             }

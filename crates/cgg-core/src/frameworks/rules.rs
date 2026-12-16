@@ -6393,19 +6393,100 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // aiohttp's server (`aiohttp.web`). aiohttp is a client library as
+        // well, so detection reads the server modules only: a file that
+        // imports `aiohttp` for `ClientSession` carries no evidence and gets
+        // no entries. The route is the path string.
         id: "aiohttp",
         language: "python",
         kind: TrustKind::Network,
-        detect: &["aiohttp"],
+        detect: &[
+            "aiohttp.web",
+            "aiohttp.web_app",
+            "aiohttp.web_middlewares",
+            "aiohttp.web_request",
+            "aiohttp.web_response",
+            "aiohttp.web_routedef",
+            "aiohttp.web_urldispatcher",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        // `@routes.get("/x")` on a `web.RouteTableDef`, `@web.middleware`.
+        // Import-scoped: only in a file that imports the server.
+        attributes: &[
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "head",
+            "route",
+            "middleware",
+        ],
+        // `app.router.add_get("/x", h)` (any receiver: the verbs are
+        // aiohttp's own); `add_route`/`add_view` only through a router, since
+        // Starlette, Falcon and Pyramid share the bare verb;
+        // `app.add_routes([web.get("/x", h), …])`; middlewares handed to the
+        // application or appended to it; per-response signal handlers.
+        registrars: &[
+            "add_get",
+            "add_post",
+            "add_put",
+            "add_patch",
+            "add_delete",
+            "add_head",
+            "router.add_route",
+            "router.add_view",
+            "web.get",
+            "web.post",
+            "web.put",
+            "web.patch",
+            "web.delete",
+            "web.head",
+            "web.route",
+            "web.view",
+            "Application:middlewares",
+            "middlewares.append",
+            "on_response_prepare.append",
+        ],
+        // A class-based view's verb methods.
+        base_types: &["View"],
+        methods: &["get", "post", "put", "patch", "delete", "head", "options"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // aiohttp application signals: `app.on_startup.append(f)` and kin
+        // call `f(app)` as the server starts and stops, never per request.
+        id: "aiohttp-signals",
+        language: "python",
+        kind: TrustKind::Lifecycle,
+        detect: &[
+            "aiohttp.web",
+            "aiohttp.web_app",
+            "aiohttp.web_middlewares",
+            "aiohttp.web_request",
+            "aiohttp.web_response",
+            "aiohttp.web_routedef",
+            "aiohttp.web_urldispatcher",
+        ],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        registrars: &[
+            "on_startup.append",
+            "on_shutdown.append",
+            "on_cleanup.append",
+            "cleanup_ctx.append",
+        ],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
-        node: false,
-        gap: "cgg has no entry rules for aiohttp, and aiohttp is a client library as well as a server, so first decide which this is: aiohttp.ClientSession means client and there are no entry points at all; aiohttp.web.Application means server. For a server the entry points are the coroutines named in app.add_routes([web.get('/x', handler)]) and app.router.add_get/add_post/add_route(...), the handlers decorated @routes.get/@routes.post on an aiohttp.web.RouteTableDef, the HTTP verb methods of aiohttp.web.View subclasses, and coroutines marked @web.middleware. Read the web.Application setup by hand.",
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7376,6 +7457,76 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    RuleSpec {
+        // Node's core servers: `http.createServer((req, res) => …)` and the
+        // `https`, `http2` and `net`/`tls` (TCP) forms call the listener
+        // for every request or connection.
+        id: "node-http",
+        language: "javascript",
+        kind: TrustKind::Network,
+        detect: &[
+            "http",
+            "https",
+            "http2",
+            "net",
+            "tls",
+            "node:http",
+            "node:https",
+            "node:http2",
+            "node:net",
+            "node:tls",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        // Through the module (`http.createServer`), or bare from a file
+        // importing it (`import { createServer } from "node:http"`). Another
+        // library's `createServer` (Vite, restify, http-proxy) is written
+        // through that library's import and is not this rule's.
+        registrars: &["createServer", "createSecureServer"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Node's core servers: `http.createServer((req, res) => …)` and the
+        // `https`, `http2` and `net`/`tls` (TCP) forms call the listener
+        // for every request or connection.
+        id: "node-http",
+        language: "typescript",
+        kind: TrustKind::Network,
+        detect: &[
+            "http",
+            "https",
+            "http2",
+            "net",
+            "tls",
+            "node:http",
+            "node:https",
+            "node:http2",
+            "node:net",
+            "node:tls",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        // Through the module (`http.createServer`), or bare from a file
+        // importing it (`import { createServer } from "node:http"`). Another
+        // library's `createServer` (Vite, restify, http-proxy) is written
+        // through that library's import and is not this rule's.
+        registrars: &["createServer", "createSecureServer"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     // tRPC: every procedure of a router (`t.router({ a: p.query(fn) })`,
     // nested and merged routers, procedure consts) is an entry routed by
     // its path (`post.byId`); `frameworks::trpc` makes them
@@ -7535,6 +7686,52 @@ pub const SPECS: &[RuleSpec] = &[
             "requestInitialized",
             "requestDestroyed",
         ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // The JDK's built-in HTTP server (`com.sun.net.httpserver`): the
+        // server calls an `HttpHandler`'s `handle(exchange)` for each request
+        // under the context it was given (`server.createContext("/x", h)`),
+        // and a `Filter`'s `doFilter` around it. The handler classes are read
+        // by their base; `createContext`'s argument is not (a Java registrar
+        // capture reads bare names only, which here are variables).
+        id: "jdk-httpserver",
+        language: "java",
+        kind: TrustKind::Network,
+        detect: &["com.sun.net.httpserver"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["HttpHandler", "Filter"],
+        methods: &["handle", "doFilter"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // The JDK's built-in HTTP server (`com.sun.net.httpserver`): the
+        // server calls an `HttpHandler`'s `handle(exchange)` for each request
+        // under the context it was given (`server.createContext("/x", h)`),
+        // and a `Filter`'s `doFilter` around it. The handler classes are read
+        // by their base; `createContext`'s argument is not (a Java registrar
+        // capture reads bare names only, which here are variables).
+        id: "jdk-httpserver",
+        language: "kotlin",
+        kind: TrustKind::Network,
+        detect: &["com.sun.net.httpserver"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["HttpHandler", "Filter"],
+        methods: &["handle", "doFilter"],
         string_targets: false,
         node: true,
         gap: "",
@@ -8912,6 +9109,26 @@ pub const SPECS: &[RuleSpec] = &[
         string_targets: false,
         node: true,
         gap: "cgg has no entry rules for PSGI/Plack. The application is the anonymous `sub { my $env = shift; ... }` that an `app.psgi` file evaluates to as its last expression -- it has no name, so cgg mints no callable and the whole request path is rootless. `Plack::Builder` wraps it in `builder { ... }` with `enable 'Middleware::Name'` and `mount '/path' => $app` blocks, none of which is a named callable either. Read `app.psgi` end to end, and every `mount '/path' => ...` line, to see which app serves which prefix.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // HTTP::Server::Simple: the server calls the subclass's
+        // `handle_request` (with a CGI object under `::CGI`) for every
+        // request.
+        id: "http-server-simple",
+        language: "perl",
+        kind: TrustKind::Network,
+        detect: &["HTTP::Server::Simple"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["HTTP::Server::Simple", "HTTP::Server::Simple::CGI"],
+        methods: &["handle_request"],
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -15551,6 +15768,79 @@ pub const SPECS: &[RuleSpec] = &[
         detect_calls: NONE,
         attributes: NONE,
         registrars: &["atexit.register"],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // The standard library's HTTP server (Python 2: `BaseHTTPServer`,
+        // `SimpleHTTPServer`, `CGIHTTPServer`): for each request the server
+        // calls the handler class's `do_<METHOD>` (`do_GET`, `do_POST`, a
+        // WebDAV `do_PROPFIND`), named by the method the client sent.
+        id: "py-http-server",
+        language: "python",
+        kind: TrustKind::Network,
+        detect: &[
+            "http.server",
+            "BaseHTTPServer",
+            "SimpleHTTPServer",
+            "CGIHTTPServer",
+        ],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "BaseHTTPRequestHandler",
+            "SimpleHTTPRequestHandler",
+            "CGIHTTPRequestHandler",
+        ],
+        methods: &["do_*"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // `socketserver` (Python 2: `SocketServer`): the server calls the
+        // request handler class's `handle` for each connection or datagram.
+        id: "py-socketserver",
+        language: "python",
+        kind: TrustKind::Network,
+        detect: &["socketserver", "SocketServer"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "BaseRequestHandler",
+            "StreamRequestHandler",
+            "DatagramRequestHandler",
+        ],
+        methods: &["handle"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // `wsgiref`'s reference server: `make_server(host, port, app)` and
+        // `server.set_app(app)` serve every request through the WSGI
+        // callable `app(environ, start_response)`.
+        id: "py-wsgiref",
+        language: "python",
+        kind: TrustKind::Network,
+        detect: &["wsgiref"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["make_server", "set_app"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -26550,6 +26840,43 @@ pub const SPECS: &[RuleSpec] = &[
         string_targets: false,
         node: false,
         gap: "cgg has no entry rules for bare Rack. Every Rack application and every middleware is entered through `call(env)`, and `call` is far too common a method name for cgg to claim safely -- a rule matching it would mark every proc-like object in the tree. The wiring lives in config.ru (analyzed as Ruby by its name, but its top-level lines belong to no callable): its `use Rack::Deflater`, `use MyMiddleware, opt: 1`, `map '/admin' do run AdminApp end` and `run MyApp.new` lines name the classes by constant, and Rack::Builder blocks and Rack::URLMap hashes do the same with STRING path keys. Read config.ru first, then the call(env) method and the initialize(app, options) of every class it names, plus any `Rack::Handler`/`Rackup::Handler` shim.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // WEBrick, Ruby's former standard-library server: a servlet's
+        // `do_GET`/`do_POST`/… answer the request method (`service`
+        // dispatches on it), and `server.mount_proc("/x") { |req, res| … }`
+        // serves a path with a block.
+        id: "webrick",
+        language: "ruby",
+        kind: TrustKind::Network,
+        detect: &["webrick"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &["mount_proc"],
+        // `AbstractServlet` and WEBrick's own servlets, which applications
+        // subclass to override `do_GET` (Jekyll's `serve` servlet extends
+        // `FileHandler`), named with their `HTTPServlet::` qualifier since
+        // the bare names are common.
+        base_types: &[
+            "AbstractServlet",
+            "HTTPServlet::FileHandler",
+            "*::HTTPServlet::FileHandler",
+            "HTTPServlet::DefaultFileHandler",
+            "*::HTTPServlet::DefaultFileHandler",
+            "HTTPServlet::CGIHandler",
+            "*::HTTPServlet::CGIHandler",
+            "HTTPServlet::ERBHandler",
+            "*::HTTPServlet::ERBHandler",
+            "HTTPServlet::ProcHandler",
+            "*::HTTPServlet::ProcHandler",
+        ],
+        methods: &["do_*", "service"],
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
