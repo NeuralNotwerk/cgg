@@ -199,12 +199,12 @@ and `APPS` claims in `scripts/benchmark.sh`.
 - **`super` into an out-of-tree base.** Record class declarations or refuse
   out-of-tree `super` in Dart, TS/JS, Swift and ObjC: immich `super.dispose()`,
   ObjC `[super setUp]` reaching an unrelated test class.
-- **fastapi `add_route` fires on any call.** Drop `add_route` from fastapi or
-  gate receiver-qualified fastapi/falcon/robyn registrars to framework-importing
-  files; pin with jupyterhub `Proxy.add_route(…)`.
-- **django `register` leaks.** `atexit.register(f)` and `registry.register(fn)`
-  in a django-importing file are routes; limit `register` to DRF routers and
-  require a django import beside `urls.py`.
+- **A class's own registrar-named method is taken for the framework's.**
+  In a file importing FastAPI, `self.add_route("/p", self.h)` inside a class
+  that declares `add_route` itself mints a `fastapi` entry for `h`
+  (checked on 0.19.0; 0.19.0 fixed the cross-framework case and
+  jupyterhub's proxy). A `self`/`this` registrar whose class (or an in-tree
+  base) declares the verb is the class's own call.
 - **`#[graphql(skip)]` members become entries.** Make
   `match_container_attributes` skip `graphql(skip)` (async-graphql) and
   `graphql(ignore)` (juniper) members.
@@ -307,9 +307,9 @@ first touch.
 - **Path gates for registrars.** Ungated: Rails `config/routes*`,
   Next.js/Remix/SvelteKit/Astro route files, Jenkins `vars/*.groovy`,
   `build.zig`, Dash `layout`, GMod `GM:`, Rack/Sidekiq middleware, Grails.
-- **Route extraction in `route_for`.** A leading HTTP-method string becomes the
-  route (Go `Handle("GET",p,h)`); package consts and `""` routes are lost;
-  chained `.route("/x")` and tide `app.at`/actix `web::resource` give nothing.
+- **Route extraction in `route_for`.** Package consts and `""` routes are
+  lost; chained `.route("/x")` and tide `app.at`/actix `web::resource` give
+  nothing.
 - **Registrar capture in more plugins.** Scala, Dart, Groovy, F#, OCaml,
   Haskell, Zig, R, Starlark, PowerShell, CMake capture nothing; Kotlin only
   lambdas; also Java `Ctl::m`, C# `MapGet` lambdas, PHP `[$this,'m']`.
@@ -392,7 +392,8 @@ first touch.
 - **DSL block callables.** No callable is minted for Zig `test` blocks, R
   testthat `test_that`, Pester `It`, Dart `test()` or gMock `MATCHER`.
 - **Duplicate `handler_at_N`.** Name minted closures by line and column in every
-  minting plugin so two one-line blocks on one line (Clojure nested routes) stop
+  minting plugin (JS/TS, Swift, Go, PHP, Ruby, Lua, Kotlin, Perl, Clojure) so
+  two one-line blocks on one line (nested `it(…)`, Clojure nested routes) stop
   colliding.
 - **Generic and aliased bases.** Pin Python `Base[int | str]`, multi-line
   `Base[...]` (proxmoxve coordinators) and TS `Base<A | B>` with tests; resolve
@@ -804,9 +805,6 @@ many known vulnerabilities each one hides from the tracer.
   rows; LlamaIndex `wf.handle([ev], fn)` needs the ambiguous-verb fix.
 - **TS module augmentation (0.15.0 regression).** A `this.<field>` typed with an
   external `T` should reach the in-tree `declare module` augmentation's `m`.
-- **Duplicate `handler_at_N` names.** Two closures minted on one line (nested
-  one-line `it(…)`) share a name; add a column or ordinal suffix in every
-  minting plugin (JS/TS, Swift, Go, PHP, Ruby, Lua, Kotlin, Perl, Clojure).
 - **Express route-less `use` through other receivers.** Recognise `use` on other
   receiver names (`membersApp.use`) and factory-returned middleware.
 - **`.bind` handlers.** Make `app.get(p, ctl.m.bind(ctl))` an entry for `m`
