@@ -283,6 +283,11 @@ class A {
   }
   void run() {}
   void handle() {}
+  void more() {
+    fancy.register(this.count);
+    fancy.register(count);
+  }
+  int get count => 1;
 }
 class Box {
   Box() {
@@ -302,9 +307,12 @@ class A {
     Hub.register(handle)
     Hub.register(this.run)
     Hub.register(Handlers.onMsg _)
+    Hub.register(this.total)
+    Hub.register(total)
   }
   def run(): Unit = ()
   def handle(): Unit = ()
+  def total: Int = 1
 }
 ";
 
@@ -522,6 +530,8 @@ const CASES: &[Case] = &[
             ("lib/handlers.dart", "void onMsg() {}\n"),
             ("lib/a.dart", DART_A),
         ],
+        // The field `onTick`, the parameter `handle` and the getter
+        // `count` (lines 18-19) are read, not handed over.
         want: &[
             ("fancy", "A::run", 10),
             ("fancy", "onMsg", 11),
@@ -538,6 +548,8 @@ const CASES: &[Case] = &[
             ),
             ("A.scala", SCALA_A),
         ],
+        // The parameterless `total` (lines 12-13) is called, not handed
+        // over; `run()` with its empty list is eta-expanded.
         want: &[("fancy", "A::run", 10), ("fancy", "Handlers::onMsg", 11)],
     },
     Case {
