@@ -324,9 +324,34 @@ fn shadowed(
     r: &RefRecord,
     local_defs: bool,
 ) -> bool {
-    if !locals.shadows_bare_call(r) {
-        return false;
-    }
+    locals.shadows_bare_call(r) && binding_is_a_value(locals, defs, r, local_defs)
+}
+
+/// Whether a parameter or local in scope at a bare value `r` is the value
+/// it names, an import of the same name notwithstanding (`--externals`
+/// hand-offs: what a call is handed is whatever the binding holds).
+pub(crate) fn value_shadowed(
+    facts: &FileFacts,
+    locals: &crate::scope::FileLocals,
+    r: &RefRecord,
+) -> bool {
+    locals.shadows_bare_value(r)
+        && binding_is_a_value(
+            locals,
+            &facts.definitions,
+            r,
+            LOCAL_DEF_LANGS.contains(&facts.language.as_str()),
+        )
+}
+
+/// The binding in scope at `r` (there is one) is a value, not a
+/// definition of the name.
+fn binding_is_a_value(
+    locals: &crate::scope::FileLocals,
+    defs: &[cgg_core::DefRecord],
+    r: &RefRecord,
+    local_defs: bool,
+) -> bool {
     let Some(crate::scope::Binding {
         start,
         end,

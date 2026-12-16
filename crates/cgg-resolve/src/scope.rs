@@ -171,6 +171,17 @@ impl FileLocals {
             && self.binds(&r.name, r.site_byte)
     }
 
+    /// [`Self::shadows_bare_call`] for a value handed over, where no
+    /// import reading applies: a parameter or local in scope at the site
+    /// is the value named, whatever the file imports (a pytest fixture
+    /// the file imports and takes as a parameter is the fixture's value).
+    pub(crate) fn shadows_bare_value(&self, r: &RefRecord) -> bool {
+        r.receiver_hint.is_empty()
+            && !r.dot_call
+            && !r.macro_call
+            && self.binds(&r.name, r.site_byte)
+    }
+
     /// Whether the leading identifier of the call's receiver is a value
     /// binding at the site — then it is not a module or import of that
     /// name. A Go receiver type propagation rewrote to a declared type
