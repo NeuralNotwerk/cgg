@@ -20,7 +20,8 @@ use std::collections::{HashMap, HashSet};
 use cgg_core::audit::{AuditFileRecord, AuditUnresolvedCall};
 use cgg_core::externals::{ExternalEvidence, ExternalKind, ReceiverBinding};
 use cgg_core::stdlib::{
-    RECEIVER_DATA_FUNCTIONS, RECEIVER_ELEMENT_ACCESSORS, RECEIVER_PAYLOAD_MEMBERS,
+    LIBRARY_LOAD_APIS, RECEIVER_DATA_FUNCTIONS, RECEIVER_ELEMENT_ACCESSORS,
+    RECEIVER_PAYLOAD_MEMBERS, RECEIVER_UNIVERSAL_METHODS,
 };
 use cgg_core::{FileFacts, LocalBinding, RefRecord};
 
@@ -211,6 +212,11 @@ impl<'a> Receivers<'a> {
         // A value reference names a function; it calls nothing through
         // its receiver.
         if r.is_some_and(|r| r.value_ref || r.property_read) {
+            return None;
+        }
+        // A method every value has belongs to no one library.
+        let tail = c.name.rsplit(['.', ':']).next().unwrap_or(&c.name);
+        if RECEIVER_UNIVERSAL_METHODS.contains(&tail) {
             return None;
         }
         let written = self.as_written(c, r).unwrap_or(hint);
@@ -503,6 +509,14 @@ impl Follow<'_, '_> {
         {
             return None;
         }
+        // A library load (`ffi.load("z")`, `ctypes.CDLL(p)`): what it
+        // returns holds the loaded library's functions, not the loader's.
+        let written: Vec<&str> = std::iter::once(chain.head.as_str())
+            .chain(members.iter().copied())
+            .collect();
+        if is_library_load(lang, &written) {
+            return None;
+        }
         // A construction: `new X(…)`, `X.new(…)`, `X::new(…)`, or a
         // capitalized call where calling a type constructs it.
         let constructed: Option<&str> = if chain.new && NEW_CONSTRUCTS.contains(&lang) {
@@ -789,6 +803,24 @@ fn local_at(l: &LocalBinding) -> u32 {
     }
 }
 
+/// Whether a call written `segments` (`ffi`, `load`) is one of the
+/// language's library-load APIs (`LIBRARY_LOAD_APIS`), compared on
+/// whole trailing segments.
+pub(super) fn is_library_load(lang: &str, segments: &[&str]) -> bool {
+    LIBRARY_LOAD_APIS
+        .iter()
+        .filter(|(l, _)| *l == lang)
+        .flat_map(|(_, apis)| apis.iter())
+        .any(|api| {
+            let parts: Vec<&str> = api
+                .split(['.', ':', '/'])
+                .filter(|p| !p.is_empty())
+                .collect();
+            parts.len() <= segments.len()
+                && segments[segments.len() - parts.len()..] == parts[..]
+        })
+}
+
 /// A value that is an import (`require("m")`, `import("m")`).
 fn is_import_call(v: &str) -> bool {
     [
@@ -808,6 +840,7 @@ fn is_import_call(v: &str) -> bool {
 fn returns_data(name: &str) -> bool {
     if RECEIVER_ELEMENT_ACCESSORS.contains(&name)
         || RECEIVER_PAYLOAD_MEMBERS.contains(&name)
+        || RECEIVER_UNIVERSAL_METHODS.contains(&name)
     {
         return true;
     }

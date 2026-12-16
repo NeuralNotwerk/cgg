@@ -1758,9 +1758,17 @@ impl Pass {
             && let Some(m) = written_module
         {
             let mhead = leading_ident(m).trim_start_matches('$');
+            // A library load (`ctypes.CDLL(p)`) constructs a handle on
+            // the loaded library, whose functions are not the loader's.
+            let load = format!("{m}.{qual}");
+            let load: Vec<&str> = load
+                .split(['.', ':', '/', '\\'])
+                .filter(|s| !s.is_empty())
+                .collect();
             if let Some(b) = ctx.binds.get(mhead)
                 && b.class != Class::Internal
                 && !self.tree.names_in_scope(lang, &head)
+                && !receivers::is_library_load(lang, &load)
             {
                 let rest = m[mhead.len()..].trim_start_matches(['.', ':', '/']);
                 let written = if rest.is_empty() || !b.module_binding {
@@ -1983,10 +1991,16 @@ impl Pass {
         }
         match found {
             Some((kind, library, module, evidence)) if followed.is_some() => {
-                let mut parts = followed.unwrap_or_default();
+                let path = followed.unwrap_or_default();
+                let mut parts = vec![followed_module(&library, &module, &path)];
+                parts.extend(path);
                 parts.push(name.clone());
                 parts.retain(|p| !p.is_empty());
-                mk(kind, library, module, parts.join(sep), evidence)
+                let mut a = mk(kind, library, module, parts.join(sep), evidence);
+                // The value was followed to its own binding: a weak
+                // propagated type does not lower what that declares.
+                a.confidence = evidence.confidence();
+                a
             }
             Some((kind, library, module, evidence)) => {
                 let q = constructed_type.unwrap_or(&qual);
@@ -2002,6 +2016,33 @@ impl Pass {
                 ExternalEvidence::None,
             ),
         }
+    }
+}
+
+/// The part of a followed value's module below its library, written
+/// before the path (`lib/go/thrift` for a `thrift.TProtocol` of
+/// `github.com/apache/thrift`, `graph_objects` for `plotly.graph_objects`),
+/// as [`symbol_for`] writes it; without its last segment when that is the
+/// path's first element (a module that is the class itself).
+fn followed_module(library: &str, module: &str, path: &[String]) -> String {
+    let m = module.trim_start_matches("::");
+    let rel = m
+        .strip_prefix(library)
+        .unwrap_or(m)
+        .trim_start_matches(['.', ':', '/', '\\']);
+    if rel.is_empty() {
+        return String::new();
+    }
+    let first = path
+        .first()
+        .map(|p| p.trim_end_matches("(…)"))
+        .unwrap_or("");
+    match rel.rfind(['.', ':', '/', '\\']) {
+        Some(i) if &rel[i + 1..] == first => {
+            rel[..i].trim_end_matches(['.', ':', '/', '\\']).to_string()
+        }
+        None if rel == first => String::new(),
+        _ => rel.to_string(),
     }
 }
 

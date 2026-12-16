@@ -111,6 +111,16 @@ const ROWS: &[Row] = &[
                 "main.py",
                 "from fancypy import Hub\n\nhub = Hub()\n\ndef go():\n    hub.emit(\"a\")\n",
             ),
+            // A module below its library is written before the type.
+            (
+                "plot.py",
+                "import fancyplot.graph_objects as fgo\n\ndef draw():\n    fig = fgo.Figure()\n    fig.add_trace(1)\n",
+            ),
+            // A loaded native library's functions are not the loader's.
+            (
+                "native.py",
+                "import ctypes\n\ndef native():\n    lib = ctypes.cdll.LoadLibrary(\"libz.so\")\n    lib.deflate(1)\n    c = ctypes.CDLL(\"libc.so.6\")\n    c.printf(b\"x\")\n",
+            ),
         ],
         expect: &[
             ("connect(…).cursor", "call-result-receiver"),
@@ -120,8 +130,11 @@ const ROWS: &[Row] = &[
             ("Application.router.add_get", "typed-receiver"),
             ("Application.freeze", "typed-receiver"),
             ("Hub.emit", "constructed-receiver"),
+            ("graph_objects.Figure.add_trace", "constructed-receiver"),
         ],
-        unattributed: &["commit", "rollback", "process", "keys_of", "close"],
+        unattributed: &[
+            "commit", "rollback", "process", "keys_of", "close", "deflate", "printf",
+        ],
     },
     Row {
         lang: "typescript",
@@ -150,7 +163,8 @@ const ROWS: &[Row] = &[
              const app = express();\napp.get('/x', h);\n\
              function inner() {\n  const r = express.Router();\n  r.post('/y', h);\n}\n\
              const hub = new fancyjs.Hub();\nhub.register(h);\n\
-             class Svc {\n  constructor() { this.client = new fancyjs.Client(); }\n  run() { this.client.send(1); }\n}\n",
+             class Svc {\n  constructor() { this.client = new fancyjs.Client(); }\n  run() { this.client.send(1); }\n}\n\
+             function later() {\n  const p = fancyjs.start();\n  p.then(h);\n}\n",
         )],
         expect: &[
             ("express(…).get", "call-result-receiver"),
@@ -158,20 +172,23 @@ const ROWS: &[Row] = &[
             ("Hub.register", "constructed-receiver"),
             ("Client.send", "constructed-receiver"),
         ],
-        unattributed: &[],
+        // A promise's `then` is no library's.
+        unattributed: &["then"],
     },
     Row {
         lang: "go",
         files: &[(
             "main.go",
-            "package main\n\nimport (\n\t\"github.com/gin-gonic/gin\"\n\t\"github.com/redis/go-redis/v9\"\n)\n\n\
+            "package main\n\nimport (\n\t\"github.com/gin-gonic/gin\"\n\t\"github.com/redis/go-redis/v9\"\n\t\"github.com/apache/thrift/lib/go/thrift\"\n)\n\n\
              type S struct {\n\tc *redis.Client\n}\n\n\
              func (s *S) get() {\n\ts.c.Set(nil, \"k\", 1, 0)\n}\n\n\
+             func write(p thrift.TProtocol) {\n\tp.WriteI64(1)\n}\n\n\
              func main() {\n\tr := gin.Default()\n\tg := r.Group(\"/api\")\n\tg.POST(\"/y\", nil)\n}\n",
         )],
         expect: &[
             ("Default(…).Group(…).POST", "call-result-receiver"),
             ("Client.Set", "typed-receiver"),
+            ("lib/go/thrift.TProtocol.WriteI64", "typed-receiver"),
         ],
         unattributed: &[],
     },
@@ -270,10 +287,12 @@ const ROWS: &[Row] = &[
         lang: "lua",
         files: &[(
             "main.lua",
-            "local redis = require(\"redis\")\n\nlocal function go()\n  local client = redis.connect(\"127.0.0.1\", 6379)\n  client:ping()\nend\n\nreturn { go = go }\n",
+            "local redis = require(\"redis\")\nlocal ffi = require(\"ffi\")\n\nlocal function go()\n  local client = redis.connect(\"127.0.0.1\", 6379)\n  client:ping()\nend\n\n\
+             local function native()\n  local z = ffi.load(\"z\")\n  z.deflateInit()\nend\n\nreturn { go = go, native = native }\n",
         )],
         expect: &[("connect(…).ping", "call-result-receiver")],
-        unattributed: &[],
+        // A loaded native library's functions are not the loader's.
+        unattributed: &["deflateInit"],
     },
 ];
 
@@ -433,5 +452,63 @@ fn the_report_does_not_depend_on_worker_count() {
         let one = run(tmp.path(), &args("1"));
         let four = run(tmp.path(), &args("4"));
         assert_eq!(one, four, "{}: report differs by --jobs", row.lang);
+    }
+}
+
+/// The libraries the report names.
+fn library_names(doc: &serde_json::Value) -> Vec<String> {
+    doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A receiver typed with the tree's own type is followed into the tree,
+/// never into a library: a Go package of a `go.mod` module whose name has
+/// no dot (which Go's standard-library rule would otherwise claim), and a
+/// PHP class in a namespace a file of the tree declares.
+#[test]
+fn the_trees_own_modules_and_namespaces_are_no_library() {
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), "go.mod", "module acme-svc\n\ngo 1.22\n");
+    write(
+        tmp.path(),
+        "internal/app/app.go",
+        "package app\n\ntype Instance struct{}\n\nfunc (i *Instance) Own() {}\n",
+    );
+    write(
+        tmp.path(),
+        "api/api.go",
+        "package api\n\nimport \"acme-svc/internal/app\"\n\n\
+         func Handle(i *app.Instance) {\n\ti.Delete()\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/Repository/Repo.php",
+        "<?php\nnamespace Acme\\Repository;\n\nuse Fancy\\Orm\\EntityRepository;\n\n\
+         class Repo extends EntityRepository\n{\n    public function mine() { return 1; }\n}\n",
+    );
+    write(
+        tmp.path(),
+        "src/Handler/H.php",
+        "<?php\nnamespace Acme\\Handler;\n\nuse Acme\\Repository\\Repo;\n\n\
+         class H\n{\n    public function __construct(private Repo $repo) {}\n\n\
+         \x20   public function run()\n    {\n        $w = $this->repo->findOneBy([]);\n        $w->getUser();\n    }\n}\n",
+    );
+    let doc = report(tmp.path());
+    let libs = library_names(&doc);
+    assert!(
+        !libs.iter().any(|l| l.starts_with("acme-svc")),
+        "a go.mod module's package named as a library: {libs:?}"
+    );
+    assert!(
+        !libs.iter().any(|l| l.starts_with("Acme")),
+        "a declared PHP namespace named as a library: {libs:?}"
+    );
+    let un = unattributed(&doc);
+    for n in ["Delete", "findOneBy", "getUser"] {
+        assert!(un.iter().any(|u| u == n), "{n} attributed: {un:?}");
     }
 }

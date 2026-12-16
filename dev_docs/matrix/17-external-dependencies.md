@@ -96,7 +96,9 @@ taken out of a module (`from m import f; f().x()`) is never followed, nor
 one whose result is data: `RECEIVER_ELEMENT_ACCESSORS` (`get`, `next`,
 `first`, `json`…), getters of `RECEIVER_PAYLOAD_MEMBERS` (`getBody`), and
 a module's own `RECEIVER_DATA_FUNCTIONS` (`json.loads`); a payload member
-read (`resp.data`) or an index stops it too. A file or directory named
+read (`resp.data`) or an index stops it too, and a method every value has
+(`RECEIVER_UNIVERSAL_METHODS`: a promise's `then`, Kotlin's `let`/`apply`,
+`toString`) is never named after the receiver's library. A file or directory named
 like the receiver's head counts as a name in scope only where files are
 modules (OCaml, F#, Erlang, Elixir, Haskell, Lean, Rust) or autoload
 classes (Ruby, PHP, Perl): `TreeNames::names_in_scope`.

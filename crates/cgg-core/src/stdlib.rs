@@ -824,6 +824,35 @@ pub const RECEIVER_ELEMENT_ACCESSORS: &[&str] = &[
     "as_mut",
 ];
 
+/// Methods every object (or every value of a language) has, whatever
+/// library made it: a promise's `then`, Kotlin's scope functions, Java's
+/// `toString`. The `--externals` pass never names a receiver's library
+/// for one of these, nor follows a value through one.
+pub const RECEIVER_UNIVERSAL_METHODS: &[&str] = &[
+    "then",
+    "catch",
+    "finally",
+    "let",
+    "run",
+    "apply",
+    "also",
+    "takeIf",
+    "takeUnless",
+    "use",
+    "toString",
+    "hashCode",
+    "equals",
+    "getClass",
+    "__str__",
+    "__repr__",
+    "__enter__",
+    "__exit__",
+    "__aenter__",
+    "__aexit__",
+    "to_owned",
+    "fmt",
+];
+
 /// Functions a module offers that return plain data (`json.loads(s)`,
 /// `yaml.safe_load(f)`, `os.getenv(k)`): a value one of them returned is
 /// not an object of that module.
