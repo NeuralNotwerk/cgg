@@ -293,13 +293,20 @@ and to plain collections.
   (a route-less `app.use(fn)`), `rules::routeless_in_framework_files`.
 - **A call that is a factory, not a registration.** A call written as
   a handler (`app.get("/x", makeHandler(db))`) is recorded apart
-  (`FileFacts::handler_factories`) and is an entry
-  (`EntryShape::HandlerFactory`, resolver
-  `framework-entry:handler-factory`) only when its call binds at `high`
-  to one in-tree callable whose body returns a function written in it
-  (`cgg_resolve::factories`, `cgg_lang::factories`); a library factory
-  or one returning anything else is never one. `rules::builder_verbs`
-  keeps a group's own closure from being an entry.
+  (`FileFacts::handler_factories`). Once that call binds at `high` to
+  one in-tree callable (`cgg_resolve::factories`), the factory is an
+  entry (`EntryShape::HandlerFactory`, ranked with `Registrar` in
+  dedup; resolver `framework-entry:handler-factory`) only when every
+  value its body returns is a function written in it, or the call of
+  another in-tree function that is one (followed three deep through
+  `high` edges: `HandleX()` returning `actionHandlerFactory(…)`)
+  (`cgg_lang::factories`). A nested function returned by name is
+  entered beside the factory. A library factory or one returning
+  anything else is never one, and the callee's by-name reading is
+  dropped. A call that binds to nothing, to several callables or only
+  below `high` (a construction, `add_route("/x", Resource())`) keeps
+  that by-name reading. `rules::builder_verbs` keeps a group's own
+  closure from being an entry.
 
 ### 7.3 A marker collides with user code
 

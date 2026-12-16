@@ -15,10 +15,15 @@
 //! - a call handed one (`http.HandlerFunc(func(…) {…})`,
 //!   `Box::new(move |r| …)`, `asyncHandler(async (req, res) => …)`),
 //!
+//! - or a call of another function ([`Served::Delegate`]:
+//!   `return actionHandlerFactory("x", fn)`), which counts only when the
+//!   driver binds that call to one in-tree function that itself counts;
+//!   a library call (`binding.BindIgnErr(o)`, run once at setup and
+//!   returning the library's handler) binds to none,
+//!
 //! and nothing else: a bare `return`, a method reference
-//! (`this::handle`), a library call (`binding.BindIgnErr(o)`, run once
-//! at setup and returning the library's handler), an object or a value
-//! of unknown shape makes the answer `false`. Can't tell is no.
+//! (`this::handle`), an object or a value of unknown shape makes the
+//! answer `false`. Can't tell is no.
 
 use std::collections::HashMap;
 
@@ -56,6 +61,18 @@ pub enum Served {
     /// plugin gave it a callable of its own, that callable is the target;
     /// otherwise its code is the factory's.
     Named(String),
+    /// The result of a call of the function `name` spanning
+    /// `start..end` of the source: a function only when that call binds
+    /// to one in-tree function that returns one. The factory stays the
+    /// target; its call of the other reaches the returned code.
+    Delegate { name: String, start: u32, end: u32 },
+}
+
+impl Served {
+    /// Whether the reader alone knows this is a function.
+    pub fn is_function(&self) -> bool {
+        !matches!(self, Served::Delegate { .. })
+    }
 }
 
 /// What the definition spanning `start..end` of `root` returns, when
@@ -77,7 +94,8 @@ pub fn returned_functions(
     reader.returned_functions(def)
 }
 
-/// Whether [`returned_functions`] finds the definition returns one.
+/// Whether [`returned_functions`] finds the definition returns one,
+/// with no call left for the driver to settle.
 pub fn returns_function(
     language: &str,
     root: Node,
@@ -85,7 +103,8 @@ pub fn returns_function(
     start: u32,
     end: u32,
 ) -> bool {
-    returned_functions(language, root, source, start, end).is_some()
+    returned_functions(language, root, source, start, end)
+        .is_some_and(|s| s.iter().all(Served::is_function))
 }
 
 /// Named definitions (functions, methods, local functions).
@@ -579,6 +598,19 @@ impl<'s> Reader<'s> {
             "parenthesized_expression" | "expression_statement" | "await_expression" => {
                 self.served(v.named_child(0)?, functions, depth + 1)
             }
+            // A type written over the value: TS `f as F`, `f satisfies
+            // F`, `f!`; Swift `f as F`; Rust `f as fn()`.
+            "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression"
+            | "type_cast_expression" => {
+                self.served(v.named_child(0)?, functions, depth + 1)
+            }
+            // The type first: TS `<F>f`, C# `(F)f`.
+            "type_assertion" | "cast_expression" => {
+                let last = v.named_child_count().checked_sub(1)?;
+                self.served(v.named_child(last as _)?, functions, depth + 1)
+            }
             "identifier" | "variable_name" | "scalar_variable" | "simple_identifier" => {
                 functions.get(strip_sigil(self.text(v))).cloned()
             }
@@ -601,9 +633,34 @@ impl<'s> Reader<'s> {
             | "invocation_expression"
             | "function_call_expression"
             | "method_invocation"
-            | "function_call" => self.call_hands_function(v, functions, depth),
+            | "function_call" => self
+                .call_hands_function(v, functions, depth)
+                .or_else(|| self.delegate(v)),
             _ => None,
         }
+    }
+
+    /// A call handing no function: the function it calls, by its last
+    /// name segment (`single(…)`, `this.make(…)`, `pkg.New(…)`).
+    fn delegate(&self, call: Node) -> Option<Vec<Served>> {
+        let callee = ["function", "method", "name", "target"]
+            .iter()
+            .find_map(|f| call.child_by_field_name(f))
+            .or_else(|| call.named_child(0))?;
+        let text = self.text(callee);
+        let text = text.split(['<', '[', '(']).next().unwrap_or("");
+        let name = text
+            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '!' || c == '?'))
+            .next()
+            .unwrap_or("");
+        if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+        Some(vec![Served::Delegate {
+            name: name.to_string(),
+            start: call.start_byte() as u32,
+            end: call.end_byte() as u32,
+        }])
     }
 
     /// Ruby's block-taking function constructors.
@@ -709,7 +766,7 @@ mod tests {
 
     /// Whether the definition named `name` in `src` returns a function.
     fn check(lang: &'static str, path: &str, src: &str, name: &str) -> bool {
-        served(lang, path, src, name).is_some()
+        served(lang, path, src, name).is_some_and(|s| s.iter().all(Served::is_function))
     }
 
     /// What the definition named `name` in `src` returns.
@@ -793,6 +850,36 @@ mod tests {
             served("javascript", "a.js", js, "cond"),
             Some(vec![Served::Named("x".into()), Served::Inline])
         );
+        let ts = "function traced<F>(name: string, h: F): F {\n\
+                  \x20 return trace({ name })(function inner(this: any) { return 1; } as F);\n}\n\
+                  function sat() { const h = ((r: R) => 1) satisfies H; return h!; }\n\
+                  function cast<F>(f: F): F { return f as F; }\n";
+        assert_eq!(
+            served("typescript", "a.ts", ts, "traced"),
+            Some(vec![Served::Inline])
+        );
+        assert_eq!(
+            served("typescript", "a.ts", ts, "sat"),
+            Some(vec![Served::Named("h".into())])
+        );
+        assert_eq!(served("typescript", "a.ts", ts, "cast"), None);
+        let go = "package main\n\nfunc mk(ref string) H {\n\treturn func(w W, r *R) error { return nil }\n}\n\n\
+                  func (c *C) Handle() H {\n\treturn mk(\"x\")\n}\n\n\
+                  func lib() H {\n\treturn binding.Bind(F{})\n}\n";
+        let at = go.find("mk(\"x\")").unwrap() as u32;
+        assert_eq!(
+            served("go", "a.go", go, "Handle"),
+            Some(vec![Served::Delegate {
+                name: "mk".into(),
+                start: at,
+                end: at + 7,
+            }])
+        );
+        assert!(matches!(
+            served("go", "a.go", go, "lib").as_deref(),
+            Some([Served::Delegate { name, .. }]) if name == "Bind"
+        ));
+        assert!(!check("go", "a.go", go, "lib"));
         let py = "def make():\n    def view():\n        return 1\n    return view\n";
         assert_eq!(
             served("python", "a.py", py, "make"),

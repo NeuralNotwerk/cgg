@@ -4665,19 +4665,17 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
     // A harness entry never competes with a framework one: a route
     // registered on a test fixture is still how a request reaches it,
     // and "the test runner calls it" must not evict that.
-    let mut best: HashMap<(CallableId, bool), EntryShape> = HashMap::new();
+    // Shapes of equal rank stand side by side.
+    let mut best: HashMap<(CallableId, bool), u8> = HashMap::new();
     for e in entries.iter() {
         let rank = shape_rank(e.shape);
         best.entry((e.target, e.kind == TrustKind::Test))
-            .and_modify(|s| {
-                if rank < shape_rank(*s) {
-                    *s = e.shape;
-                }
-            })
-            .or_insert(e.shape);
+            .and_modify(|r| *r = (*r).min(rank))
+            .or_insert(rank);
     }
-    entries
-        .retain(|e| best.get(&(e.target, e.kind == TrustKind::Test)) == Some(&e.shape));
+    entries.retain(|e| {
+        best.get(&(e.target, e.kind == TrustKind::Test)) == Some(&shape_rank(e.shape))
+    });
 
     // Then one entry per (target, framework, route). Two rules can
     // legitimately match the same handler — a project using both FastAPI
@@ -4703,8 +4701,9 @@ fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
 fn shape_rank(s: EntryShape) -> u8 {
     match s {
         EntryShape::Attribute => 0,
-        EntryShape::Registrar => 1,
-        EntryShape::HandlerFactory => 2,
+        // A factory call bound to its one in-tree definition names the
+        // handler as surely as a handler value does.
+        EntryShape::Registrar | EntryShape::HandlerFactory => 1,
         EntryShape::Closure => 3,
         EntryShape::StringTarget => 4,
         EntryShape::ModulePath => 5,

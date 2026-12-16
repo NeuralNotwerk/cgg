@@ -315,6 +315,53 @@ fn go_library_factory_is_not_entered() {
     assert!(factory_targets(tmp.path()).is_empty());
 }
 
+/// A factory returning another in-tree factory's call (`HandleX()`
+/// returning `actionHandlerFactory(…)`) is followed through the call it
+/// returns; one returning a library's call is not entered, however deep.
+#[test]
+fn chained_factories() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "main.go",
+        "package main\n\nimport (\n\t\"net/http\"\n\t\"github.com/lib/mw\"\n)\n\n\
+         type ctrl struct{}\n\n\
+         func actionHandlerFactory(ref string) http.HandlerFunc {\n\
+         \treturn func(w http.ResponseWriter, r *http.Request) { run(ref) }\n}\n\n\
+         func (c *ctrl) HandleEnsure() http.HandlerFunc {\n\treturn actionHandlerFactory(\"ensure\")\n}\n\n\
+         func libMiddleware() http.HandlerFunc {\n\treturn mw.New()\n}\n\n\
+         func (c *ctrl) HandleLib() http.HandlerFunc {\n\treturn libMiddleware()\n}\n\n\
+         func run(ref string) {}\n\n\
+         func (c *ctrl) routes() {\n\
+         \thttp.HandleFunc(\"/ensure\", c.HandleEnsure())\n\
+         \thttp.HandleFunc(\"/lib\", c.HandleLib())\n}\n",
+    );
+    write(
+        tmp.path(),
+        "upload.js",
+        "const express = require('express');\nconst multer = require('multer');\n\
+         const single = (name) => function singleUpload(req, res, next) { next(); };\n\
+         const themeZip = name => single(name);\n\
+         const libUpload = name => multer().single(name);\n\
+         function wrapLib(name) { return libUpload(name); }\n\
+         const app = express();\n\
+         app.post('/themes', themeZip('file'), (req, res) => res.send(1));\n\
+         app.post('/lib', wrapLib('file'), (req, res) => res.send(1));\n",
+    );
+    let got = factory_targets(tmp.path());
+    assert!(got.contains("main.ctrl.HandleEnsure"), "{got:#?}");
+    assert!(got.contains("themeZip"), "{got:#?}");
+    for not in [
+        "main.ctrl.HandleLib",
+        "main.libMiddleware",
+        "wrapLib",
+        "libUpload",
+    ] {
+        assert!(!got.contains(not), "{not}: {got:#?}");
+        assert!(!all_targets(tmp.path()).contains(not), "{not}");
+    }
+}
+
 #[test]
 fn php_laravel_factory() {
     let tmp = TempDir::new().unwrap();
