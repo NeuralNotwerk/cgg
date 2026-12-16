@@ -291,8 +291,15 @@ and to plain collections.
 - **One framework yields to another.** `rules::yields_in_files_importing`
   (Express yields to Koa), `rules::named_receivers_need_file_evidence`
   (a route-less `app.use(fn)`), `rules::routeless_in_framework_files`.
-- **A call that is a factory, not a registration.**
-  `rules::registrar_calls_are_factories`, `rules::builder_verbs`.
+- **A call that is a factory, not a registration.** A call written as
+  a handler (`app.get("/x", makeHandler(db))`) is recorded apart
+  (`FileFacts::handler_factories`) and is an entry
+  (`EntryShape::HandlerFactory`, resolver
+  `framework-entry:handler-factory`) only when its call binds at `high`
+  to one in-tree callable whose body returns a function written in it
+  (`cgg_resolve::factories`, `cgg_lang::factories`); a library factory
+  or one returning anything else is never one. `rules::builder_verbs`
+  keeps a group's own closure from being an entry.
 
 ### 7.3 A marker collides with user code
 

@@ -258,7 +258,7 @@ Rules with `language: "go"` in `crates/cgg-core/src/frameworks/rules.rs` (51; li
 | gin | 5255 | network | yes | github.com/gin-gonic/gin | registrars GET POST PUT DELETE PATCH HEAD OPTIONS Any Handle Use |
 | echo | 5275 | network | yes | github.com/labstack/echo | registrars GET…OPTIONS Any Add Use |
 | fiber | 5295 | network | yes | github.com/gofiber/fiber | registrars Get…Options All Add Use |
-| macaron | 5320 | network | yes | gopkg.in/macaron.v1, gitea.com/macaron/macaron, github.com/go-macaron/macaron | registrars Get…Options Any Route Combo Group NotFound Use (chained routes inherit the receiver's route; `builder_verbs`, `registrar_calls_are_factories`, `routeless_in_framework_files`) |
+| macaron | 5320 | network | yes | gopkg.in/macaron.v1, gitea.com/macaron/macaron, github.com/go-macaron/macaron | registrars Get…Options Any Route Combo Group NotFound Use (chained routes inherit the receiver's route; `builder_verbs`, `routeless_in_framework_files`) |
 | chi | 5344 | network | yes | github.com/go-chi/chi | registrars Get…Options Handle HandleFunc Method Use |
 | net-http | 5373 | network | yes | net/http | registrars HandleFunc Handle; methods ServeHTTP |
 | temporal | 5396 | queue | yes | go.temporal.io/sdk | registrars RegisterWorkflow RegisterActivity ExecuteWorkflow ExecuteActivity |
@@ -322,7 +322,7 @@ None of these rules sets `attributes`, `base_types` or `string_targets` (all `fa
   - `robfig-cron::addfunc("@every 1m")` → `tick`;
   - `go-encoding` root-marked `T.MarshalJSON` without a node.
 - **Helper tables** (rules.rs after line 27600): **no Go entries** in `member_sources_for`, `signature_methods_for`, `container_attributes_for`, `markup_kinds_for`, `visibility_entries_for` or `self_module_markers_for`. No Go rule has `detect_paths` or `detect_calls`.
-- **Go-specific switches**: Go is in `FILE_SCOPED_EVIDENCE` (a bare registrar counts only in a file carrying the framework's evidence); `registrars_need_file_evidence` covers the Go MCP rows; Macaron uses `builder_verbs`, `registrar_calls_are_factories` and `routeless_in_framework_files`.
+- **Go-specific switches**: Go is in `FILE_SCOPED_EVIDENCE` (a bare registrar counts only in a file carrying the framework's evidence); `registrars_need_file_evidence` covers the Go MCP rows; Macaron uses `builder_verbs` and `routeless_in_framework_files`; a handler factory (`bindIgnErr(Form{})`, `makeHandler(db)`) is an entry only when it is in the tree and returns a closure (`cgg_resolve::factories`).
 - **Registrar verbs for Go** are the union of the Go rules' `registrars` (`registrar_verbs_for`, rules.rs). They also gate value-ref capture (§03).
 - **Implicit interfaces**: method rules cover `ServeHTTP` (net-http), `ProcessTask` (asynq), the encoding family, terraform-plugin-framework (`Metadata`/`Schema`/`Create`/`Read`/…), controller-runtime `Reconcile`, prometheus `Describe`/`Collect`, gorm hooks, ent `Fields`/`Edges`, bubbletea `Init`/`Update`/`View`, sarama `ConsumeClaim`, testify-suite hooks and eino `InvokableRun`/`StreamableRun`. `String`, `Error`, `Read`, `Write`, `Close`, `Len`/`Less`/`Swap`, `Scan`, `Value` … are not rooted (stated in the `go-runtime` gap), but carry `implements-external-contract` (fixture 0.15.1: `main.T.String` medium).
 
