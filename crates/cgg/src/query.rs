@@ -66,6 +66,9 @@ pub struct PathStats {
     pub from_copies: u32,
     /// How many callables share the `--path-to` qualified name.
     pub to_copies: u32,
+    /// With no path found: the hops of the one interface or trait
+    /// dispatch edges (`--dynamic-dispatch`) would open, when they would.
+    pub dispatch_hops: Option<u32>,
 }
 
 /// Apply filter + hop logic, returning a pruned graph and what the
@@ -175,6 +178,7 @@ pub fn apply_path_query(
         to,
         from_copies: froms.len() as u32,
         to_copies: tos.len() as u32,
+        dispatch_hops: None,
     };
 
     // Shortest over every invocation edge first; then the same search
@@ -305,7 +309,16 @@ pub fn path_note(stats: &PathStats, from: &str, to: &str) -> String {
              edges and descriptor-only relations are not invocation; a saved \
              graph is the post-query graph of its run and cannot recover \
              paths pruned from it\n"
-        )
+        ) + &stats
+            .dispatch_hops
+            .map(|n| {
+                format!(
+                    "cgg: a path of {n} hop(s) runs through interface/trait \
+                     dispatch edges, which this run left out; rerun with \
+                     --dynamic-dispatch to see it\n"
+                )
+            })
+            .unwrap_or_default()
     } else if stats.hops == 0 {
         format!("cgg: '{from}' and '{to}' name the same callable (0 hops)\n")
     } else {

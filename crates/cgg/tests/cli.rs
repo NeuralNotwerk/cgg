@@ -258,6 +258,74 @@ fn report_unreferenced_lists_what_nothing_points_at() {
         .stdout(predicate::str::contains("flowchart").not());
 }
 
+/// A trait method reached only through the trait: `run` calls
+/// `b.put()` on a `&dyn Backend`, which binds the declaration; the impl
+/// is reached by the dispatch fan-out `--dynamic-dispatch` adds.
+fn rust_dispatch_fixture() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("m.rs"),
+        concat!(
+            "trait Backend {\n    fn put(&self);\n}\n",
+            "struct Mem;\n",
+            "impl Backend for Mem {\n    fn put(&self) {}\n}\n",
+            "fn run(b: &dyn Backend) {\n    b.put();\n}\n",
+            "fn main() {\n    run(&Mem);\n}\n",
+        ),
+    )
+    .unwrap();
+    tmp
+}
+
+#[test]
+fn report_unreferenced_counts_dispatch_as_a_reference() {
+    // The impl has no call edge of its own unless --dynamic-dispatch is
+    // on, but the declaration its trait dispatches through is called: it
+    // is referenced either way.
+    let tmp = rust_dispatch_fixture();
+    for extra in [&[][..], &["--dynamic-dispatch"][..]] {
+        cgg()
+            .arg(tmp.path())
+            .arg("--report-unreferenced")
+            .args(extra)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Mem as Backend").not())
+            .stdout(predicate::str::contains("Backend::put").not());
+    }
+    // Counting it changes no graph: without the flag, the impl still has
+    // no incoming edge.
+    let out = tmp.path().join("g.json");
+    cgg()
+        .arg(tmp.path())
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let id = doc["callables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, c)| {
+            c["qualified_name"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Mem as Backend")
+        })
+        .map(|(k, _)| k.clone())
+        .unwrap();
+    assert!(
+        !doc["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["dst"].as_str() == Some(id.as_str())),
+        "{doc}"
+    );
+}
+
 // --- --path-from / --path-to -------------------------------------------
 
 /// The pinned Java fixture: `lookForProperty` calls `queryDatabase`
@@ -420,6 +488,45 @@ fn a_reference_only_relation_is_not_a_path() {
     let doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert_eq!(doc["callables"].as_object().unwrap().len(), 0);
+}
+
+#[test]
+fn no_path_names_dynamic_dispatch_when_dispatch_would_open_one() {
+    let tmp = rust_dispatch_fixture();
+    let out = tmp.path().join("p.json");
+    // Without the flag: still no path (the emitted graph is empty), and
+    // the note says how long the path through dispatch is and which flag
+    // adds it.
+    cgg()
+        .arg(tmp.path())
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .args(["--path-from", "main$", "--path-to", "Mem as Backend>::put$"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("no path"))
+        .stderr(predicate::str::contains("3 hop(s)"))
+        .stderr(predicate::str::contains("--dynamic-dispatch"));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(doc["callables"].as_object().unwrap().len(), 0);
+    // With it, the path itself.
+    cgg()
+        .arg(tmp.path())
+        .arg("--dynamic-dispatch")
+        .args(["--path-from", "main$", "--path-to", "Mem as Backend>::put$"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("3 hop(s)"))
+        .stderr(predicate::str::contains("no path").not());
+    // A relation dispatch does not open either keeps the plain note.
+    cgg()
+        .arg(tmp.path())
+        .args(["--path-from", "Mem as Backend>::put$", "--path-to", "main$"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("no path"))
+        .stderr(predicate::str::contains("--dynamic-dispatch").not());
 }
 
 /// A graph with every relation the path answer must *not* echo:
