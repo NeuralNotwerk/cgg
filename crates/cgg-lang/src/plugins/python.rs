@@ -144,6 +144,9 @@ fn module_name(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("module");
     let mut parts: Vec<String> = vec![stem.to_string()];
+    // Absolute, so the packages above a root given as `.` count as they
+    // do under every other spelling of it.
+    let path = &*super::manifest::absolute(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         let init_py = d.join("__init__.py");

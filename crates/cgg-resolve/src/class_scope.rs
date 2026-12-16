@@ -116,7 +116,9 @@ impl FileNames {
         let mut names = FileNames {
             language: f.language.clone(),
             idx,
-            path: f.path.to_string_lossy().replace('\\', "/"),
+            // Inside the tree: a module path must not be completed by a
+            // directory the tree sits in.
+            path: f.path_in_tree().replace('\\', "/"),
             qn_prefix: String::new(),
             file_namespace: String::new(),
             namespaces: Vec::new(),

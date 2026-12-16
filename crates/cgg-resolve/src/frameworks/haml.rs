@@ -105,11 +105,14 @@ pub fn partial_edges(
     if refs.is_empty() {
         return Vec::new();
     }
+    // Below the root: a `views/` directory the tree sits in is not the
+    // views root, and a partial named with a `/` is looked up from the
+    // root when the tree has none.
     let path_of = |file: cgg_core::ids::FileId| {
         graph
             .files
             .get(&file)
-            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .map(|f| f.path_below_root().replace('\\', "/"))
             .unwrap_or_default()
     };
     // Each view's body, by (directory, file name), and each file's spans.

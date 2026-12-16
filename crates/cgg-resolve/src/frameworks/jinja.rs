@@ -32,11 +32,13 @@ pub fn edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
     if refs.is_empty() {
         return Vec::new();
     }
+    // Below the root: a `templates/` directory the tree sits in is not
+    // the tree's.
     let path_of = |file: FileId| {
         graph
             .files
             .get(&file)
-            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .map(|f| f.path_below_root().replace('\\', "/"))
             .unwrap_or_default()
     };
     // Each template's function, by path; each Python file's spans.

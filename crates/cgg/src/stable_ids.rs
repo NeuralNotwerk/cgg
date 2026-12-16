@@ -125,22 +125,45 @@ fn allocate(hasher: blake3::Hasher, seen: &mut HashSet<u64>) -> u64 {
 /// would collide them into the redraw path, which is order-dependent —
 /// the very thing the identity key exists to avoid.
 pub fn id_path(path: &std::path::Path, roots: &[IdRoot]) -> String {
-    for r in roots {
-        if let Ok(rest) = path.strip_prefix(&r.display) {
-            // A file passed directly as a root strips to nothing; its own
-            // name is the whole relative path.
-            let rest = if rest.as_os_str().is_empty() {
-                std::path::Path::new(path.file_name().unwrap_or_default())
-            } else {
-                rest
-            };
-            return format!("{}{}", r.prefix, rest.to_string_lossy());
-        }
+    match below_root(path, roots) {
+        Some((r, rest)) => format!("{}{}", r.prefix, rest.to_string_lossy()),
+        // No root matched (defensive: the walker builds these paths from
+        // the roots, so this should not happen). Falling back to the raw
+        // path is wrong-but-stable rather than a panic.
+        None => path.to_string_lossy().into_owned(),
     }
-    // No root matched (defensive: the walker builds these paths from the
-    // roots, so this should not happen). Falling back to the raw path is
-    // wrong-but-stable rather than a panic.
-    path.to_string_lossy().into_owned()
+}
+
+/// The root `path` was walked from and the part of `path` below it (a
+/// file passed directly as a root: its own name).
+fn below_root<'a, 'p>(
+    path: &'p std::path::Path,
+    roots: &'a [IdRoot],
+) -> Option<(&'a IdRoot, &'p std::path::Path)> {
+    roots.iter().find_map(|r| {
+        let rest = path.strip_prefix(&r.display).ok()?;
+        let rest = if rest.as_os_str().is_empty() {
+            std::path::Path::new(path.file_name().unwrap_or_default())
+        } else {
+            rest
+        };
+        Some((r, rest))
+    })
+}
+
+/// The path of a file below its own analysis root, with nothing of the
+/// root itself: `pkg/mod.py` for `/home/me/test/proj/pkg/mod.py` analyzed
+/// as `test/proj`, `/home/me/test/proj`, `./test/proj` or `.` (from
+/// `proj`), and with several roots too.
+///
+/// What a decision about a file's *role* reads (test code, a template
+/// directory, a vendored copy): neither the directories the tree sits in
+/// nor the name the checkout was given say anything about the code, and
+/// a test-directory name above the root classed every file of a tree as
+/// test code under one spelling of the root and none under another.
+pub fn root_relative(path: &std::path::Path, roots: &[IdRoot]) -> std::path::PathBuf {
+    below_root(path, roots)
+        .map_or_else(|| path.to_path_buf(), |(_, rest)| rest.to_path_buf())
 }
 
 /// The path a file has *inside the analyzed tree*, headed by the root's
@@ -337,6 +360,60 @@ mod tests {
                 "root {root:?} / file {file}"
             );
         }
+    }
+
+    /// The path below the root carries nothing of the root, with one root
+    /// or several: neither the directories the tree sits in nor the root's
+    /// own name.
+    #[test]
+    fn root_relative_drops_the_root_whatever_its_spelling() {
+        use std::path::{Path, PathBuf};
+        for (root, file) in [
+            ("/home/me/test/proj", "/home/me/test/proj/pkg/m.py"),
+            ("test/proj", "test/proj/pkg/m.py"),
+            ("", "pkg/m.py"),
+        ] {
+            let roots = vec![IdRoot {
+                display: PathBuf::from(root),
+                prefix: String::new(),
+                name: "proj".into(),
+            }];
+            assert_eq!(
+                root_relative(Path::new(file), &roots),
+                Path::new("pkg/m.py"),
+                "{root:?}"
+            );
+        }
+        let several = vec![
+            IdRoot {
+                display: PathBuf::from("test/src"),
+                prefix: "src/".into(),
+                name: "src".into(),
+            },
+            IdRoot {
+                display: PathBuf::from("test/tests"),
+                prefix: "tests/".into(),
+                name: "tests".into(),
+            },
+        ];
+        assert_eq!(
+            root_relative(Path::new("test/tests/m.py"), &several),
+            Path::new("m.py")
+        );
+        assert_eq!(
+            id_path(Path::new("test/tests/m.py"), &several),
+            "tests/m.py"
+        );
+        // A file given as the root is its own name.
+        let file_root = vec![IdRoot {
+            display: PathBuf::from("test/a.py"),
+            prefix: String::new(),
+            name: "test".into(),
+        }];
+        assert_eq!(
+            root_relative(Path::new("test/a.py"), &file_root),
+            Path::new("a.py")
+        );
     }
 
     /// With one root the root is stripped entirely, so the same tree

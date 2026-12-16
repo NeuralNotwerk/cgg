@@ -118,6 +118,19 @@ struct Seg<'r> {
     called: bool,
 }
 
+/// The path a module lookup reads for `f`: the path inside the tree
+/// ([`FileFacts::tree_path`]), so that a directory the tree sits in can
+/// neither complete a module path nor be missing from a root-level
+/// file's, whatever the spelling of the root. Every path the index
+/// compares is of this one form.
+fn tree_of(f: &FileFacts) -> &Path {
+    if f.tree_path.is_empty() {
+        &f.path
+    } else {
+        Path::new(&f.tree_path)
+    }
+}
+
 /// Whole-tree index, built once per run.
 #[derive(Debug, Default)]
 pub(crate) struct ModuleIndex<'a> {
@@ -269,12 +282,12 @@ impl<'a> ModuleIndex<'a> {
         // written dotted paths spell.
         let mut py_paths: Vec<(FileId, Vec<String>)> = Vec::new();
         for f in facts {
-            ix.paths.insert(f.file, f.path.as_path());
+            ix.paths.insert(f.file, tree_of(f));
             ix.facts.insert(f.file, f);
             match f.language.as_str() {
                 "lua" => {
                     let mut segs =
-                        normal_components(&normalize(&f.path.with_extension("")));
+                        normal_components(&normalize(&tree_of(f).with_extension("")));
                     if segs.last().is_some_and(|l| l == "init") {
                         segs.pop();
                     }
@@ -287,10 +300,10 @@ impl<'a> ModuleIndex<'a> {
                 }
                 "javascript" | "typescript" => ix.add_js_file(f),
                 "python" => {
-                    py_paths.push((f.file, normal_components(&normalize(&f.path))));
+                    py_paths.push((f.file, normal_components(&normalize(tree_of(f)))));
                     if let Some(m) = f.packages.first() {
                         let is_init =
-                            f.path.file_name().is_some_and(|n| n == "__init__.py");
+                            tree_of(f).file_name().is_some_and(|n| n == "__init__.py");
                         ix.py_module_of.insert(f.file, (m.as_str(), is_init));
                         ix.py_by_module.entry(m.as_str()).or_default().push(f.file);
                     }
@@ -313,7 +326,7 @@ impl<'a> ModuleIndex<'a> {
                             _ => {}
                         }
                     }
-                    if let Some(dir) = f.path.parent() {
+                    if let Some(dir) = tree_of(f).parent() {
                         let segs = normal_components(&normalize(dir));
                         if let Some(last) = segs.last() {
                             ix.go_by_last_dir
@@ -358,7 +371,9 @@ impl<'a> ModuleIndex<'a> {
             .iter()
             .filter(|f| matches!(f.language.as_str(), "javascript" | "typescript"))
         {
-            let Some(dir) = f.path.parent() else { continue };
+            let Some(dir) = tree_of(f).parent() else {
+                continue;
+            };
             let comps: Vec<Component<'a>> = dir.components().collect();
             for imp in f.imports.iter().filter(|i| i.kind == "package-export") {
                 ix.js_exported
@@ -454,7 +469,7 @@ impl<'a> ModuleIndex<'a> {
     }
 
     fn add_js_file(&mut self, f: &'a FileFacts) {
-        let p = normalize(&f.path);
+        let p = normalize(tree_of(f));
         self.js_by_path.entry(p.clone()).or_insert(f.file);
         let mut segs = normal_components(&p);
         if let Some(last) = segs.pop() {

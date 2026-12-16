@@ -10712,3 +10712,139 @@ fn scala_explicit_import_binds_only_that_package_type() {
     assert_eq!(to("M::e"), ["flat/Q2.scala"], "{edges:#?}");
     assert!(to("N::b").is_empty(), "{edges:#?}");
 }
+
+/// A test harness's global object (`cy`, `Cypress`, `vi`, …) is the
+/// library's: `cy.intercept()` in a Cypress support file is refused as
+/// `external-module` (attributed to `cypress`), never name-matched onto
+/// an in-tree `intercept` method; chained calls off it too.
+#[test]
+fn js_harness_global_receivers_are_external() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "src/interceptor.ts",
+        b"export class AuthInterceptor {\n  intercept(req: any) { return req; }\n  click() { return 1; }\n  fn() { return 2; }\n}\n",
+    );
+    write(
+        dir,
+        "cypress/support/commands.ts",
+        b"export function stubApi() {\n  cy.intercept('GET', '/api/**', { statusCode: 200 });\n  cy.get('[data-cy=go]').click();\n  Cypress.Commands.add('login', () => {});\n}\n",
+    );
+    write(
+        dir,
+        "src/setup.test.ts",
+        b"export function mocks() {\n  return vi.fn();\n}\n",
+    );
+    let (dsts, ext) = edges_and_external(dir, "stubApi");
+    assert!(
+        dsts.is_empty(),
+        "cy.* reaches nothing in the tree: {dsts:?}"
+    );
+    // `Cypress.Commands.add` has no in-tree candidate to refuse: it is
+    // left external, and `--externals` names its library (externals.rs).
+    for (name, lib) in [("intercept", "cypress"), ("click", "cypress")] {
+        assert!(
+            ext.contains(&(name.to_string(), lib.to_string())),
+            "{name} through the harness global is {lib}'s: {ext:?}"
+        );
+    }
+    let (dsts, ext) = edges_and_external(dir, "mocks");
+    assert!(
+        dsts.is_empty(),
+        "vi.fn() reaches nothing in the tree: {dsts:?}"
+    );
+    assert!(
+        ext.contains(&("fn".to_string(), "vitest".to_string())),
+        "{ext:?}"
+    );
+}
+
+/// A Cypress custom command the run registers is project code: `cy.x()`,
+/// or `.x()` chained off `cy`, keeps its by-name reading when some file
+/// writes `Cypress.Commands.add("x", …)`. A commented-out registration
+/// does not count, and an unregistered name, or a built-in another file
+/// overwrites (`request`), stays Cypress's.
+#[test]
+fn a_registered_cypress_command_keeps_its_reading() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "src/button.ts",
+        b"export class Button {\n  click() { return 1; }\n}\nexport class LoginPage {\n  login() { return 2; }\n}\nexport class ApiClient {\n  request() { return 3; }\n}\n",
+    );
+    write(
+        dir,
+        "cypress/support/process.ts",
+        b"export function visitProcess(name: string) {\n  return cy.visit('/p/' + name);\n}\n\
+          Cypress.Commands.add('visitProcess', visitProcess);\n\
+          // Cypress.Commands.add('login', (email, password) => { ... })\n\
+          /* Cypress.Commands.add(\"login\", login) */\n\
+          Cypress.Commands.overwrite('request', (orig, ...args) => orig(...args));\n",
+    );
+    write(
+        dir,
+        "cypress/e2e/process.cy.ts",
+        b"export function opens() {\n  cy.visitProcess('a');\n  cy.get('b').visitProcess('c');\n  cy.get('d').click();\n  cy.login();\n  cy.request('/api');\n}\n",
+    );
+    let (mut dsts, ext) = edges_and_external(dir, "opens");
+    dsts.dedup();
+    assert_eq!(
+        dsts,
+        vec!["visitProcess".to_string()],
+        "only the registered command reaches the tree"
+    );
+    for name in ["click", "login", "request"] {
+        assert!(
+            ext.contains(&(name.to_string(), "cypress".to_string())),
+            "{name} is not a registered command: {ext:?}"
+        );
+    }
+    assert!(!ext.iter().any(|(n, _)| n == "visitProcess"), "{ext:?}");
+}
+
+/// A file that binds the harness name itself keeps the ordinary reading:
+/// a parameter, a module-level `const`, or an import of that name.
+#[test]
+fn a_bound_harness_name_keeps_its_reading() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "src/interceptor.ts",
+        b"export class AuthInterceptor {\n  intercept(req: any) { return req; }\n}\n",
+    );
+    write(
+        dir,
+        "src/param.ts",
+        b"export function viaParam(cy: any) {\n  cy.intercept('x');\n}\n",
+    );
+    write(
+        dir,
+        "src/module.ts",
+        b"import { AuthInterceptor } from './interceptor';\nconst cy = new AuthInterceptor();\nexport function viaConst() {\n  cy.intercept('x');\n}\n",
+    );
+    write(
+        dir,
+        "src/helpers.ts",
+        b"import { AuthInterceptor } from './interceptor';\nexport const cy = new AuthInterceptor();\n",
+    );
+    write(
+        dir,
+        "src/imported.ts",
+        b"import { cy } from './helpers';\nexport function viaImport() {\n  cy.intercept('x');\n}\n",
+    );
+    for caller in ["viaParam", "viaConst", "viaImport"] {
+        let (dsts, ext) = edges_and_external(dir, caller);
+        assert_eq!(
+            dsts,
+            vec!["AuthInterceptor.intercept".to_string()],
+            "{caller}: a bound `cy` is not Cypress's"
+        );
+        assert!(
+            !ext.iter().any(|(_, lib)| lib == "cypress"),
+            "{caller}: {ext:?}"
+        );
+    }
+}

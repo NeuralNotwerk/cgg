@@ -1646,7 +1646,9 @@ impl<'a> LibIndex<'a> {
             if let Some(stem) = f.path.file_stem() {
                 self.zig_names.insert(stem.to_string_lossy().into_owned());
             }
-            if let Some(dir) = f.path.parent() {
+            // Inside the tree: a directory it sits in names no package.
+            let tree = std::path::PathBuf::from(f.path_in_tree().into_owned());
+            if let Some(dir) = tree.parent() {
                 for c in dir.components() {
                     if let std::path::Component::Normal(n) = c {
                         self.zig_names.insert(n.to_string_lossy().into_owned());

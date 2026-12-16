@@ -245,9 +245,19 @@ fn join(dir: &str, rel: &str) -> String {
     for seg in rel.split('/') {
         match seg {
             "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
+            // Out of the directory the path started in is kept as `..`:
+            // from a root given as `.` (`dir` empty) a `../x` is not the
+            // tree's `x`, as it is not from `/abs/root` either.
+            ".." => match parts.last() {
+                Some(&p) if !p.is_empty() && p != ".." => {
+                    parts.pop();
+                }
+                _ if !(dir.starts_with('/') || rel.starts_with('/')) => {
+                    parts.retain(|p| !p.is_empty());
+                    parts.push("..");
+                }
+                _ => {}
+            },
             s => parts.push(s),
         }
     }
@@ -269,6 +279,17 @@ fn join(dir: &str, rel: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `..` that leaves the directory the path started in stays: from
+    /// a root given as `.` it is not the tree's own `x`.
+    #[test]
+    fn join_keeps_a_climb_out_of_the_start() {
+        assert_eq!(join("", "../x"), "../x");
+        assert_eq!(join("a", "../../x"), "../x");
+        assert_eq!(join("a/b", "../x"), "a/x");
+        assert_eq!(join("/r/a", "../x"), "/r/x");
+        assert_eq!(join("proj", "./plugins/p"), "proj/plugins/p");
+    }
 
     #[test]
     fn plugins_json_paths_are_relative_to_it() {

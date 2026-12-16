@@ -75,7 +75,7 @@ impl GoMethodSets {
             .files
             .values()
             .filter(|f| f.language == "go")
-            .map(|f| (f.id, dir_of(&f.path)))
+            .map(|f| (f.id, dir_of(std::path::Path::new(&*f.path_in_tree()))))
             .collect();
         let mut own_types: BTreeMap<Key, BTreeMap<String, Method>> = BTreeMap::new();
         let mut own_ifaces: OwnIfaces = BTreeMap::new();
@@ -109,7 +109,7 @@ impl GoMethodSets {
         // Embeds, by declaring type.
         let mut embeds: BTreeMap<Key, Vec<String>> = BTreeMap::new();
         for f in facts.iter().filter(|f| f.language == "go") {
-            let dir = dir_of(&f.path);
+            let dir = dir_of(std::path::Path::new(&*f.path_in_tree()));
             for c in &f.classes {
                 let slot = embeds
                     .entry((dir.clone(), type_stem(&c.class_qn).to_string()))
@@ -362,7 +362,9 @@ impl GoMethodSets {
         id: CallableId,
     ) -> Option<&'static str> {
         let c = graph.callables.get(&id)?;
-        let dir = dir_of(&graph.files.get(&c.file)?.path);
+        let dir = dir_of(std::path::Path::new(
+            &*graph.files.get(&c.file)?.path_in_tree(),
+        ));
         let owner = type_stem(owner_from_qn(&c.qualified_name)?);
         let t = (dir, owner.to_string());
         GO_STDLIB_INTERFACES.iter().find_map(|(name, ms)| {
@@ -429,7 +431,7 @@ pub fn go_interface_site_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEd
         .files
         .values()
         .filter(|f| f.language == "go")
-        .map(|f| (f.id, dir_of(&f.path)))
+        .map(|f| (f.id, dir_of(std::path::Path::new(&*f.path_in_tree()))))
         .collect();
     for c in graph.callables.values() {
         if c.language == "go"
@@ -563,6 +565,9 @@ fn stdlib_lookalike(set: &MethodSet) -> bool {
         .any(|(_, ms)| set.keys().all(|n| ms.iter().any(|(m, _)| m == n)))
 }
 
+/// The directory of `p`, a path inside the tree (`FileRecord::tree_path`):
+/// a root-level file's package is the root's own directory, however the
+/// root was written.
 fn dir_of(p: &std::path::Path) -> String {
     p.parent()
         .map(|d| d.to_string_lossy().replace('\\', "/"))

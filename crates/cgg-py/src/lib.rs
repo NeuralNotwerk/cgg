@@ -370,9 +370,12 @@ impl File {
             size_bytes,
             lines,
             parse_status,
-            // Per-run timing and the test classification are not exposed.
+            // Per-run timing, the test classification and the in-memory
+            // tree and below-root paths are not exposed.
             parse_ms: _,
             test_role: _,
+            tree_path: _,
+            root_path: _,
         } = f;
         Self {
             id: id.as_u64(),

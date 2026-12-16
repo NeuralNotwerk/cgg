@@ -245,14 +245,17 @@ impl TreeNames {
                 }
                 add(&cap);
             }
-            for c in f.path.parent().into_iter().flat_map(|p| p.components()) {
+            // Inside the tree only: the directories it sits in are not
+            // the tree's names.
+            let tree = std::path::PathBuf::from(f.path_in_tree().into_owned());
+            for c in tree.parent().into_iter().flat_map(|p| p.components()) {
                 if let std::path::Component::Normal(s) = c
                     && let Some(s) = s.to_str()
                 {
                     add(s);
                 }
             }
-            let p = f.path.with_extension("");
+            let p = tree.with_extension("");
             t.paths.push(p.to_string_lossy().replace('\\', "/"));
         }
         t.paths.sort();
@@ -508,6 +511,12 @@ struct FileCtx<'a> {
     /// `fancyfw`): variable → that head. Read when type propagation left
     /// the receiver as written.
     constructed: HashMap<&'a str, &'a str>,
+    /// JS/TS: test-harness globals the file reaches unbound
+    /// (`FileFacts::harness_globals`), name → library.
+    harness: HashMap<&'a str, &'static str>,
+    /// Sites whose receiver head is one of `harness` but a local or
+    /// parameter binds it there.
+    harness_shadowed: HashSet<u32>,
 }
 
 struct Pass {
@@ -751,7 +760,25 @@ impl Pass {
             uses_at: HashMap::new(),
             uses_by_line: HashMap::new(),
             constructed: HashMap::new(),
+            harness: facts
+                .harness_globals
+                .iter()
+                .filter_map(|n| {
+                    cgg_core::stdlib::js_harness_global(n).map(|lib| (n.as_str(), lib))
+                })
+                .collect(),
+            harness_shadowed: HashSet::new(),
         };
+        if !ctx.harness.is_empty()
+            && let Some(h) = heads.as_ref()
+        {
+            for r in &facts.references {
+                let head = leading_ident(r.receiver_hint.trim());
+                if ctx.harness.contains_key(head) && h.locals.shadows_receiver_head(r) {
+                    ctx.harness_shadowed.insert(r.site_byte);
+                }
+            }
+        }
         for u in &facts.external_uses {
             ctx.uses_at.entry(u.site_byte).or_default().push(u);
             ctx.uses_by_line.entry(u.site_line).or_default().push(u);
@@ -1390,6 +1417,23 @@ impl Pass {
                 library_of(lang, module, class),
                 module.clone(),
                 ExternalEvidence::ResolverRefusal,
+            ));
+        }
+        // A test harness's global object the file does not bind (`cy`,
+        // `vi`): the library's, chained calls included; never a Cypress
+        // custom command the run registers, which is project code.
+        if found.is_none()
+            && !qual.is_empty()
+            && !ctx.binds.contains_key(&head)
+            && !ctx.harness_shadowed.contains(&c.site_byte)
+            && !self.vocab.cypress_command(&head, &name)
+            && let Some(lib) = ctx.harness.get(head.as_str())
+        {
+            found = Some((
+                ExternalKind::ThirdParty,
+                (*lib).to_string(),
+                (*lib).to_string(),
+                ExternalEvidence::HarnessGlobal,
             ));
         }
         if found.is_none() && !qual.is_empty() && !head.is_empty() {

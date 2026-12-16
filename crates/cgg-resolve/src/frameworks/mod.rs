@@ -360,7 +360,9 @@ impl Detection {
                 continue;
             };
 
-            let path = normalize_path(&f.path.to_string_lossy());
+            // Below the root: a marker directory (`app/controllers/`) the
+            // tree sits in is not the tree's.
+            let path = normalize_path(&f.path_below_root());
             let call_names: HashSet<&str> = f
                 .references
                 .iter()
@@ -845,7 +847,9 @@ impl OwnVocabulary {
                     .files
                     .get(&c.file)
                     .map(|f| {
-                        let p = normalize_path(&f.path.to_string_lossy());
+                        // The tree's own directories, its root's name too:
+                        // what a module path can start with.
+                        let p = normalize_path(&f.path_in_tree());
                         p.trim_end_matches(".py")
                             .split('/')
                             .filter(|s| !s.is_empty())
@@ -917,7 +921,9 @@ impl InTreeImports {
             if !matches!(f.language.as_str(), "python" | "javascript" | "typescript") {
                 continue;
             }
-            let path = normalize_path(&f.path.to_string_lossy());
+            // Inside the tree: a suffix key must not be completed by the
+            // directories the tree sits in.
+            let path = normalize_path(&f.path_in_tree());
             let Some(key) = module_key(&path) else {
                 continue;
             };
@@ -933,7 +939,7 @@ impl InTreeImports {
             if !matches!(lang, "python" | "javascript" | "typescript") {
                 continue;
             }
-            let path = normalize_path(&f.path.to_string_lossy());
+            let path = normalize_path(&f.path_in_tree());
             let dir = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
             for imp in &f.imports {
                 let spec = imp.path.trim().trim_matches(|c| c == '"' || c == '\'');
@@ -1252,7 +1258,7 @@ fn file_in_rule_paths(graph: &Graph, rule: &FrameworkRule, file: FileId) -> bool
         return true;
     }
     graph.files.get(&file).is_some_and(|f| {
-        let path = normalize_path(&f.path.to_string_lossy());
+        let path = normalize_path(&f.path_below_root());
         gate.iter().any(|g| path_matches(&path, g))
     })
 }
@@ -1847,7 +1853,7 @@ fn match_file_routes(
     let dirs_of_files: Vec<String> = facts
         .iter()
         .filter(|f| f.language == rule.language)
-        .map(|f| normalize_path(&f.path.to_string_lossy()))
+        .map(|f| normalize_path(&f.path_below_root()))
         .collect();
     // Directories holding a file with the router's own evidence (an
     // import under one of the rule's `detect` prefixes, or the router's
@@ -1859,7 +1865,7 @@ fn match_file_routes(
         if !router.languages.contains(&f.language.as_str()) {
             continue;
         }
-        let path = normalize_path(&f.path.to_string_lossy());
+        let path = normalize_path(&f.path_below_root());
         let name = path.rsplit('/').next().unwrap_or("");
         let config = router
             .config_files
@@ -1881,7 +1887,9 @@ fn match_file_routes(
         evidenced.insert(String::new());
     }
     for f in facts.iter().filter(|f| f.language == rule.language) {
-        let path = normalize_path(&f.path.to_string_lossy());
+        // Below the root, as the evidence above: an `app/` or `pages/`
+        // directory the tree sits in is not a routing directory.
+        let path = normalize_path(&f.path_below_root());
         let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         if segs.contains(&"node_modules") {
             continue;
@@ -2894,11 +2902,9 @@ fn match_methods(
         }
         let route = match rules::path_route_dir(&rule.id, &rule.language) {
             Some(dir) => {
-                let Some(route) = graph
-                    .files
-                    .get(&node.file)
-                    .and_then(|f| file_route(&f.path, dir))
-                else {
+                let Some(route) = graph.files.get(&node.file).and_then(|f| {
+                    file_route(std::path::Path::new(&*f.path_below_root()), dir)
+                }) else {
                     continue;
                 };
                 route

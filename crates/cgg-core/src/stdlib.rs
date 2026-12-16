@@ -967,6 +967,57 @@ pub const RUBY_METHOD_NAMING_CALLS: &[(&str, usize)] = &[
 /// stored as a value is a reference to `m`.
 pub const JS_FUNCTION_VALUE_ADAPTERS: &[&str] = &["bind"];
 
+/// JavaScript/TypeScript test-harness global objects, each with the
+/// library that injects it: Cypress's `cy` and `Cypress` in spec and
+/// support files, Jest's `jest`, Vitest's `vi` (`globals: true`), and the
+/// `chai`, `sinon` and `jasmine` objects a browser or Karma setup exposes.
+/// A receiver headed by one, in a file that neither imports nor declares
+/// the name and where no local or parameter binds it at the call
+/// (`cgg_core::FileFacts::harness_globals`), is that library's object:
+/// the resolver refuses it as `external-module`, never name-matching
+/// `cy.intercept()` onto an in-tree `intercept`, and `--externals`
+/// attributes it to the library. A Cypress custom command the run
+/// registers is the exception ([`CYPRESS_COMMAND_RECEIVER`]). Only names
+/// no other common global shares: WebdriverIO's `browser` is also the
+/// WebExtensions global, and its `$`/`$$` jQuery's and the console's.
+pub const JS_HARNESS_GLOBALS: &[(&str, &str)] = &[
+    ("cy", "cypress"),
+    ("Cypress", "cypress"),
+    ("jest", "jest"),
+    ("vi", "vitest"),
+    ("chai", "chai"),
+    ("sinon", "sinon"),
+    ("jasmine", "jasmine"),
+];
+
+/// The library a JavaScript/TypeScript harness global (`cy`, `vi`, …)
+/// belongs to: [`JS_HARNESS_GLOBALS`].
+pub fn js_harness_global(name: &str) -> Option<&'static str> {
+    JS_HARNESS_GLOBALS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, lib)| *lib)
+}
+
+/// The Cypress global through which custom commands are called:
+/// `cy.login()`, or `cy.get(s).login()` chained off it. A call through it
+/// naming a command some JavaScript/TypeScript file of the run registers
+/// ([`CYPRESS_COMMAND_REGISTRARS`], `cgg_core::FileFacts::cypress_commands`)
+/// runs project code, so it keeps the ordinary by-name reading instead
+/// of being the library's.
+pub const CYPRESS_COMMAND_RECEIVER: &str = "cy";
+
+/// The object and methods that register a new Cypress custom command
+/// under the string written as their first argument:
+/// `Cypress.Commands.add("login", fn)` and the query form `addQuery`.
+/// Never `overwrite`/`overwriteQuery`: they wrap a command that already
+/// exists, a built-in (`request`, `visit`, `log`) whose name application
+/// code also uses, with a function handed the original, so the by-name
+/// reading of `cy.request()` reaches only unrelated `request` methods and
+/// the call stays Cypress's.
+pub const CYPRESS_COMMANDS_OBJECT: (&str, &str) = ("Cypress", "Commands");
+pub const CYPRESS_COMMAND_REGISTRARS: &[&str] = &["add", "addQuery"];
+
 /// Python's mocking modules. A decorator reached through a name a file
 /// binds to one of them (`@patch(...)`, `@mock.patch(...)`,
 /// `@patch.object(...)`) replaces an object for a test; it is never a

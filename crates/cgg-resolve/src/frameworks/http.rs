@@ -56,16 +56,20 @@ struct Route {
 
 /// Where a route registered in `path` is reachable from: the file itself
 /// for test code, the directory for a mock server's.
-fn test_dir(path: &str, language: &str) -> Option<String> {
-    let mock = path
-        .split('/')
-        .any(|seg| cgg_core::frameworks::rules::HTTP_MOCK_DIRS.contains(&seg));
+/// `path` is the file's path as walked (what the result is compared
+/// with), `below_root` the same file's path below the analysis root (what
+/// its role is read from: a `mock/` directory the tree sits in is not the
+/// tree's).
+fn test_dir(path: &str, below_root: &str, language: &str) -> Option<String> {
+    let mut dirs = below_root.split('/');
+    dirs.next_back();
+    let mock = dirs.any(|seg| cgg_core::frameworks::rules::HTTP_MOCK_DIRS.contains(&seg));
     if mock {
         return Some(path.rsplit_once('/').map_or("", |(d, _)| d).to_string());
     }
     // A test's own app serves that test file only: sibling tests build
     // their own stubs of the same routes.
-    cgg_core::testfile::classify_test_file(Path::new(path), language)
+    cgg_core::testfile::classify_test_file(Path::new(below_root), language)
         .map(|_| path.to_string())
 }
 
@@ -107,13 +111,14 @@ fn served_routes(
     entries: &[FrameworkEntry],
     declared: &BTreeMap<CallableId, &'static str>,
 ) -> Vec<Route> {
-    let files: BTreeMap<FileId, (String, &str)> = facts
+    let files: BTreeMap<FileId, (String, String, &str)> = facts
         .iter()
         .map(|f| {
             (
                 f.file,
                 (
                     f.path.to_string_lossy().replace('\\', "/"),
+                    f.path_below_root().replace('\\', "/"),
                     f.language.as_str(),
                 ),
             )
@@ -199,7 +204,7 @@ fn served_routes(
         };
         let local_dir = files
             .get(&e.file)
-            .and_then(|(path, lang)| test_dir(path, lang));
+            .and_then(|(path, below_root, lang)| test_dir(path, below_root, lang));
         out.push(Route {
             method,
             segs,
@@ -456,6 +461,28 @@ pub fn edges(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A route's reach is read off its path below the root: a `test/` or
+    /// `mock/` directory the tree sits in confines nothing.
+    #[test]
+    fn test_and_mock_servers_are_read_below_the_root() {
+        assert_eq!(
+            test_dir("test/proj/api/app.js", "api/app.js", "javascript"),
+            None
+        );
+        assert_eq!(
+            test_dir("/x/mock/proj/app.js", "app.js", "javascript"),
+            None
+        );
+        assert_eq!(
+            test_dir("p/mock/server.js", "mock/server.js", "javascript"),
+            Some("p/mock".to_string())
+        );
+        assert_eq!(
+            test_dir("p/tests/app.test.js", "tests/app.test.js", "javascript"),
+            Some("p/tests/app.test.js".to_string())
+        );
+    }
 
     fn segs(p: &str) -> Vec<String> {
         server_segments(p).unwrap()

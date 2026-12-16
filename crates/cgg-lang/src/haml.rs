@@ -30,7 +30,9 @@ pub fn settle_helpers(facts: &mut [&mut cgg_core::FileFacts]) {
     let mut helpers: std::collections::BTreeSet<String> =
         std::collections::BTreeSet::new();
     for f in facts.iter() {
-        let path = f.path.to_string_lossy().replace('\\', "/");
+        // Below the root: a `helpers/` directory the tree sits in is not
+        // the tree's.
+        let path = f.path_below_root().replace('\\', "/");
         if !path.ends_with(".rb")
             || !(path.contains("/helpers/") || path.starts_with("helpers/"))
         {

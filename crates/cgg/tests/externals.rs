@@ -937,6 +937,88 @@ fn typescript_class_fields_type_this_receivers() {
     }
 }
 
+/// A test harness's global object (`cy`, `Cypress`, `vi`) is attributed
+/// to its library, with or without an in-tree method of the name; a file
+/// binding the name keeps it its own.
+#[test]
+fn js_harness_globals_are_their_libraries() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "src/interceptor.ts",
+        "export class AuthInterceptor {\n  intercept(req: any) { return req; }\n}\n",
+    );
+    write(
+        d,
+        "cypress/support/commands.ts",
+        "export function stubApi() {\n\
+         \x20 cy.intercept('GET', '/api/**', {});\n\
+         \x20 Cypress.Commands.add('login', () => {});\n\
+         \x20 vi.useFakeTimers();\n\
+         }\n\
+         export function local(cy: any) { cy.visitAll(); }\n",
+    );
+    let doc = report(d);
+    let cypress = symbols_of(&doc, "cypress");
+    for sym in ["intercept", "add"] {
+        assert!(
+            cypress.iter().any(|s| s.ends_with(sym)),
+            "cypress {sym}: {:?}",
+            libs(&doc)
+        );
+    }
+    assert!(
+        !cypress.iter().any(|s| s.ends_with("visitAll")),
+        "a parameter named `cy` is not Cypress: {cypress:?}"
+    );
+    assert!(
+        symbols_of(&doc, "vitest")
+            .iter()
+            .any(|s| s.ends_with("useFakeTimers")),
+        "{:?}",
+        libs(&doc)
+    );
+}
+
+/// A Cypress custom command the run registers is project code, never
+/// attributed to Cypress, whether or not the tree holds a function of its
+/// name; a commented-out registration does not count.
+#[test]
+fn a_registered_cypress_command_is_not_cypress() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "cypress/support/commands.ts",
+        "Cypress.Commands.add('getCy', (s: string) => cy.get(`[data-cy=${s}]`));\n\
+         // Cypress.Commands.add('login', () => {});\n",
+    );
+    write(
+        d,
+        "cypress/e2e/a.cy.ts",
+        "export function run() {\n\
+         \x20 cy.getCy('go');\n\
+         \x20 cy.get('x').getCy('y');\n\
+         \x20 cy.login();\n\
+         \x20 cy.intercept('GET', '/x');\n\
+         }\n",
+    );
+    let doc = report(d);
+    let cypress = symbols_of(&doc, "cypress");
+    assert!(
+        !cypress.iter().any(|s| s.ends_with("getCy")),
+        "a registered command is not Cypress's: {cypress:?}"
+    );
+    for sym in ["login", "intercept"] {
+        assert!(
+            cypress.iter().any(|s| s.ends_with(sym)),
+            "cypress {sym}: {:?}",
+            libs(&doc)
+        );
+    }
+}
+
 /// Imports written inside a function or block (`ImportRecord::scope`):
 /// each function's sites are attributed through the imports visible
 /// there, never through a sibling's. One row per language whose plugin

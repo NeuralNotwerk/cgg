@@ -1690,7 +1690,9 @@ pub fn resolve(
         if let Some(stem) = f.path.file_stem() {
             zig_packages.insert(stem.to_string_lossy().into_owned());
         }
-        if let Some(dir) = f.path.parent() {
+        // Inside the tree: a directory it sits in names no package.
+        let tree = std::path::PathBuf::from(f.path_in_tree().into_owned());
+        if let Some(dir) = tree.parent() {
             for c in dir.components() {
                 if let std::path::Component::Normal(s) = c {
                     zig_packages.insert(s.to_string_lossy().into_owned());
@@ -6775,7 +6777,7 @@ impl CertainCtx<'_> {
                             .graph
                             .files
                             .get(&n.file)
-                            .map(|f| f.path.to_string_lossy().to_ascii_lowercase())
+                            .map(|f| f.path_in_tree().to_ascii_lowercase())
                             .unwrap_or_default();
                         imports.iter().any(|p| {
                             p.rsplit_once('.').is_some_and(|(pkg, _)| {
@@ -8512,8 +8514,10 @@ fn try_resolve_ref(
                 let in_pkg = |c: &CallableId| {
                     graph.callables.get(c).is_some_and(|n| match &declared {
                         Some(files) => files.contains(&n.file),
+                        // Inside the tree: a directory it sits in is
+                        // not the package's.
                         None => graph.files.get(&n.file).is_some_and(|f| {
-                            f.path.to_string_lossy().to_ascii_lowercase().contains(&dir)
+                            f.path_in_tree().to_ascii_lowercase().contains(&dir)
                         }),
                     })
                 };

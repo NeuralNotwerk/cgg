@@ -63,6 +63,10 @@ pub(crate) struct WorkspaceVocab {
     pub(crate) js_alias_prefixes: Vec<String>,
     /// JS/TS: every directory name and file stem of an analyzed file.
     js_names: HashSet<String>,
+    /// JS/TS: the Cypress custom commands some file of the run registers
+    /// (`FileFacts::cypress_commands`): `cy.x()` naming one runs project
+    /// code and keeps its by-name reading ([`Self::cypress_command`]).
+    cypress_commands: HashSet<String>,
     /// Go: `go.mod` module paths (and locally replaced modules), sorted.
     go_modules: Vec<String>,
     /// Go: every `/`-joined suffix of every directory holding a Go file.
@@ -120,18 +124,21 @@ impl WorkspaceVocab {
         let mut go_modules: HashSet<String> = HashSet::new();
         let mut cs_global: HashSet<String> = HashSet::new();
         let mut js_alias: HashSet<String> = HashSet::new();
+        // Paths inside the tree: a directory the tree merely sits in
+        // (`~/django/proj/`) names no workspace module.
+        let tree =
+            |f: &FileFacts| std::path::PathBuf::from(f.path_in_tree().into_owned());
         let py_package_dirs: HashSet<String> = facts
             .iter()
             .filter(|f| f.language == "python")
             .filter(|f| f.path.file_name().is_some_and(|n| n == "__init__.py"))
-            .filter_map(|f| f.path.parent())
-            .map(|d| normal_components(d).join("/"))
+            .filter_map(|f| tree(f).parent().map(|d| normal_components(d).join("/")))
             .collect();
         for f in facts {
             match f.language.as_str() {
                 "python" => {
-                    path_names(&f.path, &mut v.py_names);
-                    py_module_keys(&f.path, &py_package_dirs, &mut v.py_modules);
+                    path_names(&tree(f), &mut v.py_names);
+                    py_module_keys(&tree(f), &py_package_dirs, &mut v.py_modules);
                 }
                 "rust" => {
                     for imp in f.imports.iter().filter(|i| i.kind == "crate-root") {
@@ -139,7 +146,9 @@ impl WorkspaceVocab {
                     }
                 }
                 "javascript" | "typescript" => {
-                    path_names(&f.path, &mut v.js_names);
+                    path_names(&tree(f), &mut v.js_names);
+                    v.cypress_commands
+                        .extend(f.cypress_commands.iter().cloned());
                     for p in &f.packages {
                         match p.split_once('*') {
                             Some((prefix, _)) => js_alias.insert(prefix.to_string()),
@@ -150,7 +159,7 @@ impl WorkspaceVocab {
                 }
                 "go" => {
                     go_modules.extend(f.packages.iter().cloned());
-                    if let Some(dir) = f.path.parent() {
+                    if let Some(dir) = tree(f).parent() {
                         let segs: Vec<String> = normal_components(dir);
                         for i in 0..segs.len() {
                             v.go_dir_suffixes.insert(segs[i..].join("/"));
@@ -202,7 +211,7 @@ impl WorkspaceVocab {
                 }
                 "ql" => {
                     let mut components: Vec<String> =
-                        normal_components(&f.path).into_iter().collect();
+                        normal_components(&tree(f)).into_iter().collect();
                     if let Some(last) = components.last_mut() {
                         if let Some(stem) = last.strip_suffix(".qll") {
                             *last = stem.to_string();
@@ -330,6 +339,16 @@ impl WorkspaceVocab {
         }
         let head = module.split('.').next().unwrap_or(module).trim();
         head.is_empty() || self.py_names.contains(head)
+    }
+
+    /// Whether a call named `name` through the receiver head `head` is a
+    /// Cypress custom command the run registers (`cy.login()`,
+    /// `cy.get(s).login()` after `Cypress.Commands.add("login", …)`): it
+    /// runs project code, so the harness global does not make it the
+    /// library's.
+    pub(crate) fn cypress_command(&self, head: &str, name: &str) -> bool {
+        head == cgg_core::stdlib::CYPRESS_COMMAND_RECEIVER
+            && self.cypress_commands.contains(name)
     }
 
     pub(crate) fn js_workspace(&self, spec: &str) -> bool {
@@ -476,6 +495,9 @@ pub(crate) struct FileHeads {
     /// Solidity `using L for T;` directives as `(L, T)`, `T` being `*`
     /// for `using L for *;`. In declaration order.
     pub(crate) using_for: Vec<(String, String)>,
+    /// JS/TS: the test-harness globals the file reaches unbound
+    /// ([`cgg_core::FileFacts::harness_globals`]).
+    harness_globals: HashSet<String>,
 }
 
 impl FileHeads {
@@ -505,6 +527,7 @@ impl FileHeads {
                 .filter(|n| !n.is_empty())
                 .map(str::to_string)
                 .collect(),
+            harness_globals: facts.harness_globals.iter().cloned().collect(),
             ..FileHeads::default()
         };
         let lang = facts.language.as_str();
@@ -917,6 +940,21 @@ impl FileHeads {
         if let Some(b) = self.bound.get(head) {
             return (b.external && (path_shaped || b.module_binding))
                 .then(|| b.module.clone());
+        }
+        // A test harness's global object (`cy.intercept(…)`, `vi.fn()`),
+        // which nothing in the file binds: the library's, chained calls
+        // included (`cy.get(s).click()`). A local or parameter of the name
+        // was ruled out above; a file defining it never records it. A
+        // Cypress custom command the run registers runs project code and
+        // keeps its by-name reading.
+        if matches!(lang, "javascript" | "typescript")
+            && self.harness_globals.contains(head)
+            && !self.own_defs.contains(head)
+            && !self.own_classes.contains(head)
+            && !vocab.cypress_command(head, &r.name)
+            && let Some(lib) = cgg_core::stdlib::js_harness_global(head)
+        {
+            return Some(lib.to_string());
         }
         if !path_shaped {
             return None;

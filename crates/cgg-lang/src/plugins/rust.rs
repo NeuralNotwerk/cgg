@@ -413,6 +413,7 @@ fn value_positions(
 /// * `tests/dir/main.rs`                -> `tests::dir`.
 /// * `benches/name.rs`, `examples/name.rs` -> `` (own roots; no segments).
 fn rust_module_path(path: &Path) -> (String, Vec<String>) {
+    let path = &*super::manifest::absolute(path);
     let (crate_root, crate_dir) = match crate_dir_for(path) {
         Some((name, dir)) => (name.replace('-', "_"), dir),
         None => return ("crate".to_string(), Vec::new()),
@@ -501,6 +502,9 @@ fn rust_module_path(path: &Path) -> (String, Vec<String>) {
 }
 
 /// Walk up to find the enclosing `Cargo.toml` and return (crate name, crate root dir).
+///
+/// `path` must be absolute ([`super::manifest::absolute`]), so that the
+/// walk reaches the same manifest under every spelling of the root.
 fn crate_dir_for(path: &Path) -> Option<(String, std::path::PathBuf)> {
     let mut dir = path.parent();
     while let Some(d) = dir {
@@ -524,6 +528,7 @@ fn crate_dir_for(path: &Path) -> Option<(String, std::path::PathBuf)> {
 /// }` against a rename in the workspace root's `[workspace.dependencies]`).
 /// Package names are returned as crate roots (`-` -> `_`).
 fn cargo_dependency_renames(path: &Path) -> Vec<(String, String)> {
+    let path = &*super::manifest::absolute(path);
     let Some((_, crate_dir)) = crate_dir_for(path) else {
         return Vec::new();
     };

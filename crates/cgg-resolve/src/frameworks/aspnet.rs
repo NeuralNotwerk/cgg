@@ -23,11 +23,13 @@ pub fn view_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
     if refs.is_empty() {
         return Vec::new();
     }
+    // Below the root, so a view directory (`Views/`, `WEB-INF/`) the tree
+    // sits in cannot complete a view's path.
     let path_of = |file: FileId| {
         graph
             .files
             .get(&file)
-            .map(|f| f.path.to_string_lossy().replace('\\', "/"))
+            .map(|f| f.path_below_root().replace('\\', "/"))
             .unwrap_or_default()
     };
     let pages: Vec<(String, CallableId)> = graph

@@ -69,7 +69,7 @@ Strongest evidence first; the first rung that applies wins.
 | 5 | `typed-receiver`: a receiver type bound by an import (low when propagation guessed it) | medium |
 | 6 | `chain-head`: a chain headed by an imported module or type | medium |
 | 6b | `constructed-receiver`: the receiver is a local constructed through an import (`hub = fancyfw.Hub()`, then `hub.expose`), read from the receiver module type propagation records | medium |
-| 7 | `name-prefix`, `undefined-instance`, `stdlib-screen` | medium |
+| 7 | `name-prefix`, `undefined-instance`, `stdlib-screen`, `harness-global` (JS/TS: a test harness's global object heads the receiver, `cy`/`Cypress` → `cypress`, `jest`, `vi` → `vitest`, `chai`, `sinon`, `jasmine`; `cgg_core::stdlib::JS_HARNESS_GLOBALS`, never where the file declares the name or a local binds it) | medium |
 | 8 | `sole-wildcard`: the only external wildcard / open import | low |
 | 9 | none → `unattributed` | low |
 

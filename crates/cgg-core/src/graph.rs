@@ -474,6 +474,34 @@ pub struct FileRecord {
     /// Set when the file is test code, with the rule that decided it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_role: Option<crate::testfile::TestFileReason>,
+    /// [`crate::facts::FileFacts::tree_path`]: in memory only, for the
+    /// resolvers that match path text; never serialized.
+    #[serde(skip)]
+    pub tree_path: String,
+    /// [`crate::facts::FileFacts::root_path`]: in memory only, for the
+    /// resolvers that read a file's role off its directories.
+    #[serde(skip)]
+    pub root_path: String,
+}
+
+impl FileRecord {
+    /// [`Self::tree_path`], or the path as walked where none was set.
+    pub fn path_in_tree(&self) -> std::borrow::Cow<'_, str> {
+        if self.tree_path.is_empty() {
+            self.path.to_string_lossy()
+        } else {
+            std::borrow::Cow::Borrowed(&self.tree_path)
+        }
+    }
+
+    /// [`Self::root_path`], or the path as walked where none was set.
+    pub fn path_below_root(&self) -> std::borrow::Cow<'_, str> {
+        if self.root_path.is_empty() {
+            self.path.to_string_lossy()
+        } else {
+            std::borrow::Cow::Borrowed(&self.root_path)
+        }
+    }
 }
 
 /// The complete in-memory representation.

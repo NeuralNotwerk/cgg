@@ -248,6 +248,10 @@ pub enum ExternalEvidence {
     UndefinedInstance,
     /// The language's stdlib vocabulary, with no import evidence.
     StdlibScreen,
+    /// A JavaScript/TypeScript test harness's global object (`cy`, `vi`,
+    /// `crate::stdlib::JS_HARNESS_GLOBALS`) heads the receiver, and nothing
+    /// in the file binds the name.
+    HarnessGlobal,
     /// The only external wildcard import that could supply the name.
     SoleWildcard,
     /// Nothing: the call left the tree, the library is unknown.
@@ -269,7 +273,8 @@ impl ExternalEvidence {
             | ExternalEvidence::ChainHead
             | ExternalEvidence::NamePrefix
             | ExternalEvidence::UndefinedInstance
-            | ExternalEvidence::StdlibScreen => Confidence::Medium,
+            | ExternalEvidence::StdlibScreen
+            | ExternalEvidence::HarnessGlobal => Confidence::Medium,
             ExternalEvidence::SoleWildcard | ExternalEvidence::None => Confidence::Low,
         }
     }
@@ -289,6 +294,7 @@ impl ExternalEvidence {
             ExternalEvidence::NamePrefix => "name-prefix",
             ExternalEvidence::UndefinedInstance => "undefined-instance",
             ExternalEvidence::StdlibScreen => "stdlib-screen",
+            ExternalEvidence::HarnessGlobal => "harness-global",
             ExternalEvidence::SoleWildcard => "sole-wildcard",
             ExternalEvidence::None => "none",
         }

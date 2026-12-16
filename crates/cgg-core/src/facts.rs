@@ -644,6 +644,14 @@ pub struct FileFacts {
     /// directories above the root cannot change the graph.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tree_path: String,
+    /// The path below the analysis root, with nothing of the root itself
+    /// (`pkg/mod.py`): what a decision about a file's *role* reads (a
+    /// test, template, helper or route directory), since neither the
+    /// directories a tree sits in nor the name its checkout was given say
+    /// anything about the code. Set by the driver; empty in facts built
+    /// elsewhere, where readers fall back to [`Self::path`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub root_path: String,
     pub language: String,
     pub definitions: Vec<DefRecord>,
     pub references: Vec<RefRecord>,
@@ -795,6 +803,24 @@ pub struct FileFacts {
     /// declares by name is a definition, not one of these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locals: Vec<LocalBinding>,
+    /// JavaScript/TypeScript: the test-harness globals
+    /// ([`crate::stdlib::JS_HARNESS_GLOBALS`]: `cy`, `vi`, …) this file
+    /// writes as a receiver (`cy.`) without declaring the name at module
+    /// level. Recorded only when the file's locals were read (it is not
+    /// minified), so a local or parameter of the name is known too: a
+    /// receiver headed by one of these that nothing binds at the call is
+    /// the library's object. Empty in facts built elsewhere, which keeps
+    /// every receiver's ordinary reading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harness_globals: Vec<String>,
+    /// JavaScript/TypeScript: the Cypress custom commands this file
+    /// registers, the string first argument of each
+    /// `Cypress.Commands.add(…)`/`addQuery(…)` call
+    /// ([`crate::stdlib::CYPRESS_COMMAND_REGISTRARS`]), read from the tree
+    /// (a commented-out registration never counts); sorted, no repeats.
+    /// Read run-wide: `cy.x()` naming one keeps its by-name reading.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cypress_commands: Vec<String>,
     /// Named container types and the span of their body (Zig `const
     /// Surface = struct { … }`, recorded by path: `Outer.Inner`). A
     /// language whose qualified names carry no owner places a method in
@@ -1178,6 +1204,24 @@ pub struct MemberPtrTake {
 }
 
 impl FileFacts {
+    /// [`Self::tree_path`], or the path as walked where none was set.
+    pub fn path_in_tree(&self) -> std::borrow::Cow<'_, str> {
+        if self.tree_path.is_empty() {
+            self.path.to_string_lossy()
+        } else {
+            std::borrow::Cow::Borrowed(&self.tree_path)
+        }
+    }
+
+    /// [`Self::root_path`], or the path as walked where none was set.
+    pub fn path_below_root(&self) -> std::borrow::Cow<'_, str> {
+        if self.root_path.is_empty() {
+            self.path.to_string_lossy()
+        } else {
+            std::borrow::Cow::Borrowed(&self.root_path)
+        }
+    }
+
     /// Append the synthetic module-scope definition when the file has
     /// references outside every real definition (top-level statements,
     /// `if __name__ == "__main__"` blocks): a caller of last resort, so
@@ -1266,6 +1310,7 @@ impl FileFacts {
             file,
             path,
             tree_path: String::new(),
+            root_path: String::new(),
             language: language.into(),
             definitions: Vec::new(),
             references: Vec::new(),
@@ -1293,6 +1338,8 @@ impl FileFacts {
             call_assignments: Vec::new(),
             packages: Vec::new(),
             locals: Vec::new(),
+            harness_globals: Vec::new(),
+            cypress_commands: Vec::new(),
             type_spans: Vec::new(),
             module_returns: Vec::new(),
             member_aliases: Vec::new(),

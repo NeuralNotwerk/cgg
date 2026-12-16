@@ -15,6 +15,60 @@
 
 use std::path::Path;
 
+/// `path` made absolute against the working directory, symlinks kept, so
+/// a walk up its directories reaches the same manifests whatever spelling
+/// of the analysis root the walker composed it from: from `cd pkg && cgg
+/// .` a file is `a.go`, whose relative parents stop at the working
+/// directory, while `cgg pkg` and `cgg /abs/pkg` reach above it.
+///
+/// A `x/..` pair is folded (`/w/other/../inner` is `/w/inner`) when that
+/// names the same directory, as the walker folds its roots
+/// (`cgg_walk::walk_root`): an unfolded `..` has no name, and stopped the
+/// walk from `cgg ../inner` one package early.
+pub(crate) fn absolute(path: &Path) -> std::borrow::Cow<'_, Path> {
+    use std::borrow::Cow;
+    use std::path::Component;
+    let abs = if path.is_absolute() {
+        Cow::Borrowed(path)
+    } else {
+        match std::path::absolute(path) {
+            Ok(a) => Cow::Owned(a),
+            Err(_) => return Cow::Borrowed(path),
+        }
+    };
+    if !abs.components().any(|c| c == Component::ParentDir) {
+        return abs;
+    }
+    let folded = fold_parent_dirs(&abs);
+    match (std::fs::canonicalize(&folded), std::fs::canonicalize(&abs)) {
+        (Ok(a), Ok(b)) if a == b => Cow::Owned(folded),
+        _ => abs,
+    }
+}
+
+/// `path` with every `x/..` pair folded lexically.
+fn fold_parent_dirs(path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut clean = std::path::PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(clean.components().next_back(), Some(Component::Normal(_))) {
+                    clean.pop();
+                } else if !matches!(
+                    clean.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    clean.push("..");
+                }
+            }
+            other => clean.push(other.as_os_str()),
+        }
+    }
+    clean
+}
+
 /// The `module` path of the `go.mod` nearest above `path`, plus every
 /// module a `replace` directive in it maps onto a local directory
 /// (`replace example.com/lib => ../lib`): such a module is built from
@@ -27,6 +81,7 @@ use std::path::Path;
 /// `go.mod` or a `module` directive. One read of the manifest serves
 /// both.
 pub(crate) fn go_module_info(path: &Path) -> (Vec<String>, Option<String>) {
+    let path = &*absolute(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         let gomod = d.join("go.mod");
@@ -66,6 +121,8 @@ pub(crate) fn go_module_info(path: &Path) -> (Vec<String>, Option<String>) {
 /// directory it sits in — the package's root, whose `lib/` a
 /// `package:<name>/…` import names. `None` outside any package.
 pub(crate) fn dart_package(path: &Path) -> Option<(String, std::path::PathBuf)> {
+    let walked = path;
+    let path = &*absolute(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         let spec = d.join("pubspec.yaml");
@@ -78,7 +135,19 @@ pub(crate) fn dart_package(path: &Path) -> Option<(String, std::path::PathBuf)> 
                 let v = v.trim_matches(|c| c == '"' || c == '\'');
                 (!v.is_empty()).then(|| v.to_string())
             })?;
-            return Some((name, d.to_path_buf()));
+            // The root in the form the other files' paths are written in:
+            // the walked path's ancestor as many levels up, or, above the
+            // analysis root where that form has none, the absolute one.
+            let up = path
+                .parent()
+                .map_or(0, |p| p.components().count())
+                .saturating_sub(d.components().count());
+            let root = walked
+                .parent()
+                .and_then(|p| p.ancestors().nth(up))
+                .filter(|a| up == 0 || !a.as_os_str().is_empty())
+                .map_or_else(|| d.to_path_buf(), Path::to_path_buf);
+            return Some((name, root));
         }
         dir = d.parent();
     }
@@ -228,6 +297,7 @@ pub(crate) struct JsModuleInfo {
 }
 
 pub(crate) fn js_module_manifest(path: &Path) -> JsModuleInfo {
+    let path = &*absolute(path);
     let mut out: Vec<String> = Vec::new();
     let mut own: Option<String> = None;
     let mut exported_as: Vec<String> = Vec::new();

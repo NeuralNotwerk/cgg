@@ -45,7 +45,77 @@ const TEST_DIRS: &[&str] = &[
     "Test",
 ];
 
+/// JS/TS directories that hold test support only: Jest's manual mocks
+/// (`__mocks__`, the folder Jest reads them from), the `__fixtures__`
+/// the same double-underscore family keeps test inputs in, and Cypress's
+/// project folder (`cypress/e2e`, `cypress/support`, `cypress/fixtures`).
+/// `.storybook/` and `*.stories.*` are deliberately absent: stories are
+/// documentation and dev tooling, not tests.
+const JS_TEST_DIRS: &[&str] = &["__mocks__", "__fixtures__", "cypress"];
+
+/// JS/TS test-runner configuration and setup modules, by the start of the
+/// file name (any extension, and any variant between: Vitest's
+/// `vitest.config.unit.ts`). They load only under the runner.
+const JS_TEST_CONFIG_PREFIXES: &[&str] = &[
+    "jest.config.",
+    "jest.setup.",
+    // Create React App's Jest setup module.
+    "setupTests.",
+    "vitest.config.",
+    "vitest.setup.",
+    "setupVitest.",
+    "vitest.workspace.",
+    "playwright.config.",
+    "cypress.config.",
+    "karma.conf.",
+    ".mocharc.",
+    "ava.config.",
+    "wdio.conf.",
+    "nightwatch.conf.",
+    "protractor.conf.",
+];
+
+/// The JS/TS test-file infixes before the extension: `a.test.ts` and
+/// `a.spec.ts` (Jest, Vitest, Playwright, Mocha), Cypress's `a.cy.ts`,
+/// Vitest's benchmarks (`a.bench.ts`, `a.benchmark.ts`) and type tests
+/// (`a.test-d.ts`, `a.spec-d.ts`).
+const JS_TEST_INFIXES: &[&str] = &[
+    ".test.",
+    ".spec.",
+    ".cy.",
+    ".bench.",
+    ".benchmark.",
+    ".test-d.",
+    ".spec-d.",
+];
+
+/// The JS/TS source extensions the infixes above combine with.
+const JS_TEST_EXTS: &[&str] = &["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"];
+
+/// .NET test projects by directory name (`PrimeService.Tests`, the name
+/// `dotnet new xunit`/`nunit`/`mstest` tutorials give them), whose files
+/// need not end in `Tests` themselves.
+const DOTNET_TEST_PROJECT_SUFFIXES: &[&str] =
+    &[".Tests", ".UnitTests", ".IntegrationTests"];
+
+/// A JVM source set that holds tests (`src/<set>/…`): Android's
+/// `androidTest`, Kotlin Multiplatform's `commonTest`/`jvmTest`/…, Gradle's
+/// `integrationTest` and `testFixtures`. `src/test` itself has its own rule.
+fn jvm_test_source_set(set: &str) -> bool {
+    set == "testFixtures"
+        || set.strip_suffix("Test").is_some_and(|head| {
+            !head.is_empty()
+                && head.bytes().all(|b| b.is_ascii_alphanumeric())
+                && head.as_bytes()[0].is_ascii_lowercase()
+        })
+}
+
 /// Classify a file. `language` is the detected plugin id.
+///
+/// `path` is the file's path below the analysis root (see
+/// `stable_ids::root_relative` in the `cgg` crate): the directories a
+/// tree sits in are not the tree's, so a project checked out under some
+/// `test/` directory must not become test code.
 ///
 /// Performs no I/O.
 pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason> {
@@ -60,7 +130,7 @@ pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason>
     // generic directory rule so the reason is the more specific one.
     if matches!(language, "java" | "kotlin" | "scala" | "groovy") {
         for w in comps.windows(2) {
-            if w[0] == "src" && w[1] == "test" {
+            if w[0] == "src" && (w[1] == "test" || jvm_test_source_set(&w[1])) {
                 return Some(TestFileReason::LanguageRule);
             }
         }
@@ -80,31 +150,25 @@ pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason>
             lower.starts_with("test_") && lower.ends_with(".py")
                 || lower.ends_with("_test.py")
                 || name == "conftest.py"
+                // Django's per-app test module (`startapp` writes it).
+                || name == "tests.py"
         }
-        "javascript" | "typescript" => [
-            ".test.js",
-            ".test.jsx",
-            ".test.ts",
-            ".test.tsx",
-            ".test.mjs",
-            ".test.cjs",
-            ".test.mts",
-            ".test.cts",
-            ".spec.js",
-            ".spec.jsx",
-            ".spec.ts",
-            ".spec.tsx",
-            ".spec.mjs",
-            ".spec.cjs",
-            ".spec.mts",
-            ".spec.cts",
-        ]
-        .iter()
-        .any(|s| lower.ends_with(s)),
+        "javascript" | "typescript" => {
+            let js_ext = lower
+                .rsplit_once('.')
+                .filter(|(_, ext)| JS_TEST_EXTS.contains(ext));
+            js_ext.is_some_and(|(stem, _)| {
+                JS_TEST_INFIXES.iter().any(|i| {
+                    stem.ends_with(&i[..i.len() - 1]) && stem.len() > i.len() - 1
+                })
+            }) || JS_TEST_CONFIG_PREFIXES.iter().any(|p| name.starts_with(p))
+        }
         "java" => {
             name.ends_with("Test.java")
                 || name.ends_with("Tests.java")
                 || name.ends_with("IT.java")
+                // Maven Surefire's default includes.
+                || name.ends_with("TestCase.java")
         }
         "kotlin" => name.ends_with("Test.kt") || name.ends_with("Tests.kt"),
         "csharp" => name.ends_with("Test.cs") || name.ends_with("Tests.cs"),
@@ -171,10 +235,21 @@ pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason>
     }
 
     // Generic directory rule last: it is the weakest signal.
-    if comps
+    let dirs = &comps[..comps.len().saturating_sub(1)];
+    let language_dir = |c: &str| match language {
+        "javascript" | "typescript" => JS_TEST_DIRS.contains(&c),
+        "csharp" | "fsharp" => DOTNET_TEST_PROJECT_SUFFIXES
+            .iter()
+            .any(|s| c.len() > s.len() && c.ends_with(s)),
+        // Flutter's integration tests.
+        "dart" => c == "integration_test",
+        // `prove` runs `t/`, and its helper modules sit in `t/lib`.
+        "perl" => c == "t",
+        _ => false,
+    };
+    if dirs
         .iter()
-        .take(comps.len().saturating_sub(1))
-        .any(|c| TEST_DIRS.contains(&c.as_str()))
+        .any(|c| TEST_DIRS.contains(&c.as_str()) || language_dir(c))
     {
         return Some(TestFileReason::Directory);
     }
@@ -301,6 +376,137 @@ mod tests {
         );
         // The directory rule must not fire on the file itself.
         assert_eq!(c("test", "rust"), None);
+    }
+
+    #[test]
+    fn js_test_support_paths() {
+        for p in [
+            "src/__mocks__/axios.ts",
+            "src/api/__mocks__/client.js",
+            "src/__fixtures__/sample.ts",
+            "cypress/e2e/login.ts",
+            "web/cypress/support/commands.js",
+            "jest.config.js",
+            "packages/a/jest.config.ts",
+            "jest.setup.mjs",
+            "src/setupTests.js",
+            "vitest.config.mts",
+            "vitest.config.unit.js",
+            "vitest.setup.ts",
+            "test-utils/setupVitest.ts",
+            "vitest.workspace.ts",
+            "playwright.config.ts",
+            "cypress.config.js",
+            "karma.conf.js",
+            ".mocharc.cjs",
+            "ava.config.js",
+            "wdio.conf.ts",
+            "nightwatch.conf.js",
+            "protractor.conf.js",
+            "src/login.cy.tsx",
+            "src/sort.bench.ts",
+            "src/sort.benchmark.mjs",
+            "src/types.test-d.ts",
+            "src/types.spec-d.mts",
+        ] {
+            let lang = if p.contains(".ts") {
+                "typescript"
+            } else {
+                "javascript"
+            };
+            assert!(c(p, lang).is_some(), "{p}");
+        }
+        // Stories are documentation and dev tooling, not tests; names that
+        // merely start like a runner are production modules.
+        for p in [
+            ".storybook/main.ts",
+            ".storybook/preview.js",
+            "src/Button.stories.tsx",
+            "src/vitest.ts",
+            "src/jest-helpers.ts",
+            "src/cypress.ts",
+            "src/playwright.ts",
+            "src/karma.js",
+            "src/attest.ts",
+            "src/.test.ts",
+            "src/mocks/axios.ts",
+            "src/fixtures/a.ts",
+        ] {
+            let lang = if p.contains(".ts") {
+                "typescript"
+            } else {
+                "javascript"
+            };
+            assert_eq!(c(p, lang), None, "{p}");
+        }
+        // The JS/TS directories are JS/TS conventions.
+        assert_eq!(c("app/__mocks__/m.py", "python"), None);
+        assert_eq!(c("cypress/plugin.go", "go"), None);
+    }
+
+    #[test]
+    fn documented_test_support_in_other_languages() {
+        for (p, l, want) in [
+            ("shop/tests.py", "python", TestFileReason::FileName),
+            ("app/FooTestCase.java", "java", TestFileReason::FileName),
+            (
+                "app/src/androidTest/java/x/A.java",
+                "java",
+                TestFileReason::LanguageRule,
+            ),
+            (
+                "lib/src/commonTest/kotlin/x/A.kt",
+                "kotlin",
+                TestFileReason::LanguageRule,
+            ),
+            (
+                "lib/src/jvmTest/kotlin/x/A.kt",
+                "kotlin",
+                TestFileReason::LanguageRule,
+            ),
+            (
+                "lib/src/testFixtures/java/x/A.java",
+                "java",
+                TestFileReason::LanguageRule,
+            ),
+            (
+                "lib/src/integrationTest/groovy/A.groovy",
+                "groovy",
+                TestFileReason::LanguageRule,
+            ),
+            (
+                "PrimeService.Tests/Helpers.cs",
+                "csharp",
+                TestFileReason::Directory,
+            ),
+            (
+                "Api.UnitTests/Fakes.cs",
+                "csharp",
+                TestFileReason::Directory,
+            ),
+            ("Lib.Tests/Util.fs", "fsharp", TestFileReason::Directory),
+            (
+                "integration_test/driver.dart",
+                "dart",
+                TestFileReason::Directory,
+            ),
+            ("t/lib/Helper.pm", "perl", TestFileReason::Directory),
+        ] {
+            assert_eq!(c(p, l), Some(want), "{p}");
+        }
+        for (p, l) in [
+            ("shop/testing.py", "python"),
+            ("shop/tests_util.py", "python"),
+            ("app/src/main/java/x/A.java", "java"),
+            ("app/src/latest/java/x/A.java", "java"),
+            ("Prime.Tests.Common/A.cs", "csharp"),
+            ("Tests.cs/A.cs", "csharp"),
+            ("lib/integration/driver.dart", "dart"),
+            ("lib/t/Helper.pm", "python"),
+            ("t/helper.py", "python"),
+        ] {
+            assert_eq!(c(p, l), None, "{p}");
+        }
     }
 
     #[test]
