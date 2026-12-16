@@ -6161,7 +6161,7 @@ fn without_own_class(
 /// `self: Box<Self>` — first: `Some(true)`, `Some(false)` for any other
 /// parameter list, `None` when the signature cannot be read (no `fn`, no
 /// parameter list), which no caller may read as either.
-fn rust_takes_self(sig: &str) -> Option<bool> {
+pub(crate) fn rust_takes_self(sig: &str) -> Option<bool> {
     // `fn` as a word, then the name, then generics, then `(`.
     let at = sig.match_indices("fn").find(|(i, _)| {
         let before = sig[..*i].chars().next_back();

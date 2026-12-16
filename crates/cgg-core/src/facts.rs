@@ -380,6 +380,15 @@ pub struct DefRecord {
     /// other language. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub class_member: bool,
+
+    /// Rust: the generic parameters of the `impl` block the method is
+    /// written in, with their bounds and the block's `where` clause
+    /// (`B: Backend, T` for `impl<B: Backend, T> S<B, T>`), so a parameter
+    /// or return typed `B` reads as its bound as a function's own `<B:
+    /// Backend>` does. Empty outside an `impl` and in every other
+    /// language. Not copied onto the graph.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub impl_generics: String,
 }
 
 impl DefRecord {

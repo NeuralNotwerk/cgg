@@ -55,6 +55,9 @@ pub struct ReturnTypeIndex<'a> {
     /// `(language, owner, member)` for the languages whose plugins record
     /// typed class fields ([`member_owner_index`]). Empty: no filtering.
     member_owners: std::collections::HashSet<(String, String, String)>,
+    /// Rust methods by owner and name, with what each returns
+    /// ([`rust_method_index`]).
+    rust_methods: RustMethodIndex,
 }
 
 /// JS/TS classes and interfaces by simple name: the members each declares
@@ -152,6 +155,12 @@ impl<'a> ReturnTypeIndex<'a> {
         self
     }
 
+    /// With the run's Rust methods ([`rust_method_index`]).
+    pub fn with_rust_methods(mut self, idx: RustMethodIndex) -> Self {
+        self.rust_methods = idx;
+        self
+    }
+
     /// With the run's member owners ([`member_owner_index`]).
     pub fn with_member_owners(
         mut self,
@@ -208,6 +217,7 @@ impl<'a> ReturnTypeIndex<'a> {
             kotlin_scoped: Default::default(),
             ts_classes: Default::default(),
             member_owners: Default::default(),
+            rust_methods: Default::default(),
         }
     }
 
@@ -872,6 +882,7 @@ pub fn propagate_types_with_fields(
     let spans = SpanIndex::build(&facts.definitions);
     if facts.language == "rust" {
         settle_unwrapped_bindings(facts, &spans);
+        settle_rust_method_call_locals(facts, &spans, &return_types.rust_methods);
     }
     if facts.language == "go" {
         drop_go_calls_through_locals(facts, &|f| return_types.go_result_fns.contains(f));
@@ -1642,10 +1653,15 @@ pub fn propagate_types_with_fields(
                 rref.site_byte,
                 enclosing.map(|d| (d.start_byte, d.end_byte)),
             ) {
+                // An entry with no type is a `let` whose value cgg read
+                // and could not type (`let x = self.m()`, see
+                // `settle_rust_method_call_locals`): the name is bound
+                // there, so no other function's reading of it applies.
                 Some((at, ty)) => {
                     scoped_reading = true;
-                    (!bindings.is_some_and(|b| b.shadowed_since(rh, at, rref.site_byte)))
-                        .then_some(ty)
+                    (!ty.is_empty()
+                        && !bindings.is_some_and(|b| b.shadowed_since(rh, at, rref.site_byte)))
+                    .then_some(ty)
                 }
                 None => local_type_map.get(rh).copied(),
             }
@@ -1927,9 +1943,10 @@ pub fn propagate_types_with_fields(
                             enclosing.map(|d| (d.start_byte, d.end_byte)),
                         )
                         .and_then(|(at, ty)| {
-                            (!bindings.is_some_and(|b| {
-                                b.shadowed_since(var, at, rref.site_byte)
-                            }))
+                            (!ty.is_empty()
+                                && !bindings.is_some_and(|b| {
+                                    b.shadowed_since(var, at, rref.site_byte)
+                                }))
                             .then_some(ty)
                         })
                 })
@@ -2687,7 +2704,7 @@ pub(crate) fn collect_param_types(
     // `Map<String` and a parameter `Handler> h`, typing `h` as one of its
     // own type arguments (FINDINGS A2).
     let generics = if rust {
-        rust_fn_generic_bounds(sig)
+        rust_def_generic_bounds(def)
     } else {
         Vec::new()
     };
@@ -3606,6 +3623,37 @@ fn rust_fn_generic_bounds(sig: &str) -> Vec<(String, Option<String>)> {
     cgg_lang::plugins::rust::rust_generic_bounds(&list.join(", "))
 }
 
+/// A Rust definition's type parameters with their one real bound
+/// ([`rust_fn_generic_bounds`]), its own first, then those of the `impl`
+/// block it is written in ([`DefRecord::impl_generics`]): `b: &B` in a
+/// method of `impl<B: Backend> S<B>` reads as `Backend`. A parameter the
+/// function declares itself hides the block's of the same name.
+fn rust_def_generic_bounds(def: &DefRecord) -> Vec<(String, Option<String>)> {
+    let mut out = rust_fn_generic_bounds(&def.signature_hint);
+    if def.impl_generics.is_empty() {
+        return out;
+    }
+    let own: std::collections::HashSet<String> = out.iter().map(|(n, _)| n.clone()).collect();
+    let mut block: Vec<(String, Option<String>)> = Vec::new();
+    for (n, b) in cgg_lang::plugins::rust::rust_generic_bounds(&def.impl_generics) {
+        if own.contains(&n) {
+            continue;
+        }
+        match block.iter_mut().find(|(p, _)| *p == n) {
+            Some(slot) => {
+                // `impl<B: X> … where B: Y` — two real bounds, no one type.
+                slot.1 = match (slot.1.take(), b) {
+                    (Some(a), Some(c)) if a != c => None,
+                    (a, c) => a.or(c),
+                };
+            }
+            None => block.push((n, b)),
+        }
+    }
+    out.extend(block);
+    out
+}
+
 /// Rust: settle the pattern bindings the plugin recorded as
 /// [`cgg_core::ARG_VAR_PREFIX`]`Some:x` / `Ok:x` (`if let Some(m) = x`):
 /// `m` has the type `x`'s declared `Option<T>` / `Result<T, _>` holds —
@@ -3639,6 +3687,9 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
             .type_name
             .strip_prefix(cgg_core::ARG_VAR_PREFIX)
             .and_then(|r| r.split_once(':'))
+            // A method chain is settled after these, by
+            // [`settle_rust_method_call_locals`].
+            .filter(|(w, _)| *w != RUST_CALL_MARK)
         else {
             settled.push(None);
             continue;
@@ -3705,6 +3756,440 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
         }
     }
     facts.local_types = keep;
+}
+
+/// The plugin's marker for a `let` bound to a method chain
+/// ([`cgg_core::ARG_VAR_PREFIX`]`Call:<base>|<step>|…`).
+const RUST_CALL_MARK: &str = "Call";
+
+/// What one Rust method declaration says about the value a call of it
+/// produces, for [`settle_rust_method_call_locals`].
+#[derive(Debug, Clone)]
+struct RustMethodRet {
+    file: cgg_core::FileId,
+    /// The declared return type as written; `None` without one (`()`).
+    ret: Option<String>,
+    /// `async fn`: the call is a future of `ret` until awaited.
+    is_async: bool,
+    /// The method's and its `impl` block's type parameters with their one
+    /// real bound ([`rust_def_generic_bounds`]).
+    generics: Vec<(String, Option<String>)>,
+}
+
+/// Rust methods (definitions taking `self`) by `(owner type, method
+/// name)`, the owner reduced to its bare name ([`crate::names::owner_from_qn`]):
+/// inherent and trait-impl methods of a type, and a trait's own
+/// declarations and default methods under the trait.
+#[derive(Debug, Default)]
+pub struct RustMethodIndex {
+    by_owner_method: HashMap<(String, String), Vec<RustMethodRet>>,
+}
+
+/// Index every Rust method of the run for [`settle_rust_method_call_locals`];
+/// empty when no `let` is bound to a method chain.
+pub fn rust_method_index(all_facts: &[FileFacts]) -> RustMethodIndex {
+    let wanted = all_facts.iter().any(|f| {
+        f.language == "rust"
+            && f.local_types.iter().any(|lt| is_rust_call_marker(&lt.type_name))
+    });
+    let mut idx = RustMethodIndex::default();
+    if !wanted {
+        return idx;
+    }
+    for f in all_facts.iter().filter(|f| f.language == "rust") {
+        for d in &f.definitions {
+            if crate::cross_file::rust_takes_self(&d.signature_hint) != Some(true) {
+                continue;
+            }
+            let Some(owner) = crate::names::owner_from_qn(&d.qualified_name) else {
+                continue;
+            };
+            let ret = rust_declared_return(&d.signature_hint).map(str::to_string);
+            let head = d.signature_hint.split("fn ").next().unwrap_or("");
+            idx.by_owner_method
+                .entry((owner.to_string(), d.simple_name.clone()))
+                .or_default()
+                .push(RustMethodRet {
+                    file: f.file,
+                    ret,
+                    is_async: d.variant == cgg_core::DefVariant::AsyncFunction
+                        || head.split_whitespace().any(|w| w == "async"),
+                    generics: rust_def_generic_bounds(d),
+                });
+        }
+    }
+    idx
+}
+
+fn is_rust_call_marker(ty: &str) -> bool {
+    ty.strip_prefix(cgg_core::ARG_VAR_PREFIX)
+        .is_some_and(|r| r.strip_prefix(RUST_CALL_MARK).is_some_and(|r| r.starts_with(':')))
+}
+
+/// A Rust signature's declared return type as written (`&mut SharedVec`,
+/// `Result<Conn, Error>`); `None` without one.
+fn rust_declared_return(sig: &str) -> Option<&str> {
+    let params = param_list(sig)?;
+    let after = params.as_ptr() as usize - sig.as_ptr() as usize + params.len() + 1;
+    let rest = sig.get(after..)?;
+    let arrow = rest.trim_start().strip_prefix("->")?;
+    let t = return_type_text(arrow).trim();
+    (!t.is_empty()).then_some(t)
+}
+
+/// A Rust type with references, lifetimes, `mut` and the pointers whose
+/// contents every method call reaches (`Arc`, `Rc`, `Box`, `Pin`, `Cow`)
+/// taken off: `&'a mut Arc<Store>` is `Store`. Locks are kept: their
+/// contents are reached through a guard.
+fn peel_rust_pointers(mut t: &str) -> &str {
+    for _ in 0..8 {
+        t = t.trim();
+        if let Some(r) = t.strip_prefix('&') {
+            t = r.trim_start();
+            if t.starts_with('\'') {
+                t = t.split_once(' ').map_or("", |(_, r)| r);
+            }
+            t = t.trim_start().strip_prefix("mut ").unwrap_or(t);
+            continue;
+        }
+        let Some(open) = t.find('<') else { break };
+        let head = t[..open].trim();
+        let last = head.rsplit("::").next().unwrap_or(head);
+        if !cgg_core::rust_types::POINTER_WRAPPERS.contains(&last) || !t.ends_with('>') {
+            break;
+        }
+        let args = &t[open + 1..t.len() - 1];
+        let first = split_top_level(args, |c| c == ',', true)
+            .into_iter()
+            .find(|a| !a.trim().starts_with('\''))
+            .unwrap_or("");
+        t = first;
+    }
+    t.trim()
+}
+
+/// The bare type name a method lookup keys on: the last path segment,
+/// type arguments and `dyn`/`impl` taken off (`a::Store<T>` is `Store`).
+fn rust_owner_key(t: &str) -> &str {
+    let t = t.trim();
+    let t = t
+        .strip_prefix("dyn ")
+        .or_else(|| t.strip_prefix("impl "))
+        .unwrap_or(t)
+        .trim();
+    let head = t.split(['<', ' ', '+', '(', '[']).next().unwrap_or(t);
+    head.rsplit("::").next().unwrap_or(head)
+}
+
+/// One type parameter read as its one real bound: `B` with `B: Backend`
+/// is `Backend`. `Err(())` for a parameter with none or several (nothing
+/// to type), `Ok(None)` for a name that is no parameter.
+fn rust_generic_substitute(
+    t: &str,
+    generics: &[(String, Option<String>)],
+) -> Result<Option<String>, ()> {
+    let key = t.trim();
+    match generics.iter().find(|(p, _)| p == key) {
+        Some((_, Some(bound))) => Ok(Some(bound.clone())),
+        Some((_, None)) => Err(()),
+        None => Ok(None),
+    }
+}
+
+/// Rust: type the `let`s the plugin recorded as a method chain over
+/// `self`, `self.<field>` or a variable ([`cgg_core::ARG_VAR_PREFIX`]`Call:
+/// <base>|<step>|…`, `let inner = self.as_inner();`), from what each
+/// method in the chain is declared to return.
+///
+/// The base is typed as the calling method's own type (`self`), the
+/// field's declared type (`self.<field>`), or the variable's: a parameter
+/// of the enclosing function, else the latest typed `let` of it before
+/// the chain that is still in scope. Each method step is looked up by
+/// the current type's bare name and the method's (the caller's own file's
+/// declarations first, else every declaration of the run, which must
+/// agree); `Self` is the current type, a type parameter its one bound, and
+/// references and `Arc`/`Rc`/`Box`/`Pin`/`Cow` are seen through. `Option`
+/// and `Result` are taken off only by a `?` or an `unwrap`/`expect`; an
+/// `async` method's result only by `.await`; a guard (`lock()`, `read()`,
+/// `borrow()`) is what its lock holds. `clone`/`to_owned` with no
+/// declaration of their own keep the type. Anything else — a method the
+/// tree does not declare, declarations that disagree, a type that is a
+/// container, a primitive, `()` or an unbounded parameter — leaves the
+/// local untyped: its entry stays, with no type, so a call through it
+/// never takes another function's reading of the name (the file-wide
+/// fallback of Strategy 3). A settled type holds only where the `let` is
+/// in scope ([`FileFacts::rust_pattern_locals`]).
+fn settle_rust_method_call_locals(
+    facts: &mut FileFacts,
+    spans: &SpanIndex,
+    methods: &RustMethodIndex,
+) {
+    if !facts
+        .local_types
+        .iter()
+        .any(|lt| is_rust_call_marker(&lt.type_name))
+    {
+        return;
+    }
+    let bindings = RustBindings::build(facts);
+    let mut settled: Vec<usize> = Vec::new();
+    for i in 0..facts.local_types.len() {
+        let lt = &facts.local_types[i];
+        let Some(chain) = lt
+            .type_name
+            .strip_prefix(cgg_core::ARG_VAR_PREFIX)
+            .and_then(|r| r.strip_prefix(RUST_CALL_MARK))
+            .and_then(|r| r.strip_prefix(':'))
+        else {
+            continue;
+        };
+        let at = lt.scope_byte;
+        let mut parts = chain.split('|');
+        let base = parts.next().unwrap_or("");
+        let steps: Vec<&str> = parts.collect();
+        let ty = rust_chain_type(facts, spans, &bindings, methods, i, at, base, &steps)
+            .unwrap_or_default();
+        // Later chains read this one's type through the entry itself.
+        facts.local_types[i].type_name = ty;
+        settled.push(i);
+    }
+    for i in settled {
+        let lt = &facts.local_types[i];
+        facts
+            .rust_pattern_locals
+            .push((lt.var_name.clone(), lt.scope_byte));
+    }
+}
+
+/// What a `?` or `unwrap()` takes out of `Option<T>`, `Result<T, E>` or
+/// any `…Result<T>` alias: `T`. `None` for any other type.
+fn rust_unwrapped(ty: &str) -> Option<String> {
+    let open = ty.find('<')?;
+    let head = ty[..open].trim();
+    let head = head.rsplit("::").next().unwrap_or(head);
+    if !(head == "Option" || head.ends_with("Result")) || !ty.ends_with('>') {
+        return None;
+    }
+    let first = split_top_level(&ty[open + 1..ty.len() - 1], |c| c == ',', true)
+        .into_iter()
+        .next()?
+        .trim()
+        .to_string();
+    (!first.is_empty()).then_some(first)
+}
+
+/// The type [`settle_rust_method_call_locals`] gives one chain, `None`
+/// when it cannot say.
+#[allow(clippy::too_many_arguments)]
+fn rust_chain_type(
+    facts: &FileFacts,
+    spans: &SpanIndex,
+    bindings: &RustBindings<'_>,
+    methods: &RustMethodIndex,
+    idx: usize,
+    at: u32,
+    base: &str,
+    steps: &[&str],
+) -> Option<String> {
+    use cgg_core::rust_types::{CLONING_METHODS, GUARD_METHODS, LOCK_WRAPPERS};
+    let enclosing = enclosing_def(facts, spans, at);
+    // The innermost method around the `let` (a closure inside it sees its
+    // `self`).
+    let method = || {
+        facts
+            .definitions
+            .iter()
+            .filter(|d| d.start_byte <= at && at < d.end_byte)
+            .filter(|d| crate::cross_file::rust_takes_self(&d.signature_hint) == Some(true))
+            .max_by_key(|d| (d.start_byte, std::cmp::Reverse(d.end_byte)))
+    };
+    // (type, the type a guard taken from it holds)
+    let (mut cur, mut guard_of): (String, Option<String>) = if base == "self" {
+        let m = method()?;
+        (crate::names::owner_from_qn(&m.qualified_name)?.to_string(), None)
+    } else if base.starts_with("self.") {
+        let m = method()?;
+        let field = |name: &str| {
+            facts
+                .local_types
+                .iter()
+                .find(|o| o.var_name == name && o.scope_byte == m.start_byte)
+                .map(|o| o.type_name.clone())
+        };
+        let ty = field(base)?;
+        (ty, field(&format!("{base}{GUARD_SUFFIX}")))
+    } else {
+        // A parameter of the enclosing function not re-bound since, else
+        // the latest typed `let` of the name in scope.
+        let param = enclosing.and_then(|enc| {
+            if bindings.shadowed_since(base, enc.start_byte, at) {
+                return None;
+            }
+            let decl = rust_param_decl_type(&enc.signature_hint, base)?;
+            let generics = rust_def_generic_bounds(enc);
+            let peeled = peel_rust_pointers(decl);
+            let ty = match rust_generic_substitute(peeled, &generics) {
+                Ok(Some(b)) => b,
+                Ok(None) => peeled.to_string(),
+                Err(()) => return Some(None),
+            };
+            Some(Some(ty))
+        });
+        match param {
+            Some(Some(ty)) => (ty, None),
+            Some(None) => return None,
+            None => {
+                enclosing?;
+                let prior = facts.local_types[..idx].iter().rev().find(|o| {
+                    o.var_name == base
+                        && o.scope_byte < at
+                        && enclosing_def(facts, spans, o.scope_byte)
+                            .is_some_and(|d| d.start_byte <= at && at < d.end_byte)
+                })?;
+                if prior.type_name.is_empty()
+                    || prior.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
+                    || bindings.shadowed_since(base, prior.scope_byte, at)
+                {
+                    return None;
+                }
+                let guard = facts.local_types[..idx]
+                    .iter()
+                    .rev()
+                    .find(|o| {
+                        o.var_name == format!("{base}{GUARD_SUFFIX}")
+                            && o.scope_byte == prior.scope_byte
+                    })
+                    .map(|o| o.type_name.clone());
+                (prior.type_name.clone(), guard)
+            }
+        }
+    };
+    let caller_file = facts.file;
+    let mut pending_async = false;
+    let mut absorb = false;
+    for step in steps {
+        match *step {
+            "?" | "!" | ".await" if absorb => {
+                absorb = false;
+            }
+            ".await" => {
+                if !pending_async {
+                    return None;
+                }
+                pending_async = false;
+            }
+            "?" | "!" => {
+                if pending_async {
+                    return None;
+                }
+                cur = rust_unwrapped(peel_rust_pointers(&cur))?;
+            }
+            m => {
+                if pending_async {
+                    return None;
+                }
+                absorb = false;
+                let peeled = peel_rust_pointers(&cur).to_string();
+                let key = rust_owner_key(&peeled);
+                if GUARD_METHODS.contains(&m) {
+                    if let Some(g) = guard_of.take() {
+                        cur = g;
+                        absorb = true;
+                        continue;
+                    }
+                    if LOCK_WRAPPERS.contains(&key)
+                        && let Some(open) = peeled.find('<')
+                        && peeled.ends_with('>')
+                    {
+                        cur = peeled[open + 1..peeled.len() - 1].trim().to_string();
+                        absorb = true;
+                        continue;
+                    }
+                }
+                guard_of = None;
+                // A path whose head is no part of the tree's own module
+                // tree names an outside type, whatever methods a same-named
+                // type of the tree has.
+                if peeled.contains("::")
+                    && !matches!(
+                        peeled.split("::").next(),
+                        Some("crate" | "self" | "super" | "Self")
+                    )
+                {
+                    return None;
+                }
+                let Some(decls) = methods.by_owner_method.get(&(key.to_string(), m.to_string()))
+                else {
+                    if CLONING_METHODS.contains(&m) {
+                        continue;
+                    }
+                    return None;
+                };
+                let own: Vec<&RustMethodRet> =
+                    decls.iter().filter(|d| d.file == caller_file).collect();
+                let pick: Vec<&RustMethodRet> = if own.is_empty() {
+                    decls.iter().collect()
+                } else {
+                    own
+                };
+                let mut agreed: Option<(String, bool)> = None;
+                for d in pick {
+                    let ret = d.ret.as_deref()?;
+                    let peeled_ret = peel_rust_pointers(ret);
+                    let head = rust_owner_key(peeled_ret);
+                    // `Self::Output`: an associated type, not one to look up.
+                    if peeled_ret.starts_with("Self::") {
+                        return None;
+                    }
+                    let ty = if head == "Self" {
+                        peeled.clone()
+                    } else {
+                        match rust_generic_substitute(peeled_ret, &d.generics) {
+                            Ok(Some(b)) => b,
+                            Ok(None) => {
+                                // `T::Output`, `Vec<T>`: a parameter in a
+                                // path or argument is no type to look up.
+                                let first = peeled_ret.split("::").next().unwrap_or("");
+                                if d.generics.iter().any(|(p, _)| p == first)
+                                    && peeled_ret.contains("::")
+                                {
+                                    return None;
+                                }
+                                peeled_ret.to_string()
+                            }
+                            Err(()) => return None,
+                        }
+                    };
+                    match &agreed {
+                        None => agreed = Some((ty, d.is_async)),
+                        Some((t, a)) if *t == ty && *a == d.is_async => {}
+                        Some(_) => return None,
+                    }
+                }
+                let (ty, is_async) = agreed?;
+                cur = ty;
+                pending_async = is_async;
+            }
+        }
+    }
+    if pending_async {
+        return None;
+    }
+    let ty = peel_rust_pointers(&cur);
+    let key = rust_owner_key(ty);
+    let generic = enclosing.is_some_and(|enc| {
+        rust_def_generic_bounds(enc).iter().any(|(p, _)| p == key)
+    });
+    let ok = key.starts_with(char::is_uppercase)
+        && key != "Self"
+        && !generic
+        && !is_primitive(key)
+        && !cgg_core::rust_types::is_return_wrapper(key)
+        && !LOCK_WRAPPERS.contains(&key)
+        && !ty.starts_with("impl ")
+        && !ty.starts_with('(')
+        && !ty.starts_with('[');
+    ok.then(|| ty.trim_start_matches("dyn ").trim().to_string())
 }
 
 /// `Option<&T>` (for `Some`) / `Result<T, E>` (for `Ok`), either (for

@@ -85,6 +85,32 @@ pub const FIELD_WRAPPERS: &[&str] = &["Arc", "Rc", "Box", "RefCell", "Mutex", "R
 /// the contents.
 pub const LOCK_WRAPPERS: &[&str] = &["Mutex", "RwLock", "RefCell"];
 
+/// Pointers whose contents every method call reaches through `Deref`
+/// without a guard: a value returned as one of these is, for the next
+/// call in a chain, the type inside.
+pub const POINTER_WRAPPERS: &[&str] = &["Arc", "Rc", "Box", "Pin", "Cow"];
+
+/// Methods of [`LOCK_WRAPPERS`] (std, `parking_lot`, `tokio`) that hand
+/// back a guard of the contents, perhaps inside a `LockResult` or a
+/// future (`lock().unwrap()`, `lock().await`).
+pub const GUARD_METHODS: &[&str] = &[
+    "lock",
+    "read",
+    "write",
+    "borrow",
+    "borrow_mut",
+    "try_lock",
+    "try_read",
+    "try_write",
+    "blocking_lock",
+    "blocking_read",
+    "blocking_write",
+];
+
+/// Methods that return a value of their receiver's own type whatever the
+/// type (`Clone::clone`, `ToOwned::to_owned` of a sized type).
+pub const CLONING_METHODS: &[&str] = &["clone", "to_owned"];
+
 /// Single-argument wrappers a function's declared return type is seen
 /// through when asking which type the call produces: `Option<T>`,
 /// pointers and locks around `T`. Any type named `…Result` (`Result`,
