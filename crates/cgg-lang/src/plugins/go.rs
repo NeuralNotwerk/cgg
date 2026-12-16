@@ -928,7 +928,17 @@ impl<'a> Walker<'a> {
                 } else {
                     None
                 };
-                let ty = declared.clone().or_else(|| {
+                // A declared type holds only for a value built here (a
+                // call's result, a composite literal): `var f T =
+                // pkg.Func` holds a function, whose bare call is the
+                // function's (`member_aliases`), not a method of `T`.
+                let built = value.is_none_or(|v| {
+                    matches!(v.kind(), "call_expression" | "composite_literal")
+                        || (v.kind() == "unary_expression"
+                            && v.child_by_field_name("operand")
+                                .is_some_and(|o| o.kind() == "composite_literal"))
+                });
+                let ty = declared.clone().filter(|_| built).or_else(|| {
                     value.and_then(|v| {
                         self.package_made_type(v)
                             .or_else(|| self.same_package_call(v, names.len() <= 1))

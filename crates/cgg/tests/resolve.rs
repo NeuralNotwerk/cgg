@@ -6719,7 +6719,7 @@ fn go_vars_type_their_receivers_like_short_declarations() {
     write(
         tmp.path(),
         "util/util.go",
-        b"package util\n\ntype Store struct{}\n\nfunc New() *Store { return &Store{} }\n\nfunc (s *Store) FetchAll(k string) string { return k }\n\ntype Other struct{}\n\nfunc (o *Other) FetchAll(k string) string { return k }\n",
+        b"package util\n\ntype Store struct{}\n\nfunc New() *Store { return &Store{} }\n\nfunc (s *Store) FetchAll(k string) string { return k }\n\ntype Other struct{}\n\nfunc (o *Other) FetchAll(k string) string { return k }\n\ntype Fn func(string) string\n\nfunc Pick(k string) string { return k }\n",
     );
     write(
         tmp.path(),
@@ -6735,6 +6735,7 @@ fn go_vars_type_their_receivers_like_short_declarations() {
             "func localVars() {\n\tvar d *redis.Client\n\tvar e = redis.NewClient()\n\td.FetchAll(\"k\")\n\te.FetchAll(\"k\")\n}\n",
             "func shadowed(a *util.Store) { a.FetchAll(\"k\") }\n",
             "func ranged(xs []int) {\n\tfor _, a := range xs {\n\t\t_ = a\n\t}\n\ta.FetchAll(\"k\")\n}\n",
+            "func fnVar() {\n\tvar f util.Fn = util.Pick\n\tf(\"k\")\n}\n",
         )
         .as_bytes(),
     );
@@ -6759,6 +6760,13 @@ fn go_vars_type_their_receivers_like_short_declarations() {
         assert_eq!(to(f), Vec::<String>::new(), "{f}");
     }
     assert_eq!(to("main.inTree"), vec!["util.Store.FetchAll@util.go high"]);
+    // A `var` holding a function: its bare call is that function's.
+    let picks: Vec<_> = e
+        .iter()
+        .filter(|(s, d, _)| s == "main.fnVar" && d.starts_with("util.Pick"))
+        .map(|(_, d, c)| format!("{d} {c}"))
+        .collect();
+    assert_eq!(picks, vec!["util.Pick@util.go high"]);
     assert_eq!(
         to("main.shadowed"),
         vec!["util.Store.FetchAll@util.go high"]
