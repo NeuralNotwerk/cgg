@@ -63,7 +63,7 @@ pub use facts::{
     ManifestDeps, ManifestTarget, MarkupBinding, MemberAlias, MemberPtrTake, ModuleType,
     NameMention, OBJC_SELECTOR_RECEIVER, OPTION_PAYLOAD_SUFFIX, PARTIAL_DECLARATION,
     REASSIGNED_LOCAL, RefRecord, STRING_REF_HINT, ScopedType, TestRole, TypeSpan,
-    UnreachableRegion, VALUE_REF_HINT, ViewRef, Vis, first_template_arg,
+    UnifiedDecl, UnreachableRegion, VALUE_REF_HINT, ViewRef, Vis, first_template_arg,
     last_scope_segment, looks_like_type_name, template_pointee,
 };
 pub use frameworks::{

@@ -113,7 +113,7 @@ pub fn prune(all_facts: &mut [FileFacts]) {
             fields.extend(f.data_members.iter().cloned());
             types.extend(f.type_names.iter().cloned());
             functions.extend(f.definitions.iter().map(|d| d.simple_name.clone()));
-            functions.extend(f.unified_decls.iter().map(|(simple, _)| simple.clone()));
+            functions.extend(f.unified_decls.iter().map(|d| d.simple_name.clone()));
         }
         let own = by_file
             .get(file)

@@ -1864,6 +1864,121 @@ pub fn resolve(
     let facts_by_id: HashMap<FileId, &FileFacts> =
         facts.iter().map(|f| (f.file, f)).collect();
 
+    // C family: a body whose merged prototype gives default arguments
+    // takes the argument counts the prototype allows
+    // (`DefRecord::declared_signature`).
+    let signatures = {
+        let mut signatures = signatures;
+        for f in facts {
+            if !cgg_core::same_family(&f.language, "c") {
+                continue;
+            }
+            for d in &f.definitions {
+                if d.declared_signature.is_empty() {
+                    continue;
+                }
+                if let Some(id) =
+                    callables_by_span.get(&(f.file, d.start_byte, d.end_byte))
+                {
+                    signatures.insert(*id, d.declared_signature.as_str());
+                }
+            }
+        }
+        signatures
+    };
+
+    // C++: the callables declared inside a class body
+    // (`DefRecord::class_member`).
+    let class_members: std::collections::HashSet<CallableId> = facts
+        .iter()
+        .filter(|f| f.language == "cpp")
+        .flat_map(|f| {
+            f.definitions
+                .iter()
+                .filter(|d| d.class_member)
+                .filter_map(|d| {
+                    callables_by_span.get(&(f.file, d.start_byte, d.end_byte))
+                })
+        })
+        .copied()
+        .collect();
+
+    // C++: what each type alias (`using Base = Real;`, `typedef`) names,
+    // by its last segment, every file's reading kept.
+    let mut cpp_aliases: HashMap<String, Vec<String>> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == "cpp") {
+        for a in &f.type_aliases {
+            let t = a.replacement.split('<').next().unwrap_or(&a.replacement);
+            let t = t.rsplit("::").next().unwrap_or(t).trim();
+            if t.is_empty() || t == a.name {
+                continue;
+            }
+            let slot = cpp_aliases.entry(a.name.clone()).or_default();
+            if !slot.iter().any(|x| x == t) {
+                slot.push(t.to_string());
+            }
+        }
+    }
+
+    // C family: each declaration `unify_declarations` merged into bodies
+    // elsewhere, by declaring file, with those bodies as callables (a
+    // body is found by its file, start byte and name). Read per calling
+    // file into `FileModules::declared` from the file and its closure.
+    let facts_by_path: HashMap<&std::path::Path, &FileFacts> =
+        if facts.iter().any(|f| !f.unified_decls.is_empty()) {
+            facts.iter().map(|f| (f.path.as_path(), f)).collect()
+        } else {
+            HashMap::new()
+        };
+    let declared_by_file: HashMap<FileId, Vec<(String, crate::modules::DeclaredBodies)>> =
+        facts
+            .iter()
+            .filter(|f| {
+                !f.unified_decls.is_empty() && cgg_core::same_family(&f.language, "c")
+            })
+            .map(|f| {
+                let decls = f
+                    .unified_decls
+                    .iter()
+                    .map(|d| {
+                        let mut bodies: Vec<CallableId> = Vec::new();
+                        for (path, start) in &d.bodies {
+                            let Some(body_file) = facts_by_path.get(path.as_path())
+                            else {
+                                continue;
+                            };
+                            let (file, start, lang) =
+                                (body_file.file, *start, body_file.language.as_str());
+                            let found = by_simple
+                                .get(&(lang.to_string(), d.simple_name.clone()))
+                                .into_iter()
+                                .flatten()
+                                .copied()
+                                .filter(|c| {
+                                    graph.callables.get(c).is_some_and(|n| {
+                                        n.file == file && n.start_byte == start
+                                    })
+                                });
+                            for c in found {
+                                if !bodies.contains(&c) {
+                                    bodies.push(c);
+                                }
+                            }
+                        }
+                        (
+                            d.qualified_name.clone(),
+                            crate::modules::DeclaredBodies {
+                                file: f.file,
+                                bodies,
+                                macro_alternative: d.macro_alternative,
+                            },
+                        )
+                    })
+                    .collect();
+                (f.file, decls)
+            })
+            .collect();
+
     // Paths grouped by language, built once. The scoped-by-simple-name
     // fallback only ever considers files of the *same* language.
     //
@@ -2073,10 +2188,10 @@ pub fn resolve(
 
             // A declaration this file made itself, merged into a body elsewhere,
             // is still visible here — whether or not the file includes anything.
-            for (simple, qualified) in &facts.unified_decls {
-                let slot = direct_imports.entry(simple.clone()).or_default();
-                if !slot.contains(qualified) {
-                    slot.push(qualified.clone());
+            for d in &facts.unified_decls {
+                let slot = direct_imports.entry(d.simple_name.clone()).or_default();
+                if !slot.contains(&d.qualified_name) {
+                    slot.push(d.qualified_name.clone());
                 }
             }
             for imp in &facts.imports {
@@ -2853,6 +2968,21 @@ pub fn resolve(
             let mut file_mods = crate::modules::FileModules::build(&modix, facts, &vocab);
             file_mods.includes = std::mem::take(&mut include_visited.visited);
             file_mods.uncertain_includes = include_visited.take_uncertain();
+            if cgg_core::same_family(&lang, "c") && !declared_by_file.is_empty() {
+                let mut seen: Vec<FileId> = file_mods.includes.keys().copied().collect();
+                seen.push(facts.file);
+                seen.sort_unstable();
+                seen.dedup();
+                for f in seen {
+                    for (qn, d) in declared_by_file.get(&f).into_iter().flatten() {
+                        file_mods
+                            .declared
+                            .entry(qn.clone())
+                            .or_default()
+                            .push(d.clone());
+                    }
+                }
+            }
 
             drop(_sp_imports);
             let _sp_refs = cgg_core::profile::span("xfile::ref-loop");
@@ -3500,7 +3630,7 @@ pub fn resolve(
                     } else {
                         cids
                     };
-                    let cids = narrow_by_arity(graph, &lang, r.arity, cids);
+                    let cids = narrow_by_arity(graph, &lang, r.arity, cids, &signatures);
                     narrow_by_labels(graph, &lang, &r.arg_labels, cids)
                 });
                 // A function nested in another function is visible by name
@@ -3643,6 +3773,39 @@ pub fn resolve(
                 // could outrank the correct target at `high`. Anything
                 // with more than one candidate stays `medium`: that is
                 // fan-out, and fan-out is a hypothesis.
+                // C++: a bare call reaches a class's member only from inside
+                // the class or a class derived from it; a member another
+                // class's header declares is in the include closure, not in
+                // the call's scope. Judged only for a caller that is itself
+                // a class member: a free function calls no member bare, so
+                // one that does was made by a macro (a test fixture's case)
+                // whose class is not written.
+                let member_out_of_scope = lang == "cpp"
+                    && r.receiver_hint.is_empty()
+                    && !r.dot_call
+                    && enclosing.is_some_and(|id| class_members.contains(&id))
+                    && resolved.as_ref().is_some_and(|cids| {
+                        cids.len() == 1
+                            && class_members.contains(&cids[0])
+                            && graph.callables.get(&cids[0]).is_some_and(|n| {
+                                // A construction names its class anywhere,
+                                // a constructor read as a method behind a
+                                // macro (`API Span(T* p)`) included.
+                                n.kind == CallableKind::Method
+                                    && owner_from_qn(&n.qualified_name).is_none_or(|o| {
+                                        let o = o.split('<').next().unwrap_or(o);
+                                        o.rsplit("::").next().unwrap_or(o).trim()
+                                            != n.simple_name
+                                    })
+                                    && !c_member_in_scope(
+                                        &lang,
+                                        caller_qn,
+                                        &n.qualified_name,
+                                        &bases_by_owner,
+                                        &cpp_aliases,
+                                    )
+                            })
+                    });
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
                     _ if untyped_fallback || crate_narrowed => Confidence::Medium,
@@ -3651,6 +3814,7 @@ pub fn resolve(
                     _ if by_name && cgg_core::same_family(&lang, "c") => {
                         Confidence::Medium
                     }
+                    _ if member_out_of_scope => Confidence::Medium,
                     // Looked up by its exact name in the one module the
                     // call is written through, or bound by structure alone
                     // (`CertainCtx`) — through a receiver whose type is
@@ -3738,6 +3902,16 @@ pub fn resolve(
                     {
                         Some(Uncertainty::NameOnly)
                     }
+                    _ if member_out_of_scope => Some(Uncertainty::OutOfScope),
+                    // A declaration's body and the macro of its name in the
+                    // other branch of the chain holding it.
+                    Some(cids)
+                        if cids.len() > 1
+                            && cgg_core::same_family(&lang, "c")
+                            && c_preproc_alternatives(graph, cids, &file_mods) =>
+                    {
+                        Some(Uncertainty::Preprocessor)
+                    }
                     Some(cids)
                         if cids.len() > 1
                             && cids.first().is_some_and(|first| {
@@ -3761,6 +3935,20 @@ pub fn resolve(
                         }) =>
                     {
                         Some(Uncertainty::SharedInclude)
+                    }
+                    // C family: the include closure declares the name and
+                    // the body was picked among copies in other files (the
+                    // one its declaration was merged into, or the one beside
+                    // the caller).
+                    Some(cids)
+                        if cgg_core::same_family(&lang, "c")
+                            && r.receiver_hint.is_empty()
+                            && direct_imports.contains_key(&r.name)
+                            && graph.callables.get(&cids[0]).is_some_and(|n| {
+                                c_body_elsewhere(graph, n, &by_simple)
+                            }) =>
+                    {
+                        Some(Uncertainty::Candidates)
                     }
                     _ => Some(Uncertainty::NameOnly),
                 };
@@ -5476,7 +5664,7 @@ fn expand_include(
     } else {
         &target.definitions
     };
-    let unified: &[(String, String)] = if closure.files_only {
+    let unified: &[cgg_core::UnifiedDecl] = if closure.files_only {
         &[]
     } else {
         &target.unified_decls
@@ -5501,11 +5689,18 @@ fn expand_include(
             .or_default()
             .push(d.qualified_name.clone());
     }
-    for (simple, qualified) in unified {
+    for (i, d) in unified.iter().enumerate() {
+        // Overloads merged into different bodies are one entry each; the
+        // name is declared once.
+        if unified[..i].iter().any(|e| {
+            e.simple_name == d.simple_name && e.qualified_name == d.qualified_name
+        }) {
+            continue;
+        }
         direct_imports
-            .entry(simple.clone())
+            .entry(d.simple_name.clone())
             .or_default()
-            .push(qualified.clone());
+            .push(d.qualified_name.clone());
     }
     // Transitively follow includes in the target.
     for imp in &target.imports {
@@ -7198,6 +7393,9 @@ pub(crate) fn narrow_by_arity(
     lang: &str,
     arity: Option<u32>,
     cids: Vec<CallableId>,
+    // Signatures read in place of a callable's own (`resolve`'s
+    // `signatures`: a C-family body's merged prototype with defaults).
+    signatures: &HashMap<CallableId, &str>,
 ) -> Vec<CallableId> {
     let Some(n) = arity else { return cids };
     if cids.len() < 2 || !crate::type_hints::OVERLOAD_ARITY_LANGS.contains(&lang) {
@@ -7208,7 +7406,11 @@ pub(crate) fn narrow_by_arity(
         .copied()
         .filter(|c| {
             graph.callables.get(c).is_none_or(|node| {
-                crate::type_hints::accepts_arity(&node.signature_hint, n) != Some(false)
+                let sig = signatures
+                    .get(c)
+                    .copied()
+                    .unwrap_or(node.signature_hint.as_str());
+                crate::type_hints::accepts_arity(sig, n) != Some(false)
             })
         })
         .collect();
@@ -8857,6 +9059,14 @@ fn try_resolve_ref(
                     .filter(|c| bare_call_reaches(graph, lang, &bare_scope, *c, false))
                     .collect();
                 let cids = if cgg_core::same_family(lang, "c") {
+                    let cids = c_declared_bodies_only(
+                        graph,
+                        &r.name,
+                        caller_file,
+                        direct_imports,
+                        file_mods,
+                        cids,
+                    );
                     c_by_name_copies(graph, caller_file, file_mods, cids, components)
                 } else {
                     cids
@@ -10440,13 +10650,60 @@ fn c_include_copies(
         })
     };
     // A macro the closure defines beside the prototype is the other
-    // branch of an `#if` (`#ifdef PB_ENABLE_MALLOC` prototype, `#else
-    // #define pb_release(…)`): the call reaches the body and the macro.
+    // branch of an `#if` (`#ifdef X` prototype, `#else #define f(…)`):
+    // the call reaches the body and the macro.
     let is_macro = |c: &CallableId| {
         graph
             .callables
             .get(c)
             .is_some_and(|n| n.attributes.iter().any(|a| a == "macro"))
+    };
+    // The declarations the closure holds of `qn` that were merged into
+    // bodies elsewhere (`FileFacts::unified_decls`): each says which body
+    // it means.
+    let declared: &[crate::modules::DeclaredBodies] =
+        file_mods.declared.get(qn).map_or(&[], Vec::as_slice);
+    // The last of `cids` when they all sit in one file: that file's
+    // preprocessor alternatives (`#ifdef _WIN32 … #elif …`), one callee
+    // whichever is configured, bound once.
+    let one_file_last = |cids: &[CallableId]| -> Option<CallableId> {
+        let mut files = cids
+            .iter()
+            .filter_map(|c| graph.callables.get(c))
+            .map(|n| n.file);
+        let f = files.next()?;
+        if !files.all(|g| g == f) {
+            return None;
+        }
+        cids.iter()
+            .copied()
+            .max_by_key(|c| graph.callables.get(c).map_or(0, |n| n.start_byte))
+    };
+    // Of `bodies`, copies of the name in several files outside the
+    // closure, the ones the closure's merged declarations mean: each
+    // declaration's own body, when it vouches for one
+    // (`declared_body_near`: beside the caller or beside the declaring
+    // file). Overloads declared in the closure and merged into bodies in
+    // different files are each kept; the call's argument count narrows
+    // them afterwards. `None` when no declaration vouches for any of
+    // `bodies` — the old reading stands — and then a body of another
+    // signature beside the caller is still a candidate.
+    let declared_pick = |bodies: &[CallableId]| -> Option<Vec<CallableId>> {
+        let mut out: Vec<CallableId> = Vec::new();
+        for d in declared {
+            let mine: Vec<CallableId> = bodies
+                .iter()
+                .copied()
+                .filter(|c| d.bodies.contains(c))
+                .collect();
+            if let Some(near) = declared_body_near(graph, d, &mine, caller_file)
+                && let Some(last) = one_file_last(&near)
+                && !out.contains(&last)
+            {
+                out.push(last);
+            }
+        }
+        (!out.is_empty()).then_some(out)
     };
     if inside.iter().any(prototype) && inside.iter().all(|c| prototype(c) || is_macro(c))
     {
@@ -10466,24 +10723,73 @@ fn c_include_copies(
     // Nothing in the closure defines it: the closure only declared it, and
     // that declaration was merged into its bodies elsewhere
     // (`FileFacts::unified_decls`). Bodies all in ONE file are that file's
-    // preprocessor alternatives (`#ifdef _WIN32 … #elif …`), one callee;
-    // bodies in several files are separate programs, and stay refused.
+    // preprocessor alternatives, one callee; bodies in several files are
+    // separate programs, or overloads in different files, and the body
+    // the closure's declaration was merged into is the call's when the
+    // declaration vouches for it; otherwise the copy beside the caller.
     if inside.is_empty() {
-        let mut files = outside
-            .iter()
-            .filter_map(|c| graph.callables.get(c))
-            .map(|n| n.file);
-        if let Some(f) = files.next()
-            && files.all(|g| g == f)
-            && let Some(last) = outside
-                .iter()
-                .copied()
-                .max_by_key(|c| graph.callables.get(c).map_or(0, |n| n.start_byte))
-        {
+        if let Some(last) = one_file_last(&outside) {
             return Some(vec![last]);
+        }
+        if let Some(picked) = declared_pick(&outside) {
+            return Some(picked);
         }
         if let Some(near) = bodies_beside_caller(graph, &outside, caller_file) {
             return Some(near);
+        }
+    }
+    // The closure defines only function-like macros of the name, each in
+    // another branch of a chain holding a declaration that was merged into
+    // its body elsewhere (`#ifdef X` prototype, `#else #define f(…)`,
+    // `UnifiedDecl::macro_alternative`): the call reaches the body or the
+    // macro, whichever the configuration compiles. Both are bound; the
+    // edges say `preprocessor` (`c_preproc_alternatives`).
+    let alternative_macro = |c: &CallableId| {
+        is_macro(c)
+            && graph.callables.get(c).is_some_and(|n| {
+                declared
+                    .iter()
+                    .any(|d| d.file == n.file && d.macro_alternative)
+            })
+    };
+    if !inside.is_empty() && inside.iter().all(alternative_macro) {
+        let alternative_body = |c: &CallableId| {
+            declared
+                .iter()
+                .any(|d| d.macro_alternative && d.bodies.contains(c))
+        };
+        // The body as a closure that declares nothing else would reach it:
+        // the one file outside it that carries the name, else the
+        // declaration's body beside the caller.
+        let picked = match one_file_last(&outside) {
+            Some(last) if alternative_body(&last) => vec![last],
+            Some(_) => Vec::new(),
+            None => {
+                let bodies: Vec<CallableId> =
+                    outside.iter().copied().filter(alternative_body).collect();
+                declared_pick(&bodies).unwrap_or_default()
+            }
+        };
+        if !picked.is_empty() {
+            let mut macros: Vec<(FileId, CallableId, u32)> = Vec::new();
+            for c in &inside {
+                let Some(n) = graph.callables.get(c) else {
+                    continue;
+                };
+                match macros.iter_mut().find(|(f, _, _)| *f == n.file) {
+                    Some(slot) if n.start_byte >= slot.2 => {
+                        *slot = (n.file, *c, n.start_byte)
+                    }
+                    Some(_) => {}
+                    None => macros.push((n.file, *c, n.start_byte)),
+                }
+            }
+            return Some(
+                picked
+                    .into_iter()
+                    .chain(macros.into_iter().map(|(_, c, _)| c))
+                    .collect(),
+            );
         }
     }
     // Several definitions in ONE file are its preprocessor alternatives
@@ -10507,11 +10813,11 @@ fn c_include_copies(
 /// Bodies of a name the include closure only declares, in several files:
 /// the ones in the calling file's own directory, when they are the
 /// nearest copies and all in one file. A file compiled beside the caller
-/// is its translation-unit partner (CUDA's `x.cpp` declaring
-/// `extern "C" void initTexture(…)` defined in `x_kernel.cu`); bodies
-/// farther off belong to other programs, and two files beside the caller
-/// (`predict_util.cc` and `tfrt_predict_util.cc`, each defining its own
-/// `RunPredict`) are not told apart here, so both stay refused.
+/// is its translation-unit partner (a host `x.cpp` declaring `extern "C"
+/// void init(…)` defined in `x_kernel.cu`); bodies farther off belong to
+/// other programs, and two files beside the caller, each defining its
+/// own overload, are not told apart here: `c_include_copies` first asks
+/// which body the closure's declaration was merged into.
 fn bodies_beside_caller(
     graph: &Graph,
     bodies: &[CallableId],
@@ -10587,6 +10893,66 @@ fn member_alias_call(
         }
         _ => None,
     }
+}
+
+/// C family, step 1d: when every declaration of `name` the include
+/// closure holds was merged into bodies elsewhere
+/// (`FileModules::declared`) and vouches for one of them
+/// (`declared_body_near`), only those bodies of `cids`: a same-named body
+/// of another signature is not what the closure declares (in C++ it is
+/// another overload, in C another program's function). `cids` as they
+/// are when the closure declares the name otherwise, or not at all.
+fn c_declared_bodies_only(
+    graph: &Graph,
+    name: &str,
+    caller_file: FileId,
+    direct_imports: &HashMap<String, Vec<String>>,
+    file_mods: &crate::modules::FileModules,
+    cids: Vec<CallableId>,
+) -> Vec<CallableId> {
+    let Some(qns) = direct_imports.get(name).filter(|q| !q.is_empty()) else {
+        return cids;
+    };
+    let mut declared: Vec<CallableId> = Vec::new();
+    for qn in qns {
+        let bodies: Vec<CallableId> = file_mods
+            .declared
+            .get(qn)
+            .into_iter()
+            .flatten()
+            .filter_map(|d| declared_body_near(graph, d, &d.bodies, caller_file))
+            .flatten()
+            .collect();
+        if bodies.is_empty() {
+            return cids;
+        }
+        declared.extend(bodies);
+    }
+    cids.into_iter().filter(|c| declared.contains(c)).collect()
+}
+
+/// C family: of `bodies`, the ones a declaration merged into them
+/// (`FileModules::declared`) vouches for: the nearest copies, all in one
+/// file, in the calling file's directory or else in the declaring
+/// file's (a header beside its source, a source beside its
+/// translation-unit partner). A body farther from both matched the
+/// declaration's text only — another program's function spelled the
+/// same way (one program writes `real`, its copy `float`) — and the
+/// declaration says nothing about it. `None` when it vouches for none.
+fn declared_body_near(
+    graph: &Graph,
+    d: &crate::modules::DeclaredBodies,
+    bodies: &[CallableId],
+    caller_file: FileId,
+) -> Option<Vec<CallableId>> {
+    if bodies.is_empty() {
+        return None;
+    }
+    bodies_beside_caller(graph, bodies, caller_file).or_else(|| {
+        (d.file != caller_file)
+            .then(|| bodies_beside_caller(graph, bodies, d.file))
+            .flatten()
+    })
 }
 
 /// C family, step 1d: the by-name candidates a bare call the include
@@ -10676,25 +11042,124 @@ fn import_binding_certain(
         };
         // The C family narrows its copies itself (`c_include_copies`); a
         // body outside the closure is certain only when no other file
-        // holds a body of the name (a prototype is not one), not when
-        // it was chosen as the copy beside the caller.
-        let c_body_elsewhere = || {
-            by_simple
-                .get(&(n.language.clone(), n.simple_name.clone()))
-                .is_some_and(|v| {
-                    v.iter().filter_map(|c| graph.callables.get(c)).any(|o| {
-                        o.file != n.file
-                            && o.qualified_name == n.qualified_name
-                            && (!o.signature_hint.trim_end().ends_with(';')
-                                || o.attributes.iter().any(|a| a == "macro"))
-                    })
-                })
-        };
+        // holds a body of the name (a prototype is not one), not when it
+        // was chosen as the copy beside the caller or the one the
+        // closure's declaration was merged into (in C, same-named bodies
+        // of other signatures are other programs, which the caller may
+        // belong to).
         !file_mods.uncertain_includes.contains(&n.file)
             && (in_closure
-                || (cgg_core::same_family(&n.language, "c") && !c_body_elsewhere())
+                || (cgg_core::same_family(&n.language, "c")
+                    && !c_body_elsewhere(graph, n, by_simple))
                 || (!cgg_core::same_family(&n.language, "c") && !copied_elsewhere()))
     })
+}
+
+/// C++: whether a bare call written in `caller_qn` can name the method
+/// `method_qn` unqualified: the caller is written inside the method's
+/// class, or inside a class whose in-tree bases reach it (the caller's
+/// own class and every class enclosing it, by last name segment, a type
+/// alias read as every type it names, depth 8). A free function names
+/// no member bare.
+fn c_member_in_scope(
+    lang: &str,
+    caller_qn: Option<&str>,
+    method_qn: &str,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    aliases: &HashMap<String, Vec<String>>,
+) -> bool {
+    let bare = |o: &str| -> String {
+        let o = o.split('<').next().unwrap_or(o).trim();
+        o.rsplit("::").next().unwrap_or(o).to_string()
+    };
+    let Some(target) = owner_from_qn(method_qn).map(bare) else {
+        return true;
+    };
+    let Some((caller_path, _)) = caller_qn.and_then(crate::names::split_last_segment)
+    else {
+        return false;
+    };
+    let mut frontier: Vec<String> = caller_path.split("::").map(bare).collect();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for _ in 0..9 {
+        let mut next: Vec<String> = Vec::new();
+        for owner in std::mem::take(&mut frontier) {
+            if owner == target {
+                return true;
+            }
+            if !seen.insert(owner.clone()) {
+                continue;
+            }
+            if let Some(targets) = aliases.get(&owner) {
+                next.extend(targets.iter().cloned());
+            }
+            if let Some(bases) = bases_by_owner.get(&(lang.to_string(), owner)) {
+                next.extend(bases.iter().cloned());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    false
+}
+
+/// C family: whether a file other than `n`'s holds a body or macro of
+/// `n`'s qualified name in `n`'s language (a prototype is not one).
+fn c_body_elsewhere(
+    graph: &Graph,
+    n: &cgg_core::graph::CallableNode,
+    by_simple: &HashMap<(String, String), Vec<CallableId>>,
+) -> bool {
+    by_simple
+        .get(&(n.language.clone(), n.simple_name.clone()))
+        .is_some_and(|v| {
+            v.iter().filter_map(|c| graph.callables.get(c)).any(|o| {
+                o.file != n.file
+                    && o.qualified_name == n.qualified_name
+                    && (!o.signature_hint.trim_end().ends_with(';')
+                        || o.attributes.iter().any(|a| a == "macro"))
+            })
+        })
+}
+
+/// C family: whether `cids` are bodies a declaration of the include
+/// closure was merged into and function-like macros of its name that
+/// the declaring file defines in another branch of the chain holding the
+/// declaration (`UnifiedDecl::macro_alternative`), at least one of each:
+/// `#if` alternatives of one call, never compiled together.
+fn c_preproc_alternatives(
+    graph: &Graph,
+    cids: &[CallableId],
+    file_mods: &crate::modules::FileModules,
+) -> bool {
+    let (mut macros, mut bodies) = (0usize, 0usize);
+    for c in cids {
+        let Some(n) = graph.callables.get(c) else {
+            return false;
+        };
+        let is_macro = n.attributes.iter().any(|a| a == "macro");
+        let paired = file_mods.declared.get(&n.qualified_name).is_some_and(|ds| {
+            ds.iter().any(|d| {
+                d.macro_alternative
+                    && if is_macro {
+                        d.file == n.file
+                    } else {
+                        d.bodies.contains(c)
+                    }
+            })
+        });
+        if !paired {
+            return false;
+        }
+        if is_macro {
+            macros += 1;
+        } else {
+            bodies += 1;
+        }
+    }
+    macros > 0 && bodies > 0
 }
 
 /// Outside the C family: when more than one callable carries `qn`, the
@@ -18718,12 +19183,16 @@ mod tests {
             g.add_callable(c);
         }
         let all: Vec<CallableId> = (0..3).map(CallableId::new).collect();
-        let pick = |a| narrow_by_arity(&g, "java", Some(a), all.clone());
+        let none = HashMap::new();
+        let pick = |a| narrow_by_arity(&g, "java", Some(a), all.clone(), &none);
         assert_eq!(pick(1), vec![CallableId::new(0), CallableId::new(2)]);
         assert_eq!(pick(3), all);
         // Not an overloading language that records counts: unchanged.
-        assert_eq!(narrow_by_arity(&g, "python", Some(1), all.clone()), all);
-        assert_eq!(narrow_by_arity(&g, "java", None, all.clone()), all);
+        assert_eq!(
+            narrow_by_arity(&g, "python", Some(1), all.clone(), &none),
+            all
+        );
+        assert_eq!(narrow_by_arity(&g, "java", None, all.clone(), &none), all);
     }
 
     /// (b) Solidity: a bare call reaches the calling contract's own
@@ -18976,7 +19445,11 @@ mod tests {
             vec![call("pnow", "")],
             |is_caller, i, f| {
                 if !is_caller && i == 0 {
-                    f.unified_decls.push(("pnow".into(), "pnow".into()));
+                    f.unified_decls.push(cgg_core::UnifiedDecl {
+                        simple_name: "pnow".into(),
+                        qualified_name: "pnow".into(),
+                        ..Default::default()
+                    });
                 }
             },
         );
@@ -18993,7 +19466,11 @@ mod tests {
             vec![call("pnow", "")],
             |is_caller, i, f| {
                 if !is_caller && i == 0 {
-                    f.unified_decls.push(("pnow".into(), "pnow".into()));
+                    f.unified_decls.push(cgg_core::UnifiedDecl {
+                        simple_name: "pnow".into(),
+                        qualified_name: "pnow".into(),
+                        ..Default::default()
+                    });
                 }
             },
         );

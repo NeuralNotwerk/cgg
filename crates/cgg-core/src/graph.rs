@@ -82,7 +82,8 @@ pub enum Uncertainty {
     /// Through an include several files could satisfy (a path suffix they
     /// share, or include roots equally near).
     SharedInclude,
-    /// A function nested in another, called from outside it.
+    /// A function nested in another, or a C++ class member, called from
+    /// outside it.
     OutOfScope,
     /// The call site is in code that never runs (after a `return`, a
     /// `raise` or a `panic!` in the same block).
