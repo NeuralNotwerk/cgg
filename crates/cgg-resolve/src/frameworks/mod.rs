@@ -1532,7 +1532,7 @@ fn match_attributes(
                     &node.simple_name,
                 )
             } else {
-                match attribute_string_arg(attr) {
+                match attribute_route_arg(attr) {
                     Some(path) => format!("{verb}(\"{path}\")"),
                     None => String::new(),
                 }
@@ -1555,6 +1555,32 @@ fn match_attributes(
             // identical markers still collapse.
         }
     }
+}
+
+/// HTTP method names a route decorator may write before its path
+/// (aiohttp's `@routes.route("GET", "/x")`); `*` is any method. The
+/// registrar capture steps over the same tokens.
+const LEADING_METHOD_TOKENS: &[&str] = &[
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE", "*",
+];
+
+/// An attribute's route: its first string argument, or the second when
+/// the first is an HTTP method ([`LEADING_METHOD_TOKENS`]) and a second
+/// follows.
+fn attribute_route_arg(attr: &str) -> Option<String> {
+    let first = attribute_string_arg(attr)?;
+    if !LEADING_METHOD_TOKENS.contains(&first.as_str()) {
+        return Some(first);
+    }
+    // The text after the first string's closing quote, read as the
+    // argument list it continues.
+    let open = attr.find('(')?;
+    let body = &attr[open + 1..];
+    let quote_at = body.find(['"', '\''])?;
+    let rest = &body[quote_at + 1..];
+    let close = rest.find(&body[quote_at..quote_at + 1])?;
+    let after = format!("({}", &rest[close + 1..]);
+    Some(attribute_string_arg(&after).unwrap_or(first))
 }
 
 // ---------------------------------------------------------------------
@@ -7328,6 +7354,26 @@ mod tests {
         stubs.detect = vec!["*_pb2_grpc".into()];
         assert!(module_relates_to_detect("svc.greeter_pb2_grpc", &stubs));
         assert!(!module_relates_to_detect("svc.greeter_pb2", &stubs));
+    }
+
+    #[test]
+    fn an_attribute_route_steps_over_a_leading_http_method() {
+        assert_eq!(
+            attribute_route_arg("@routes.route('POST', '/b')").as_deref(),
+            Some("/b")
+        );
+        assert_eq!(
+            attribute_route_arg("@routes.get(\"/a\")").as_deref(),
+            Some("/a")
+        );
+        assert_eq!(
+            attribute_route_arg("@x.route('GET')").as_deref(),
+            Some("GET")
+        );
+        assert_eq!(
+            attribute_route_arg("@tool('delete', 'Delete it')").as_deref(),
+            Some("delete")
+        );
     }
 
     /// `atexit.register(f)` in a file importing Django is the standard
