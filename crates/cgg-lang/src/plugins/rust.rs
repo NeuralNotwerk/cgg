@@ -1259,6 +1259,13 @@ impl<'a> Walker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `enum Span { Status(Status), Run { opts: Opts } }`: each
+            // variant's payload types, so a pattern binding one is typed.
+            "enum_item" => {
+                self.record_variant_payloads(node);
+                self.walk_children(node);
+                return;
+            }
 
             // `name!(args)` — macro invocation is a call site, and so is
             // anything called *inside* its arguments.
@@ -2052,6 +2059,19 @@ impl<'a> Walker<'a> {
             }
             return;
         }
+        // `&Span::Status(st)`: the reference changes nothing the
+        // binding's type is read from.
+        if pattern.kind() == "reference_pattern" {
+            if let Some(inner) = pattern.named_child(0) {
+                self.bind_std_variant(inner);
+            }
+            return;
+        }
+        // `Cmd::Run { opts }`: std enums have no struct variants.
+        if pattern.kind() == "struct_pattern" {
+            self.bind_workspace_variant(pattern);
+            return;
+        }
         if pattern.kind() != "tuple_struct_pattern" {
             return;
         }
@@ -2064,6 +2084,7 @@ impl<'a> Walker<'a> {
         };
         let Some(canonical) = self.std_path_of(enum_path, pattern.start_byte() as u32)
         else {
+            self.bind_workspace_variant(pattern);
             return;
         };
         let Some(&(_, _, payload)) = cgg_core::rust_types::STD_VARIANT_PAYLOADS
@@ -2102,6 +2123,206 @@ impl<'a> Walker<'a> {
             scope_byte: bound.start_byte() as u32,
             type_module: String::new(),
         });
+    }
+
+    /// `Span::Status(st)`, `Cmd::Run { opts }`, `Self::Run { opts: o }`: a
+    /// variant of an enum written through its name (`Enum::Variant`, any
+    /// path before it, or `Self` inside the enum's own `impl`) binds each
+    /// identifier it destructures to the payload type the variant declares
+    /// there, by position or by field name. Recorded as
+    /// [`cgg_core::ARG_VAR_PREFIX`]`Variant:Enum::Variant#field` for
+    /// `type_hints::settle_rust_variant_bindings`, which reads the payloads
+    /// every file of the run declares. A bare variant (`Status(st)` after
+    /// `use Span::*`) could as well be a tuple struct, and is left alone.
+    fn bind_workspace_variant(&mut self, pattern: Node) {
+        let Some(ctor) = pattern.child_by_field_name("type") else {
+            return;
+        };
+        let written: String = self.text(ctor).split_whitespace().collect();
+        let mut segs: Vec<&str> = written.split("::").collect();
+        if segs.len() < 2 {
+            return;
+        }
+        let variant = segs.pop().unwrap_or_default().to_string();
+        let enum_seg = segs.pop().unwrap_or_default();
+        let enum_name = if enum_seg == "Self" {
+            match self.self_type_name() {
+                Some(t) => t,
+                None => return,
+            }
+        } else {
+            enum_seg.split('<').next().unwrap_or(enum_seg).to_string()
+        };
+        let upper = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
+        if !upper(&enum_name) || !upper(&variant) {
+            return;
+        }
+        let owner = format!("{enum_name}::{variant}");
+        // `mut x`, `ref x`, `ref mut x` -> the identifier `x`.
+        fn peel(mut n: Node<'_>) -> Option<Node<'_>> {
+            while matches!(n.kind(), "mut_pattern" | "ref_pattern") {
+                let mut w = n.walk();
+                n = n
+                    .named_children(&mut w)
+                    .find(|c| c.kind() != "mutable_specifier")?;
+            }
+            (n.kind() == "identifier").then_some(n)
+        }
+        let mut bindings: Vec<(Node, String)> = Vec::new();
+        let mut c = pattern.walk();
+        match pattern.kind() {
+            "tuple_struct_pattern" => {
+                // Positions count commas, so `_` (an anonymous node)
+                // holds its place; `..` makes the ones after it unknown.
+                let (mut pos, mut open) = (0usize, false);
+                for part in pattern.children(&mut c) {
+                    match part.kind() {
+                        "(" => open = true,
+                        "," => pos += 1,
+                        ")" | "remaining_field_pattern" => break,
+                        _ if open && part.is_named() => {
+                            if let Some(id) = peel(part) {
+                                bindings.push((id, pos.to_string()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "struct_pattern" => {
+                for fp in pattern.named_children(&mut c) {
+                    if fp.kind() != "field_pattern" {
+                        continue;
+                    }
+                    let Some(name) = fp.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let field = self.text(name).to_string();
+                    // `opts: o` binds `o`; shorthand `opts` (or `ref
+                    // opts`, `mut opts`) binds the field's own name.
+                    let bound = match fp.child_by_field_name("pattern") {
+                        Some(p) => peel(p),
+                        None => Some(name),
+                    };
+                    if let Some(id) = bound
+                        && matches!(
+                            id.kind(),
+                            "identifier" | "shorthand_field_identifier"
+                        )
+                    {
+                        bindings.push((id, field));
+                    }
+                }
+            }
+            _ => return,
+        }
+        for (id, field) in bindings {
+            self.facts.local_types.push(cgg_core::LocalType {
+                var_name: self.text(id).to_string(),
+                type_name: format!("{}Variant:{owner}#{field}", cgg_core::ARG_VAR_PREFIX),
+                scope_byte: id.start_byte() as u32,
+                type_module: String::new(),
+            });
+        }
+    }
+
+    /// The type the innermost `impl` being walked is for (`Span` in `impl
+    /// Span` or `impl Display for Span`), generics dropped.
+    fn self_type_name(&self) -> Option<String> {
+        self.scope.iter().rev().find_map(|s| {
+            let t = match s {
+                ScopeSegment::InherentImpl(t) => t.as_str(),
+                ScopeSegment::TraitImpl(t) => {
+                    t.trim_start_matches('<').split(" as ").next().unwrap_or(t)
+                }
+                _ => return None,
+            };
+            let t = t.split('<').next().unwrap_or(t).trim();
+            let t = t.rsplit("::").next().unwrap_or(t);
+            (!t.is_empty()).then(|| t.to_string())
+        })
+    }
+
+    /// Record each variant's payload of `enum Name { … }` as a
+    /// [`cgg_core::FieldType`] owned by `Name::Variant`: a tuple variant's
+    /// types by position (`0`, `1`, …), a struct variant's by field name.
+    /// A payload typed by one of the enum's own type parameters names no
+    /// type, and is skipped.
+    fn record_variant_payloads(&mut self, node: Node) {
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
+        };
+        let enum_name = self.text(name).to_string();
+        let params: Vec<String> = node
+            .child_by_field_name("type_parameters")
+            .map(|tp| {
+                rust_generic_bounds(
+                    self.text(tp).trim_start_matches('<').trim_end_matches('>'),
+                )
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect()
+            })
+            .unwrap_or_default();
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let mut c = body.walk();
+        let variants: Vec<Node> = body
+            .named_children(&mut c)
+            .filter(|v| v.kind() == "enum_variant")
+            .collect();
+        for v in variants {
+            let Some(vname) = v.child_by_field_name("name") else {
+                continue;
+            };
+            let Some(payload) = v.child_by_field_name("body") else {
+                continue;
+            };
+            let owner = format!("{enum_name}::{}", self.text(vname));
+            let mut fields: Vec<(String, String)> = Vec::new();
+            let mut pc = payload.walk();
+            match payload.kind() {
+                "ordered_field_declaration_list" => {
+                    for (i, t) in
+                        payload.children_by_field_name("type", &mut pc).enumerate()
+                    {
+                        fields.push((i.to_string(), self.text(t).to_string()));
+                    }
+                }
+                "field_declaration_list" => {
+                    for fd in payload.named_children(&mut pc) {
+                        if fd.kind() != "field_declaration" {
+                            continue;
+                        }
+                        if let (Some(f), Some(t)) = (
+                            fd.child_by_field_name("name"),
+                            fd.child_by_field_name("type"),
+                        ) {
+                            fields.push((
+                                self.text(f).to_string(),
+                                self.text(t).to_string(),
+                            ));
+                        }
+                    }
+                }
+                _ => continue,
+            }
+            for (field, raw) in fields {
+                let ty = simplify_rust_type(&raw);
+                let generic = params.iter().any(|p| {
+                    ty == *p || ty.split("::").next().is_some_and(|h| h == p.as_str())
+                });
+                if ty.is_empty() || generic {
+                    continue;
+                }
+                self.facts.field_types.push(cgg_core::FieldType {
+                    owner: owner.clone(),
+                    field,
+                    type_name: ty,
+                });
+            }
+        }
     }
 
     /// The `std::` path a written type path names, through this file's

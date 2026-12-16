@@ -279,6 +279,11 @@ pub fn propagate_types(facts: &mut FileFacts) {
 pub fn field_index(all_facts: &[FileFacts]) -> HashMap<String, HashMap<String, String>> {
     let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
     for facts in all_facts {
+        // Rust records enum variant payloads here, read only by
+        // `settle_rust_variant_bindings`.
+        if facts.language == "rust" {
+            continue;
+        }
         for ft in &facts.field_types {
             out.entry(ft.owner.clone())
                 .or_default()
@@ -287,6 +292,63 @@ pub fn field_index(all_facts: &[FileFacts]) -> HashMap<String, HashMap<String, S
         }
     }
     out
+}
+
+/// A Rust pattern binding through a workspace enum's variant
+/// (`Span::Status(st)`, `Cmd::Run { opts }`), recorded by the plugin as
+/// [`cgg_core::ARG_VAR_PREFIX`]`Variant:Enum::Variant#field`, takes the
+/// payload type that variant declares. Variants are matched by enum and
+/// variant name, as written; when declarations of that name in the run
+/// disagree on the field's type, or none declares it, the binding is left
+/// untyped. Run once, before type propagation.
+pub fn settle_rust_variant_bindings(all_facts: &mut [FileFacts]) {
+    const MARK: &str = "Variant:";
+    let pending = all_facts.iter().any(|f| {
+        f.language == "rust"
+            && f.local_types.iter().any(|lt| {
+                lt.type_name
+                    .strip_prefix(cgg_core::ARG_VAR_PREFIX)
+                    .is_some_and(|t| t.starts_with(MARK))
+            })
+    });
+    if !pending {
+        return;
+    }
+    // (`Enum::Variant`, field) -> its type, or `None` once two disagree.
+    let mut payloads: HashMap<(String, String), Option<String>> = HashMap::new();
+    for f in all_facts.iter().filter(|f| f.language == "rust") {
+        for ft in &f.field_types {
+            payloads
+                .entry((ft.owner.clone(), ft.field.clone()))
+                .and_modify(|t| {
+                    if t.as_deref() != Some(ft.type_name.as_str()) {
+                        *t = None;
+                    }
+                })
+                .or_insert_with(|| Some(ft.type_name.clone()));
+        }
+    }
+    for f in all_facts.iter_mut().filter(|f| f.language == "rust") {
+        f.local_types.retain_mut(|lt| {
+            let Some(rest) = lt
+                .type_name
+                .strip_prefix(cgg_core::ARG_VAR_PREFIX)
+                .and_then(|t| t.strip_prefix(MARK))
+            else {
+                return true;
+            };
+            let Some((owner, field)) = rest.rsplit_once('#') else {
+                return false;
+            };
+            match payloads.get(&(owner.to_string(), field.to_string())) {
+                Some(Some(ty)) => {
+                    lt.type_name = ty.clone();
+                    true
+                }
+                _ => false,
+            }
+        });
+    }
 }
 
 /// `const f = obj.load; f()`: in the languages `cgg_lang::member_aliases`
@@ -6614,6 +6676,44 @@ mod tests {
         let mut facts = mk_facts(defs, refs);
         propagate_types(&mut facts);
         assert_eq!(facts.references[0].receiver_hint, "self");
+    }
+
+    /// A Rust variant binding takes the payload type its variant
+    /// declares, and stays untyped when two enums of that name disagree
+    /// on it, or none declares the field.
+    #[test]
+    fn rust_variant_bindings_settle_from_declared_payloads() {
+        let payload = |owner: &str, field: &str, ty: &str| cgg_core::FieldType {
+            owner: owner.into(),
+            field: field.into(),
+            type_name: ty.into(),
+        };
+        let binding = |var: &str, mark: &str| LocalType {
+            var_name: var.into(),
+            type_name: format!("{}Variant:{mark}", cgg_core::ARG_VAR_PREFIX),
+            scope_byte: 0,
+            type_module: String::new(),
+        };
+        let mut a = FileFacts::new(FileId::new(0), PathBuf::from("/t/a.rs"), "rust");
+        a.field_types = vec![
+            payload("Span::Status", "0", "Status"),
+            payload("Cmd::Run", "opts", "Opts"),
+        ];
+        let mut b = FileFacts::new(FileId::new(1), PathBuf::from("/t/b.rs"), "rust");
+        b.field_types = vec![payload("Cmd::Run", "opts", "Settings")];
+        b.local_types = vec![
+            binding("st", "Span::Status#0"),
+            binding("o", "Cmd::Run#opts"),
+            binding("x", "Span::Status#1"),
+        ];
+        let mut all = vec![a, b];
+        settle_rust_variant_bindings(&mut all);
+        let got: Vec<(&str, &str)> = all[1]
+            .local_types
+            .iter()
+            .map(|l| (l.var_name.as_str(), l.type_name.as_str()))
+            .collect();
+        assert_eq!(got, vec![("st", "Status")]);
     }
 
     // F10, annotation side: `parse_colon_param` cut at the first `<`, so

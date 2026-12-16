@@ -11019,3 +11019,75 @@ fn rust_module_path_call_follows_the_modules_pub_use() {
         "high"
     );
 }
+
+/// A pattern binding through a workspace enum's variant takes the payload
+/// type that variant declares: a tuple variant's by position
+/// (`Span::Status(st)`), a struct variant's by field name
+/// (`Cmd::Run { opts }`, `Cmd::Run { opts: o }`, `Self::Run { .. }`).
+/// `Status::label` and `Opts::level` then bind through their type alone,
+/// never `Badge::label` or `Gauge::level` beside them; a payload typed by
+/// the enum's own type parameter, and a variant two enums of the same name
+/// declare with different payload types, type nothing.
+#[test]
+fn rust_enum_variant_payload_types_its_binding() {
+    let tmp = TempDir::new().unwrap();
+    let t = tmp.path();
+    write(t, "Cargo.toml", b"[package]\nname = \"app\"\n");
+    write(
+        t,
+        "src/model.rs",
+        b"pub struct Status;\nimpl Status { pub fn label(&self) -> u8 { 1 } }\n\
+          pub struct Opts;\nimpl Opts { pub fn level(&self) -> u8 { 2 } }\n\
+          pub struct Badge;\nimpl Badge { pub fn label(&self) -> u8 { 3 } }\n\
+          pub struct Gauge;\nimpl Gauge { pub fn level(&self) -> u8 { 4 } }\n\
+          pub enum Span { Status(Status), Text(String) }\n\
+          pub enum Cmd { Run { opts: Opts, dry: bool }, Stop }\n\
+          pub enum Wrap<T> { One(T) }\n\
+          impl Cmd {\n    pub fn level(&self) -> u8 {\n        match self {\n            Self::Run { opts, .. } => opts.level(),\n            Self::Stop => 0,\n        }\n    }\n}\n",
+    );
+    write(
+        t,
+        "src/main.rs",
+        b"mod model;\nuse model::{Cmd, Span, Wrap};\n\
+          fn tuple(s: &Span) -> u8 {\n    match s {\n        Span::Status(st) => st.label(),\n        Span::Text(_) => 0,\n    }\n}\n\
+          fn named(c: Cmd) -> u8 {\n    if let Cmd::Run { opts: o, .. } = c { o.level() } else { 0 }\n}\n\
+          fn generic(w: Wrap<model::Gauge>) -> u8 {\n    match w { Wrap::One(g) => g.level() }\n}\n\
+          fn main() { tuple(&Span::Text(String::new())); named(Cmd::Stop); }\n",
+    );
+    let edges = edge_confidences(t);
+    let callees = |src: &str| -> std::collections::BTreeSet<String> {
+        edges
+            .iter()
+            .filter(|(s, _, _)| s == src)
+            .map(|(_, d, _)| d.clone())
+            .collect()
+    };
+    assert_eq!(
+        callees("app::tuple"),
+        ["app::model::Status::label".to_string()]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        callees("app::named"),
+        ["app::model::Opts::level".to_string()]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+    assert_eq!(
+        callees("app::model::Cmd::level"),
+        ["app::model::Opts::level".to_string()]
+            .into_iter()
+            .collect(),
+        "{edges:?}"
+    );
+    // `Wrap<T>`'s payload is the type parameter: `g` stays untyped, and
+    // the call keeps its by-name reading (both `level`s, `Cmd::level`
+    // aside), never a guess at `Opts`.
+    assert!(
+        callees("app::generic").contains("app::model::Gauge::level"),
+        "{edges:?}"
+    );
+}

@@ -1258,6 +1258,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // `let x = Type::f(..)` was typed `Type`; check that against `f`'s
     // declared return type now that every file's definitions are known.
     cgg_resolve::type_hints::settle_assoc_call_locals(&mut all_facts);
+    // `Span::Status(st)` / `Cmd::Run { opts }`: a workspace enum variant's
+    // binding takes the payload type the variant declares.
+    cgg_resolve::type_hints::settle_rust_variant_bindings(&mut all_facts);
     // `const f = obj.load; f()` is `obj.load()` (JS/TS, Go, Swift, Dart):
     // rewritten before propagation, so the receiver is typed like any other.
     all_facts
