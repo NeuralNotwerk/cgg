@@ -981,6 +981,44 @@ fn js_harness_globals_are_their_libraries() {
     );
 }
 
+/// A Cypress custom command the run registers is project code, never
+/// attributed to Cypress, whether or not the tree holds a function of its
+/// name; a commented-out registration does not count.
+#[test]
+fn a_registered_cypress_command_is_not_cypress() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "cypress/support/commands.ts",
+        "Cypress.Commands.add('getCy', (s: string) => cy.get(`[data-cy=${s}]`));\n\
+         // Cypress.Commands.add('login', () => {});\n",
+    );
+    write(
+        d,
+        "cypress/e2e/a.cy.ts",
+        "export function run() {\n\
+         \x20 cy.getCy('go');\n\
+         \x20 cy.get('x').getCy('y');\n\
+         \x20 cy.login();\n\
+         \x20 cy.intercept('GET', '/x');\n\
+         }\n",
+    );
+    let doc = report(d);
+    let cypress = symbols_of(&doc, "cypress");
+    assert!(
+        !cypress.iter().any(|s| s.ends_with("getCy")),
+        "a registered command is not Cypress's: {cypress:?}"
+    );
+    for sym in ["login", "intercept"] {
+        assert!(
+            cypress.iter().any(|s| s.ends_with(sym)),
+            "cypress {sym}: {:?}",
+            libs(&doc)
+        );
+    }
+}
+
 /// Imports written inside a function or block (`ImportRecord::scope`):
 /// each function's sites are attributed through the imports visible
 /// there, never through a sibling's. One row per language whose plugin

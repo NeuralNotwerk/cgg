@@ -10760,6 +10760,48 @@ fn js_harness_global_receivers_are_external() {
     );
 }
 
+/// A Cypress custom command the run registers is project code: `cy.x()`,
+/// or `.x()` chained off `cy`, keeps its by-name reading when some file
+/// writes `Cypress.Commands.add("x", …)`. A commented-out registration
+/// does not count, and an unregistered name stays Cypress's.
+#[test]
+fn a_registered_cypress_command_keeps_its_reading() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path();
+    write(
+        dir,
+        "src/button.ts",
+        b"export class Button {\n  click() { return 1; }\n}\nexport class LoginPage {\n  login() { return 2; }\n}\n",
+    );
+    write(
+        dir,
+        "cypress/support/process.ts",
+        b"export function visitProcess(name: string) {\n  return cy.visit('/p/' + name);\n}\n\
+          Cypress.Commands.add('visitProcess', visitProcess);\n\
+          // Cypress.Commands.add('login', (email, password) => { ... })\n\
+          /* Cypress.Commands.add(\"login\", login) */\n",
+    );
+    write(
+        dir,
+        "cypress/e2e/process.cy.ts",
+        b"export function opens() {\n  cy.visitProcess('a');\n  cy.get('b').visitProcess('c');\n  cy.get('d').click();\n  cy.login();\n}\n",
+    );
+    let (mut dsts, ext) = edges_and_external(dir, "opens");
+    dsts.dedup();
+    assert_eq!(
+        dsts,
+        vec!["visitProcess".to_string()],
+        "only the registered command reaches the tree"
+    );
+    for name in ["click", "login"] {
+        assert!(
+            ext.contains(&(name.to_string(), "cypress".to_string())),
+            "{name} is not a registered command: {ext:?}"
+        );
+    }
+    assert!(!ext.iter().any(|(n, _)| n == "visitProcess"), "{ext:?}");
+}
+
 /// A file that binds the harness name itself keeps the ordinary reading:
 /// a parameter, a module-level `const`, or an import of that name.
 #[test]

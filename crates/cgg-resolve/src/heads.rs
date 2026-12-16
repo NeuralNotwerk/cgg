@@ -63,6 +63,10 @@ pub(crate) struct WorkspaceVocab {
     pub(crate) js_alias_prefixes: Vec<String>,
     /// JS/TS: every directory name and file stem of an analyzed file.
     js_names: HashSet<String>,
+    /// JS/TS: the Cypress custom commands some file of the run registers
+    /// (`FileFacts::cypress_commands`): `cy.x()` naming one runs project
+    /// code and keeps its by-name reading ([`Self::cypress_command`]).
+    cypress_commands: HashSet<String>,
     /// Go: `go.mod` module paths (and locally replaced modules), sorted.
     go_modules: Vec<String>,
     /// Go: every `/`-joined suffix of every directory holding a Go file.
@@ -143,6 +147,8 @@ impl WorkspaceVocab {
                 }
                 "javascript" | "typescript" => {
                     path_names(&tree(f), &mut v.js_names);
+                    v.cypress_commands
+                        .extend(f.cypress_commands.iter().cloned());
                     for p in &f.packages {
                         match p.split_once('*') {
                             Some((prefix, _)) => js_alias.insert(prefix.to_string()),
@@ -333,6 +339,16 @@ impl WorkspaceVocab {
         }
         let head = module.split('.').next().unwrap_or(module).trim();
         head.is_empty() || self.py_names.contains(head)
+    }
+
+    /// Whether a call named `name` through the receiver head `head` is a
+    /// Cypress custom command the run registers (`cy.login()`,
+    /// `cy.get(s).login()` after `Cypress.Commands.add("login", …)`): it
+    /// runs project code, so the harness global does not make it the
+    /// library's.
+    pub(crate) fn cypress_command(&self, head: &str, name: &str) -> bool {
+        head == cgg_core::stdlib::CYPRESS_COMMAND_RECEIVER
+            && self.cypress_commands.contains(name)
     }
 
     pub(crate) fn js_workspace(&self, spec: &str) -> bool {
@@ -928,11 +944,14 @@ impl FileHeads {
         // A test harness's global object (`cy.intercept(…)`, `vi.fn()`),
         // which nothing in the file binds: the library's, chained calls
         // included (`cy.get(s).click()`). A local or parameter of the name
-        // was ruled out above; a file defining it never records it.
+        // was ruled out above; a file defining it never records it. A
+        // Cypress custom command the run registers runs project code and
+        // keeps its by-name reading.
         if matches!(lang, "javascript" | "typescript")
             && self.harness_globals.contains(head)
             && !self.own_defs.contains(head)
             && !self.own_classes.contains(head)
+            && !vocab.cypress_command(head, &r.name)
             && let Some(lib) = cgg_core::stdlib::js_harness_global(head)
         {
             return Some(lib.to_string());

@@ -580,6 +580,103 @@ pub fn js_harness_globals(tree: &Tree, source: &[u8]) -> Vec<String> {
         .collect()
 }
 
+/// The Cypress custom commands a JavaScript/TypeScript file registers:
+/// the string-literal first argument of each `Cypress.Commands.add(…)`,
+/// `overwrite`, `addQuery` or `overwriteQuery` call
+/// ([`cgg_core::stdlib::CYPRESS_COMMAND_REGISTRARS`]). Read from the
+/// tree, so a registration inside a comment never counts; a name built
+/// at run time (a variable, an interpolated template) is not read.
+/// Sorted, without repeats (`cgg_core::FileFacts::cypress_commands`).
+pub fn js_cypress_commands(tree: &Tree, source: &[u8]) -> Vec<String> {
+    let (object, member) = cgg_core::stdlib::CYPRESS_COMMANDS_OBJECT;
+    let marker = format!("{member}.");
+    if !source.windows(marker.len()).any(|w| w == marker.as_bytes()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let node = cursor.node();
+        if node.kind() == "call_expression"
+            && let Some(name) = cypress_command_registered(node, source, object, member)
+        {
+            out.push(name);
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The command `call` registers, when it is `<object>.<member>.<verb>(…)`
+/// with a registrar verb and a literal name first.
+fn cypress_command_registered(
+    call: Node<'_>,
+    source: &[u8],
+    object: &str,
+    member: &str,
+) -> Option<String> {
+    let callee = call.child_by_field_name("function")?;
+    if callee.kind() != "member_expression" {
+        return None;
+    }
+    let verb = callee
+        .child_by_field_name("property")?
+        .utf8_text(source)
+        .ok()?;
+    if !cgg_core::stdlib::CYPRESS_COMMAND_REGISTRARS.contains(&verb) {
+        return None;
+    }
+    let target = callee.child_by_field_name("object")?;
+    if target.kind() != "member_expression"
+        || target
+            .child_by_field_name("object")?
+            .utf8_text(source)
+            .ok()?
+            != object
+        || target
+            .child_by_field_name("property")?
+            .utf8_text(source)
+            .ok()?
+            != member
+    {
+        return None;
+    }
+    let args = call.child_by_field_name("arguments")?;
+    let mut c = args.walk();
+    let first = args
+        .named_children(&mut c)
+        .find(|n| n.kind() != "comment")?;
+    let text = match first.kind() {
+        "string" => first.utf8_text(source).ok()?,
+        "template_string" => {
+            let mut tc = first.walk();
+            if first
+                .named_children(&mut tc)
+                .any(|n| n.kind() == "template_substitution")
+            {
+                return None;
+            }
+            first.utf8_text(source).ok()?
+        }
+        _ => return None,
+    };
+    let name = text.get(1..text.len().checked_sub(1)?)?;
+    let mut chars = name.chars();
+    let lead = chars.next()?;
+    ((lead.is_alphabetic() || matches!(lead, '_' | '$'))
+        && chars.all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+    .then(|| name.to_string())
+}
+
 /// Whether `source` writes `name.` with no identifier character (or `.`,
 /// `$`) before `name`: `cy.get(…)`, never `this.cy.` or `fancy.`.
 fn writes_receiver(source: &[u8], name: &str) -> bool {
@@ -3926,6 +4023,39 @@ mod tests {
         assert!(parse("this.cy.get('a'); fancy.go(); x.vi.fn();").is_empty());
         // An ambient declaration declares the global itself.
         assert_eq!(parse("declare const cy: any;\ncy.get('a');"), vec!["cy"]);
+    }
+
+    #[test]
+    fn js_cypress_commands_are_literal_registrations_outside_comments() {
+        let parse = |src: &str| {
+            let mut p = tree_sitter::Parser::new();
+            p.set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+                .unwrap();
+            let t = p.parse(src, None).unwrap();
+            js_cypress_commands(&t, src.as_bytes())
+        };
+        assert_eq!(
+            parse(
+                "Cypress.Commands.add('visitProcess', visitProcess);\n\
+                 Cypress.Commands.overwrite(\"visit\", (orig, url) => orig(url));\n\
+                 Cypress.Commands.add(`getCy`, { prevSubject: 'optional' }, (s) => s);\n\
+                 Cypress.Commands.addQuery('byTestId', (id) => () => id);\n\
+                 Cypress.Commands.add('visitProcess', other);"
+            ),
+            vec!["byTestId", "getCy", "visit", "visitProcess"]
+        );
+        // Commented out, built at run time, or not Cypress's commands.
+        assert!(
+            parse(
+                "// Cypress.Commands.add('login', (email, pw) => {})\n\
+                 /* Cypress.Commands.add(\"drag\", drag) */\n\
+                 Cypress.Commands.add(name, fn);\n\
+                 Cypress.Commands.add(`cmd${n}`, fn);\n\
+                 Other.Commands.add('x', fn);\n\
+                 Cypress.Commands.remove('y');"
+            )
+            .is_empty()
+        );
     }
 
     fn names(lang: &str, ts: tree_sitter::Language, src: &str) -> Vec<String> {

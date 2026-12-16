@@ -837,6 +837,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                                 &lang, &out.tree, &bytes, &mut f,
                             );
                         }
+                        // The Cypress custom commands the file registers,
+                        // read run-wide: `cy.x()` naming one keeps its
+                        // by-name reading (`cgg_resolve::heads`).
+                        if matches!(f.language.as_str(), "javascript" | "typescript") {
+                            f.cypress_commands =
+                                cgg_lang::locals::js_cypress_commands(&out.tree, &bytes);
+                        }
                         // Parameters and locals, from the same tree: a
                         // bare call through one is never another file's
                         // function (see `cgg_lang::locals`).

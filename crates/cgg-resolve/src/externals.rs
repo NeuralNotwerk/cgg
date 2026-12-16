@@ -1420,11 +1420,13 @@ impl Pass {
             ));
         }
         // A test harness's global object the file does not bind (`cy`,
-        // `vi`): the library's, chained calls included.
+        // `vi`): the library's, chained calls included; never a Cypress
+        // custom command the run registers, which is project code.
         if found.is_none()
             && !qual.is_empty()
             && !ctx.binds.contains_key(&head)
             && !ctx.harness_shadowed.contains(&c.site_byte)
+            && !self.vocab.cypress_command(&head, &name)
             && let Some(lib) = ctx.harness.get(head.as_str())
         {
             found = Some((
