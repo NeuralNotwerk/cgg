@@ -146,6 +146,13 @@ struct Bind {
     module_binding: bool,
 }
 
+/// Languages where a file or directory name is a name in scope without
+/// an import (see [`TreeNames::names_in_scope`]).
+const FILE_NAMES_IN_SCOPE: &[&str] = &[
+    "ocaml", "fsharp", "erlang", "elixir", "haskell", "lean", "rust", "ruby", "php",
+    "perl",
+];
+
 /// One classified import, for the inventory.
 #[derive(Clone, Debug)]
 struct ClassifiedImport {
@@ -170,6 +177,11 @@ struct TreeNames {
     paths: Vec<String>,
     /// PHP names, lowercased.
     names_lower: HashSet<String>,
+    /// `names` without the file stems and directory names, and without a
+    /// definition's head that is only its own file's path (Python's
+    /// `pkg.mod.f`): what code can name in a language where a file or
+    /// directory name enters scope only through an import.
+    declared: HashMap<String, HashSet<String>>,
     /// `paths` by their last segment.
     by_last: HashMap<String, Vec<String>>,
 }
@@ -192,6 +204,21 @@ impl TreeNames {
                         .insert(head.to_string());
                 }
             }
+            // The file's own path components: a definition head equal to
+            // one is the path, not a name the code declares.
+            let path_parts: HashSet<&str> = f
+                .path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .into_iter()
+                .chain(f.path.parent().into_iter().flat_map(|p| {
+                    p.components().filter_map(|c| match c {
+                        std::path::Component::Normal(s) => s.to_str(),
+                        _ => None,
+                    })
+                }))
+                .collect();
+            let mut declared: Vec<String> = Vec::new();
             let mut add = |n: &str| {
                 let n = n.trim();
                 if !n.is_empty() {
@@ -208,6 +235,9 @@ impl TreeNames {
                     .find(|s| !s.is_empty())
                     .unwrap_or("");
                 add(head);
+                if !path_parts.contains(head) {
+                    declared.push(head.to_string());
+                }
             }
             for p in &f.packages {
                 add(p);
@@ -235,6 +265,44 @@ impl TreeNames {
                     add(&imp.path);
                     add(head_segment(&imp.path));
                 }
+            }
+            {
+                let d = t.declared.entry(lang.to_string()).or_default();
+                for n in declared {
+                    d.insert(n);
+                }
+                for p in &f.packages {
+                    d.insert(p.trim().to_string());
+                    d.insert(head_segment(p).trim().to_string());
+                }
+                for u in &f.external_uses {
+                    if u.kind == ExternalUseKind::Declares {
+                        d.insert(u.module.trim().to_string());
+                    }
+                }
+                for c in &f.classes {
+                    d.insert(
+                        c.class_qn
+                            .rsplit(['.', ':', '\\'])
+                            .next()
+                            .unwrap_or("")
+                            .to_string(),
+                    );
+                }
+                for def in &f.definitions {
+                    for seg in def.qualified_name.split([':', '.', '/', '\\', '#']) {
+                        if seg.starts_with(char::is_uppercase) {
+                            d.insert(seg.split('<').next().unwrap_or(seg).to_string());
+                        }
+                    }
+                }
+                for imp in &f.imports {
+                    if imp.kind == "crate-root" {
+                        d.insert(imp.path.trim().to_string());
+                        d.insert(head_segment(&imp.path).trim().to_string());
+                    }
+                }
+                d.remove("");
             }
             if let Some(stem) = f.path.file_stem().and_then(|s| s.to_str()) {
                 add(stem);
@@ -268,6 +336,20 @@ impl TreeNames {
             .map(|n| n.to_ascii_lowercase())
             .collect();
         t
+    }
+
+    /// Whether `name`, written as the head of a receiver in `lang`, can
+    /// name something of the tree's rather than a variable of that name.
+    /// A file or directory name is in scope by itself only in the
+    /// languages whose modules are their files (OCaml, F#, Erlang,
+    /// Elixir, Haskell, Lean, Rust) or whose class names autoload from
+    /// them (Ruby, PHP, Perl); anywhere else (`hub.ts`, `hub.py`, a `hub`
+    /// directory) it takes an import, which binds the name.
+    fn names_in_scope(&self, lang: &str, name: &str) -> bool {
+        if FILE_NAMES_IN_SCOPE.contains(&lang) {
+            return self.knows(lang, name);
+        }
+        self.declared.get(lang).is_some_and(|s| s.contains(name))
     }
 
     fn knows(&self, lang: &str, name: &str) -> bool {
@@ -1115,6 +1197,22 @@ impl Pass {
                                     class,
                                     true,
                                 );
+                                // The package name the resolver reads: a
+                                // major-version suffix or a `go-` prefix is
+                                // not part of it (`…/go-redis/v9` binds
+                                // `redis`).
+                                let pkg = crate::heads::go_package_name(&module);
+                                if pkg != last {
+                                    bind(
+                                        &mut ctx,
+                                        &mut scoped_names,
+                                        scoped,
+                                        &pkg.replace('-', "_"),
+                                        &module,
+                                        class,
+                                        true,
+                                    );
+                                }
                             } else {
                                 bind(
                                     &mut ctx,
@@ -1577,7 +1675,7 @@ impl Pass {
             let mhead = leading_ident(m).trim_start_matches('$');
             if let Some(b) = ctx.binds.get(mhead)
                 && b.class != Class::Internal
-                && !self.tree.knows(lang, &head)
+                && !self.tree.names_in_scope(lang, &head)
             {
                 let rest = m[mhead.len()..].trim_start_matches(['.', ':', '/']);
                 let written = if rest.is_empty() || !b.module_binding {
