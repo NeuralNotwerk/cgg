@@ -21,7 +21,7 @@
 //! narrowed for a file whose crate is unknown (no manifest names its
 //! package), and a candidate whose crate is unknown is always kept.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cgg_core::graph::Graph;
 use cgg_core::ids::CallableId;
@@ -181,6 +181,41 @@ impl RustCrateScope {
     }
 }
 
+/// The Rust definitions trait bodies declare, signatures and default
+/// methods, as `(file, start byte)`. The graph node carries no marker for
+/// a default method, and an `async fn` is recorded `AsyncFunction`
+/// wherever it sits, so one counts when another member of its file names
+/// the same owner as a trait (a trait of async default methods only is
+/// not seen).
+pub(crate) fn rust_trait_members(facts: &[FileFacts]) -> HashSet<(FileId, u32)> {
+    let owner = |qn: &str| qn.rsplit_once("::").map(|(o, _)| o.to_string());
+    let mut out = HashSet::new();
+    for f in facts.iter().filter(|f| f.language == "rust") {
+        let traits: HashSet<String> = f
+            .definitions
+            .iter()
+            .filter(|d| {
+                d.variant == DefVariant::TraitDefaultMethod
+                    || d.attributes.iter().any(|a| a == "abstract")
+            })
+            .filter_map(|d| owner(&d.qualified_name))
+            .collect();
+        if traits.is_empty() {
+            continue;
+        }
+        for d in &f.definitions {
+            let member = d.variant == DefVariant::TraitDefaultMethod
+                || d.attributes.iter().any(|a| a == "abstract")
+                || (d.variant == DefVariant::AsyncFunction
+                    && owner(&d.qualified_name).is_some_and(|o| traits.contains(&o)));
+            if member {
+                out.insert((f.file, d.start_byte));
+            }
+        }
+    }
+    out
+}
+
 /// Rust trait method declarations by trait name (its last segment) and
 /// method: signatures (`abstract`) and default methods. Empty when the
 /// crate scope narrows nothing.
@@ -206,24 +241,12 @@ pub(crate) fn trait_declarations(
     if scope.reach.is_empty() {
         return TraitDeclarations { by_trait };
     }
-    // Default methods carry no marker on the graph node; the plugin's
-    // variant says which definitions a trait body holds.
-    let defaults: std::collections::HashSet<(FileId, u32)> = facts
-        .iter()
-        .filter(|f| f.language == "rust")
-        .flat_map(|f| {
-            f.definitions
-                .iter()
-                .filter(|d| d.variant == DefVariant::TraitDefaultMethod)
-                .map(move |d| (f.file, d.start_byte))
-        })
-        .collect();
+    let members = rust_trait_members(facts);
     for c in graph.callables.values() {
         if c.language != "rust" || c.trait_impl_target.is_some() {
             continue;
         }
-        let declared = c.attributes.iter().any(|a| a == "abstract")
-            || defaults.contains(&(c.file, c.start_byte));
+        let declared = members.contains(&(c.file, c.start_byte));
         if !declared {
             continue;
         }
