@@ -237,6 +237,13 @@ pub enum ExternalEvidence {
     /// `hub.expose(…)`): the call goes to the constructed library. Never
     /// `high`: the local's type is the last construction assigned to it.
     ConstructedReceiver,
+    /// The receiver is a local, field or parameter holding the result of
+    /// a call into a library, followed through plain assignments and
+    /// member reads (`conn = psycopg2.connect(…)`, `cur = conn.cursor()`,
+    /// then `cur.execute(…)`): the call stays in that library. Never
+    /// `high`: the value is the one assignment the scope makes, read
+    /// without control flow.
+    CallResultReceiver,
     /// The first segment of a receiver expression, bound by an import.
     ChainHead,
     /// A C-family name carrying the prefix of the one included
@@ -266,6 +273,7 @@ impl ExternalEvidence {
             | ExternalEvidence::SystemInterface => Confidence::High,
             ExternalEvidence::TypedReceiver
             | ExternalEvidence::ConstructedReceiver
+            | ExternalEvidence::CallResultReceiver
             | ExternalEvidence::ChainHead
             | ExternalEvidence::NamePrefix
             | ExternalEvidence::UndefinedInstance
@@ -285,6 +293,7 @@ impl ExternalEvidence {
             ExternalEvidence::SystemInterface => "system-interface",
             ExternalEvidence::TypedReceiver => "typed-receiver",
             ExternalEvidence::ConstructedReceiver => "constructed-receiver",
+            ExternalEvidence::CallResultReceiver => "call-result-receiver",
             ExternalEvidence::ChainHead => "chain-head",
             ExternalEvidence::NamePrefix => "name-prefix",
             ExternalEvidence::UndefinedInstance => "undefined-instance",
@@ -348,6 +357,38 @@ pub struct ExternalUse {
     pub form: String,
     pub site_line: u32,
     pub site_byte: u32,
+}
+
+/// One binding of a name the `--externals` pass may follow from a call
+/// back to the value it holds (`conn = psycopg2.connect(…)`, `self._c =
+/// httpx.AsyncClient()`, `private val ok = OkHttpClient()`, a field
+/// declared `c *redis.Client`). Recorded only when the run asks for
+/// externals, by `cgg_lang::receiver_bindings`; never read by a resolver.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiverBinding {
+    /// The name bound, as one key: a plain name (`conn`), or `this.x` for
+    /// a member of the enclosing type, whichever way it is written
+    /// (`self.x`, `this.x`, `@x`, `$this->x`, a field declaration).
+    pub target: String,
+    /// The value, whitespace-collapsed, every argument list written
+    /// `(…)` and every index `[…]`; empty when the binding has none (a
+    /// declaration, a destructuring, a loop variable).
+    pub value: String,
+    /// The declared type as written, or empty.
+    pub declared: String,
+    /// The simple name of the type a `this.x` member belongs to; for a
+    /// plain name, the type whose body or method writes it; empty outside
+    /// any type.
+    pub owner: String,
+    /// A declaration (`let`, `val`, a field, a typed local) rather than an
+    /// assignment to a name declared elsewhere.
+    pub decl: bool,
+    pub line: u32,
+    /// Where the binding is written: the start of the statement.
+    pub byte: u32,
+    /// Where it takes effect: the end of the statement. A name used
+    /// before this byte is not this binding's (`x = x.next()`).
+    pub end_byte: u32,
 }
 
 /// The whole report.
@@ -516,6 +557,14 @@ mod tests {
             Confidence::High
         );
         assert_eq!(ExternalEvidence::ChainHead.confidence(), Confidence::Medium);
+        assert_eq!(
+            ExternalEvidence::CallResultReceiver.confidence(),
+            Confidence::Medium
+        );
+        assert_eq!(
+            ExternalEvidence::CallResultReceiver.slug(),
+            "call-result-receiver"
+        );
         assert_eq!(ExternalEvidence::SoleWildcard.confidence(), Confidence::Low);
     }
 }

@@ -733,6 +733,133 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 /// bare calls, and a crate's own `err!` macro is a bare call.
 pub const RUST_UNTYPED_ADAPTER_METHODS: &[&str] = &["ok", "err", "as_deref"];
 
+/// Methods that hand back an element of a container or a stream rather
+/// than an object of the receiver's own library (`q.get()`, `it.next()`,
+/// `rows.first()`). The `--externals` pass follows a receiver back
+/// through a call's result only when the call is not one of these: the
+/// element is whatever the program put there.
+pub const RECEIVER_ELEMENT_ACCESSORS: &[&str] = &[
+    "get",
+    "get_nowait",
+    "getOrDefault",
+    "get_or_default",
+    "pop",
+    "popleft",
+    "popitem",
+    "peek",
+    "poll",
+    "take",
+    "next",
+    "first",
+    "last",
+    "find",
+    "remove",
+    "shift",
+    "dequeue",
+    "recv",
+    "receive",
+    "item",
+    "items",
+    "value",
+    "values",
+    "keys",
+    "iter",
+    "into_iter",
+    "iterator",
+    "stream",
+    "collect",
+    "toList",
+    "to_list",
+    "toArray",
+    "to_vec",
+    "asList",
+    "elementAt",
+    "at",
+    "current",
+    "element",
+    "result",
+    "join",
+    "wait",
+    "read",
+    "load",
+    "loads",
+    "fetchone",
+    "fetchall",
+    "fetchmany",
+    "all",
+    "tolist",
+    "to_dict",
+    "todict",
+    "dict",
+    "model_dump",
+    "asdict",
+    "decode",
+    "encode",
+    "split",
+    "splitlines",
+    "strip",
+    "lower",
+    "upper",
+    "format",
+    "getvalue",
+    "readline",
+    "readlines",
+    "readAll",
+    "read_all",
+    "bytes",
+    "string",
+    "toString",
+    "to_string",
+    "toJSON",
+    "to_json",
+    "unwrap",
+    "expect",
+    "clone",
+    "copy",
+    "deref",
+    "borrow",
+    "lock",
+    "into",
+    "as_ref",
+    "as_mut",
+];
+
+/// Functions a module offers that return plain data (`json.loads(s)`,
+/// `yaml.safe_load(f)`, `os.getenv(k)`): a value one of them returned is
+/// not an object of that module.
+pub const RECEIVER_DATA_FUNCTIONS: &[&str] = &[
+    "load",
+    "loads",
+    "safe_load",
+    "full_load",
+    "load_all",
+    "dump",
+    "dumps",
+    "read",
+    "decode",
+    "encode",
+    "literal_eval",
+    "getenv",
+    "parse_args",
+    "readFileSync",
+    "readFile",
+    "parse",
+    "stringify",
+];
+
+/// Member names that hold the program's own data rather than an object
+/// of the library that returned it (`resp.data`, `req.body`, `r.json`).
+/// The `--externals` pass follows a member chain off a library value only
+/// through other members.
+pub const RECEIVER_PAYLOAD_MEMBERS: &[&str] = &[
+    "data", "body", "json", "text", "content", "payload", "result", "results", "items",
+    "value", "values", "params", "query", "args", "kwargs", "form", "files", "cookies",
+    "state", "user", "session", "extra", "meta", "metadata", "props", "attrs", "fields",
+    "rows", "row", "records", "record", "message", "error", "errors", "status", "locals",
+    "globals", "context", "ctx", "env", "config", "settings", "options", "opts", "store",
+    "cache", "registry", "parent", "children", "target", "source", "detail", "details",
+];
+
 /// Objective-C functions that make a selector from a string
 /// (`NSSelectorFromString(@"tap:")`): a literal argument names a method.
 pub const OBJC_SELECTOR_FROM_STRING: &[&str] = &["NSSelectorFromString"];

@@ -690,6 +690,18 @@ pub struct FileFacts {
     /// by a resolver, so recording one cannot change an in-tree edge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_uses: Vec<crate::externals::ExternalUse>,
+    /// Bindings of names to values and declared types (`--externals`
+    /// only, `cgg_lang::receiver_bindings`): what the externals pass
+    /// follows from a receiver back to the library call or type it holds.
+    /// Never read by a resolver.
+    #[serde(skip)]
+    pub receiver_bindings: Vec<crate::externals::ReceiverBinding>,
+    /// Receivers type propagation rewrote, as (site_byte, call name,
+    /// receiver as written), in rewrite order. Read only by the externals
+    /// pass, which needs the receiver as the source wrote it (`self._c`,
+    /// `app.router`) and whether the one it sees is a propagated type.
+    #[serde(skip)]
+    pub written_receivers: Vec<(u32, String, String)>,
     /// Statements that control flow cannot reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unreachable: Vec<UnreachableRegion>,
@@ -1279,6 +1291,8 @@ impl FileFacts {
             dyn_uses: Vec::new(),
             name_mentions: Vec::new(),
             external_uses: Vec::new(),
+            receiver_bindings: Vec::new(),
+            written_receivers: Vec::new(),
             unreachable: Vec::new(),
             class_fields: Vec::new(),
             classes: Vec::new(),
