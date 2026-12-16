@@ -313,19 +313,39 @@ fn a_module_level_construction_types_its_calls_and_handoffs() {
         "src/a.ts",
         "import { Hub } from 'fancyfw';\nconst hub = new Hub();\nexport class A {\n  h(e: string) { return e; }\n  start() { hub.on('x', this.h.bind(this)); }\n}\n",
     );
-    let doc = report(tmp.path());
-    let lib = library(&doc, "fancyfw");
-    let on: Vec<_> = lib["sites"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|s| s["symbol"] == "on")
-        .collect();
-    assert_eq!(on.len(), 1, "{lib:#}");
-    assert_eq!(on[0]["evidence"], "qualified-import");
-    assert_eq!(on[0]["caller_qualified_name"], "A.start");
-    let handoffs = lib["handoffs"].as_array().unwrap();
-    assert_eq!(handoffs[0]["qualified_name"], "A.h");
+    // The same class with the construction inside the method.
+    let local = TempDir::new().unwrap();
+    write(
+        local.path(),
+        "src/a.ts",
+        "import { Hub } from 'fancyfw';\nexport class A {\n  h(e: string) { return e; }\n  start() { const hub = new Hub(); hub.on('x', this.h.bind(this)); }\n}\n",
+    );
+    let on_site = |dir: &Path| -> serde_json::Value {
+        let doc = report(dir);
+        let lib = library(&doc, "fancyfw").clone();
+        let on: Vec<_> = lib["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| {
+                let sym = s["symbol"].as_str().unwrap_or("");
+                s["caller_qualified_name"] == "A.start"
+                    && (sym == "on" || sym.ends_with(".on"))
+            })
+            .cloned()
+            .collect();
+        assert_eq!(on.len(), 1, "{lib:#}");
+        let handoffs = lib["handoffs"].as_array().unwrap();
+        assert_eq!(handoffs[0]["qualified_name"], "A.h", "{lib:#}");
+        on[0].clone()
+    };
+    let module_level = on_site(tmp.path());
+    let function_local = on_site(local.path());
+    for key in ["symbol", "evidence", "confidence"] {
+        assert_eq!(module_level[key], function_local[key], "{key}");
+    }
+    // A receiver type propagation wrote is never `high`.
+    assert_ne!(module_level["confidence"], "high");
 }
 
 #[test]
