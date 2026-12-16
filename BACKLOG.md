@@ -50,6 +50,20 @@ and `APPS` claims in `scripts/benchmark.sh`.
   closures and `overwrite` wrappers are never reached. The exact link is
   a bridge from `Cypress.Commands.add("x", f)` to `f` or its minted
   closure.
+- **Bare calls binding an unrelated type's member, other languages.**
+  0.19.0 scoped C#, Swift and C++ bare calls to what the calling scope
+  reaches. The all-language version (local branch
+  `wip/0191-bare-scope-all-langs`) measured, on the 0.18.1 corpus: Scala
+  541 intra-file highs, QL 117, Ruby 101, Dart 90 (exempt a constructor
+  matched by name and the `const::` misparse owner), Java 80 (a few
+  anonymous-class initializer losses), Solidity 49; Kotlin and Groovy need
+  the extension-receiver lambda parse; Zig decl literals (`.init()`) are
+  recorded as bare calls and bound `high` by name; Lua a `require`d module
+  called through `__call`; Fortran, F#, Elixir, PowerShell and OCaml
+  (qualified names carry no module path) unmeasured.
+- **By-name `high` through an import that names something else.** Python
+  is fixed in 0.19.0 (`import_names_callee`); the same path gives false
+  `high` in TypeScript, Rust, Kotlin, Groovy and JavaScript.
 - **Java/C# interface-typed receiver binding a lone in-file implementation.**
   A receiver typed by an interface may bind the one implementation in the
   calling file at `high` rather than the declaration; unmeasured, so check
