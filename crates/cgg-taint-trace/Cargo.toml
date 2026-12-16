@@ -3,7 +3,7 @@ name        = "cgg-taint-trace"
 version     = { workspace = true }
 edition     = { workspace = true }
 license     = { workspace = true }
-description = "Python source-to-sink taint tracing over a saved cgg call graph (JSON or mermaid)."
+description = "Python, JavaScript and TypeScript source-to-sink taint tracing over a saved cgg call graph (JSON or mermaid)."
 repository  = { workspace = true }
 homepage    = { workspace = true }
 keywords    = ["taint", "static-analysis", "call-graph", "security", "python"]

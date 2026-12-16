@@ -1,6 +1,6 @@
 {
   "name": "cgg-callgraphgenerator-darwin-x64",
-  "version": "0.18.1",
+  "version": "0.19.0",
   "cpu": [
     "x64"
   ],
@@ -8,7 +8,7 @@
   "files": [
     "cgg.darwin-x64.node"
   ],
-  "description": "Offline, deterministic call-graph generation for 46 languages. Point it at a directory, get a mermaid diagram.",
+  "description": "Offline, deterministic call-graph generation for 50 languages. Point it at a directory, get a mermaid diagram.",
   "keywords": [
     "call-graph",
     "static-analysis",
