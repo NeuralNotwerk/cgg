@@ -475,25 +475,33 @@ fn split_type_list(raw: &str) -> Vec<String> {
 ///
 /// C++ writes both `public virtual Shape` and `virtual public Shape`.
 /// One pass left the second as `public Shape`, which `is_type_name`
-/// rejects because of the space.
+/// rejects because of the space. A keyword is a whole word: `virtualDevice`
+/// and `public_api.Base` are type names, not `Device` and `_api.Base`.
 fn strip_leading_type_kws(s: &str) -> String {
+    let word = |t: &str, kw: &str| -> Option<String> {
+        let rest = t.strip_prefix(kw)?;
+        let joined = rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+        (!joined).then(|| rest.to_string())
+    };
     let mut t = s.trim().to_string();
     loop {
-        let next = t
-            .strip_prefix("extends")
-            .or_else(|| t.strip_prefix("implements"))
-            .or_else(|| t.strip_prefix("public"))
-            .or_else(|| t.strip_prefix("private"))
-            .or_else(|| t.strip_prefix("protected"))
-            .or_else(|| t.strip_prefix("virtual"))
+        let next = word(&t, "extends")
+            .or_else(|| word(&t, "implements"))
+            .or_else(|| word(&t, "public"))
+            .or_else(|| word(&t, "private"))
+            .or_else(|| word(&t, "protected"))
+            .or_else(|| word(&t, "virtual"))
             // A Dart clause of mixins alone (`class P with EquatableMixin`)
             // and a mixin's `on` clause. Whole words only: `without` and
             // `onboarding` are type names.
-            .or_else(|| t.strip_prefix("with "))
-            .or_else(|| t.strip_prefix("on "))
+            .or_else(|| t.strip_prefix("with ").map(str::to_string))
+            .or_else(|| t.strip_prefix("on ").map(str::to_string))
             // C++/Ruby global-scope qualifier: `::testing::Test` is
             // `testing::Test`.
-            .or_else(|| t.strip_prefix("::"));
+            .or_else(|| t.strip_prefix("::").map(str::to_string));
         let Some(rest) = next else {
             return t;
         };
@@ -645,6 +653,16 @@ mod tests {
             vec!["Shape", "Circle"]
         );
         assert_eq!(split_type_list(": public virtual Shape"), vec!["Shape"]);
+        // A keyword is a whole word, not the head of a type's name.
+        assert_eq!(
+            split_type_list(": public virtualDevice, protected privateBase"),
+            vec!["virtualDevice", "privateBase"]
+        );
+        assert_eq!(split_type_list("extends publicApi"), vec!["publicApi"]);
+        assert_eq!(
+            split_type_list("(public_api.Base)"),
+            vec!["public_api.Base"]
+        );
     }
 
     #[test]
