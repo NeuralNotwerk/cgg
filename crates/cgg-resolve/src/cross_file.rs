@@ -3809,9 +3809,29 @@ pub fn resolve(
                 let confidence = match &resolved {
                     _ if guessed => Confidence::Low,
                     _ if untyped_fallback || crate_narrowed => Confidence::Medium,
-                    // C family: a definition found by name alone, with no
-                    // declaration in the include closure to anchor it.
-                    _ if by_name && cgg_core::same_family(&lang, "c") => {
+                    // A definition found by name alone (step 1d), with
+                    // nothing anchoring it: in the C family no declaration
+                    // in the include closure; in Python, when the name is
+                    // one the file imports, the import named something
+                    // the lookup did not find (`from pkg import config`
+                    // with no `config` in `pkg`), so it vouches for
+                    // nothing found under the name elsewhere.
+                    _ if by_name
+                        && (cgg_core::same_family(lang.as_str(), "c")
+                            || lang == "python"
+                                && !resolved.as_ref().is_some_and(|cids| {
+                                    cids.len() == 1
+                                        && graph.callables.get(&cids[0]).is_some_and(
+                                            |n| {
+                                                import_names_callee(
+                                                    direct_imports.get(&r.name),
+                                                    &r.name,
+                                                    &n.qualified_name,
+                                                )
+                                            },
+                                        )
+                                })) =>
+                    {
                         Confidence::Medium
                     }
                     _ if member_out_of_scope => Confidence::Medium,
@@ -3898,7 +3918,8 @@ pub fn resolve(
                     Some(cids)
                         if cids.len() == 1
                             && by_name
-                            && cgg_core::same_family(&lang, "c") =>
+                            && (cgg_core::same_family(&lang, "c")
+                                || lang == "python") =>
                     {
                         Some(Uncertainty::NameOnly)
                     }
@@ -6484,6 +6505,61 @@ struct BareScope<'s> {
     scala_wild: &'s std::collections::BTreeSet<String>,
 }
 
+/// Whether an import the file writes for `name` names `qn`: read with
+/// `.`, `::`, `/` and `\\` as one separator, without relative heads
+/// (`.`, `..`, `crate`, `self`, `super`), path aliases (`@app`, `~`) or
+/// Kotlin `Companion` segments, one of the import path (or the path with
+/// `name` appended) and `qn` (or `qn` without its last segment, a class
+/// import naming its constructor) ends with the other on whole segments
+/// (`from pkg.utils import trans` and `src.pkg.utils.trans`; a qualified
+/// name rooted below the package, `_env_filters.include_object`). A
+/// definition found by name alone whose qualified name the import does not
+/// name (`from pkg import config`, `config` a module, and some other
+/// file's `config`; `from flask import redirect` and a test's `redirect`)
+/// is a guess.
+fn import_names_callee(paths: Option<&Vec<String>>, name: &str, qn: &str) -> bool {
+    fn segs(s: &str) -> Vec<&str> {
+        s.split(['.', ':', '/', '\\'])
+            .filter(|p| {
+                !p.is_empty()
+                    && !matches!(
+                        *p,
+                        ".." | "crate" | "self" | "super" | "Companion" | "~"
+                    )
+                    && !p.starts_with('@')
+            })
+            .collect()
+    }
+    fn agree(a: &[&str], b: &[&str]) -> bool {
+        let n = a.len().min(b.len());
+        n > 0 && a[a.len() - n..] == b[b.len() - n..]
+    }
+    let Some(paths) = paths else {
+        return false;
+    };
+    let q = segs(qn);
+    if q.last() != Some(&name) && q.len() < 2 {
+        return false;
+    }
+    let owner = &q[..q.len().saturating_sub(1)];
+    paths.iter().any(|p| {
+        let mut p = segs(p);
+        // A member import read as a `from` import repeats the name
+        // (Groovy `import static a.C.m` as `a.C.m` + `m`).
+        if p.len() >= 2 && p[p.len() - 1] == name && p[p.len() - 2] == name {
+            p.pop();
+        }
+        let mut with_name = p.clone();
+        if p.last() != Some(&name) {
+            with_name.push(name);
+        }
+        // The callee's own name must be the import's last segment, or
+        // the import names its class (a constructor).
+        agree(&q, &with_name) && (q.len() >= 2 || p.len() <= 1 || p.last() == Some(&name))
+            || !owner.is_empty() && p.last() == owner.last() && agree(owner, &p)
+    })
+}
+
 /// The type a C# extension method extends, from its signature
 /// (`static Box<P> Wrap(this P _)` → `P`), bare of namespace and
 /// type arguments, and whether that type is one of the method's own type
@@ -6663,7 +6739,7 @@ fn bare_call_reaches(
             caller_qn.and_then(module).as_deref() == Some(target.as_str())
                 || unqualified_prefixes.contains(&target)
         }
-        "java" | "csharp" | "scala" => {
+        "java" | "csharp" | "scala" | "swift" => {
             // Scala records every `def` as a function; a member is one
             // with an owner in its qualified name (`Owner::m`).
             let member = if lang == "scala" {
@@ -6732,6 +6808,15 @@ fn bare_call_reaches(
             let Some(caller) = caller_qn else {
                 return false;
             };
+            // A caller whose name carries no type: a top-level function,
+            // or a method whose type the grammar lost. Java, C# and Scala
+            // have no top-level methods; Swift cannot tell the two apart,
+            // so the by-name reading (never `high`) stands.
+            if !matches!(lang, "java" | "csharp" | "scala")
+                && crate::names::split_last_segment(caller).is_none()
+            {
+                return true;
+            }
             let Some((owner_path, _)) =
                 crate::names::split_last_segment(&c.qualified_name)
             else {
@@ -11322,6 +11407,69 @@ mod tests {
         for sig in ["", "|x| x + 1", "macro_rules! m"] {
             assert_eq!(rust_takes_self(sig), None, "{sig:?}");
         }
+    }
+
+    /// A definition found by name alone is `high` only when an import of
+    /// the name names it: the import path, a suffix of its qualified name
+    /// (a class import naming its constructor, `src.`-layout prefixes).
+    #[test]
+    fn an_import_names_the_callee_only_by_its_path() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let utils = p(&["app.utils.trans"]);
+        assert!(import_names_callee(
+            Some(&utils),
+            "trans",
+            "src.app.utils.trans"
+        ));
+        let row = p(&["com.example.GenericRow"]);
+        assert!(import_names_callee(
+            Some(&row),
+            "GenericRow",
+            "com.example.GenericRow.GenericRow"
+        ));
+        let ts = p(&["./lib/utils"]);
+        assert!(import_names_callee(Some(&ts), "f", "app.lib.utils.f"));
+        let aliased = p(&["@components/MenuItem"]);
+        assert!(import_names_callee(Some(&aliased), "MenuItem", "MenuItem"));
+        let short = p(&["proj.persistence._env_filters.include_object"]);
+        assert!(import_names_callee(
+            Some(&short),
+            "include_object",
+            "_env_filters.include_object"
+        ));
+        let rust = p(&["crate::flags::parse::parse_low_raw"]);
+        assert!(import_names_callee(
+            Some(&rust),
+            "parse_low_raw",
+            "tool::core::flags::parse::parse_low_raw"
+        ));
+        let companion = p(&["okhttp3.Headers.Companion.headersOf"]);
+        assert!(import_names_callee(
+            Some(&companion),
+            "headersOf",
+            "okhttp3.Headers.headersOf"
+        ));
+        let groovy = p(&["a.f.Fix.autoJar.autoJar"]);
+        assert!(import_names_callee(
+            Some(&groovy),
+            "autoJar",
+            "a.f.Fix.autoJar"
+        ));
+        let flask = p(&["flask.redirect"]);
+        assert!(!import_names_callee(
+            Some(&flask),
+            "redirect",
+            "response_test.redirect"
+        ));
+        // Near misses: a module imported under the name, and another
+        // file's same-named function; no import at all.
+        let module = p(&["proj.config"]);
+        assert!(!import_names_callee(
+            Some(&module),
+            "config",
+            "proj.settings.config"
+        ));
+        assert!(!import_names_callee(None, "config", "proj.settings.config"));
     }
     use cgg_core::{
         DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord,

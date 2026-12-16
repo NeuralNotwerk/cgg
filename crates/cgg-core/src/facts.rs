@@ -47,6 +47,12 @@ pub const CLOJURE_MULTIMETHOD_ATTR: &str = "multimethod:";
 /// by a bare call in the form's scope and never from another file.
 pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 
+/// The attribute of a C++ function defined inside a class as a friend
+/// (`friend void swap(X&, X&) {…}`): named under the class, but a function
+/// of the enclosing namespace that argument-dependent lookup reaches by
+/// bare name, not a member of the class.
+pub const FRIEND_ATTR: &str = "friend";
+
 /// Attribute on the synthetic module-scope definition injected by
 /// [`FileFacts::inject_module_scope_def`] (`--module-scope-calls`): the
 /// caller of last resort for references outside every real definition.

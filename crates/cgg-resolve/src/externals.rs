@@ -725,7 +725,7 @@ impl Pass {
             return Class::Internal;
         }
         // A package of a module the tree's `go.mod` declares, though its
-        // first element has no dot (`module mayfly-go`), as Go's
+        // first element has no dot (`module my-app`), as Go's
         // standard-library rule would read it.
         if lang == "go" && self.vocab.go_in_module(m) {
             return Class::Internal;

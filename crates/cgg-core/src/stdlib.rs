@@ -631,8 +631,9 @@ pub const LANGUAGE_MARKERS: &[(&str, &[&str], &[&str])] = &[
 ];
 
 /// Keyword markers plugins record as attributes in every language: the
-/// `override` modifier, `abstract` bodiless members, C++ `virtual`.
-const KEYWORD_MARKERS: &[&str] = &["override", "abstract", "virtual"];
+/// `override` modifier, `abstract` bodiless members, C++ `virtual` and
+/// `friend`.
+const KEYWORD_MARKERS: &[&str] = &["override", "abstract", "virtual", "friend"];
 
 /// Whether an attribute recorded on a callable of `language` is one of
 /// the language's own markers ([`LANGUAGE_MARKERS`]) rather than a

@@ -386,8 +386,8 @@ impl WorkspaceVocab {
     }
 
     /// Whether a Go import path is a package of a module some `go.mod`
-    /// of the tree declares (`mayfly-go/internal/x` under `module
-    /// mayfly-go`), whatever its first element looks like.
+    /// of the tree declares (`my-app/internal/x` under `module
+    /// my-app`), whatever its first element looks like.
     pub(crate) fn go_in_module(&self, path: &str) -> bool {
         let path = path.trim();
         self.go_modules.iter().any(|m| {

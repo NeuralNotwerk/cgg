@@ -507,6 +507,15 @@ impl<'a> CppWalker<'a> {
         if is_virtual_method(node, self.source) {
             attributes.push("virtual".to_string());
         }
+        // A friend defined in its class (`friend void swap(X&, X&) {…}`) is
+        // a function of the enclosing namespace that argument-dependent
+        // lookup finds, not a member of the class.
+        if node
+            .parent()
+            .is_some_and(|p| p.kind() == "friend_declaration")
+        {
+            attributes.push(cgg_core::FRIEND_ATTR.to_string());
+        }
         // A pure virtual (`= 0`) member: a declaration its overrides
         // implement, not a prototype some body completes.
         if !has_body && is_pure_virtual(node, self.source) {
