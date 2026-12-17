@@ -6950,6 +6950,29 @@ fn narrow_rust_crate_head(
     if same.is_empty() { cids.to_vec() } else { same }
 }
 
+/// Rust: a type written bare (`Writer`, `BrotliEncoder<Writer>`'s
+/// argument) is the one in scope where it is written; when the calling
+/// file itself has candidates of that type, another crate's same-named
+/// type is not it. A path-written type is left to
+/// [`narrow_rust_crate_head`].
+fn narrow_rust_own_file(
+    graph: &Graph,
+    cids: &[CallableId],
+    written: &str,
+    caller_file: FileId,
+) -> Vec<CallableId> {
+    let bare = written.split('<').next().unwrap_or(written).trim();
+    if cids.len() < 2 || bare.contains("::") {
+        return cids.to_vec();
+    }
+    let own: Vec<CallableId> = cids
+        .iter()
+        .copied()
+        .filter(|c| graph.callables.get(c).is_some_and(|n| n.file == caller_file))
+        .collect();
+    if own.is_empty() { cids.to_vec() } else { own }
+}
+
 /// Owner names (by language, as [`owner_from_qn`] reduces them) that one
 /// declaration site owns in the whole tree, so a lookup by that bare name
 /// cannot have meant another type. What counts as one site depends on
@@ -9822,6 +9845,7 @@ fn try_resolve_ref(
                         }
                         if lang == "rust" {
                             let cids = narrow_rust_crate_head(graph, cids, rh);
+                            let cids = narrow_rust_own_file(graph, &cids, rh, caller_file);
                             let found = narrow_trait_overloads(
                                 graph,
                                 &cids,
@@ -10056,6 +10080,9 @@ fn try_resolve_ref(
                 ))
                 && !cids.is_empty()
             {
+                if lang == "rust" {
+                    return Some(narrow_rust_own_file(graph, cids, inner, caller_file));
+                }
                 return Some(cids.clone());
             }
         }

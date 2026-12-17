@@ -167,3 +167,62 @@ impl<B: Backend> Store<B> {
         );
     }
 }
+
+/// A bare type the calling file declares is that file's type, not
+/// another crate's of the same name (through an external wrapper too).
+#[test]
+fn bare_type_prefers_the_calling_files_declaration() {
+    let tmp = TempDir::new().unwrap();
+    let w = |p: &str, b: &str| {
+        let p = tmp.path().join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b).unwrap();
+    };
+    w("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n");
+    w("a/Cargo.toml", "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"../b\" }\nbrotli = \"1\"\n");
+    w("b/Cargo.toml", "[package]\nname = \"b\"\n");
+    w(
+        "a/src/lib.rs",
+        r#"
+use brotli::CompressorWriter as Enc;
+pub struct Writer { n: u32 }
+impl std::io::Write for Writer {
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+pub enum E { B(Enc<Writer>) }
+impl E {
+    pub fn take(&mut self) {
+        match *self {
+            Self::B(ref mut encoder) => { let _ = encoder.flush(); }
+        }
+    }
+}
+"#,
+    );
+    w(
+        "b/src/lib.rs",
+        r#"
+pub struct Writer { n: u32 }
+impl std::io::Write for Writer {
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+"#,
+    );
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["-t", "json", "--no-entry-nodes"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let c = &g["callables"];
+    let dsts: Vec<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| c[e["src"].as_str().unwrap()]["qualified_name"] == "a::E::take")
+        .map(|e| c[e["dst"].as_str().unwrap()]["qualified_name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(dsts.iter().all(|d| d.starts_with("a::")), "{dsts:?}");
+}
