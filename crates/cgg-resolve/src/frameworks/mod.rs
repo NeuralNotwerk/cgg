@@ -4870,7 +4870,7 @@ fn match_registrars(
                 } else {
                     None
                 }
-                .or_else(|| index.by_simple(&r.name, f.file));
+                .or_else(|| index.by_simple_at(graph, &r.name, f.file, r.site_byte));
                 // A handler written in place is shape C, not B: the
                 // graph already reaches its body, and the node exists
                 // only to name the route.
@@ -5627,6 +5627,70 @@ impl NameIndex {
     /// file. Ambiguity across files is resolved by preferring the local
     /// one and otherwise giving up — an entry node pointing at the wrong
     /// handler is worse than none.
+    /// [`Self::by_simple`] for a name written at `site` in `from`: of
+    /// several same-named definitions of that file, the one lexically
+    /// visible there (a function nested in the function holding the
+    /// site, the innermost such scope first) before the first written.
+    /// `add_api_route("/p", protected_route)` in one test names that
+    /// test's nested `protected_route`, not another test's.
+    fn by_simple_at(
+        &self,
+        graph: &Graph,
+        name: &str,
+        from: FileId,
+        site: u32,
+    ) -> Option<CallableId> {
+        let local: Vec<CallableId> = self
+            .by_simple
+            .get(name)
+            .map(|c| {
+                c.iter()
+                    .filter(|(f, _)| *f == from)
+                    .map(|(_, id)| *id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if local.len() < 2 {
+            return self.by_simple(name, from);
+        }
+        // The function enclosing each candidate: the innermost other
+        // callable of the file whose span holds it.
+        let in_file: Vec<(u32, u32)> = graph
+            .callables
+            .values()
+            .filter(|c| c.file == from && !c.synthetic)
+            .map(|c| (c.start_byte, c.end_byte))
+            .collect();
+        let parent = |id: &CallableId| -> Option<Option<(u32, u32)>> {
+            let n = graph.callables.get(id)?;
+            Some(
+                in_file
+                    .iter()
+                    .copied()
+                    .filter(|&(s, e)| {
+                        s <= n.start_byte
+                            && n.end_byte <= e
+                            && (s, e) != (n.start_byte, n.end_byte)
+                    })
+                    .min_by_key(|(s, e)| e - s),
+            )
+        };
+        let mut visible: Vec<(u32, CallableId)> = Vec::new();
+        for id in &local {
+            match parent(id) {
+                Some(Some((s, e))) if s <= site && site < e => visible.push((e - s, *id)),
+                Some(None) => visible.push((u32::MAX, *id)),
+                _ => {}
+            }
+        }
+        visible.sort();
+        match visible.as_slice() {
+            [(_, id)] => Some(*id),
+            [(w, id), (w2, _), ..] if w < w2 => Some(*id),
+            _ => self.by_simple(name, from),
+        }
+    }
+
     fn by_simple(&self, name: &str, from: FileId) -> Option<CallableId> {
         let cands = self.by_simple.get(name)?;
         if let Some((_, id)) = cands.iter().find(|(f, _)| *f == from) {

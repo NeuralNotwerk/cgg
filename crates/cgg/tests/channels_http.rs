@@ -472,3 +472,44 @@ def upload_image():
     assert!(has(&e, "upload_image", "Images.on_post"), "{e:?}");
     assert!(!has(&e, "upload_image", "Images.on_get"), "{e:?}");
 }
+
+/// A handler named at a registration binds the definition visible
+/// there: each test's `add_api_route("/p", protected_route)` enters its
+/// own nested `protected_route`, never the first one in the file, and
+/// its client reaches only that one.
+#[test]
+fn a_registered_name_binds_the_lexically_visible_definition() {
+    let tests = r#"from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+def test_first():
+    app = FastAPI()
+
+    async def protected_route():
+        return None
+
+    app.add_api_route("/first/protected", protected_route)
+    client = TestClient(app)
+    client.get("/first/protected")
+
+def test_second():
+    app = FastAPI()
+
+    async def protected_route():
+        return None
+
+    app.add_api_route("/second/protected", protected_route)
+    client = TestClient(app)
+    client.get("/second/protected")
+"#;
+    let e = http_edges(&[("tests/test_routes.py", tests)]);
+    assert!(
+        has(&e, "test_second", "test_second.protected_route"),
+        "{e:?}"
+    );
+    assert!(
+        !has(&e, "test_second", "test_first.protected_route"),
+        "{e:?}"
+    );
+    assert!(has(&e, "test_first", "test_first.protected_route"), "{e:?}");
+}
