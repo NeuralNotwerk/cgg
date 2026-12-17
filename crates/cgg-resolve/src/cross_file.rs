@@ -4019,12 +4019,22 @@ pub fn resolve(
                 // only a bare call drops it. Dropped after the fan-out cap
                 // was applied, so a set the cap refused stays refused
                 // rather than binding its other members.
+                // A binding under another name came through an alias the
+                // caller holds (`local sort = require("topo")`, a module
+                // returning its `local function topo_sort`), not by name,
+                // so it stays.
                 let bare = r.receiver_hint.is_empty() && !r.dot_call;
                 let resolved = if bare {
                     resolved
                         .map(|cids| {
                             cids.into_iter()
-                                .filter(|c| !nested_fns.contains(c))
+                                .filter(|c| {
+                                    !nested_fns.contains(c)
+                                        || graph
+                                            .callables
+                                            .get(c)
+                                            .is_some_and(|n| n.simple_name != r.name)
+                                })
                                 .collect::<Vec<_>>()
                         })
                         .filter(|cids| !cids.is_empty())
