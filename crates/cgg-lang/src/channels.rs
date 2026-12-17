@@ -146,15 +146,18 @@ pub fn collect(
         return;
     }
     let mut out = Vec::new();
+    let whole = std::str::from_utf8(src).ok();
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
+        let constructed;
         let verb = if is_call(node) {
-            verb_of(node, src).map(str::to_string)
+            verb_in(node, src, whole)
         } else {
-            construction_verb(node, src)
+            constructed = construction_verb(node, src);
+            constructed.as_deref()
         };
-        if let Some(verb) = verb.as_deref() {
+        if let Some(verb) = verb {
             for c in clients {
                 if let Some((_, space)) = c.calls.iter().find(|(v, _)| {
                     match v.rsplit_once('.') {
@@ -623,10 +626,33 @@ pub(crate) fn is_call(node: Node) -> bool {
 /// The called method or function's own name: the trailing identifier of
 /// the callee as written (`client.call_tool` → `call_tool`).
 pub(crate) fn verb_of<'s>(call: Node, src: &'s [u8]) -> Option<&'s str> {
+    verb_in(call, src, None)
+}
+
+/// `src[range]` as text. `whole` is the file already validated as UTF-8
+/// (once, by the caller): a range not on character boundaries is `None`,
+/// exactly as validating the slice itself would be, without revisiting
+/// its bytes. A call chain's callee holds every inner call's arguments,
+/// so validating each callee alone is quadratic in the chain.
+pub(crate) fn slice_text<'s>(
+    src: &'s [u8],
+    whole: Option<&'s str>,
+    range: std::ops::Range<usize>,
+) -> Option<&'s str> {
+    match whole {
+        Some(w) => w.get(range),
+        None => std::str::from_utf8(&src[range]).ok(),
+    }
+}
+
+/// [`verb_of`] reading the callee through [`slice_text`].
+pub(crate) fn verb_in<'s>(
+    call: Node,
+    src: &'s [u8],
+    whole: Option<&'s str>,
+) -> Option<&'s str> {
     let callee = registrar::callee_of(call)?;
-    let text = std::str::from_utf8(&src[callee.byte_range()])
-        .ok()?
-        .trim_end();
+    let text = slice_text(src, whole, callee.byte_range())?.trim_end();
     let text = text.split('<').next().unwrap_or(text).trim_end();
     let start = text
         .char_indices()

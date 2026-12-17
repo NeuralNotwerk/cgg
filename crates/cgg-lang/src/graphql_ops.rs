@@ -40,7 +40,7 @@ use cgg_core::facts::ViewRef;
 use regex::Regex;
 use tree_sitter::Node;
 
-use crate::channels::{CALL_KIND, is_call, verb_of};
+use crate::channels::{CALL_KIND, is_call, verb_in};
 use crate::plugins::registrar;
 
 pub const PROTOCOL: &str = "graphql";
@@ -426,8 +426,8 @@ fn first_arg(call: Node) -> Option<Node> {
     args.named_children(&mut c).find(|n| n.kind() != "comment")
 }
 
-fn callee_last<'s>(call: Node, src: &'s [u8]) -> Option<&'s str> {
-    verb_of(call, src)
+fn callee_last<'s>(call: Node, src: &'s [u8], whole: Option<&'s str>) -> Option<&'s str> {
+    verb_in(call, src, whole)
 }
 
 /// Record the file's documents, uses and resolvers.
@@ -484,10 +484,11 @@ fn walk<'t>(
     out: &mut Vec<ViewRef>,
     closures: &mut Vec<Node<'t>>,
 ) {
+    let whole = std::str::from_utf8(src).ok();
     let mut stack = vec![root];
     let mut cursor = root.walk();
     while let Some(n) = stack.pop() {
-        visit(language, n, src, uses, out, closures);
+        visit(language, n, src, whole, uses, out, closures);
         crate::push_named_children(&mut stack, n, &mut cursor);
     }
 }
@@ -496,6 +497,7 @@ fn visit<'t>(
     language: &str,
     n: Node<'t>,
     src: &[u8],
+    whole: Option<&str>,
     uses: bool,
     out: &mut Vec<ViewRef>,
     closures: &mut Vec<Node<'t>>,
@@ -574,7 +576,7 @@ fn visit<'t>(
     if !is_call(n) {
         return;
     }
-    let Some(verb) = callee_last(n, src) else {
+    let Some(verb) = callee_last(n, src, whole) else {
         return;
     };
     // `gql`/`graphql` documents.

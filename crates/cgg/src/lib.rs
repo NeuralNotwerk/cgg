@@ -628,6 +628,8 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // side channels below skip: measured once.
                         let not_minified =
                             cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES;
+                        let side_channels =
+                            cgg_core::profile::span("parse::side-channels");
                         // AngularJS registrations, routes and injections
                         // (`cgg_lang::angularjs`), a side channel.
                         // Not in a minified bundle: its closures are all
@@ -660,6 +662,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // (`cgg_lang::channels`), a side channel the
                         // channel linker joins to server entries.
                         {
+                            let _s = cgg_core::profile::span("side::channels");
                             let clients =
                                 cgg_lang::channels::clients_for(lang, &f.imports, &bytes);
                             if !clients.is_empty() && not_minified {
@@ -697,6 +700,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // Message-queue producers and consumers
                         // (`cgg_lang::queues`), joined by the same linker.
                         {
+                            let _s = cgg_core::profile::span("side::queues");
                             let apis = cgg_lang::queues::apis_for(lang, &f.imports);
                             if !apis.is_empty() && not_minified {
                                 cgg_lang::queues::collect(
@@ -709,6 +713,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // RPC, typed SignalR hubs, CUDA/HIP kernel launches;
                         // `cgg_lang::bridges`).
                         if not_minified {
+                            let _s = cgg_core::profile::span("side::bridges");
                             cgg_lang::bridges::collect(lang, &bytes, &mut f);
                         }
                         // gRPC stub calls (`cgg_lang::grpc`), joined to the
@@ -716,6 +721,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         if cgg_lang::grpc::applies(lang, &f.imports, &bytes)
                             && not_minified
                         {
+                            let _s = cgg_core::profile::span("side::grpc");
                             cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
                         }
                         // HTTP requests and route prefixes (`cgg_lang::http`),
@@ -723,15 +729,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         if cgg_lang::http::applies(lang, &f.imports, &bytes)
                             && not_minified
                         {
+                            let _s = cgg_core::profile::span("side::http");
                             cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
                         }
                         // tRPC routers and proxy calls (`cgg_lang::trpc`).
                         if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
+                            let _s = cgg_core::profile::span("side::trpc");
                             cgg_lang::trpc::collect(&out.tree, &bytes, &mut f);
                         }
                         // GraphQL operation documents and resolver maps
                         // (`cgg_lang::graphql_ops`).
                         if cgg_lang::graphql_ops::applies(lang, &bytes) && not_minified {
+                            let _s = cgg_core::profile::span("side::graphql");
                             cgg_lang::graphql_ops::collect(
                                 lang, &out.tree, &bytes, &mut f,
                             );
@@ -755,6 +764,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         if lang == "csharp" && cgg_lang::csharp_di::applies(&bytes) {
                             cgg_lang::csharp_di::collect(&out.tree, &bytes, &mut f);
                         }
+                        drop(side_channels);
                         f.view_refs.extend(jsp_tags);
                         // Partials a HAML or ERB view renders by name.
                         if lang == "ruby"
