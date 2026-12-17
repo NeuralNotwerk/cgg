@@ -252,6 +252,8 @@ class Imported(r: Double) {
 }
 trait Reflect { def cleanUp(): Unit = () }
 object Reflect extends Reflect { def run(): Unit = cleanUp() }
+case class Conf(port: Int = 80)
+object Conf { def createWithDefaults(): Conf = apply() }
 ",
     );
     let e = edges(tmp.path(), &[]);
@@ -264,6 +266,11 @@ object Reflect extends Reflect { def run(): Unit = cleanUp() }
     assert!(find(&e, "Circle::area", "Circle::unit").is_empty(), "{e:?}");
     assert!(
         !find(&e, "Imported::area", "Circle::unit").is_empty(),
+        "{e:?}"
+    );
+    // A case class's synthesized `apply` is its companion object's own.
+    assert!(
+        !find(&e, "Conf::createWithDefaults", "Conf::apply").is_empty(),
         "{e:?}"
     );
 }

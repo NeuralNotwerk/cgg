@@ -560,6 +560,11 @@ impl MemberReach {
 /// companion (the same name, the other kind) holds `site`, with no import
 /// of the type's members in the file.
 fn scala_companion_apart(facts: &FileFacts, d: &DefRecord, site: u32) -> bool {
+    // A case class's synthesized `apply`/`unapply` are its companion
+    // object's members, though recorded at the class.
+    if scala_companion_synthesized(&d.simple_name, &d.attributes) {
+        return false;
+    }
     let innermost = |b: u32| {
         facts
             .type_spans
@@ -587,6 +592,13 @@ fn scala_companion_apart(facts: &FileFacts, d: &DefRecord, site: u32) -> bool {
         .iter()
         .filter(|i| i.visible_at(site))
         .any(|i| i.path.split(['.', ' ', '{', '}', ',']).any(|s| s == last))
+}
+
+/// A member Scala synthesizes in a case class's companion object
+/// (`apply`, `unapply`), which cgg records at the class.
+pub(crate) fn scala_companion_synthesized(name: &str, attributes: &[String]) -> bool {
+    matches!(name, "apply" | "unapply")
+        && attributes.iter().any(|a| a == "derive:scala.case")
 }
 
 /// How a file's definitions nest, computed once per file: each

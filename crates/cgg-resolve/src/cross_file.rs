@@ -3905,7 +3905,10 @@ pub fn resolve(
                             .into_iter()
                             .filter(|c| {
                                 graph.callables.get(c).is_none_or(|n| {
-                                    !libix.scala_companion_apart(
+                                    crate::intra_file::scala_companion_synthesized(
+                                        &n.simple_name,
+                                        &n.attributes,
+                                    ) || !libix.scala_companion_apart(
                                         facts.file,
                                         r.site_byte,
                                         n.file,
