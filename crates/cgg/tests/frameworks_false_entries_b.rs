@@ -529,5 +529,8 @@ fn a_typed_local_handed_to_a_router_names_its_types_handler() {
     let v = entries(d.path());
     assert!(has(&v, "post(\"/create\") -> srv.Wrapper.Create"), "{v:#?}");
     assert!(!has(&v, "-> srv.Unimplemented.Create"), "{v:#?}");
-    assert!(has(&v, "handle(\"/ipn\") -> srv.Listener.ServeHTTP"), "{v:#?}");
+    assert!(
+        has(&v, "handle(\"/ipn\") -> srv.Listener.ServeHTTP"),
+        "{v:#?}"
+    );
 }

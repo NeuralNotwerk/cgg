@@ -2453,6 +2453,23 @@ fn initializer_returns_nested(
 /// declared or built with (`x := &pkg.T{}` is `pkg.T`), when the file
 /// records one.
 fn local_type_at(f: &FileFacts, name: &str, at: u32) -> Option<String> {
+    // A span-scoped binding (a Go `x := &T{}`, a typed closure
+    // parameter) wins: the innermost one holding the site.
+    if let Some(t) = f
+        .scoped_types
+        .iter()
+        .filter(|t| t.name == name && t.start_byte <= at && at < t.end_byte)
+        .min_by_key(|t| t.end_byte - t.start_byte)
+        .map(|t| {
+            t.type_name
+                .trim_start_matches(['*', '&'])
+                .trim()
+                .to_string()
+        })
+        .filter(|t| !t.is_empty())
+    {
+        return Some(t);
+    }
     f.local_types
         .iter()
         .filter(|t| t.var_name == name && t.scope_byte <= at)
@@ -5095,8 +5112,24 @@ fn match_registrars(
             {
                 let mut any = false;
                 for m in &rule.methods {
-                    let Some(target) =
-                        index.by_owner_method(Some(&type_owner), m, f.file)
+                    let Some(target) = index
+                        .by_owner_method(Some(&type_owner), m, f.file)
+                        .or_else(|| {
+                            // A held value's type as written may carry its
+                            // package (`ipn.Listener`): the owner declared
+                            // under that path, else the bare type when one.
+                            held?;
+                            index.by_owner_path_method(graph, &type_owner, m).or_else(
+                                || {
+                                    let bare = type_owner.rsplit(['.', ':']).next()?;
+                                    (bare != type_owner && !bare.is_empty())
+                                        .then(|| {
+                                            index.by_owner_method(Some(bare), m, f.file)
+                                        })
+                                        .flatten()
+                                },
+                            )
+                        })
                     else {
                         continue;
                     };
@@ -5158,8 +5191,9 @@ fn match_registrars(
                     .receiver_module
                     .as_deref()
                     .and_then(|q| {
-                        local_type_at(f, q, r.site_byte)
-                            .and_then(|ty| index.by_owner_method(Some(&ty), &r.name, f.file))
+                        local_type_at(f, q, r.site_byte).and_then(|ty| {
+                            index.by_owner_method(Some(&ty), &r.name, f.file)
+                        })
                     })
                     .or_else(|| {
                         r.receiver_module
@@ -6063,6 +6097,44 @@ impl NameIndex {
             .flat_map(|ids| ids.iter().copied())
             .collect();
         match ids.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The one `method` of an owner declared as `path` or under it
+    /// (`ipn.Listener` is the Go type `Listener` of package `ipn`).
+    fn by_owner_path_method(
+        &self,
+        graph: &Graph,
+        path: &str,
+        method: &str,
+    ) -> Option<CallableId> {
+        let last = path.rsplit(['.', ':']).next().unwrap_or(path);
+        let under = |qn: &str| -> bool {
+            [".", "::"].iter().any(|sep| {
+                qn.strip_suffix(&format!("{sep}{method}"))
+                    .is_some_and(|owner| {
+                        owner == path
+                            || owner.ends_with(&format!(".{path}"))
+                            || owner.ends_with(&format!("::{path}"))
+                    })
+            })
+        };
+        let matches: Vec<CallableId> = self
+            .by_owner_method
+            .get(&(last.to_string(), method.to_string()))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| {
+                graph
+                    .callables
+                    .get(id)
+                    .is_some_and(|n| under(&n.qualified_name))
+            })
+            .collect();
+        match matches.as_slice() {
             [id] => Some(*id),
             _ => None,
         }
