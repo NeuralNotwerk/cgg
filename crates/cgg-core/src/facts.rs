@@ -61,6 +61,11 @@ pub const DEFAULT_EXPORT_ATTR: &str = "default-export";
 /// by a bare call in the form's scope and never from another file.
 pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 
+/// The attribute of a Haskell type class instance's method or a class's
+/// default method: which body a call runs is chosen by the argument's
+/// type, which cgg does not infer, so an edge to one is never `high`.
+pub const HASKELL_TYPECLASS_MEMBER_ATTR: &str = "typeclass-member";
+
 /// The attribute of a C++ function defined inside a class as a friend
 /// (`friend void swap(X&, X&) {…}`): named under the class, but a function
 /// of the enclosing namespace that argument-dependent lookup reaches by

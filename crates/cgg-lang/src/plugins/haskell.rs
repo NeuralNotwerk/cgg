@@ -252,7 +252,11 @@ impl<'a> HaskellWalker<'a> {
             end_byte: node.end_byte() as u32,
             signature_hint: super::extract_signature(self.text(node)),
             visibility: String::new(),
-            attributes: Vec::new(),
+            attributes: if in_typeclass(node) {
+                vec![cgg_core::HASKELL_TYPECLASS_MEMBER_ATTR.to_string()]
+            } else {
+                Vec::new()
+            },
             ..Default::default()
         });
     }
@@ -394,6 +398,22 @@ fn in_type_or_pattern(n: Node) -> bool {
             | "exp"
             | "guards" => return false,
             _ => cur = p,
+        }
+    }
+    false
+}
+
+/// Whether a definition is a method of a type class instance or a class
+/// default method: the call is chosen by the argument's type at run
+/// time, which cgg does not infer, so no call binds it with certainty.
+fn in_typeclass(node: Node) -> bool {
+    let mut cur = node.parent();
+    while let Some(n) = cur {
+        match n.kind() {
+            "instance" | "class" => return true,
+            // A local binding inside a method body is not a method.
+            "function" | "bind" | "haskell" => return false,
+            _ => cur = n.parent(),
         }
     }
     false
