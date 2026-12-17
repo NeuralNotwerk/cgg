@@ -687,3 +687,73 @@ fn a_bound_method_handed_to_a_registrar_is_the_handler() {
     let targets = all_targets(tmp.path());
     assert!(targets.contains("Api.list"), "{got:#?}");
 }
+
+/// A factory returning a method of its own receiver as a value (`return
+/// ctrl.handleX`, the method in another file of the package) is entered
+/// with that method, whose code serves the route. One returning a
+/// method of another value, or a field, is not entered.
+#[test]
+fn go_factory_returning_its_own_method() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "v1/ctrl.go",
+        "package v1\n\nimport \"net/http\"\n\n\
+         type Ctrl struct {\n\tother *Other\n\tfn    http.HandlerFunc\n}\n\n\
+         func (ctrl *Ctrl) HandleGet() http.HandlerFunc {\n\treturn ctrl.handleAttachment\n}\n\n\
+         func (ctrl *Ctrl) HandleOther() http.HandlerFunc {\n\treturn ctrl.other.handleAttachment\n}\n\n\
+         func (ctrl *Ctrl) HandleField() http.HandlerFunc {\n\treturn ctrl.fn\n}\n",
+    );
+    write(
+        tmp.path(),
+        "v1/attach.go",
+        "package v1\n\nimport \"net/http\"\n\n\
+         type Other struct{}\n\n\
+         func (o *Other) handleAttachment(w http.ResponseWriter, r *http.Request) {}\n\n\
+         func (ctrl *Ctrl) handleAttachment(w http.ResponseWriter, r *http.Request) {}\n",
+    );
+    write(
+        tmp.path(),
+        "routes.go",
+        "package main\n\nimport (\n\t\"net/http\"\n\t\"example.com/app/v1\"\n)\n\n\
+         func routes(c *v1.Ctrl) {\n\
+         \thttp.HandleFunc(\"/a\", c.HandleGet())\n\
+         \thttp.HandleFunc(\"/b\", c.HandleOther())\n\
+         \thttp.HandleFunc(\"/c\", c.HandleField())\n}\n",
+    );
+    let targets = factory_targets(tmp.path());
+    assert!(targets.contains("v1.Ctrl.handleAttachment"), "{targets:#?}");
+    assert!(
+        !targets.contains("v1.Other.handleAttachment"),
+        "{targets:#?}"
+    );
+    assert!(!targets.contains("v1.Ctrl.HandleOther"), "{targets:#?}");
+    assert!(!targets.contains("v1.Ctrl.HandleField"), "{targets:#?}");
+}
+
+/// `this.handle` and `this.handle.bind(this)` in a JavaScript class, and
+/// `self.dispatch` in a Python class, serve the route with that method.
+#[test]
+fn class_factories_returning_their_own_method() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app.js",
+        "const express = require('express');\nconst app = express();\n\n\
+         class Items {\n\
+         \x20 list(req, res) { res.json([]); }\n\
+         \x20 show(req, res) { res.json({}); }\n\
+         \x20 listHandler() { return this.list; }\n\
+         \x20 showHandler() { return this.show.bind(this); }\n\
+         \x20 cacheHandler() { return this.cache; }\n}\n\n\
+         const items = new Items();\n\
+         app.get('/items', items.listHandler());\n\
+         app.get('/items/:id', items.showHandler());\n\
+         app.get('/cache', items.cacheHandler());\n",
+    );
+    let targets = factory_targets(tmp.path());
+    for t in ["Items.list", "Items.show"] {
+        assert!(targets.contains(t), "{t}: {targets:#?}");
+    }
+    assert!(!targets.contains("Items.cacheHandler"), "{targets:#?}");
+}

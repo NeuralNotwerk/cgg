@@ -21,9 +21,20 @@
 //!   a library call (`binding.BindIgnErr(o)`, run once at setup and
 //!   returning the library's handler) binds to none,
 //!
-//! and nothing else: a bare `return`, a method reference
-//! (`this::handle`), an object or a value of unknown shape makes the
-//! answer `false`. Can't tell is no.
+//! - or a method of the factory's own receiver taken as a value
+//!   ([`Served::OwnMember`]: `return ctrl.handleX` in a Go method on
+//!   `ctrl`, `this.handle`, `self.handle`, `this::handle`,
+//!   `Self::handle`, `[$this, 'handle']`, `method(:handle)`,
+//!   `&handle/2`), which counts only when the driver finds that one
+//!   method beside the factory: the route is served by the method's
+//!   code, not the factory's,
+//!
+//! and nothing else: a bare `return`, a method of another value
+//! (`return other.handle`), an object or a value of unknown shape makes
+//! the answer `false`. Can't tell is no. Lua (`self.m` is a table field,
+//! data as often as a function), C++ (a member function pointer is not
+//! callable on its own), Perl and Julia (no receiver-bound methods) read
+//! no own members.
 
 use std::collections::HashMap;
 
@@ -66,12 +77,17 @@ pub enum Served {
     /// to one in-tree function that returns one. The factory stays the
     /// target; its call of the other reaches the returned code.
     Delegate { name: String, start: u32, end: u32 },
+    /// A method of the factory's own receiver or type, by name, taken
+    /// as a value (`return ctrl.handleX`, `this.handle`): a function
+    /// only when the driver finds exactly one such method beside the
+    /// factory, which is then the code serving the route.
+    OwnMember(String),
 }
 
 impl Served {
     /// Whether the reader alone knows this is a function.
     pub fn is_function(&self) -> bool {
-        !matches!(self, Served::Delegate { .. })
+        !matches!(self, Served::Delegate { .. } | Served::OwnMember(_))
     }
 }
 
@@ -89,8 +105,13 @@ pub fn returned_functions(
     if !FACTORY_LANGS.contains(&language) {
         return None;
     }
-    let reader = Reader { language, source };
+    let mut reader = Reader {
+        language,
+        source,
+        receiver: None,
+    };
     let def = reader.definition_node(root, start as usize, end as usize)?;
+    reader.receiver = reader.receiver_name(def);
     reader.returned_functions(def)
 }
 
@@ -180,6 +201,10 @@ const TYPE_KINDS: &[&str] = &[
 struct Reader<'s> {
     language: &'s str,
     source: &'s [u8],
+    /// The name the definition's own receiver goes by, where the
+    /// language names it per method: a Go receiver (`ctrl` of
+    /// `func (ctrl *C) m()`), a Python method's first parameter.
+    receiver: Option<String>,
 }
 
 /// What a body's walk found.
@@ -594,6 +619,9 @@ impl<'s> Reader<'s> {
                 None => Served::Inline,
             }]);
         }
+        if let Some(name) = self.own_member(v) {
+            return Some(vec![Served::OwnMember(name)]);
+        }
         match v.kind() {
             "parenthesized_expression" | "expression_statement" | "await_expression" => {
                 self.served(v.named_child(0)?, functions, depth + 1)
@@ -636,6 +664,130 @@ impl<'s> Reader<'s> {
             | "function_call" => self
                 .call_hands_function(v, functions, depth)
                 .or_else(|| self.delegate(v)),
+            _ => None,
+        }
+    }
+
+    /// The receiver name of a Go method or a Python method (a `def`
+    /// directly in a class body): what an own-member value is read
+    /// through.
+    fn receiver_name(&self, def: Node) -> Option<String> {
+        match self.language {
+            "go" if def.kind() == "method_declaration" => {
+                let list = def.child_by_field_name("receiver")?;
+                let mut c = list.walk();
+                let param = list
+                    .named_children(&mut c)
+                    .find(|k| k.kind() == "parameter_declaration")?;
+                let name = param.child_by_field_name("name")?;
+                Some(self.text(name).to_string())
+            }
+            "python" if def.kind() == "function_definition" => {
+                // A decorated method sits in a `decorated_definition`.
+                let mut up = def.parent()?;
+                if up.kind() == "decorated_definition" {
+                    up = up.parent()?;
+                }
+                if up.kind() != "block" || up.parent()?.kind() != "class_definition" {
+                    return None;
+                }
+                let params = def.child_by_field_name("parameters")?;
+                let first = params.named_child(0)?;
+                (first.kind() == "identifier").then(|| self.text(first).to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// The method a value names on the factory's own receiver or type:
+    /// `this.m`, `self.m`, `ctrl.m` (the Go receiver), `this::m`,
+    /// `Self::m`, `[$this, 'm']`, `method(:m)`, `&m/2`, or one of those
+    /// bound (`this.m.bind(this)`).
+    fn own_member(&self, v: Node) -> Option<String> {
+        let text: String = self
+            .text(v)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let ident = |s: &str| -> Option<String> {
+            let ok = !s.is_empty()
+                && !s.starts_with(|c: char| c.is_ascii_digit())
+                && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+            ok.then(|| s.to_string())
+        };
+        let prefixed = |kinds: &[&str], prefix: &str| -> Option<String> {
+            if !kinds.contains(&v.kind()) {
+                return None;
+            }
+            ident(text.strip_prefix(prefix)?)
+        };
+        match self.language {
+            "javascript" | "typescript" => {
+                if v.kind() == "call_expression"
+                    && let Some(f) = v.child_by_field_name("function")
+                    && f.kind() == "member_expression"
+                    && f.child_by_field_name("property")
+                        .is_some_and(|p| self.text(p) == "bind")
+                {
+                    return self.own_member(f.child_by_field_name("object")?);
+                }
+                prefixed(&["member_expression"], "this.")
+            }
+            "python" | "go" => {
+                let receiver = self.receiver.as_deref()?;
+                let kinds: &[&str] = if self.language == "go" {
+                    &["selector_expression"]
+                } else {
+                    &["attribute"]
+                };
+                prefixed(kinds, &format!("{receiver}."))
+            }
+            "java" => prefixed(&["method_reference"], "this::"),
+            "csharp" => prefixed(&["member_access_expression"], "this."),
+            "swift" => prefixed(&["navigation_expression"], "self."),
+            "rust" => prefixed(&["scoped_identifier"], "Self::"),
+            "php" => {
+                if v.kind() != "array_creation_expression" {
+                    return None;
+                }
+                let inner = text
+                    .strip_prefix('[')
+                    .and_then(|t| t.strip_suffix(']'))
+                    .or_else(|| {
+                        text.strip_prefix("array(")
+                            .and_then(|t| t.strip_suffix(')'))
+                    })?;
+                let rest = inner.strip_prefix("$this,")?;
+                let name = rest
+                    .strip_prefix('\'')
+                    .and_then(|r| r.strip_suffix('\''))
+                    .or_else(|| {
+                        rest.strip_prefix('"').and_then(|r| r.strip_suffix('"'))
+                    })?;
+                ident(name)
+            }
+            "ruby" => {
+                if v.kind() != "call" {
+                    return None;
+                }
+                let rest = text
+                    .strip_prefix("method(:")
+                    .or_else(|| text.strip_prefix("self.method(:"))?;
+                ident(rest.strip_suffix(')')?)
+            }
+            "elixir" => {
+                if v.kind() != "unary_operator" {
+                    return None;
+                }
+                let rest = text.strip_prefix('&')?;
+                let rest = rest.strip_prefix("__MODULE__.").unwrap_or(rest);
+                let (name, arity) = rest.rsplit_once('/')?;
+                if arity.is_empty() || !arity.chars().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                let name = name.trim_end_matches(['?', '!']);
+                ident(name).map(|_| rest.rsplit_once('/').unwrap().0.to_string())
+            }
             _ => None,
         }
     }
@@ -885,6 +1037,49 @@ mod tests {
             served("python", "a.py", py, "make"),
             Some(vec![Served::Named("view".into())])
         );
+    }
+
+    /// A method of the factory's own receiver taken as a value is an
+    /// `OwnMember` for the driver to find; a method of any other value,
+    /// or a field read through another name, is not.
+    #[test]
+    fn own_members_are_named_for_the_driver() {
+        let own = |s: &str| Some(vec![Served::OwnMember(s.into())]);
+        let go = "package v1\n\nfunc (ctrl *C) HandleGet() H {\n\treturn ctrl.handleX\n}\n\n\
+                  func (ctrl *C) Other(o *O) H {\n\treturn o.handleX\n}\n\n\
+                  func Free(ctrl *C) H {\n\treturn ctrl.handleX\n}\n";
+        assert_eq!(served("go", "a.go", go, "HandleGet"), own("handleX"));
+        assert_eq!(served("go", "a.go", go, "Other"), None);
+        assert_eq!(served("go", "a.go", go, "Free"), None);
+        let js = "class C {\n  a() { return this.handle; }\n  b() { return this.handle.bind(this); }\n  \
+                  c() { return other.handle; }\n  d() { return this.handlers[0]; }\n}\n";
+        assert_eq!(served("javascript", "a.js", js, "a"), own("handle"));
+        assert_eq!(served("javascript", "a.js", js, "b"), own("handle"));
+        assert_eq!(served("javascript", "a.js", js, "c"), None);
+        assert_eq!(served("javascript", "a.js", js, "d"), None);
+        let ts = "class C { a(): H { return this.handle; } }\n";
+        assert_eq!(served("typescript", "a.ts", ts, "a"), own("handle"));
+        let py = "class V:\n    def as_view(this):\n        return this.dispatch\n\
+                  def free(self):\n    return self.dispatch\n";
+        assert_eq!(served("python", "a.py", py, "as_view"), own("dispatch"));
+        assert_eq!(served("python", "a.py", py, "free"), None);
+        let java = "class A { Handler m2() { return this::handle; } Handler m3() { return o::handle; } }\n";
+        assert_eq!(served("java", "A.java", java, "m2"), own("handle"));
+        assert_eq!(served("java", "A.java", java, "m3"), None);
+        let cs = "class A { RequestDelegate M() { return this.Handle; } }\n";
+        assert_eq!(served("csharp", "a.cs", cs, "M"), own("Handle"));
+        let swift = "class A { func make() -> (R) -> S { return self.handle } }\n";
+        assert_eq!(served("swift", "a.swift", swift, "make"), own("handle"));
+        let rust = "impl S { fn make() -> fn(R) -> T { Self::handle } }\n";
+        assert_eq!(served("rust", "a.rs", rust, "make"), own("handle"));
+        let php = "<?php\nclass A { function make() { return [$this, 'handle']; } }\n";
+        assert_eq!(served("php", "a.php", php, "make"), own("handle"));
+        let rb = "class A\n  def make\n    method(:handle)\n  end\nend\n";
+        assert_eq!(served("ruby", "a.rb", rb, "make"), own("handle"));
+        let ex = "defmodule A do\n  def make(x), do: &handle/2\nend\n";
+        assert_eq!(served("elixir", "a.ex", ex, "make"), own("handle"));
+        let lua = "local M = {}\nfunction M:make() return self.handle end\n";
+        assert_eq!(served("lua", "a.lua", lua, "make"), None);
     }
 
     #[test]

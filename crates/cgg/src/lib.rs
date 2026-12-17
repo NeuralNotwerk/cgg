@@ -4092,10 +4092,52 @@ fn factories_returning_functions(
             in_file.entry(node.file).or_default().push(node);
         }
     }
+    // A method of the factory's own receiver returned as a value: the
+    // one method of that name its owner declares beside it.
+    let mut members: HashMap<(CallableId, String), CallableId> = HashMap::new();
+    let wanted_members: HashSet<&str> = read
+        .values()
+        .flatten()
+        .flatten()
+        .filter_map(|s| match s {
+            Served::OwnMember(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !wanted_members.is_empty() {
+        let mut by_name: HashMap<&str, Vec<&CallableNode>> = HashMap::new();
+        for node in graph.callables.values() {
+            if !node.synthetic && wanted_members.contains(node.simple_name.as_str()) {
+                by_name
+                    .entry(node.simple_name.as_str())
+                    .or_default()
+                    .push(node);
+            }
+        }
+        for (id, served) in &read {
+            let Some(factory) = graph.callables.get(id) else {
+                continue;
+            };
+            for s in served.iter().flatten() {
+                if let Served::OwnMember(name) = s
+                    && let Some(t) =
+                        own_member(graph, factory, by_name.get(name.as_str()))
+                {
+                    members.insert((*id, name.clone()), t);
+                }
+            }
+        }
+    }
     let mut out = HashMap::new();
     for b in bound {
         if out.contains_key(&b.target)
-            || !factory_returns_function(b.target, &read, &delegates, &mut Vec::new())
+            || !factory_returns_function(
+                b.target,
+                &read,
+                &delegates,
+                &members,
+                &mut Vec::new(),
+            )
         {
             continue;
         }
@@ -4114,6 +4156,12 @@ fn factories_returning_functions(
             {
                 targets.push(t);
             }
+            if let Served::OwnMember(name) = s
+                && let Some(t) = members.get(&(b.target, name.clone()))
+                && !targets.contains(t)
+            {
+                targets.push(*t);
+            }
         }
         out.insert(b.target, targets);
     }
@@ -4126,6 +4174,7 @@ fn factory_returns_function(
     id: CallableId,
     read: &HashMap<CallableId, Option<Vec<cgg_lang::factories::Served>>>,
     delegates: &HashMap<(CallableId, u32), Option<CallableId>>,
+    members: &HashMap<(CallableId, String), CallableId>,
     visiting: &mut Vec<CallableId>,
 ) -> bool {
     use cgg_lang::factories::Served;
@@ -4139,12 +4188,48 @@ fn factory_returns_function(
     let ok = served.iter().all(|s| match s {
         Served::Inline | Served::Named(_) => true,
         Served::Delegate { start, .. } => match delegates.get(&(id, *start)) {
-            Some(Some(t)) => factory_returns_function(*t, read, delegates, visiting),
+            Some(Some(t)) => {
+                factory_returns_function(*t, read, delegates, members, visiting)
+            }
             _ => false,
         },
+        Served::OwnMember(name) => members.contains_key(&(id, name.clone())),
     });
     visiting.pop();
     ok
+}
+
+/// The one method named `name` a factory's own receiver or type
+/// declares: same language, same owner, in the factory's file (in Go,
+/// its package directory, where a type's methods may sit in any file).
+/// `None` for none or several, or a factory with no owner.
+fn own_member(
+    graph: &Graph,
+    factory: &CallableNode,
+    candidates: Option<&Vec<&CallableNode>>,
+) -> Option<CallableId> {
+    let owner = cgg_resolve::names::owner_from_qn(&factory.qualified_name)?;
+    let dir = |file: FileId| {
+        graph.files.get(&file).map(|f| {
+            let p = f.path.to_string_lossy().replace('\\', "/");
+            p.rsplit_once('/')
+                .map_or(String::new(), |(d, _)| d.to_string())
+        })
+    };
+    let near = |n: &CallableNode| {
+        n.file == factory.file
+            || factory.language == "go"
+                && dir(n.file).is_some()
+                && dir(n.file) == dir(factory.file)
+    };
+    let mut found = candidates?.iter().filter(|n| {
+        n.id != factory.id
+            && n.language == factory.language
+            && cgg_resolve::names::owner_from_qn(&n.qualified_name) == Some(owner)
+            && near(n)
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first.id)
 }
 
 /// Read what each of `ids` returns into `read` (`None` for a body this
