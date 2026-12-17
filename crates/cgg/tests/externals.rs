@@ -1670,3 +1670,28 @@ fn php_namespaced_callable_strings_are_handoffs() {
     assert!(got.contains(&("Util::fmt".to_string(), 12)), "{got:?}");
     assert!(!got.iter().any(|(_, l)| *l == 13), "{got:?}");
 }
+
+/// Java: `import static X.*` brings X's members, never a type: a bare
+/// call is its guess, `Assertions.assertTrue` and `LOGGER.warn` are not.
+#[test]
+fn java_static_wildcards_supply_members_not_types() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/test/java/a/ItTest.java",
+        "package a;\n\nimport org.junit.jupiter.api.*;\nimport static org.hamcrest.Matchers.*;\n\n\
+         class ItTest {\n    void t() {\n        Assertions.assertTrue(true);\n        LOGGER.warn(\"x\");\n        assertThat(1, equalTo(1));\n    }\n}\n",
+    );
+    let sites = sites_of(&report(tmp.path()));
+    assert!(
+        !sites.iter().any(|(_, l, s)| l.contains("hamcrest")
+            && (s.contains("Assertions") || s.contains("LOGGER"))),
+        "{sites:?}"
+    );
+    assert!(
+        sites
+            .iter()
+            .any(|(_, l, s)| l.contains("hamcrest") && s.ends_with("assertThat")),
+        "{sites:?}"
+    );
+}

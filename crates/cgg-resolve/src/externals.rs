@@ -439,18 +439,21 @@ impl TreeNames {
             .trim_end_matches("._")
             .trim_end_matches(".*")
             .trim_end_matches('.');
-        let head = m.split('.').next().unwrap_or(m);
         Some(pk.iter().any(|p| {
             m == p
-                || m.strip_prefix(p.as_str()).is_some_and(|r| r.starts_with('.'))
+                || m.strip_prefix(p.as_str())
+                    .is_some_and(|r| r.starts_with('.'))
                 || p.strip_prefix(m).is_some_and(|r| r.starts_with('.'))
-                // Scala imports relative to an enclosing package
-                // (`import models.User` in `package io.app`, for
-                // `io.app.models`): a segment of a declared package past
-                // its first.
-                || (lang == "scala"
-                    && p.split('.').skip(1).any(|seg| seg == head))
         }))
+    }
+
+    /// JVM: whether `head` is the first segment of a package the tree
+    /// declares (`com` for `com.mycorp.app`).
+    fn is_jvm_package_root(&self, lang: &str, head: &str) -> bool {
+        self.jvm_packages.get(lang).is_some_and(|pk| {
+            pk.iter()
+                .any(|p| p.split('.').next().is_some_and(|h| h == head))
+        })
     }
 
     fn knows(&self, lang: &str, name: &str) -> bool {
@@ -835,10 +838,14 @@ impl Pass {
         if self.tree.names_file(m) {
             return Class::Internal;
         }
-        // JVM: a dotted name is the tree's only under a package it
-        // declares; `io.circe` is not the tree's for having `io.app`.
+        // JVM: a name headed by the first segment of a package the tree
+        // declares is the tree's only under one of its packages:
+        // `io.circe` is not the tree's for having `io.app`, nor
+        // `com.google…` for `com.mycorp`. Any other head (an in-tree
+        // object, a Scala relative import) is read as before.
         if JVM_LANGS.contains(&lang)
             && m.contains('.')
+            && self.tree.is_jvm_package_root(lang, head_segment(m))
             && let Some(own) = self.tree.declares_jvm_package(lang, m)
         {
             return if own || self.tree.knows(lang, m) {
@@ -1868,6 +1875,11 @@ impl Pass {
                     // Lean's prelude namespaces (`Option`, `List`) are
                     // open everywhere; an import does not supply them.
                     && lang != "lean"
+                    // Java and Groovy record a wildcard only for `import
+                    // static X.*`, which brings X's members, never a type
+                    // (`Assertions.assertTrue`, `LOGGER.warn` are not
+                    // Hamcrest's for `import static …Matchers.*`).
+                    && !matches!(lang, "java" | "groovy")
                 {
                     // `JsonConvert.Serialize()` after `using Newtonsoft.Json;`
                     // as the file's only external wildcard import.
@@ -2288,9 +2300,10 @@ fn symbol_for(
         ExternalEvidence::SelectiveImport => {
             // A binding recorded with the name it imports (Scala
             // `import io.circe.parser.decode` binds `decode` to the whole
-            // path): the name is written once.
+            // path): the name is written once. A file path's last segment
+            // (`lib/es/x` importing `x`) is the file, and stays.
             let m = rel(module);
-            let m = match m.rsplit_once(['.', ':', '/', '\\']) {
+            let m = match m.rsplit_once(['.', ':', '\\']) {
                 Some((pre, last)) if last == name => {
                     pre.trim_end_matches(':').to_string()
                 }
