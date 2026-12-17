@@ -4266,6 +4266,7 @@ pub fn resolve(
                                                     n,
                                                     direct_imports.get(&r.name),
                                                     &r.name,
+                                                    caller_qn,
                                                 )
                                             },
                                         )
@@ -4313,6 +4314,7 @@ pub fn resolve(
                                             n,
                                             direct_imports.get(&r.name),
                                             &r.name,
+                                            caller_qn,
                                         )
                                     }))
                                 || !r.receiver_hint.is_empty()
@@ -7298,9 +7300,10 @@ const IMPORT_NAMED_BY_NAME_LANGS: &[&str] = &[
 
 /// Whether an import the file writes for `name` vouches for `callee`,
 /// a definition found by name alone: it names the callee's qualified
-/// path ([`import_names_callee`]); in Rust, it names the callee's module
-/// or a module above it (`use crate::config::f` for
-/// `crate::config::session::f`, a `pub use` the lookup did not follow);
+/// path ([`import_names_callee`]); in Rust, it is a path of the caller's
+/// or the callee's crate (`use crate::util::f` re-exporting
+/// `other_crate::future::f`, a `pub use` the lookup did not follow), or
+/// names the callee's module or a module above it;
 /// in JavaScript and TypeScript, whose qualified names carry no module,
 /// it names the callee's file (`import f from "@scope/lib/f"` for
 /// `packages/lib/f.ts`).
@@ -7309,6 +7312,7 @@ fn import_vouches(
     callee: &cgg_core::graph::CallableNode,
     paths: Option<&Vec<String>>,
     name: &str,
+    caller_qn: Option<&str>,
 ) -> bool {
     if import_names_callee(paths, name, &callee.qualified_name) {
         return true;
@@ -7323,21 +7327,31 @@ fn import_vouches(
                 return false;
             }
             let module = &q[..q.len() - 1];
+            let caller_crate = caller_qn.and_then(|c| c.split("::").next());
             paths.iter().any(|p| {
-                let p: Vec<&str> = p
-                    .split("::")
-                    .filter(|s| {
-                        !s.is_empty() && !matches!(*s, "crate" | "self" | "super")
-                    })
-                    .collect();
-                if p.last() != Some(&name) || p.len() < 2 {
+                let segs: Vec<&str> = p.split("::").filter(|s| !s.is_empty()).collect();
+                if segs.last() != Some(&name) || segs.len() < 2 {
                     return false;
                 }
-                let want = &p[..p.len() - 1];
+                // A path the caller's own crate or the callee's crate
+                // heads (`crate::`, `self::`, `super::`, or the crate's
+                // name) names a definition of the workspace: the
+                // compiler found the name there, and the lookup found
+                // exactly one callable of it, through a `pub use` or a
+                // module path it did not follow. Only an import of
+                // another crate (`use ext::helper`) vouches for nothing.
+                let head = segs[0];
+                if matches!(head, "crate" | "self" | "super")
+                    || Some(head) == caller_crate
+                    || head == q[0]
+                {
+                    return true;
+                }
+                let want = &segs[..segs.len() - 1];
                 // The import's module, as a whole-segment run of the
-                // callee's module path (the crate head may be written
-                // `crate`).
+                // callee's module path, or the callee's own module.
                 module.windows(want.len()).any(|w| w == want)
+                    || want.last() == module.last()
             })
         }
         "javascript" | "typescript" => {

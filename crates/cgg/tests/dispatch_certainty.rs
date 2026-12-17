@@ -381,6 +381,31 @@ fn an_import_of_the_callee_module_or_file_still_vouches() {
             .is_some_and(|s| s.contains("high")),
         "{rust:?}"
     );
+    // A path of the caller's own crate whose module the qualified name
+    // does not spell (a binary rooted below `src/`) still names the one
+    // definition the compiler found.
+    let bin = confs(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[[bin]]\nname = \"d\"\npath = \"crates/core/main.rs\"\n",
+        ),
+        ("crates/core/main.rs", "mod flags;\nfn main() {}\n"),
+        ("crates/core/flags/mod.rs", "mod parse;\nmod defs;\n"),
+        (
+            "crates/core/flags/parse.rs",
+            "pub(crate) fn parse_low(x: i32) -> i32 { x }\n",
+        ),
+        (
+            "crates/core/flags/defs.rs",
+            "use crate::flags::parse::parse_low;\nfn run() { parse_low(1); }\n",
+        ),
+    ]);
+    assert!(
+        bin.iter().any(|(k, v)| k.0.ends_with("defs::run")
+            && k.1.ends_with("parse::parse_low")
+            && v.contains("high")),
+        "{bin:?}"
+    );
     // The default export is a wrapped value the module lookup cannot
     // follow, so the call is found by name.
     let ts = confs(&[
