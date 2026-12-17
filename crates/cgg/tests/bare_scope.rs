@@ -417,6 +417,24 @@ fn build() void {
             ("build", "origin", "high"),
         ],
     },
+    // A Zig module bound through a conditional (`if (c) @import("m")`)
+    // is still that module to the calls written through it.
+    Case {
+        lang: "zig",
+        files: &[
+            (
+                "m.zig",
+                "pub const Transport = struct {\n    pub fn init() void {}\n};\npub fn other() void {}\n",
+            ),
+            ("n.zig", "pub fn other() void {}\n"),
+            (
+                "main.zig",
+                "const opts = @import(\"opts\");\nconst m = if (opts.on) @import(\"m.zig\");\nfn f() void {\n    m.Transport.init();\n    m.other();\n}\n",
+            ),
+        ],
+        absent: &[],
+        present: &[("f", "other", "high")],
+    },
     // Another file's function reached through a file-level alias the
     // resolver does not follow keeps its by-name reading.
     Case {

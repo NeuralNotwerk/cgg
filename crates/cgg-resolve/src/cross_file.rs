@@ -2109,6 +2109,15 @@ pub fn resolve(
             let _sp_file = cgg_core::profile::span("xfile::per-file");
             let mut out = CrossFileOutput::default();
             let lang = facts.language.clone();
+            // Zig: an `@import` bound to no name of its own
+            // (`const f = @import("x.zig").f;`) still makes the file one
+            // that imports, for step 1d's gate.
+            let file_has_scoped = file_has_scoped
+                || lang == "zig"
+                    && facts
+                        .imports
+                        .iter()
+                        .any(|i| i.kind == "import" && i.alias.trim().is_empty());
             // Same crate-root / own-module resolution the re-export map
             // uses above, computed once per file rather than per `use`
             // item — see `rewrite_rust_use_path`.
@@ -2315,7 +2324,19 @@ pub fn resolve(
                         } else {
                             (path.to_string(), path.to_string())
                         };
-                        if !binding.is_empty() {
+                        // Zig: an `@import` bound to no name (`@import("x.zig").f`,
+                        // recorded again as the member import it is) binds
+                        // nothing; its path is no dotted module name.
+                        // (`if (c) @import("x")`, also unnamed, is the module.)
+                        let unbound_zig = lang == "zig"
+                            && imp.alias.trim().is_empty()
+                            && facts.imports.iter().any(|m| {
+                                m.kind == "import-member"
+                                    && m.path
+                                        .split_once('#')
+                                        .is_some_and(|(spec, _)| spec == imp.path)
+                            });
+                        if !binding.is_empty() && !unbound_zig {
                             module_aliases.insert(binding, target);
                         }
                     }
