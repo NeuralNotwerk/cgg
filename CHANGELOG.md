@@ -8,6 +8,191 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.19.1] - 2026-12-17
+
+### Fixed
+
+#### Resolution
+
+- **A `self.m()`/`this.m()` call is `high` only when it is certain.** No
+  class derived from the caller's may override `m`, and an inherited `m`
+  must be declared by exactly one ancestor; `private` and `static`
+  members are exempt, and a function nested in a method is judged by that
+  method's class. 0.19.0 already marked such calls `high` when a subclass
+  overrode the member; they are now `medium` (`guessed-type`).
+- **`self`/`this` calls reach the calling class and its bases.** Python,
+  Java, JavaScript, TypeScript, Swift, C#, Ruby, Kotlin, Dart and Groovy;
+  a member only a derived class or a mixin value declares stays `medium`.
+- **Bare calls stay in scope.** A bare call binds only what the calling
+  scope can reach: lexically in Java, Apex, C#, Scala (self-types and
+  `with` mixins), Swift, Dart, Solidity, QL and Fortran; the caller's own
+  type in Ruby, Elixir and F#; Kotlin, Groovy and C++ bind the delegating
+  scope and keep anything else `medium`; a Zig call binds its own
+  container; PowerShell and Objective-C bare calls never bind a method.
+  Ruby blocks and classes reopened as `class A::B` with no superclass
+  written keep a `medium` guess (`self` there may be another object).
+- **A parameter or local shadows an import of its name**, except in
+  languages whose calls have their own namespace (Kotlin, Groovy, Ruby,
+  Elixir, Erlang, PHP, Perl, Java), where only a function-typed Kotlin or
+  Groovy parameter does. Python `import a, b`, `for` targets and
+  comprehension variables are read; a Nix `inherit` stays the import.
+- **Go and Python constructors type their locals.** Go `x := NewServer()`
+  reads `NewServer`'s declared result, and `&T{}`/`T{}` type their local;
+  Python builtin containers (`x = {}`, `list()`) are typed as such and no
+  longer reach in-tree methods by name.
+- **TypeScript `declare module` augmentations** bind the module they
+  augment.
+- **Java and C# fields and initializers.** `this.<field>` calls type
+  through the field (C# properties too, and a bare C# field or property
+  name); Java `new Box<>()` is `Box`; calls in field initializers and
+  Java `static {}`/instance `{}` blocks belong to one `<clinit>` and one
+  `<instance-init>` callable per type and kind. A C# capitalized property
+  typed by an interface binds the interface member.
+- **C# 14 extension blocks** (`extension(T x) { … }`) declare extension
+  methods.
+- **`super` through an out-of-tree base** in TypeScript, JavaScript, Dart,
+  Swift and Objective-C walks the in-tree part of the chain (depth 8) to
+  the nearest declaring ancestor, and is refused when the chain leaves
+  the tree before one declares the member.
+- **Objective-C parameters and locals shadow C functions.**
+- **Rust.** A `let` bound to a method chain is typed from the declared
+  returns; `impl<B: Bound>` bounds type `B`; a bare type name prefers the
+  caller's own file; zbus `#[proxy]`/`#[dbus_proxy]` traits declare their
+  generated `{Trait}Proxy`/`{Trait}ProxyBlocking` methods (attribute
+  `generated-owner:<Name>`); async-default-only traits are declared;
+  functions named in attributes (`value_parser = f`, `default_value_t =
+  f()`) are value references. A facade keeps a delegatee its type holds
+  as a field (Rust only).
+- **Scripting languages.** Lua host globals (`vim`, `love`, …) bind only
+  the tree's exact member, at `medium`, else are external, and a `local
+  function` is private to its file and positional; a Lua `local f =
+  require("m")` binds the function the module returns. Nix bare names
+  cross files only through `with import …` or `inherit (import …)`.
+  Haskell `hiding` and import lists are read, and qualified-only imports
+  never bind a bare name. Erlang `Var:f()`/`?MACRO:f()` are module calls,
+  and Erlang and Elixir clauses filter by arity (Elixir counts `do`
+  blocks, pipes and defaults). Elixir bare calls reach the caller's module
+  and its imports and uses. R nested functions are lexical; Clojure
+  `(comment …)` forms are ignored; OCaml `let … in` data bindings are not
+  callables (their calls belong to the enclosing function). Perl `package
+  P { }` blocks and `@EXPORT`/`@EXPORT_OK`/`use M qw(…)`/`:tags` are
+  read; Fortran `only:` lists and `=>` renames; Julia names need `using`
+  or `import M: f`; Lean reads its import closure; PowerShell
+  `Export-ModuleMember`; HCL blocks are named by their label path; CMake
+  `add_subdirectory`/`find_package`/`include` reach only their own files.
+- **C/C++ macro bodies.** Calls written in a function-like macro's
+  replacement list are linked from each invocation's caller (`medium`,
+  resolver `c-macro-body`, uncertainty `preprocessor`), in C and C++.
+  Thanks to @cybersharkvin (#42).
+- **C# `using global::N;`** (and `global using global::N;`) makes `N`'s
+  types visible; the alias qualifier no longer makes them look external.
+- **C include certainty.** A prototype with two or more external-linkage
+  bodies in the tree is not `high` to either.
+
+#### Frameworks
+
+- **Entries on abstract declarations move to their implementations**,
+  matched by parameter types for overloads; the declaration stays a root,
+  and an HTTP route keeps the interface's class prefix and method.
+- **Builtin roots follow the rules.** `describe` is no longer a
+  conventional root; JVM `run`/`call`/Android lifecycle names root only on
+  classes with the contract; Erlang/Elixir OTP callbacks only in behaviour
+  modules or modules that start themselves (`gen_server:start_link(…,
+  ?MODULE, …)`).
+- **Base-type rows no longer enter private helpers** (gRPC, Netty, Storm,
+  ABP, Orleans/SignalR, Slick, graphql-ruby, Thor with `no_commands`,
+  ActionCable); Ruby `private`/`protected` is read; a host's public
+  constructor is a root mark; Unity's private messages stay roots.
+- **JVM.** Declarative HTTP clients (Feign, MicroProfile, Micronaut
+  `@Client`, `@HttpExchange`) are not routes; `@Async` is not a job;
+  Compose enters only `@Preview`s; Swing enters listeners, models,
+  renderers and `SwingWorker`; Spock string-named methods need a spec or
+  test file. Kotlin Multiplatform calls bind the `expect` declaration once,
+  and its `actual`s are live through it.
+- **Fewer false entries.** The JS/TS routers (Express, Koa, restify,
+  polka, Hono, Elysia) yield to each other; a class's own `add_route`-style
+  method is not the framework's; servers in test files need the
+  framework's own evidence across about thirty server rules; URLs with a
+  scheme, signal names and `process`/`window`/`document`/jQuery events are
+  never routes; Hono's `on` needs a path and bullmq's `process` an import.
+  Rails route verbs count only in route files, read `"path" => "c#a"`,
+  `root "c#a"` and lone action strings, and no longer bind models,
+  serializers, rake tasks, container blocks or `only:`/`except:` symbols;
+  Hanami is no longer Rails; Grape is detected from `< Grape::API`;
+  Laravel `view`/`redirect` and lone strings are not handlers.
+- Go test functions count only in `_test.go`; C/C++ `signal`/`atexit`-
+  style registrars only bare or through `std::`; XCTest `test*` methods
+  must take no arguments; Foundry tests are test entries and
+  `solidity-public` skips test files; Azure Functions PowerShell needs
+  `Push-OutputBinding`; ActiveJob is its own rule; RTIC attributes count
+  only inside an `rtic::app` module, actix-web no longer enters `main`,
+  and `#[graphql(skip)]` members are skipped; Blazor lambda handlers
+  (`@onclick="() => M(x)"`) bind `M`.
+- A JAXB `@XmlRegistry` class's members and `@XmlType(factoryMethod = …)`
+  are roots (`jaxb`).
+
+#### Dead code
+
+- Ambient declarations (`.d.ts`, `.pyi`, TypeScript `declare module`/
+  `declare global`) are withheld ("ambient declaration, no body").
+- A member carrying an unrecognised framework annotation (Java, Kotlin,
+  Scala, Groovy, C#) is reported at no more than `medium`; Kotlin findings
+  cap at `medium`.
+- C# collection-expression elements are value references; C++ template
+  type parameters are not; `wmain`/`wWinMain` are roots.
+- The test-only suppression reads "test-only; pass --include-tests", and
+  the summary line "N call(s) outside the graph (U unresolved, E external)
+  across M module(s)".
+
+### Performance
+
+Paired corpus comparison against v0.19.0: measured by `scripts/release.sh`
+before tagging (filled in below).
+
+The handler-factory pass no longer re-parses minified files and reads the
+rest in parallel: over the corpus at `--jobs 1` it goes from 13.6 s to
+3.6 s (kori 7.7 s → 4.1 s at default jobs).
+
+### Compatibility
+
+The default graph changes. Against 0.19.0 over the 500-repository corpus
+(`scripts/graph-ab.py`, every repository finished), 408 repositories
+change. 50,316 edges are dropped (29,642 `medium`, 13,563 `high`, 7,111
+`low`): OCaml 11,054, Java 6,400, Go 4,124, Lean 3,657, TypeScript 3,575,
+JavaScript 3,081, Erlang 2,934, Lua 2,861, C# 2,292, Ruby 2,207, Kotlin
+1,551, Solidity 1,086, Haskell 1,044, Rust 994. About 135,000 are added
+(about 76,000 `high`): Java 50,414, Python 18,369, C# 14,800, Go 11,922,
+OCaml 10,420, C++ 6,965, C 6,474, Haskell 5,338, JavaScript 2,184, Rust
+1,954, TypeScript 1,093. 48,152 keep their endpoints and change
+confidence or resolver: 29,290 `high` → `medium`, 14,414 `medium` →
+`high`, 4,448 change resolver only.
+
+- **Edges re-attributed, not lost.** OCaml `let … in` data bindings are no
+  longer callables (31,350 fewer), so their calls move to the enclosing
+  function; Java and C# gain about 25,000 and 5,300 initializer callables
+  (`<clinit>`/`<instance-init>`) that now own field-initializer calls.
+- **Fewer guesses.** Bare calls no longer reach other types' members,
+  locals shadow imports, Lua host globals and Haskell/Erlang/Elixir/Nix
+  imports are scoped, and framework entries that were not routes are gone.
+- **Confidence moves both ways.** Calls the scope now proves (Java/C#
+  fields, Go constructors, Python and Rust locals, `self`/`this` to the
+  calling class) go up; `self`/`this` calls a subclass overrides
+  (1,455 corpus edges, many already `high` in 0.19.0) and C prototypes
+  with several external bodies (3,638) go down to `medium`.
+- **Dead code.** Among `high` findings, 58 are no longer reported, 13 go
+  to `medium`, 7 are new and 1 goes from `medium` to `high`: Java −34,
+  C# −20, Rust −9, Python +1. The new ones are uncalled helpers, except
+  a private C# method a smart-contract framework calls by reflection,
+  whose siblings 0.19.0 already reported (BACKLOG). Many `medium`/`low`
+  findings appear where builtin roots no longer bypass the rules (Compose
+  without `@Preview`, Java lifecycle names without the contract, OTP
+  callbacks outside behaviour modules).
+- **New in the JSON output.** Resolver `c-macro-body`; dispatch
+  `dispatch:expect-actual` (under `--dynamic-dispatch`/`--dead-code`);
+  attribute `generated-owner:<Name>`; callables `<clinit>` and
+  `<instance-init>` for Java and C#; rule ids `foundry`, `activejob`,
+  `jaxb`.
+
 ## [0.19.0] - 2026-12-16
 
 ### Added

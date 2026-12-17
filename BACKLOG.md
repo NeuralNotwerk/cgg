@@ -1471,6 +1471,12 @@ many known vulnerabilities each one hides from the tracer.
 
 ### Groovy
 
+- A Groovy property read of a Java getter (`d.transformer` for
+  `getTransformer()`) is not a call without `--property-edges`, so a
+  package-private getter used only that way is reported dead `high`
+  (gradle `DefaultDeploymentDescriptor.getTransformer`). Read
+  Groovy property access to an in-tree Java getter as a call, or cap
+  such getters at `medium`.
 - **Grammar gaps still open upstream at `dekobon-tree-sitter-groovy` 0.8.0.**
   These were probed through cgg on 2026-12-14; none of them changed the
   36-repo A/B, because the vendored grammar had them too.
