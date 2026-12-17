@@ -296,3 +296,70 @@ fn codeigniter_enters_public_actions_and_its_own_lifecycle_apart() {
     assert!(has(&v, "-> Auth::before"), "{v:#?}");
     assert!(has(&v, "codeigniter-cli::Seed::run"), "{v:#?}");
 }
+
+#[test]
+fn rails_routes_name_controllers_never_models() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "Gemfile",
+        "source 'https://rubygems.org'\ngem 'rails'\ngem 'devise'\n",
+    );
+    write(d.path(), "config/application.rb", "require \"rails/all\"\n");
+    write(
+        d.path(),
+        "config/routes.rb",
+        "Rails.application.routes.draw do\n\
+         \x20 resources :schedules, only: [:index] do\n\
+         \x20   get \"/day/:date\", action: :show, on: :collection, as: :day\n\
+         \x20 end\n\
+         \x20 get \"about\", controller: \"pages\", action: \"about\"\n\
+         \x20 match \"help\", controller: :pages, action: :help, via: :get\n\
+         \x20 devise_for :users, controllers: { omniauth_callbacks: \"users/omniauth_callbacks\" }\n\
+         end\n",
+    );
+    write(
+        d.path(),
+        "app/controllers/pages_controller.rb",
+        "class PagesController < ApplicationController\n  def about; end\n  def help; end\nend\n",
+    );
+    write(
+        d.path(),
+        "app/controllers/other_controller.rb",
+        "class OtherController < ApplicationController\n  def about; end\n  def help; end\nend\n",
+    );
+    write(
+        d.path(),
+        "app/controllers/schedules_controller.rb",
+        "class SchedulesController < ApplicationController\n  def index; end\n  def show; end\nend\n",
+    );
+    write(
+        d.path(),
+        "app/controllers/users/omniauth_callbacks_controller.rb",
+        "class Users::OmniauthCallbacksController < Devise::OmniauthCallbacksController\n  def github; end\n  def failure; end\n  private\n  def helper; end\nend\n",
+    );
+    write(
+        d.path(),
+        "app/models/collection.rb",
+        "class Collection\n  def create(a = nil); end\n  def destroy(r); end\n  def show; end\nend\n",
+    );
+    let v = entries(d.path());
+    assert!(!has(&v, "-> Collection::"), "{v:#?}");
+    assert!(
+        has(&v, "rails::get(\"about\") -> PagesController::about"),
+        "{v:#?}"
+    );
+    assert!(
+        has(&v, "rails::match(\"help\") -> PagesController::help"),
+        "{v:#?}"
+    );
+    assert!(!has(&v, "\") -> OtherController::"), "{v:#?}");
+    assert!(
+        has(
+            &v,
+            "devise-omniauth::Users::OmniauthCallbacksController::github"
+        ),
+        "{v:#?}"
+    );
+    assert!(!has(&v, "OmniauthCallbacksController::helper"), "{v:#?}");
+}

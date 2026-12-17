@@ -5803,6 +5803,26 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // Devise's OmniAuth callbacks controller: `devise_for :users,
+        // controllers: { omniauth_callbacks: "…" }` routes each provider
+        // (`github`, `failure`) to the public method of that name.
+        id: "devise-omniauth",
+        language: "ruby",
+        kind: TrustKind::Network,
+        detect: &["devise"],
+        detect_paths: &["config/initializers/devise.rb"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Devise::OmniauthCallbacksController"],
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "sinatra",
         language: "ruby",
         kind: TrustKind::Network,
@@ -29901,7 +29921,7 @@ pub fn public_members_are_entries(id: &str, language: &str) -> bool {
             | ("slick", "scala")
             // A GraphQL type's field resolvers, an ActionCable channel's
             // actions and a Thor class's commands are its public methods.
-            | ("graphql-ruby" | "actioncable" | "thor", "ruby")
+            | ("graphql-ruby" | "actioncable" | "thor" | "devise-omniauth", "ruby")
     )
 }
 

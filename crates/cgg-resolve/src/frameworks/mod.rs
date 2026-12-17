@@ -4841,10 +4841,30 @@ fn match_registrars(
             // every method of that type the rule calls an entry point.
             // Gated on `rule.methods` — without it this would claim every
             // method of every class handed to a registrar.
-            if is_value && !rule.methods.is_empty() {
+            // Rails names no type in a route: `resources :photos` is
+            // `PhotosController`, and any other symbol (`on: :collection`,
+            // `as: :day`) names no class at all.
+            let rails_symbols = rules::string_targets_qualified(&rule.id, &rule.language)
+                && rule.language == "ruby";
+            let type_owner = if !rails_symbols {
+                Some(r.name.clone())
+            } else if r.slot.is_empty()
+                && eq_any_ci(rules::container_verbs(&rule.id, &rule.language), verb)
+            {
+                Some(format!(
+                    "{}Controller",
+                    camelize(r.name.rsplit('/').next().unwrap_or(&r.name))
+                ))
+            } else {
+                None
+            };
+            if let Some(type_owner) =
+                type_owner.filter(|_| is_value && !rule.methods.is_empty())
+            {
                 let mut any = false;
                 for m in &rule.methods {
-                    let Some(target) = index.by_owner_method(Some(&r.name), m, f.file)
+                    let Some(target) =
+                        index.by_owner_method(Some(&type_owner), m, f.file)
                     else {
                         continue;
                     };
@@ -4898,14 +4918,26 @@ fn match_registrars(
                     .receiver_module
                     .as_deref()
                     .and_then(|q| index.by_qualifier(graph, f, q, &r.name));
-                let id = if qualified.is_some() {
+                // Rails `action: :help` beside `controller: :pages` is
+                // `PagesController#help`, and nothing else.
+                let rails_action = (rails_symbols && r.slot == "action")
+                    .then(|| rails_call_controller(f, r))
+                    .flatten();
+                let id = if let Some(ctrl) = &rails_action {
+                    index.by_owner_method(Some(ctrl), &r.name, f.file)
+                } else if qualified.is_some() {
                     qualified
                 } else if rule.handler_on_enclosing_owner {
                     handler_on_enclosing_owner(graph, index, f.file, r.site_byte, &r.name)
                 } else {
                     None
                 }
-                .or_else(|| index.by_simple(&r.name, f.file));
+                .or_else(|| {
+                    rails_action
+                        .is_none()
+                        .then(|| index.by_simple(&r.name, f.file))
+                        .flatten()
+                });
                 // A handler written in place is shape C, not B: the
                 // graph already reaches its body, and the node exists
                 // only to name the route.
@@ -4972,7 +5004,14 @@ fn match_registrars(
                     {
                         continue;
                     }
-                    match index.controller_action(&r.name) {
+                    let found = match (r.slot == "action")
+                        .then(|| rails_call_controller(f, r))
+                        .flatten()
+                    {
+                        Some(ctrl) => index.by_owner_method(Some(&ctrl), &r.name, f.file),
+                        None => index.controller_action(&r.name),
+                    };
+                    match found {
                         Some(id) => (Some(id), EntryShape::StringTarget),
                         None => continue,
                     }
@@ -5528,6 +5567,34 @@ fn decode_string_target(s: &str, language: &str) -> Option<(Option<String>, Stri
         return Some((None, s.to_string()));
     }
     None
+}
+
+/// The controller a Rails route names beside its `action:` (`get "x",
+/// controller: "admin/pages", action: "about"` is `Admin::PagesController`):
+/// the `controller:` value captured from the same call, which `capture`
+/// records next to the action with the same verb and route.
+fn rails_call_controller(f: &FileFacts, r: &cgg_core::RefRecord) -> Option<String> {
+    let at = f.references.iter().position(|x| std::ptr::eq(x, r))?;
+    let same_call = |x: &&cgg_core::RefRecord| {
+        x.context == r.context
+            && x.route == r.route
+            && x.site_line.abs_diff(r.site_line) <= 8
+    };
+    let before = f.references[..at].iter().rev().take_while(same_call);
+    let after = f.references[at + 1..].iter().take_while(same_call);
+    let ctrl = before.chain(after).find(|x| x.slot == "controller")?;
+    let path: Vec<String> = ctrl
+        .name
+        .trim_start_matches(':')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(camelize)
+        .collect();
+    let last = path.last()?;
+    if !is_identifierish(last) {
+        return None;
+    }
+    Some(format!("{}Controller", path.join("::")))
 }
 
 fn is_identifierish(s: &str) -> bool {
