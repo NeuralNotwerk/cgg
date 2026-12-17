@@ -39,41 +39,73 @@ pub(in crate::plugins) fn non_function_directive(
     })
 }
 
-/// The calls whose argument lists hold `call`, innermost first: each
-/// identifier callee with the index of the argument the call sits in.
+/// A call being walked, as the C and C++ walkers keep them on a stack:
+/// what a call nested in its arguments needs to know about it (see
+/// [`arg_nesting`]).
+pub(in crate::plugins) struct ArgFrame {
+    /// The callee, when it is a plain identifier (a possible macro).
+    name: Option<String>,
+    /// The argument list's byte range.
+    start: u32,
+    end: u32,
+    /// The first byte of each argument, in order.
+    arg_starts: Vec<u32>,
+}
+
+impl ArgFrame {
+    pub(in crate::plugins) fn of(call: Node, src: &[u8]) -> Self {
+        let name = call
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "identifier")
+            .and_then(|f| f.utf8_text(src).ok())
+            .map(str::to_string);
+        let args = call
+            .child_by_field_name("arguments")
+            .filter(|a| a.kind() == "argument_list");
+        let (start, end, arg_starts) = match (&name, args) {
+            (Some(_), Some(args)) => {
+                let mut c = args.walk();
+                let starts = args
+                    .named_children(&mut c)
+                    .filter(|a| a.kind() != "comment")
+                    .map(|a| a.start_byte() as u32)
+                    .collect();
+                (args.start_byte() as u32, args.end_byte() as u32, starts)
+            }
+            _ => (0, 0, Vec::new()),
+        };
+        Self {
+            name,
+            start,
+            end,
+            arg_starts,
+        }
+    }
+}
+
+/// The calls whose argument lists hold the call starting at `byte`,
+/// innermost first: each identifier callee with the index of the argument
+/// the call sits in, read off the walker's stack of enclosing calls.
 /// Empty for a call no other call's arguments hold. Read by [`expand`]: a
 /// macro invocation passed to a macro that drops or stringizes that
 /// argument (`DISCARD(INNER())`) is never expanded, so its replacement
 /// list calls nothing.
-pub(in crate::plugins) fn arg_nesting(call: Node, src: &[u8]) -> Vec<(String, u32)> {
-    let mut out = Vec::new();
-    let mut child = call;
-    let mut cur = call.parent();
-    while let Some(n) = cur {
-        match n.kind() {
-            "compound_statement" | "function_definition" | "translation_unit" => break,
-            "argument_list" => {
-                if let Some(outer) = n.parent().filter(|p| p.kind() == "call_expression")
-                    && let Some(f) = outer
-                        .child_by_field_name("function")
-                        .filter(|f| f.kind() == "identifier")
-                    && let Ok(name) = f.utf8_text(src)
-                {
-                    let mut c = n.walk();
-                    let index = n
-                        .named_children(&mut c)
-                        .filter(|a| a.kind() != "comment")
-                        .take_while(|a| a.end_byte() <= child.start_byte())
-                        .count();
-                    out.push((name.to_string(), index as u32));
-                }
-            }
-            _ => {}
-        }
-        child = n;
-        cur = n.parent();
-    }
-    out
+pub(in crate::plugins) fn arg_nesting(
+    frames: &[ArgFrame],
+    byte: u32,
+) -> Vec<(String, u32)> {
+    frames
+        .iter()
+        .rev()
+        .filter(|f| f.start < byte && byte < f.end)
+        .filter_map(|f| {
+            let index = f
+                .arg_starts
+                .partition_point(|&s| s <= byte)
+                .checked_sub(1)?;
+            Some((f.name.clone()?, index as u32))
+        })
+        .collect()
 }
 
 /// Whether an invocation of `m` evaluates its argument `index`: the

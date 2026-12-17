@@ -31,7 +31,7 @@ use cgg_core::{DefRecord, FileFacts, FnMacro, MacroInvocation, NameMention, RefR
 use tree_sitter::Node;
 
 mod body_calls;
-pub(super) use body_calls::{arg_nesting, conditional, non_function_directive};
+pub(super) use body_calls::{ArgFrame, arg_nesting, conditional, non_function_directive};
 
 /// An expansion larger than this is not parsed.
 const MAX_EXPANSION_BYTES: usize = 64 * 1024;

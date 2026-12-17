@@ -91,6 +91,7 @@ impl LanguagePlugin for CppPlugin {
             class_stack: Vec::new(),
             bases: Vec::new(),
             extra_attrs: Vec::new(),
+            call_frames: Vec::new(),
         };
         w.walk(tree.root_node());
         let mut out = facts;
@@ -136,6 +137,7 @@ pub(super) fn extract_fragment(
         class_stack: scope[scope.len() - classes..].to_vec(),
         bases: vec![Vec::new(); classes],
         extra_attrs: Vec::new(),
+        call_frames: Vec::new(),
     };
     w.walk(tree.root_node());
     facts
@@ -160,6 +162,9 @@ struct CppWalker<'a> {
     /// Attributes for the next definition pushed: the invocation of the
     /// function-defining macro that names it.
     extra_attrs: Vec<String>,
+    /// The calls whose subtrees are being walked, outermost first (see
+    /// [`super::c_macro::arg_nesting`]).
+    call_frames: Vec<super::c_macro::ArgFrame>,
 }
 
 impl<'a> CppWalker<'a> {
@@ -359,7 +364,10 @@ impl<'a> CppWalker<'a> {
                     extra.into_facts(self.facts);
                     self.extract_inline_handlers(node, &context);
                 }
+                self.call_frames
+                    .push(super::c_macro::ArgFrame::of(node, self.source));
                 self.walk_children(node);
+                self.call_frames.pop();
                 return;
             }
             _ => {}
@@ -1253,12 +1261,11 @@ impl<'a> CppWalker<'a> {
         // a variable: a one-segment receiver carries no `::` of its own,
         // and this is what tells `boost::split` from `obj.split`.
         let path_receiver = func.kind() == "qualified_identifier" && !recv.is_empty();
-        if func.kind() == "identifier" {
-            let nesting = super::c_macro::arg_nesting(node, self.source);
+        if func.kind() == "identifier" && !self.call_frames.is_empty() {
+            let byte = node.start_byte() as u32;
+            let nesting = super::c_macro::arg_nesting(&self.call_frames, byte);
             if !nesting.is_empty() {
-                self.facts
-                    .c_macro_arg_nesting
-                    .push((node.start_byte() as u32, nesting));
+                self.facts.c_macro_arg_nesting.push((byte, nesting));
             }
         }
         self.facts.references.push(RefRecord {
