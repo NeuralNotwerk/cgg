@@ -9802,14 +9802,19 @@ fn try_resolve_ref(
             .filter_map(|m| by_qn.get(&(lang.to_string(), format!("{m}.{}", r.name))))
             .copied()
             .collect();
+        found.sort_unstable();
         found.dedup();
-        // Two modules under one alias both declaring the name: GHC
-        // reports the occurrence ambiguous, and so does cgg.
-        let [cid] = found.as_slice() else {
-            return None;
-        };
-        *module_certain = true;
-        return Some(vec![*cid]);
+        // Several modules under one alias declaring the name: a class
+        // method and an instance body (both recorded as functions), or a
+        // name GHC would call ambiguous. Each is a candidate, none certain.
+        match found.len() {
+            0 => return None,
+            1 => {
+                *module_certain = true;
+                return Some(found);
+            }
+            _ => return Some(found),
+        }
     }
     // WS34: F# `Mod.f` through the module path the file can see.
     if lang == "fsharp"

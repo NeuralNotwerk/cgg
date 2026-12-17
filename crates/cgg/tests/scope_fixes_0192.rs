@@ -152,15 +152,24 @@ fn a_haskell_alias_names_every_module_imported_under_it() {
     write(
         tmp.path(),
         "A.hs",
-        "module A where\nimport qualified B as U\nimport qualified C as U\nmain = U.f 1 >> U.g 2\n",
+        "module A where\nimport qualified B as U\nimport qualified C as U\nmain = U.f 1 >> U.g 2 >> U.h 3\n",
     );
-    write(tmp.path(), "B.hs", "module B where\nf x = x\n");
-    write(tmp.path(), "C.hs", "module C where\ng x = x\n");
+    write(tmp.path(), "B.hs", "module B where\nf x = x\nh x = x\n");
+    write(tmp.path(), "C.hs", "module C where\ng x = x\nh x = x\n");
     write(tmp.path(), "D.hs", "module D where\nf x = x\n");
     let e = edges(tmp.path(), &[]);
     assert_eq!(find(&e, "A.main", "B.f").len(), 1, "{e:?}");
     assert_eq!(find(&e, "A.main", "C.g").len(), 1, "{e:?}");
     assert!(find(&e, "A.main", "D.f").is_empty(), "{e:?}");
+    // Both modules under `U` declare `h`: each a candidate, neither
+    // certain.
+    for m in ["B.h", "C.h"] {
+        let got: Vec<&str> = find(&e, "A.main", m)
+            .iter()
+            .map(|e| e.confidence.as_str())
+            .collect();
+        assert_eq!(got, vec!["medium"], "{m}: {e:?}");
+    }
 }
 
 // `import X.T (k)` names its module `X.T` only: its last segment is no
