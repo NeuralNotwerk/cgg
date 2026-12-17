@@ -2863,6 +2863,60 @@ pub(crate) fn param_list(sig: &str) -> Option<&str> {
     param_list_span(sig).map(|(open, end)| &sig[open + 1..end])
 }
 
+/// The parameter types a signature declares, written without
+/// annotations, modifiers or names (`@QueryParam("q") final String q` is
+/// `String`; Kotlin/Scala/Swift/TS `q: String` is `String`), whitespace
+/// removed. Tells apart overloads of one parameter count.
+pub(crate) fn declared_param_types(sig: &str) -> Option<Vec<String>> {
+    let list = param_list(sig)?;
+    let mut out = Vec::new();
+    for p in split_top_level(list, |c| c == ',', false) {
+        let mut p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        // Annotations and attributes: `@Name`, `@Name(…)`, `[Attr(…)]`.
+        loop {
+            if let Some(rest) = p.strip_prefix('@') {
+                let name_end = rest
+                    .find(|c: char| {
+                        !(c.is_alphanumeric() || matches!(c, '_' | '.' | ':'))
+                    })
+                    .unwrap_or(rest.len());
+                let mut rest = rest[name_end..].trim_start();
+                if rest.starts_with('(') {
+                    let close = matching_paren(rest.as_bytes(), 0)?;
+                    rest = rest[close + 1..].trim_start();
+                }
+                p = rest;
+            } else if p.starts_with('[') {
+                let close = p.find(']')?;
+                p = p[close + 1..].trim_start();
+            } else {
+                break;
+            }
+        }
+        let p = p.split('=').next().unwrap_or(p).trim();
+        let ty = match p.split_once(':') {
+            Some((_, t)) if !p.contains("::") => t.trim().to_string(),
+            _ => {
+                let words: Vec<&str> = p
+                    .split_whitespace()
+                    .filter(|w| {
+                        !matches!(*w, "final" | "ref" | "out" | "in" | "params" | "this")
+                    })
+                    .collect();
+                match words.split_last() {
+                    Some((_, ty)) if !ty.is_empty() => ty.join(""),
+                    _ => words.join(""),
+                }
+            }
+        };
+        out.push(ty.chars().filter(|c| !c.is_whitespace()).collect());
+    }
+    Some(out)
+}
+
 /// How many parameters a signature declares, read off [`param_list`].
 pub(crate) fn declared_param_count(sig: &str) -> Option<usize> {
     let list = param_list(sig)?;
@@ -6987,6 +7041,23 @@ mod tests {
         // An unreadable list is `None`; a name with no type is not read.
         assert_eq!(texts("void f"), None);
         assert_eq!(texts("void f(value)"), None);
+    }
+
+    #[test]
+    fn declared_param_types_drop_annotations_modifiers_and_names() {
+        let t = |s: &str| super::declared_param_types(s).unwrap();
+        assert_eq!(
+            t(
+                r#"List<D> read(@QueryParam("q") @DefaultValue("") String q, final Map<String, Integer> m)"#
+            ),
+            vec!["String", "Map<String,Integer>"]
+        );
+        assert_eq!(
+            t("fun f(a: Int, b: List<String> = listOf())"),
+            vec!["Int", "List<String>"]
+        );
+        assert_eq!(t("void M([FromBody] Dto d, ref int n)"), vec!["Dto", "int"]);
+        assert_eq!(t("void none()"), Vec::<String>::new());
     }
 
     #[test]

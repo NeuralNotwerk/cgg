@@ -343,8 +343,8 @@ public interface IEngine {
     @POST @Path("/start") String start();
     @GET @Path("/{id}") String read(@PathParam("id") String id);
     @DELETE @Path("/{id}") void drop(@PathParam("id") String id);
-    @GET @Path("/list") String list(@QueryParam("q") String q);
-    @POST @Path("/list") String list(@QueryParam("q") String q, String body);
+    @GET @Path("/list") String list(@QueryParam("q") String q, @QueryParam("s") @DefaultValue("") String s);
+    @POST @Path("/list") String list(@QueryParam("q") String q, Boolean all);
 }
 "#,
     );
@@ -357,8 +357,8 @@ public class Engine implements IEngine {
     @Override public String start() { return ""; }
     @Override public String read(String id) { return id; }
     @Override public void drop(String id) { }
-    @Override public String list(String q) { return q; }
-    @Override public String list(String q, String body) { return q; }
+    @Override public String list(String q, String s) { return q; }
+    @Override public String list(String q, Boolean all) { return q; }
 }
 "#,
     );

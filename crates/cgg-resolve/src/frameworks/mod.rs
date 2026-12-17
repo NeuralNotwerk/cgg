@@ -5379,19 +5379,34 @@ fn redirect_abstract_entries(
             roots.push((label, e.target));
         }
         // Overrides are found by name, so an overload set sends each
-        // declaration's entry to every overload: keep the overrides that
-        // take as many parameters as the declaration, when any does.
+        // declaration's entry to every overload: keep the overrides with
+        // the declaration's parameter types, else its parameter count,
+        // when any has them.
         let count = |id: &CallableId| {
             graph
                 .callables
                 .get(id)
                 .and_then(|n| crate::type_hints::declared_param_count(&n.signature_hint))
         };
+        let types = |id: &CallableId| {
+            graph
+                .callables
+                .get(id)
+                .and_then(|n| crate::type_hints::declared_param_types(&n.signature_hint))
+        };
         let want = count(&e.target);
-        let same: Vec<&CallableId> = list
+        let want_types = types(&e.target);
+        let typed: Vec<&CallableId> = list
             .iter()
-            .filter(|d| want.is_some() && count(d) == want)
+            .filter(|d| want_types.is_some() && types(d) == want_types)
             .collect();
+        let same: Vec<&CallableId> = if typed.is_empty() {
+            list.iter()
+                .filter(|d| want.is_some() && count(d) == want)
+                .collect()
+        } else {
+            typed
+        };
         let list: Vec<&CallableId> = if same.is_empty() {
             list.iter().collect()
         } else {

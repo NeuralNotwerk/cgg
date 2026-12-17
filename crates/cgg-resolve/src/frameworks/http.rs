@@ -35,7 +35,7 @@ use cgg_core::frameworks::{FrameworkEntry, TrustKind};
 use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 
-use crate::type_hints::declared_param_count;
+use crate::type_hints::declared_param_types;
 use cgg_lang::angularjs::field;
 use cgg_lang::channels::CALL_KIND;
 use cgg_lang::http::{
@@ -99,8 +99,9 @@ fn owner_last(qn: &str) -> &str {
 }
 
 /// The HTTP methods written on declarations, by qualified name and
-/// parameter count (overloads of one name serve different methods).
-type DeclaredMethods<'a> = BTreeMap<(&'a str, Option<usize>), BTreeSet<&'static str>>;
+/// parameter types (overloads of one name serve different methods).
+type DeclaredMethods<'a> =
+    BTreeMap<(&'a str, Option<Vec<String>>), BTreeSet<&'static str>>;
 
 /// The declaration an entry was moved from onto an in-tree
 /// implementation: its evidence ends "(on `Iface.m`)".
@@ -226,11 +227,11 @@ fn served_routes(
                 .or_else(|| {
                     // The HTTP method annotation stays on the
                     // declaration the entry moved from.
-                    let arity = graph
+                    let types = graph
                         .callables
                         .get(&e.target)
-                        .and_then(|n| declared_param_count(&n.signature_hint));
-                    let set = declared_by_name.get(&(moved_from(&e.evidence)?, arity))?;
+                        .and_then(|n| declared_param_types(&n.signature_hint));
+                    let set = declared_by_name.get(&(moved_from(&e.evidence)?, types))?;
                     (set.len() == 1).then(|| *set.iter().next().expect("one method"))
                 });
         }
@@ -367,7 +368,7 @@ pub fn edges(
             declared_by_name
                 .entry((
                     n.qualified_name.as_str(),
-                    declared_param_count(&n.signature_hint),
+                    declared_param_types(&n.signature_hint),
                 ))
                 .or_default()
                 .insert(m);
