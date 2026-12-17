@@ -53,6 +53,7 @@ impl LanguagePlugin for RubyPlugin {
             scope: Vec::new(),
             bases: Vec::new(),
             locals: vec![HashSet::new()],
+            loose_self: false,
         };
         w.walk(tree.root_node());
         if ctx.deadcode_signals {
@@ -79,6 +80,10 @@ struct RubyWalker<'a> {
     /// otherwise; the grammar does not, so the walker does. `def`, `class`
     /// and `module` open a fresh scope; a block sees its enclosing one.
     locals: Vec<HashSet<String>>,
+    /// Whether `self` here may be an object the source does not show: in
+    /// a block, or in a class or module reopened by a qualified name with
+    /// no superclass written (see `RefRecord::loose_self`).
+    loose_self: bool,
 }
 
 impl<'a> RubyWalker<'a> {
@@ -154,6 +159,7 @@ impl<'a> RubyWalker<'a> {
             return;
         }
         self.facts.references.push(RefRecord {
+            loose_self: self.loose_self,
             property_read: false,
             name: name.to_string(),
             site_line: (node.start_position().row as u32) + 1,
@@ -199,6 +205,11 @@ impl<'a> RubyWalker<'a> {
                         line: (node.start_position().row as u32) + 1,
                     });
                 }
+                // `class << self` keeps its class's reading.
+                let outer_loose = self.loose_self;
+                if node.kind() == "class" {
+                    self.loose_self = name.contains("::") && bases.is_empty();
+                }
                 self.bases.push(bases);
                 self.in_scope(false, None, |w| {
                     if !name.is_empty() {
@@ -210,6 +221,7 @@ impl<'a> RubyWalker<'a> {
                     }
                 });
                 self.bases.pop();
+                self.loose_self = outer_loose;
                 return;
             }
             "module" => {
@@ -217,6 +229,8 @@ impl<'a> RubyWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                let outer_loose = self.loose_self;
+                self.loose_self = name.contains("::");
                 self.in_scope(false, None, |w| {
                     if !name.is_empty() {
                         w.scope.push(name);
@@ -226,6 +240,7 @@ impl<'a> RubyWalker<'a> {
                         w.walk_children(node);
                     }
                 });
+                self.loose_self = outer_loose;
                 return;
             }
             "method" | "singleton_method" => {
@@ -241,7 +256,10 @@ impl<'a> RubyWalker<'a> {
             }
             "block" | "do_block" | "lambda" => {
                 let params = node.child_by_field_name("parameters");
+                let outer_loose = self.loose_self;
+                self.loose_self = true;
                 self.in_scope(true, params, |w| w.walk_children(node));
+                self.loose_self = outer_loose;
                 return;
             }
             "assignment" | "operator_assignment" => {
@@ -384,6 +402,7 @@ impl<'a> RubyWalker<'a> {
             return;
         };
         self.facts.references.push(RefRecord {
+            loose_self: self.loose_self,
             property_read: false,
             name,
             receiver_hint: "super".to_string(),
@@ -457,6 +476,7 @@ impl<'a> RubyWalker<'a> {
         // class and its ancestors.
         if let Some(ty) = crate::receiver::constructed_type("ruby", node, self.source) {
             self.facts.references.push(RefRecord {
+                loose_self: self.loose_self,
                 property_read: false,
                 name: "initialize".to_string(),
                 receiver_hint: ty,
@@ -470,6 +490,7 @@ impl<'a> RubyWalker<'a> {
             self.record_method_naming(node, &method, &recv, typed_receiver);
         }
         self.facts.references.push(RefRecord {
+            loose_self: self.loose_self,
             property_read: false,
             name: method,
             receiver_hint: recv,
@@ -554,6 +575,7 @@ impl<'a> RubyWalker<'a> {
             return;
         }
         self.facts.references.push(RefRecord {
+            loose_self: self.loose_self,
             property_read: false,
             name,
             receiver_hint: recv,
@@ -603,6 +625,7 @@ impl<'a> RubyWalker<'a> {
                 ..Default::default()
             });
             self.facts.references.push(RefRecord {
+                loose_self: self.loose_self,
                 property_read: false,
                 arg_labels: Vec::new(),
                 arg_type: None,

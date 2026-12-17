@@ -200,6 +200,7 @@ impl<'a> ScalaWalker<'a> {
                         kind: node.kind().trim_end_matches("_definition").to_string(),
                         bases: class_bases.clone(),
                         package: self.package.clone(),
+                        self_types: self_type_names(node, self.source),
                         ..Default::default()
                     });
                 }
@@ -763,6 +764,53 @@ fn paren_less_position(node: Node) -> bool {
         "assignment_expression" => is("right"),
         _ => false,
     }
+}
+
+/// The types a template's self-type names (`self: Other with Log[T] =>`
+/// gives `Other` and `Log`), as written, without type arguments.
+fn self_type_names(def: Node, src: &[u8]) -> Vec<String> {
+    fn collect(n: Node, src: &[u8], out: &mut Vec<String>) {
+        match n.kind() {
+            "type_identifier" | "stable_type_identifier" => {
+                if let Ok(t) = n.utf8_text(src)
+                    && !out.iter().any(|o| o == t)
+                {
+                    out.push(t.to_string());
+                }
+            }
+            "generic_type" => {
+                if let Some(t) = n.child_by_field_name("type") {
+                    collect(t, src, out);
+                }
+            }
+            "compound_type" | "annotated_type" | "infix_type" => {
+                let mut c = n.walk();
+                for ch in n.named_children(&mut c) {
+                    if ch.kind() != "type_arguments" && ch.kind() != "refinement" {
+                        collect(ch, src, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let Some(body) = def.child_by_field_name("body") else {
+        return out;
+    };
+    let mut c = body.walk();
+    for st in body
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "self_type")
+    {
+        let mut c2 = st.walk();
+        // The self reference's name (`self`, `_`) is an identifier, which
+        // `collect` passes over.
+        for t in st.named_children(&mut c2) {
+            collect(t, src, &mut out);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

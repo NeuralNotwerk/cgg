@@ -53,6 +53,16 @@ fn chunk_bindings(root: Node, source: &[u8], facts: &mut FileFacts) {
     for stmt in root.named_children(&mut c) {
         match stmt.kind() {
             "return_statement" => {
+                // `return f`: the module is that function (key "").
+                let mut rc = stmt.walk();
+                if let Some(first) = stmt
+                    .named_children(&mut rc)
+                    .find(|n| n.kind() == "expression_list")
+                    .and_then(|l| l.named_child(0))
+                    .filter(|n| n.kind() == "identifier")
+                {
+                    facts.module_returns.push((String::new(), text(first)));
+                }
                 let mut rc = stmt.walk();
                 let tables = stmt
                     .named_children(&mut rc)

@@ -547,6 +547,15 @@ pub struct RefRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub implicit_receiver: bool,
 
+    /// Set on a bare call whose `self` the source may not show: inside a
+    /// Ruby block (which `instance_exec` / `instance_eval` can run against
+    /// another object), or in a class reopened by a qualified name with no
+    /// superclass written (`class Lib::Name`, whose ancestors are the
+    /// library's). A member of another type of the file is then kept as a
+    /// guess when the calling scope reaches none of the name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loose_self: bool,
+
     /// The start byte of a same-file definition the call cannot be to:
     /// the non-recursive binding it sits in (OCaml `let f x = f (x + 1)`
     /// without `rec` calls an earlier `f`, never itself).
@@ -902,7 +911,8 @@ pub struct FileFacts {
     /// The table a module file returns, as `(key, local)` for each field
     /// naming a file-level function (Lua `return { check = check_phase }`):
     /// a caller's `m.check()` through a `require` of the file runs
-    /// `check_phase`.
+    /// `check_phase`. An empty key is the module itself, a function the
+    /// file returns by name (`return f`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_returns: Vec<(String, String)>,
     /// Lua: the dotted paths under a host global
@@ -1234,6 +1244,11 @@ pub struct TypeSpan {
     /// is another name for a function.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decls: Vec<(String, String)>,
+    /// The types its self-type names (Scala `self: Other with Log =>`):
+    /// their members are in scope by bare name in its body, though they
+    /// are not its supertypes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub self_types: Vec<String>,
 }
 
 /// A name bound to a value over `start_byte..end_byte` (see
