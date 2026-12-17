@@ -2285,10 +2285,12 @@ const OWN_RECEIVERS: &[&str] = &[
 
 /// Languages whose bare call reaches the calling class's own members
 /// first (an implicit `this`): a bare `get("/x", h)` in a class declaring
-/// `get` is that class's call.
-const BARE_CALL_REACHES_MEMBERS: &[&str] = &[
-    "java", "csharp", "kotlin", "scala", "ruby", "swift", "dart", "cpp", "groovy",
-];
+/// `get` is that class's call. Not Kotlin, Groovy or Ruby, where a block
+/// can rebind the receiver of its bare calls (a lambda with receiver,
+/// a closure delegate, `instance_eval`): Ktor's `route("x") { handle {…} }`
+/// in a class declaring `handle` still calls `Route.handle`.
+const BARE_CALL_REACHES_MEMBERS: &[&str] =
+    &["java", "csharp", "scala", "swift", "dart", "cpp"];
 
 /// Whether a registrar call written as `context` is made on the calling
 /// object itself: through `self`/`this`/… or, in a language whose bare
@@ -4489,25 +4491,55 @@ fn match_registrars(
                 // A lone string is the call's route (`$this->get('name')`),
                 // not its handler, where handlers are always qualified.
                 let qualified = rules::string_targets_qualified(&rule.id, &rule.language);
-                if qualified && r.name == r.route {
-                    continue;
-                }
-                let decoded =
-                    decode_string_target(&r.name, &rule.language).filter(|(owner, _)| {
-                        if qualified {
-                            return owner.is_some() && !r.name.contains('.');
-                        }
-                        // `module.function` only for rules naming handlers so.
-                        owner.is_none()
-                            || r.name.contains(['#', '@', ':'])
-                            || rules::string_targets_dotted(&rule.id, &rule.language)
-                    });
-                match decoded {
-                    Some((owner, method)) => (
-                        index.by_owner_method(owner.as_deref(), &method, f.file),
-                        EntryShape::StringTarget,
-                    ),
-                    None => continue,
+                // Rails: `root "home#index"` names its target in its only
+                // string, and `get 'recovery'` in a `resource` block an
+                // action of that resource's controller.
+                if qualified
+                    && rule.language == "ruby"
+                    && !r.name.contains(['#', '/', '.', ':'])
+                {
+                    if r.name.is_empty()
+                        || !r
+                            .name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        || !matches!(r.slot.as_str(), "" | "to" | "action")
+                        || eq_any_ci(
+                            rules::container_verbs(&rule.id, &rule.language),
+                            verb,
+                        )
+                    {
+                        continue;
+                    }
+                    match index.controller_action(&r.name) {
+                        Some(id) => (Some(id), EntryShape::StringTarget),
+                        None => continue,
+                    }
+                } else {
+                    if qualified
+                        && r.name == r.route
+                        && !(rule.language == "ruby" && r.name.contains('#'))
+                    {
+                        continue;
+                    }
+                    let decoded = decode_string_target(&r.name, &rule.language).filter(
+                        |(owner, _)| {
+                            if qualified {
+                                return owner.is_some() && !r.name.contains('.');
+                            }
+                            // `module.function` only for rules naming handlers so.
+                            owner.is_none()
+                                || r.name.contains(['#', '@', ':'])
+                                || rules::string_targets_dotted(&rule.id, &rule.language)
+                        },
+                    );
+                    match decoded {
+                        Some((owner, method)) => (
+                            index.by_owner_method(owner.as_deref(), &method, f.file),
+                            EntryShape::StringTarget,
+                        ),
+                        None => continue,
+                    }
                 }
             };
             // A registrar reference that names nothing cgg can see is
@@ -5198,6 +5230,25 @@ impl NameIndex {
         match ids.as_slice() {
             [one] => vec![*one],
             _ => Vec::new(),
+        }
+    }
+
+    /// The one controller action of this name: Rails' `get 'recovery'`
+    /// inside a `resource` block names an action of the controller the
+    /// block routes to, which only a unique `…Controller` method settles.
+    fn controller_action(&self, method: &str) -> Option<CallableId> {
+        let ids: Vec<CallableId> = self
+            .owners_by_method
+            .get(method)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.ends_with("Controller"))
+            .filter_map(|o| self.by_owner_method.get(&(o.clone(), method.to_string())))
+            .flat_map(|ids| ids.iter().copied())
+            .collect();
+        match ids.as_slice() {
+            [id] => Some(*id),
+            _ => None,
         }
     }
 

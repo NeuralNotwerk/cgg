@@ -232,3 +232,47 @@ fn rails_hash_rocket_route_names_its_action() {
     );
     assert!(has(&v, "get(\"/top\") -> HomeController::top"), "{v:#?}");
 }
+
+#[test]
+fn rails_lone_action_strings_bind_a_unique_controller_action() {
+    let d = TempDir::new().unwrap();
+    write(d.path(), "config/application.rb", "require \"rails/all\"\n");
+    write(
+        d.path(),
+        "config/routes.rb",
+        "Rails.application.routes.draw do\n  root \"home#index\"\n  scope 'report' do\n  end\n  resource :mfa do\n    get 'recovery'\n    get 'reset', as: 'report'\n  end\nend\n",
+    );
+    write(
+        d.path(),
+        "app/controllers/home_controller.rb",
+        "class HomeController < ApplicationController\n  def index\n  end\nend\n",
+    );
+    write(
+        d.path(),
+        "app/controllers/mfas_controller.rb",
+        "class MfasController < ApplicationController\n  def recovery\n  end\n  private\n  def report\n  end\nend\n",
+    );
+    let v = entries(d.path());
+    assert!(
+        has(&v, "root(\"home#index\") -> HomeController::index"),
+        "{v:#?}"
+    );
+    assert!(
+        has(&v, "get(\"recovery\") -> MfasController::recovery"),
+        "{v:#?}"
+    );
+    assert!(!has(&v, "scope("), "{v:#?}");
+    assert!(!has(&v, "-> MfasController::report"), "{v:#?}");
+}
+
+#[test]
+fn a_receiver_lambdas_bare_verb_is_not_the_classs_own_member() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "Server.kt",
+        "import io.ktor.server.routing.*\nimport io.ktor.server.application.*\n\nclass Server {\n  fun handle(x: Int): Int = x\n  fun start(app: Application) {\n    app.routing {\n      route(\"{...}\") {\n        handle {\n          call.respond(404)\n        }\n      }\n    }\n  }\n}\n",
+    );
+    let v = entries(d.path());
+    assert!(v.iter().any(|e| e.contains("ktor")), "{v:#?}");
+}
