@@ -481,8 +481,9 @@ impl Detection {
             }
             // A JVM file sees its own package's types without importing
             // them: a class in `org.springframework.batch.core` names
-            // `JobParametersValidator` bare.
-            if matches!(f.language.as_str(), "java" | "kotlin") {
+            // `JobParametersValidator` bare. A C# file sees the types of
+            // its namespace and the namespaces enclosing it the same way.
+            if matches!(f.language.as_str(), "java" | "kotlin" | "csharp") {
                 for pkg in &f.packages {
                     for key in prefix_keys(pkg.trim()) {
                         if let Some(ids) = prefix_index.get(&(f.language.as_str(), key)) {
@@ -7751,6 +7752,36 @@ mod tests {
             rooted(&out),
             vec!["org.acme.batch.core.RunIdIncrementer.getNext"]
         );
+
+        // A C# file sees the types of its namespace and the namespaces
+        // enclosing it, so a private `[ContractMethod]` member of a class
+        // in `Acme.Contracts.Native` carries the rule's evidence; a file
+        // in an unrelated namespace does not.
+        for (ns, expect) in [("Acme.Contracts.Native", true), ("Other.Native", false)] {
+            let mut m = node(
+                0,
+                "Acme.Contracts.Native.Ledger.GetBlock",
+                "GetBlock",
+                "csharp",
+            );
+            m.start_byte = 100;
+            m.attributes = vec!["ContractMethod".into()];
+            let g = graph_with(vec![m]);
+            let mut f =
+                FileFacts::new(FileId::new(0), PathBuf::from("Ledger.cs"), "csharp");
+            f.packages = vec![ns.into()];
+            f.definitions.push(DefRecord {
+                simple_name: "GetBlock".into(),
+                qualified_name: "Acme.Contracts.Native.Ledger.GetBlock".into(),
+                start_byte: 100,
+                attributes: vec!["ContractMethod".into()],
+                ..Default::default()
+            });
+            let mut rule = user_rule("mycontracts", "csharp", "Acme.Contracts");
+            rule.attributes = vec!["ContractMethod".into()];
+            let out = detect(&g, &[f], &[rule]);
+            assert_eq!(!rooted(&out).is_empty(), expect, "{ns}: {:?}", rooted(&out));
+        }
     }
 
     // Detection asks the tree first: an import of the project's own
