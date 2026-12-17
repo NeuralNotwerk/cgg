@@ -5314,7 +5314,10 @@ fn match_registrars(
                     } else {
                         crate::value_refs::value_shadowed(f, locals, r)
                     };
-                    if shadowed {
+                    // Except a local set from a call of the function a
+                    // same-named nested definition sits in: that local is
+                    // the definition (WS33).
+                    if shadowed && !initializer_returns_nested(f, locals, r) {
                         None
                     } else {
                         index.by_simple_at(graph, &r.name, f.file, r.site_byte)
