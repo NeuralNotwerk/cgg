@@ -454,4 +454,20 @@ fn an_import_of_the_callee_module_or_file_still_vouches() {
         get(&ts, "run", "helper").is_none_or(|s| !s.contains("high")),
         "{ts:?}"
     );
+    // A relative import of a directory's index whose default export is
+    // the wrapped function.
+    let rel = confs(&[
+        (
+            "ui/filters/index.ts",
+            "function wrap(f: any) { return f; }\nfunction Filters() { return 1; }\nexport default wrap(Filters);\n",
+        ),
+        (
+            "ui/filters/index.test.ts",
+            "import Filters from \"./index\";\nexport function check() { Filters(); }\n",
+        ),
+    ]);
+    assert!(
+        get(&rel, "check", "Filters").is_some_and(|s| s.contains("high")),
+        "{rel:?}"
+    );
 }

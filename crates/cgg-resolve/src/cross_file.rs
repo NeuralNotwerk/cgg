@@ -4268,6 +4268,7 @@ pub fn resolve(
                                                     &r.name,
                                                     caller_qn,
                                                     &rust_path_heads,
+                                                    &facts.file,
                                                 )
                                             },
                                         )
@@ -4317,6 +4318,7 @@ pub fn resolve(
                                             &r.name,
                                             caller_qn,
                                             &rust_path_heads,
+                                            &facts.file,
                                         )
                                     }))
                                 || !r.receiver_hint.is_empty()
@@ -7316,6 +7318,7 @@ fn import_vouches(
     name: &str,
     caller_qn: Option<&str>,
     rust_heads: &RustPathVocab,
+    caller_file: &cgg_core::FileId,
 ) -> bool {
     if import_names_callee(paths, name, &callee.qualified_name) {
         return true;
@@ -7416,6 +7419,34 @@ fn import_vouches(
                     .collect();
                 if m.last().is_some_and(|l| l == "index") {
                     m.pop();
+                }
+                // A relative import names one file: the one below the
+                // importer's directory (`import f from "./index"`).
+                if module == "."
+                    || module == ".."
+                    || module.starts_with("./")
+                    || module.starts_with("../")
+                {
+                    let Some(from) = graph.files.get(caller_file) else {
+                        return false;
+                    };
+                    let from = from.path_in_tree();
+                    let mut dir: Vec<&str> = from.split('/').collect();
+                    dir.pop();
+                    for seg in module.split('/') {
+                        match seg {
+                            "" | "." => {}
+                            ".." => {
+                                dir.pop();
+                            }
+                            s => dir.push(s),
+                        }
+                    }
+                    let mut want: Vec<String> = dir.into_iter().map(strip_ext).collect();
+                    if want.last().is_some_and(|l| l == "index") {
+                        want.pop();
+                    }
+                    return want == f;
                 }
                 !m.is_empty() && f.len() >= m.len() && f[f.len() - m.len()..] == m[..]
             })
