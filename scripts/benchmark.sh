@@ -377,9 +377,9 @@ APPS=(
     # manifest sync measure all of them. Claims are measured, not hand-written
     # (scripts/sync-app-manifest.py).
     "app-carvera-firmware-cpp|https://github.com/Carvera-Community/Carvera_Community_Firmware.git|py-signal,py-threading,~py-argparse"
-    "app-itunesweb-padrino|https://github.com/sshaw/itunes_store_transporter_web.git|sinatra,~sidekiq"
+    "app-itunesweb-padrino|https://github.com/sshaw/itunes_store_transporter_web.git|sinatra,~activejob"
     "app-katrain-kivy|https://github.com/sanderland/katrain.git|kivy,py-signal,py-threading,~py-unittest"
-    "app-lobsters-puma|https://github.com/lobsters/lobsters.git|rails,rails-callbacks,sidekiq,~actioncable"
+    "app-lobsters-puma|https://github.com/lobsters/lobsters.git|activejob,rails,rails-callbacks,~actioncable"
     "app-mimic-kivy|https://github.com/ISS-Mimic/Mimic.git|kivy,py-signal,py-threading,~py-argparse"
     "app-mtgnode-sails|https://github.com/Yomguithereal/mtgnode.git|"
     "app-networkingdsc-dsc|https://github.com/dsccommunity/NetworkingDsc.git|powershell-dsc"
@@ -598,8 +598,8 @@ APPS=(
     "app-snkrx-love2d|https://github.com/a327ex/SNKRX.git|love2d"
     "app-yq-shunit2|https://github.com/mikefarah/yq.git|go-encoding,go-testing,shunit2,~cobra,~go-runtime"
     # 0.14.0: applications for the Ruby and PHP rules (2026-11-25).
-    "app-rubygems-rails|https://github.com/rubygems/rubygems.org.git|active-model-validators,ar-migration,minitest,pundit,rails,rails-callbacks,sidekiq,view-component"
-    "app-chaskiq-graphql|https://github.com/chaskiq/chaskiq.git|actioncable,active-model-validators,ar-migration,graphql-ruby,js-test-globals,pundit,rails,rails-callbacks,react,sidekiq"
+    "app-rubygems-rails|https://github.com/rubygems/rubygems.org.git|active-model-validators,activejob,ar-migration,minitest,pundit,rails,rails-callbacks,view-component"
+    "app-chaskiq-graphql|https://github.com/chaskiq/chaskiq.git|actioncable,active-model-validators,activejob,ar-migration,graphql-ruby,js-test-globals,pundit,rails,rails-callbacks,react"
     "app-kamal-thor|https://github.com/basecamp/kamal.git|minitest,thor"
     "app-casa-pundit|https://github.com/rubyforgood/casa.git|active-model-validators,ar-migration,jest,pundit,rails,rails-callbacks,view-component"
     "app-coolify-livewire|https://github.com/coollabsio/coolify.git|laravel,laravel-lifecycle,livewire,node-test,pest,phpunit,playwright"
@@ -607,8 +607,8 @@ APPS=(
     "app-cospend-nextcloud|https://github.com/julien-nc/cospend-nc.git|nextcloud,nextcloud-lifecycle,phpunit"
     "app-partdb-apiplatform|https://github.com/Part-DB/Part-DB-server.git|api-platform,doctrine-lifecycle,phpunit,symfony"
     # 0.14.0 phase C: Ruby and PHP AI tool frameworks (2026-11-25).
-    "app-rubyevents-rubyllm|https://github.com/rubyevents/rubyevents.git|ar-migration,minitest,rails,rails-callbacks,ruby-llm,sidekiq,thor,view-component,~actioncable,~active-model-validators,~puma"
-    "app-canine-mcpruby|https://github.com/CanineHQ/canine.git|actioncable,ar-migration,mcp-ruby,pundit,py-argparse,py-threading,py-unittest,rails,rails-callbacks,sidekiq,view-component,~active-model-validators,~puma,~py-context-manager,~py-signal,~rspec"
+    "app-rubyevents-rubyllm|https://github.com/rubyevents/rubyevents.git|activejob,ar-migration,minitest,rails,rails-callbacks,ruby-llm,thor,view-component,~actioncable,~active-model-validators,~puma"
+    "app-canine-mcpruby|https://github.com/CanineHQ/canine.git|actioncable,activejob,ar-migration,mcp-ruby,pundit,py-argparse,py-threading,py-unittest,rails,rails-callbacks,view-component,~active-model-validators,~puma,~py-context-manager,~py-signal,~rspec"
     "app-relaticle-laravelmcp|https://github.com/relaticle/relaticle.git|filament,laravel,laravel-ai,laravel-ai-agent,laravel-lifecycle,laravel-mcp,livewire,pest,phpunit,~bash-dispatch,~js-test-globals,~laravel-events,~py-argparse,~symfony"
     "app-agentfleet-prism|https://github.com/escapeboy/agent-fleet-o.git|express,laravel,laravel-ai,laravel-ai-agent,laravel-lifecycle,laravel-mcp,livewire,phpunit,prism-php,py-signal,~go-runtime,~js-test-globals,~laravel-events,~py-argparse,~py-threading,~symfony"
     "app-solidinvoice-mcpphp|https://github.com/SolidInvoice/SolidInvoice.git|api-platform,doctrine-lifecycle,go-testing,laravel,makepkg,mcp-php,phpunit,symfony,symfony-messenger,~cobra,~go-encoding,~go-runtime,~react,~react-hooks,~symfony-ai"
@@ -619,7 +619,7 @@ APPS=(
     "app-hackage-hedgehog|https://github.com/haskell/hackage-server.git|hedgehog,quickcheck,tasty,~c-runtime,~haskell-main,~nix"
     "app-predimarkt-ihp|https://github.com/avitkauskas/predimarkt.git|ihp,~hspec,~nix,~quickcheck,~wai"
     "app-qubesfirewall-mirage|https://github.com/mirage/qubes-mirage-firewall.git|mirage,~alcotest,~cmdliner"
-    "app-frankencoin-chainlink|https://github.com/Frankencoin-ZCHF/Frankencoin.git|chainlink,js-test-globals,solidity-public"
+    "app-frankencoin-chainlink|https://github.com/Frankencoin-ZCHF/Frankencoin.git|chainlink,foundry,js-test-globals,solidity-public"
     # 0.14.0: a real Python Lambda application (AWS Solutions). Powertools
     # itself declares `aws_lambda_powertools` in-tree, so it no longer detects
     # aws-lambda; this app carries that claim.

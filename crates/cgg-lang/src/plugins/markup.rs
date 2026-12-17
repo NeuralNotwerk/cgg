@@ -92,7 +92,8 @@ pub(crate) fn read(
         }
         for (attr, value) in pairs(line) {
             let value = if kind == "razor" {
-                value.strip_prefix('@').unwrap_or(value)
+                let v = value.strip_prefix('@').unwrap_or(value);
+                razor_lambda_target(v).unwrap_or(v)
             } else {
                 value
             };
@@ -127,6 +128,18 @@ pub(crate) fn read(
         }
     }
     out
+}
+
+/// A Blazor handler written as a lambda that calls one method of the
+/// component: `() => Save(x)`, `e => Pick(e)`, `async () => await Load()`.
+/// The method it calls, when the body is that one call.
+fn razor_lambda_target(value: &str) -> Option<&str> {
+    let (_, body) = value.split_once("=>")?;
+    let body = body.trim();
+    let body = body.strip_prefix("await ").map_or(body, str::trim_start);
+    let open = body.find('(')?;
+    let name = body[..open].trim();
+    (is_identifier(name) && body.trim_end().ends_with(')')).then_some(name)
 }
 
 /// `(object sender, RoutedEventArgs e)`: two parameters, the second an
@@ -234,6 +247,19 @@ mod tests {
             .map(|b| (b.event.as_str(), b.handler.as_str()))
             .collect();
         assert_eq!(got, vec![("@onclick", "Inc"), ("OnRowClick", "Pick")]);
+    }
+
+    #[test]
+    fn razor_lambdas_bind_the_method_they_call() {
+        assert_eq!(super::razor_lambda_target("() => Save(x)"), Some("Save"));
+        assert_eq!(
+            super::razor_lambda_target("async () => await Load()"),
+            Some("Load")
+        );
+        assert_eq!(super::razor_lambda_target("e => Pick(e)"), Some("Pick"));
+        assert_eq!(super::razor_lambda_target("() => x.Save()"), None);
+        assert_eq!(super::razor_lambda_target("() => count++"), None);
+        assert_eq!(super::razor_lambda_target("Save"), None);
     }
 
     #[test]

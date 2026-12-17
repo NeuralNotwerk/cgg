@@ -283,7 +283,7 @@ const CASES: &[Case] = &[
         name: "temporal/java",
         files: &[(
             "Flow.java",
-            "package demo;\nimport io.temporal.workflow.WorkflowInterface;\nimport io.temporal.workflow.WorkflowMethod;\nimport io.temporal.workflow.SignalMethod;\n@WorkflowInterface\npublic interface Flow {\n  @WorkflowMethod String run(String in);\n  @SignalMethod void cancel();\n}\n",
+            "package demo;\nimport io.temporal.workflow.WorkflowInterface;\nimport io.temporal.workflow.WorkflowMethod;\nimport io.temporal.workflow.SignalMethod;\n@WorkflowInterface\npublic interface Flow {\n  @WorkflowMethod String run(String in);\n  @SignalMethod void cancel();\n}\nclass FlowImpl implements Flow {\n  public String run(String in) { return in; }\n  public void cancel() {}\n}\n",
         )],
         coverage: "temporal (queue, 2 entries)",
         node: "queue::temporal::",
@@ -292,7 +292,7 @@ const CASES: &[Case] = &[
         name: "temporal/kotlin",
         files: &[(
             "Acts.kt",
-            "package demo\nimport io.temporal.activity.ActivityInterface\nimport io.temporal.activity.ActivityMethod\n@ActivityInterface\ninterface Acts {\n  @ActivityMethod fun fetch(id: String): String\n}\n",
+            "package demo\nimport io.temporal.activity.ActivityInterface\nimport io.temporal.activity.ActivityMethod\n@ActivityInterface\ninterface Acts {\n  @ActivityMethod fun fetch(id: String): String\n}\nclass ActsImpl : Acts {\n  override fun fetch(id: String): String = id\n}\n",
         )],
         coverage: "temporal (queue, 1 entry)",
         node: "queue::temporal::",
@@ -604,7 +604,8 @@ const CASES: &[Case] = &[
             "package demo;\nimport dev.langchain4j.agentic.Agent;\npublic interface Writer {\n  @Agent(\"Writes a story\")\n  String write(String topic);\n}\n",
         )],
         coverage: "langchain4j-agentic (lifecycle, 1 entry)",
-        node: "lifecycle::langchain4j-agentic::",
+        // The framework writes the body: a root mark, no entry node.
+        node: "",
     },
     Case {
         name: "langchain4j-agentic/kotlin",
@@ -613,7 +614,8 @@ const CASES: &[Case] = &[
             "package demo\nimport dev.langchain4j.agentic.Agent\ninterface Writer {\n  @Agent(\"Writes a story\")\n  fun write(topic: String): String\n}\n",
         )],
         coverage: "langchain4j-agentic (lifecycle, 1 entry)",
-        node: "lifecycle::langchain4j-agentic::",
+        // The framework writes the body: a root mark, no entry node.
+        node: "",
     },
     Case {
         name: "langchain4j-hooks/java",
@@ -814,13 +816,14 @@ fn a_named_fallback_is_no_longer_dead() {
         "Svc.java",
         "package demo;\nimport io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;\npublic class Svc {\n  @CircuitBreaker(name = \"backend\", fallbackMethod = \"fallback\")\n  public String call() { return \"x\"; }\n  private String fallback(Throwable t) { return \"y\"; }\n  private String unused() { return \"z\"; }\n}\n",
     );
-    // `call` is public API (an untyped root in a library), `unused` is the
-    // one real finding.
+    // `fallback` is the named fallback. `call` has no caller in the tree
+    // and, in a class with no base, is no `Callable`: it and `unused` are
+    // the findings.
     let (_, err) = run(
         tmp.path(),
         &["--dead-code", "--dead-code-confidence", "low"],
     );
-    assert_eq!(dead_count(tmp.path()), 1, "{err}");
+    assert_eq!(dead_count(tmp.path()), 2, "{err}");
 }
 
 /// A Mixin injector is private and never called from source: before the

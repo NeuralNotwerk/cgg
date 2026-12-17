@@ -34,6 +34,8 @@ use cgg_core::frameworks::rules::{CHANNEL_SERVERS, HTTP_ROUTE_VERBS};
 use cgg_core::frameworks::{FrameworkEntry, TrustKind};
 use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
+
+use crate::type_hints::declared_param_types;
 use cgg_lang::angularjs::field;
 use cgg_lang::channels::CALL_KIND;
 use cgg_lang::http::{
@@ -96,6 +98,27 @@ fn owner_last(qn: &str) -> &str {
     segs.next().unwrap_or("")
 }
 
+/// The HTTP methods written on declarations, by qualified name and
+/// parameter types (overloads of one name serve different methods).
+type DeclaredMethods<'a> =
+    BTreeMap<(&'a str, Option<Vec<String>>), BTreeSet<&'static str>>;
+
+/// The declaration an entry was moved from onto an in-tree
+/// implementation: its evidence ends "(on `Iface.m`)".
+fn moved_from(evidence: &str) -> Option<&str> {
+    Some(evidence.strip_suffix("`)")?.rsplit_once("(on `")?.1)
+}
+
+/// The class prefix of the declaration an entry was moved from, when
+/// every class of that name agrees.
+fn declared_prefix<'a>(
+    evidence: &str,
+    class_prefixes: &BTreeMap<&str, BTreeSet<&'a str>>,
+) -> Option<&'a str> {
+    let set = class_prefixes.get(owner_last(moved_from(evidence)?))?;
+    (set.len() == 1).then(|| *set.iter().next().expect("one prefix"))
+}
+
 fn join(prefix: &str, path: &str) -> String {
     let p = prefix.trim_end_matches('/');
     let s = path.trim_start_matches('/');
@@ -110,6 +133,8 @@ fn served_routes(
     facts: &[FileFacts],
     entries: &[FrameworkEntry],
     declared: &BTreeMap<CallableId, &'static str>,
+    declared_by_name: &DeclaredMethods<'_>,
+    graph: &Graph,
 ) -> Vec<Route> {
     let files: BTreeMap<FileId, (String, String, &str)> = facts
         .iter()
@@ -132,6 +157,12 @@ fn served_routes(
             }
         }
     }
+    // An entry moved from an interface's abstract declaration onto its
+    // in-tree implementation keeps the interface's class prefix.
+    let mut class_prefixes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for ((_, class), prefix) in &prefixes {
+        class_prefixes.entry(class).or_default().insert(prefix);
+    }
     let channel_rules: BTreeSet<&str> = CHANNEL_SERVERS
         .iter()
         .flat_map(|s| s.rules.iter().copied())
@@ -149,13 +180,21 @@ fn served_routes(
             continue;
         }
         let owner = owner_last(&e.target_name);
-        let prefix = prefixes.get(&(e.file, owner)).copied().unwrap_or("");
+        let prefix = prefixes
+            .get(&(e.file, owner))
+            .copied()
+            .or_else(|| declared_prefix(&e.evidence, &class_prefixes))
+            .unwrap_or("");
         let (verb, path) = match route_parts(&e.route) {
             Some((v, p)) => (v.to_string(), p.to_string()),
             None if !prefix.is_empty() && !routed.contains(&e.target) => {
                 // `@GetMapping` with no path: the class's prefix.
-                let head = e
-                    .evidence
+                // A moved entry's evidence ends "(on `Iface.m`)".
+                let evidence = match e.evidence.rsplit_once(" (on `") {
+                    Some((head, _)) if moved_from(&e.evidence).is_some() => head,
+                    _ => e.evidence.as_str(),
+                };
+                let head = evidence
                     .trim()
                     .trim_start_matches(['@', '['])
                     .split(['(', ']'])
@@ -187,8 +226,18 @@ fn served_routes(
             path = rest.trim().to_string();
         }
         if method.is_none() {
-            method =
-                evidence_method(&e.evidence).or_else(|| declared.get(&e.target).copied());
+            method = evidence_method(&e.evidence)
+                .or_else(|| declared.get(&e.target).copied())
+                .or_else(|| {
+                    // The HTTP method annotation stays on the
+                    // declaration the entry moved from.
+                    let types = graph
+                        .callables
+                        .get(&e.target)
+                        .and_then(|n| declared_param_types(&n.signature_hint));
+                    let set = declared_by_name.get(&(moved_from(&e.evidence)?, types))?;
+                    (set.len() == 1).then(|| *set.iter().next().expect("one method"))
+                });
         }
         let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
         let controller = owner.strip_suffix("Controller").unwrap_or(owner);
@@ -317,7 +366,19 @@ pub fn edges(
             }
         }
     }
-    let mut routes = served_routes(facts, entries, &declared);
+    let mut declared_by_name: DeclaredMethods<'_> = BTreeMap::new();
+    for (id, m) in &declared {
+        if let Some(n) = graph.callables.get(id) {
+            declared_by_name
+                .entry((
+                    n.qualified_name.as_str(),
+                    declared_param_types(&n.signature_hint),
+                ))
+                .or_default()
+                .insert(m);
+        }
+    }
+    let mut routes = served_routes(facts, entries, &declared, &declared_by_name, graph);
     if routes.is_empty() {
         return Vec::new();
     }

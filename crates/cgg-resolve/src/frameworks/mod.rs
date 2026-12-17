@@ -66,6 +66,11 @@ pub struct FrameworkOutcome {
     /// across runs.
     pub entries: Vec<FrameworkEntry>,
     pub coverage: FrameworkCoverage,
+    /// Bodiless declarations a rule matched, whose entries moved to their
+    /// in-tree implementations (`redirect_abstract_entries`), as (label,
+    /// declaration): the host calls through them, so dead code roots them,
+    /// but no entry node or channel key stands on them.
+    pub declaration_roots: Vec<(String, CallableId)>,
 }
 
 /// Run detection and matching.
@@ -125,6 +130,7 @@ pub fn detect_with_templates(
         InTreeImports::build(facts)
     };
     let mock_names = python_mock_bindings(facts);
+    let decl_clients = DeclarativeClients::build(facts);
     let mut name_indexes: HashMap<String, NameIndex> = HashMap::new();
     let mut base_indexes: HashMap<String, BaseTypeIndex> = HashMap::new();
     let mut reg_indexes: HashMap<String, RegistrarIndex> = HashMap::new();
@@ -159,6 +165,7 @@ pub fn detect_with_templates(
         .filter(|r| evidence.is_active(&r.id, &r.language))
         .collect();
     let harness = HarnessChoice::build(facts, &active, &evidence);
+    let otp_modules = otp_callback_modules(facts);
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -172,10 +179,12 @@ pub fn detect_with_templates(
                 let _s = cgg_core::profile::span("frameworks::match-attributes");
                 match_attributes(
                     graph,
+                    bases,
                     rule,
                     &evidence,
                     &in_tree_imports,
                     &mock_names,
+                    &decl_clients,
                     &mut entries,
                 );
                 if rules::attributes_need_module_container(&rule.id, &rule.language) {
@@ -186,6 +195,7 @@ pub fn detect_with_templates(
                 let _s = cgg_core::profile::span("frameworks::match-base-types");
                 match_base_types(
                     graph,
+                    facts,
                     bases,
                     rule,
                     &evidence,
@@ -195,7 +205,7 @@ pub fn detect_with_templates(
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-methods");
-                match_methods(graph, rule, &evidence, &mut entries);
+                match_methods(graph, rule, &evidence, &otp_modules, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-registrars");
@@ -278,10 +288,15 @@ pub fn detect_with_templates(
     // method-call handlers, Wails bound methods).
     entries.extend(channels::serve_entries(graph, facts));
 
+    let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);
     deploy::add_coverage(&mut coverage, &entries, &unmatched, graph);
-    FrameworkOutcome { entries, coverage }
+    FrameworkOutcome {
+        entries,
+        coverage,
+        declaration_roots,
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -487,8 +502,18 @@ impl Detection {
                 }
                 if !hit {
                     let calls = rules::detect_calls_for(&rule.id, &rule.language);
+                    let quals = rules::registrar_qualifiers(&rule.id, &rule.language);
                     hit = calls.iter().any(|c| {
-                        if c.contains('.') {
+                        if let Some(quals) = quals {
+                            // Only bare or through the library's namespace
+                            // (`signal`, `std::signal`), as the registrar.
+                            f.references.iter().any(|r| {
+                                r.name == *c
+                                    && r.receiver_hint != VALUE_REF_HINT
+                                    && r.receiver_hint != STRING_REF_HINT
+                                    && quals.contains(&r.receiver_hint.trim_matches(':'))
+                            })
+                        } else if c.contains('.') {
                             qualified_calls.contains(*c)
                         } else {
                             call_names.contains(c)
@@ -1463,6 +1488,45 @@ fn callable_matches_methods(
         .any(|m| owner_qualified_matches(m, &node.qualified_name))
 }
 
+/// Whether `node` declares parameters and matches the rule's `methods`
+/// only through a pattern [`rules::methods_take_no_arguments`] confines
+/// to a parameterless method: XCTest runs `testAdds`, never
+/// `testHelper:` (`testHelper(x:)`).
+fn matched_only_with_arguments(
+    rule: &FrameworkRule,
+    node: &cgg_core::graph::CallableNode,
+) -> bool {
+    let no_arg = rules::methods_take_no_arguments(&rule.id, &rule.language);
+    if no_arg.is_empty() || !declares_parameters(node) {
+        return false;
+    }
+    let others: Vec<String> = rule
+        .methods
+        .iter()
+        .filter(|m| !no_arg.contains(&m.as_str()))
+        .cloned()
+        .collect();
+    !matches_ci_or_pattern(&others, &node.simple_name)
+}
+
+/// Whether a method's declaration names a parameter: an Objective-C
+/// selector with a keyword argument (`testHelper:(int)x`), or a
+/// parameter list that is not empty (`func testHelper(x: Int)`).
+fn declares_parameters(node: &cgg_core::graph::CallableNode) -> bool {
+    let sig = node.signature_hint.as_str();
+    let after = sig
+        .find(node.simple_name.as_str())
+        .map(|i| &sig[i + node.simple_name.len()..])
+        .unwrap_or(sig);
+    if node.language == "objc" {
+        return after.trim_start().starts_with(':');
+    }
+    match after.trim_start().strip_prefix('(') {
+        Some(rest) => !rest.trim_start().starts_with(')'),
+        None => false,
+    }
+}
+
 fn owner_qualified_matches(pattern: &str, qualified_name: &str) -> bool {
     let Some(sep) = pattern.rfind(['.', ':']) else {
         return false;
@@ -1521,17 +1585,48 @@ pub(crate) fn name_pattern_matches(pattern: &str, name: &str) -> bool {
 /// The highest-evidence shape in the set: the framework's own
 /// registration syntax is sitting on the callable. Only the precise
 /// route string is uncertain, never whether this is an entry point.
+#[allow(clippy::too_many_arguments)]
 fn match_attributes(
     graph: &Graph,
+    idx: &BaseTypeIndex,
     rule: &FrameworkRule,
     evidence: &Detection,
     imports: &InTreeImports,
     mock_names: &HashMap<FileId, Vec<String>>,
+    clients: &DeclarativeClients,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.attributes.is_empty() {
         return;
     }
+    // Attributes that make a test case only in a test file or a class
+    // deriving the rule's base (Spock's `string-named`).
+    let need_test_class = rules::attributes_need_test_class(&rule.id, &rule.language);
+    let in_test_class = |node: &cgg_core::graph::CallableNode| {
+        if graph
+            .files
+            .get(&node.file)
+            .is_some_and(|f| f.test_role.is_some())
+        {
+            return true;
+        }
+        let Some(types) = idx.bases.get(&(node.file, node.start_byte)) else {
+            return false;
+        };
+        let context = crate::names::split_last_segment(&node.qualified_name)
+            .map(|(o, _)| o)
+            .unwrap_or("");
+        find_in_base_chain(
+            types,
+            context,
+            node.file,
+            &idx.by_owner,
+            &rule.base_types,
+            rules::LEXICAL_CONSTANT_LANGS.contains(&rule.language.as_str()),
+            &|_, _| true,
+        )
+        .is_some()
+    };
     // A JVM annotation is the framework's only where the file imports it
     // (or writes it qualified): `@Scheduled` over a class of the file's
     // own package is that package's annotation, whatever another file of
@@ -1566,10 +1661,22 @@ fn match_attributes(
         let file_imports = !import_scoped
             || evidence.file_carries(&rule.id, &rule.language, node.file)
             || script();
+        // A declarative HTTP client's method (`@FeignClient`, Micronaut
+        // `@Client`, `@RegisterRestClient`, `@HttpExchange`) sends the
+        // request its mapping annotation describes; it serves nothing.
+        if rule.kind == TrustKind::Network && clients.contains(node) {
+            continue;
+        }
         let mocks = mock_names.get(&node.file);
         for attr in &node.attributes {
             let key = attribute_key(attr);
             let verb = attribute_verb(attr);
+            if !need_test_class.is_empty()
+                && (need_test_class.contains(&key) || need_test_class.contains(&verb))
+                && !in_test_class(node)
+            {
+                continue;
+            }
             // `@patch(...)` / `@mock.patch(...)` replace an object for a
             // test; the `patch` verb of an HTTP rule must not read them.
             if mocks.is_some_and(|m| is_mock_decorator(m, key)) {
@@ -1787,6 +1894,38 @@ fn attribute_positional_string(attr: &str) -> Option<String> {
 /// `import mock`, `um` from `import unittest.mock as um`, and
 /// `unittest.mock` itself from `import unittest.mock`. Files binding none
 /// are absent.
+/// The methods of declarative HTTP client interfaces, as the HTTP
+/// collector records them (`cgg_lang::http::DECL_CLIENT_KIND`): file ->
+/// (first byte, name).
+struct DeclarativeClients(HashMap<FileId, Vec<(u32, String)>>);
+
+impl DeclarativeClients {
+    fn build(facts: &[FileFacts]) -> Self {
+        let mut by_file: HashMap<FileId, Vec<(u32, String)>> = HashMap::new();
+        for f in facts {
+            for v in &f.view_refs {
+                if v.kind == cgg_lang::http::DECL_CLIENT_KIND {
+                    by_file
+                        .entry(f.file)
+                        .or_default()
+                        .push((v.site_byte, v.name.clone()));
+                }
+            }
+        }
+        Self(by_file)
+    }
+
+    /// Whether `node` is one of them: the method of that name whose span
+    /// holds the recorded byte.
+    fn contains(&self, node: &cgg_core::graph::CallableNode) -> bool {
+        self.0.get(&node.file).is_some_and(|list| {
+            list.iter().any(|(b, n)| {
+                *n == node.simple_name && node.start_byte <= *b && *b < node.end_byte
+            })
+        })
+    }
+}
+
 fn python_mock_bindings(facts: &[FileFacts]) -> HashMap<FileId, Vec<String>> {
     let modules = cgg_core::stdlib::PY_MOCK_MODULES;
     let mut out: HashMap<FileId, Vec<String>> = HashMap::new();
@@ -2675,28 +2814,132 @@ impl PhpNames {
 }
 
 /// Whether a callable is a public instance member as declared: its
-/// normalized visibility where the plugin records one, else (PHP) the
-/// modifiers in front of `function`, where none means public. Magic
-/// `__x` methods and static members are not, since a host that calls
-/// every public member (a Livewire action, a controller endpoint) calls
-/// neither.
+/// normalized visibility where the plugin records one, else (PHP, Ruby,
+/// Scala, F#, Dart, Groovy, whose plugins record none or only the
+/// restricted cases) the default of the language and the modifiers
+/// written in front of the name. Magic `__x` methods and static members
+/// are not, since a host that calls every public member (a Livewire
+/// action, a controller endpoint) calls neither.
 fn declared_public_instance_member(node: &cgg_core::graph::CallableNode) -> bool {
     if node.simple_name.starts_with("__") {
         return false;
     }
     match node.vis {
         cgg_core::Vis::Public => {}
-        cgg_core::Vis::Unknown if node.language == "php" => {}
+        // An explicit interface implementation (`Task
+        // IRemindable.ReceiveReminder(…)`) carries no modifier and reads
+        // as private, but the host calls it through the interface.
+        cgg_core::Vis::Private if is_explicit_interface_member(node) => {}
+        cgg_core::Vis::Unknown
+            if PUBLIC_BY_DEFAULT_LANGS.contains(&node.language.as_str()) => {}
         _ => return false,
     }
-    let head = node
-        .signature_hint
-        .split("function")
-        .next()
-        .unwrap_or_default();
-    !head
-        .split_whitespace()
-        .any(|w| matches!(w, "private" | "protected" | "static"))
+    // Dart's `_x` is library-private.
+    if node.language == "dart" && node.simple_name.starts_with('_') {
+        return false;
+    }
+    let head = declaration_head(node);
+    // Ruby's `def self.x` is a class method.
+    if node.language == "ruby" && head.contains("self.") {
+        return false;
+    }
+    !head.split_whitespace().any(|w| {
+        // Scala qualifies a modifier (`private[pkg]`, `protected[this]`);
+        // an F# `let` inside a type is the type's own binding.
+        let w = w.split('[').next().unwrap_or(w);
+        matches!(w, "private" | "protected" | "static" | "internal")
+            || (node.language == "fsharp" && w == "let")
+    })
+}
+
+/// Languages whose plugin leaves `vis` unknown for a member written
+/// without a modifier, which there is public: PHP's and Groovy's default,
+/// Ruby's (the plugin records `private`/`protected` only), Scala's and
+/// F#'s members, and Dart's (privacy is the `_` prefix).
+const PUBLIC_BY_DEFAULT_LANGS: &[&str] =
+    &["php", "ruby", "scala", "fsharp", "dart", "groovy"];
+
+/// The declaration in front of a callable's name, as its signature
+/// writes it (`public static`, `member private this.`, `def self.`).
+/// PHP's ends at `function`.
+fn declaration_head(node: &cgg_core::graph::CallableNode) -> &str {
+    let sig = node.signature_hint.as_str();
+    if node.language == "php" {
+        return sig.split("function").next().unwrap_or_default();
+    }
+    match sig.find(node.simple_name.as_str()) {
+        Some(i) => &sig[..i],
+        None => sig,
+    }
+}
+
+/// A C# explicit interface implementation: the plugin marks it
+/// `override`, and it carries no access modifier.
+fn is_explicit_interface_member(node: &cgg_core::graph::CallableNode) -> bool {
+    node.language == "csharp" && node.attributes.iter().any(|a| a == "override")
+}
+
+/// Languages where a private member cannot implement or override a
+/// member its class inherits, so it is never one a base type's host
+/// calls. Not C++ (a private virtual override is the NVI idiom), Swift,
+/// Go or Rust (visibility does not bar a witness there), nor Ruby and
+/// Python, whose hosts may `send` to a private method.
+const PRIVATE_NEVER_IMPLEMENTS_LANGS: &[&str] = &[
+    "java",
+    "kotlin",
+    "csharp",
+    "scala",
+    "fsharp",
+    "dart",
+    "php",
+    "typescript",
+];
+
+/// Whether a callable is declared private where that bars it from
+/// implementing an inherited contract ([`PRIVATE_NEVER_IMPLEMENTS_LANGS`]).
+fn declared_private_helper(node: &cgg_core::graph::CallableNode) -> bool {
+    if !PRIVATE_NEVER_IMPLEMENTS_LANGS.contains(&node.language.as_str()) {
+        return false;
+    }
+    match node.vis {
+        cgg_core::Vis::Private => !is_explicit_interface_member(node),
+        cgg_core::Vis::Unknown => {
+            if node.language == "dart" {
+                return node.simple_name.starts_with('_');
+            }
+            declaration_head(node).split_whitespace().any(|w| {
+                let w = w.split('[').next().unwrap_or(w);
+                w == "private" || (node.language == "fsharp" && w == "let")
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Erlang modules whose functions an OTP behaviour calls back: those
+/// declaring `-behaviour(…)`, and those starting a process of one with
+/// themselves as the callback module (`gen_server:start_link(…)`, written
+/// in the module itself; [`rules::OTP_BEHAVIOUR_STARTERS`]).
+pub(crate) fn otp_callback_modules(facts: &[FileFacts]) -> HashSet<FileId> {
+    facts
+        .iter()
+        .filter(|f| f.language == "erlang")
+        .filter(|f| {
+            f.imports.iter().any(|i| i.kind == "behaviour")
+                || f.references.iter().any(|r| {
+                    !r.value_ref
+                        && rules::OTP_BEHAVIOUR_STARTERS.iter().any(|(m, fns)| {
+                            // The plugin names a remote call `m:f`.
+                            r.receiver_hint == *m
+                                && r.name
+                                    .rsplit(':')
+                                    .next()
+                                    .is_some_and(|f| fns.contains(&f))
+                        })
+                })
+        })
+        .map(|f| f.file)
+        .collect()
 }
 
 /// A JS/TS class extends the name its file imports, which need not be the
@@ -2827,6 +3070,7 @@ fn js_module_candidates(
 
 fn match_base_types(
     graph: &Graph,
+    facts: &[FileFacts],
     idx: &BaseTypeIndex,
     rule: &FrameworkRule,
     evidence: &Detection,
@@ -2838,6 +3082,27 @@ fn match_base_types(
     }
     let bases = &idx.bases;
     let by_owner = &idx.by_owner;
+    let public_members = rules::public_members_are_entries(&rule.id, &rule.language);
+    let (skip_attrs, skip_names) =
+        rules::public_member_exclusions(&rule.id, &rule.language);
+    // Containers whose members such a host skips (Thor's `no_commands do
+    // … end`), by file.
+    let mut skipped_spans: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
+    if public_members && !skip_attrs.is_empty() {
+        for f in facts.iter().filter(|f| f.language == rule.language) {
+            for c in &f.attributed_containers {
+                if c.attributes.iter().any(|a| {
+                    skip_attrs.contains(&attribute_key(a))
+                        || skip_attrs.contains(&attribute_verb(a))
+                }) {
+                    skipped_spans
+                        .entry(f.file)
+                        .or_default()
+                        .push((c.start_byte, c.end_byte));
+                }
+            }
+        }
+    }
     // Every member of a class carries the class's bases and owner, so
     // the walk's inputs (bases, owner path, file) repeat once per member.
     // In a tree with many same-named types (hundreds of nested `Builder`
@@ -2904,23 +3169,43 @@ fn match_base_types(
         // A host that calls every public member (a Livewire action, a
         // Nextcloud controller endpoint) takes the public ones on top of
         // the named hooks; with no names listed, the public ones only.
-        let named = if rules::public_members_are_entries(&rule.id, &rule.language) {
-            let (skip_attrs, skip_names) =
-                rules::public_member_exclusions(&rule.id, &rule.language);
+        // The host constructs the class it calls every public member of
+        // (dependency injection, a container): its public constructor is
+        // live, a root mark rather than an entry of its own.
+        let host_constructs = public_members
+            && node.kind == CallableKind::Constructor
+            && declared_public_instance_member(node);
+        let named = if public_members {
             // A constructor is the host's to call, never a dispatched
-            // member: only `<init>` in `methods` names it.
+            // member (an action, an endpoint): only `<init>` in `methods`
+            // enters it; a public one is a root mark below.
             let dispatched = node.kind != CallableKind::Constructor
                 && !skip_names.contains(&node.simple_name.as_str())
                 && !node.attributes.iter().any(|a| {
                     skip_attrs.contains(&crate::deadcode::roots::attribute_verb(a))
                 })
+                && !skipped_spans.get(&node.file).is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|(s, e)| *s <= node.start_byte && node.end_byte <= *e)
+                })
                 && declared_public_instance_member(node);
             (!rule.methods.is_empty() && callable_matches_methods(rule, node))
                 || dispatched
                 || constructor
+                || host_constructs
         } else {
             rule.methods.is_empty() || callable_matches_methods(rule, node) || constructor
         };
+        // A private member implements no contract the host calls through
+        // (a private `validate` helper of an `ItemProcessor`), and a
+        // parameterless-only pattern does not take a method declaring
+        // parameters.
+        let named = named
+            && (constructor
+                || rules::private_members_are_host_called(&rule.id, &rule.language)
+                || !declared_private_helper(node))
+            && !matched_only_with_arguments(rule, node);
         // In the languages of `TEST_CLASS_MEMBERS_ARE_ROOTS`, a test
         // class's other members (helpers, fixtures by another name) are
         // test code its cases reach through `self`/`$this` across the
@@ -2932,6 +3217,7 @@ fn match_base_types(
         {
             continue;
         }
+        let constructed_only = host_constructs && !constructor;
         out.push(FrameworkEntry {
             framework: rule.id.clone(),
             kind: rule.kind,
@@ -2943,14 +3229,16 @@ fn match_base_types(
             },
             target: *id,
             target_name: node.qualified_name.clone(),
-            evidence: if named {
+            evidence: if constructed_only {
+                format!("constructs a `{hit}`")
+            } else if named {
                 format!("declares `{hit}`")
             } else {
                 format!("member of a `{hit}` test class")
             },
             file: node.file,
             site_line: node.start_line,
-            node: rule.node && named,
+            node: rule.node && named && !constructed_only,
         });
     }
 }
@@ -3206,6 +3494,7 @@ fn match_methods(
     graph: &Graph,
     rule: &FrameworkRule,
     evidence: &Detection,
+    otp_modules: &HashSet<FileId>,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.methods.is_empty() || !rule.base_types.is_empty() {
@@ -3229,6 +3518,24 @@ fn match_methods(
         if rule.kind == TrustKind::Test && !harness_file {
             continue;
         }
+        // A callback name an OTP behaviour defines is the behaviour's only
+        // in a module declaring it (`-behaviour(gen_server)`).
+        if rules::methods_need_behaviour_module(&rule.id, &rule.language)
+            && !otp_modules.contains(&node.file)
+        {
+            continue;
+        }
+        // `go test` reads `_test.go` files only, whatever else imports
+        // `testing`.
+        if let Some(suffix) = rules::test_file_suffix(&rule.id, &rule.language)
+            && !graph.files.get(&node.file).is_some_and(|f| {
+                f.path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().ends_with(suffix))
+            })
+        {
+            continue;
+        }
         if !file_in_rule_paths(graph, rule, node.file) {
             continue;
         }
@@ -3237,6 +3544,9 @@ fn match_methods(
                 && method_name_matches(rule, &node.qualified_name)
         };
         if !(callable_matches_methods(rule, node) || path_match()) {
+            continue;
+        }
+        if matched_only_with_arguments(rule, node) {
             continue;
         }
         // Arduino's core calls the sketch's free `setup()`/`loop()`, never
@@ -4032,6 +4342,15 @@ impl ImportHeads {
 /// The receiver of a registrar call is what some call returned
 /// (`chokidar.watch(dir).on`): a parenthesis before the verb's own
 /// segment.
+/// What a registrar call is written through, its separators trimmed:
+/// `""` for `signal` and `::signal`, `std` for `std::signal`, `bus` for
+/// `bus.signal` and `b` for `b->signal`.
+fn call_qualifier<'a>(context: &'a str, verb: &str) -> &'a str {
+    let head = context.strip_suffix(verb).unwrap_or(context);
+    head.trim_end_matches(['.', ':', '>', '-'])
+        .trim_start_matches(':')
+}
+
 fn receiver_is_a_call_result(context: &str) -> bool {
     let receiver = context.rsplit_once('.').map_or("", |(r, _)| r);
     receiver.contains('(')
@@ -4190,6 +4509,14 @@ fn match_registrars(
             };
             // An ambiguous verb needs corroboration — see AMBIGUOUS_VERBS.
             let receiverless = r.context.eq_ignore_ascii_case(verb);
+            // Verbs that are a library's only bare or through its
+            // namespace (`signal`, `std::atexit`): `bus.signal(3, f)` is a
+            // method of the program's.
+            if let Some(quals) = rules::registrar_qualifiers(&rule.id, &rule.language)
+                && !quals.contains(&call_qualifier(&r.context, verb))
+            {
+                continue;
+            }
             // A bare registrar is a name the file imports: `tool({…})` is
             // the framework's only in a file carrying its evidence. (A
             // harness's block verbs are globals; `HarnessChoice` has
@@ -4849,6 +5176,16 @@ fn match_visibility(graph: &Graph, rule: &FrameworkRule, out: &mut Vec<Framework
         if !eq_any_ci(wanted, &node.visibility) {
             continue;
         }
+        // A test file's contracts (Foundry's `*.t.sol`, its mocks) are
+        // never deployed: their functions are the harness's, not attack
+        // surface.
+        if graph
+            .files
+            .get(&node.file)
+            .is_some_and(|f| f.test_role.is_some())
+        {
+            continue;
+        }
         out.push(FrameworkEntry {
             framework: rule.id.clone(),
             kind: rule.kind,
@@ -5414,6 +5751,135 @@ fn owner_is_close(declared: &str, wanted: &str) -> bool {
 }
 
 /// Collapse the matches on one handler to the best description of it.
+/// The marker plugins put on a bodiless interface or abstract member.
+const ABSTRACT_MARKER: &str = "abstract";
+
+/// An entry on a bodiless declaration (an interface method carrying
+/// `@GetMapping`, a Swift protocol requirement, a Solidity interface
+/// function) names nothing that runs: the host calls the declaration's
+/// in-tree implementations, found through the dispatch passes
+/// (inheritance, Go method sets, Rust traits and Clojure protocols). The
+/// entry moves to each of them, with its route, and the declaration is
+/// returned as a dead-code root; with none in the tree it stays a root
+/// mark (no node).
+fn redirect_abstract_entries(
+    graph: &Graph,
+    facts: &[FileFacts],
+    entries: &mut Vec<FrameworkEntry>,
+) -> Vec<(String, CallableId)> {
+    let is_abstract = |id: &CallableId| {
+        graph.callables.get(id).is_some_and(|n| {
+            !n.synthetic && n.attributes.iter().any(|a| a == ABSTRACT_MARKER)
+        })
+    };
+    let langs: BTreeSet<&str> = entries
+        .iter()
+        .filter(|e| is_abstract(&e.target))
+        .filter_map(|e| graph.callables.get(&e.target))
+        .map(|n| n.language.as_str())
+        .collect();
+    if langs.is_empty() {
+        return Vec::new();
+    }
+    let mut edges = Vec::new();
+    if langs
+        .iter()
+        .any(|l| crate::dispatch::INHERITANCE_LANGS.contains(l))
+    {
+        edges.extend(crate::dispatch::inheritance_fanout(graph, facts));
+    }
+    if langs.contains("go") {
+        edges.extend(crate::go_iface::go_interface_fanout(graph, facts));
+    }
+    if langs.iter().any(|l| matches!(*l, "rust" | "clojure")) {
+        edges.extend(crate::dispatch::fanout(graph));
+    }
+    let mut overrides: HashMap<CallableId, Vec<CallableId>> = HashMap::new();
+    for e in &edges {
+        if is_abstract(&e.dst) || graph.callables.get(&e.dst).is_none_or(|n| n.synthetic)
+        {
+            continue;
+        }
+        let list = overrides.entry(e.src).or_default();
+        if !list.contains(&e.dst) {
+            list.push(e.dst);
+        }
+    }
+    let mut out = Vec::with_capacity(entries.len());
+    let mut roots: Vec<(String, CallableId)> = Vec::new();
+    for e in entries.drain(..) {
+        if !is_abstract(&e.target) {
+            out.push(e);
+            continue;
+        }
+        let test = if e.kind == TrustKind::Test {
+            cgg_core::frameworks::TEST_ROOT_LABEL_PREFIX
+        } else {
+            ""
+        };
+        // No implementation in the tree (a proxy the framework generates,
+        // a contract implemented elsewhere): the declaration stays a root
+        // mark, with no entry node standing on a body that is not there.
+        let Some(list) = overrides.get(&e.target) else {
+            out.push(FrameworkEntry { node: false, ..e });
+            continue;
+        };
+        let label = format!("{test}{}:{}", e.framework, e.shape.slug());
+        if !roots.iter().any(|(l, id)| *id == e.target && *l == label) {
+            roots.push((label, e.target));
+        }
+        // Overrides are found by name, so an overload set sends each
+        // declaration's entry to every overload: keep the overrides with
+        // the declaration's parameter types, else its parameter count,
+        // when any has them.
+        let count = |id: &CallableId| {
+            graph
+                .callables
+                .get(id)
+                .and_then(|n| crate::type_hints::declared_param_count(&n.signature_hint))
+        };
+        let types = |id: &CallableId| {
+            graph
+                .callables
+                .get(id)
+                .and_then(|n| crate::type_hints::declared_param_types(&n.signature_hint))
+        };
+        let want = count(&e.target);
+        let want_types = types(&e.target);
+        let typed: Vec<&CallableId> = list
+            .iter()
+            .filter(|d| want_types.is_some() && types(d) == want_types)
+            .collect();
+        let same: Vec<&CallableId> = if typed.is_empty() {
+            list.iter()
+                .filter(|d| want.is_some() && count(d) == want)
+                .collect()
+        } else {
+            typed
+        };
+        let list: Vec<&CallableId> = if same.is_empty() {
+            list.iter().collect()
+        } else {
+            same
+        };
+        for dst in list {
+            let Some(n) = graph.callables.get(dst) else {
+                continue;
+            };
+            out.push(FrameworkEntry {
+                target: *dst,
+                target_name: n.qualified_name.clone(),
+                evidence: format!("{} (on `{}`)", e.evidence, e.target_name),
+                file: n.file,
+                site_line: n.start_line,
+                ..e.clone()
+            });
+        }
+    }
+    *entries = out;
+    roots
+}
+
 fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
     // Strongest shape per target FIRST. Doing it the other way round
     // lets a weaker match that merely ran earlier claim the
@@ -5781,20 +6247,32 @@ mod tests {
         let t = node(0, "x.TestFoo", "TestFoo", "go");
         let mut other = node(1, "y.TestServer", "TestServer", "go");
         other.file = FileId::new(1);
-        let mut g = graph_with(vec![t, other]);
-        g.add_file(cgg_core::graph::FileRecord {
-            id: FileId::new(1),
-            path: PathBuf::from("y.go"),
-            language: "go".into(),
-            ..Default::default()
-        });
+        let mut helper = node(2, "z.TestHelper", "TestHelper", "go");
+        helper.file = FileId::new(2);
+        let mut bare = node(3, "x.Test", "Test", "go");
+        bare.start_byte = 500;
+        let mut g = graph_with(vec![t, other, helper, bare]);
+        if let Some(f) = g.files.get_mut(&FileId::new(0)) {
+            f.path = PathBuf::from("x_test.go");
+        }
+        for (id, path) in [(1, "y_test.go"), (2, "z.go")] {
+            g.add_file(cgg_core::graph::FileRecord {
+                id: FileId::new(id),
+                path: PathBuf::from(path),
+                language: "go".into(),
+                ..Default::default()
+            });
+        }
         // File 0 imports `testing`; file 1 imports nothing, so a
-        // `TestServer` there is a coincidence of naming.
-        let f0 = facts_with_import("go", "x.go", "testing");
-        let f1 = FileFacts::new(FileId::new(1), PathBuf::from("y.go"), "go");
-        let out = detect(&g, &[f0, f1], &[]);
-        let ids: Vec<u32> = out.entries.iter().map(|e| e.target.as_u32()).collect();
-        assert_eq!(ids, vec![0], "{:?}", out.entries);
+        // `TestServer` there is a coincidence of naming; file 2 imports
+        // `testing` but `go test` never reads a file not named `_test.go`.
+        let f0 = facts_with_import("go", "x_test.go", "testing");
+        let f1 = FileFacts::new(FileId::new(1), PathBuf::from("y_test.go"), "go");
+        let mut f2 = facts_with_import("go", "z.go", "testing");
+        f2.file = FileId::new(2);
+        let out = detect(&g, &[f0, f1, f2], &[]);
+        let ids: BTreeSet<u32> = out.entries.iter().map(|e| e.target.as_u32()).collect();
+        assert_eq!(ids, BTreeSet::from([0, 3]), "{:?}", out.entries);
     }
 
     // WS20 gap 21: gtest's TEST bodies (parsed as functions named for

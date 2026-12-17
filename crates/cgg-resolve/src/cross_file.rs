@@ -10328,8 +10328,17 @@ fn try_resolve_ref(
         if has_imports && !r.paren_less {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));
+            // Kotlin Multiplatform: one `expect` declaration and its
+            // platforms' `actual`s, all of one qualified name, are one
+            // callee, the declaration (the actuals hang off it by
+            // dispatch).
+            let collapsed = by_simple
+                .get(&(lang.to_string(), r.name.clone()))
+                .and_then(|cids| crate::dispatch::kotlin_expect_of(graph, lang, cids));
             if !is_stdlib
-                && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+                && let Some(cids) = collapsed
+                    .as_ref()
+                    .or_else(|| by_simple.get(&(lang.to_string(), r.name.clone())))
                 && !cids.is_empty()
                 && cids.len() <= 3
             {

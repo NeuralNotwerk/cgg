@@ -67,6 +67,276 @@ pub struct RuleSpec {
 
 const NONE: &[&str] = &[];
 
+/// The Swing/AWT contracts whose members the toolkit calls: listener
+/// interfaces and their adapters, models, renderers and editors, and the
+/// components whose painting and sizing hooks it drives (`swing` rows).
+const SWING_BASES: &[&str] = &[
+    "ActionListener",
+    "Action",
+    "AbstractAction",
+    "MouseListener",
+    "MouseAdapter",
+    "MouseMotionListener",
+    "MouseMotionAdapter",
+    "MouseWheelListener",
+    "MouseInputListener",
+    "MouseInputAdapter",
+    "KeyListener",
+    "KeyAdapter",
+    "WindowListener",
+    "WindowAdapter",
+    "WindowFocusListener",
+    "WindowStateListener",
+    "ItemListener",
+    "ChangeListener",
+    "FocusListener",
+    "FocusAdapter",
+    "ComponentListener",
+    "ComponentAdapter",
+    "ContainerListener",
+    "ContainerAdapter",
+    "HierarchyListener",
+    "HierarchyBoundsListener",
+    "HierarchyBoundsAdapter",
+    "AncestorListener",
+    "DocumentListener",
+    "CaretListener",
+    "TableModelListener",
+    "TableColumnModelListener",
+    "ListSelectionListener",
+    "TreeSelectionListener",
+    "TreeExpansionListener",
+    "TreeWillExpandListener",
+    "TreeModelListener",
+    "ListDataListener",
+    "PopupMenuListener",
+    "MenuListener",
+    "HyperlinkListener",
+    "UndoableEditListener",
+    "AdjustmentListener",
+    "TextListener",
+    "InternalFrameListener",
+    "InternalFrameAdapter",
+    "CellEditorListener",
+    "RowSorterListener",
+    "PropertyChangeListener",
+    "VetoableChangeListener",
+    "DropTargetListener",
+    "DropTargetAdapter",
+    "DragGestureListener",
+    "DragSourceListener",
+    "DragSourceAdapter",
+    "AWTEventListener",
+    "TableModel",
+    "AbstractTableModel",
+    "DefaultTableModel",
+    "ListModel",
+    "AbstractListModel",
+    "DefaultListModel",
+    "ComboBoxModel",
+    "DefaultComboBoxModel",
+    "TreeModel",
+    "DefaultTreeModel",
+    "TableCellRenderer",
+    "DefaultTableCellRenderer",
+    "ListCellRenderer",
+    "DefaultListCellRenderer",
+    "TreeCellRenderer",
+    "DefaultTreeCellRenderer",
+    "TableCellEditor",
+    "TreeCellEditor",
+    "CellEditor",
+    "AbstractCellEditor",
+    "DefaultCellEditor",
+    "TransferHandler",
+    "InputVerifier",
+    "SwingWorker",
+    "RowFilter",
+    "JComponent",
+    "JPanel",
+    "JLabel",
+    "JButton",
+    "JToggleButton",
+    "JCheckBox",
+    "JRadioButton",
+    "JList",
+    "JTable",
+    "JTree",
+    "JTextField",
+    "JTextArea",
+    "JTextPane",
+    "JEditorPane",
+    "JScrollPane",
+    "JSplitPane",
+    "JTabbedPane",
+    "JComboBox",
+    "JSlider",
+    "JSpinner",
+    "JProgressBar",
+    "JToolBar",
+    "JMenuItem",
+    "JPopupMenu",
+    "JLayeredPane",
+    "JDesktopPane",
+    "JViewport",
+    "JFrame",
+    "JDialog",
+    "JWindow",
+    "JInternalFrame",
+    "JApplet",
+    "Canvas",
+    "Panel",
+    "Frame",
+    "Dialog",
+    "Applet",
+];
+
+/// The members of [`SWING_BASES`] the toolkit calls.
+const SWING_METHODS: &[&str] = &[
+    "actionPerformed",
+    "mouseClicked",
+    "mousePressed",
+    "mouseReleased",
+    "mouseEntered",
+    "mouseExited",
+    "mouseDragged",
+    "mouseMoved",
+    "mouseWheelMoved",
+    "keyPressed",
+    "keyReleased",
+    "keyTyped",
+    "windowClosing",
+    "windowOpened",
+    "windowClosed",
+    "windowActivated",
+    "windowDeactivated",
+    "windowIconified",
+    "windowDeiconified",
+    "windowGainedFocus",
+    "windowLostFocus",
+    "windowStateChanged",
+    "itemStateChanged",
+    "stateChanged",
+    "focusGained",
+    "focusLost",
+    "componentResized",
+    "componentMoved",
+    "componentShown",
+    "componentHidden",
+    "componentAdded",
+    "componentRemoved",
+    "hierarchyChanged",
+    "ancestorMoved",
+    "ancestorResized",
+    "ancestorAdded",
+    "ancestorRemoved",
+    "insertUpdate",
+    "removeUpdate",
+    "changedUpdate",
+    "caretUpdate",
+    "tableChanged",
+    "columnAdded",
+    "columnRemoved",
+    "columnMoved",
+    "columnMarginChanged",
+    "columnSelectionChanged",
+    "valueChanged",
+    "treeExpanded",
+    "treeCollapsed",
+    "treeWillExpand",
+    "treeWillCollapse",
+    "treeNodesChanged",
+    "treeNodesInserted",
+    "treeNodesRemoved",
+    "treeStructureChanged",
+    "intervalAdded",
+    "intervalRemoved",
+    "contentsChanged",
+    "popupMenuWillBecomeVisible",
+    "popupMenuWillBecomeInvisible",
+    "popupMenuCanceled",
+    "menuSelected",
+    "menuDeselected",
+    "menuCanceled",
+    "hyperlinkUpdate",
+    "undoableEditHappened",
+    "adjustmentValueChanged",
+    "textValueChanged",
+    "internalFrameOpened",
+    "internalFrameClosing",
+    "internalFrameClosed",
+    "internalFrameIconified",
+    "internalFrameDeiconified",
+    "internalFrameActivated",
+    "internalFrameDeactivated",
+    "editingStopped",
+    "editingCanceled",
+    "sorterChanged",
+    "propertyChange",
+    "vetoableChange",
+    "dragEnter",
+    "dragOver",
+    "dragExit",
+    "dropActionChanged",
+    "drop",
+    "dragGestureRecognized",
+    "dragDropEnd",
+    "eventDispatched",
+    "getRowCount",
+    "getColumnCount",
+    "getValueAt",
+    "setValueAt",
+    "getColumnName",
+    "getColumnClass",
+    "isCellEditable",
+    "getSize",
+    "getElementAt",
+    "getSelectedItem",
+    "setSelectedItem",
+    "getRoot",
+    "getChild",
+    "getChildCount",
+    "isLeaf",
+    "getIndexOfChild",
+    "valueForPathChanged",
+    "getTableCellRendererComponent",
+    "getListCellRendererComponent",
+    "getTreeCellRendererComponent",
+    "getTableCellEditorComponent",
+    "getTreeCellEditorComponent",
+    "getCellEditorValue",
+    "stopCellEditing",
+    "cancelCellEditing",
+    "shouldSelectCell",
+    "importData",
+    "canImport",
+    "createTransferable",
+    "exportDone",
+    "getSourceActions",
+    "verify",
+    "shouldYieldFocus",
+    "doInBackground",
+    "process",
+    "done",
+    "include",
+    "paintComponent",
+    "paint",
+    "paintBorder",
+    "paintChildren",
+    "update",
+    "getPreferredSize",
+    "getMinimumSize",
+    "getMaximumSize",
+    "getToolTipText",
+    "updateUI",
+    "addNotify",
+    "removeNotify",
+    "doLayout",
+    "processKeyBinding",
+    "processMouseEvent",
+    "processKeyEvent",
+];
+
 /// libFuzzer's engine-called entry points (`LLVMFuzzerTestOneInput` and
 /// its optional hooks), C ABI in both C and C++.
 const LIBFUZZER_HOOKS: &[&str] = &[
@@ -409,7 +679,7 @@ pub const CHANNEL_SERVERS: &[ChannelServer] = &[
     },
     ChannelServer {
         protocol: "background-job",
-        rules: &["sidekiq"],
+        rules: &["sidekiq", "activejob"],
         verb_prefixes: &[],
         key_from_name: false,
         space_by_import: &[],
@@ -2838,6 +3108,17 @@ pub const HTTP_DECLARATIVE_ANNOTATIONS: &[(&str, &str)] = &[
 /// Refit).
 pub const HTTP_DECLARATIVE_CLASS_MARKERS: &[&str] =
     &["FeignClient", "Client", "HttpExchange"];
+
+/// Class-level annotations that make an interface's mapped methods an
+/// HTTP client's requests, never a server's routes: the declarative
+/// clients above and MicroProfile's `@RegisterRestClient`, whose JAX-RS
+/// annotations a server rule would otherwise read.
+pub const HTTP_CLIENT_INTERFACE_MARKERS: &[&str] = &[
+    "FeignClient",
+    "Client",
+    "HttpExchange",
+    "RegisterRestClient",
+];
 pub const HTTP_DECLARATIVE_IMPORTS: &[&str] = &["retrofit2", "Refit"];
 
 /// Libraries that turn a web application into a Lambda handler
@@ -4986,7 +5267,10 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &["org.springframework.scheduling"],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["Scheduled", "Async"],
+        // `@Scheduled` methods are run by the scheduler. Not `@Async`: an
+        // async method is called by the code like any other, through a
+        // proxy that only moves the call to an executor.
+        attributes: &["Scheduled"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -5004,7 +5288,10 @@ pub const SPECS: &[RuleSpec] = &[
         detect: &["org.springframework.scheduling"],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["Scheduled", "Async"],
+        // `@Scheduled` methods are run by the scheduler. Not `@Async`: an
+        // async method is called by the code like any other, through a
+        // proxy that only moves the call to an executor.
+        attributes: &["Scheduled"],
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
@@ -5558,16 +5845,32 @@ pub const SPECS: &[RuleSpec] = &[
         // only marker there is. Measured on Mastodon, whose ~90 workers
         // were invisible without this.
         detect: &["sidekiq"],
-        detect_paths: &["app/workers/", "app/jobs/"],
+        detect_paths: &["app/workers/"],
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: &[
-            "Sidekiq::Job",
-            "Sidekiq::Worker",
-            "ApplicationJob",
-            "ActiveJob::Base",
-        ],
+        base_types: &["Sidekiq::Job", "Sidekiq::Worker"],
+        methods: &["perform"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // ActiveJob, whatever backend runs it (Sidekiq, GoodJob, Solid
+        // Queue, Delayed Job): its own row, so a job is not labelled
+        // `sidekiq` in an application that does not use Sidekiq. Rails
+        // autoloads `app/jobs/`, whose files require nothing.
+        id: "activejob",
+        language: "ruby",
+        kind: TrustKind::Queue,
+        detect: &["active_job", "activejob"],
+        detect_paths: &["app/jobs/"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["ApplicationJob", "ActiveJob::Base"],
         methods: &["perform"],
         string_targets: false,
         node: true,
@@ -6300,6 +6603,36 @@ pub const SPECS: &[RuleSpec] = &[
     // base contract (`rawFulfillRandomWords`, `ccipReceive`), which calls the
     // internal override. The base usually sits outside the tree (npm), so the
     // override's name is the evidence.
+    RuleSpec {
+        // Foundry (`forge test`): forge calls a test contract's `setUp`
+        // and the functions its naming conventions mark — `test*`
+        // (`testFail*`, `testFuzz*` too), invariant and stateful-fuzz
+        // targets, table tests — never through a call in the tree. A test
+        // file's functions are test code, not the deployed contracts'
+        // attack surface (`solidity-public` skips them).
+        id: "foundry",
+        language: "solidity",
+        kind: TrustKind::Test,
+        detect: &["forge-std", "ds-test"],
+        detect_paths: &["*.t.sol"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: &[
+            "test*",
+            "invariant*",
+            "statefulFuzz*",
+            "table*",
+            "setUp",
+            "afterInvariant",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "chainlink",
         language: "solidity",
@@ -10840,18 +11173,19 @@ pub const SPECS: &[RuleSpec] = &[
         kind: TrustKind::Network,
         detect: NONE,
         // PowerShell is a first-party Azure Functions runtime and its
-        // scripts import nothing — the *file name* is the contract, and
-        // the binding lives in a sibling function.json. `run.ps1` is the
-        // only convention there is.
-        detect_paths: &["run.ps1"],
-        detect_calls: NONE,
+        // scripts import nothing, and the binding lives in a sibling
+        // function.json that cgg does not read. The file name alone
+        // (`run.ps1`) is any build or deploy wrapper's too; the runtime's
+        // own output cmdlet is what only a function script calls.
+        detect_paths: NONE,
+        detect_calls: &["Push-OutputBinding"],
         attributes: NONE,
         registrars: NONE,
         base_types: NONE,
         methods: NONE,
         string_targets: false,
         node: false,
-        gap: "cgg detects an Azure Functions PowerShell app by its `run.ps1` files but enumerates no entry from them: the script has no handler *function* — its top level IS the handler, invoked with a `param($Request, $TriggerMetadata)` block, and cgg has no callable to point at. Treat the top level of every run.ps1 as an entry point, and read the sibling function.json for the trigger.",
+        gap: "cgg detects an Azure Functions PowerShell app by its `Push-OutputBinding` calls but enumerates no entry from its `run.ps1` scripts: the script has no handler *function* — its top level IS the handler, invoked with a `param($Request, $TriggerMetadata)` block, and cgg has no callable to point at. Treat the top level of every run.ps1 as an entry point, and read the sibling function.json for the trigger.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -12054,7 +12388,16 @@ pub const SPECS: &[RuleSpec] = &[
         attributes: NONE,
         registrars: NONE,
         base_types: NONE,
-        methods: &["test*", "setUp", "tearDown"],
+        // `test*` takes only a selector with no argument
+        // (`methods_take_no_arguments`): the runner never calls
+        // `testHelper:`.
+        methods: &[
+            "test*",
+            "setUp",
+            "tearDown",
+            "setUpWithError",
+            "tearDownWithError",
+        ],
         string_targets: false,
         node: true,
         gap: "cgg has no entry rules for XCTest in Objective-C. The runner discovers tests by NAME and invokes every `- (void)test…` on an XCTestCase subclass with no call site in the tree; cgg matches method names by exact equality and has no prefix matcher, so they cannot be enumerated. Treat as roots: every `- (void)test…` method in an `@interface X : XCTestCase`, plus `- (void)setUp`, `- (void)tearDown`, `+ (void)setUp`, `+ (void)tearDown`, `-invokeTest`, and the blocks passed to `measureBlock:` and `waitForExpectationsWithTimeout:handler:`.",
@@ -16974,7 +17317,20 @@ pub const SPECS: &[RuleSpec] = &[
         attributes: NONE,
         registrars: NONE,
         base_types: NONE,
-        methods: &["Test*", "Benchmark*", "Fuzz*", "Example*", "TestMain"],
+        // `go test`'s own rule: the prefix alone or followed by a word
+        // that does not start lowercase (`Test`, `TestFoo`, `Test_foo`),
+        // in a `_test.go` file only (`test_file_suffix`).
+        methods: &[
+            "Test",
+            "Test*",
+            "Benchmark",
+            "Benchmark*",
+            "Fuzz",
+            "Fuzz*",
+            "Example",
+            "Example*",
+            "TestMain",
+        ],
         string_targets: false,
         node: true,
         gap: "`go test` invokes functions by NAME PREFIX, and cgg's Go root rule only recognises `Test*` (roots.rs is_test_name requires a `Test` prefix plus more). BenchmarkXxx(b *testing.B), FuzzXxx(f *testing.F) and ExampleXxx() therefore have no caller and are not root-marked, so they and everything they reach read as dead. Neither are the func literals that carry most modern Go test logic: t.Run(\"sub\", func(t *testing.T){ … }), t.Cleanup(func(){ … }), f.Fuzz(func(t *testing.T, b []byte){ … }) and b.RunParallel(func(pb *testing.PB){ … }) — a closure in argument position is not extracted as a callable by cgg's Go plugin, so its body has no node at all. Treat every Benchmark*/Fuzz*/Example* function, and every t.Run / t.Cleanup / f.Fuzz body, as a root.",
@@ -24469,7 +24825,9 @@ pub const SPECS: &[RuleSpec] = &[
         attributes: NONE,
         registrars: NONE,
         base_types: &["Table", "AbstractTable"],
-        methods: &["*"],
+        // Its public members (`public_members_are_entries`), and its
+        // constructor, which `TableQuery[T]` calls.
+        methods: &[CONSTRUCTOR_METHOD],
         string_targets: false,
         node: false,
         gap: "",
@@ -25974,10 +26332,12 @@ pub const SPECS: &[RuleSpec] = &[
             "RequestHandler",
             "AsyncRequestHandler",
             "NotificationHandler",
-            "IntegrationEventHandler",
-            "IIntegrationEventHandler",
         ],
-        methods: &["Handle", "HandleAsync", "Process", "Execute"],
+        // MediatR's own contracts only: an application's own bus
+        // interface (`IIntegrationEventHandler<T>`) is declared in the
+        // tree, and its implementations are reached from the bus's call
+        // through the interface (`dispatch::inheritance_fanout`).
+        methods: &["Handle", "Process", "Execute"],
         string_targets: false,
         node: false,
         gap: "",
@@ -27048,7 +27408,16 @@ pub const SPECS: &[RuleSpec] = &[
             "GraphQL::Schema::Subscription",
             "GraphQL::Schema::Interface",
         ],
-        methods: NONE,
+        // Its public instance methods are field resolvers
+        // (`public_members_are_entries`); these the schema calls on the
+        // class or the resolver too.
+        methods: &[
+            "authorized?",
+            "ready?",
+            "visible?",
+            "resolve_type",
+            "scope_items",
+        ],
         string_targets: false,
         node: true,
         gap: "",
@@ -27072,7 +27441,9 @@ pub const SPECS: &[RuleSpec] = &[
             "Rails::Generators::Base",
             "Rails::Generators::NamedBase",
         ],
-        methods: NONE,
+        // Its public instance methods outside `no_commands` are commands
+        // (`public_members_are_entries`); Thor asks these of the class.
+        methods: &["exit_on_failure?", "source_root"],
         string_targets: false,
         node: true,
         gap: "",
@@ -27652,58 +28023,16 @@ pub const SPECS: &[RuleSpec] = &[
         id: "swing",
         language: "java",
         kind: TrustKind::Lifecycle,
-        detect: &["javax.swing", "java.awt.event"],
+        detect: &["javax.swing", "java.awt.event", "java.awt.dnd"],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: &[
-            "actionPerformed",
-            "mouseClicked",
-            "mousePressed",
-            "mouseReleased",
-            "mouseEntered",
-            "mouseExited",
-            "mouseDragged",
-            "mouseMoved",
-            "mouseWheelMoved",
-            "keyPressed",
-            "keyReleased",
-            "keyTyped",
-            "windowClosing",
-            "windowOpened",
-            "windowClosed",
-            "windowActivated",
-            "windowDeactivated",
-            "windowIconified",
-            "windowDeiconified",
-            "windowGainedFocus",
-            "windowLostFocus",
-            "itemStateChanged",
-            "stateChanged",
-            "focusGained",
-            "focusLost",
-            "componentResized",
-            "componentMoved",
-            "componentShown",
-            "componentHidden",
-            "insertUpdate",
-            "removeUpdate",
-            "changedUpdate",
-            "caretUpdate",
-            "tableChanged",
-            "valueChanged",
-            "propertyChange",
-            "vetoableChange",
-            "paintComponent",
-            "dragEnter",
-            "dragOver",
-            "dragExit",
-            "dropActionChanged",
-            "drop",
-            "dragGestureRecognized",
-        ],
+        // The toolkit calls a listener, model, renderer, editor or
+        // component through the contract it implements; the name alone
+        // (`drop`, `valueChanged`) is any class's.
+        base_types: SWING_BASES,
+        methods: SWING_METHODS,
         string_targets: false,
         node: false,
         gap: "",
@@ -27715,58 +28044,16 @@ pub const SPECS: &[RuleSpec] = &[
         id: "swing",
         language: "kotlin",
         kind: TrustKind::Lifecycle,
-        detect: &["javax.swing", "java.awt.event"],
+        detect: &["javax.swing", "java.awt.event", "java.awt.dnd"],
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
-        base_types: NONE,
-        methods: &[
-            "actionPerformed",
-            "mouseClicked",
-            "mousePressed",
-            "mouseReleased",
-            "mouseEntered",
-            "mouseExited",
-            "mouseDragged",
-            "mouseMoved",
-            "mouseWheelMoved",
-            "keyPressed",
-            "keyReleased",
-            "keyTyped",
-            "windowClosing",
-            "windowOpened",
-            "windowClosed",
-            "windowActivated",
-            "windowDeactivated",
-            "windowIconified",
-            "windowDeiconified",
-            "windowGainedFocus",
-            "windowLostFocus",
-            "itemStateChanged",
-            "stateChanged",
-            "focusGained",
-            "focusLost",
-            "componentResized",
-            "componentMoved",
-            "componentShown",
-            "componentHidden",
-            "insertUpdate",
-            "removeUpdate",
-            "changedUpdate",
-            "caretUpdate",
-            "tableChanged",
-            "valueChanged",
-            "propertyChange",
-            "vetoableChange",
-            "paintComponent",
-            "dragEnter",
-            "dragOver",
-            "dragExit",
-            "dropActionChanged",
-            "drop",
-            "dragGestureRecognized",
-        ],
+        // The toolkit calls a listener, model, renderer, editor or
+        // component through the contract it implements; the name alone
+        // (`drop`, `valueChanged`) is any class's.
+        base_types: SWING_BASES,
+        methods: SWING_METHODS,
         string_targets: false,
         node: false,
         gap: "",
@@ -27784,10 +28071,22 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &["Composable"],
+        // Not `@Composable`: a composable is called by the composables
+        // and `setContent { … }` blocks that use it, like any function.
+        // The tooling renders a preview (`@Preview`, the multipreview
+        // annotations and a project's own `@DevicePreviews`-style ones),
+        // and the view system composes an `AbstractComposeView`'s
+        // `Content()`.
+        attributes: &[
+            "Preview",
+            "Preview*",
+            "*Preview",
+            "*Previews",
+            "WearPreview*",
+        ],
         registrars: NONE,
-        base_types: NONE,
-        methods: NONE,
+        base_types: &["AbstractComposeView"],
+        methods: &["Content"],
         string_targets: false,
         node: false,
         gap: "",
@@ -29482,6 +29781,19 @@ pub fn public_members_are_entries(id: &str, language: &str) -> bool {
             | ("cloudflare-workers-rpc", "javascript" | "typescript")
             | ("aspnet-mvc", "csharp")
             | ("gwt-rpc", "java")
+            // A gRPC service's RPCs, an ABP application service's
+            // endpoints, a SignalR hub's and an Orleans grain's methods
+            // are its public members; a private helper is the class's own.
+            | ("grpc-java", "java")
+            | ("grpc-kotlin", "kotlin")
+            | ("grpc-dotnet" | "abp-appservice" | "orleans", "csharp" | "fsharp")
+            | ("signalr", "csharp")
+            // Slick reads a table's public members (the `*` projection,
+            // columns, keys and indexes) reflectively.
+            | ("slick", "scala")
+            // A GraphQL type's field resolvers, an ActionCable channel's
+            // actions and a Thor class's commands are its public methods.
+            | ("graphql-ruby" | "actioncable" | "thor", "ruby")
     )
 }
 
@@ -29489,13 +29801,96 @@ pub fn public_members_are_entries(id: &str, language: &str) -> bool {
 /// to, as (attributes, simple names): ASP.NET's action selection skips a
 /// `[NonAction]` method and `IDisposable.Dispose` (convention routing
 /// makes every other public instance method of a controller an action).
+/// An attribute also names a container a member sits in
+/// (`FileFacts::attributed_containers`): Thor's `no_commands do … end`
+/// holds public methods that are not commands.
 pub fn public_member_exclusions(
     id: &str,
     language: &str,
 ) -> (&'static [&'static str], &'static [&'static str]) {
     match (id, language) {
         ("aspnet-mvc", "csharp") => (&["NonAction"], &["Dispose"]),
+        ("thor", "ruby") => (RUBY_UNDISPATCHED_BLOCKS, NONE),
         _ => (NONE, NONE),
+    }
+}
+
+/// Ruby blocks whose methods a host that dispatches public methods
+/// skips (Thor's `no_commands do … end`, `no_tasks` its older name). The
+/// Ruby plugin records each as an attributed container named by its call.
+pub const RUBY_UNDISPATCHED_BLOCKS: &[&str] = &["no_commands", "no_tasks"];
+
+/// The `methods` patterns of a rule that take only a method declaring no
+/// parameter: XCTest runs `testX` and never `testHelper:` (`testHelper(x:)`
+/// in Swift), whatever its name.
+pub fn methods_take_no_arguments(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("xctest", "objc" | "swift") => &["test*"],
+        _ => NONE,
+    }
+}
+
+/// Base-type rows whose host calls the named members whatever their
+/// access, by name through reflection: Unity sends `Update`, `Awake`,
+/// `OnEnable`, … to a `MonoBehaviour`'s private methods, which is how
+/// they are written.
+pub fn private_members_are_host_called(id: &str, language: &str) -> bool {
+    matches!((id, language), ("unity", "csharp"))
+}
+
+/// Method rows whose names are the framework's only in an OTP callback
+/// module: an Erlang `handle_call` is a `gen_server` callback in a module
+/// declaring `-behaviour(gen_server)` or starting itself through one
+/// (`gen_server:start_link({local, ?SERVER}, ?MODULE, [], [])`, the form
+/// older modules use without the attribute), and any module's function
+/// elsewhere.
+pub fn methods_need_behaviour_module(id: &str, language: &str) -> bool {
+    matches!((id, language), ("erlang-gen-server", "erlang"))
+}
+
+/// OTP behaviour modules and the functions of theirs that start a
+/// process running the calling module's callbacks.
+pub const OTP_BEHAVIOUR_STARTERS: &[(&str, &[&str])] = &[
+    ("gen_server", &["start", "start_link", "start_monitor"]),
+    ("gen_statem", &["start", "start_link", "start_monitor"]),
+    ("gen_fsm", &["start", "start_link"]),
+    ("gen_event", &["start", "start_link", "start_monitor"]),
+    ("supervisor", &["start_link"]),
+    ("supervisor_bridge", &["start_link"]),
+    ("wx_object", &["start", "start_link"]),
+];
+
+/// A test rule whose harness collects only from files of one name
+/// convention, whatever else imports it: `go test` reads `_test.go`
+/// files, and a `TestServer` helper in a package that imports `testing`
+/// is not a test.
+pub fn test_file_suffix(id: &str, language: &str) -> Option<&'static str> {
+    match (id, language) {
+        ("go-testing", "go") => Some("_test.go"),
+        _ => None,
+    }
+}
+
+/// Qualifiers a rule's registrar verbs (and `detect_calls`) may be
+/// written through, `""` for a bare or global (`::f`) call: the C library
+/// functions `signal`, `atexit` and kin are those only bare or through
+/// `std::`, while `bus.signal(3, on_event)` is a method of the program's.
+pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'static str]> {
+    match (id, language) {
+        ("c-callbacks", "c") => Some(&[""]),
+        ("cpp-callbacks", "cpp") => Some(&["", "std"]),
+        _ => None,
+    }
+}
+
+/// Attributes of a test rule that make a test case only in a test file
+/// or on a member of a class deriving one of the rule's `base_types`:
+/// Spock's string-named feature methods (`def "…"()`), a Groovy spelling
+/// any class may use.
+pub fn attributes_need_test_class(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("spock", "groovy") => &["string-named"],
+        _ => NONE,
     }
 }
 

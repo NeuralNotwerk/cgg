@@ -2191,6 +2191,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 e.target,
             )
         })
+        .chain(framework_out.declaration_roots.iter().cloned())
         .collect();
     if !framework_out.entries.is_empty() {
         let _s = cgg_core::profile::span("post::entry-nodes");
@@ -3252,6 +3253,9 @@ fn add_dispatch_fanout(graph: &mut Graph, all_facts: &[FileFacts], dead_mode: bo
         graph.add_edge(e);
     }
     for e in cgg_resolve::go_iface::go_interface_fanout(graph, all_facts) {
+        graph.add_edge(e);
+    }
+    for e in cgg_resolve::dispatch::kotlin_expect_actual(graph) {
         graph.add_edge(e);
     }
     if dead_mode {
