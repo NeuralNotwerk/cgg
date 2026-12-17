@@ -246,8 +246,13 @@ fn served_routes(
         let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
         if method.is_none() && own != e.target_name {
             // A class-based view's member named for a method (`get`,
-            // `post`) serves that method alone, whatever the route says.
-            method = method_word(own).filter(|m| m.eq_ignore_ascii_case(own));
+            // `post`), or a responder named `on_<method>[_suffix]`
+            // (`on_get`, `on_post_collection`), serves that method alone,
+            // whatever the route says.
+            let verb = own
+                .strip_prefix("on_")
+                .map_or(own, |rest| rest.split('_').next().unwrap_or(rest));
+            method = method_word(verb).filter(|m| m.eq_ignore_ascii_case(verb));
         }
         let controller = owner.strip_suffix("Controller").unwrap_or(owner);
         let full = join(prefix, &path)

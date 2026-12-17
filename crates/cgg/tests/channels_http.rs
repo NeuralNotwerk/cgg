@@ -441,3 +441,34 @@ def do_login():
     assert!(has(&e, "do_login", "LoginView.post"), "{e:?}");
     assert!(!has(&e, "do_login", "LoginView.get"), "{e:?}");
 }
+
+/// A resource's responders (`on_get`, `on_post`) answer one method
+/// each, as a class-based view's `get` and `post` do.
+#[test]
+fn a_resources_responders_serve_their_own_method() {
+    let app = r#"import falcon
+
+class Images:
+    def on_get(self, req, resp):
+        pass
+
+    def on_post(self, req, resp):
+        pass
+
+app = falcon.App()
+app.add_route('/images', Images())
+"#;
+    let client = r#"import requests
+
+def list_images():
+    return requests.get('http://localhost/images')
+
+def upload_image():
+    return requests.post('http://localhost/images', data=b'')
+"#;
+    let e = http_edges(&[("app.py", app), ("client.py", client)]);
+    assert!(has(&e, "list_images", "Images.on_get"), "{e:?}");
+    assert!(!has(&e, "list_images", "Images.on_post"), "{e:?}");
+    assert!(has(&e, "upload_image", "Images.on_post"), "{e:?}");
+    assert!(!has(&e, "upload_image", "Images.on_get"), "{e:?}");
+}
