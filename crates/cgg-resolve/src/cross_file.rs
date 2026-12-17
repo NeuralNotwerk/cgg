@@ -7331,6 +7331,16 @@ fn import_vouches(
             }
             let module = &q[..q.len() - 1];
             let caller_crate = caller_qn.and_then(|c| c.split("::").next());
+            let own_module: Option<String> =
+                graph.files.get(&callee.file).and_then(|f| {
+                    let tree = f.path_in_tree();
+                    let path = std::path::Path::new(tree.as_ref());
+                    let name = match path.file_stem()?.to_str()? {
+                        "mod" | "lib" | "main" => path.parent()?.file_name()?.to_str()?,
+                        stem => stem,
+                    };
+                    Some(name.to_string())
+                });
             paths.iter().any(|p| {
                 let segs: Vec<&str> = p.split("::").filter(|s| !s.is_empty()).collect();
                 if segs.last() != Some(&name) || segs.len() < 2 {
@@ -7355,9 +7365,18 @@ fn import_vouches(
                 }
                 let want = &segs[..segs.len() - 1];
                 // The import's module, as a whole-segment run of the
-                // callee's module path, or the callee's own module.
+                // callee's module path (whole, or below a crate head the
+                // qualified name spells otherwise: a `[lib] name`), or
+                // the callee's own module, named by its file (`m.rs`,
+                // `m/mod.rs`).
+                let below_head = &want[1..];
                 module.windows(want.len()).any(|w| w == want)
+                    || (!below_head.is_empty()
+                        && module.windows(below_head.len()).any(|w| w == below_head))
                     || want.last() == module.last()
+                    || want
+                        .last()
+                        .is_some_and(|m| own_module.as_deref() == Some(*m))
             })
         }
         "javascript" | "typescript" => {

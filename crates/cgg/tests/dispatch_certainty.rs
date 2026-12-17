@@ -406,6 +406,26 @@ fn an_import_of_the_callee_module_or_file_still_vouches() {
             && v.contains("high")),
         "{bin:?}"
     );
+    // An integration test's shared helpers (`tests/common/mod.rs`,
+    // `mod common; use common::f;`).
+    let shared = confs(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub fn lib_fn() {}\n"),
+        ("tests/common/mod.rs", "pub fn make_cmd() -> i32 { 1 }\n"),
+        (
+            "tests/it.rs",
+            "mod common;\nuse common::make_cmd;\n#[test]\nfn runs() { make_cmd(); }\n",
+        ),
+    ]);
+    assert!(
+        shared.iter().any(|(k, v)| k.0.ends_with("::runs")
+            && k.1.ends_with("make_cmd")
+            && v.contains("high")),
+        "{shared:?}"
+    );
     // The default export is a wrapped value the module lookup cannot
     // follow, so the call is found by name.
     let ts = confs(&[
