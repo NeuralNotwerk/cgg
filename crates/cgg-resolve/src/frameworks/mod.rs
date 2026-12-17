@@ -499,6 +499,14 @@ impl Detection {
                 if !hit {
                     hit = declares_qualified_base(f, &rule.base_types);
                 }
+                if !hit {
+                    let bases = rules::detect_bases(&rule.id, &rule.language);
+                    if !bases.is_empty() {
+                        let bases: Vec<String> =
+                            bases.iter().map(|b| b.to_string()).collect();
+                        hit = declares_qualified_base(f, &bases);
+                    }
+                }
                 // A marker-only rule (CUDA's `__global__`) has no import
                 // to gate on — the marker on the definition IS the
                 // evidence. Treating it as unconditionally detected made

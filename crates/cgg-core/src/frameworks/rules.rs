@@ -29178,6 +29178,17 @@ pub const POSIX_SIGNALS: &[&str] = &[
     "SIGXFSZ",
 ];
 
+/// Bases that detect a rule without making the class's members entries:
+/// a Grape API class (`class Users < Grape::API`) routes through its
+/// `get`/`post` blocks, and its `helpers` methods are no endpoints. As
+/// with a rule's own bases, Bundler loads the gem, so no file requires it.
+pub fn detect_bases(rule_id: &str, language: &str) -> &'static [&'static str] {
+    match (rule_id, language) {
+        ("grape", "ruby") => &["Grape::API", "Grape::API::Instance"],
+        _ => &[],
+    }
+}
+
 /// Option keys of a rule's registrars that name the members a
 /// registration applies to rather than the handler it registers: Rails'
 /// `before_action :login, only: [:show], except: :index`.

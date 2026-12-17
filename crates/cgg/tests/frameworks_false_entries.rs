@@ -276,3 +276,19 @@ fn a_receiver_lambdas_bare_verb_is_not_the_classs_own_member() {
     let v = entries(d.path());
     assert!(v.iter().any(|e| e.contains("ktor")), "{v:#?}");
 }
+
+#[test]
+fn a_grape_api_class_detects_grape_without_entering_its_helpers() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "app/api/abilities.rb",
+        "module API\n  class Abilities < Grape::API\n    helpers do\n      def current_user\n      end\n    end\n    namespace :abilities do\n      post \"/x\" do\n        current_user\n      end\n    end\n  end\nend\n",
+    );
+    let v = entries(d.path());
+    assert!(
+        has(&v, "grape::post(\"/x\") -> API::Abilities::handler_at_8"),
+        "{v:#?}"
+    );
+    assert!(!has(&v, "current_user"), "{v:#?}");
+}
