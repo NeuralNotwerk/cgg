@@ -309,6 +309,10 @@ impl<'a> ZigWalker<'a> {
                     }
                 }
                 if !func.is_empty() {
+                    // A decl literal (`.init(…)`) names a declaration of
+                    // the result type, which the source does not write:
+                    // a call through a receiver, not a bare call.
+                    let decl_literal = func.starts_with('.');
                     let (name, recv) = if let Some(pos) = func.rfind('.') {
                         (func[pos + 1..].to_string(), func[..pos].to_string())
                     } else {
@@ -319,6 +323,7 @@ impl<'a> ZigWalker<'a> {
                         receiver_hint: recv,
                         site_line: (node.start_position().row as u32) + 1,
                         site_byte: node.start_byte() as u32,
+                        dot_call: decl_literal,
                         ..Default::default()
                     });
                 }

@@ -1931,7 +1931,73 @@ impl FileModules {
         rh: &str,
     ) -> Option<Scoped> {
         if rh.is_empty() {
-            return None;
+            // `local config = require("config")` then `config()`: the
+            // value the module returns, a function of its own or a table
+            // whose `__call` it declares. A module file of the tree holds
+            // that function; a global `config` of another file is never
+            // it. A dependency's module is the dependency's.
+            if r.dot_call || self.own_defs.contains(r.name.as_str()) {
+                return None;
+            }
+            let module = self.lua.get(r.name.as_str())?;
+            let files = ix.lua_files(module);
+            if files.is_empty() {
+                return Some(Scoped::External(module.clone()));
+            }
+            // The module returns one of its file-level functions by name
+            // (`return schema_topological_sort`): that function, whatever
+            // the local the caller binds it to is called.
+            let mut returned: Vec<CallableId> = files
+                .iter()
+                .flat_map(|f| {
+                    ix.facts
+                        .get(f)
+                        .into_iter()
+                        .flat_map(|ff| ff.module_returns.iter())
+                        .filter(|(k, _)| k.is_empty())
+                        .flat_map(move |(_, local)| {
+                            ix.by_file_simple
+                                .get(&(*f, local.as_str()))
+                                .into_iter()
+                                .flatten()
+                                .copied()
+                                .filter(move |id| {
+                                    ix.qn_of.get(id).is_some_and(|qn| qn == local)
+                                })
+                        })
+                })
+                .collect();
+            returned.sort();
+            returned.dedup();
+            if !returned.is_empty() {
+                let certain = returned.len() == 1 && files.len() == 1;
+                return Some(Scoped::Bound {
+                    cids: returned,
+                    certain,
+                });
+            }
+            // Otherwise a table whose `__call` delegates to a function of
+            // the file, found by the name the caller gives the module: a
+            // guess.
+            let mut ids: Vec<CallableId> = files
+                .iter()
+                .flat_map(|f| {
+                    ix.by_file_simple
+                        .get(&(*f, r.name.as_str()))
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                })
+                .collect();
+            ids.sort();
+            ids.dedup();
+            return Some(match ids.len() {
+                0 => Scoped::Refused(module.clone()),
+                _ => Scoped::Bound {
+                    cids: ids,
+                    certain: false,
+                },
+            });
         }
         let head = leading_ident(rh);
         let module = self.lua.get(head)?;
