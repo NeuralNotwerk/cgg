@@ -4431,6 +4431,9 @@ fn match_registrars(
         return;
     }
     let is_harness = rule.kind == TrustKind::Test;
+    // Each file's parameters and locals, built when a handler named bare
+    // must be told from a value binding of that name.
+    let mut file_locals: HashMap<FileId, crate::scope::FileLocals> = HashMap::new();
 
     // Walk only the references whose verb some registrar of THIS rule
     // names, instead of every reference in the tree once per rule.
@@ -4870,7 +4873,26 @@ fn match_registrars(
                 } else {
                     None
                 }
-                .or_else(|| index.by_simple_at(graph, &r.name, f.file, r.site_byte));
+                .or_else(|| {
+                    // A parameter or local in scope is the value handed
+                    // over (`handleSettings(store)` passing a variable
+                    // `store`), never a function that shares its name.
+                    let locals = file_locals
+                        .entry(f.file)
+                        .or_insert_with(|| crate::scope::FileLocals::build(f));
+                    let shadowed = if r.receiver_hint == cgg_core::VALUE_REF_HINT {
+                        let mut bare = r.clone();
+                        bare.receiver_hint.clear();
+                        crate::value_refs::value_shadowed(f, locals, &bare)
+                    } else {
+                        crate::value_refs::value_shadowed(f, locals, r)
+                    };
+                    if shadowed {
+                        None
+                    } else {
+                        index.by_simple_at(graph, &r.name, f.file, r.site_byte)
+                    }
+                });
                 // A handler written in place is shape C, not B: the
                 // graph already reaches its body, and the node exists
                 // only to name the route.

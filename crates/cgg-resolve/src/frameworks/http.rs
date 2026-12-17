@@ -142,6 +142,8 @@ struct Mount<'a> {
     arg: Option<&'a str>,
     file: Option<&'a str>,
     global: bool,
+    /// A group whose path is computed: its routes have none known.
+    computed: bool,
 }
 
 fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
@@ -158,6 +160,7 @@ fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
             arg: field(&v.detail, "arg"),
             file: field(&v.detail, "file"),
             global: field(&v.detail, "global") == Some("1"),
+            computed: field(&v.detail, "computed") == Some("1"),
         })
         .collect()
 }
@@ -431,6 +434,17 @@ fn served_routes(
         // (`m.Group("/api", func() { m.Get("/x", h) })`).
         let line = e.site_line;
         let file_mounts = mounts.get(&e.file).map(Vec::as_slice).unwrap_or(&[]);
+        let covers = |m: &Mount<'_>| {
+            m.closure_end
+                .is_some_and(|end| m.start <= line && line <= end)
+                || (m.closure_end.is_none() && m.lines.contains(&line))
+        };
+        // Under a group whose path is computed (`r.Group(conf.BaseUri(
+        // "/api/v1"))`): the route's path is unknown, and a guess at it
+        // links some other route's clients.
+        if file_mounts.iter().any(|m| m.computed && covers(m)) {
+            continue;
+        }
         let mut groups: Vec<&Mount<'_>> = file_mounts
             .iter()
             .filter(|m| {

@@ -1362,7 +1362,7 @@ pub const MOUNT_KIND: &str = "http-mount";
 
 static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(?:use|Use|Group|group|MapGroup|Route|route|Mount|mount|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\(\s*["'`](/[^"'`\s$#{}]*)["'`]"#,
+        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(use|Use|Group|group|MapGroup|Route|route|Mount|mount|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\("#,
     )
     .unwrap()
 });
@@ -1371,12 +1371,12 @@ static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
 /// leading `/`.
 static PHP_PREFIX_GROUP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"prefix\(\s*['"]/?([^'"\s{}$]*)['"]\s*\)(?:\s*->\s*\w+\s*\([^()]*\))*\s*->\s*group\s*\("#,
+        r#"prefix\(\s*['"]/?([^'"\s$]*)['"]\s*\)(?:\s*->\s*\w+\s*\([^()]*\))*\s*->\s*group\s*\("#,
     )
     .unwrap()
 });
 static PHP_GROUP_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"::group\(\s*\[[^\]]*['"]prefix['"]\s*=>\s*['"]/?([^'"\s{}$]*)['"]"#)
+    Regex::new(r#"::group\(\s*\[[^\]]*['"]prefix['"]\s*=>\s*['"]/?([^'"\s$]*)['"]"#)
         .unwrap()
 });
 /// A group handed a routes file (`->group(base_path('routes/api.php'))`).
@@ -1519,17 +1519,11 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
     for c in MOUNT_CALL.captures_iter(whole) {
         let all = c.get(0).expect("match");
         let recv = c.get(1).expect("receiver");
-        let Some(open) = whole[recv.end()..all.end()]
-            .find('(')
-            .map(|i| i + recv.end())
-        else {
-            continue;
-        };
         calls.push((
             recv.start(),
             recv.as_str().to_string(),
             c[2].to_string(),
-            open,
+            all.end() - 1,
         ));
     }
     for m in PY_INCLUDE.find_iter(whole) {
@@ -1595,27 +1589,46 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
         out.push(r);
     }
     calls.sort_by_key(|c| c.0);
-    for (start, recv, path, open) in calls {
+    for (start, recv, verb, open) in calls {
         let Some(close) = matching_close(whole, open) else {
             continue;
         };
         let args = &whole[open + 1..close];
         let parts = split_top(args, ',');
         let rest = parts.get(1..).map(|r| r.join(",")).unwrap_or_default();
+        let closure = is_closure_text(&rest);
+        let line_start = whole[..start].rfind('\n').map_or(0, |i| i + 1);
+        let var = ASSIGNED_TO
+            .captures(&whole[line_start..start])
+            .map(|c| c[1].to_string());
+        // The first argument a literal path, or (for a group verb) a
+        // computed one, whose routes then have no path the linker knows.
+        let Some(path) = literal_path(parts.first().copied().unwrap_or("")) else {
+            if GROUP_VERBS.contains(&verb.as_str()) && !parts.is_empty() {
+                if closure {
+                    let end = line_at(whole, close);
+                    let mut r = mount_ref(whole, start, "", Some(end), &[], None);
+                    r.detail.push_str("\ncomputed=1");
+                    out.push(r);
+                } else if let Some(var) = var {
+                    let lines = uses_of(whole, close, &var);
+                    let mut r = mount_ref(whole, start, "", None, &lines, None);
+                    r.detail.push_str("\ncomputed=1");
+                    out.push(r);
+                }
+            }
+            continue;
+        };
         let prefix = match vars.get(&recv) {
             Some(p) => join_paths(p, &path),
             None => path.clone(),
         };
-        if is_closure_text(&rest) {
+        if closure {
             let end = line_at(whole, close);
             out.push(mount_ref(whole, start, &prefix, Some(end), &[], None));
             continue;
         }
-        let line_start = whole[..start].rfind('\n').map_or(0, |i| i + 1);
-        if let Some(var) = ASSIGNED_TO
-            .captures(&whole[line_start..start])
-            .map(|c| c[1].to_string())
-        {
+        if let Some(var) = var {
             let lines = uses_of(whole, close, &var);
             vars.insert(var, prefix.clone());
             out.push(mount_ref(whole, start, &prefix, None, &lines, None));
@@ -1629,6 +1642,32 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
         }
     }
     facts.view_refs.extend(out);
+}
+
+/// Verbs that open a route group, whose path, when computed, leaves the
+/// routes under it with none the linker knows.
+const GROUP_VERBS: &[&str] = &[
+    "Group", "group", "MapGroup", "Party", "Route", "Prefix", "prefix",
+];
+
+/// A first argument that is one literal path (`"/api"`, `'/{node}/x'`),
+/// nothing interpolated.
+fn literal_path(arg: &str) -> Option<String> {
+    let a = arg.trim();
+    let q = a.chars().next()?;
+    if !matches!(q, '"' | '\'' | '`') || a.len() < 2 || !a.ends_with(q) {
+        return None;
+    }
+    let inner = &a[1..a.len() - 1];
+    if !inner.starts_with('/')
+        || inner.contains(q)
+        || inner.contains('$')
+        || inner.contains("#{")
+        || inner.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(inner.to_string())
 }
 
 /// A Laravel prefix group: its closure, or the routes file it loads.

@@ -788,3 +788,86 @@ export class PlatformController {
     ]);
     assert!(has(&e, "platforms", "getPlatforms"), "{e:?}");
 }
+
+/// Routes under a group whose path is computed (`r.Group(conf.BaseUri(
+/// "/api/v1"))`) have no path the linker knows: no client reaches them by
+/// a guess at one.
+#[test]
+fn routes_under_a_computed_group_are_not_guessed() {
+    let server = r#"package server
+
+import "github.com/gin-gonic/gin"
+
+func register(r *gin.Engine, conf Config) {
+	api := r.Group(conf.BaseUri("/api/v1"))
+	api.GET("/albums", listAlbums)
+}
+
+func listAlbums(c *gin.Context) {}
+"#;
+    let client = r#"package server
+
+import "net/http"
+
+func probe() {
+	http.Get("http://localhost/api/v1/albums")
+}
+"#;
+    let e = http_edges(&[("server/routes.go", server), ("server/probe.go", client)]);
+    assert!(e.is_empty(), "{e:?}");
+}
+
+/// A handler argument named like a function but bound to a parameter or
+/// local in scope (`handleSettings(store)` handing over a variable
+/// `store`) is that value, never the function: the route's entry does
+/// not reach it.
+#[test]
+fn a_registered_value_bound_to_a_local_is_not_a_function() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("server.go"),
+        r#"package api
+
+import "github.com/gin-gonic/gin"
+
+type cache struct{}
+
+func (c *cache) store(k string) {}
+
+func register(r *gin.Engine, store Store) {
+	r.GET("/settings", auth(store), handleSettings(store))
+}
+
+func auth(s Store) gin.HandlerFunc { return nil }
+func handleSettings(s Store) gin.HandlerFunc { return nil }
+"#,
+    )
+    .unwrap();
+    let out = tmp.path().join("g.json");
+    Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["--jobs", "1", "-q", "-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| -> String {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let entry_targets: Vec<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| qn(&e["src"]).starts_with("<framework-entry>"))
+        .map(|e| qn(&e["dst"]))
+        .collect();
+    assert!(
+        !entry_targets.iter().any(|t| t.ends_with("store")),
+        "{entry_targets:?}"
+    );
+}
