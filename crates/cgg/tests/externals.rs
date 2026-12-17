@@ -1731,3 +1731,21 @@ fn csharp_global_alias_is_not_part_of_the_library_name() {
         vec!["WriteLine".to_string()]
     );
 }
+
+/// Java: `import io.micronaut.http.*` binds no name `http`, so a call
+/// through a local of that name is not that package's.
+#[test]
+fn java_package_wildcard_binds_no_name() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/a/T.java",
+        "package a;\n\nimport java.net.http.HttpClient;\nimport io.micronaut.http.*;\n\n\
+         class T {\n    int t(Object r) throws Exception {\n        HttpClient http = HttpClient.newHttpClient();\n        return http.send(r, null).statusCode();\n    }\n}\n",
+    );
+    let sites = sites_of(&report(tmp.path()));
+    assert!(
+        !sites.iter().any(|(_, l, _)| l == "io.micronaut.http"),
+        "{sites:?}"
+    );
+}

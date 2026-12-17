@@ -1212,6 +1212,18 @@ impl Pass {
                             line,
                             class,
                         });
+                        // Java and Groovy record `import a.b.*` as `a.b`
+                        // named `b`; a type import names a type, so a
+                        // lowercase name is the package's wildcard, which
+                        // binds no name (`http.send()` through a local
+                        // `http` is not `io.micronaut.http`'s).
+                        if matches!(lang, "java" | "groovy")
+                            && kind == "import"
+                            && local_alias.starts_with(char::is_lowercase)
+                            && module.rsplit('.').next() == Some(local_alias.as_str())
+                        {
+                            continue;
+                        }
                         if ns_alias {
                             bind(
                                 &mut ctx,
