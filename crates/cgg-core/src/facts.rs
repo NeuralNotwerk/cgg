@@ -905,6 +905,22 @@ pub struct FileFacts {
     /// `check_phase`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_returns: Vec<(String, String)>,
+    /// Lua: the dotted paths under a host global
+    /// ([`crate::stdlib::LUA_HOST_GLOBALS`]) this file writes, as written
+    /// less a leading `_G.` (`kong.db` for `kong.db = DB.new()`,
+    /// `ngx.req.get_headers` for `function ngx.req.get_headers() … end`).
+    /// The tree supplies that part of the host's table, so a call written
+    /// through it keeps its in-tree reading; a call through any other part
+    /// of the table is the host's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_global_writes: Vec<String>,
+    /// The names an import list admits or hides (Haskell `import M (f,
+    /// g)`, `import M hiding (h)`, Fortran `use m, only: f` and the names
+    /// a rename `x => f` takes away, Perl `use M qw(f)`), one entry per
+    /// such import, tied to its record by `site_byte`. An import with no
+    /// list brings every name it exports and has no entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_lists: Vec<ImportList>,
     /// File-scope locals bound to a member of another file-scope name
     /// (Lua `local check_phase = phase_checker.check`): a bare call through
     /// one is the call `head.member(…)`.
@@ -1322,6 +1338,33 @@ pub struct ImportRecord {
     pub scope: Option<(u32, u32)>,
 }
 
+/// An import's name list: the names it admits (`import M (f, g)`) or,
+/// with `hiding`, the names it leaves out of an otherwise whole import.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportList {
+    /// The module, as the import record's `path`.
+    pub path: String,
+    /// The `site_byte` of the import record the list belongs to.
+    pub site_byte: u32,
+    pub hiding: bool,
+    pub names: Vec<String>,
+}
+
+impl ImportList {
+    /// Whether this list lets `name` through (`fold`: compared ignoring
+    /// ASCII case, as Fortran names are).
+    pub fn admits(&self, name: &str, fold: bool) -> bool {
+        let listed = self.names.iter().any(|n| {
+            if fold {
+                n.eq_ignore_ascii_case(name)
+            } else {
+                n == name
+            }
+        });
+        listed != self.hiding
+    }
+}
+
 impl ImportRecord {
     /// Whether this import is in scope at byte `site` of its file: always
     /// for a module-level import, inside its span for a scoped one.
@@ -1590,6 +1633,8 @@ impl FileFacts {
             cypress_commands: Vec::new(),
             type_spans: Vec::new(),
             module_returns: Vec::new(),
+            host_global_writes: Vec::new(),
+            import_lists: Vec::new(),
             member_aliases: Vec::new(),
             module_scope: None,
             attributed_containers: Vec::new(),

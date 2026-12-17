@@ -74,8 +74,23 @@ impl<'a> PerlWalker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
+        // A statement (the grammar has no statement node: an expression
+        // directly in the file or a block).
+        if node
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), "source_file" | "block"))
+        {
+            self.record_exporter_list(node);
+        }
         match node.kind() {
             "package_statement" => {
+                // `package P { … }` sets the package for its block only:
+                // the package around it resumes after the block.
+                let has_block = {
+                    let mut c = node.walk();
+                    node.children(&mut c).any(|k| k.kind() == "block")
+                };
+                let outer = has_block.then(|| self.scope.clone());
                 // package_statement has package_name as a child (not a field)
                 let mut c = node.walk();
                 if c.goto_first_child() {
@@ -103,6 +118,9 @@ impl<'a> PerlWalker<'a> {
                     }
                 }
                 self.walk_children(node);
+                if let Some(outer) = outer {
+                    self.scope = outer;
+                }
                 return;
             }
             "function_definition" => {
@@ -370,6 +388,73 @@ impl<'a> PerlWalker<'a> {
                     break;
                 }
             }
+        }
+        // `use M qw(f g);` / `use M ('f');` / `use M ();`: the names the
+        // `use` asks `M` to export. Recorded only when every item is a
+        // plain name or a `:tag`; a `use` with no list takes `M`'s
+        // `@EXPORT`.
+        if is_use
+            && let Some(module) = node.child_by_field_name("package_name")
+            && let Some(names) = self
+                .source
+                .get(module.end_byte()..node.end_byte())
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .and_then(perl_import_list)
+        {
+            self.facts.import_lists.push(cgg_core::ImportList {
+                path: self.text(module).to_string(),
+                site_byte: node.start_byte() as u32,
+                hiding: false,
+                names,
+            });
+        }
+    }
+
+    /// `our @EXPORT = qw(f g);`, `@EXPORT_OK = ('h');`, `push @EXPORT_OK,
+    /// qw(k);`: the subs the package in force exports by default or on
+    /// request, recorded as `perl-export` / `perl-export-ok` exports
+    /// whose target is the package.
+    fn record_exporter_list(&mut self, node: Node) {
+        let text = self.text(node);
+        let t = text.trim_start();
+        let t = t.strip_prefix("our").map_or(t, str::trim_start);
+        let t = t
+            .strip_prefix("push")
+            .map_or(t, |r| r.trim_start().trim_start_matches('(').trim_start());
+        let (kind, rest) = if let Some(r) = t.strip_prefix("@EXPORT_OK") {
+            (PERL_EXPORT_OK_KIND, r)
+        } else if let Some(r) = t.strip_prefix("@EXPORT") {
+            if r.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+                return;
+            }
+            (PERL_EXPORT_KIND, r)
+        } else {
+            return;
+        };
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix('=').or_else(|| rest.strip_prefix(',')) else {
+            return;
+        };
+        let package = self.scope.join("::");
+        let package = if package.is_empty() {
+            "main".to_string()
+        } else {
+            package
+        };
+        for name in perl_word_list(rest).unwrap_or_default() {
+            if self
+                .facts
+                .exports
+                .iter()
+                .any(|e| e.kind == kind && e.name == name && e.target == package)
+            {
+                continue;
+            }
+            self.facts.exports.push(cgg_core::ExportRecord {
+                name,
+                kind: kind.to_string(),
+                target: package.clone(),
+            });
         }
     }
 
@@ -858,6 +943,85 @@ fn is_simple_receiver(recv: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ':'))
 }
 
+/// An `@EXPORT` name: exported by `use M;` with no list.
+pub const PERL_EXPORT_KIND: &str = "perl-export";
+/// An `@EXPORT_OK` name: exported when a `use M qw(…)` asks for it.
+pub const PERL_EXPORT_OK_KIND: &str = "perl-export-ok";
+
+/// The names a Perl list holds: `qw(a b)` (any delimiter), quoted
+/// strings, a parenthesized list of those; `&f` is `f`. `None` when an
+/// item is anything else (a variable, an expression), whose names cannot
+/// be read.
+fn perl_word_list(text: &str) -> Option<Vec<String>> {
+    let t = text.trim().trim_end_matches(';').trim();
+    let t = t
+        .strip_prefix('(')
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(t);
+    let mut out = Vec::new();
+    let mut rest = t.trim();
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("qw") {
+            let r = r.trim_start();
+            let open = r.chars().next()?;
+            let close = match open {
+                '(' => ')',
+                '[' => ']',
+                '{' => '}',
+                '<' => '>',
+                c if !c.is_alphanumeric() && !c.is_whitespace() => c,
+                _ => return None,
+            };
+            let body = &r[open.len_utf8()..];
+            let end = body.find(close)?;
+            out.extend(body[..end].split_whitespace().map(str::to_string));
+            rest = body[end + close.len_utf8()..].trim_start();
+        } else if let Some(q) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') {
+            let body = &rest[1..];
+            let end = body.find(q)?;
+            out.push(body[..end].to_string());
+            rest = body[end + 1..].trim_start();
+        } else {
+            return None;
+        }
+        rest = rest
+            .strip_prefix(',')
+            .or_else(|| rest.strip_prefix("=>"))
+            .unwrap_or(rest)
+            .trim_start();
+    }
+    let out: Vec<String> = out
+        .into_iter()
+        .map(|n| n.trim_start_matches('&').to_string())
+        .collect();
+    out.iter()
+        .all(|n| {
+            n.strip_prefix(':')
+                .unwrap_or(n)
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_')
+                && !n.is_empty()
+        })
+        .then_some(out)
+}
+
+/// The import list after a `use M`: `None` when there is none (or a
+/// version only), else the names it asks for (empty for `use M ()`).
+fn perl_import_list(after_module: &str) -> Option<Vec<String>> {
+    let t = after_module.trim().trim_end_matches(';').trim();
+    // A leading version (`use M 1.02 qw(f)`).
+    let t = t
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '_')
+        .trim_start();
+    if t.is_empty() {
+        return None;
+    }
+    if t == "()" {
+        return Some(Vec::new());
+    }
+    perl_word_list(t)
+}
+
 /// A `use`'s stretch, and the block-package bodies inside it.
 type UseStretch = (u32, u32, Vec<(u32, u32)>);
 
@@ -1071,6 +1235,68 @@ mod tests {
             "refs: {:?}",
             refs(&f)
         );
+    }
+
+    /// `@EXPORT`/`@EXPORT_OK` are recorded per package, and a `use`'s
+    /// import list is recorded when its names can be read.
+    #[test]
+    fn exporter_lists_and_import_lists_are_recorded() {
+        let f = extract(
+            "package Util;\nuse Exporter 'import';\nour @EXPORT = qw(a b);\nour @EXPORT_OK = ('c', '&d');\npush @EXPORT_OK, qw(e);\nsub a {}\npackage main;\nuse Util qw(c :all);\nuse Other;\nuse Third ();\nuse Fourth @list;\n",
+        );
+        let ex: Vec<(&str, &str, &str)> = f
+            .exports
+            .iter()
+            .map(|e| (e.kind.as_str(), e.name.as_str(), e.target.as_str()))
+            .collect();
+        assert_eq!(
+            ex,
+            vec![
+                (PERL_EXPORT_KIND, "a", "Util"),
+                (PERL_EXPORT_KIND, "b", "Util"),
+                (PERL_EXPORT_OK_KIND, "c", "Util"),
+                (PERL_EXPORT_OK_KIND, "d", "Util"),
+                (PERL_EXPORT_OK_KIND, "e", "Util"),
+            ]
+        );
+        let lists: Vec<(&str, Vec<&str>)> = f
+            .import_lists
+            .iter()
+            .map(|l| {
+                (
+                    l.path.as_str(),
+                    l.names.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            lists,
+            vec![
+                ("Exporter", vec!["import"]),
+                ("Util", vec!["c", ":all"]),
+                ("Third", vec![])
+            ]
+        );
+    }
+
+    /// `package P { … }` names the subs of its block only; a sub after
+    /// the block is the outer package's.
+    #[test]
+    fn a_block_package_ends_with_its_block() {
+        let f = extract("package A;\npackage X { sub f { } }\nsub g { f(); }\n");
+        let names: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(names, ["X::f", "A::g"]);
+        let f = extract("package X { sub f { } }\nsub g { }\n");
+        let names: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(names, ["X::f", "g"]);
     }
 
     #[test]

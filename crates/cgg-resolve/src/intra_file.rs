@@ -470,9 +470,78 @@ pub(crate) fn lexically_scoped(language: &str) -> bool {
             | "julia"
             | "nix"
             | "starlark"
+            | "r"
             // Only its `letfn` local functions nest (WS37).
             | "clojure"
     )
+}
+
+/// Julia: whether code of the function `caller_qn` sees the function
+/// `callee_qn` by its bare name. Each is in the module its qualified name
+/// is under (`Outer.Inner.deep` in `Outer.Inner`); a definition in no
+/// module (a file `include`d into one) is visible, and code in none sees
+/// any. Otherwise the modules are the same, or the callee's is one the
+/// file `using`s (relative `.M`/`..M` too) at the site, or the name is
+/// selected (`using M: f`, `import M: f`).
+pub(crate) fn julia_module_sees(
+    facts: &FileFacts,
+    caller_qn: &str,
+    callee_qn: &str,
+    site: u32,
+) -> bool {
+    let module = |qn: &str| qn.rsplit_once('.').map(|(m, _)| m.to_string());
+    let (Some(from), Some(to)) = (module(caller_qn), module(callee_qn)) else {
+        return true;
+    };
+    // The caller's own module, or one enclosing it: a method extending
+    // another module's function (`Genie.Router.error(…) = …` written in
+    // module `Json`) is named under that module but runs in the module
+    // writing it, which a qualified name cannot tell from a submodule.
+    if from == to
+        || from
+            .strip_prefix(to.as_str())
+            .is_some_and(|r| r.starts_with('.'))
+    {
+        return true;
+    }
+    // A path ends `to` on a segment boundary: `Inner` and `Outer.Inner`
+    // both name `Outer.Inner`.
+    let names = |path: &str, target: &str| {
+        let p = path.trim().trim_start_matches('.');
+        !p.is_empty()
+            && (target == p
+                || target
+                    .strip_suffix(p)
+                    .is_some_and(|head| head.ends_with('.')))
+    };
+    facts
+        .imports
+        .iter()
+        .filter(|i| i.visible_at(site))
+        .any(|i| {
+            match i.kind.as_str() {
+                // `import M` binds `M` only; `using M` brings its names.
+                "using" => names(&i.path, &to),
+                "import-name" => names(&i.path, callee_qn),
+                _ => false,
+            }
+        })
+}
+
+/// Lua: where a `local` function's binding comes into scope, `None` for
+/// any other definition. `local function f` is in scope from its own
+/// start (its body may recurse); `local f = function … end` only after the
+/// declaration. The plugin reads both signatures off the declaration, so
+/// both start `local `.
+pub(crate) fn lua_local_scope_start(d: &DefRecord) -> Option<u32> {
+    let sig = d.signature_hint.trim_start();
+    if sig.starts_with("local function") {
+        Some(d.start_byte)
+    } else if sig.starts_with("local ") {
+        Some(d.end_byte)
+    } else {
+        None
+    }
 }
 
 /// Whether a definition is a member of a type rather than a free
@@ -888,6 +957,81 @@ pub fn link_file_with_cap(
             methods_out_of_scope += (before - candidates.len()) as u32;
         }
 
+        // Erlang/Elixir: arity is part of a function's identity. A call no
+        // clause of a candidate accepts (an Elixir default argument
+        // counted) is not that function.
+        if matches!(facts.language.as_str(), "erlang" | "elixir")
+            && let Some(a) = rref.arity
+        {
+            candidates
+                .retain(|(_, d)| arity_admits(&d.signature_hint, &d.simple_name, a));
+        }
+
+        // Elixir: a bare call reaches the calling module's own functions
+        // and those of a module the file `import`s or `use`s — never
+        // another module's function written further up the same file.
+        if rref.receiver_hint.is_empty()
+            && !rref.dot_call
+            && facts.language == "elixir"
+            && let Some(caller) = enclosing
+        {
+            let module = |qn: &str| qn.rsplit_once("::").map(|(m, _)| m.to_string());
+            let own = module(&facts.definitions[caller].qualified_name);
+            let site = rref.site_byte;
+            let imported = |m: &str| {
+                facts.imports.iter().any(|i| {
+                    matches!(i.kind.as_str(), "import" | "use")
+                        && i.visible_at(site)
+                        && i.path.split(',').next().unwrap_or("").trim() == m
+                })
+            };
+            let before = candidates.len();
+            candidates.retain(|(_, d)| match module(&d.qualified_name) {
+                None => true,
+                Some(m) => own.as_deref() == Some(m.as_str()) || imported(&m),
+            });
+            methods_out_of_scope += (before - candidates.len()) as u32;
+        }
+
+        // Julia: a module's bare names are its own and those its `using`
+        // and `import` bring in; a function of another module of the same
+        // file (a nested `module Inner`) is not one of them.
+        if rref.receiver_hint.is_empty()
+            && !rref.dot_call
+            && facts.language == "julia"
+            && let Some(caller) = enclosing
+        {
+            let caller_qn = facts.definitions[caller].qualified_name.as_str();
+            let before = candidates.len();
+            candidates.retain(|(_, d)| {
+                julia_module_sees(facts, caller_qn, &d.qualified_name, rref.site_byte)
+            });
+            methods_out_of_scope += (before - candidates.len()) as u32;
+        }
+
+        // Julia: inside an outer constructor (`Circle(r::Int) =
+        // Circle(Float64(r))`) a call of the type's name is another
+        // method — the struct's default constructor, which is no callable
+        // — never the constructor itself.
+        if facts.language == "julia"
+            && rref.receiver_hint.is_empty()
+            && let Some(caller) = enclosing
+            && facts.type_names.contains(&rref.name)
+        {
+            candidates.retain(|(i, _)| *i as usize != caller);
+        }
+
+        // Lua: a `local` binding is in scope from its declaration on. A
+        // call written before `local function f` (or inside or before
+        // `local f = function … end`, whose own body does not see it) is
+        // the global `f`'s, never that local's.
+        if rref.receiver_hint.is_empty() && !rref.dot_call && facts.language == "lua" {
+            let site = rref.site_byte;
+            candidates.retain(|(_, d)| {
+                lua_local_scope_start(d).is_none_or(|from| from <= site)
+            });
+        }
+
         // Lexical scope for a bare call (Python; WS14: every language in
         // `lexically_scoped`). A function nested inside
         // another is visible by name only within it, and the innermost
@@ -1002,6 +1146,15 @@ pub fn link_file_with_cap(
         } else {
             rref.receiver_hint.as_str()
         };
+        // Nix: `x.f` selects the attribute `f` of the set `x` is, and the
+        // file's definitions are named by attribute path (`attrs.inner.fn`,
+        // `self.f`): only the definition of that exact path can be it.
+        // `self` is no receiver of its own, and a `let` binding (`inner`)
+        // is no attribute of any set (`self.inner` bound it, at high).
+        if !rh.is_empty() && facts.language == "nix" {
+            let want = format!("{rh}.{}", rref.name);
+            candidates.retain(|(_, d)| d.qualified_name == want);
+        }
         // C++ unqualified name lookup inside a member function searches the
         // enclosing class before the enclosing namespace: `get_binary(...)`
         // in `binary_reader::get_bson_binary` is `binary_reader::get_binary`
@@ -1778,6 +1931,11 @@ fn clause_targets(
             .collect();
         if !narrowed.is_empty() {
             pool = narrowed;
+        } else if language != "haskell" {
+            // Arity is part of an Erlang/Elixir function's identity: a
+            // call no clause accepts (an Elixir default argument counted)
+            // is none of these functions, so it binds nothing.
+            pool.retain(|(_, d)| arity_admits(&d.signature_hint, &d.simple_name, a));
         }
     }
     // First clause (lowest byte) per arity; `None` arities group together.
@@ -1827,6 +1985,15 @@ pub(crate) fn first_clause_per_arity(
             .collect();
         if !narrowed.is_empty() {
             pool = narrowed;
+        } else {
+            // No clause of this arity: none of these functions (see
+            // `clause_targets`).
+            pool.retain(|c| {
+                graph
+                    .callables
+                    .get(c)
+                    .is_some_and(|n| arity_admits(&n.signature_hint, &n.simple_name, a))
+            });
         }
     }
     let mut firsts: Vec<(
@@ -1852,9 +2019,26 @@ pub(crate) fn first_clause_per_arity(
     firsts.into_iter().map(|(_, _, c, _)| c).collect()
 }
 
+/// Whether a call of `arity` arguments may be the clause `hint` declares:
+/// its arity, or, for an Elixir head with default arguments
+/// (`def f(a, b \\ 1)`), anything from the required count up. A hint
+/// whose arity cannot be read admits any call.
+pub(crate) fn arity_admits(hint: &str, name: &str, arity: u32) -> bool {
+    let Some((total, defaults)) = clause_params(hint, name) else {
+        return true;
+    };
+    arity <= total && arity + defaults >= total
+}
+
 /// The arity a clause's signature declares: `f(A, B) -> …` is 2, Elixir's
 /// paren-less `def g, do: …` is 0. `None` when the hint does not show it.
 pub(crate) fn clause_arity(hint: &str, name: &str) -> Option<u32> {
+    clause_params(hint, name).map(|(total, _)| total)
+}
+
+/// A clause's parameter count and how many of them carry an Elixir
+/// default (`b \\ 1`).
+fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
     let ident = |c: char| c.is_alphanumeric() || c == '_' || c == '?' || c == '!';
     // The name as a whole word: `f` in `def f(a)` is not the `f` of `def`.
     let at = hint.match_indices(name).map(|(i, _)| i).find(|&i| {
@@ -1866,22 +2050,82 @@ pub(crate) fn clause_arity(hint: &str, name: &str) -> Option<u32> {
     })? + name.len();
     let rest = &hint[at..];
     let Some(body) = rest.strip_prefix('(') else {
-        return (!name.is_empty()).then_some(0);
+        return (!name.is_empty()).then_some((0, 0));
     };
     let (mut depth, mut commas, mut any) = (1u32, 0u32, false);
-    for c in body.chars() {
+    let mut defaults = 0u32;
+    let mut prev = ' ';
+    // Inside a string (`"a, b"`, `'x,y'` atoms, `$,` characters) a comma
+    // separates nothing.
+    let mut quote: Option<char> = None;
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
         match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                any = true;
+            }
+            '$' => {
+                // An Erlang character literal (`$,`, `$)`).
+                chars.next();
+                any = true;
+            }
+            // A binary (`<<B:8, Rest/binary>>`) is one parameter.
+            '<' if chars.peek() == Some(&'<') => {
+                chars.next();
+                depth += 1;
+                any = true;
+            }
+            '>' if chars.peek() == Some(&'>') && depth > 1 => {
+                chars.next();
+                depth -= 1;
+            }
+            // An Elixir anonymous function default (`f \\\\ fn a, _ -> a
+            // end`) is one parameter.
+            c if c.is_alphabetic() && !ident(prev) => {
+                let mut word = String::from(c);
+                while let Some(&n) = chars.peek() {
+                    if !ident(n) {
+                        break;
+                    }
+                    word.push(n);
+                    chars.next();
+                }
+                match word.as_str() {
+                    "fn" => depth += 1,
+                    "end" if depth > 1 => depth -= 1,
+                    _ => {}
+                }
+                any = true;
+                prev = 'a';
+                continue;
+            }
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(if any { commas + 1 } else { 0 });
+                    return Some((if any { commas + 1 } else { 0 }, defaults));
                 }
             }
             ',' if depth == 1 => commas += 1,
+            '\\' if depth == 1 && prev == '\\' => {
+                defaults += 1;
+                any = true;
+                prev = ' ';
+                continue;
+            }
             c if !c.is_whitespace() => any = true,
             _ => {}
         }
+        prev = c;
     }
     None
 }
@@ -1891,6 +2135,27 @@ mod tests {
     use super::*;
     use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord};
     use std::path::PathBuf;
+
+    /// A binary, a string or a character literal holding a comma is one
+    /// parameter.
+    #[test]
+    fn clause_params_reads_binaries_and_strings_as_one_parameter() {
+        assert_eq!(
+            clause_params("peek8(<<B:8,_/binary>>) ->", "peek8"),
+            Some((1, 0))
+        );
+        assert_eq!(
+            clause_params("f(<<1:1, _:7, R/binary>>, Z1, Z2) ->", "f"),
+            Some((3, 0))
+        );
+        assert_eq!(clause_params("g(\"a,b\", $,, 'x,y') ->", "g"), Some((3, 0)));
+        assert_eq!(clause_params("def h(a, b \\\\ 1)", "h"), Some((2, 1)));
+        assert_eq!(clause_params("k(A) when A >> 1 > 0 ->", "k"), Some((1, 0)));
+        assert_eq!(
+            clause_params("def t(f, s \\\\ nil, g \\\\ fn s, _ -> s end) do", "t"),
+            Some((3, 2))
+        );
+    }
 
     fn mk_def(
         simple: &str,

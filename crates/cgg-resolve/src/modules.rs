@@ -1923,6 +1923,11 @@ impl FileModules {
     /// defines; a module no file of the tree is, a dependency. A deeper
     /// path (`util.sub.f()`) is a dependency's when the module is, and
     /// otherwise left to the other readings.
+    /// Lua: whether a `require` binds `name` in the file.
+    pub(crate) fn binds_lua(&self, name: &str) -> bool {
+        self.lua.contains_key(name)
+    }
+
     fn resolve_lua(
         &self,
         ix: &ModuleIndex<'_>,

@@ -264,6 +264,23 @@ impl<'a> PowerShellWalker<'a> {
             }
             return;
         }
+        // `Export-ModuleMember -Function A, B-*`: a module exports only
+        // the functions named (patterns allowed). Recorded as
+        // `ps-export` names; an empty name marks the command itself
+        // (with no `-Function`, no function is exported).
+        if name.eq_ignore_ascii_case("export-modulemember") {
+            let args = self
+                .child_kind(node, "command_elements")
+                .map(|e| self.text(e).to_string())
+                .unwrap_or_default();
+            for n in std::iter::once(String::new()).chain(ps_exported_functions(&args)) {
+                self.facts.exports.push(cgg_core::ExportRecord {
+                    name: n,
+                    kind: PS_EXPORT_KIND.to_string(),
+                    target: String::new(),
+                });
+            }
+        }
         // Dot-sourcing: `. .\file.ps1` — command_invokation_operator is `.`, name is the path.
         if let Some(op) = self.child_kind(node, "command_invokation_operator")
             && self.text(op).trim() == "."
@@ -424,6 +441,47 @@ impl<'a> PowerShellWalker<'a> {
     }
 }
 
+/// A function name (or wildcard pattern) `Export-ModuleMember` exports;
+/// an empty name marks a module that calls it.
+pub const PS_EXPORT_KIND: &str = "ps-export";
+
+/// The `-Function` values of an `Export-ModuleMember` (the first
+/// positional argument is `-Function`): names and patterns as written; a
+/// variable or expression, whose names cannot be read, is `*`.
+fn ps_exported_functions(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut taking = true;
+    for tok in args.split(|c: char| c.is_whitespace() || c == ',') {
+        let tok = tok.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        if let Some(param) = tok.strip_prefix('-')
+            && param.chars().next().is_some_and(char::is_alphabetic)
+        {
+            taking =
+                "function".starts_with(&param.to_ascii_lowercase()) && param.len() >= 2;
+            continue;
+        }
+        if !taking {
+            continue;
+        }
+        let t = tok
+            .trim_start_matches("@(")
+            .trim_end_matches(')')
+            .trim_matches(|c| c == '\'' || c == '"');
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with('$') || t.contains('(') {
+            out.push("*".to_string());
+        } else {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +501,21 @@ mod tests {
             &tree,
             src.as_bytes(),
         )
+    }
+
+    /// `Export-ModuleMember` names the functions a module exports.
+    #[test]
+    fn export_module_member_records_the_exported_functions() {
+        let f = extract(
+            "function Get-A { 1 }\nExport-ModuleMember -Function Get-A, 'Set-*' -Alias x\nExport-ModuleMember Get-B\nExport-ModuleMember -Variable v\n",
+        );
+        let got: Vec<&str> = f
+            .exports
+            .iter()
+            .filter(|e| e.kind == PS_EXPORT_KIND)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(got, vec!["", "Get-A", "Set-*", "", "Get-B", ""]);
     }
 
     #[test]

@@ -1218,6 +1218,18 @@ pub const ERLANG_MFA_CALLS: &[(&str, usize, usize)] = &[
 /// (WS27).
 pub const NIX_IMPORT_BUILTIN: &str = "import";
 
+/// Lua globals a host program installs before any script runs: OpenResty's
+/// `ngx` and `ndk`, Kong's `kong`, LÖVE's `love`, Neovim's `vim`. A call
+/// through one (`ngx.say()`, `love.graphics.draw()`, `vim.api.nvim_*()`)
+/// is the host's, never a same-named function of the tree, unless the tree
+/// defines that very member or writes into that part of the table
+/// (`kong.db = …`, a `vim/lsp.lua` module): see
+/// `cgg_resolve::cross_file`'s Lua host-global step.
+pub const LUA_HOST_GLOBALS: &[&str] = &["ngx", "ndk", "kong", "love", "vim"];
+
+/// Lua's global table: `_G.ngx` is `ngx`.
+pub const LUA_GLOBAL_TABLE: &str = "_G";
+
 /// R functions that bind a variable named by a string literal in the
 /// calling function's environment (`assign("x", value)`), and the
 /// arguments that send the binding elsewhere instead (WS27): with one of

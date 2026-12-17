@@ -138,10 +138,12 @@ impl<'a> HaskellWalker<'a> {
         let mut alias = String::new();
         let mut qualified = false;
         let mut saw_as = false;
+        let mut hiding = false;
         for i in 0..node.child_count() {
             if let Some(child) = node.child(i as u32) {
                 match child.kind() {
                     "qualified" => qualified = true,
+                    "hiding" => hiding = true,
                     "as" => saw_as = true,
                     "module" => {
                         let text = self.text(child).to_string();
@@ -156,6 +158,39 @@ impl<'a> HaskellWalker<'a> {
             }
         }
         let module_name = modules.into_iter().next().unwrap_or_default();
+
+        // `import M (f, g)` admits only the names listed, `import M hiding
+        // (h)` all but those. A listed type or class (`T(..)`) is no
+        // function name; its members are not read, so the list is kept
+        // only when it names no type with children.
+        if !module_name.is_empty()
+            && let Some(list) = node.child_by_field_name("names")
+        {
+            let mut names: Vec<String> = Vec::new();
+            let mut exact = true;
+            let mut c = list.walk();
+            for item in list.children_by_field_name("name", &mut c) {
+                if item.child_by_field_name("children").is_some() {
+                    exact = false;
+                }
+                if let Some(v) = item
+                    .child_by_field_name("variable")
+                    .filter(|v| v.kind() == "variable")
+                {
+                    names.push(self.text(v).to_string());
+                }
+            }
+            // A hiding list only ever narrows; an admitting list naming a
+            // type's members (`T(..)`) may admit functions not written.
+            if hiding || exact {
+                self.facts.import_lists.push(cgg_core::ImportList {
+                    path: module_name.clone(),
+                    site_byte: node.start_byte() as u32,
+                    hiding,
+                    names,
+                });
+            }
+        }
 
         if !module_name.is_empty() {
             self.facts.imports.push(ImportRecord {
@@ -224,6 +259,31 @@ impl<'a> HaskellWalker<'a> {
 
     fn record_call(&mut self, node: Node) {
         // exp_apply: function applied to arguments
+        // `U.helper x`, `Data.Map.lookup k m`: a function through a module
+        // name or an `as` alias, recorded with the module as written.
+        if let Some(func_node) = node.child(0)
+            && func_node.kind() == "qualified"
+            && let (Some(module), Some(id)) = (
+                func_node.child_by_field_name("module"),
+                func_node.child_by_field_name("id"),
+            )
+            && id.kind() == "variable"
+        {
+            let name = self.text(id).to_string();
+            // The grammar's `module` node keeps the separating `.`.
+            let module = self.text(module).trim_end_matches('.').to_string();
+            if !name.is_empty() && !module.is_empty() {
+                self.facts.references.push(RefRecord {
+                    name,
+                    receiver_hint: module,
+                    path_receiver: true,
+                    site_line: (node.start_position().row as u32) + 1,
+                    site_byte: node.start_byte() as u32,
+                    ..Default::default()
+                });
+            }
+            return;
+        }
         if let Some(func_node) = node.child(0)
             && func_node.kind() == "variable"
         {

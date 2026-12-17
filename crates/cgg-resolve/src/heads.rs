@@ -116,9 +116,23 @@ pub(crate) struct WorkspaceVocab {
     /// (`FileFacts::type_names`), at any depth: a receiver or qualifier
     /// the tree can mean, whatever file declares it.
     ql_types: HashSet<String>,
+    /// Lua: every path under a host global some file writes
+    /// (`FileFacts::host_global_writes`), and every module path a Lua file
+    /// of the tree is (`vim/lsp.lua` is `vim.lsp`): the parts of a host's
+    /// table the tree supplies.
+    lua_host_supplied: HashSet<String>,
 }
 
 impl WorkspaceVocab {
+    /// Lua: whether the tree supplies the part of a host global's table a
+    /// call through `path` (`kong.db.users`, `_G.`-less, `:` read as `.`)
+    /// is written through: the tree writes it or a table above it, of at
+    /// least two segments (`kong.db`), or a module file is one of them.
+    pub(crate) fn lua_host_supplies(&self, path: &str) -> bool {
+        let segs: Vec<&str> = path.split('.').collect();
+        (2..=segs.len()).any(|n| self.lua_host_supplied.contains(&segs[..n].join(".")))
+    }
+
     pub(crate) fn build(graph: &Graph, facts: &[FileFacts]) -> Self {
         let mut v = WorkspaceVocab::default();
         let mut go_modules: HashSet<String> = HashSet::new();
@@ -139,6 +153,24 @@ impl WorkspaceVocab {
                 "python" => {
                     path_names(&tree(f), &mut v.py_names);
                     py_module_keys(&tree(f), &py_package_dirs, &mut v.py_modules);
+                }
+                "lua" => {
+                    v.lua_host_supplied
+                        .extend(f.host_global_writes.iter().cloned());
+                    let mut segs = normal_components(&tree(f).with_extension(""));
+                    if segs.last().is_some_and(|l| l == "init") {
+                        segs.pop();
+                    }
+                    // `…/vim/lsp/buf.lua` is `vim.lsp.buf` wherever the
+                    // module root is: every suffix starting at a host
+                    // global.
+                    for (i, s) in segs.iter().enumerate() {
+                        if i + 1 < segs.len()
+                            && cgg_core::stdlib::LUA_HOST_GLOBALS.contains(&s.as_str())
+                        {
+                            v.lua_host_supplied.insert(segs[i..].join("."));
+                        }
+                    }
                 }
                 "rust" => {
                     for imp in f.imports.iter().filter(|i| i.kind == "crate-root") {

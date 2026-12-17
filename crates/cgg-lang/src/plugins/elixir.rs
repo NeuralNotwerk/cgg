@@ -836,14 +836,19 @@ fn is_function_name(s: &str) -> bool {
         && s.chars().any(|c| c.is_alphanumeric())
 }
 
-/// The arity an Elixir call reaches: its arguments, plus one when it is
-/// the right-hand side of a pipe (`x |> f(a)` calls `f/2`).
+/// The arity an Elixir call reaches: its arguments, one for a `do` block,
+/// plus one when it is the right-hand side of a pipe (`x |> f(a)` calls
+/// `f/2`).
 fn call_arity(call: Node) -> u32 {
     let mut n = 0;
     let mut c = call.walk();
     for child in call.named_children(&mut c) {
-        if child.kind() == "arguments" {
-            n = child.named_child_count() as u32;
+        match child.kind() {
+            "arguments" => n += child.named_child_count() as u32,
+            // `lock key do … end` passes the block as a last keyword
+            // argument: `lock/2`.
+            "do_block" => n += 1,
+            _ => {}
         }
     }
     let piped = call.parent().is_some_and(|p| {

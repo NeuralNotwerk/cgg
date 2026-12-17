@@ -280,10 +280,17 @@ impl<'a> OcamlWalker<'a> {
         }
 
         // A binding with no parameter whose value is not a `fun` or
-        // `function` is data (`let name = …`): a value naming it reads
-        // it, never passes a function (`value_refs::prune`).
+        // `function` is data (`let name = …`): a value naming it reads it,
+        // never passes a function (`value_refs::prune`). A local one (`let
+        // doc = "…" in`) is no callable either: what its value calls runs
+        // in the function holding it, and a bare call of its name
+        // elsewhere is not it. A module-level one stays a callable: it may
+        // be a function written point-free (`let parse = Arg.conv p`).
         if node.kind() == "let_binding" && !self.binds_function(node) {
             self.facts.data_members.push(name.clone());
+            if is_local_let(node) {
+                return;
+            }
         }
         let qn = self.qn(&name);
         let (sl, el) = (
@@ -460,6 +467,15 @@ impl OcamlWalker<'_> {
     }
 }
 
+/// Whether a `let_binding` is a `let … in` local (its definition sits in
+/// an expression), not a module-level or class-level `let`.
+fn is_local_let(binding: Node) -> bool {
+    binding.parent().is_some_and(|p| {
+        p.kind() == "let_expression"
+            || p.parent().is_some_and(|g| g.kind() == "let_expression")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,6 +520,28 @@ mod tests {
         assert!(names.contains(&"main"), "got: {names:?}");
         let refs: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
         assert!(refs.contains(&"helper"), "got: {refs:?}");
+    }
+
+    /// A local `let` binding no function (`let doc = "…" in`) is data, never
+    /// a callable: a bare call of the name elsewhere is not it. A
+    /// module-level one may be a function written point-free and stays.
+    #[test]
+    fn local_data_bindings_are_not_callables() {
+        let src = "let count =\n  let doc = \"n\" in\n  Arg.opt doc\nlet cmd =\n  let info = Cmd.info \"x\" in\n  Cmd.v info\nlet run () = let local x = x in local 1\nlet k = fun x -> x\n";
+        let f = extract(src);
+        let names: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(names, ["count", "cmd", "run", "local", "k"], "{names:?}");
+        for d in ["count", "doc", "cmd", "info"] {
+            assert!(
+                f.data_members.iter().any(|m| m == d),
+                "{d}: {:?}",
+                f.data_members
+            );
+        }
     }
 
     #[test]
