@@ -493,6 +493,7 @@ impl<'a> RubyWalker<'a> {
                     start_byte: node.start_byte() as u32,
                     end_byte: node.end_byte() as u32,
                     attributes: vec![name.to_string()],
+                    owner: String::new(),
                 });
         }
     }
