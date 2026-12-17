@@ -3952,7 +3952,14 @@ fn settle_rust_method_call_locals(
         else {
             continue;
         };
-        let at = lt.scope_byte;
+        let Some((at, chain)) = chain
+            .split_once(':')
+            .and_then(|(n, rest)| Some((n.parse::<u32>().ok()?, rest)))
+        else {
+            facts.local_types[i].type_name = String::new();
+            settled.push(i);
+            continue;
+        };
         let mut parts = chain.split('|');
         let base = parts.next().unwrap_or("");
         let steps: Vec<&str> = parts.collect();

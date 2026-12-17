@@ -160,13 +160,21 @@ mod app {
     async fn blink(cx: blink::Context) {}
 }
 "#;
+    let cfg_app = r#"
+#[cfg_attr(feature = "a", rtic::app(device = pac))]
+#[cfg_attr(feature = "b", rtic::app(device = pac, backend = H0))]
+mod app {
+    #[idle]
+    fn idle(cx: idle::Context) -> ! { loop {} }
+}
+"#;
     let other = r#"
 #[task]
 async fn worker() {}
 #[init]
 fn setup() {}
 "#;
-    let e = entries(&[("app.rs", app), ("other.rs", other)]);
+    let e = entries(&[("app.rs", app), ("cfg.rs", cfg_app), ("other.rs", other)]);
     let rtic: Vec<&str> = e
         .iter()
         .filter(|(f, _)| f == "rtic")
@@ -174,6 +182,7 @@ fn setup() {}
         .collect();
     assert!(rtic.iter().any(|t| t.ends_with("app::init")), "{e:?}");
     assert!(rtic.iter().any(|t| t.ends_with("app::blink")), "{e:?}");
+    assert!(rtic.iter().any(|t| t.ends_with("app::idle")), "{e:?}");
     assert!(!rtic.iter().any(|t| t.ends_with("worker")), "{e:?}");
     assert!(!rtic.iter().any(|t| t.ends_with("setup")), "{e:?}");
 }

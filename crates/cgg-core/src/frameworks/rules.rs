@@ -28740,8 +28740,23 @@ pub fn module_gate_attribute(id: &str, language: &str, attr: &str) -> bool {
     let (key, args) = a.split_once('(').unwrap_or((a, ""));
     match (id, language) {
         ("rtic", "rust") => {
-            matches!(key, "rtic::app" | "cortex_m_rtic::app" | "rtfm::app")
+            // `rtic_macros::mock_app` is the macro crate's own test
+            // harness for the same attribute.
+            const KEYS: &[&str] = &[
+                "rtic::app",
+                "cortex_m_rtic::app",
+                "rtfm::app",
+                "rtic_macros::mock_app",
+            ];
+            KEYS.contains(&key)
                 || (key == "app" && args.contains("device"))
+                // `#[cfg_attr(feature = "x", rtic::app(device = d))]`
+                || (key == "cfg_attr"
+                    && KEYS.iter().any(|k| {
+                        args.match_indices(&format!("{k}(")).any(|(i, _)| {
+                            i == 0 || matches!(args.as_bytes()[i - 1], b',' | b'(')
+                        })
+                    }))
         }
         _ => false,
     }

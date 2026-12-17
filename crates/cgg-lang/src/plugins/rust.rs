@@ -2199,7 +2199,7 @@ impl<'a> Walker<'a> {
 
     /// `let inner = self.as_inner();`, `let c = conn.session()?.cursor();`:
     /// a method chain over `self`, `self.<field>` or a plain variable,
-    /// recorded as [`cgg_core::ARG_VAR_PREFIX`]`Call:<base>|<step>|…` for
+    /// recorded as [`cgg_core::ARG_VAR_PREFIX`]`Call:<value byte>:<base>|<step>|…` for
     /// `type_hints::settle_rust_method_call_locals` to type from what each
     /// method is declared to return. A step is a method name, `?` (a try),
     /// `!` (`unwrap`, `expect`, `unwrap_or_default`) or `.await`. Anything
@@ -2309,12 +2309,16 @@ impl<'a> Walker<'a> {
         }
         self.facts.local_types.push(cgg_core::LocalType {
             var_name: self.text(bound).to_string(),
+            // The binding is in scope after the declaration; the chain is
+            // read where its value starts (`let r = r.finish();` reads the
+            // earlier `r`).
             type_name: format!(
-                "{}Call:{base}|{}",
+                "{}Call:{}:{base}|{}",
                 cgg_core::ARG_VAR_PREFIX,
+                value.start_byte(),
                 steps.join("|")
             ),
-            scope_byte: decl.start_byte() as u32,
+            scope_byte: decl.end_byte() as u32,
             type_module: String::new(),
         });
     }

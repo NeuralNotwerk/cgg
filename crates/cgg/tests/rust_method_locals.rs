@@ -295,3 +295,42 @@ fn f(p: &OtherProxy) { p.go(); }
     );
     assert!(e.iter().all(|(_, _, c)| c != "high"), "{e:#?}");
 }
+
+/// `let r = r.finish();`: the chain reads the earlier `r`, and the new
+/// binding types only what follows the declaration.
+#[test]
+fn a_rebinding_chain_reads_the_earlier_binding() {
+    let e = edges(
+        r#"
+pub struct Builder { n: u32 }
+impl Builder {
+    pub fn new() -> Builder { todo!() }
+    pub fn finish(self) -> Router { todo!() }
+}
+pub struct Router { n: u32 }
+impl Router { pub fn recognize(&self) {} }
+pub struct Other { n: u32 }
+impl Other { pub fn finish(self) {} pub fn recognize(&self) {} }
+fn work() {
+    let router = Builder::new();
+    let router = router.finish();
+    router.recognize();
+}
+"#,
+    );
+    let got: Vec<(String, String)> = e
+        .iter()
+        .filter(|(s, _, _)| s == "crate::work")
+        .map(|(_, d, c)| (d.clone(), c.clone()))
+        .collect();
+    for want in ["crate::Builder::finish", "crate::Router::recognize"] {
+        assert!(
+            got.contains(&(want.to_string(), "high".to_string())),
+            "{want}: {got:?}"
+        );
+    }
+    assert!(
+        !got.iter().any(|(d, _)| d.starts_with("crate::Other")),
+        "{got:?}"
+    );
+}
