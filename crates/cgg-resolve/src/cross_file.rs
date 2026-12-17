@@ -8591,6 +8591,30 @@ fn try_resolve_ref(
             _ => {}
         }
     }
+    // `self.m()` / `this.m()` the intra-file linker left (the calling
+    // class does not declare `m` in its file): a member of the calling
+    // class or one it inherits, found through the declared base chain
+    // across files — never another class's `m` matched by name. Nothing
+    // found there falls through (a base outside the tree).
+    if crate::intra_file::self_receiver_reaches_bases(lang, &r.receiver_hint)
+        && let Some(caller) = caller_qn
+        && let Some(member) = member_of_calling_class(
+            graph,
+            lang,
+            &r.name,
+            caller,
+            caller_file,
+            by_owner_method,
+            bases_by_owner,
+            derived_by_base,
+            fanout_cap,
+            capped,
+            &cert,
+            module_certain,
+        )
+    {
+        return member;
+    }
     // Step 1: direct import match — `foo()` where `foo` was
     // imported.
     if r.receiver_hint.is_empty() {

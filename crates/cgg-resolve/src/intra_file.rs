@@ -524,8 +524,8 @@ fn is_async_method(d: &DefRecord) -> bool {
 /// file.
 const CLASS_RECORD_LANGS: &[&str] = &["python", "java", "kotlin", "csharp", "php", "ruby"];
 
-/// Languages whose `self`/`this` call (or, for [`IMPLICIT_THIS_LANGS`],
-/// bare call from a method) reaches the calling class's members: the
+/// Languages whose `self`/`this` call reaches the calling class's
+/// members: the
 /// class, its bases and, by dispatch, the classes derived from it. Not
 /// Rust or Go, whose methods are no class's inheritance, nor C++, whose
 /// bare calls `c_member_in_scope` scopes already.
@@ -544,18 +544,19 @@ const SELF_SCOPED_LANGS: &[&str] = &[
     "groovy",
 ];
 
-/// Languages where a bare call inside a method reaches the class's own
-/// members (an implicit `this`).
-const IMPLICIT_THIS_LANGS: &[&str] = &[
-    "java", "kotlin", "csharp", "ruby", "dart", "swift", "scala", "groovy",
-];
-
-/// Of [`IMPLICIT_THIS_LANGS`], those where a bare call inside a lambda
-/// with a receiver (a Kotlin DSL builder, a Groovy delegate closure, a
-/// Ruby `instance_eval` block) reaches that receiver's members, which
-/// the facts do not show: there an unrelated class's member is kept,
-/// as a guess.
-const RECEIVER_LAMBDA_LANGS: &[&str] = &["kotlin", "groovy", "ruby"];
+/// Whether a `self`/`this` call the intra-file linker left goes to the
+/// calling class's base chain in cross-file. Scala (`resolve_scala_bare`)
+/// and PHP (`libscope`) have their own, and Rust's `self` is no class's.
+pub(crate) fn self_receiver_reaches_bases(lang: &str, receiver: &str) -> bool {
+    let this = match lang {
+        "python" | "ruby" | "swift" => "self",
+        "java" | "kotlin" | "csharp" | "dart" | "javascript" | "typescript" | "groovy" => {
+            "this"
+        }
+        _ => return false,
+    };
+    receiver == this
+}
 
 /// How the owner of a candidate member stands to the calling class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -707,18 +708,6 @@ fn calling_class<'a>(
         cur = nesting.parent[i];
     }
     None
-}
-
-/// Whether one of the file's imports names `name` as a segment of its
-/// path or as an alias: a Java `import static p.Util.f`, a C# `using
-/// static P.Util`, a Groovy static import.
-fn imports_name(facts: &FileFacts, name: &str) -> bool {
-    facts.imports.iter().any(|i| {
-        i.path
-            .split(['.', ':', '/', '\\', ' ', '*', '{', '}', ','])
-            .any(|seg| seg == name)
-            || i.alias.split([',', ' ']).any(|a| a.trim() == name)
-    })
 }
 
 /// Run the intra-file linker over a single file.
@@ -1377,20 +1366,13 @@ pub fn link_file_with_cap(
         // a class derived from it. A member of any other class of the file
         // is not the callee: `self.inh()` in `S(Base)` is `Base.inh`,
         // wherever `Base` is declared, never the `inh` of an unrelated
-        // class beside `S`. A bare call from a method reads the same way
-        // where it is an implicit `this` call. With nothing of the file
-        // left, the call is the cross-file resolver's, which follows the
+        // class beside `S`. (Bare calls are scoped by `member_scope`.)
+        // With nothing of the file left, the call is the cross-file resolver's, which follows the
         // base chain out of the file. A derived class's member is a guess
         // about the run-time type: `medium`.
         let mut dispatch_guess = false;
-        let mut receiver_lambda_guess = false;
         let lang = facts.language.as_str();
-        let implicit_this =
-            rh.is_empty()
-            && !rref.dot_call
-            && IMPLICIT_THIS_LANGS.contains(&lang)
-            && member_scope(lang).is_none();
-        if (is_self || rh == "$this" || implicit_this)
+        if (is_self || rh == "$this")
             && SELF_SCOPED_LANGS.contains(&lang)
             && !candidates.is_empty()
         {
@@ -1399,11 +1381,6 @@ pub fn link_file_with_cap(
                 calling_class(facts, &nesting, classes, enclosing)
                 && (CLASS_RECORD_LANGS.contains(&lang) || classes.has_bases(caller_class))
             {
-                // A bare call through a lambda with a receiver may reach
-                // that receiver's members (Kotlin, Groovy, Ruby), and a
-                // Scala bare call an imported object's: kept, as guesses.
-                let keep_unrelated = implicit_this
-                    && (RECEIVER_LAMBDA_LANGS.contains(&lang) || lang == "scala");
                 let relation = |d: &DefRecord| -> ClassRelation {
                     if matches!(d.variant, DefVariant::Constructor | DefVariant::Destructor)
                         || !(is_method_variant(d.variant) || is_async_method(d))
@@ -1416,25 +1393,16 @@ pub fn link_file_with_cap(
                     else {
                         return ClassRelation::InScope;
                     };
-                    // A bare name the file imports from a class (a static
-                    // import) is that class's member.
-                    if implicit_this && imports_name(facts, owner) {
-                        return ClassRelation::InScope;
-                    }
                     classes.relation(caller_class, caller_qn, owner)
                 };
                 let rels: Vec<ClassRelation> =
                     candidates.iter().map(|(_, d)| relation(d)).collect();
                 if rels.contains(&ClassRelation::Unrelated) {
-                    if keep_unrelated {
-                        receiver_lambda_guess = true;
-                    } else {
-                        let mut i = 0;
-                        candidates.retain(|_| {
-                            i += 1;
-                            rels[i - 1] != ClassRelation::Unrelated
-                        });
-                    }
+                    let mut i = 0;
+                    candidates.retain(|_| {
+                        i += 1;
+                        rels[i - 1] != ClassRelation::Unrelated
+                    });
                 }
                 dispatch_guess = !candidates.is_empty()
                     && rels.contains(&ClassRelation::Derived)
@@ -1585,13 +1553,11 @@ pub fn link_file_with_cap(
                 // One candidate is certain only through a receiver whose
                 // type is known rather than guessed (`weak_receiver_type`,
                 // as cross-file requires) and a name that is in scope —
-                // not a derived class's member reached by dispatch, nor
-                // another class's reached through a receiver lambda.
+                // not a derived class's member reached by dispatch.
                 let confidence = if rref.weak_receiver_type
                     || lexically_hidden
                     || member_doubt
                     || dispatch_guess
-                    || receiver_lambda_guess
                 {
                     Confidence::Medium
                 } else {
@@ -1608,7 +1574,7 @@ pub fn link_file_with_cap(
                     weight: 1,
                     uncertain: if rref.weak_receiver_type || dispatch_guess {
                         Some(Uncertainty::GuessedType)
-                    } else if lexically_hidden || member_doubt || receiver_lambda_guess {
+                    } else if lexically_hidden || member_doubt {
                         Some(Uncertainty::OutOfScope)
                     } else {
                         None
