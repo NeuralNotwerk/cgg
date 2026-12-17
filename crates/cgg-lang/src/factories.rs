@@ -686,6 +686,15 @@ impl<'s> Reader<'s> {
                 // A decorated method sits in a `decorated_definition`.
                 let mut up = def.parent()?;
                 if up.kind() == "decorated_definition" {
+                    // A static method's first parameter is no receiver.
+                    let mut c = up.walk();
+                    let is_static = up
+                        .named_children(&mut c)
+                        .filter(|d| d.kind() == "decorator")
+                        .any(|d| self.text(d).trim() == "@staticmethod");
+                    if is_static {
+                        return None;
+                    }
                     up = up.parent()?;
                 }
                 if up.kind() != "block" || up.parent()?.kind() != "class_definition" {
@@ -1060,8 +1069,10 @@ mod tests {
         let ts = "class C { a(): H { return this.handle; } }\n";
         assert_eq!(served("typescript", "a.ts", ts, "a"), own("handle"));
         let py = "class V:\n    def as_view(this):\n        return this.dispatch\n\
+                  \x20   @staticmethod\n    def st(other):\n        return other.dispatch\n\
                   def free(self):\n    return self.dispatch\n";
         assert_eq!(served("python", "a.py", py, "as_view"), own("dispatch"));
+        assert_eq!(served("python", "a.py", py, "st"), None);
         assert_eq!(served("python", "a.py", py, "free"), None);
         let java = "class A { Handler m2() { return this::handle; } Handler m3() { return o::handle; } }\n";
         assert_eq!(served("java", "A.java", java, "m2"), own("handle"));
