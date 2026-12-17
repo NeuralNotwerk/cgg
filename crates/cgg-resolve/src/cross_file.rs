@@ -4243,6 +4243,7 @@ pub fn resolve(
                 targets.entry(e.src).or_default().insert(e.dst);
             }
         }
+        let holds = MemberFieldTypes::build(facts);
         let mut drop: std::collections::HashSet<(CallableId, CallableId, u32)> =
             std::collections::HashSet::new();
         // What each site actually emitted: later filters may have
@@ -4280,6 +4281,12 @@ pub fn resolve(
                         *a != *b
                             && *a != *src
                             && targets.get(a).is_some_and(|ts| ts.contains(b))
+                            // A wrapper holding the delegatee's type as a
+                            // field (`struct Store { inner: Core }`,
+                            // `Store::start` calling `self.inner.start()`)
+                            // forwards; a receiver may hold either type,
+                            // so the delegatee keeps its edge.
+                            && !holds.wraps(graph, *a, *b)
                     })
                 })
                 .collect();
@@ -7654,6 +7661,91 @@ fn narrow_owner_paths(
         .filter(|(_, o)| o.as_ref().is_some_and(|o| score(o) == best))
         .map(|(c, _)| *c)
         .collect()
+}
+
+/// The field types of each class, by language and bare owner name, for
+/// the facade/delegatee narrowing: from [`FileFacts::field_types`], the
+/// member-field local types plugins record for each method (`self.x`,
+/// `this.x`, `$this->x`, read with the method's owner), and Go embedded
+/// fields (class records' bases).
+struct MemberFieldTypes {
+    by_owner: HashMap<(String, String), std::collections::HashSet<String>>,
+}
+
+impl MemberFieldTypes {
+    fn bare(t: &str) -> String {
+        let t = t.trim().trim_start_matches(['&', '*', '?']);
+        let t = t.strip_prefix("mut ").unwrap_or(t);
+        let t = t.split('<').next().unwrap_or(t);
+        let t = t.split('[').next().unwrap_or(t);
+        t.rsplit(['.', ':', '\\']).next().unwrap_or(t).trim().to_string()
+    }
+
+    fn build(facts: &[FileFacts]) -> Self {
+        let mut by_owner: HashMap<(String, String), std::collections::HashSet<String>> =
+            HashMap::new();
+        let mut add = |lang: &str, owner: &str, ty: &str| {
+            let (o, t) = (Self::bare(owner), Self::bare(ty));
+            if !o.is_empty() && !t.is_empty() && o != t {
+                by_owner.entry((lang.to_string(), o)).or_default().insert(t);
+            }
+        };
+        for f in facts {
+            if !RECEIVER_METHOD_LANGS.contains(&f.language.as_str()) {
+                continue;
+            }
+            for ft in &f.field_types {
+                add(&f.language, &ft.owner, &ft.type_name);
+            }
+            if f.language == "go" {
+                for c in &f.classes {
+                    for b in &c.base_types {
+                        add(&f.language, &c.class_qn, b);
+                    }
+                }
+            }
+            for lt in &f.local_types {
+                let Some(field) = ["self.", "this.", "$this->"]
+                    .iter()
+                    .find_map(|p| lt.var_name.strip_prefix(p))
+                else {
+                    continue;
+                };
+                if field.contains(['.', '#', '>'])
+                    || lt.type_name.is_empty()
+                    || lt.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
+                {
+                    continue;
+                }
+                // The innermost definition holding the entry's scope.
+                let owner = f
+                    .definitions
+                    .iter()
+                    .filter(|d| d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte)
+                    .min_by_key(|d| d.end_byte - d.start_byte)
+                    .and_then(|d| owner_from_qn(&d.qualified_name));
+                if let Some(o) = owner {
+                    add(&f.language, o, &lt.type_name);
+                }
+            }
+        }
+        Self { by_owner }
+    }
+
+    /// Whether `facade`'s owner holds a field of `delegatee`'s owner type.
+    fn wraps(&self, graph: &Graph, facade: CallableId, delegatee: CallableId) -> bool {
+        let owner = |id: CallableId| {
+            graph.callables.get(&id).and_then(|n| {
+                owner_from_qn(&n.qualified_name).map(|o| (n.language.clone(), Self::bare(o)))
+            })
+        };
+        let (Some((lang, a)), Some((_, b))) = (owner(facade), owner(delegatee)) else {
+            return false;
+        };
+        self.by_owner
+            .get(&(lang, a))
+            .is_some_and(|ts| ts.contains(&b))
+    }
 }
 
 /// Languages where a call through a value (`obj.m()`, `$o->m()`,
