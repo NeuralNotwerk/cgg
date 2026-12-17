@@ -1660,7 +1660,8 @@ pub fn propagate_types_with_fields(
                 Some((at, ty)) => {
                     scoped_reading = true;
                     (!ty.is_empty()
-                        && !bindings.is_some_and(|b| b.shadowed_since(rh, at, rref.site_byte)))
+                        && !bindings
+                            .is_some_and(|b| b.shadowed_since(rh, at, rref.site_byte)))
                     .then_some(ty)
                 }
                 None => local_type_map.get(rh).copied(),
@@ -3633,7 +3634,8 @@ fn rust_def_generic_bounds(def: &DefRecord) -> Vec<(String, Option<String>)> {
     if def.impl_generics.is_empty() {
         return out;
     }
-    let own: std::collections::HashSet<String> = out.iter().map(|(n, _)| n.clone()).collect();
+    let own: std::collections::HashSet<String> =
+        out.iter().map(|(n, _)| n.clone()).collect();
     let mut block: Vec<(String, Option<String>)> = Vec::new();
     for (n, b) in cgg_lang::plugins::rust::rust_generic_bounds(&def.impl_generics) {
         if own.contains(&n) {
@@ -3790,7 +3792,9 @@ pub struct RustMethodIndex {
 pub fn rust_method_index(all_facts: &[FileFacts]) -> RustMethodIndex {
     let wanted = all_facts.iter().any(|f| {
         f.language == "rust"
-            && f.local_types.iter().any(|lt| is_rust_call_marker(&lt.type_name))
+            && f.local_types
+                .iter()
+                .any(|lt| is_rust_call_marker(&lt.type_name))
     });
     let mut idx = RustMethodIndex::default();
     if !wanted {
@@ -3822,8 +3826,10 @@ pub fn rust_method_index(all_facts: &[FileFacts]) -> RustMethodIndex {
 }
 
 fn is_rust_call_marker(ty: &str) -> bool {
-    ty.strip_prefix(cgg_core::ARG_VAR_PREFIX)
-        .is_some_and(|r| r.strip_prefix(RUST_CALL_MARK).is_some_and(|r| r.starts_with(':')))
+    ty.strip_prefix(cgg_core::ARG_VAR_PREFIX).is_some_and(|r| {
+        r.strip_prefix(RUST_CALL_MARK)
+            .is_some_and(|r| r.starts_with(':'))
+    })
 }
 
 /// A Rust signature's declared return type as written (`&mut SharedVec`,
@@ -4003,13 +4009,18 @@ fn rust_chain_type(
             .definitions
             .iter()
             .filter(|d| d.start_byte <= at && at < d.end_byte)
-            .filter(|d| crate::cross_file::rust_takes_self(&d.signature_hint) == Some(true))
+            .filter(|d| {
+                crate::cross_file::rust_takes_self(&d.signature_hint) == Some(true)
+            })
             .max_by_key(|d| (d.start_byte, std::cmp::Reverse(d.end_byte)))
     };
     // (type, the type a guard taken from it holds)
     let (mut cur, mut guard_of): (String, Option<String>) = if base == "self" {
         let m = method()?;
-        (crate::names::owner_from_qn(&m.qualified_name)?.to_string(), None)
+        (
+            crate::names::owner_from_qn(&m.qualified_name)?.to_string(),
+            None,
+        )
     } else if base.starts_with("self.") {
         let m = method()?;
         let field = |name: &str| {
@@ -4121,7 +4132,9 @@ fn rust_chain_type(
                 {
                     return None;
                 }
-                let Some(decls) = methods.by_owner_method.get(&(key.to_string(), m.to_string()))
+                let Some(decls) = methods
+                    .by_owner_method
+                    .get(&(key.to_string(), m.to_string()))
                 else {
                     if CLONING_METHODS.contains(&m) {
                         continue;
@@ -4180,9 +4193,8 @@ fn rust_chain_type(
     }
     let ty = peel_rust_pointers(&cur);
     let key = rust_owner_key(ty);
-    let generic = enclosing.is_some_and(|enc| {
-        rust_def_generic_bounds(enc).iter().any(|(p, _)| p == key)
-    });
+    let generic = enclosing
+        .is_some_and(|enc| rust_def_generic_bounds(enc).iter().any(|(p, _)| p == key));
     let ok = key.starts_with(char::is_uppercase)
         && key != "Self"
         && !generic

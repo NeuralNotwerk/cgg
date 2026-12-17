@@ -19,7 +19,11 @@ fn run(files: &[(&str, &str)], args: &[&str]) -> (TempDir, std::process::Output)
         .arg(tmp.path())
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     (tmp, out)
 }
 
@@ -32,12 +36,22 @@ fn dead(files: &[(&str, &str)]) -> Vec<(String, String)> {
     let out_dir = TempDir::new().unwrap();
     let out = Command::cargo_bin("cgg")
         .unwrap()
-        .args(["--dead-code", "--dead-code-format", "json", "--no-graph", "-o"])
+        .args([
+            "--dead-code",
+            "--dead-code-format",
+            "json",
+            "--no-graph",
+            "-o",
+        ])
         .arg(out_dir.path().join("g.json"))
         .arg(tmp.path())
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let d: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(out_dir.path().join("g.json.deadcode.json")).unwrap(),
     )
@@ -105,9 +119,18 @@ fn main() { let _ = Cli::parse(); }
 "#,
     )]);
     let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
-    assert!(!names.iter().any(|n| n.ends_with("parse_level")), "{found:?}");
-    assert!(!names.iter().any(|n| n.ends_with("default_name")), "{found:?}");
-    assert!(names.iter().any(|n| n.ends_with("unused_helper")), "{found:?}");
+    assert!(
+        !names.iter().any(|n| n.ends_with("parse_level")),
+        "{found:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.ends_with("default_name")),
+        "{found:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with("unused_helper")),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -167,8 +190,16 @@ async fn index() -> &'static str { "" }
 async fn main() -> std::io::Result<()> { Ok(()) }
 "#,
     )]);
-    assert!(e.iter().any(|(f, t)| f == "actix-web" && t.ends_with("index")), "{e:?}");
-    assert!(!e.iter().any(|(f, t)| f == "actix-web" && t.ends_with("main")), "{e:?}");
+    assert!(
+        e.iter()
+            .any(|(f, t)| f == "actix-web" && t.ends_with("index")),
+        "{e:?}"
+    );
+    assert!(
+        !e.iter()
+            .any(|(f, t)| f == "actix-web" && t.ends_with("main")),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -195,7 +226,10 @@ impl J {
 "#,
     )]);
     assert!(e.iter().any(|(_, t)| t.ends_with("Query::users")), "{e:?}");
-    assert!(!e.iter().any(|(_, t)| t.ends_with("Query::helper")), "{e:?}");
+    assert!(
+        !e.iter().any(|(_, t)| t.ends_with("Query::helper")),
+        "{e:?}"
+    );
     assert!(e.iter().any(|(_, t)| t.ends_with("J::name")), "{e:?}");
     assert!(!e.iter().any(|(_, t)| t.ends_with("J::internal")), "{e:?}");
 }

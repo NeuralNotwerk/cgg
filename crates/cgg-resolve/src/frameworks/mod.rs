@@ -1825,7 +1825,10 @@ fn keep_in_gating_modules(
                 .iter()
                 .any(|a| rules::module_gate_attribute(&rule.id, &rule.language, a))
             {
-                spans.entry(f.file).or_default().push((c.start_byte, c.end_byte));
+                spans
+                    .entry(f.file)
+                    .or_default()
+                    .push((c.start_byte, c.end_byte));
             }
         }
     }

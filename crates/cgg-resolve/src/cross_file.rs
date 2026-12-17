@@ -6990,7 +6990,12 @@ fn narrow_rust_own_file(
     let own: Vec<CallableId> = cids
         .iter()
         .copied()
-        .filter(|c| graph.callables.get(c).is_some_and(|n| n.file == caller_file))
+        .filter(|c| {
+            graph
+                .callables
+                .get(c)
+                .is_some_and(|n| n.file == caller_file)
+        })
         .collect();
     if own.is_empty() { cids.to_vec() } else { own }
 }
@@ -7678,7 +7683,11 @@ impl MemberFieldTypes {
         let t = t.strip_prefix("mut ").unwrap_or(t);
         let t = t.split('<').next().unwrap_or(t);
         let t = t.split('[').next().unwrap_or(t);
-        t.rsplit(['.', ':', '\\']).next().unwrap_or(t).trim().to_string()
+        t.rsplit(['.', ':', '\\'])
+            .next()
+            .unwrap_or(t)
+            .trim()
+            .to_string()
     }
 
     fn build(facts: &[FileFacts]) -> Self {
@@ -7721,7 +7730,9 @@ impl MemberFieldTypes {
                 let owner = f
                     .definitions
                     .iter()
-                    .filter(|d| d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte)
+                    .filter(|d| {
+                        d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte
+                    })
                     .min_by_key(|d| d.end_byte - d.start_byte)
                     .and_then(|d| owner_from_qn(&d.qualified_name));
                 if let Some(o) = owner {
@@ -7736,7 +7747,8 @@ impl MemberFieldTypes {
     fn wraps(&self, graph: &Graph, facade: CallableId, delegatee: CallableId) -> bool {
         let owner = |id: CallableId| {
             graph.callables.get(&id).and_then(|n| {
-                owner_from_qn(&n.qualified_name).map(|o| (n.language.clone(), Self::bare(o)))
+                owner_from_qn(&n.qualified_name)
+                    .map(|o| (n.language.clone(), Self::bare(o)))
             })
         };
         let (Some((lang, a)), Some((_, b))) = (owner(facade), owner(delegatee)) else {
@@ -9952,7 +9964,8 @@ fn try_resolve_ref(
                         }
                         if lang == "rust" {
                             let cids = narrow_rust_crate_head(graph, cids, rh);
-                            let cids = narrow_rust_own_file(graph, &cids, rh, caller_file);
+                            let cids =
+                                narrow_rust_own_file(graph, &cids, rh, caller_file);
                             let found = narrow_trait_overloads(
                                 graph,
                                 &cids,

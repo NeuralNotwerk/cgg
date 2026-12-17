@@ -28714,8 +28714,7 @@ pub fn container_member_skipped(id: &str, language: &str, attribute: &str) -> bo
             a.strip_prefix("graphql(")
                 .and_then(|r| r.strip_suffix(')'))
                 .is_some_and(|args| {
-                    args.split(',')
-                        .any(|t| matches!(t, "skip" | "ignore"))
+                    args.split(',').any(|t| matches!(t, "skip" | "ignore"))
                 })
         }
         _ => false,

@@ -16,7 +16,11 @@ fn edges(body: &str) -> Vec<(String, String, String)> {
         .arg(tmp.path())
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let qn = |id: &serde_json::Value| {
         g["callables"][id.as_str().unwrap()]["qualified_name"]
@@ -93,11 +97,13 @@ fn self_method_chain_types_the_local() {
     );
     // `?` takes the value out of the declared `Option`.
     assert!(
-        callees(&e, "StorageVec::check_opt").contains(&"crate::SharedVec::is_unique".to_string()),
+        callees(&e, "StorageVec::check_opt")
+            .contains(&"crate::SharedVec::is_unique".to_string()),
         "{e:#?}"
     );
     assert!(
-        !callees(&e, "StorageVec::check_opt").contains(&"crate::Storage::is_unique".to_string()),
+        !callees(&e, "StorageVec::check_opt")
+            .contains(&"crate::Storage::is_unique".to_string()),
         "{e:#?}"
     );
 }
@@ -162,7 +168,9 @@ impl<B: Backend> Store<B> {
     for f in ["Store<B>::via_param", "Store<B>::via_field"] {
         let c = callees(&e, f);
         assert!(
-            c.iter().any(|d| d.ends_with("Backend::flush") || d.ends_with("as Backend>::flush")),
+            c.iter()
+                .any(|d| d.ends_with("Backend::flush")
+                    || d.ends_with("as Backend>::flush")),
             "{f}: {e:#?}"
         );
     }
@@ -179,7 +187,10 @@ fn bare_type_prefers_the_calling_files_declaration() {
         fs::write(p, b).unwrap();
     };
     w("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n");
-    w("a/Cargo.toml", "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"../b\" }\nbrotli = \"1\"\n");
+    w(
+        "a/Cargo.toml",
+        "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"../b\" }\nbrotli = \"1\"\n",
+    );
     w("b/Cargo.toml", "[package]\nname = \"b\"\n");
     w(
         "a/src/lib.rs",
@@ -222,7 +233,12 @@ impl std::io::Write for Writer {
         .unwrap()
         .iter()
         .filter(|e| c[e["src"].as_str().unwrap()]["qualified_name"] == "a::E::take")
-        .map(|e| c[e["dst"].as_str().unwrap()]["qualified_name"].as_str().unwrap().to_string())
+        .map(|e| {
+            c[e["dst"].as_str().unwrap()]["qualified_name"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
     assert!(dsts.iter().all(|d| d.starts_with("a::")), "{dsts:?}");
 }
@@ -256,10 +272,19 @@ fn not_generated(p: &YProxy) { p.ping().unwrap(); }
     };
     assert_eq!(
         to("::typed"),
-        vec![("crate::Notifications::notify".to_string(), "high".to_string())]
+        vec![(
+            "crate::Notifications::notify".to_string(),
+            "high".to_string()
+        )]
     );
-    assert_eq!(to("::renamed"), vec![("crate::Y::ping".to_string(), "high".to_string())]);
-    assert!(to("::not_generated").iter().all(|(_, c)| c != "high"), "{e:#?}");
+    assert_eq!(
+        to("::renamed"),
+        vec![("crate::Y::ping".to_string(), "high".to_string())]
+    );
+    assert!(
+        to("::not_generated").iter().all(|(_, c)| c != "high"),
+        "{e:#?}"
+    );
 
     let e = edges(
         r#"

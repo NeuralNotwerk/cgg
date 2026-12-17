@@ -199,11 +199,15 @@ fn python_member_alias_through_a_field_chain_resolves() {
 
 /// fork.5: `host.launch_worker(...)` through an untyped receiver when a
 /// facade and its delegatee both define the name — the call goes to the
-/// facade, whose body calls the controller one hop away. Both used to
-/// bind, putting the controller among the direct callers of a call that
-/// happens one hop away.
+/// facade, whose body calls the controller one hop away. 0.19.1: when
+/// the facade's class holds the delegatee's type as a field
+/// (`self._download = DownloadController(self)`), the facade is a
+/// wrapper and an untyped receiver may hold either type (a newtype's
+/// inner value is passed around as often as the wrapper), so both stay
+/// candidates; `python_facade_without_a_field_drops_the_delegatee` keeps
+/// the narrowing where the class holds no such field.
 #[test]
-fn python_facade_delegation_binds_the_facade_not_the_delegatee() {
+fn python_facade_delegation_through_a_field_keeps_both() {
     let tmp = TempDir::new().unwrap();
     write(
         tmp.path(),
@@ -243,6 +247,75 @@ class MainWindow:
         .assert()
         .success();
 
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let callables = &g["callables"];
+    let qn = |id: &serde_json::Value| {
+        callables[id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    let edges: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect();
+    assert!(
+        edges
+            .iter()
+            .any(|(s, d)| s.ends_with("StagingController.go")
+                && d.ends_with("MainWindow.launch_worker")),
+        "the call binds the facade; edges: {edges:?}"
+    );
+    assert!(
+        edges
+            .iter()
+            .any(|(s, d)| s.ends_with("StagingController.go")
+                && d.ends_with("DownloadController.launch_worker")),
+        "a field-held delegatee stays a candidate; edges: {edges:?}"
+    );
+}
+
+/// The fork.5 narrowing where the facade's class holds no field of the
+/// delegatee's type: the delegatee is reached through the facade only.
+#[test]
+fn python_facade_without_a_field_drops_the_delegatee() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "store.py",
+        b"class DownloadController:
+    def launch_worker(self, a):
+        return a
+",
+    );
+    write(
+        tmp.path(),
+        "main.py",
+        b"from store import DownloadController
+
+class MainWindow:
+    def launch_worker(self, a):
+        DownloadController().launch_worker(a)
+",
+    );
+    write(
+        tmp.path(),
+        "staging.py",
+        b"class StagingController:
+    def go(self, host):
+        host.launch_worker(1)
+",
+    );
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
     let g: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
     let callables = &g["callables"];

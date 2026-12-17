@@ -2231,12 +2231,16 @@ impl<'a> Walker<'a> {
                 }
                 "try_expression" => {
                     steps.push("?".into());
-                    let Some(inner) = cur.named_child(0) else { return };
+                    let Some(inner) = cur.named_child(0) else {
+                        return;
+                    };
                     cur = inner;
                 }
                 "await_expression" => {
                     steps.push(".await".into());
-                    let Some(inner) = cur.named_child(0) else { return };
+                    let Some(inner) = cur.named_child(0) else {
+                        return;
+                    };
                     cur = inner;
                 }
                 "call_expression" => {
@@ -2252,9 +2256,10 @@ impl<'a> Walker<'a> {
                     if f.kind() != "field_expression" {
                         return;
                     }
-                    let (Some(field), Some(recv)) =
-                        (f.child_by_field_name("field"), f.child_by_field_name("value"))
-                    else {
+                    let (Some(field), Some(recv)) = (
+                        f.child_by_field_name("field"),
+                        f.child_by_field_name("value"),
+                    ) else {
                         return;
                     };
                     let method = self.text(field).to_string();
@@ -2296,7 +2301,10 @@ impl<'a> Walker<'a> {
         steps.reverse();
         // Only a chain holding a method call: `let c = x.unwrap();` is
         // [`Self::bind_unwrap_call`]'s, `let y = x;` names no call.
-        if !steps.iter().any(|s| !matches!(s.as_str(), "?" | "!" | ".await")) {
+        if !steps
+            .iter()
+            .any(|s| !matches!(s.as_str(), "?" | "!" | ".await"))
+        {
             return;
         }
         self.facts.local_types.push(cgg_core::LocalType {
@@ -3454,7 +3462,8 @@ impl<'a> Walker<'a> {
                             .iter()
                             .any(|w| raw.contains(w))
                         {
-                            fields.push((format!("{fname_s}{GUARD_SUFFIX}"), mark.clone()));
+                            fields
+                                .push((format!("{fname_s}{GUARD_SUFFIX}"), mark.clone()));
                         }
                         fields.push((fname_s, mark));
                     }
@@ -3913,7 +3922,13 @@ fn emit_self_field_local_types(
                     | cgg_core::DefVariant::AsyncFunction
             )
         })
-        .map(|d| (d.start_byte, d.qualified_name.clone(), d.impl_generics.clone()))
+        .map(|d| {
+            (
+                d.start_byte,
+                d.qualified_name.clone(),
+                d.impl_generics.clone(),
+            )
+        })
         .collect();
 
     for (start_byte, qn, impl_generics) in methods {
@@ -4004,7 +4019,10 @@ fn impl_type_argument(qn: &str, impl_generics: &str, index: usize) -> Option<Str
     }
     segs.push(&qn[start..]);
     let owner = *segs.get(segs.len().checked_sub(2)?)?;
-    let owner = match owner.strip_prefix('<').and_then(|o| o.find(" as ").map(|p| &o[..p])) {
+    let owner = match owner
+        .strip_prefix('<')
+        .and_then(|o| o.find(" as ").map(|p| &o[..p]))
+    {
         Some(ty) => ty.trim(),
         None => owner.trim(),
     };
