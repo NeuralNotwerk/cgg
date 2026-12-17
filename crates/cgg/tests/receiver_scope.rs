@@ -237,6 +237,22 @@ fn self_calls_reach_the_calling_class_and_its_bases() {
             "Base::inh",
             "Unrelated::inh",
         ),
+        (
+            "scala",
+            &[
+                (
+                    "Base.scala",
+                    "package p\nclass Base {\n  def inh(): Int = 1\n}\n",
+                ),
+                (
+                    "Main.scala",
+                    "package p\nclass Unrelated {\n  def inh(): Int = 2\n}\nclass S extends Base {\n  def run(): Unit = {\n    this.inh()\n  }\n}\n",
+                ),
+            ],
+            "S::run",
+            "Base::inh",
+            "Unrelated::inh",
+        ),
     ];
     for (lang, files, caller, base, unrelated) in rows {
         let es = edges(files);

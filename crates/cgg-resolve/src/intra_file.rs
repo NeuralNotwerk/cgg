@@ -558,6 +558,17 @@ pub(crate) fn self_receiver_reaches_bases(lang: &str, receiver: &str) -> bool {
     receiver == this
 }
 
+/// Whether `d` is a member of a class for the `self`/`this` scoping:
+/// a method variant, or a Scala `def` with an owner (the Scala plugin
+/// records class members as free functions under their type's name).
+fn is_class_member(language: &str, d: &DefRecord) -> bool {
+    is_method_variant(d.variant)
+        || is_async_method(d)
+        || (language == "scala"
+            && d.variant == DefVariant::FreeFunction
+            && owner_from_qn(&d.qualified_name).is_some())
+}
+
 /// How the owner of a candidate member stands to the calling class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClassRelation {
@@ -608,7 +619,7 @@ impl FileClasses {
             }
         }
         for d in &facts.definitions {
-            if !(is_method_variant(d.variant) || is_async_method(d)) {
+            if !(is_class_member(&facts.language, d)) {
                 continue;
             }
             let Some(owner) = owner_from_qn(&d.qualified_name) else {
@@ -695,7 +706,7 @@ fn calling_class<'a>(
     let mut cur = enclosing;
     while let Some(i) = cur {
         let d = &facts.definitions[i];
-        if is_method_variant(d.variant) || is_async_method(d) {
+        if is_class_member(&facts.language, d) {
             let owner = owner_from_qn(&d.qualified_name).map(class_simple_name);
             if let Some(o) = owner.filter(|o| classes.is_class(o)) {
                 return Some((o, d.qualified_name.as_str()));
@@ -1384,7 +1395,7 @@ pub fn link_file_with_cap(
                     if matches!(
                         d.variant,
                         DefVariant::Constructor | DefVariant::Destructor
-                    ) || !(is_method_variant(d.variant) || is_async_method(d))
+                    ) || !(is_class_member(&facts.language, d))
                     {
                         return ClassRelation::InScope;
                     }
