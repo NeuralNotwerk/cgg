@@ -1538,13 +1538,20 @@ fn ocaml_nested_modules_are_the_trees() {
         "main.ml",
         "module Inner = struct\n  let helper x = x + 1\nend\n\nopen Inner\n\n\
          module Db = Current.Db\n\n\
-         let run () =\n  let y = helper 1 in\n  Inner.helper y;\n  Db.exec y;\n  Lwt.return y\n",
+         let run () =\n  let y = helper 1 in\n  Inner.helper y;\n  Db.exec y;\n  helper2 y;\n  Lwt.return y\n",
     );
     let doc = report(d);
     let libs = libs(&doc);
     assert!(!libs.iter().any(|(_, l)| l == "Inner"), "{libs:?}");
     // An alias declares nothing: its calls stay outside the tree.
     assert!(libs.iter().any(|(_, l)| l == "Db"), "{libs:?}");
+    // A module the file only names qualified (`Lwt.return`) is no `open`:
+    // an unresolved bare call is not its guess.
+    let sites = sites_of(&doc);
+    assert!(
+        !sites.iter().any(|(_, l, s)| l == "Lwt" && s == "helper2"),
+        "{sites:?}"
+    );
     assert!(
         libs.contains(&("third-party".into(), "Lwt".into())),
         "{libs:?}"

@@ -372,12 +372,15 @@ pub fn extract(
         }
         if want_declares
             && let Some(name) = if language == "ocaml" {
-                // An alias (`module Db = Current.Db`) declares nothing of
-                // the tree's own: its calls are the aliased module's.
+                // Only a module whose body the tree writes (`struct … end`,
+                // a functor) declares one: an alias (`module Db =
+                // Current.Db`), a functor application (`Map.Make(String)`)
+                // or an unpacked value (`(val Logs.src_log src)`) holds the
+                // other module's functions. A signature-only binding (an
+                // `.mli`) declares the module its `.ml` writes.
                 (k == "module_binding"
-                    && !n.child_by_field_name("body").is_some_and(|b| {
-                        matches!(b.kind(), "module_path" | "extended_module_path")
-                    }))
+                    && n.child_by_field_name("body")
+                        .is_none_or(|b| matches!(b.kind(), "structure" | "functor")))
                 .then(|| {
                     let mut c = n.walk();
                     n.named_children(&mut c).find(|c| c.kind() == "module_name")

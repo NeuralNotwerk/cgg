@@ -1283,7 +1283,9 @@ impl Pass {
                             || module.ends_with("._")
                             || matches!(
                                 kind,
-                                "open" | "using" | "refer-all" | "module-use" | "use"
+                                // Never OCaml's `module-use` (a module named
+                                // qualified, `Lwt.return`): it opens nothing.
+                                "open" | "using" | "refer-all" | "use"
                             ) && matches!(
                                 lang,
                                 "ocaml"
