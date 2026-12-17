@@ -3488,3 +3488,59 @@ fn a_handler_base_is_read_through_imports_and_in_tree_modules() {
         "{report:#?}"
     );
 }
+
+/// An untyped receiver's call fans out by name only as far as cgg would
+/// guess (its default `--fanout-cap`, 5): over that, cgg refuses the
+/// site and the tracer keeps the unknown-call policy rather than hop
+/// into every same-named method of unrelated classes.
+#[test]
+fn an_untyped_call_fans_out_no_wider_than_cgg_guesses() {
+    let classes = |n: usize| -> String {
+        let mut out = String::from(
+            "def sink(v):\n    pass\n\nclass Writer:\n    def persist(self, v):\n        sink(v)\n\n",
+        );
+        for i in 0..n {
+            out.push_str(&format!(
+                "class Quiet{i}:\n    def persist(self, v):\n        return None\n\n"
+            ));
+        }
+        out
+    };
+    let views = "from models import *\n\n\
+                 def source():\n    return 'x'\n\n\
+                 def untyped(thing):\n    thing.persist(source())\n";
+    for (quiet, flagged) in [(4, true), (5, false)] {
+        let report = analyze_files(
+            &[("models.py", &classes(quiet)), ("views.py", views)],
+            &["views\\.source$@return"],
+            &["models\\.sink$@#0"],
+        );
+        assert_eq!(
+            flagged_in(&report, "untyped"),
+            flagged,
+            "{} candidates: {report:#?}",
+            quiet + 1
+        );
+    }
+}
+
+/// A dict's `params.get(…)` is the builtin, whatever in-tree `get`
+/// method cgg may bind it to by name: the tracer never runs a class's
+/// `get` for an untyped or builtin receiver. A receiver typed as that
+/// class still runs it.
+#[test]
+fn a_dict_get_never_runs_an_in_tree_get_method() {
+    let report = analyze_fixture(
+        &format!(
+            "{SOURCE_AND_SINK}\
+             class Store:\n    def get(self, key):\n        sink(key)\n        return key\n\n\
+             def from_dict():\n    params = {{}}\n    return params.get(source())\n\n\
+             def from_param(params):\n    return params.get(source())\n\n\
+             def from_store():\n    s = Store()\n    return s.get(source())\n"
+        ),
+        &[],
+    );
+    assert!(!flagged_in(&report, "from_dict"), "{report:#?}");
+    assert!(!flagged_in(&report, "from_param"), "{report:#?}");
+    assert!(flagged_in(&report, "from_store"), "{report:#?}");
+}
