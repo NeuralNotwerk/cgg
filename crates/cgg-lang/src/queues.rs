@@ -78,6 +78,18 @@ pub fn collect(
         text,
         receivers: receiver_queues(tree, src, text, apis),
     };
+    // Consumers that are also entries in this file
+    // (`rules::QUEUE_ENTRY_CONSUMERS`): `(protocol, verb) -> rule id`.
+    let entry_consumers: Vec<(&str, &str, &str)> =
+        cgg_core::frameworks::rules::QUEUE_ENTRY_CONSUMERS
+            .iter()
+            .filter(|(_, _, prefixes, _)| {
+                prefixes
+                    .iter()
+                    .any(|p| facts.imports.iter().any(|i| import_has_prefix(&i.path, p)))
+            })
+            .map(|(protocol, verb, _, rule)| (*protocol, *verb, *rule))
+            .collect();
     let mut out = Vec::new();
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
@@ -147,6 +159,15 @@ pub fn collect(
                                             .push_str(&format!("\nhandler_span={s}:{e}"));
                                     }
                                     Handler::Enclosing => {}
+                                }
+                                if let Some((_, _, rule)) =
+                                    entry_consumers.iter().find(|(p, v, _)| {
+                                        *p == api.protocol && *v == call.verb
+                                    })
+                                {
+                                    detail.push_str(&format!(
+                                        "\nframework={rule}\nkind=queue"
+                                    ));
                                 }
                                 out.push(ViewRef {
                                     kind: SERVE_KIND.into(),

@@ -702,6 +702,9 @@ impl<'a> PerlWalker<'a> {
         {
             return;
         }
+        if self.receiver_is_foreign_object(context) {
+            return;
+        }
         let Some(args) = Self::arg_list(node) else {
             return;
         };
@@ -846,8 +849,10 @@ impl<'a> PerlWalker<'a> {
                 }
                 self.text(arg)
             }
-            // `$handler` — a code ref held in a scalar.
-            "scalar_variable" => self.text(arg),
+            // `$handler` — a code ref held in a scalar. Its own name is
+            // not a sub's, so it names one only through the `\&sub` the
+            // file assigns it (one distinct sub, never a guess).
+            "scalar_variable" => return self.scalar_code_ref(self.text(arg)),
             // A bareword sub name. `controller => 'Chat'` is a hash key,
             // not a handler, so a bareword followed by `=>` is skipped:
             // minting an entry for every option name would put the
@@ -870,6 +875,126 @@ impl<'a> PerlWalker<'a> {
             return None;
         }
         Some(name.to_string())
+    }
+
+    /// The sub a scalar holds when every assignment of it in the file
+    /// (`$h = \&name`, `my $h = \&Pkg::name`) names the same one, and
+    /// there is at least one. Anything else assigned to it (an anonymous
+    /// sub, a call, another variable) refuses, because the scalar's own
+    /// name says nothing of what it holds.
+    /// Whether a registrar call goes through a `$var` the file builds
+    /// as an object of a package no Perl rule with that verb detects
+    /// (`my $http = HTTP::Tiny->new; $http->get('/x' => \&cb)` is an HTTP
+    /// request, not a route).
+    fn receiver_is_foreign_object(&self, context: &str) -> bool {
+        let Some((var, verb)) = context.rsplit_once('.') else {
+            return false;
+        };
+        if var.len() < 2 || !var.starts_with('$') {
+            return false;
+        }
+        let Ok(text) = std::str::from_utf8(self.source) else {
+            return false;
+        };
+        let mut packages: Vec<&str> = Vec::new();
+        let mut from = 0;
+        while let Some(at) = text[from..].find(var) {
+            let start = from + at;
+            from = start + var.len();
+            let after = &text[from..];
+            if after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':') {
+                continue;
+            }
+            let Some(value) = after.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            if value.starts_with(['=', '~', '>']) {
+                continue;
+            }
+            let value = value.trim_start();
+            let end = value
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+                .unwrap_or(value.len());
+            let (pkg, rest) = value.split_at(end);
+            if !pkg.is_empty() && rest.trim_start().starts_with("->new") {
+                packages.push(pkg.trim_end_matches(':'));
+            } else {
+                // Assigned something else too: not known to be foreign.
+                return false;
+            }
+        }
+        if packages.is_empty() {
+            return false;
+        }
+        let prefixes: Vec<&str> = cgg_core::frameworks::rules::SPECS
+            .iter()
+            .filter(|s| s.language == "perl")
+            .filter(|s| {
+                s.registrars.iter().any(|r| {
+                    cgg_core::frameworks::split_registrar_slot(r)
+                        .0
+                        .eq_ignore_ascii_case(verb)
+                })
+            })
+            .flat_map(|s| s.detect.iter().copied())
+            .collect();
+        !prefixes.is_empty()
+            && packages.iter().all(|p| {
+                !prefixes.iter().any(|d| {
+                    p == d || p.strip_prefix(d).is_some_and(|r| r.starts_with("::"))
+                })
+            })
+    }
+
+    fn scalar_code_ref(&self, scalar: &str) -> Option<String> {
+        let var = scalar.trim();
+        if var.len() < 2 || !var.starts_with('$') {
+            return None;
+        }
+        let text = std::str::from_utf8(self.source).ok()?;
+        let mut found: Option<String> = None;
+        let mut from = 0;
+        while let Some(at) = text[from..].find(var) {
+            let start = from + at;
+            from = start + var.len();
+            let after = &text[from..];
+            // The whole variable, not a prefix of a longer one.
+            if after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':') {
+                continue;
+            }
+            if start > 0
+                && text[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            {
+                continue;
+            }
+            let rest = after.trim_start();
+            let Some(value) = rest.strip_prefix('=') else {
+                continue;
+            };
+            if value.starts_with(['=', '~', '>']) {
+                continue;
+            }
+            let value = value.trim_start();
+            let sub = value.strip_prefix("\\&")?;
+            let name: String = sub
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+                .collect();
+            let name = super::registrar::last_segment(&name).to_string();
+            if name.len() < 2
+                || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            {
+                return None;
+            }
+            match &found {
+                Some(prev) if *prev != name => return None,
+                _ => found = Some(name),
+            }
+        }
+        found
     }
 
     /// Name the `sub { … }` of a route registration so it can be a
@@ -1328,6 +1453,53 @@ mod tests {
         assert_eq!(r.name, "list_users");
         assert_eq!(r.route, "/users");
         assert_eq!(r.context, "$r.get");
+    }
+
+    /// A scalar handler's own name is not a sub's: `$handler` names
+    /// `sub list` only through the `\&list` assigned to it, and never
+    /// the unrelated `sub handler`.
+    #[test]
+    fn a_scalar_handler_names_only_the_sub_assigned_to_it() {
+        let values = |src: &str| -> Vec<String> {
+            extract(src)
+                .references
+                .iter()
+                .filter(|r| r.receiver_hint == cgg_core::VALUE_REF_HINT)
+                .map(|r| r.name.clone())
+                .collect()
+        };
+        let unassigned = "sub handler { }\nsub startup {\n  my $r = $self->routes;\n  \
+                          $r->get('/x' => $handler);\n}\n";
+        assert!(values(unassigned).is_empty(), "{:?}", values(unassigned));
+        let assigned = "sub handler { }\nsub list { }\nsub startup {\n  my $handler = \\&list;\n  \
+                        my $r = $self->routes;\n  $r->get('/x' => $handler);\n}\n";
+        assert_eq!(values(assigned), ["list"]);
+        let anon = "sub handler { }\nsub startup {\n  my $handler = sub { 1 };\n  \
+                    my $r = $self->routes;\n  $r->get('/x' => $handler);\n}\n";
+        assert!(values(anon).is_empty(), "{:?}", values(anon));
+        let two = "sub a { }\nsub b { }\nsub startup {\n  my $h = \\&a;\n  $h = \\&b;\n  \
+                   my $r = $self->routes;\n  $r->get('/x' => $h);\n}\n";
+        assert!(values(two).is_empty(), "{:?}", values(two));
+    }
+
+    #[test]
+    fn a_registrar_verb_on_another_librarys_object_captures_nothing() {
+        let values = |src: &str| -> Vec<String> {
+            extract(src)
+                .references
+                .iter()
+                .filter(|r| r.receiver_hint == cgg_core::VALUE_REF_HINT)
+                .map(|r| r.name.clone())
+                .collect()
+        };
+        let client =
+            "sub cb { 1 }\nmy $http = HTTP::Tiny->new;\n$http->get('/items' => \\&cb);\n";
+        assert!(values(client).is_empty(), "{:?}", values(client));
+        let router = "sub cb { 1 }\nmy $r = Mojolicious::Routes->new;\n$r->get('/items' => \\&cb);\n";
+        assert_eq!(values(router), ["cb"]);
+        let routes =
+            "sub cb { 1 }\nmy $r = $self->routes;\n$r->get('/items' => \\&cb);\n";
+        assert_eq!(values(routes), ["cb"]);
     }
 
     #[test]

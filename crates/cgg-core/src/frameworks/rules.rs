@@ -1841,6 +1841,19 @@ const BULLMQ_CALLS: &[QueueCall] = &[
     ),
 ];
 const BULLMQ_DETECT: &[&str] = &["bullmq", "bull", "@nestjs/bull", "@nestjs/bullmq"];
+
+/// Queue consumers that are entry points as well as channel servers:
+/// `(protocol, consumer verb, import prefixes, rule id)`. The host runs
+/// them whether or not an in-tree producer adds to their queue, so the
+/// handler a consumer names is an entry of the rule, kind `queue`, routed
+/// by the queue key (NestJS `@Processor("q")` classes: `WorkerHost.process`
+/// and `@Process()` methods), in a file importing one of the prefixes.
+pub const QUEUE_ENTRY_CONSUMERS: &[(&str, &str, &[&str], &str)] = &[(
+    "bullmq",
+    "@Processor",
+    &["@nestjs/bullmq", "@nestjs/bull"],
+    "bullmq",
+)];
 const BULLMQ_CTORS: &[&str] = &["Queue", "Bull", "InjectQueue"];
 
 /// kafkajs: `producer.send({ topic })`; a consumer's `subscribe({ topic
@@ -5803,6 +5816,26 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // Devise's OmniAuth callbacks controller: `devise_for :users,
+        // controllers: { omniauth_callbacks: "…" }` routes each provider
+        // (`github`, `failure`) to the public method of that name.
+        id: "devise-omniauth",
+        language: "ruby",
+        kind: TrustKind::Network,
+        detect: &["devise"],
+        detect_paths: &["config/initializers/devise.rb"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Devise::OmniauthCallbacksController"],
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         id: "sinatra",
         language: "ruby",
         kind: TrustKind::Network,
@@ -5927,19 +5960,33 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &[
-            "Route",
-            "Get",
-            "Post",
-            "Put",
-            "Delete",
-            "Patch",
-            "AsCommand",
-            "AsMessageHandler",
-        ],
+        attributes: &["Route", "Get", "Post", "Put", "Delete", "Patch"],
         registrars: NONE,
-        base_types: &["AbstractController", "Command"],
-        methods: &["execute", "__invoke"],
+        // Message handlers are `symfony-messenger`'s and console commands
+        // `symfony-console`'s: one handler, one entry.
+        base_types: &["AbstractController"],
+        methods: &["__invoke"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Symfony Console commands, in a full-stack app or a standalone
+        // `symfony/console` tool: `#[AsCommand]` (an invokable command's
+        // `__invoke`) and a `Command` subclass's lifecycle, which
+        // `Command::run` calls in this order.
+        id: "symfony-console",
+        language: "php",
+        kind: TrustKind::Cli,
+        detect: &["Symfony\\Component\\Console"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["AsCommand"],
+        registrars: NONE,
+        base_types: &["Command"],
+        methods: &["configure", "initialize", "interact", "execute", "__invoke"],
         string_targets: false,
         node: true,
         gap: "",
@@ -5982,13 +6029,64 @@ pub const SPECS: &[RuleSpec] = &[
         language: "php",
         kind: TrustKind::Network,
         detect: &["CodeIgniter"],
-        detect_paths: &["app/Config/Routes.php"],
+        detect_paths: &["app/Config/Routes.php", "application/config/routes.php"],
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["get", "post", "put", "patch", "delete", "add", "match"],
-        base_types: &["BaseController", "Controller"],
+        // `cli` routes a command-line request to a controller method.
+        registrars: &[
+            "get", "post", "put", "patch", "delete", "add", "match", "cli",
+        ],
+        // A controller's public methods are its routes (auto-routing, and
+        // the targets `Routes.php` names); `CI_Controller` is CodeIgniter
+        // 3's base. Protected, private and static members are not routed
+        // (`public_members_are_entries`), nor the framework's own
+        // `initController` (`codeigniter-lifecycle`).
+        base_types: &["BaseController", "Controller", "CI_Controller"],
         methods: NONE,
         string_targets: true,
+        node: true,
+        gap: "CodeIgniter 3's `application/config/routes.php` (`$route['x'] = 'c/m'`) is not read: its controllers' public methods are entries through the `CI_Controller` base, without their routes.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // What CodeIgniter itself calls on the classes it runs: a
+        // controller's `initController` and `_remap`, a filter's
+        // `before`/`after`.
+        id: "codeigniter-lifecycle",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["CodeIgniter"],
+        detect_paths: &["app/Config/Routes.php", "application/config/routes.php"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "BaseController",
+            "Controller",
+            "CI_Controller",
+            "FilterInterface",
+        ],
+        methods: &["initController", "_remap", "before", "after"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A spark command: `BaseCommand::run`.
+        id: "codeigniter-cli",
+        language: "php",
+        kind: TrustKind::Cli,
+        detect: &["CodeIgniter\\CLI"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["BaseCommand"],
+        methods: &["run"],
+        string_targets: false,
         node: true,
         gap: "",
         observer_types: NONE,
@@ -11826,7 +11924,16 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        // `routes.get("todos", ":id", use: show)`: only the handler
+        // passed as `use:` (a path-less `todos.get(use: index)` too).
+        registrars: &[
+            "get:use",
+            "post:use",
+            "put:use",
+            "patch:use",
+            "delete:use",
+            "on:use",
+        ],
         base_types: &[
             "RouteCollection",
             "AsyncMiddleware",
@@ -11845,7 +11952,7 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         string_targets: false,
         node: true,
-        gap: "cgg enumerates Vapor's `RouteCollection.boot`, middleware `respond` and lifecycle handlers, not the routes themselves. A route is registered by passing a trailing CLOSURE or a `use:` handler to `app.get(\"path\") { req in … }` / `routes.post(..., use: h)`, usually with a non-literal path, which the registrar matcher does not read. Enumerate the surface by reading each `boot(routes:)`, every `.grouped(...)` chain and `configure(_ app: Application)`.",
+        gap: "A Vapor route given a trailing CLOSURE (`app.get(\"path\") { req in … }`) is not read, and a route's path is only its first literal segment (`.grouped(...)` prefixes are not joined): read each `boot(routes:)`, every `.grouped(...)` chain and `configure(_ app: Application)` for the full surface.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -18027,6 +18134,14 @@ pub const SPECS: &[RuleSpec] = &[
             "clientside_callback",
             "long_callback",
             "celery_callback",
+            // The Flask app a Dash app wraps, written through it
+            // (`@app.server.route("/x")`) in a file that imports only
+            // `dash`, where the `flask` row's import evidence is absent.
+            "*.server.route",
+            "*.server.errorhandler",
+            "*.server.before_request",
+            "*.server.after_request",
+            "*.server.teardown_request",
         ],
         registrars: NONE,
         base_types: NONE,
@@ -19300,7 +19415,10 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["AddFunc", "AddJob", "Schedule"],
+        // Not `Schedule`: `Cron.Schedule(s, job)` takes a `Job` value,
+        // and the verb is any scheduler's (no corpus use outside robfig's
+        // own `AddJob`).
+        registrars: &["AddFunc", "AddJob"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -29459,6 +29577,38 @@ pub fn yields_unless_through_own_import(id: &str, language: &str) -> bool {
     matches!((id, language), ("net-http", "go"))
 }
 
+/// Rules whose name-only `methods` are the runtime's only on the object a
+/// module default-exports (`cgg_core::DEFAULT_EXPORT_ATTR`), or on a class
+/// deriving one of the returned bases: a Cloudflare module worker's or
+/// Deno's `export default { fetch() {…} }`, a Durable Object's `fetch`.
+pub fn methods_need_default_export(
+    id: &str,
+    language: &str,
+) -> Option<&'static [&'static str]> {
+    match (id, language) {
+        ("cloudflare-workers", "javascript" | "typescript") => {
+            Some(&["DurableObject", "WorkerEntrypoint", "WorkflowEntrypoint"])
+        }
+        ("deno-http", "javascript" | "typescript") => Some(&[]),
+        _ => None,
+    }
+}
+
+/// Rules whose name-only `methods` are never a module's default export:
+/// a Lambda handler is exported by name (`export const handler`), and
+/// `export default handler` is a Next.js API route's.
+pub fn methods_refuse_default_export(id: &str, language: &str) -> bool {
+    matches!((id, language), ("aws-lambda", "javascript" | "typescript"))
+}
+
+/// Rules whose registrars are package functions of the framework
+/// (`lambda.Start(h)`, `functions.HTTP("f", h)`): a call counts only
+/// written through an import of a `detect` prefix, never through a
+/// variable of any other type (`server.Start(h)`, `client.HTTP(…)`).
+pub fn registrars_through_own_import_only(id: &str, language: &str) -> bool {
+    matches!((id, language), ("aws-lambda-go" | "gcp-functions", "go"))
+}
+
 /// Registrar verbs whose string arguments are not routes: wsgiref's
 /// `make_server("localhost", 8000, app)` names the host it binds, and the
 /// app serves every path.
@@ -29474,14 +29624,49 @@ pub fn registrar_strings_are_not_routes(
 
 /// Rules whose registrations often carry no route of their own (an empty
 /// `""` inside a group, `m.Use(mw)`, `m.NotFound(h)`, Bull's
-/// `queue.process(fn)`) through a receiver no rule names: a route-less
-/// ambiguous verb counts in a file carrying the rule's own evidence.
+/// `queue.process(fn)`, a middleware `app.use(fn)`) through a receiver
+/// no rule names: a route-less ambiguous verb counts in a file carrying the rule's own evidence.
 pub fn routeless_in_framework_files(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("macaron", "go") | ("bullmq", "javascript" | "typescript")
+        ("macaron" | "gin" | "echo" | "fiber" | "chi", "go")
+            | ("vapor", "swift")
+            | ("bullmq" | "polka" | "hono", "javascript" | "typescript")
     )
 }
+
+/// Class-based-view adapters: `MyView.as_view("v")` stands for the view
+/// class, so a local holding what one returned (`view = MyView.as_view(…)`
+/// handed to `add_url_rule`) names that class's handler methods.
+pub const CLASS_VIEW_ADAPTERS: &[&str] = &["as_view"];
+
+/// Receivers a route-less ambiguous verb of a JS/TS router admitted by
+/// [`routeless_in_framework_files`] must be written through: a plain name
+/// (never what a call returned) holding one of these tokens, ignoring
+/// case (`app.use(mw)`, `router.use(mw)`), so a tRPC `procedure.use(fn)`
+/// or an HTTP client's `client.api(p).post(body)` in the same file is
+/// not middleware. Empty: no receiver condition.
+pub fn routeless_receiver_tokens(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("polka" | "hono", "javascript" | "typescript") => {
+            &["app", "router", "route", "server", "api", "hono"]
+        }
+        _ => &[],
+    }
+}
+
+/// Router and route-group types a Go router hands a setup closure
+/// (`func(r chi.Router)`, `func(r martini.Router)`, `*gin.RouterGroup`,
+/// `*echo.Group`, `fiber.Router`): a closure taking one registers routes
+/// and serves none.
+pub const ROUTER_PARAMETER_TYPES: &[&str] = &[
+    "Router",
+    "RouterGroup",
+    "Group",
+    "IRouter",
+    "IRoutes",
+    "RouteGroup",
+];
 
 /// Registrar verbs whose closure argument builds routes at setup rather
 /// than serving a request (Macaron's `m.Group("/x", func() { … }, mw)`):
@@ -29739,6 +29924,9 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             | ("socket-io" | "signalr-client", "javascript" | "typescript")
             | ("socket-io", "java" | "swift")
             | ("signalr-client", "csharp")
+            // `x.get(k, use: f)` is any Swift API's: a Vapor route only in
+            // a file importing Vapor.
+            | ("vapor", "swift")
     )
 }
 
@@ -29796,7 +29984,7 @@ pub const LEXICAL_CONSTANT_LANGS: &[&str] = &["ruby"];
 pub fn public_members_are_entries(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("livewire" | "nextcloud", "php")
+        ("livewire" | "nextcloud" | "codeigniter", "php")
             | ("cloudflare-workers-rpc", "javascript" | "typescript")
             | ("aspnet-mvc", "csharp")
             | ("gwt-rpc", "java")
@@ -29812,7 +30000,7 @@ pub fn public_members_are_entries(id: &str, language: &str) -> bool {
             | ("slick", "scala")
             // A GraphQL type's field resolvers, an ActionCable channel's
             // actions and a Thor class's commands are its public methods.
-            | ("graphql-ruby" | "actioncable" | "thor", "ruby")
+            | ("graphql-ruby" | "actioncable" | "thor" | "devise-omniauth", "ruby")
     )
 }
 
@@ -29830,6 +30018,7 @@ pub fn public_member_exclusions(
     match (id, language) {
         ("aspnet-mvc", "csharp") => (&["NonAction"], &["Dispose"]),
         ("thor", "ruby") => (RUBY_UNDISPATCHED_BLOCKS, NONE),
+        ("codeigniter", "php") => (NONE, &["initController", "_remap"]),
         _ => (NONE, NONE),
     }
 }

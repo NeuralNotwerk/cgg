@@ -30,6 +30,7 @@ pub mod angularjs;
 pub mod aspnet;
 pub mod channels;
 pub mod csharp_di;
+pub mod cypress;
 pub mod deploy;
 pub mod graphql;
 pub mod haml;
@@ -205,7 +206,7 @@ pub fn detect_with_templates(
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-methods");
-                match_methods(graph, rule, &evidence, &otp_modules, &mut entries);
+                match_methods(graph, bases, rule, &evidence, &otp_modules, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-registrars");
@@ -287,6 +288,7 @@ pub fn detect_with_templates(
     // Handlers keyed by `channel-serve` refs no rule enters (Flutter
     // method-call handlers, Wails bound methods).
     entries.extend(channels::serve_entries(graph, facts));
+    entries.extend(channels::queue_entries(graph, facts));
 
     let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
     dedup(&mut entries, graph);
@@ -2352,6 +2354,47 @@ fn match_markup_bindings(
 /// no identity of its own to name. The exceptions are the ones that do —
 /// one Akka actor's `createReceive`, one Quartz `IJob` — and those carry
 /// `node: true` in the rule.
+/// Whether a declared parameter list takes a router or route group
+/// (`func(r chi.Router)`, `(g *gin.RouterGroup)`, `(g *echo.Group)`):
+/// the parameter's type, read after its name, ends in one of
+/// [`rules::ROUTER_PARAMETER_TYPES`].
+fn takes_a_router(signature: &str) -> bool {
+    let Some(open) = signature.find('(') else {
+        return false;
+    };
+    let params = &signature[open + 1..];
+    let params = &params[..params.find(')').unwrap_or(params.len())];
+    params.split(',').any(|p| {
+        let ty = p.split_whitespace().last().unwrap_or("");
+        let ty = ty.rsplit(['.', '*', ':']).next().unwrap_or(ty);
+        rules::ROUTER_PARAMETER_TYPES.contains(&ty)
+    })
+}
+
+/// The named type a function's signature declares it returns, as its
+/// last segment (`func NewProcessor() *ProcessTask` → `ProcessTask`, `fn
+/// make() -> Arc<Handler>` is no plain type and gives none).
+fn declared_result_type(signature: &str) -> Option<&str> {
+    let close = signature.rfind(')')?;
+    let ret = signature[close + 1..].trim();
+    let ret = ret.trim_start_matches("->").trim_start_matches(':').trim();
+    let ret = ret
+        .split(['{', ' ', ','])
+        .next()?
+        .trim_start_matches(['*', '&']);
+    let ty = ret.rsplit(['.', ':']).next()?;
+    (ty.starts_with(|c: char| c.is_ascii_uppercase())
+        && ty.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    .then_some(ty)
+}
+
+/// A closure the plugin minted for a registration (`handler_at_<line>`).
+fn is_minted_name(name: &str) -> bool {
+    name.starts_with("handler_at_")
+        || name.starts_with("closure_at_")
+        || name.starts_with("async_at_")
+}
+
 /// Registrar-shaped references for one language, bucketed by verb.
 ///
 /// A reference is a candidate only if it is a value/string ref with a
@@ -2359,12 +2402,122 @@ fn match_markup_bindings(
 /// same for every rule, so they run once here rather than once per rule.
 struct RegistrarIndex<'a> {
     by_verb: HashMap<String, Vec<(&'a FileFacts, &'a cgg_core::RefRecord)>>,
+    /// Handler values a typed parameter or local of the registering
+    /// function holds, keyed `(file, site byte)`, with the type: such a
+    /// value names that type's handler method, never a same-named
+    /// function. (An untyped one is dropped from the index.)
+    held_by_locals: HashMap<(FileId, u32), String>,
+}
+
+/// Whether the local holding handler value `r` was set from a call of
+/// the function a same-named nested definition sits in (`func =
+/// make_func(…)` beside `def make_func(): def func(): …`): the local is
+/// then that definition, as `intra_file` reads such a local (WS33).
+fn initializer_returns_nested(
+    f: &FileFacts,
+    locals: &crate::scope::FileLocals,
+    r: &cgg_core::RefRecord,
+) -> bool {
+    let Some(b) = locals.binding_decl_at(&r.name, r.site_byte) else {
+        return false;
+    };
+    if b.param {
+        return false;
+    }
+    let defs = &f.definitions;
+    defs.iter().any(|d| {
+        if d.simple_name != r.name {
+            return false;
+        }
+        // The innermost definition holding `d`.
+        let parent = defs
+            .iter()
+            .filter(|p| {
+                p.start_byte <= d.start_byte
+                    && d.end_byte <= p.end_byte
+                    && (p.start_byte, p.end_byte) != (d.start_byte, d.end_byte)
+            })
+            .min_by_key(|p| p.end_byte - p.start_byte);
+        parent.is_some_and(|p| {
+            f.references.iter().any(|c| {
+                !c.value_ref
+                    && !c.paren_less
+                    && !c.property_read
+                    && c.name == p.simple_name
+                    && b.decl <= c.site_byte
+                    && c.site_byte < b.start.max(b.decl + 1)
+            })
+        })
+    })
+}
+
+/// The class a non-parameter local holding `r` was initialized from
+/// through a class-view adapter (`myview = MyView.as_view("v")`:
+/// `rules::CLASS_VIEW_ADAPTERS`).
+fn adapted_class_of(
+    f: &FileFacts,
+    locals: &crate::scope::FileLocals,
+    r: &cgg_core::RefRecord,
+) -> Option<String> {
+    let b = locals.binding_decl_at(&r.name, r.site_byte)?;
+    if b.param {
+        return None;
+    }
+    f.references
+        .iter()
+        .filter(|c| {
+            !c.value_ref
+                && rules::CLASS_VIEW_ADAPTERS.contains(&c.name.as_str())
+                && b.decl <= c.site_byte
+                && c.site_byte < b.start.max(b.decl + 1)
+        })
+        .find_map(|c| {
+            let class = c.receiver_hint.rsplit('.').next()?;
+            class
+                .starts_with(|ch: char| ch.is_ascii_uppercase())
+                .then(|| class.to_string())
+        })
+}
+
+/// The type a local or parameter `name` of `f` in scope at `at` was
+/// declared or built with (`x := &pkg.T{}` is `pkg.T`), when the file
+/// records one.
+fn local_type_at(f: &FileFacts, name: &str, at: u32) -> Option<String> {
+    // A span-scoped binding (a Go `x := &T{}`, a typed closure
+    // parameter) wins: the innermost one holding the site.
+    if let Some(t) = f
+        .scoped_types
+        .iter()
+        .filter(|t| t.name == name && t.start_byte <= at && at < t.end_byte)
+        .min_by_key(|t| t.end_byte - t.start_byte)
+        .map(|t| {
+            t.type_name
+                .trim_start_matches(['*', '&'])
+                .trim()
+                .to_string()
+        })
+        .filter(|t| !t.is_empty())
+    {
+        return Some(t);
+    }
+    f.local_types
+        .iter()
+        .filter(|t| t.var_name == name && t.scope_byte <= at)
+        .max_by_key(|t| t.scope_byte)
+        .map(|t| {
+            t.type_name
+                .trim_start_matches(['*', '&'])
+                .trim()
+                .to_string()
+        })
+        .filter(|t| !t.is_empty())
 }
 
 impl<'a> RegistrarIndex<'a> {
     fn build(facts: &'a [FileFacts], language: &str) -> Self {
         let mut by_verb: HashMap<String, Vec<(&'a FileFacts, &'a cgg_core::RefRecord)>> =
             HashMap::new();
+        let mut held_by_locals: HashMap<(FileId, u32), String> = HashMap::new();
         // Built on first need: only a registrar call through `self`/`this`
         // (or, where a bare call reaches the class's members, a bare one)
         // asks whether the class declares the verb itself.
@@ -2373,6 +2526,12 @@ impl<'a> RegistrarIndex<'a> {
             if f.language != language {
                 continue;
             }
+            // A handler value a parameter or local of the registering
+            // function holds (`function mount(router, handler) {
+            // router.get('/x', handler) }`, Clojure `(fn [node] …)`) is
+            // whatever the caller passed, never a same-named function.
+            let mut locals: Option<crate::scope::FileLocals> = None;
+            let local_defs = crate::value_refs::LOCAL_DEF_LANGS.contains(&language);
             let value_refs = VALUE_REF_REGISTRAR_LANGS.contains(&language);
             // A handler factory (`makeHandler(db)` handed to a
             // registrar) is matched like a handler value; whether it
@@ -2387,6 +2546,36 @@ impl<'a> RegistrarIndex<'a> {
                 }
                 if r.context.is_empty() {
                     continue;
+                }
+                if r.receiver_hint == VALUE_REF_HINT
+                    && !f.locals.is_empty()
+                    && !is_minted_name(&r.name)
+                    && {
+                        let l = locals
+                            .get_or_insert_with(|| crate::scope::FileLocals::build(f));
+                        l.binds(&r.name, r.site_byte)
+                            && crate::value_refs::binding_is_a_value(
+                                l,
+                                &f.definitions,
+                                r,
+                                local_defs,
+                            )
+                            && !initializer_returns_nested(f, l, r)
+                    }
+                {
+                    // Only the type the local was declared or built with
+                    // can name its handler (`listener := &ipn.Listener{…}`
+                    // handed to `mux.Handle` is `Listener.ServeHTTP`).
+                    let l =
+                        locals.get_or_insert_with(|| crate::scope::FileLocals::build(f));
+                    match local_type_at(f, &r.name, r.site_byte)
+                        .or_else(|| adapted_class_of(f, l, r))
+                    {
+                        Some(ty) => {
+                            held_by_locals.insert((f.file, r.site_byte), ty);
+                        }
+                        None => continue,
+                    }
                 }
                 let verb = r
                     .context
@@ -2425,7 +2614,18 @@ impl<'a> RegistrarIndex<'a> {
                 }
             }
         }
-        Self { by_verb }
+        Self {
+            by_verb,
+            held_by_locals,
+        }
+    }
+
+    /// The type of the parameter or local holding handler value `r` of
+    /// `f`, when one does.
+    fn held_by_local(&self, f: &FileFacts, r: &cgg_core::RefRecord) -> Option<&str> {
+        self.held_by_locals
+            .get(&(f.file, r.site_byte))
+            .map(String::as_str)
     }
 
     /// Every (file, reference) this rule's registrars could match, each
@@ -3493,6 +3693,7 @@ const ATTR_PATH_QN_LANGS: &[&str] = &["nix"];
 /// base types at all.
 fn match_methods(
     graph: &Graph,
+    idx: &BaseTypeIndex,
     rule: &FrameworkRule,
     evidence: &Detection,
     otp_modules: &HashSet<FileId>,
@@ -3501,6 +3702,9 @@ fn match_methods(
     if rule.methods.is_empty() || !rule.base_types.is_empty() {
         return;
     }
+    let need_default_export: Option<Vec<String>> =
+        rules::methods_need_default_export(&rule.id, &rule.language)
+            .map(|b| b.iter().map(|s| s.to_string()).collect());
     for (id, node) in &graph.callables {
         if node.language != rule.language || node.synthetic {
             continue;
@@ -3548,6 +3752,29 @@ fn match_methods(
             continue;
         }
         if matched_only_with_arguments(rule, node) {
+            continue;
+        }
+        // A module-worker runtime calls the default-exported object's
+        // members (or a Durable Object's), never a same-named method of
+        // any other object or class (`User.tail`, `api.fetch`); a Lambda
+        // handler is a named export, never a module's default
+        // (`export default handler`, a Next.js API route).
+        let default_export = node
+            .attributes
+            .iter()
+            .any(|a| a == cgg_core::DEFAULT_EXPORT_ATTR);
+        if let Some(owner_bases) = &need_default_export
+            && !default_export
+            && !idx
+                .bases
+                .get(&(node.file, node.start_byte))
+                .is_some_and(|b| b.iter().any(|t| base_type_matches(owner_bases, t)))
+        {
+            continue;
+        }
+        if default_export
+            && rules::methods_refuse_default_export(&rule.id, &rule.language)
+        {
             continue;
         }
         // Arduino's core calls the sketch's free `setup()`/`loop()`, never
@@ -4227,6 +4454,11 @@ fn foreign_receiver(
 /// declare is external). Built once per run, read by every rule.
 struct ImportHeads {
     by_file: HashMap<FileId, crate::heads::FileHeads>,
+    /// PHP and Rust: the names each file's `use` declarations bind, as
+    /// `(module, external)` (`use GuzzleHttp\Client` binds `Client`, `use
+    /// reqwest::blocking as http` binds `http`). [`crate::heads::FileHeads`]
+    /// reads neither language's imports.
+    uses: HashMap<FileId, HashMap<String, (String, bool)>>,
 }
 
 impl ImportHeads {
@@ -4248,7 +4480,58 @@ impl ImportHeads {
             .filter(|f| Self::LANGS.contains(&f.language.as_str()) && Self::needs(f))
             .map(|f| (f.file, crate::heads::FileHeads::build(f, vocab)))
             .collect();
-        Self { by_file }
+        // Namespaces the tree's PHP files declare: a `use` under one of
+        // them names the tree's own class.
+        let php_namespaces: Vec<&str> = facts
+            .iter()
+            .filter(|f| f.language == "php")
+            .flat_map(|f| f.imports.iter())
+            .filter(|i| i.kind == "package")
+            .map(|i| i.path.trim().trim_start_matches('\\'))
+            .filter(|p| !p.is_empty())
+            .collect();
+        let uses = facts
+            .iter()
+            .filter(|f| matches!(f.language.as_str(), "php" | "rust") && Self::needs(f))
+            .map(|f| {
+                let mut bound: HashMap<String, (String, bool)> = HashMap::new();
+                for i in f.imports.iter().filter(|i| i.kind == "use") {
+                    let path = i.path.trim().trim_start_matches('\\');
+                    let (sep, external) = if f.language == "php" {
+                        let under = |ns: &str| {
+                            path == ns
+                                || path
+                                    .strip_prefix(ns)
+                                    .is_some_and(|r| r.starts_with('\\'))
+                        };
+                        ('\\', !php_namespaces.iter().any(|ns| under(ns)))
+                    } else {
+                        if path.starts_with("crate::")
+                            || path.starts_with("self::")
+                            || path.starts_with("super::")
+                            || path.contains(['{', '*'])
+                        {
+                            continue;
+                        }
+                        (':', !vocab.declares_import("rust", path))
+                    };
+                    let local = match i.alias.trim() {
+                        "" => path.rsplit(sep).next().unwrap_or(path),
+                        a => a,
+                    };
+                    if local.is_empty() || local == "_" {
+                        continue;
+                    }
+                    bound
+                        .entry(local.to_string())
+                        .and_modify(|b| b.1 &= external)
+                        .or_insert_with(|| (path.to_string(), external));
+                }
+                (f.file, bound)
+            })
+            .filter(|(_, b)| !b.is_empty())
+            .collect();
+        Self { by_file, uses }
     }
 
     /// Whether some registrar reference of `f` is written through a
@@ -4320,6 +4603,26 @@ impl ImportHeads {
         if reach == rules::ForeignReceivers::Any {
             return false;
         }
+        if let Some(uses) = self.uses.get(&f.file) {
+            // A PHP `$x` or Rust local is a value, never a `use` binding;
+            // a class or module name a `use` brings in from a library none
+            // of the rule's prefixes covers is that library's
+            // (`Client::get` through `use GuzzleHttp\Client`).
+            let head = receiver_head(&r.context);
+            return !head.is_empty()
+                && !head.starts_with('$')
+                && uses.get(head).is_some_and(|(module, external)| {
+                    // A Rust path re-exporting the framework under another
+                    // crate (`shuttle_axum::axum::routing::get`) is the
+                    // framework's: any `::` tail of it may relate.
+                    let relates = module_relates_to_detect(module, rule)
+                        || (f.language == "rust"
+                            && module.match_indices("::").any(|(i, _)| {
+                                module_relates_to_detect(&module[i + 2..], rule)
+                            }));
+                    *external && !relates
+                });
+        }
         let Some(heads) = self.by_file.get(&f.file) else {
             return false;
         };
@@ -4350,6 +4653,22 @@ fn call_qualifier<'a>(context: &'a str, verb: &str) -> &'a str {
     let head = context.strip_suffix(verb).unwrap_or(context);
     head.trim_end_matches(['.', ':', '>', '-'])
         .trim_start_matches(':')
+}
+
+/// Whether a route-less ambiguous verb is written through a receiver
+/// [`rules::routeless_receiver_tokens`] admits for `rule`.
+fn routeless_receiver_admits(rule: &FrameworkRule, context: &str, verb: &str) -> bool {
+    let tokens = rules::routeless_receiver_tokens(&rule.id, &rule.language);
+    if tokens.is_empty() {
+        return true;
+    }
+    let qualifier = call_qualifier(context, verb);
+    let last = qualifier.rsplit('.').next().unwrap_or(qualifier);
+    if last.contains(['(', ')', '<', '>']) {
+        return false;
+    }
+    let last = last.to_ascii_lowercase();
+    tokens.iter().any(|t| last.contains(t))
 }
 
 fn receiver_is_a_call_result(context: &str) -> bool {
@@ -4469,6 +4788,13 @@ fn match_registrars(
             } else {
                 evidence.file_carries(&rule.id, &rule.language, f.file)
             })
+        {
+            continue;
+        }
+        // A package-function registrar (`lambda.Start`) is the rule's only
+        // through the rule's own import.
+        if rules::registrars_through_own_import_only(&rule.id, &rule.language)
+            && !import_heads.through_own_import(rule, f, r)
         {
             continue;
         }
@@ -4599,6 +4925,18 @@ fn match_registrars(
             {
                 continue;
             }
+            // So is any closure taking a router (`m.Group("/books",
+            // func(r martini.Router) { … })`, `r.Route("/v1", func(r
+            // chi.Router) { … })`): it adds routes, it serves none.
+            if is_value
+                && is_minted_name(&r.name)
+                && index
+                    .by_simple(&r.name, f.file)
+                    .and_then(|id| graph.callables.get(&id))
+                    .is_some_and(|n| takes_a_router(&n.signature_hint))
+            {
+                continue;
+            }
             // A call written as the handler (`makeHandler(db)`): the
             // wrapper descent also records its callee as a handler value
             // when it wraps none. That reading names the factory by name
@@ -4699,7 +5037,8 @@ fn match_registrars(
                 && !receiverless
                 && !names_receiver(rule, &r.context)
                 && !(rules::routeless_in_framework_files(&rule.id, &rule.language)
-                    && evidence.file_carries(&rule.id, &rule.language, f.file))
+                    && evidence.file_carries(&rule.id, &rule.language, f.file)
+                    && routeless_receiver_admits(rule, &r.context, verb))
             {
                 continue;
             }
@@ -4807,10 +5146,49 @@ fn match_registrars(
             // every method of that type the rule calls an entry point.
             // Gated on `rule.methods` — without it this would claim every
             // method of every class handed to a registrar.
-            if is_value && !rule.methods.is_empty() {
+            // Rails names no type in a route: `resources :photos` is
+            // `PhotosController`, and any other symbol (`on: :collection`,
+            // `as: :day`) names no class at all.
+            let rails_symbols = rules::string_targets_qualified(&rule.id, &rule.language)
+                && rule.language == "ruby";
+            let held = regs.held_by_local(f, r).filter(|_| is_value);
+            let type_owner = if let Some(ty) = held {
+                Some(ty.to_string())
+            } else if !rails_symbols {
+                Some(r.name.clone())
+            } else if r.slot.is_empty()
+                && eq_any_ci(rules::container_verbs(&rule.id, &rule.language), verb)
+            {
+                Some(format!(
+                    "{}Controller",
+                    camelize(r.name.rsplit('/').next().unwrap_or(&r.name))
+                ))
+            } else {
+                None
+            };
+            if let Some(type_owner) =
+                type_owner.filter(|_| is_value && !rule.methods.is_empty())
+            {
                 let mut any = false;
                 for m in &rule.methods {
-                    let Some(target) = index.by_owner_method(Some(&r.name), m, f.file)
+                    let Some(target) = index
+                        .by_owner_method(Some(&type_owner), m, f.file)
+                        .or_else(|| {
+                            // A held value's type as written may carry its
+                            // package (`ipn.Listener`): the owner declared
+                            // under that path, else the bare type when one.
+                            held?;
+                            index.by_owner_path_method(graph, &type_owner, m).or_else(
+                                || {
+                                    let bare = type_owner.rsplit(['.', ':']).next()?;
+                                    (bare != type_owner && !bare.is_empty())
+                                        .then(|| {
+                                            index.by_owner_method(Some(bare), m, f.file)
+                                        })
+                                        .flatten()
+                                },
+                            )
+                        })
                     else {
                         continue;
                     };
@@ -4844,6 +5222,11 @@ fn match_registrars(
                     continue;
                 }
             }
+            // A typed local's value names its type's handler method or
+            // nothing.
+            if held.is_some() {
+                continue;
+            }
 
             // A wrapped handler's qualifier is read as an owner above,
             // never as a callable of its name.
@@ -4860,18 +5243,84 @@ fn match_registrars(
                 // A handler written through a module (`user.SignIn`) is
                 // that module's, before any same-named local or by-name
                 // reading (issue #16).
-                let qualified = r
+                // A method value through a typed local (`wrapper.CreateAddon`,
+                // `wrapper := ServerInterfaceWrapper{…}`) is that type's
+                // method, not every same-named method by name.
+                // Copies of the type in several packages (`api` and
+                // `api/v3` both generate `ServerInterfaceWrapper`) narrow
+                // to the one beside the caller, or the package path the
+                // type writes; a typed local that names none of them
+                // binds nothing by name.
+                let held_type = r
                     .receiver_module
                     .as_deref()
-                    .and_then(|q| index.by_qualifier(graph, f, q, &r.name));
-                let id = if qualified.is_some() {
+                    .and_then(|q| local_type_at(f, q, r.site_byte));
+                let qualified = held_type
+                    .as_deref()
+                    .and_then(|ty| {
+                        index
+                            .by_owner_method(Some(ty), &r.name, f.file)
+                            .or_else(|| index.by_owner_path_method(graph, ty, &r.name))
+                            .or_else(|| index.by_owner_beside(graph, f, ty, &r.name))
+                    })
+                    .or_else(|| {
+                        r.receiver_module
+                            .as_deref()
+                            .and_then(|q| index.by_qualifier(graph, f, q, &r.name))
+                    });
+                // Rails `action: :help` beside `controller: :pages` is
+                // `PagesController#help`, and nothing else.
+                let rails_action = (rails_symbols && r.slot == "action")
+                    .then(|| rails_call_controller(f, r))
+                    .flatten();
+                let id = if let Some(ctrl) = &rails_action {
+                    index.by_owner_method(Some(ctrl), &r.name, f.file)
+                } else if qualified.is_some() {
                     qualified
                 } else if rule.handler_on_enclosing_owner {
                     handler_on_enclosing_owner(graph, index, f.file, r.site_byte, &r.name)
                 } else {
                     None
                 }
-                .or_else(|| index.by_simple(&r.name, f.file));
+                .or_else(|| {
+                    // A typed local whose type declares the method but
+                    // whose copy could not be told apart binds nothing by
+                    // name; a type the index does not know with it (what a
+                    // constructor returned, read as written) keeps the
+                    // by-name reading.
+                    let held_declares = held_type.as_deref().is_some_and(|ty| {
+                        let last = ty.rsplit(['.', ':']).next().unwrap_or(ty);
+                        index
+                            .owners_by_method
+                            .get(r.name.as_str())
+                            .is_some_and(|os| os.iter().any(|o| o == last))
+                    });
+                    (rails_action.is_none() && !held_declares)
+                        .then(|| index.by_simple(&r.name, f.file))
+                        .flatten()
+                });
+                // A constructor written as the handler (`mux.Handle("x",
+                // NewProcessor())`) hands over the value it returns: the
+                // entry is that type's handler method (`ProcessTask`,
+                // `ServeHTTP`), not the constructor run once at setup.
+                let id = id.map(|t| {
+                    let written_as_call = f.handler_factories.iter().any(|h| {
+                        h.record.site_byte == r.site_byte && h.record.name == r.name
+                    });
+                    if !written_as_call || rule.methods.is_empty() {
+                        return t;
+                    }
+                    graph
+                        .callables
+                        .get(&t)
+                        .and_then(|n| declared_result_type(&n.signature_hint))
+                        .and_then(|ty| {
+                            rule.methods
+                                .iter()
+                                .find_map(|m| index.by_owner_method(Some(ty), m, f.file))
+                        })
+                        .unwrap_or(t)
+                });
                 // A handler written in place is shape C, not B: the
                 // graph already reaches its body, and the node exists
                 // only to name the route.
@@ -4938,7 +5387,14 @@ fn match_registrars(
                     {
                         continue;
                     }
-                    match index.controller_action(&r.name) {
+                    let found = match (r.slot == "action")
+                        .then(|| rails_call_controller(f, r))
+                        .flatten()
+                    {
+                        Some(ctrl) => index.by_owner_method(Some(&ctrl), &r.name, f.file),
+                        None => index.controller_action(&r.name),
+                    };
+                    match found {
                         Some(id) => (Some(id), EntryShape::StringTarget),
                         None => continue,
                     }
@@ -5450,6 +5906,14 @@ fn decode_string_target(s: &str, language: &str) -> Option<(Option<String>, Stri
     }
     // A C++ function object's call operator (`K::operator()`, a SYCL
     // kernel functor handed to `single_task`) is a method too.
+    // CodeIgniter passes route segments on: `'Users::show/$1'` is
+    // `Users::show`.
+    let s = match s.split_once("::") {
+        Some((_, rest)) if language == "php" && rest.contains('/') => {
+            &s[..s.len() - rest.len() + rest.find('/').unwrap_or(rest.len())]
+        }
+        _ => s,
+    };
     if let Some((class, method)) = s.rsplit_once("::")
         && (is_identifierish(method) || method == "operator()")
     {
@@ -5486,6 +5950,34 @@ fn decode_string_target(s: &str, language: &str) -> Option<(Option<String>, Stri
         return Some((None, s.to_string()));
     }
     None
+}
+
+/// The controller a Rails route names beside its `action:` (`get "x",
+/// controller: "admin/pages", action: "about"` is `Admin::PagesController`):
+/// the `controller:` value captured from the same call, which `capture`
+/// records next to the action with the same verb and route.
+fn rails_call_controller(f: &FileFacts, r: &cgg_core::RefRecord) -> Option<String> {
+    let at = f.references.iter().position(|x| std::ptr::eq(x, r))?;
+    let same_call = |x: &&cgg_core::RefRecord| {
+        x.context == r.context
+            && x.route == r.route
+            && x.site_line.abs_diff(r.site_line) <= 8
+    };
+    let before = f.references[..at].iter().rev().take_while(same_call);
+    let after = f.references[at + 1..].iter().take_while(same_call);
+    let ctrl = before.chain(after).find(|x| x.slot == "controller")?;
+    let path: Vec<String> = ctrl
+        .name
+        .trim_start_matches(':')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(camelize)
+        .collect();
+    let last = path.last()?;
+    if !is_identifierish(last) {
+        return None;
+    }
+    Some(format!("{}Controller", path.join("::")))
 }
 
 fn is_identifierish(s: &str) -> bool {
@@ -5684,6 +6176,75 @@ impl NameIndex {
             .flat_map(|ids| ids.iter().copied())
             .collect();
         match ids.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The one `method` of an owner declared as `path` or under it
+    /// (`ipn.Listener` is the Go type `Listener` of package `ipn`).
+    /// The `method` of the type named `ty` (last segment) declared in the
+    /// caller's own directory, when exactly one is.
+    fn by_owner_beside(
+        &self,
+        graph: &Graph,
+        f: &FileFacts,
+        ty: &str,
+        method: &str,
+    ) -> Option<CallableId> {
+        let last = ty.rsplit(['.', ':']).next().unwrap_or(ty);
+        let dir = f.path.parent()?;
+        let matches: Vec<CallableId> = self
+            .by_owner_method
+            .get(&(last.to_string(), method.to_string()))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| {
+                graph
+                    .callables
+                    .get(id)
+                    .and_then(|c| graph.files.get(&c.file))
+                    .is_some_and(|rec| rec.path.parent() == Some(dir))
+            })
+            .collect();
+        match matches.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
+    }
+
+    fn by_owner_path_method(
+        &self,
+        graph: &Graph,
+        path: &str,
+        method: &str,
+    ) -> Option<CallableId> {
+        let last = path.rsplit(['.', ':']).next().unwrap_or(path);
+        let under = |qn: &str| -> bool {
+            [".", "::"].iter().any(|sep| {
+                qn.strip_suffix(&format!("{sep}{method}"))
+                    .is_some_and(|owner| {
+                        owner == path
+                            || owner.ends_with(&format!(".{path}"))
+                            || owner.ends_with(&format!("::{path}"))
+                    })
+            })
+        };
+        let matches: Vec<CallableId> = self
+            .by_owner_method
+            .get(&(last.to_string(), method.to_string()))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| {
+                graph
+                    .callables
+                    .get(id)
+                    .is_some_and(|n| under(&n.qualified_name))
+            })
+            .collect();
+        match matches.as_slice() {
             [id] => Some(*id),
             _ => None,
         }

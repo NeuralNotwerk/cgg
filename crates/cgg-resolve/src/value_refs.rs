@@ -346,7 +346,7 @@ pub(crate) fn value_shadowed(
 
 /// The binding in scope at `r` (there is one) is a value, not a
 /// definition of the name.
-fn binding_is_a_value(
+pub(crate) fn binding_is_a_value(
     locals: &crate::scope::FileLocals,
     defs: &[cgg_core::DefRecord],
     r: &RefRecord,
@@ -424,7 +424,7 @@ fn erlang_value_names_a_clause(
 
 /// Languages whose plugins record every function a `let` or `where`
 /// binds, local ones included, as a definition (see [`shadowed`]).
-const LOCAL_DEF_LANGS: &[&str] = &["ocaml", "haskell", "fsharp"];
+pub(crate) const LOCAL_DEF_LANGS: &[&str] = &["ocaml", "haskell", "fsharp"];
 
 /// Languages whose `x.m` in value position reads a field or getter far
 /// more often than it tears off a method: a name some class declares as

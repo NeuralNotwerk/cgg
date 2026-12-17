@@ -812,6 +812,8 @@ impl<'a> ClojureWalker<'a> {
             // `compojure.core/GET` has to be reduced to `GET` here
             // or no rule could ever see it.
             let verb = super::registrar::last_segment(&name).to_string();
+            let registrar = self.ctx.is_registrar_verb(&verb)
+                && self.operator_admits(&name, &verb, node);
 
             self.facts.references.push(RefRecord {
                 property_read: false,
@@ -822,8 +824,63 @@ impl<'a> ClojureWalker<'a> {
                 ..Default::default()
             });
 
-            self.record_registrar(node, &verb);
+            if registrar {
+                self.record_registrar(node, &verb);
+            }
         }
+    }
+
+    /// Whether the operator as written (`GET`, `c/GET`, `http/get`) can be
+    /// a registrar of a rule listing its verb, judged by the namespace it
+    /// names: a qualified operator only through an alias (or a full
+    /// namespace) under one of those rules' `detect` prefixes, so
+    /// clj-http's `(http/get url opts)` is no route. A bare operator
+    /// with a leading route string keeps its reading; without one it is
+    /// admitted only when the file refers the verb (or all of a
+    /// namespace) from such a namespace, so `(get m k)`-shaped forms of
+    /// other libraries capture nothing. A verb no rule names (a user
+    /// verb) is admitted as before.
+    fn operator_admits(&self, written: &str, verb: &str, node: Node) -> bool {
+        let prefixes: Vec<&str> = cgg_core::frameworks::rules::SPECS
+            .iter()
+            .filter(|s| s.language == "clojure")
+            .filter(|s| {
+                s.registrars.iter().any(|r| {
+                    cgg_core::frameworks::split_registrar_slot(r)
+                        .0
+                        .eq_ignore_ascii_case(verb)
+                })
+            })
+            .flat_map(|s| s.detect.iter().copied())
+            .collect();
+        if prefixes.is_empty() {
+            return true;
+        }
+        let under = |ns: &str| prefixes.iter().any(|d| ns.starts_with(d));
+        if let Some((qualifier, _)) = written.rsplit_once('/') {
+            let ns = self
+                .aliases
+                .iter()
+                .find(|(a, _)| a == qualifier)
+                .map_or(qualifier, |(_, p)| p.as_str());
+            return under(ns);
+        }
+        match forms(node).get(1).map(|n| n.kind()) {
+            Some("str_lit") => return true,
+            // An id-keyed registration (re-frame's `(reg-sub ::items …)`)
+            // in a file requiring the library at all; core.match's
+            // `(options :guard …)` pattern is none.
+            Some("kwd_lit") => return self.facts.imports.iter().any(|i| under(&i.path)),
+            _ => {}
+        }
+        self.facts.imports.iter().any(|i| {
+            under(&i.path)
+                && match i.kind.as_str() {
+                    "refer" => i.alias == verb,
+                    "refer-all" | "use" => true,
+                    _ => false,
+                }
+        })
     }
 
     /// Capture the argument slots of a Compojure/Ring registration form.
@@ -2144,6 +2201,33 @@ mod tests {
             "refs: {:?}",
             hinted(&f, cgg_core::VALUE_REF_HINT)
         );
+    }
+
+    /// A verb written through an alias is a registrar only when the alias
+    /// names the framework's namespace, and a route-less form only when
+    /// the verb is referred from it.
+    #[test]
+    fn a_registrar_verb_counts_only_through_the_frameworks_namespace() {
+        let values = |src: &str| -> Vec<String> {
+            hinted(&extract(src), cgg_core::VALUE_REF_HINT)
+                .iter()
+                .map(|r| r.name.clone())
+                .collect()
+        };
+        let http = "(ns app (:require [clj-http.client :as http]))\n\
+                    (defn f [] (http/post api-url {:a 1}) (http/get \"/x\" opts))\n";
+        assert!(values(http).is_empty(), "{:?}", values(http));
+        let aliased =
+            "(ns app (:require [compojure.core :as c]))\n(c/GET \"/x\" [] show)\n";
+        assert_eq!(values(aliased), ["show"]);
+        let unreferred = "(ns app)\n(defroutes app-routes home-routes)\n";
+        assert!(values(unreferred).is_empty(), "{:?}", values(unreferred));
+        let referred = "(ns app (:require [compojure.core :refer [defroutes]]))\n\
+                        (defroutes app-routes home-routes)\n";
+        assert!(values(referred).contains(&"home-routes".to_string()));
+        let matched = "(ns app (:require [clojure.core.match :refer [match]]))\n\
+                       (defn f [x] (options :guard map? options))\n";
+        assert!(values(matched).is_empty(), "{:?}", values(matched));
     }
 
     fn extract_with_refs(src: &str) -> FileFacts {

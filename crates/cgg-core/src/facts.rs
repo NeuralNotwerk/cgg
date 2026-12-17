@@ -49,6 +49,13 @@ pub const CLOJURE_REEXPORT_KIND: &str = "reexport";
 /// implements. `dispatch::fanout` links the one to the others.
 pub const CLOJURE_MULTIMETHOD_ATTR: &str = "multimethod:";
 
+/// The attribute of a JS/TS callable that is the module's default export
+/// (`export default function h`, `export default h`) or a member of the
+/// object it default-exports (`export default { fetch() {…} }`, through
+/// `const w = {…}; export default w` or `module.exports = {…}`): the
+/// object a module-worker runtime (Cloudflare Workers, Deno) calls.
+pub const DEFAULT_EXPORT_ATTR: &str = "default-export";
+
 /// The attribute of a Clojure `letfn` spec's callable (WS37): a function
 /// local to its `letfn` form, nested in the definition holding it, reached
 /// by a bare call in the form's scope and never from another file.
@@ -899,14 +906,6 @@ pub struct FileFacts {
     /// every receiver's ordinary reading.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harness_globals: Vec<String>,
-    /// JavaScript/TypeScript: the Cypress custom commands this file
-    /// registers, the string first argument of each
-    /// `Cypress.Commands.add(…)`/`addQuery(…)` call
-    /// ([`crate::stdlib::CYPRESS_COMMAND_REGISTRARS`]), read from the tree
-    /// (a commented-out registration never counts); sorted, no repeats.
-    /// Read run-wide: `cy.x()` naming one keeps its by-name reading.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cypress_commands: Vec<String>,
     /// Named container types and the span of their body (Zig `const
     /// Surface = struct { … }`, recorded by path: `Outer.Inner`). A
     /// language whose qualified names carry no owner places a method in
@@ -1689,7 +1688,6 @@ impl FileFacts {
             packages: Vec::new(),
             locals: Vec::new(),
             harness_globals: Vec::new(),
-            cypress_commands: Vec::new(),
             type_spans: Vec::new(),
             module_returns: Vec::new(),
             host_global_writes: Vec::new(),

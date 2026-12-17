@@ -11530,12 +11530,14 @@ fn js_harness_global_receivers_are_external() {
 }
 
 /// A Cypress custom command the run registers is project code: `cy.x()`,
-/// or `.x()` chained off `cy`, keeps its by-name reading when some file
-/// writes `Cypress.Commands.add("x", …)`. A commented-out registration
-/// does not count, and an unregistered name, or a built-in another file
-/// overwrites (`request`), stays Cypress's.
+/// or `.x()` chained off `cy`, reaches the function some file registers
+/// with `Cypress.Commands.add("x", f)` (never a same-named method of the
+/// tree: `Button.click`, `LoginPage.login`), and a built-in another file
+/// overwrites (`request`) reaches the wrapper. A commented-out
+/// registration does not count, and an unregistered name stays
+/// Cypress's.
 #[test]
-fn a_registered_cypress_command_keeps_its_reading() {
+fn a_registered_cypress_command_reaches_its_registration() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     write(
@@ -11561,8 +11563,8 @@ fn a_registered_cypress_command_keeps_its_reading() {
     dsts.dedup();
     assert_eq!(
         dsts,
-        vec!["visitProcess".to_string()],
-        "only the registered command reaches the tree"
+        vec!["handler_at_7".to_string(), "visitProcess".to_string()],
+        "only the registered command and the overwrite wrapper reach the tree"
     );
     for name in ["click", "login", "request"] {
         assert!(
