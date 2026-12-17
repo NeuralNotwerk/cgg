@@ -5,6 +5,7 @@ any
 anytrue
 base64decode
 base64encode
+base64gunzip
 base64gzip
 base64sha256
 base64sha512
@@ -15,6 +16,7 @@ can
 ceil
 chomp
 chunklist
+cidrcontains
 cidrhost
 cidrnetmask
 cidrsubnet
@@ -30,6 +32,7 @@ dirname
 distinct
 element
 endswith
+ephemeralasnull
 file
 filebase64
 filebase64sha256
@@ -47,6 +50,7 @@ formatdate
 formatlist
 indent
 index
+issensitive
 join
 jsondecode
 jsonencode
@@ -90,11 +94,13 @@ slice
 sort
 split
 startswith
+strcontains
 string
 strrev
 substr
 sum
 templatefile
+templatestring
 textdecodebase64
 textencodebase64
 timeadd
@@ -116,6 +122,7 @@ try
 tuple
 type
 upper
+urldecode
 urlencode
 uuid
 uuidv5

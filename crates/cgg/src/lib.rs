@@ -3784,9 +3784,14 @@ fn synthesize_exit_nodes(
             for call in calls {
                 // An exit node needs a caller to point from.
                 let Some(src) = call.src else { continue };
+                // The receiver as a path, its argument lists elided: a
+                // leaf names the library symbol, never the expression a
+                // call site wrote (`File::open(path)::with_context` is
+                // `File::open(…)::with_context`).
+                let receiver = leaf_receiver(&call.receiver_hint);
                 let key = (
                     lang.clone(),
-                    call.receiver_hint.clone(),
+                    receiver.clone(),
                     call.name.clone(),
                     is_external,
                 );
@@ -3809,10 +3814,10 @@ fn synthesize_exit_nodes(
                             graph.add_file(sentinel_file(fid, "<stdlib>", "stdlib"))
                         })
                     };
-                    let qn = if call.receiver_hint.is_empty() {
+                    let qn = if receiver.is_empty() {
                         format!("<{kind_label}>::{}", call.name)
                     } else {
-                        format!("<{kind_label}>::{}::{}", call.receiver_hint, call.name)
+                        format!("<{kind_label}>::{receiver}::{}", call.name)
                     };
                     // Synthetic: `node_ids` already dedupes these by key, so no
                     // two reach here with the same qualified name and a
@@ -3856,6 +3861,54 @@ fn synthesize_exit_nodes(
     for e in edges {
         graph.add_edge(e);
     }
+}
+
+/// A receiver hint as an exit leaf names it: every argument or index list
+/// written `(…)`/`[…]` (string and character literals inside skipped),
+/// whitespace dropped. `File::open(path)` is `File::open(…)`, `xs[i]`
+/// is `xs[…]`; a hint with no list is returned as written.
+fn leaf_receiver(hint: &str) -> String {
+    if !hint.contains(['(', '[', ' ', '\t', '\n', '\r']) {
+        return hint.to_string();
+    }
+    let mut out = String::with_capacity(hint.len());
+    let mut chars = hint.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '(' | '[' => {
+                let close = if c == '(' { ')' } else { ']' };
+                let mut depth = 1usize;
+                let mut quote: Option<char> = None;
+                while let Some(d) = chars.next() {
+                    if let Some(q) = quote {
+                        if d == '\\' {
+                            chars.next();
+                        } else if d == q {
+                            quote = None;
+                        }
+                        continue;
+                    }
+                    match d {
+                        '"' | '\'' | '`' => quote = Some(d),
+                        '(' | '[' | '{' => depth += 1,
+                        ')' | ']' | '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(c);
+                out.push('…');
+                out.push(close);
+            }
+            c if c.is_whitespace() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `--externals`: mint one leaf per `(kind, library, symbol)` and hang
@@ -4570,6 +4623,20 @@ fn group_unresolved_by_module(
 #[cfg(test)]
 mod tests {
     use super::trait_impl_target_from_qn as target;
+
+    #[test]
+    fn exit_leaves_name_the_receiver_path_not_its_arguments() {
+        use super::leaf_receiver as leaf;
+        assert_eq!(leaf("File::open(path)"), "File::open(…)");
+        assert_eq!(leaf("std.ArrayList(u8)"), "std.ArrayList(…)");
+        assert_eq!(leaf("C::make()"), "C::make(…)");
+        assert_eq!(leaf("xs[i].get(\")\")"), "xs[…].get(…)");
+        assert_eq!(leaf("a.b( x,\n y )"), "a.b(…)");
+        // A path is kept as written.
+        assert_eq!(leaf("std.debug"), "std.debug");
+        assert_eq!(leaf("Vec<u32>"), "Vec<u32>");
+        assert_eq!(leaf(""), "");
+    }
 
     #[test]
     fn trait_impl_target_survives_angle_brackets_in_the_implementing_type() {

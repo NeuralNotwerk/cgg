@@ -229,7 +229,11 @@ fn within(qn: &str, scope: &str) -> bool {
 /// file's classes (a Python method the plugin reads as a function); never
 /// a function of a package (a Kotlin top-level function).
 fn is_member(c: &CallableNode, scope_of: &FileScope) -> bool {
-    let Some(k) = container(c) else {
+    // A method with no owner in its name is no member of anything: a
+    // C# local function of the file's top-level statements, which the
+    // plugin reads as a method (`void OnTick(int e) {…}` beside
+    // `hub.Register(OnTick)`).
+    let Some(k) = container(c).filter(|k| !k.is_empty()) else {
         return false;
     };
     (matches!(

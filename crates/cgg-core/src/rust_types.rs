@@ -75,6 +75,12 @@ pub const DEREF_TRANSPARENT_WRAPPERS: &[&str] = &[
     "Arc", "Rc", "Box", "RefCell", "Cell", "Mutex", "RwLock", "Pin", "Cow",
 ];
 
+/// The standard-library types Rust's prelude puts in scope in every file
+/// (`std::prelude::v1`): a method call through one is the standard
+/// library's (a glob import shadowing one is not read). Read by
+/// `--externals`, so `use x::prelude::*` does not claim `Vec::push`.
+pub const PRELUDE_TYPES: &[&str] = &["Vec", "String", "Option", "Result", "Box"];
+
 /// The wrappers a `self.<field>` type is seen through: those whose
 /// contents a direct method call reaches. `Option`/`Vec` are absent on
 /// purpose — `self.opt.m()` is the container's own method or an

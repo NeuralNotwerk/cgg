@@ -1132,8 +1132,8 @@ const SCOPED_ROWS: &[ScopedRow] = &[
              \x20 def a(): Unit = { import cats.effect.IO._; println2(\"x\") }\n\
              \x20 def b(): Unit = { import zio.Console._; println2(\"x\") }\n}\n",
         )],
-        expect: &[("Main::a", "cats.effect.IO"), ("Main::b", "zio.Console._")],
-        forbid: &[("Main::a", "zio.Console._"), ("Main::b", "cats.effect.IO")],
+        expect: &[("Main::a", "cats.effect"), ("Main::b", "zio")],
+        forbid: &[("Main::a", "zio"), ("Main::b", "cats.effect")],
     },
     ScopedRow {
         // Selectors (`a.b.{C => D, e}`) bind each name they select.
@@ -1381,4 +1381,260 @@ fn every_language_with_scoped_imports_has_a_scoped_row_or_a_reason() {
         missing.is_empty(),
         "no scoped externals row for: {missing:?}"
     );
+}
+
+/// Every attributed site as `(kind, library, symbol)`.
+fn sites_of(doc: &serde_json::Value) -> Vec<(String, String, String)> {
+    doc["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|l| {
+            let kind = l["kind"].as_str().unwrap_or("").to_string();
+            let name = l["name"].as_str().unwrap_or("").to_string();
+            l["sites"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |s| {
+                    (
+                        kind.clone(),
+                        name.clone(),
+                        s["symbol"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Rust: a method of a prelude type (`Vec`) is the standard library's,
+/// never the one glob import's (`use bevy::prelude::*`); an unimported
+/// capitalized type stays that import's guess.
+#[test]
+fn rust_prelude_types_are_not_a_glob_imports() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "Cargo.toml",
+        "[package]\nname = \"g\"\nversion = \"0.1.0\"\n[dependencies]\nbevy = \"1\"\n",
+    );
+    write(
+        d,
+        "src/main.rs",
+        "use bevy::prelude::*;\n\nfn main() {\n    let mut v: Vec<u32> = Vec::new();\n    v.push(1);\n    App::new();\n}\n",
+    );
+    let doc = report(d);
+    let sites = sites_of(&doc);
+    assert!(
+        sites.contains(&("stdlib".into(), "std".into(), "Vec<u32>::push".into())),
+        "{sites:?}"
+    );
+    assert!(
+        !sites
+            .iter()
+            .any(|(_, l, s)| l == "bevy" && s.contains("Vec")),
+        "{sites:?}"
+    );
+    assert!(
+        sites.iter().any(|(_, l, s)| l == "bevy" && s == "App::new"),
+        "{sites:?}"
+    );
+}
+
+/// PowerShell `Start-Process` runs a program: kind `process`, never
+/// the shell's standard library.
+#[test]
+fn powershell_start_process_is_a_process() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "run.ps1",
+        "function Go-Run {\n    Start-Process -FilePath \"git\" -ArgumentList \"status\"\n    Get-ChildItem .\n}\n",
+    );
+    let doc = report(d);
+    let sites = sites_of(&doc);
+    assert!(
+        sites
+            .iter()
+            .any(|(k, _, s)| k == "process" && s == "Start-Process"),
+        "{sites:?}"
+    );
+    assert!(
+        !sites
+            .iter()
+            .any(|(k, _, s)| k == "stdlib" && s == "Start-Process"),
+        "{sites:?}"
+    );
+    assert!(
+        sites
+            .iter()
+            .any(|(k, _, s)| k == "stdlib" && s == "Get-ChildItem"),
+        "{sites:?}"
+    );
+}
+
+/// JVM packages are reverse-domain: a tree declaring `com.mycorp` does
+/// not own `com.google…`, nor does `io.app` own `io.circe`; a Scala
+/// import relative to an enclosing package stays the tree's. A Scala
+/// selective import is written once in its symbol.
+#[test]
+fn jvm_imports_are_internal_only_under_a_declared_package() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "src/main/java/com/mycorp/A.java",
+        "package com.mycorp;\n\nimport com.google.common.collect.*;\nimport com.mycorp.util.Helper;\n\n\
+         public class A {\n    void run() {\n        ImmutableList.of(1);\n        Helper.go();\n    }\n}\n",
+    );
+    write(
+        d,
+        "src/io/app/App.scala",
+        "package io.app\n\nimport io.circe._\nimport io.circe.parser.decode\nimport models.User\n\n\
+         object App {\n  def run(s: String) = {\n    Json.fromString(s)\n    decode(s)\n    User.load(s)\n  }\n}\n",
+    );
+    write(
+        d,
+        "src/io/app/models/User.scala",
+        "package io.app.models\n\nobject User {\n  def load(s: String) = s\n}\n",
+    );
+    let doc = report(d);
+    let libs = libs(&doc);
+    assert!(
+        libs.iter()
+            .any(|(k, l)| k == "third-party" && l.starts_with("com.google")),
+        "{libs:?}"
+    );
+    assert!(
+        libs.iter()
+            .any(|(k, l)| k == "third-party" && l.starts_with("io.circe")),
+        "{libs:?}"
+    );
+    assert!(
+        !libs
+            .iter()
+            .any(|(_, l)| l.contains("mycorp") || l.contains("models")),
+        "{libs:?}"
+    );
+    let sites = sites_of(&doc);
+    assert!(sites.iter().any(|(_, _, s)| s == "decode"), "{sites:?}");
+    assert!(
+        !sites.iter().any(|(_, _, s)| s == "decode.decode"),
+        "{sites:?}"
+    );
+}
+
+/// OCaml: a module nested in a file (`module Inner = struct … end`),
+/// reached qualified or through `open`, is the tree's.
+#[test]
+fn ocaml_nested_modules_are_the_trees() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "main.ml",
+        "module Inner = struct\n  let helper x = x + 1\nend\n\nopen Inner\n\n\
+         let run () =\n  let y = helper 1 in\n  Inner.helper y;\n  Lwt.return y\n",
+    );
+    let doc = report(d);
+    let libs = libs(&doc);
+    assert!(!libs.iter().any(|(_, l)| l == "Inner"), "{libs:?}");
+    assert!(
+        libs.contains(&("third-party".into(), "Lwt".into())),
+        "{libs:?}"
+    );
+}
+
+/// Standard-library table rows added in 0.19.2: Terraform 1.5+ functions
+/// and PHP `get_class_methods`.
+#[test]
+fn newer_stdlib_functions_are_stdlib() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "main.tf",
+        "locals {\n  a = strcontains(\"abc\", \"b\")\n  b = templatestring(\"x\", {})\n}\n",
+    );
+    write(
+        d,
+        "a.php",
+        "<?php\nfunction f($o) {\n    return get_class_methods($o);\n}\n",
+    );
+    let doc = report(d);
+    let sites = sites_of(&doc);
+    for sym in ["strcontains", "templatestring", "get_class_methods"] {
+        assert!(
+            sites.iter().any(|(k, _, s)| k == "stdlib" && s == sym),
+            "{sym}: {sites:?}"
+        );
+    }
+    assert!(
+        doc["unattributed"].as_array().is_none_or(|u| u.is_empty()),
+        "{doc}"
+    );
+}
+
+/// PHP namespaces are case-insensitive: one library however the tree
+/// spells it, named as it is spelled most often.
+#[test]
+fn php_library_names_ignore_case() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "a.php",
+        "<?php\nuse GuzzleHttp\\Client;\nfunction f() { return Client::create(); }\n",
+    );
+    write(
+        d,
+        "b.php",
+        "<?php\nuse GuzzleHttp\\Client;\nfunction g() { return Client::make(); }\n",
+    );
+    write(
+        d,
+        "c.php",
+        "<?php\nuse guzzlehttp\\client;\nfunction h() { return client::send(); }\n",
+    );
+    let doc = report(d);
+    let names: Vec<String> = libs(&doc)
+        .into_iter()
+        .filter(|(_, l)| l.eq_ignore_ascii_case("GuzzleHttp\\Client"))
+        .map(|(_, l)| l)
+        .collect();
+    assert_eq!(names, vec!["GuzzleHttp\\Client".to_string()], "{doc}");
+    assert_eq!(symbols_of(&doc, "GuzzleHttp\\Client").len(), 3, "{doc}");
+}
+
+/// C#: a local function of the file's top-level statements, handed to a
+/// library call before or after its declaration, is listed as handed
+/// over.
+#[test]
+fn csharp_top_level_local_function_is_a_handoff() {
+    for (name, body) in [
+        (
+            "before",
+            "using Hub;\n\nvar hub = new Server();\nhub.Register(OnTick);\n\nvoid OnTick(int e) { System.Console.WriteLine(e); }\n",
+        ),
+        (
+            "after",
+            "using Hub;\n\nvoid OnTick(int e) { System.Console.WriteLine(e); }\n\nvar hub = new Server();\nhub.Register(OnTick);\n",
+        ),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        write(tmp.path(), "Program.cs", body);
+        let doc = report(tmp.path());
+        let handed: Vec<String> = doc["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["name"] == "Hub")
+            .flat_map(|l| l["handoffs"].as_array().cloned().unwrap_or_default())
+            .filter_map(|h| h["qualified_name"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(handed, vec!["OnTick".to_string()], "{name}: {doc}");
+    }
 }

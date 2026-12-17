@@ -324,7 +324,10 @@ pub fn extract(
     // Rust is the one plugin that records no declaration for an `enum`
     // or `struct` without an `impl`; the others' qualified names carry
     // their types already.
-    let want_declares = language == "rust";
+    // OCaml qualified names do not carry the nested module they sit in
+    // (`module Inner = struct … end`), so its name is declared here: a
+    // call through `Inner.f` or `open Inner` is the tree's.
+    let want_declares = matches!(language, "rust" | "ocaml");
     // A file that never spells an API's last identifier cannot call it.
     let mentions_api = tails
         .iter()
@@ -368,8 +371,18 @@ pub fn extract(
             continue;
         }
         if want_declares
-            && declares_type(k)
-            && let Some(name) = n.child_by_field_name("name")
+            && let Some(name) = if language == "ocaml" {
+                (k == "module_binding")
+                    .then(|| {
+                        let mut c = n.walk();
+                        n.named_children(&mut c).find(|c| c.kind() == "module_name")
+                    })
+                    .flatten()
+            } else if declares_type(k) {
+                n.child_by_field_name("name")
+            } else {
+                None
+            }
         {
             let t = text(name);
             if !t.is_empty() && t.len() < 128 {
