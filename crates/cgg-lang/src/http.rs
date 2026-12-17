@@ -45,7 +45,7 @@ use cgg_core::frameworks::rules::{
 use regex::Regex;
 use tree_sitter::Node;
 
-use crate::channels::{CALL_KIND, callee_path, import_has_prefix, is_call, verb_in};
+use crate::channels::{CALL_KIND, callee_path, import_has_prefix, verb_in};
 use crate::plugins::registrar;
 
 /// The protocol HTTP requests are recorded under.
