@@ -4254,16 +4254,18 @@ pub fn resolve(
                         && (cgg_core::same_family(lang.as_str(), "c")
                             || lang == "lua"
                             || (lang == "python"
-                                || IMPORT_NAMED_BY_NAME_LANGS.contains(&lang.as_str())
+                                || IMPORT_NAMED_BY_NAME_LANGS
+                                    .contains(&lang.as_str())
                                     && direct_imports.contains_key(&r.name))
                                 && !resolved.as_ref().is_some_and(|cids| {
                                     cids.len() == 1
                                         && graph.callables.get(&cids[0]).is_some_and(
                                             |n| {
-                                                import_names_callee(
+                                                import_vouches(
+                                                    graph,
+                                                    n,
                                                     direct_imports.get(&r.name),
                                                     &r.name,
-                                                    &n.qualified_name,
                                                 )
                                             },
                                         )
@@ -4301,6 +4303,18 @@ pub fn resolve(
                                     &by_simple,
                                     &file_mods,
                                 )
+                                // JS/TS: a call the module lookup (step
+                                // 0c) did not bind reaches here by name;
+                                // the import must name the callee's file.
+                                && (!matches!(lang.as_str(), "javascript" | "typescript")
+                                    || graph.callables.get(&cids[0]).is_some_and(|n| {
+                                        import_vouches(
+                                            graph,
+                                            n,
+                                            direct_imports.get(&r.name),
+                                            &r.name,
+                                        )
+                                    }))
                                 || !r.receiver_hint.is_empty()
                                     // A local of the name is not the
                                     // module, and a name no import binds
@@ -4383,7 +4397,8 @@ pub fn resolve(
                             && (cgg_core::same_family(&lang, "c")
                                 || lang == "python"
                                 || lang == "lua"
-                                || IMPORT_NAMED_BY_NAME_LANGS.contains(&lang.as_str())
+                                || IMPORT_NAMED_BY_NAME_LANGS
+                                    .contains(&lang.as_str())
                                     && direct_imports.contains_key(&r.name)) =>
                     {
                         Some(Uncertainty::NameOnly)
@@ -4833,7 +4848,11 @@ pub fn resolve(
             // C++ override fan-out is `Via::Dynamic` and opt-in
             // (`cpp_virtual_dispatch`), through `this` as through any
             // receiver.
-            if graph.callables.get(&src).is_some_and(|n| n.language == "cpp") {
+            if graph
+                .callables
+                .get(&src)
+                .is_some_and(|n| n.language == "cpp")
+            {
                 continue;
             }
             for o in d.overrides {
@@ -4868,8 +4887,7 @@ pub fn resolve(
 /// Languages whose bare call reaches a member of the calling class
 /// (implicit `this`), and so dispatches like `this.m()`.
 const BARE_MEMBER_DISPATCH_LANGS: &[&str] = &[
-    "java", "apex", "csharp", "kotlin", "groovy", "scala", "swift", "dart", "ruby",
-    "cpp",
+    "java", "apex", "csharp", "kotlin", "groovy", "scala", "swift", "dart", "ruby", "cpp",
 ];
 
 /// One `high` edge [`self_call_doubts`] lowers: its key, its site's line,
@@ -4885,7 +4903,11 @@ struct SelfCallDoubt {
 /// same-named member hides it), in C# only a `virtual`, `abstract` or
 /// `override` one (or an interface member), in C++ only a `virtual` one
 /// (or one an override below names with `override`).
-fn dispatched_member(graph: &Graph, dst: &cgg_core::graph::CallableNode, overrides: &[CallableId]) -> bool {
+fn dispatched_member(
+    graph: &Graph,
+    dst: &cgg_core::graph::CallableNode,
+    overrides: &[CallableId],
+) -> bool {
     let words = |sig: &str, name: &str| -> Vec<String> {
         sig.split(|c: char| !c.is_alphanumeric() && c != '_')
             .take_while(|w| *w != name)
@@ -4898,11 +4920,14 @@ fn dispatched_member(graph: &Graph, dst: &cgg_core::graph::CallableNode, overrid
     }
     match dst.language.as_str() {
         "csharp" => {
-            w.iter().any(|w| matches!(w.as_str(), "virtual" | "abstract" | "override"))
+            w.iter()
+                .any(|w| matches!(w.as_str(), "virtual" | "abstract" | "override"))
                 || dst.attributes.iter().any(|a| a == "abstract")
         }
         "cpp" => {
-            dst.attributes.iter().any(|a| a == "virtual" || a == "override")
+            dst.attributes
+                .iter()
+                .any(|a| a == "virtual" || a == "override")
                 || overrides.iter().any(|o| {
                     graph
                         .callables
@@ -5007,8 +5032,14 @@ fn self_call_doubts<'e>(
                 // functions.
                 && !(lang == "scala" && dst_owner.is_some())
                 || inherited
-                    && !resolve_via_bases(lang, own, name, by_owner_method, bases_by_owner)
-                        .is_some_and(|v| v.contains(&e.dst)))
+                    && !resolve_via_bases(
+                        lang,
+                        own,
+                        name,
+                        by_owner_method,
+                        bases_by_owner,
+                    )
+                    .is_some_and(|v| v.contains(&e.dst)))
         {
             continue;
         }
@@ -5022,7 +5053,9 @@ fn self_call_doubts<'e>(
         }
         let ambiguous = inherited
             && !one_declaring_ancestor(lang, own, name, by_owner_method, bases_by_owner);
-        if (!overrides.is_empty() || ambiguous) && seen.insert((e.src, e.dst, e.site_byte)) {
+        if (!overrides.is_empty() || ambiguous)
+            && seen.insert((e.src, e.dst, e.site_byte))
+        {
             out.push(SelfCallDoubt {
                 key: (e.src, e.dst, e.site_byte),
                 site_line: e.site_line,
@@ -7262,6 +7295,99 @@ const IMPORT_NAMED_BY_NAME_LANGS: &[&str] = &[
     "go",
     "php",
 ];
+
+/// Whether an import the file writes for `name` vouches for `callee`,
+/// a definition found by name alone: it names the callee's qualified
+/// path ([`import_names_callee`]); in Rust, it names the callee's module
+/// or a module above it (`use crate::config::f` for
+/// `crate::config::session::f`, a `pub use` the lookup did not follow);
+/// in JavaScript and TypeScript, whose qualified names carry no module,
+/// it names the callee's file (`import f from "@scope/lib/f"` for
+/// `packages/lib/f.ts`).
+fn import_vouches(
+    graph: &Graph,
+    callee: &cgg_core::graph::CallableNode,
+    paths: Option<&Vec<String>>,
+    name: &str,
+) -> bool {
+    if import_names_callee(paths, name, &callee.qualified_name) {
+        return true;
+    }
+    let Some(paths) = paths else {
+        return false;
+    };
+    match callee.language.as_str() {
+        "rust" => {
+            let q: Vec<&str> = callee.qualified_name.split("::").collect();
+            if q.last() != Some(&name) || q.len() < 2 {
+                return false;
+            }
+            let module = &q[..q.len() - 1];
+            paths.iter().any(|p| {
+                let p: Vec<&str> = p
+                    .split("::")
+                    .filter(|s| {
+                        !s.is_empty() && !matches!(*s, "crate" | "self" | "super")
+                    })
+                    .collect();
+                if p.last() != Some(&name) || p.len() < 2 {
+                    return false;
+                }
+                let want = &p[..p.len() - 1];
+                // The import's module, as a whole-segment run of the
+                // callee's module path (the crate head may be written
+                // `crate`).
+                module.windows(want.len()).any(|w| w == want)
+            })
+        }
+        "javascript" | "typescript" => {
+            let Some(file) = graph.files.get(&callee.file) else {
+                return false;
+            };
+            let file = file.path_in_tree();
+            let strip_ext = |s: &str| -> String {
+                match s.rsplit_once('.') {
+                    Some((stem, ext))
+                        if matches!(
+                            ext,
+                            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts"
+                        ) =>
+                    {
+                        stem.to_string()
+                    }
+                    _ => s.to_string(),
+                }
+            };
+            let mut f: Vec<String> = file.split('/').map(strip_ext).collect();
+            if f.last().is_some_and(|l| l == "index") {
+                f.pop();
+            }
+            paths.iter().any(|p| {
+                // A default import is recorded as `<module>.default`, a
+                // named one as `<module>.<name>`.
+                let module = p
+                    .strip_suffix(".default")
+                    .or_else(|| p.strip_suffix(&format!(".{name}")))
+                    .unwrap_or(p);
+                let mut m: Vec<String> = module
+                    .split('/')
+                    .enumerate()
+                    .filter(|(i, s)| {
+                        !s.is_empty()
+                            && !matches!(*s, "." | ".." | "~")
+                            && !(*i == 0 && s.starts_with('@'))
+                    })
+                    .map(|(_, s)| strip_ext(s))
+                    .collect();
+                if m.last().is_some_and(|l| l == "index") {
+                    m.pop();
+                }
+                !m.is_empty() && f.len() >= m.len() && f[f.len() - m.len()..] == m[..]
+            })
+        }
+        _ => false,
+    }
+}
 
 /// Whether an import the file writes for `name` names `qn`: read with
 /// `.`, `::`, `/` and `\\` as one separator, without relative heads

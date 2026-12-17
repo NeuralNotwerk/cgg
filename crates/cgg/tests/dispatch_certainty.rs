@@ -27,7 +27,8 @@ fn confs(files: &[(&str, &str)]) -> Confs {
     let g = &o.graph;
     let mut out = Confs::new();
     for e in &g.edges {
-        let (Some(s), Some(d)) = (g.callables.get(&e.src), g.callables.get(&e.dst)) else {
+        let (Some(s), Some(d)) = (g.callables.get(&e.src), g.callables.get(&e.dst))
+        else {
             continue;
         };
         out.entry((s.qualified_name.clone(), d.qualified_name.clone()))
@@ -55,82 +56,166 @@ const ROWS: &[Row] = &[
     (
         "java",
         &[
-            ("B.java", "package p;\npublic class B {\n    public void n() { m(); this.m(); k(); }\n    public void m() {}\n    public void k() {}\n}\n"),
-            ("C.java", "package p;\npublic class C extends B {\n    @Override\n    public void m() {}\n}\n"),
+            (
+                "B.java",
+                "package p;\npublic class B {\n    public void n() { m(); this.m(); k(); }\n    public void m() {}\n    public void k() {}\n}\n",
+            ),
+            (
+                "C.java",
+                "package p;\npublic class C extends B {\n    @Override\n    public void m() {}\n}\n",
+            ),
         ],
-        "p.B.n", "p.B.m", "p.C.m", "p.B.k",
+        "p.B.n",
+        "p.B.m",
+        "p.C.m",
+        "p.B.k",
     ),
     (
         "csharp",
         &[
-            ("B.cs", "namespace P {\npublic class B {\n    public void N() { M(); this.M(); K(); }\n    public virtual void M() {}\n    public void K() {}\n}\n}\n"),
-            ("C.cs", "namespace P {\npublic class C : B {\n    public override void M() {}\n}\n}\n"),
+            (
+                "B.cs",
+                "namespace P {\npublic class B {\n    public void N() { M(); this.M(); K(); }\n    public virtual void M() {}\n    public void K() {}\n}\n}\n",
+            ),
+            (
+                "C.cs",
+                "namespace P {\npublic class C : B {\n    public override void M() {}\n}\n}\n",
+            ),
         ],
-        "P.B.N", "P.B.M", "P.C.M", "P.B.K",
+        "P.B.N",
+        "P.B.M",
+        "P.C.M",
+        "P.B.K",
     ),
     (
         "kotlin",
         &[
-            ("B.kt", "package p\nopen class B {\n    fun n() { m(); this.m(); k() }\n    open fun m() {}\n    fun k() {}\n}\n"),
-            ("C.kt", "package p\nclass C : B() {\n    override fun m() {}\n}\n"),
+            (
+                "B.kt",
+                "package p\nopen class B {\n    fun n() { m(); this.m(); k() }\n    open fun m() {}\n    fun k() {}\n}\n",
+            ),
+            (
+                "C.kt",
+                "package p\nclass C : B() {\n    override fun m() {}\n}\n",
+            ),
         ],
-        "p.B.n", "p.B.m", "p.C.m", "p.B.k",
+        "p.B.n",
+        "p.B.m",
+        "p.C.m",
+        "p.B.k",
     ),
     (
         "scala",
         &[
-            ("B.scala", "package p\nclass B {\n  def n(): Unit = { m(); this.m(); k() }\n  def m(): Unit = {}\n  def k(): Unit = {}\n}\n"),
-            ("C.scala", "package p\nclass C extends B {\n  override def m(): Unit = {}\n}\n"),
+            (
+                "B.scala",
+                "package p\nclass B {\n  def n(): Unit = { m(); this.m(); k() }\n  def m(): Unit = {}\n  def k(): Unit = {}\n}\n",
+            ),
+            (
+                "C.scala",
+                "package p\nclass C extends B {\n  override def m(): Unit = {}\n}\n",
+            ),
         ],
-        "B::n", "B::m", "C::m", "B::k",
+        "B::n",
+        "B::m",
+        "C::m",
+        "B::k",
     ),
     (
         "swift",
         &[
-            ("B.swift", "class B {\n    func n() { m(); self.m(); k() }\n    func m() {}\n    func k() {}\n}\n"),
+            (
+                "B.swift",
+                "class B {\n    func n() { m(); self.m(); k() }\n    func m() {}\n    func k() {}\n}\n",
+            ),
             ("C.swift", "class C: B {\n    override func m() {}\n}\n"),
         ],
-        "B.n", "B.m", "C.m", "B.k",
+        "B.n",
+        "B.m",
+        "C.m",
+        "B.k",
     ),
     (
         "dart",
         &[
-            ("b.dart", "class B {\n  void n() { m(); this.m(); k(); }\n  void m() {}\n  void k() {}\n}\n"),
-            ("c.dart", "import 'b.dart';\nclass C extends B {\n  @override\n  void m() {}\n}\n"),
+            (
+                "b.dart",
+                "class B {\n  void n() { m(); this.m(); k(); }\n  void m() {}\n  void k() {}\n}\n",
+            ),
+            (
+                "c.dart",
+                "import 'b.dart';\nclass C extends B {\n  @override\n  void m() {}\n}\n",
+            ),
         ],
-        "B::n", "B::m", "C::m", "B::k",
+        "B::n",
+        "B::m",
+        "C::m",
+        "B::k",
     ),
     (
         "ruby",
         &[
-            ("b.rb", "class B\n  def n\n    m\n    self.m\n    k\n  end\n  def m; end\n  def k; end\nend\n"),
+            (
+                "b.rb",
+                "class B\n  def n\n    m\n    self.m\n    k\n  end\n  def m; end\n  def k; end\nend\n",
+            ),
             ("c.rb", "class C < B\n  def m; end\nend\n"),
         ],
-        "B::n", "B::m", "C::m", "B::k",
+        "B::n",
+        "B::m",
+        "C::m",
+        "B::k",
     ),
     (
         "groovy",
         &[
-            ("B.groovy", "package p\nclass B {\n    def n() { m(); this.m(); k() }\n    def m() {}\n    def k() {}\n}\n"),
-            ("C.groovy", "package p\nclass C extends B {\n    def m() {}\n}\n"),
+            (
+                "B.groovy",
+                "package p\nclass B {\n    def n() { m(); this.m(); k() }\n    def m() {}\n    def k() {}\n}\n",
+            ),
+            (
+                "C.groovy",
+                "package p\nclass C extends B {\n    def m() {}\n}\n",
+            ),
         ],
-        "p.B.n", "p.B.m", "p.C.m", "p.B.k",
+        "p.B.n",
+        "p.B.m",
+        "p.C.m",
+        "p.B.k",
     ),
     (
         "python",
         &[
-            ("b.py", "class B:\n    def n(self):\n        self.m()\n        self.k()\n\n    def m(self):\n        pass\n\n    def k(self):\n        pass\n"),
-            ("c.py", "from b import B\n\n\nclass C(B):\n    def m(self):\n        pass\n"),
+            (
+                "b.py",
+                "class B:\n    def n(self):\n        self.m()\n        self.k()\n\n    def m(self):\n        pass\n\n    def k(self):\n        pass\n",
+            ),
+            (
+                "c.py",
+                "from b import B\n\n\nclass C(B):\n    def m(self):\n        pass\n",
+            ),
         ],
-        "b.B.n", "b.B.m", "c.C.m", "b.B.k",
+        "b.B.n",
+        "b.B.m",
+        "c.C.m",
+        "b.B.k",
     ),
     (
         "typescript",
         &[
-            ("b.ts", "export class B {\n    n() { this.m(); this.k(); }\n    m() {}\n    k() {}\n}\n"),
-            ("c.ts", "import { B } from \"./b\";\nexport class C extends B {\n    m() {}\n}\n"),
+            (
+                "b.ts",
+                "export class B {\n    n() { this.m(); this.k(); }\n    m() {}\n    k() {}\n}\n",
+            ),
+            (
+                "c.ts",
+                "import { B } from \"./b\";\nexport class C extends B {\n    m() {}\n}\n",
+            ),
         ],
-        "B.n", "B.m", "C.m", "B.k",
+        "B.n",
+        "B.m",
+        "C.m",
+        "B.k",
     ),
 ];
 
@@ -162,12 +247,24 @@ fn a_dispatched_call_overridden_below_is_a_guess_and_reaches_the_override() {
 #[test]
 fn cpp_this_call_to_an_overridden_virtual_is_a_guess() {
     let c = confs(&[
-        ("b.h", "class B {\npublic:\n    void n() { m(); this->m(); k(); }\n    virtual void m() {}\n    void k() {}\n};\n"),
-        ("c.h", "#include \"b.h\"\nclass C : public B {\npublic:\n    void m() override {}\n    void k() {}\n};\n"),
+        (
+            "b.h",
+            "class B {\npublic:\n    void n() { m(); this->m(); k(); }\n    virtual void m() {}\n    void k() {}\n};\n",
+        ),
+        (
+            "c.h",
+            "#include \"b.h\"\nclass C : public B {\npublic:\n    void m() override {}\n    void k() {}\n};\n",
+        ),
     ]);
-    assert!(get(&c, "B::n", "B::m").is_some_and(|s| !s.contains("high")), "{c:?}");
+    assert!(
+        get(&c, "B::n", "B::m").is_some_and(|s| !s.contains("high")),
+        "{c:?}"
+    );
     assert!(get(&c, "B::n", "C::m").is_none(), "{c:?}");
-    assert!(get(&c, "B::n", "B::k").is_some_and(|s| s.contains("high")), "{c:?}");
+    assert!(
+        get(&c, "B::n", "B::k").is_some_and(|s| s.contains("high")),
+        "{c:?}"
+    );
     assert!(get(&c, "B::n", "C::k").is_none(), "{c:?}");
 }
 
@@ -193,8 +290,14 @@ fn csharp_non_virtual_member_hidden_below_stays_certain() {
 #[test]
 fn an_import_naming_something_else_vouches_for_nothing_found_by_name() {
     let rust = confs(&[
-        ("Cargo.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n"),
-        ("src/lib.rs", "mod a;\nmod b;\nuse ext::helper;\nuse crate::b::right;\npub fn run() { helper(); right(); }\n"),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "mod a;\nmod b;\nuse ext::helper;\nuse crate::b::right;\npub fn run() { helper(); right(); }\n",
+        ),
         ("src/a.rs", "pub fn helper() {}\n"),
         ("src/b.rs", "pub fn right() {}\n"),
     ]);
@@ -207,15 +310,23 @@ fn an_import_naming_something_else_vouches_for_nothing_found_by_name() {
         "{rust:?}"
     );
     let groovy = confs(&[
-        ("Main.groovy", "package app\nimport static lib.Util.helper\nimport static app.Other.right\nclass Main { def run() { helper(); right() } }\n"),
-        ("Other.groovy", "package app\nclass Other {\n static def right() {}\n static def helper() {}\n}\n"),
+        (
+            "Main.groovy",
+            "package app\nimport static lib.Util.helper\nimport static app.Other.right\nclass Main { def run() { helper(); right() } }\n",
+        ),
+        (
+            "Other.groovy",
+            "package app\nclass Other {\n static def right() {}\n static def helper() {}\n}\n",
+        ),
     ]);
     assert!(
-        get(&groovy, "app.Main.run", "app.Other.helper").is_none_or(|s| !s.contains("high")),
+        get(&groovy, "app.Main.run", "app.Other.helper")
+            .is_none_or(|s| !s.contains("high")),
         "{groovy:?}"
     );
     assert!(
-        get(&groovy, "app.Main.run", "app.Other.right").is_some_and(|s| s.contains("high")),
+        get(&groovy, "app.Main.run", "app.Other.right")
+            .is_some_and(|s| s.contains("high")),
         "{groovy:?}"
     );
 }
@@ -226,8 +337,14 @@ fn an_import_naming_something_else_vouches_for_nothing_found_by_name() {
 #[test]
 fn haskell_type_class_method_is_never_certain() {
     let c = confs(&[
-        ("Pretty.hs", "module Pretty where\n\nclass Pretty a where\n  pretty :: a -> String\n\ndata Foo = Foo\n\ninstance Pretty Foo where\n  pretty _ = \"foo\"\n"),
-        ("Main.hs", "module Main where\nimport Pretty\n\nrender :: Pretty a => a -> String\nrender x = pretty x\n\nhelper :: Int -> Int\nhelper n = n + 1\n\nmain :: IO ()\nmain = putStrLn (render Foo) >> print (helper 1)\n"),
+        (
+            "Pretty.hs",
+            "module Pretty where\n\nclass Pretty a where\n  pretty :: a -> String\n\ndata Foo = Foo\n\ninstance Pretty Foo where\n  pretty _ = \"foo\"\n",
+        ),
+        (
+            "Main.hs",
+            "module Main where\nimport Pretty\n\nrender :: Pretty a => a -> String\nrender x = pretty x\n\nhelper :: Int -> Int\nhelper n = n + 1\n\nmain :: IO ()\nmain = putStrLn (render Foo) >> print (helper 1)\n",
+        ),
     ]);
     assert!(
         get(&c, "Main.render", "Pretty.pretty").is_some_and(|s| !s.contains("high")),
@@ -236,5 +353,60 @@ fn haskell_type_class_method_is_never_certain() {
     assert!(
         get(&c, "Main.main", "Main.helper").is_some_and(|s| s.contains("high")),
         "{c:?}"
+    );
+}
+
+/// What an import vouches for when the lookup found the callee by name:
+/// in Rust, a module above the callee's (a `pub use` re-export); in
+/// TypeScript, the callee's file through a package name. Both stay
+/// `high`; a TypeScript import of a file that does not hold the callee
+/// does not.
+#[test]
+fn an_import_of_the_callee_module_or_file_still_vouches() {
+    let rust = confs(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub mod config;\npub mod app;\n"),
+        ("src/config/mod.rs", "mod session;\npub use session::*;\n"),
+        ("src/config/session.rs", "pub fn stop() {}\n"),
+        (
+            "src/app.rs",
+            "use crate::config::stop;\npub fn quit() { stop(); }\n",
+        ),
+    ]);
+    assert!(
+        get(&rust, "demo::app::quit", "demo::config::session::stop")
+            .is_some_and(|s| s.contains("high")),
+        "{rust:?}"
+    );
+    // The default export is a wrapped value the module lookup cannot
+    // follow, so the call is found by name.
+    let ts = confs(&[
+        ("pkgs/lib/package.json", "{\"name\":\"@scope/lib\"}\n"),
+        ("pkgs/other/package.json", "{\"name\":\"@scope/other\"}\n"),
+        (
+            "pkgs/lib/src/getHooks.ts",
+            "function wrap(f: any) { return f; }\nexport function getHooks() { return 1; }\nexport default wrap(getHooks);\n",
+        ),
+        (
+            "pkgs/other/src/helper.ts",
+            "export function helper() { return 2; }\nexport default helper;\n",
+        ),
+        (
+            "app/main.ts",
+            "import getHooks from \"@scope/lib/src/getHooks\";\nimport helper from \"@scope/lib/src/helper\";\nexport function run() { getHooks(); helper(); }\n",
+        ),
+    ]);
+    assert!(
+        get(&ts, "run", "getHooks").is_some_and(|s| s.contains("high")),
+        "{ts:?}"
+    );
+    // `helper` is imported from a file that does not exist; the one
+    // found by name is another package's.
+    assert!(
+        get(&ts, "run", "helper").is_none_or(|s| !s.contains("high")),
+        "{ts:?}"
     );
 }

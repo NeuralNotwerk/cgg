@@ -654,7 +654,11 @@ impl<'a> ModuleIndex<'a> {
             return exact(Some(*f));
         }
         // A workspace package by name: its own directory, entry file
-        // (`index`, Deno's `mod`, under `src/` too) or the sub-path.
+        // (`index`, Deno's `mod`, under `src/` too) or the sub-path. A
+        // sub-path it does not hold (a build directory such as `dist/`)
+        // is looked for below the package only, never in another package
+        // whose files end the same way.
+        let mut within: Option<&Path> = None;
         if let Some((name, root)) = self
             .js_pkg_roots
             .iter()
@@ -678,6 +682,7 @@ impl<'a> ModuleIndex<'a> {
             if found.is_some() {
                 return exact(found);
             }
+            within = Some(root.as_path());
         }
         let trimmed = spec
             .trim_start_matches(['@', '~', '#', '$'])
@@ -729,6 +734,9 @@ impl<'a> ModuleIndex<'a> {
                 let Some(p) = self.paths.get(file) else {
                     continue;
                 };
+                if within.is_some_and(|r| !normalize(p).starts_with(r)) {
+                    continue;
+                }
                 let own = own_root.is_some_and(|r| normalize(p).starts_with(r));
                 // `baseUrl` / `NODE_PATH` resolve within the importer's own
                 // project: `react` is not another package's `react/` dir.
