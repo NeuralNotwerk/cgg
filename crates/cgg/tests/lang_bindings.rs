@@ -293,10 +293,11 @@ fn rust_by_name_binding_through_an_import_of_another_path_is_not_high() {
         ),
         (
             "src/main.rs",
-            "mod a;\nmod b;\nuse ext::helper;\nuse crate::b::other;\nuse crate::b::third as renamed;\nfn main() {\n    helper();\n    other();\n    renamed();\n}\n",
+            "mod a;\nmod b;\nmod c;\nuse ext::helper;\nuse crate::b::other;\nuse crate::b::third as renamed;\nuse c::inner::fourth;\nfn main() {\n    helper();\n    other();\n    renamed();\n    fourth();\n}\n",
         ),
         ("src/a.rs", "pub fn helper() {}\n"),
         ("src/b.rs", "pub fn other() {}\npub fn third() {}\n"),
+        ("src/c.rs", "pub mod inner {\n    pub fn fourth() {}\n}\n"),
     ]);
     // `use ext::helper` names an outside crate's `helper`, not this one.
     assert_ne!(
@@ -312,6 +313,12 @@ fn rust_by_name_binding_through_an_import_of_another_path_is_not_high() {
     );
     assert_eq!(
         conf(&es, "rs2::main", "rs2::b::third").as_deref(),
+        Some("high"),
+        "{es:?}"
+    );
+    // A head naming a module of the tree is no outside crate.
+    assert_eq!(
+        conf(&es, "rs2::main", "rs2::c::inner::fourth").as_deref(),
         Some("high"),
         "{es:?}"
     );

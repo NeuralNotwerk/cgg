@@ -1662,6 +1662,7 @@ pub fn resolve(
         };
         for i in 1..=last {
             rust_path_heads.module_paths.insert(segs[..i].join("::"));
+            rust_path_heads.module_names.insert(segs[i - 1].to_string());
         }
     }
     // A crate made only of re-exports (`salvo`'s `lib.rs`) contributes no
@@ -7184,7 +7185,8 @@ struct BareScope<'s> {
 /// file's `config`; `from flask import redirect` and a test's `redirect`)
 /// is a guess.
 /// Whether every import of a name is a Rust path headed outside the
-/// tree: not `crate`/`self`/`super` and no crate root the tree declares.
+/// tree: not `crate`/`self`/`super`, no crate root the tree declares and
+/// no module of it (`use utils::command::bat` under `mod utils;`).
 /// No import at all is not such a path.
 fn rust_imports_only_outside(paths: Option<&Vec<String>>, vocab: &RustPathVocab) -> bool {
     let Some(paths) = paths.filter(|p| !p.is_empty()) else {
@@ -7196,6 +7198,7 @@ fn rust_imports_only_outside(paths: Option<&Vec<String>>, vocab: &RustPathVocab)
             && !matches!(head, "crate" | "self" | "super" | "Self")
             && !vocab.crate_roots.contains(head)
             && !vocab.crate_roots.contains(&head.replace('-', "_"))
+            && !vocab.module_names.contains(head)
     })
 }
 
@@ -12000,6 +12003,9 @@ fn rust_external_import(
 struct RustPathVocab {
     crate_roots: std::collections::HashSet<String>,
     module_paths: std::collections::HashSet<String>,
+    /// The last segment of every module path: a `use` head naming one
+    /// may be a module in scope rather than a crate.
+    module_names: std::collections::HashSet<String>,
 }
 
 /// The `::`-segments of a Rust qualified name up to (not including) the
