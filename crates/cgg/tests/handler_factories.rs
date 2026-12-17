@@ -553,3 +553,48 @@ fn no_entry_nodes_reads_no_factories() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains(FACTORY), "{text}");
 }
+
+/// A factory's qualifier (`auth` of `auth.routes()`) is a value, the
+/// module or object the factory is read through — never a callable of
+/// that name, wherever the tree declares one.
+#[test]
+fn a_factory_qualifier_is_never_a_handler_by_name() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "server.js",
+        "const express = require(\"express\");\n\
+         const auth = require(\"./auth\");\n\
+         const router = express.Router();\n\
+         router.use(\"/\", auth.routes());\n\
+         module.exports = router;\n",
+    );
+    write(
+        tmp.path(),
+        "auth.js",
+        "function routes() {\n  return function (req, res) { res.send(\"x\"); };\n}\n\
+         module.exports = { routes };\n",
+    );
+    write(
+        tmp.path(),
+        "other.js",
+        "export function auth(req) {\n  return req.user;\n}\n",
+    );
+    write(
+        tmp.path(),
+        "app.py",
+        "from flask import Flask\nimport views\n\napp = Flask(__name__)\n\
+         app.add_url_rule(\"/v\", view_func=views.make())\n",
+    );
+    write(
+        tmp.path(),
+        "views.py",
+        "def make():\n    def inner():\n        return 1\n    return inner\n",
+    );
+    write(tmp.path(), "misc.py", "def views():\n    return 2\n");
+    let got = entries(tmp.path());
+    let targets = all_targets(tmp.path());
+    assert!(targets.contains("routes"), "{got:#?}");
+    assert!(!targets.contains("auth"), "{got:#?}");
+    assert!(!targets.contains("misc.views"), "{got:#?}");
+}

@@ -27,6 +27,13 @@ use crate::ids::FileId;
 /// external buckets.
 pub const VALUE_REF_HINT: &str = "\u{1}value-ref";
 
+/// `RefRecord::slot` of the qualifier a registrar capture emits beside a
+/// wrapped handler (`SiteView` of `path("/x", SiteView.as_view())`): a
+/// type whose entry methods a rule may name, read only as an owner. It
+/// is a value, never a call of a callable named like it: `auth` of
+/// `router.use("/", auth.routes())` is not a function `auth`.
+pub const QUALIFIER_SLOT: &str = "\u{1}qualifier";
+
 /// `DefRecord::attributes` entry naming the protocol (or interface) a
 /// Clojure method declares or implements: `protocol:P`. The declaration
 /// also carries `abstract`; `dispatch::fanout` links it to the

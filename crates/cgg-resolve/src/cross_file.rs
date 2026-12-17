@@ -4155,6 +4155,9 @@ pub fn resolve(
                 } else if let Some(elsewhere) =
                     by_simple.get(&(lang.clone(), r.name.clone()))
                     && !elsewhere.is_empty()
+                    // A builtin container's method (`dict.get`) is the
+                    // language's own: no in-tree candidate it could be.
+                    && !cgg_core::stdlib::is_builtin_container_type(&lang, &r.receiver_hint)
                 {
                     // The name *is* in the graph, just not reachable
                     // from here. `no-candidate-in-file` reads as "this
@@ -8265,6 +8268,35 @@ fn try_resolve_ref(
         };
         if member_of_caller.is_some() {
             return member_of_caller;
+        }
+        // TypeScript: a member an in-tree module augmentation declares on
+        // the dependency's type (`declare module 'lib' { interface
+        // Router { mountAll(): void } }`) is the tree's, reached through
+        // a receiver typed with that type (`this.router.mountAll()`).
+        if lang == "typescript" && !r.receiver_hint.is_empty() {
+            let owner = r
+                .receiver_hint
+                .rsplit('.')
+                .next()
+                .unwrap_or(&r.receiver_hint);
+            let marker = format!("ts-augments:{module}");
+            let augmented: Vec<CallableId> = by_owner_method
+                .get(&(lang.to_string(), owner.to_string(), r.name.clone()))
+                .map(|v| {
+                    v.iter()
+                        .copied()
+                        .filter(|c| {
+                            graph.callables.get(c).is_some_and(|n| {
+                                n.attributes.iter().any(|a| *a == marker)
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !augmented.is_empty() {
+                *module_certain = augmented.len() == 1;
+                return Some(augmented);
+            }
         }
         if !declared_by_include {
             *external_out = Some(module);

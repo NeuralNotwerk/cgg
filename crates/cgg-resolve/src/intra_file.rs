@@ -522,7 +522,8 @@ fn is_async_method(d: &DefRecord) -> bool {
 /// class a file declares with all its bases: a class with no recorded
 /// base has none, so a `self` call in it reaches no other class of the
 /// file.
-const CLASS_RECORD_LANGS: &[&str] = &["python", "java", "kotlin", "csharp", "php", "ruby"];
+const CLASS_RECORD_LANGS: &[&str] =
+    &["python", "java", "kotlin", "csharp", "php", "ruby"];
 
 /// Languages whose `self`/`this` call reaches the calling class's
 /// members: the
@@ -550,9 +551,8 @@ const SELF_SCOPED_LANGS: &[&str] = &[
 pub(crate) fn self_receiver_reaches_bases(lang: &str, receiver: &str) -> bool {
     let this = match lang {
         "python" | "ruby" | "swift" => "self",
-        "java" | "kotlin" | "csharp" | "dart" | "javascript" | "typescript" | "groovy" => {
-            "this"
-        }
+        "java" | "kotlin" | "csharp" | "dart" | "javascript" | "typescript"
+        | "groovy" => "this",
         _ => return false,
     };
     receiver == this
@@ -586,14 +586,8 @@ struct FileClasses {
 /// Kotlin `Base()` → `Base`, PHP `\P\Base` → `Base`.
 fn class_simple_name(t: &str) -> &str {
     let t = t.trim();
-    let t = t
-        .find(['<', '[', '('])
-        .map_or(t, |i| &t[..i])
-        .trim_end();
-    t.rsplit(['.', ':', '\\', ' '])
-        .next()
-        .unwrap_or(t)
-        .trim()
+    let t = t.find(['<', '[', '(']).map_or(t, |i| &t[..i]).trim_end();
+    t.rsplit(['.', ':', '\\', ' ']).next().unwrap_or(t).trim()
 }
 
 impl FileClasses {
@@ -664,7 +658,12 @@ impl FileClasses {
     /// How a member of `owner` stands to code in `caller_class`, whose
     /// qualified name is `caller_qn` (its other segments name the
     /// classes lexically enclosing it).
-    fn relation(&self, caller_class: &str, caller_qn: &str, owner: &str) -> ClassRelation {
+    fn relation(
+        &self,
+        caller_class: &str,
+        caller_qn: &str,
+        owner: &str,
+    ) -> ClassRelation {
         let mut in_scope = self.with_ancestors(caller_class);
         for seg in caller_qn.split(['.', ':', '\\', '#']) {
             let seg = class_simple_name(seg);
@@ -1382,8 +1381,10 @@ pub fn link_file_with_cap(
                 && (CLASS_RECORD_LANGS.contains(&lang) || classes.has_bases(caller_class))
             {
                 let relation = |d: &DefRecord| -> ClassRelation {
-                    if matches!(d.variant, DefVariant::Constructor | DefVariant::Destructor)
-                        || !(is_method_variant(d.variant) || is_async_method(d))
+                    if matches!(
+                        d.variant,
+                        DefVariant::Constructor | DefVariant::Destructor
+                    ) || !(is_method_variant(d.variant) || is_async_method(d))
                     {
                         return ClassRelation::InScope;
                     }

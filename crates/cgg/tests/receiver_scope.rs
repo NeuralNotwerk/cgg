@@ -1,0 +1,379 @@
+//! What a receiver or bare name can reach, per language:
+//!
+//! * a parameter or local beats an import of the same name;
+//! * Python `import a, b` is two imports;
+//! * Python `for` targets and comprehension variables are locals;
+//! * `self.m()` / `this.m()` reaches the calling class and its bases,
+//!   never an unrelated class of the caller's file;
+//! * a builtin container's method (`params.get` on a dict literal) is
+//!   no in-tree class's;
+//! * Go `n := NewServer()` reads `NewServer`'s declared result, and
+//!   `x := &T{}` types `x`;
+//! * a TypeScript module augmentation's member is reached through the
+//!   dependency's type.
+//!
+//! Edges are `(caller qn, callee qn, confidence)`.
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use cgg::{RunOptions, analyze};
+
+type Edge = (String, String, String);
+
+fn edges(files: &[(&str, &str)]) -> BTreeSet<Edge> {
+    let td = tempfile::TempDir::new().unwrap();
+    for (name, body) in files {
+        let p = td.path().join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, body).unwrap();
+    }
+    let o = analyze(&RunOptions::new(vec![td.path().to_path_buf()])).expect("analyze");
+    let g = &o.graph;
+    g.edges
+        .iter()
+        .filter_map(|e| {
+            let s = g.callables.get(&e.src)?;
+            let d = g.callables.get(&e.dst)?;
+            Some((
+                s.qualified_name.clone(),
+                d.qualified_name.clone(),
+                format!("{:?}", e.confidence).to_lowercase(),
+            ))
+        })
+        .collect()
+}
+
+fn has(es: &BTreeSet<Edge>, src: &str, dst: &str) -> bool {
+    es.iter().any(|(s, d, _)| s == src && d == dst)
+}
+
+fn conf(es: &BTreeSet<Edge>, src: &str, dst: &str) -> Option<String> {
+    es.iter()
+        .find(|(s, d, _)| s == src && d == dst)
+        .map(|(_, _, c)| c.clone())
+}
+
+#[test]
+fn a_parameter_named_like_an_import_shadows_it_js() {
+    let es = edges(&[
+        ("actions.js", "export function save(x) { return x; }\n"),
+        (
+            "comp.js",
+            "import { save } from './actions';\nexport function Comp({ save }) {\n  save(1);\n}\nexport function Other() {\n  save(2);\n}\n",
+        ),
+    ]);
+    assert!(!has(&es, "Comp", "save"), "{es:?}");
+    assert!(has(&es, "Other", "save"), "{es:?}");
+}
+
+#[test]
+fn a_parameter_named_like_an_import_shadows_it_python() {
+    let es = edges(&[
+        ("helpers.py", "def save(x):\n    return x\n"),
+        (
+            "main.py",
+            "from helpers import save\n\ndef comp(save):\n    save(1)\n\ndef other():\n    save(2)\n",
+        ),
+    ]);
+    assert!(!has(&es, "main.comp", "helpers.save"), "{es:?}");
+    assert!(has(&es, "main.other", "helpers.save"), "{es:?}");
+}
+
+#[test]
+fn python_multi_module_import_lets_each_module_resolve() {
+    let es = edges(&[
+        ("mylib.py", "def go():\n    return 1\n"),
+        ("app.py", "import os, mylib\n\ndef run():\n    mylib.go()\n"),
+    ]);
+    assert!(has(&es, "app.run", "mylib.go"), "{es:?}");
+}
+
+#[test]
+fn python_loop_and_comprehension_targets_shadow_module_functions() {
+    let es = edges(&[(
+        "main.py",
+        "def handler(x):\n    return x\n\ndef a(hs):\n    for handler in hs:\n        handler(1)\n\ndef b(hs):\n    return [handler(1) for handler in hs]\n\ndef c():\n    handler(2)\n",
+    )]);
+    assert!(!has(&es, "main.a", "main.handler"), "{es:?}");
+    assert!(!has(&es, "main.b", "main.handler"), "{es:?}");
+    assert!(has(&es, "main.c", "main.handler"), "{es:?}");
+}
+
+/// One row per language with classes: `S` derives from `Base` declared
+/// in another file, and an unrelated class beside `S` declares the same
+/// member. `self.inh()`/`this.inh()` is `Base`'s.
+#[test]
+fn self_calls_reach_the_calling_class_and_its_bases() {
+    let rows: &[(&str, &[(&str, &str)], &str, &str, &str)] = &[
+        (
+            "python",
+            &[
+                (
+                    "base.py",
+                    "class Base:\n    def inh(self):\n        return 1\n",
+                ),
+                (
+                    "main.py",
+                    "from base import Base\n\nclass Unrelated:\n    def inh(self):\n        return 2\n\nclass S(Base):\n    def run(self):\n        self.inh()\n",
+                ),
+            ],
+            "main.S.run",
+            "base.Base.inh",
+            "main.Unrelated.inh",
+        ),
+        (
+            "java",
+            &[
+                (
+                    "p/Base.java",
+                    "package p;\npublic class Base {\n  public int inh() { return 1; }\n}\n",
+                ),
+                (
+                    "p/Main.java",
+                    "package p;\nclass Unrelated {\n  int inh() { return 2; }\n}\nclass S extends Base {\n  void run() { this.inh(); }\n}\n",
+                ),
+            ],
+            "p.S.run",
+            "p.Base.inh",
+            "p.Unrelated.inh",
+        ),
+        (
+            "csharp",
+            &[
+                (
+                    "Base.cs",
+                    "namespace P {\npublic class Base {\n  public int Inh() { return 1; }\n}\n}\n",
+                ),
+                (
+                    "Main.cs",
+                    "namespace P {\nclass Unrelated {\n  public int Inh() { return 2; }\n}\nclass S : Base {\n  void Run() { this.Inh(); }\n}\n}\n",
+                ),
+            ],
+            "P.S.Run",
+            "P.Base.Inh",
+            "P.Unrelated.Inh",
+        ),
+        (
+            "kotlin",
+            &[
+                (
+                    "Base.kt",
+                    "package p\nopen class Base {\n  fun inh(): Int = 1\n}\n",
+                ),
+                (
+                    "Main.kt",
+                    "package p\nclass Unrelated {\n  fun inh(): Int = 2\n}\nclass S : Base() {\n  fun run() { this.inh() }\n}\n",
+                ),
+            ],
+            "p.S.run",
+            "p.Base.inh",
+            "p.Unrelated.inh",
+        ),
+        (
+            "typescript",
+            &[
+                (
+                    "base.ts",
+                    "export class Base {\n  inh(): number { return 1; }\n}\n",
+                ),
+                (
+                    "main.ts",
+                    "import { Base } from './base';\nclass Unrelated {\n  inh(): number { return 2; }\n}\nclass S extends Base {\n  run() { this.inh(); }\n}\n",
+                ),
+            ],
+            "S.run",
+            "Base.inh",
+            "Unrelated.inh",
+        ),
+        (
+            "dart",
+            &[
+                ("base.dart", "class Base {\n  int inh() { return 1; }\n}\n"),
+                (
+                    "main.dart",
+                    "import 'base.dart';\nclass Unrelated {\n  int inh() { return 2; }\n}\nclass S extends Base {\n  void run() { this.inh(); }\n}\n",
+                ),
+            ],
+            "S::run",
+            "Base::inh",
+            "Unrelated::inh",
+        ),
+        (
+            "swift",
+            &[
+                (
+                    "Base.swift",
+                    "class Base {\n  func inh() -> Int { return 1 }\n}\n",
+                ),
+                (
+                    "Main.swift",
+                    "class Unrelated {\n  func inh() -> Int { return 2 }\n}\nclass S: Base {\n  func run() { self.inh() }\n}\n",
+                ),
+            ],
+            "S.run",
+            "Base.inh",
+            "Unrelated.inh",
+        ),
+        (
+            "ruby",
+            &[
+                ("base.rb", "class Base\n  def inh\n    1\n  end\nend\n"),
+                (
+                    "main.rb",
+                    "require_relative 'base'\nclass Unrelated\n  def inh\n    2\n  end\nend\nclass S < Base\n  def run\n    self.inh()\n  end\nend\n",
+                ),
+            ],
+            "S::run",
+            "Base::inh",
+            "Unrelated::inh",
+        ),
+    ];
+    for (lang, files, caller, base, unrelated) in rows {
+        let es = edges(files);
+        assert!(!has(&es, caller, unrelated), "{lang}: {es:?}");
+        assert!(has(&es, caller, base), "{lang}: {es:?}");
+    }
+}
+
+#[test]
+fn a_self_call_to_a_derived_class_member_is_a_guess() {
+    let es = edges(&[(
+        "main.py",
+        "class Base:\n    def run(self):\n        self.hook()\n\nclass D(Base):\n    def hook(self):\n        return 1\n",
+    )]);
+    assert_eq!(
+        conf(&es, "main.Base.run", "main.D.hook").as_deref(),
+        Some("medium"),
+        "{es:?}"
+    );
+}
+
+#[test]
+fn a_builtin_container_receiver_is_no_in_tree_class() {
+    // Neither cgg nor a reader of its refusals may take `params.get` for
+    // `Client.get`: the receiver is typed as the builtin.
+    let td = tempfile::TempDir::new().unwrap();
+    fs::write(
+        td.path().join("client.py"),
+        "class Client:\n    def get(self, k):\n        return k\n",
+    )
+    .unwrap();
+    fs::write(
+        td.path().join("web.py"),
+        "def h():\n    params = {}\n    params.get('x')\n    xs = []\n    xs.append(1)\n",
+    )
+    .unwrap();
+    fs::write(
+        td.path().join("store.js"),
+        "export class Store {\n  push(x) { return x; }\n}\nexport function f() {\n  const arr = [];\n  arr.push(1);\n}\n",
+    )
+    .unwrap();
+    let o = analyze(&RunOptions::new(vec![td.path().to_path_buf()])).expect("analyze");
+    for e in &o.graph.edges {
+        let d = &o.graph.callables[&e.dst];
+        assert!(
+            d.qualified_name != "client.Client.get" && d.qualified_name != "Store.push",
+            "{}",
+            d.qualified_name
+        );
+    }
+    let audit = serde_json::to_string(&o.events).unwrap();
+    assert!(
+        !audit.contains("\"receiver_hint\":\"params\""),
+        "params.get is refused as an untyped receiver: {audit}"
+    );
+}
+
+#[test]
+fn a_rebound_container_local_stays_untyped() {
+    // Two bindings of the name in the function: neither is the type.
+    let es = edges(&[(
+        "web.py",
+        "class Client:\n    def get(self, k):\n        return k\n\ndef h(flag):\n    params = {}\n    if flag:\n        params = Client()\n    params.get('x')\n",
+    )]);
+    assert!(has(&es, "web.h", "web.Client.get"), "{es:?}");
+}
+
+#[test]
+fn go_new_function_reads_its_declared_result() {
+    let es = edges(&[
+        ("go.mod", "module m\n\ngo 1.21\n"),
+        (
+            "a.go",
+            "package m\n\ntype Logger struct{}\n\nfunc (l *Logger) Zap() {}\n\ntype Server struct{}\n\nfunc (s *Server) Zap() {}\n\nfunc NewServer() *Logger { return &Logger{} }\n\nfunc NewThing() {}\n\nfunc Run() {\n\tn := NewServer()\n\tn.Zap()\n}\n",
+        ),
+    ]);
+    assert!(has(&es, "m.Run", "m.Logger.Zap"), "{es:?}");
+    assert!(!has(&es, "m.Run", "m.Server.Zap"), "{es:?}");
+}
+
+#[test]
+fn go_new_function_without_a_result_keeps_its_name_reading() {
+    let es = edges(&[
+        ("go.mod", "module m\n\ngo 1.21\n"),
+        (
+            "a.go",
+            "package m\n\ntype Server struct{}\n\nfunc (s *Server) Zap() {}\n\ntype Other struct{}\n\nfunc (o *Other) Zap() {}\n\nfunc NewServer() {}\n\nfunc Run() {\n\tn := NewServer()\n\tn.Zap()\n}\n",
+        ),
+    ]);
+    assert!(has(&es, "m.Run", "m.Server.Zap"), "{es:?}");
+    assert!(!has(&es, "m.Run", "m.Other.Zap"), "{es:?}");
+}
+
+#[test]
+fn go_composite_literal_of_the_package_types_its_local() {
+    let es = edges(&[
+        ("go.mod", "module m\n\ngo 1.21\n"),
+        (
+            "a.go",
+            "package m\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\nfunc Use() {\n\tx := &T{}\n\tx.Run()\n\ty := T{}\n\ty.Run()\n}\n",
+        ),
+        (
+            "b.go",
+            "package m\n\ntype U struct{}\n\nfunc (u *U) Run() {}\n",
+        ),
+    ]);
+    assert!(has(&es, "m.Use", "m.T.Run"), "{es:?}");
+    assert!(!has(&es, "m.Use", "m.U.Run"), "{es:?}");
+}
+
+#[test]
+fn go_composite_literal_type_ends_with_its_block() {
+    // `x` is a `T` only in the block declaring it: the sibling function's
+    // `x` is not typed by it.
+    let es = edges(&[
+        ("go.mod", "module m\n\ngo 1.21\n"),
+        (
+            "a.go",
+            "package m\n\ntype T struct{}\n\nfunc (t *T) Run() {}\n\nfunc A() {\n\tx := &T{}\n\tx.Run()\n}\n\nfunc B(x interface{ Run() }) {\n\tx.Run()\n}\n",
+        ),
+    ]);
+    assert!(has(&es, "m.A", "m.T.Run"), "{es:?}");
+    assert_ne!(
+        conf(&es, "m.B", "m.T.Run").as_deref(),
+        Some("high"),
+        "{es:?}"
+    );
+}
+
+#[test]
+fn typescript_module_augmentation_member_is_reached_through_the_dependency_type() {
+    let es = edges(&[
+        (
+            "augment.ts",
+            "import { Router } from 'express-like';\n\ndeclare module 'express-like' {\n  interface Router {\n    mountAll(prefix: string): void;\n  }\n}\n",
+        ),
+        (
+            "svc.ts",
+            "import { Router } from 'express-like';\n\nexport class Svc {\n  private router: Router;\n  constructor() {\n    this.router = new Router();\n  }\n  start() {\n    this.router.mountAll('/x');\n    this.router.use('/y');\n  }\n}\n",
+        ),
+        (
+            "other.ts",
+            "export class Router {\n  use(p: string) { return p; }\n}\n",
+        ),
+    ]);
+    assert!(has(&es, "Svc.start", "Router.mountAll"), "{es:?}");
+    // Every other member of the dependency's type stays the dependency's.
+    assert!(!has(&es, "Svc.start", "Router.use"), "{es:?}");
+}

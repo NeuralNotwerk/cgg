@@ -622,8 +622,16 @@ impl<'a> JsWalker<'a> {
                 .child_by_field_name("type")
                 .and_then(|t| t.named_child(0))
                 .map(|t| self.text(t).trim().to_string());
+            // An array or string literal builds the builtin type, whose
+            // methods (`xs.push`) are no in-tree class's.
             let constructed = || {
-                d.child_by_field_name("value")
+                let v = d.child_by_field_name("value")?;
+                match v.kind() {
+                    "array" => return Some("Array".to_string()),
+                    "string" | "template_string" => return Some("String".to_string()),
+                    _ => {}
+                }
+                Some(v)
                     .filter(|v| v.kind() == "new_expression")
                     .and_then(|v| v.child_by_field_name("constructor"))
                     .filter(|c| c.kind() == "identifier")

@@ -4179,7 +4179,8 @@ mod tests {
                    ys = [g() for g in xs]\n    g()\n    \
                    {k: 1 for k, v in xs.items()}\n    k()\n";
         let mut p = tree_sitter::Parser::new();
-        p.set_language(&tree_sitter_python::LANGUAGE.into()).unwrap();
+        p.set_language(&tree_sitter_python::LANGUAGE.into())
+            .unwrap();
         let tree = p.parse(src, None).unwrap();
         let got = collect("python", &tree, src.as_bytes());
         let covers = |name: &str, at: usize| {

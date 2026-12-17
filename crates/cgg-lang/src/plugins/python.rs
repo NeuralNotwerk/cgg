@@ -784,6 +784,74 @@ impl<'a> Walker<'a> {
         });
     }
 
+    /// `params = {}` / `xs = []` / `s = "…"` / `d = dict(a=1)` in a
+    /// function: the local holds a builtin container, whose methods
+    /// (`params.get`, `xs.append`) are no class's of the tree. Recorded
+    /// as a scoped type from the end of the statement to the end of the
+    /// function, so the receiver reads as `dict` rather than as an
+    /// untyped name some in-tree `get` could answer — only when this is
+    /// the function's one binding of the name (no parameter, other
+    /// assignment, loop target, `with … as`, walrus or `global`).
+    fn record_container_local(&mut self, stmt: Node, left: Node, right: Node) {
+        if left.kind() != "identifier" {
+            return;
+        }
+        let ty = match right.kind() {
+            "dictionary" | "dictionary_comprehension" => "dict",
+            "list" | "list_comprehension" => "list",
+            "set" | "set_comprehension" => "set",
+            "string" | "concatenated_string" => "str",
+            "call" => {
+                let Some(func) = right.child_by_field_name("function") else {
+                    return;
+                };
+                if func.kind() != "identifier" {
+                    return;
+                }
+                match self.text(func) {
+                    "dict" => "dict",
+                    "list" => "list",
+                    "set" => "set",
+                    "str" => "str",
+                    "frozenset" => "frozenset",
+                    "bytearray" => "bytearray",
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        // A file defining a function or class of that name rebinds it.
+        if right.kind() == "call"
+            && self.facts.definitions.iter().any(|d| d.simple_name == ty)
+        {
+            return;
+        }
+        let name = self.text(left).to_string();
+        if name.is_empty() {
+            return;
+        }
+        let Some(func) = std::iter::successors(stmt.parent(), |n| n.parent())
+            .find(|n| {
+                matches!(
+                    n.kind(),
+                    "function_definition" | "lambda" | "class_definition"
+                )
+            })
+            .filter(|n| n.kind() == "function_definition")
+        else {
+            return;
+        };
+        if python_binding_count(func, &name, self.source) != 1 {
+            return;
+        }
+        self.facts.scoped_types.push(cgg_core::ScopedType {
+            name,
+            type_name: ty.to_string(),
+            start_byte: stmt.end_byte() as u32,
+            end_byte: func.end_byte() as u32,
+        });
+    }
+
     fn infer_assignment_type(&mut self, node: Node) {
         // `x = Foo(...)` where Foo starts with uppercase -> x has type Foo
         let assign = node.named_child(0);
@@ -802,6 +870,7 @@ impl<'a> Walker<'a> {
         let (Some(left), Some(right)) = (left, right) else {
             return;
         };
+        self.record_container_local(node, left, right);
         // `x = a.b.c` — the local is another name for the member read;
         // a bare call through it is that member's call (fork.5). The
         // same-named read (`x = obj.x`) is no alias: the locals walk
@@ -1355,6 +1424,64 @@ fn collect_decorators(node: Node, source: &[u8]) -> Vec<String> {
 
 fn starts_uppercase(s: &str) -> bool {
     cgg_core::looks_like_type_name(s)
+}
+
+/// How many times `func` (its parameters and body, nested functions
+/// included) binds `name`: parameters, assignment and augmented
+/// assignment targets (inside tuples and lists too), `for` and
+/// comprehension targets, `with … as`, `:=`, `except … as`, `import …
+/// as`, `global`/`nonlocal`, and nested `def`/`class` names. Counted
+/// over-generously: two or more means "not one binding".
+fn python_binding_count(func: Node, name: &str, source: &[u8]) -> usize {
+    fn names_in(n: Node, name: &str, source: &[u8]) -> usize {
+        match n.kind() {
+            "identifier" => usize::from(n.utf8_text(source).ok() == Some(name)),
+            "attribute" | "subscript" => 0,
+            _ => {
+                let mut c = n.walk();
+                n.named_children(&mut c)
+                    .map(|k| names_in(k, name, source))
+                    .sum()
+            }
+        }
+    }
+    let mut count = 0;
+    let mut stack = vec![func];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "assignment" | "augmented_assignment" => {
+                if let Some(l) = n.child_by_field_name("left") {
+                    count += names_in(l, name, source);
+                }
+            }
+            "for_statement" | "for_in_clause" => {
+                if let Some(l) = n.child_by_field_name("left") {
+                    count += names_in(l, name, source);
+                }
+            }
+            "named_expression" => {
+                if let Some(l) = n.child_by_field_name("name") {
+                    count += names_in(l, name, source);
+                }
+            }
+            "as_pattern_target" | "global_statement" | "nonlocal_statement"
+            | "parameters" | "lambda_parameters" | "aliased_import" => {
+                count += names_in(n, name, source);
+            }
+            "function_definition" | "class_definition" if n != func => {
+                if let Some(l) = n.child_by_field_name("name") {
+                    count += names_in(l, name, source);
+                }
+            }
+            _ => {}
+        }
+        if count > 1 {
+            return count;
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+    count
 }
 
 fn constructor_type(func: Node, source: &[u8]) -> Option<String> {

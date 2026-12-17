@@ -4440,6 +4440,19 @@ fn drop_go_calls_through_locals(
         return;
     }
     let locals = crate::scope::FileLocals::build(facts);
+    // `n := NewServer()` reads `NewServer`'s declared result; with none
+    // declared, the constructor's name still says what it makes
+    // (`NewServer` → `Server`), as it did before the result was read.
+    for lt in facts.local_types.iter_mut() {
+        if let Some(f) = bare_callee(&lt.type_name)
+            && !has_result(&f)
+            && !locals.binds(&f, lt.scope_byte)
+            && let Some(rest) = f.strip_prefix("New").or_else(|| f.strip_prefix("new"))
+            && rest.starts_with(char::is_uppercase)
+        {
+            lt.type_name = rest.to_string();
+        }
+    }
     facts.local_types.retain(|lt| {
         bare_callee(&lt.type_name)
             .is_none_or(|f| has_result(&f) && !locals.binds(&f, lt.scope_byte))

@@ -3967,6 +3967,7 @@ fn match_registrars(
             // takes one under an option key: `client.post("/x", { url:
             // url.trim() })` is an HTTP client's request body.
             if !r.slot.is_empty()
+                && r.slot != cgg_core::QUALIFIER_SLOT
                 && rules::handlers_are_positional(&rule.id, &rule.language)
             {
                 continue;
@@ -4160,6 +4161,11 @@ fn match_registrars(
                 }
             }
 
+            // A wrapped handler's qualifier is read as an owner above,
+            // never as a callable of its name.
+            if r.slot == cgg_core::QUALIFIER_SLOT {
+                continue;
+            }
             let (candidates, shape) = if is_value {
                 // `self.bind(on_x=self.handler)`: prefer the handler on
                 // the same class as the bind() call, but only when the

@@ -83,6 +83,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         let mut out = facts;
         super::javascript::scope_assigned_requires(&mut out, &assigned, tree, source);
         super::javascript::push_package_name(&mut out, own_package, exported_as);
+        mark_module_augmentations(&mut out, tree.root_node(), source);
         // Same passes the JavaScript plugin runs. They were missing
         // here, which meant TypeScript silently produced none of the
         // dead-code signals its `signals()` manifest now declares.
@@ -92,6 +93,66 @@ impl LanguagePlugin for TypeScriptPlugin {
             out.dyn_uses = super::dynuse::extract(tree, source, "typescript");
         }
         out
+    }
+}
+
+/// Attribute on a member declared inside a module augmentation
+/// (`declare module 'lib' { interface Router { mountAll(): void } }`):
+/// `ts-augments:<specifier>`. A receiver typed with `lib`'s `Router`
+/// reaches it, while every other member of `Router` stays `lib`'s.
+pub const TS_AUGMENTS_ATTR: &str = "ts-augments:";
+
+/// Marks the definitions inside each `declare module '<specifier>'`
+/// block (top level, or inside a module's own statements) with
+/// [`TS_AUGMENTS_ATTR`].
+fn mark_module_augmentations(
+    facts: &mut FileFacts,
+    root: tree_sitter::Node,
+    source: &[u8],
+) {
+    let mut spans: Vec<(u32, u32, String)> = Vec::new();
+    let mut c = root.walk();
+    for stmt in root.named_children(&mut c) {
+        let decl = if stmt.kind() == "export_statement" {
+            stmt.named_child(0)
+        } else {
+            Some(stmt)
+        };
+        let Some(decl) = decl.filter(|d| d.kind() == "ambient_declaration") else {
+            continue;
+        };
+        let mut dc = decl.walk();
+        for m in decl.named_children(&mut dc) {
+            if m.kind() != "module" {
+                continue;
+            }
+            let Some(name) = m
+                .child_by_field_name("name")
+                .filter(|n| n.kind() == "string")
+            else {
+                continue;
+            };
+            let spec = name
+                .utf8_text(source)
+                .unwrap_or("")
+                .trim_matches(|c| c == '\'' || c == '"' || c == '`')
+                .to_string();
+            if spec.is_empty() {
+                continue;
+            }
+            spans.push((m.start_byte() as u32, m.end_byte() as u32, spec));
+        }
+    }
+    if spans.is_empty() {
+        return;
+    }
+    for d in &mut facts.definitions {
+        if let Some((_, _, spec)) = spans
+            .iter()
+            .find(|(s, e, _)| *s <= d.start_byte && d.start_byte < *e)
+        {
+            d.attributes.push(format!("{TS_AUGMENTS_ATTR}{spec}"));
+        }
     }
 }
 

@@ -941,7 +941,7 @@ impl<'a> Walker<'a> {
                 let ty = declared.clone().filter(|_| built).or_else(|| {
                     value.and_then(|v| {
                         self.package_made_type(v)
-                            .or_else(|| self.same_package_call(v, names.len() <= 1))
+                            .or_else(|| self.same_package_call(v))
                     })
                 });
                 let Some(ty) = ty else {
@@ -960,6 +960,16 @@ impl<'a> Walker<'a> {
                         end_byte: scope.end_byte() as u32,
                         mutable: false,
                     });
+                } else if !ty.contains('.') && !ty.ends_with(')') {
+                    // `var x = T{}` of this package's type: as `:=`.
+                    if let Some(block) = node.parent() {
+                        self.facts.scoped_types.push(cgg_core::ScopedType {
+                            name: var_name,
+                            type_name: ty,
+                            start_byte: node.end_byte() as u32,
+                            end_byte: block.end_byte() as u32,
+                        });
+                    }
                 } else if ty.contains('.') || ty.ends_with(')') {
                     // As `:=` records a package-made value: from the
                     // statement's end to its block's.
@@ -1054,9 +1064,23 @@ impl<'a> Walker<'a> {
             && let Some(rhs) = Self::first_value(right)
             && let Some(ty) = self
                 .package_made_type(rhs)
-                .or_else(|| self.same_package_call(rhs, left.named_child_count() <= 1))
+                .or_else(|| self.same_package_call(rhs))
         {
             let var_name = self.text(first).to_string();
+            // `x := &T{}` of a type of this package: Go's types are
+            // static, so the name holds a `T` over its whole block. A
+            // scoped type, never a file-wide reading of the name.
+            if !ty.contains('.') && !ty.ends_with(')') {
+                if let Some(scope) = node.parent().filter(|p| p.kind() != "source_file") {
+                    self.facts.scoped_types.push(cgg_core::ScopedType {
+                        name: var_name,
+                        type_name: ty,
+                        start_byte: node.end_byte() as u32,
+                        end_byte: scope.end_byte() as u32,
+                    });
+                }
+                return;
+            }
             self.facts.local_types.push(cgg_core::LocalType {
                 var_name: var_name.clone(),
                 type_name: ty,
@@ -1265,11 +1289,10 @@ impl<'a> Walker<'a> {
     /// function of the calling package. The resolver reads that
     /// function's declared result (WS27). Not a predeclared function
     /// (`make`, `new`), nor a parameter of an enclosing function (a
-    /// function value; the resolver drops other locals the same way), nor
-    /// a `v := NewFoo()`/`newFoo()` of one name, which keeps its older
-    /// reading (`Foo`; that reading names no variable when the left side
-    /// is a list).
-    fn same_package_call(&self, rhs: Node, single: bool) -> Option<String> {
+    /// function value; the resolver drops other locals the same way). A
+    /// `v := NewFoo()` reads `NewFoo`'s declared result too, and `Foo`
+    /// only when it declares none (`drop_go_calls_through_locals`).
+    fn same_package_call(&self, rhs: Node) -> Option<String> {
         if rhs.kind() != "call_expression" {
             return None;
         }
@@ -1285,11 +1308,6 @@ impl<'a> Walker<'a> {
                 .param_frames
                 .iter()
                 .any(|(ps, _)| ps.iter().any(|p| p == name))
-            || single
-                && name
-                    .strip_prefix("New")
-                    .or_else(|| name.strip_prefix("new"))
-                    .is_some_and(|rest| rest.starts_with(char::is_uppercase))
         {
             return None;
         }
@@ -1326,6 +1344,22 @@ impl<'a> Walker<'a> {
             }
             "composite_literal" => {
                 let ty = rhs.child_by_field_name("type")?;
+                // `&T{}` / `T{}` / `T[X]{}` of the calling package: the
+                // type itself (a slice, map or array literal names none).
+                let own = match ty.kind() {
+                    "type_identifier" => Some(ty),
+                    "generic_type" => ty
+                        .child_by_field_name("type")
+                        .filter(|t| t.kind() == "type_identifier"),
+                    _ => None,
+                };
+                if let Some(own) = own {
+                    let t = self.text(own).trim();
+                    return (!t.is_empty()
+                        && t != "_"
+                        && !cgg_core::stdlib::GO_PREDECLARED_TYPES.contains(&t))
+                    .then(|| t.to_string());
+                }
                 if ty.kind() != "qualified_type" {
                     return None;
                 }
