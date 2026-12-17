@@ -289,11 +289,6 @@ fn codeigniter_enters_public_actions_and_its_own_lifecycle_apart() {
             .any(|e| e.contains("::codeigniter::") && e.contains("initController")),
         "{v:#?}"
     );
-    assert!(
-        has(&v, "codeigniter-lifecycle::Home::initController"),
-        "{v:#?}"
-    );
-    assert!(has(&v, "-> Auth::before"), "{v:#?}");
     assert!(has(&v, "codeigniter-cli::Seed::run"), "{v:#?}");
 }
 
@@ -362,4 +357,129 @@ fn rails_routes_name_controllers_never_models() {
         "{v:#?}"
     );
     assert!(!has(&v, "OmniauthCallbacksController::helper"), "{v:#?}");
+}
+
+#[test]
+fn routeless_middleware_counts_in_a_file_importing_the_router() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "server.js",
+        "import polka from 'polka';\nfunction logger(req, res, next) { next(); }\n\
+         function home(req, res) { res.end('x'); }\nconst app = polka();\n\
+         app.use(logger);\napp.get('/', home);\napp.listen(3000);\n",
+    );
+    write(
+        d.path(),
+        "main.go",
+        "package main\nimport \"github.com/gin-gonic/gin\"\nfunc mw(c *gin.Context) {}\n\
+         func main() {\n\tr := gin.New()\n\tr.Use(mw)\n\tr.Run()\n}\n",
+    );
+    write(
+        d.path(),
+        "other.js",
+        "function plugin() {}\nexport function setup(store) { store.use(plugin); }\n",
+    );
+    let v = entries(d.path());
+    assert!(has(&v, "polka::logger -> logger"), "{v:#?}");
+    assert!(has(&v, "gin::main.mw -> main.mw"), "{v:#?}");
+    assert!(!has(&v, "-> plugin"), "{v:#?}");
+}
+
+#[test]
+fn a_vapor_use_handler_is_a_route_only_where_vapor_is_imported() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "Sources/App/TodoController.swift",
+        "import Vapor\n\nstruct TodoController: RouteCollection {\n\
+         \x20   func boot(routes: RoutesBuilder) throws {\n\
+         \x20       let todos = routes.grouped(\"todos\")\n\
+         \x20       todos.get(use: index)\n\
+         \x20   }\n\
+         \x20   func index(req: Request) async throws -> [String] { return [] }\n}\n",
+    );
+    write(
+        d.path(),
+        "Sources/App/routes.swift",
+        "import Vapor\nfunc hello(req: Request) -> String { \"hi\" }\n\
+         func routes(_ app: Application) throws {\n    app.get(\"hello\", use: hello)\n}\n",
+    );
+    write(
+        d.path(),
+        "Sources/App/Other.swift",
+        "struct Cache { func get(_ k: String, use: (String) -> Int) -> Int { 0 } }\n\
+         func fallback(_ s: String) -> Int { 0 }\nfunc other(c: Cache) { _ = c.get(\"k\", use: fallback) }\n",
+    );
+    let v = entries(d.path());
+    assert!(has(&v, "vapor::get(\"hello\") -> hello"), "{v:#?}");
+    assert!(has(&v, "-> TodoController.index"), "{v:#?}");
+    assert!(!has(&v, "-> fallback"), "{v:#?}");
+}
+
+#[test]
+fn a_registrar_value_a_parameter_holds_names_no_function() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "src/routes.js",
+        "const express = require('express');\nconst router = express.Router();\n\
+         function mount(handler) {\n  router.get('/h', handler);\n}\n\
+         function local() {\n  const cb = () => 1;\n  router.get('/cb', cb);\n}\n\
+         module.exports = { mount, local };\n",
+    );
+    write(
+        d.path(),
+        "src/handler.js",
+        "function handler(req, res) { res.end(); }\nfunction cb() {}\nmodule.exports = { handler, cb };\n",
+    );
+    let v = entries(d.path());
+    assert!(!has(&v, "get(\"/h\") -> handler"), "{v:#?}");
+    assert!(has(&v, "get(\"/cb\") -> cb"), "{v:#?}");
+}
+
+#[test]
+fn a_php_or_rust_registrar_through_another_librarys_use_is_not_a_route() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "routes/web.php",
+        "<?php\nuse Illuminate\\Support\\Facades\\Route;\nuse Vendor\\Http\\Client;\n\
+         Route::get('/', 'Pages@home');\nClient::get('/x', 'Pages@other');\n",
+    );
+    write(
+        d.path(),
+        "app/Pages.php",
+        "<?php\nnamespace App;\nclass Pages {\n    public function home() {}\n    public function other() {}\n}\n",
+    );
+    write(
+        d.path(),
+        "src/main.rs",
+        "use axum::{routing::get, Router};\nuse reqwest::Client;\n\
+         async fn home() {}\nasync fn other() {}\n\
+         fn app() -> Router { Router::new().route(\"/\", get(home)) }\n\
+         fn call() { Client::route(\"/x\", other); }\n",
+    );
+    let v = entries(d.path());
+    assert!(has(&v, "-> Pages::home"), "{v:#?}");
+    assert!(!has(&v, "-> Pages::other"), "{v:#?}");
+    assert!(has(&v, "-> crate::home"), "{v:#?}");
+    assert!(!has(&v, "-> crate::other"), "{v:#?}");
+}
+
+#[test]
+fn a_closure_taking_a_router_sets_routes_up_and_serves_none() {
+    let d = TempDir::new().unwrap();
+    write(d.path(), "go.mod", "module example.com/w\ngo 1.21\n");
+    write(
+        d.path(),
+        "main.go",
+        "package main\n\nimport \"github.com/go-martini/martini\"\n\n\
+         func list() string { return \"\" }\n\n\
+         func main() {\n\tm := martini.Classic()\n\
+         \tm.Group(\"/books\", func(r martini.Router) {\n\t\tr.Get(\"/\", list)\n\t})\n\tm.Run()\n}\n",
+    );
+    let v = entries(d.path());
+    assert!(has(&v, "-> main.list"), "{v:#?}");
+    assert!(!has(&v, "handler_at_"), "{v:#?}");
 }

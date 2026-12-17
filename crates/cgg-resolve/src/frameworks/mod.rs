@@ -2352,6 +2352,47 @@ fn match_markup_bindings(
 /// no identity of its own to name. The exceptions are the ones that do —
 /// one Akka actor's `createReceive`, one Quartz `IJob` — and those carry
 /// `node: true` in the rule.
+/// Whether a declared parameter list takes a router or route group
+/// (`func(r chi.Router)`, `(g *gin.RouterGroup)`, `(g *echo.Group)`):
+/// the parameter's type, read after its name, ends in one of
+/// [`rules::ROUTER_PARAMETER_TYPES`].
+fn takes_a_router(signature: &str) -> bool {
+    let Some(open) = signature.find('(') else {
+        return false;
+    };
+    let params = &signature[open + 1..];
+    let params = &params[..params.find(')').unwrap_or(params.len())];
+    params.split(',').any(|p| {
+        let ty = p.split_whitespace().last().unwrap_or("");
+        let ty = ty.rsplit(['.', '*', ':']).next().unwrap_or(ty);
+        rules::ROUTER_PARAMETER_TYPES.contains(&ty)
+    })
+}
+
+/// The named type a function's signature declares it returns, as its
+/// last segment (`func NewProcessor() *ProcessTask` → `ProcessTask`, `fn
+/// make() -> Arc<Handler>` is no plain type and gives none).
+fn declared_result_type(signature: &str) -> Option<&str> {
+    let close = signature.rfind(')')?;
+    let ret = signature[close + 1..].trim();
+    let ret = ret.trim_start_matches("->").trim_start_matches(':').trim();
+    let ret = ret
+        .split(['{', ' ', ','])
+        .next()?
+        .trim_start_matches(['*', '&']);
+    let ty = ret.rsplit(['.', ':']).next()?;
+    (ty.starts_with(|c: char| c.is_ascii_uppercase())
+        && ty.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    .then_some(ty)
+}
+
+/// A closure the plugin minted for a registration (`handler_at_<line>`).
+fn is_minted_name(name: &str) -> bool {
+    name.starts_with("handler_at_")
+        || name.starts_with("closure_at_")
+        || name.starts_with("async_at_")
+}
+
 /// Registrar-shaped references for one language, bucketed by verb.
 ///
 /// A reference is a candidate only if it is a value/string ref with a
@@ -2373,6 +2414,12 @@ impl<'a> RegistrarIndex<'a> {
             if f.language != language {
                 continue;
             }
+            // A handler value a parameter or local of the registering
+            // function holds (`function mount(router, handler) {
+            // router.get('/x', handler) }`, Clojure `(fn [node] …)`) is
+            // whatever the caller passed, never a same-named function.
+            let mut locals: Option<crate::scope::FileLocals> = None;
+            let local_defs = crate::value_refs::LOCAL_DEF_LANGS.contains(&language);
             let value_refs = VALUE_REF_REGISTRAR_LANGS.contains(&language);
             // A handler factory (`makeHandler(db)` handed to a
             // registrar) is matched like a handler value; whether it
@@ -2386,6 +2433,23 @@ impl<'a> RegistrarIndex<'a> {
                     continue;
                 }
                 if r.context.is_empty() {
+                    continue;
+                }
+                if r.receiver_hint == VALUE_REF_HINT
+                    && !f.locals.is_empty()
+                    && !is_minted_name(&r.name)
+                    && {
+                        let l = locals
+                            .get_or_insert_with(|| crate::scope::FileLocals::build(f));
+                        l.binds(&r.name, r.site_byte)
+                            && crate::value_refs::binding_is_a_value(
+                                l,
+                                &f.definitions,
+                                r,
+                                local_defs,
+                            )
+                    }
+                {
                     continue;
                 }
                 let verb = r
@@ -4254,6 +4318,11 @@ fn foreign_receiver(
 /// declare is external). Built once per run, read by every rule.
 struct ImportHeads {
     by_file: HashMap<FileId, crate::heads::FileHeads>,
+    /// PHP and Rust: the names each file's `use` declarations bind, as
+    /// `(module, external)` (`use GuzzleHttp\Client` binds `Client`, `use
+    /// reqwest::blocking as http` binds `http`). [`crate::heads::FileHeads`]
+    /// reads neither language's imports.
+    uses: HashMap<FileId, HashMap<String, (String, bool)>>,
 }
 
 impl ImportHeads {
@@ -4275,7 +4344,58 @@ impl ImportHeads {
             .filter(|f| Self::LANGS.contains(&f.language.as_str()) && Self::needs(f))
             .map(|f| (f.file, crate::heads::FileHeads::build(f, vocab)))
             .collect();
-        Self { by_file }
+        // Namespaces the tree's PHP files declare: a `use` under one of
+        // them names the tree's own class.
+        let php_namespaces: Vec<&str> = facts
+            .iter()
+            .filter(|f| f.language == "php")
+            .flat_map(|f| f.imports.iter())
+            .filter(|i| i.kind == "package")
+            .map(|i| i.path.trim().trim_start_matches('\\'))
+            .filter(|p| !p.is_empty())
+            .collect();
+        let uses = facts
+            .iter()
+            .filter(|f| matches!(f.language.as_str(), "php" | "rust") && Self::needs(f))
+            .map(|f| {
+                let mut bound: HashMap<String, (String, bool)> = HashMap::new();
+                for i in f.imports.iter().filter(|i| i.kind == "use") {
+                    let path = i.path.trim().trim_start_matches('\\');
+                    let (sep, external) = if f.language == "php" {
+                        let under = |ns: &str| {
+                            path == ns
+                                || path
+                                    .strip_prefix(ns)
+                                    .is_some_and(|r| r.starts_with('\\'))
+                        };
+                        ('\\', !php_namespaces.iter().any(|ns| under(ns)))
+                    } else {
+                        if path.starts_with("crate::")
+                            || path.starts_with("self::")
+                            || path.starts_with("super::")
+                            || path.contains(['{', '*'])
+                        {
+                            continue;
+                        }
+                        (':', !vocab.declares_import("rust", path))
+                    };
+                    let local = match i.alias.trim() {
+                        "" => path.rsplit(sep).next().unwrap_or(path),
+                        a => a,
+                    };
+                    if local.is_empty() || local == "_" {
+                        continue;
+                    }
+                    bound
+                        .entry(local.to_string())
+                        .and_modify(|b| b.1 &= external)
+                        .or_insert_with(|| (path.to_string(), external));
+                }
+                (f.file, bound)
+            })
+            .filter(|(_, b)| !b.is_empty())
+            .collect();
+        Self { by_file, uses }
     }
 
     /// Whether some registrar reference of `f` is written through a
@@ -4346,6 +4466,18 @@ impl ImportHeads {
         let reach = rules::foreign_receivers(&rule.id, &rule.language);
         if reach == rules::ForeignReceivers::Any {
             return false;
+        }
+        if let Some(uses) = self.uses.get(&f.file) {
+            // A PHP `$x` or Rust local is a value, never a `use` binding;
+            // a class or module name a `use` brings in from a library none
+            // of the rule's prefixes covers is that library's
+            // (`Client::get` through `use GuzzleHttp\Client`).
+            let head = receiver_head(&r.context);
+            return !head.is_empty()
+                && !head.starts_with('$')
+                && uses.get(head).is_some_and(|(module, external)| {
+                    *external && !module_relates_to_detect(module, rule)
+                });
         }
         let Some(heads) = self.by_file.get(&f.file) else {
             return false;
@@ -4630,6 +4762,18 @@ fn match_registrars(
                 && rules::builder_verbs(&rule.id, &rule.language)
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(verb))
+            {
+                continue;
+            }
+            // So is any closure taking a router (`m.Group("/books",
+            // func(r martini.Router) { … })`, `r.Route("/v1", func(r
+            // chi.Router) { … })`): it adds routes, it serves none.
+            if is_value
+                && is_minted_name(&r.name)
+                && index
+                    .by_simple(&r.name, f.file)
+                    .and_then(|id| graph.callables.get(&id))
+                    .is_some_and(|n| takes_a_router(&n.signature_hint))
             {
                 continue;
             }
@@ -4937,6 +5081,28 @@ fn match_registrars(
                         .is_none()
                         .then(|| index.by_simple(&r.name, f.file))
                         .flatten()
+                });
+                // A constructor written as the handler (`mux.Handle("x",
+                // NewProcessor())`) hands over the value it returns: the
+                // entry is that type's handler method (`ProcessTask`,
+                // `ServeHTTP`), not the constructor run once at setup.
+                let id = id.map(|t| {
+                    let written_as_call = f.handler_factories.iter().any(|h| {
+                        h.record.site_byte == r.site_byte && h.record.name == r.name
+                    });
+                    if !written_as_call || rule.methods.is_empty() {
+                        return t;
+                    }
+                    graph
+                        .callables
+                        .get(&t)
+                        .and_then(|n| declared_result_type(&n.signature_hint))
+                        .and_then(|ty| {
+                            rule.methods
+                                .iter()
+                                .find_map(|m| index.by_owner_method(Some(ty), m, f.file))
+                        })
+                        .unwrap_or(t)
                 });
                 // A handler written in place is shape C, not B: the
                 // graph already reaches its body, and the node exists

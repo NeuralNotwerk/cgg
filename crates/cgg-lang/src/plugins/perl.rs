@@ -702,6 +702,9 @@ impl<'a> PerlWalker<'a> {
         {
             return;
         }
+        if self.receiver_is_foreign_object(context) {
+            return;
+        }
         let Some(args) = Self::arg_list(node) else {
             return;
         };
@@ -879,6 +882,70 @@ impl<'a> PerlWalker<'a> {
     /// there is at least one. Anything else assigned to it (an anonymous
     /// sub, a call, another variable) refuses, because the scalar's own
     /// name says nothing of what it holds.
+    /// Whether a registrar call goes through a `$var` the file builds
+    /// as an object of a package no Perl rule with that verb detects
+    /// (`my $http = HTTP::Tiny->new; $http->get('/x' => \&cb)` is an HTTP
+    /// request, not a route).
+    fn receiver_is_foreign_object(&self, context: &str) -> bool {
+        let Some((var, verb)) = context.rsplit_once('.') else {
+            return false;
+        };
+        if var.len() < 2 || !var.starts_with('$') {
+            return false;
+        }
+        let Ok(text) = std::str::from_utf8(self.source) else {
+            return false;
+        };
+        let mut packages: Vec<&str> = Vec::new();
+        let mut from = 0;
+        while let Some(at) = text[from..].find(var) {
+            let start = from + at;
+            from = start + var.len();
+            let after = &text[from..];
+            if after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':') {
+                continue;
+            }
+            let Some(value) = after.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            if value.starts_with(['=', '~', '>']) {
+                continue;
+            }
+            let value = value.trim_start();
+            let end = value
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+                .unwrap_or(value.len());
+            let (pkg, rest) = value.split_at(end);
+            if !pkg.is_empty() && rest.trim_start().starts_with("->new") {
+                packages.push(pkg.trim_end_matches(':'));
+            } else {
+                // Assigned something else too: not known to be foreign.
+                return false;
+            }
+        }
+        if packages.is_empty() {
+            return false;
+        }
+        let prefixes: Vec<&str> = cgg_core::frameworks::rules::SPECS
+            .iter()
+            .filter(|s| s.language == "perl")
+            .filter(|s| {
+                s.registrars.iter().any(|r| {
+                    cgg_core::frameworks::split_registrar_slot(r)
+                        .0
+                        .eq_ignore_ascii_case(verb)
+                })
+            })
+            .flat_map(|s| s.detect.iter().copied())
+            .collect();
+        !prefixes.is_empty()
+            && packages.iter().all(|p| {
+                !prefixes.iter().any(|d| {
+                    p == d || p.strip_prefix(d).is_some_and(|r| r.starts_with("::"))
+                })
+            })
+    }
+
     fn scalar_code_ref(&self, scalar: &str) -> Option<String> {
         let var = scalar.trim();
         if var.len() < 2 || !var.starts_with('$') {
@@ -1415,6 +1482,26 @@ mod tests {
         let two = "sub a { }\nsub b { }\nsub startup {\n  my $h = \\&a;\n  $h = \\&b;\n  \
                    my $r = $self->routes;\n  $r->get('/x' => $h);\n}\n";
         assert!(values(two).is_empty(), "{:?}", values(two));
+    }
+
+    #[test]
+    fn a_registrar_verb_on_another_librarys_object_captures_nothing() {
+        let values = |src: &str| -> Vec<String> {
+            extract(src)
+                .references
+                .iter()
+                .filter(|r| r.receiver_hint == cgg_core::VALUE_REF_HINT)
+                .map(|r| r.name.clone())
+                .collect()
+        };
+        let client =
+            "sub cb { 1 }\nmy $http = HTTP::Tiny->new;\n$http->get('/items' => \\&cb);\n";
+        assert!(values(client).is_empty(), "{:?}", values(client));
+        let router = "sub cb { 1 }\nmy $r = Mojolicious::Routes->new;\n$r->get('/items' => \\&cb);\n";
+        assert_eq!(values(router), ["cb"]);
+        let routes =
+            "sub cb { 1 }\nmy $r = $self->routes;\n$r->get('/items' => \\&cb);\n";
+        assert_eq!(values(routes), ["cb"]);
     }
 
     #[test]

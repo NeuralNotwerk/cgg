@@ -6056,7 +6056,7 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         methods: &["initController", "_remap", "before", "after"],
         string_targets: false,
-        node: true,
+        node: false,
         gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
@@ -11911,7 +11911,16 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: NONE,
+        // `routes.get("todos", ":id", use: show)`: only the handler
+        // passed as `use:` (a path-less `todos.get(use: index)` too).
+        registrars: &[
+            "get:use",
+            "post:use",
+            "put:use",
+            "patch:use",
+            "delete:use",
+            "on:use",
+        ],
         base_types: &[
             "RouteCollection",
             "AsyncMiddleware",
@@ -11930,7 +11939,7 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         string_targets: false,
         node: true,
-        gap: "cgg enumerates Vapor's `RouteCollection.boot`, middleware `respond` and lifecycle handlers, not the routes themselves. A route is registered by passing a trailing CLOSURE or a `use:` handler to `app.get(\"path\") { req in … }` / `routes.post(..., use: h)`, usually with a non-literal path, which the registrar matcher does not read. Enumerate the surface by reading each `boot(routes:)`, every `.grouped(...)` chain and `configure(_ app: Application)`.",
+        gap: "A Vapor route given a trailing CLOSURE (`app.get(\"path\") { req in … }`) is not read, and a route's path is only its first literal segment (`.grouped(...)` prefixes are not joined): read each `boot(routes:)`, every `.grouped(...)` chain and `configure(_ app: Application)` for the full surface.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29583,14 +29592,29 @@ pub fn registrar_strings_are_not_routes(
 
 /// Rules whose registrations often carry no route of their own (an empty
 /// `""` inside a group, `m.Use(mw)`, `m.NotFound(h)`, Bull's
-/// `queue.process(fn)`) through a receiver no rule names: a route-less
-/// ambiguous verb counts in a file carrying the rule's own evidence.
+/// `queue.process(fn)`, a middleware `app.use(fn)`) through a receiver
+/// no rule names: a route-less ambiguous verb counts in a file carrying the rule's own evidence.
 pub fn routeless_in_framework_files(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("macaron", "go") | ("bullmq", "javascript" | "typescript")
+        ("macaron" | "gin" | "echo" | "fiber" | "chi", "go")
+            | ("vapor", "swift")
+            | ("bullmq" | "polka" | "hono", "javascript" | "typescript")
     )
 }
+
+/// Router and route-group types a Go router hands a setup closure
+/// (`func(r chi.Router)`, `func(r martini.Router)`, `*gin.RouterGroup`,
+/// `*echo.Group`, `fiber.Router`): a closure taking one registers routes
+/// and serves none.
+pub const ROUTER_PARAMETER_TYPES: &[&str] = &[
+    "Router",
+    "RouterGroup",
+    "Group",
+    "IRouter",
+    "IRoutes",
+    "RouteGroup",
+];
 
 /// Registrar verbs whose closure argument builds routes at setup rather
 /// than serving a request (Macaron's `m.Group("/x", func() { … }, mw)`):
@@ -29848,6 +29872,9 @@ pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
             | ("socket-io" | "signalr-client", "javascript" | "typescript")
             | ("socket-io", "java" | "swift")
             | ("signalr-client", "csharp")
+            // `x.get(k, use: f)` is any Swift API's: a Vapor route only in
+            // a file importing Vapor.
+            | ("vapor", "swift")
     )
 }
 
