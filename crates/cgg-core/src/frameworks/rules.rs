@@ -1841,6 +1841,19 @@ const BULLMQ_CALLS: &[QueueCall] = &[
     ),
 ];
 const BULLMQ_DETECT: &[&str] = &["bullmq", "bull", "@nestjs/bull", "@nestjs/bullmq"];
+
+/// Queue consumers that are entry points as well as channel servers:
+/// `(protocol, consumer verb, import prefixes, rule id)`. The host runs
+/// them whether or not an in-tree producer adds to their queue, so the
+/// handler a consumer names is an entry of the rule, kind `queue`, routed
+/// by the queue key (NestJS `@Processor("q")` classes: `WorkerHost.process`
+/// and `@Process()` methods), in a file importing one of the prefixes.
+pub const QUEUE_ENTRY_CONSUMERS: &[(&str, &str, &[&str], &str)] = &[(
+    "bullmq",
+    "@Processor",
+    &["@nestjs/bullmq", "@nestjs/bull"],
+    "bullmq",
+)];
 const BULLMQ_CTORS: &[&str] = &["Queue", "Bull", "InjectQueue"];
 
 /// kafkajs: `producer.send({ topic })`; a consumer's `subscribe({ topic

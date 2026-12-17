@@ -545,3 +545,38 @@ fn a_typed_local_handed_to_a_router_names_its_types_handler() {
         "{v:#?}"
     );
 }
+
+#[test]
+fn a_nestjs_queue_processor_is_an_entry_routed_by_its_queue() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "src/reports.processor.ts",
+        "import { Processor, WorkerHost } from '@nestjs/bullmq';\n\
+         import { Job } from 'bullmq';\n\n\
+         @Processor('reports')\nexport class ReportProcessor extends WorkerHost {\n\
+         \x20 async process(job: Job): Promise<void> {\n    this.build(job);\n  }\n\
+         \x20 private build(job: Job) {}\n}\n",
+    );
+    write(
+        d.path(),
+        "src/mail.processor.js",
+        "const { Processor, Process } = require('@nestjs/bull');\n\n\
+         @Processor('mail')\nclass MailProcessor {\n  @Process()\n  send(job) { return job; }\n}\n\
+         module.exports = { MailProcessor };\n",
+    );
+    // The same class shape with no NestJS import is no consumer.
+    write(
+        d.path(),
+        "src/other.ts",
+        "@Processor('x')\nexport class Other {\n  process(job: unknown) {}\n}\n",
+    );
+    let v = entries(d.path());
+    assert!(
+        has(&v, "bullmq <framework-entry>::queue::bullmq::"),
+        "{v:#?}"
+    );
+    assert!(has(&v, "-> ReportProcessor.process"), "{v:#?}");
+    assert!(!has(&v, "-> ReportProcessor.build"), "{v:#?}");
+    assert!(!has(&v, "-> Other.process"), "{v:#?}");
+}

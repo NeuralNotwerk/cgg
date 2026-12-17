@@ -288,6 +288,7 @@ pub fn detect_with_templates(
     // Handlers keyed by `channel-serve` refs no rule enters (Flutter
     // method-call handlers, Wails bound methods).
     entries.extend(channels::serve_entries(graph, facts));
+    entries.extend(channels::queue_entries(graph, facts));
 
     let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
     dedup(&mut entries, graph);

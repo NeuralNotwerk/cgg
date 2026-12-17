@@ -1272,6 +1272,93 @@ fn queue_served<'a>(
     }
 }
 
+/// Queue consumers that are entries too: a `channel-serve` view ref the
+/// collector marked `framework=` (`rules::QUEUE_ENTRY_CONSUMERS`: NestJS
+/// `@Processor("q")` members) is an entry of that rule on each handler it
+/// names in its own file, routed by each queue key, whether or not any
+/// producer of the tree adds to the queue.
+pub fn queue_entries(graph: &Graph, facts: &[FileFacts]) -> Vec<FrameworkEntry> {
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<(CallableId, String)> = BTreeSet::new();
+    for f in facts {
+        let marked: Vec<&cgg_core::facts::ViewRef> = f
+            .view_refs
+            .iter()
+            .filter(|v| v.kind == SERVE_KIND && field(&v.detail, "framework").is_some())
+            .collect();
+        if marked.is_empty() {
+            continue;
+        }
+        let own: Vec<&cgg_core::graph::CallableNode> = graph
+            .callables
+            .values()
+            .filter(|c| c.file == f.file && !c.synthetic)
+            .collect();
+        for v in marked {
+            let Some(framework) = field(&v.detail, "framework") else {
+                continue;
+            };
+            let kind = field(&v.detail, "kind")
+                .and_then(TrustKind::parse)
+                .unwrap_or(TrustKind::Queue);
+            let handlers: Vec<&cgg_core::graph::CallableNode> = if let Some(name) =
+                field(&v.detail, "handler")
+            {
+                own.iter()
+                    .copied()
+                    .filter(|c| c.simple_name == name)
+                    .collect()
+            } else if let Some((s, e)) = field(&v.detail, "handler_span")
+                .and_then(|r| r.split_once(':'))
+                .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)))
+            {
+                own.iter()
+                    .copied()
+                    .filter(|c| c.start_byte >= s && c.end_byte <= e)
+                    .max_by_key(|c| {
+                        (c.end_byte - c.start_byte, std::cmp::Reverse(c.start_byte))
+                    })
+                    .into_iter()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for c in handlers {
+                for key in v
+                    .detail
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("key="))
+                    .filter(|k| !k.starts_with('\u{1}'))
+                {
+                    // A constant's name (`$QUEUE_X`) reads as written.
+                    let key = key.trim_start_matches('$');
+                    if !seen.insert((c.id, key.to_string())) {
+                        continue;
+                    }
+                    out.push(FrameworkEntry {
+                        framework: framework.to_string(),
+                        kind,
+                        shape: EntryShape::Attribute,
+                        route: key.to_string(),
+                        target: c.id,
+                        target_name: c.qualified_name.clone(),
+                        evidence: format!(
+                            "{} consumer {} line {}",
+                            field(&v.detail, "protocol").unwrap_or(""),
+                            f.path.to_string_lossy().replace('\\', "/"),
+                            v.site_line
+                        ),
+                        file: c.file,
+                        site_line: c.start_line,
+                        node: true,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The handlers bridge view refs name (`cgg_lang::channels::BRIDGE_SERVE_KIND`),
 /// with the ref they come from and the key: the innermost callable
 /// holding the site, or the callable a `target=` path names. A target
