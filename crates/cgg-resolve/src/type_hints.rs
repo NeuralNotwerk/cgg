@@ -3931,7 +3931,10 @@ fn settle_rust_method_call_locals(
     {
         return;
     }
-    let bindings = RustBindings::build(facts);
+    // The bindings are read while the entries are rewritten in place.
+    let mut scope_only = FileFacts::new(facts.file, facts.path.clone(), "rust");
+    scope_only.locals = facts.locals.clone();
+    let bindings = RustBindings::build(&scope_only);
     let mut settled: Vec<usize> = Vec::new();
     for i in 0..facts.local_types.len() {
         let lt = &facts.local_types[i];

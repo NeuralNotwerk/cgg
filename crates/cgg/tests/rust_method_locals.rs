@@ -1,0 +1,169 @@
+//! Rust locals bound to a method chain (`let inner = self.as_inner();`)
+//! take the type the methods are declared to return; one cgg cannot type
+//! never takes another function's `let` of the same name. Methods of an
+//! `impl<B: Bound>` block read `B` as its bound.
+
+use assert_cmd::Command;
+use std::fs;
+use tempfile::TempDir;
+
+fn edges(body: &str) -> Vec<(String, String, String)> {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("lib.rs"), body).unwrap();
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["-t", "json", "--no-entry-nodes"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn callees(e: &[(String, String, String)], src_suffix: &str) -> Vec<String> {
+    let mut v: Vec<String> = e
+        .iter()
+        .filter(|(s, _, _)| s.ends_with(src_suffix))
+        .map(|(_, d, _)| d.clone())
+        .collect();
+    v.sort();
+    v
+}
+
+const STORAGE: &str = r#"
+pub struct Storage { n: u32 }
+impl Storage {
+    pub fn is_unique(&self) -> bool { true }
+}
+pub struct SharedVec { n: u32 }
+impl SharedVec {
+    pub fn is_unique(&self) -> bool { true }
+}
+pub struct StorageVec { s: u32 }
+impl StorageVec {
+    fn as_inner(&self) -> &mut SharedVec { todo!() }
+    fn try_inner(&self) -> Option<SharedVec> { todo!() }
+    fn make(&self) {
+        let inner = Storage { n: 1 };
+        inner.is_unique();
+    }
+    fn check(&self) -> bool {
+        let inner = self.as_inner();
+        inner.is_unique()
+    }
+    fn check_opt(&self) -> bool {
+        let inner = self.try_inner()?;
+        inner.is_unique()
+    }
+    fn check_untypable(&self) -> bool {
+        let inner = self.unknown_helper();
+        inner.is_unique()
+    }
+}
+"#;
+
+#[test]
+fn self_method_chain_types_the_local() {
+    let e = edges(STORAGE);
+    assert_eq!(
+        callees(&e, "StorageVec::check"),
+        vec![
+            "crate::SharedVec::is_unique".to_string(),
+            "crate::StorageVec::as_inner".to_string()
+        ],
+        "{e:#?}"
+    );
+    // `?` takes the value out of the declared `Option`.
+    assert!(
+        callees(&e, "StorageVec::check_opt").contains(&"crate::SharedVec::is_unique".to_string()),
+        "{e:#?}"
+    );
+    assert!(
+        !callees(&e, "StorageVec::check_opt").contains(&"crate::Storage::is_unique".to_string()),
+        "{e:#?}"
+    );
+}
+
+#[test]
+fn untypable_chain_never_takes_another_functions_let() {
+    let e = edges(STORAGE);
+    // Untyped: the call is read by name (both `is_unique`s, `medium`),
+    // never as the `Storage` another function's `let inner` holds.
+    let c: Vec<(String, String)> = e
+        .iter()
+        .filter(|(s, _, _)| s.ends_with("StorageVec::check_untypable"))
+        .map(|(_, d, c)| (d.clone(), c.clone()))
+        .collect();
+    assert!(
+        c.iter().all(|(_, conf)| conf != "high"),
+        "another function's `let inner` must not type this one: {e:#?}"
+    );
+    assert_ne!(
+        c.iter().map(|(d, _)| d.as_str()).collect::<Vec<_>>(),
+        vec!["crate::Storage::is_unique"],
+        "{e:#?}"
+    );
+}
+
+#[test]
+fn variable_receiver_chain_types_the_local() {
+    let e = edges(
+        r#"
+pub struct Conn { a: u32 }
+impl Conn { pub fn cursor(&self) -> Cursor { todo!() } }
+pub struct Cursor { a: u32 }
+impl Cursor { pub fn run(&self) {} }
+pub struct Other { a: u32 }
+impl Other { pub fn run(&self) {} }
+fn other() { let cur = Other { a: 1 }; cur.run(); }
+fn work(conn: &Conn) {
+    let cur = conn.cursor();
+    cur.run();
+}
+"#,
+    );
+    let c = callees(&e, "::work");
+    assert!(c.contains(&"crate::Cursor::run".to_string()), "{e:#?}");
+    assert!(!c.contains(&"crate::Other::run".to_string()), "{e:#?}");
+}
+
+#[test]
+fn impl_level_bound_types_parameters_and_fields() {
+    let e = edges(
+        r#"
+pub trait Backend { fn flush(&self); }
+pub struct Disk;
+impl Backend for Disk { fn flush(&self) {} }
+pub struct Store<B> { backend: B }
+impl<B: Backend> Store<B> {
+    fn via_param(&self, b: &B) { b.flush(); }
+    fn via_field(&self) { self.backend.flush(); }
+}
+"#,
+    );
+    for f in ["Store<B>::via_param", "Store<B>::via_field"] {
+        let c = callees(&e, f);
+        assert!(
+            c.iter().any(|d| d.ends_with("Backend::flush") || d.ends_with("as Backend>::flush")),
+            "{f}: {e:#?}"
+        );
+    }
+}
