@@ -1689,3 +1689,201 @@ mod tests {
         assert_eq!(annotation_path("").as_deref(), None);
     }
 }
+
+/// `ViewRef::kind` of a route mount or group the source writes with a
+/// literal path (`name` the full prefix, enclosing groups held in
+/// variables joined). `detail`: `closure_end=<line>` for a group whose
+/// routes are registered in a closure handed to it (`m.Group("/x",
+/// func() { … })`, chi `r.Route`), the routes being those registered on
+/// lines up to that one; `lines=<a,b,…>` for the lines registering
+/// through the group's variable (`v1 := r.Group("/v1")`, then
+/// `v1.GET(…)`) or through the router a mount names
+/// (`app.use('/api', router)`, `router.get(…)`); `arg=<name>` for the
+/// router value a mount takes, which may be another file's.
+pub const MOUNT_KIND: &str = "http-mount";
+
+static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(?:use|Use|Group|group|Route|route|Mount|mount|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\(\s*["'`](/[^"'`\s$#{}]*)["'`]"#,
+    )
+    .unwrap()
+});
+static PY_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\.\s*(?:include_router|register_blueprint)\s*\(").unwrap()
+});
+static PY_PREFIX_KW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b(?:url_)?prefix\s*=\s*["'](/[^"'\s{}]*)["']"#).unwrap()
+});
+static ASSIGNED_TO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:^|[\s;{(])(?:(?:const|let|var|val)\s+)?([A-Za-z_$][\w$]*)\s*(?::=|=)\s*$",
+    )
+    .unwrap()
+});
+static IDENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").unwrap());
+
+/// Lines (1-based) of `src[from..]` where `name.<member>(` is written,
+/// stopping at the next reassignment of `name` when `from` follows its
+/// binding.
+fn uses_of(whole: &str, from: usize, name: &str) -> Vec<u32> {
+    let Ok(use_re) = Regex::new(&format!(
+        r"(?:^|[^\w$.]){}\s*\.\s*[\w$]+\s*\(",
+        regex::escape(name)
+    )) else {
+        return Vec::new();
+    };
+    let Ok(assign_re) =
+        Regex::new(&format!(r"(?:^|[^\w$.]){}\s*:?=[^=]", regex::escape(name)))
+    else {
+        return Vec::new();
+    };
+    let rest = &whole[from.min(whole.len())..];
+    let stop = if from == 0 {
+        rest.len()
+    } else {
+        assign_re.find(rest).map_or(rest.len(), |m| m.start())
+    };
+    let base_line = line_at(whole, from);
+    use_re
+        .find_iter(&rest[..stop])
+        .map(|m| {
+            base_line
+                + rest[..m.start()].matches('\n').count() as u32
+                + u32::from(rest[m.start()..].starts_with('\n'))
+        })
+        .collect()
+}
+
+fn line_at(whole: &str, byte: usize) -> u32 {
+    whole[..byte.min(whole.len())].matches('\n').count() as u32 + 1
+}
+
+fn is_closure_text(args: &str) -> bool {
+    ["func(", "func (", "function", "=>", "lambda", "->", " do"]
+        .iter()
+        .any(|t| args.contains(t))
+}
+
+/// Record every route mount and group with a literal path
+/// ([`MOUNT_KIND`]), for the linker to join to the routes under it.
+pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
+    let Ok(whole) = std::str::from_utf8(src) else {
+        return;
+    };
+    if !whole.contains("(\"/")
+        && !whole.contains("('/")
+        && !whole.contains("(`/")
+        && !whole.contains("prefix")
+    {
+        return;
+    }
+    let mut vars: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut out = Vec::new();
+    // (start, receiver, path, `(` offset)
+    let mut calls: Vec<(usize, String, String, usize)> = Vec::new();
+    for c in MOUNT_CALL.captures_iter(whole) {
+        let all = c.get(0).expect("match");
+        let recv = c.get(1).expect("receiver");
+        let Some(open) = whole[recv.end()..all.end()]
+            .find('(')
+            .map(|i| i + recv.end())
+        else {
+            continue;
+        };
+        calls.push((
+            recv.start(),
+            recv.as_str().to_string(),
+            c[2].to_string(),
+            open,
+        ));
+    }
+    for m in PY_INCLUDE.find_iter(whole) {
+        let open = m.end() - 1;
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let args = &whole[open + 1..close];
+        let Some(p) = PY_PREFIX_KW.captures(args) else {
+            continue;
+        };
+        let first = split_top(args, ',').first().map(|s| s.trim()).unwrap_or("");
+        if !IDENT.is_match(first) {
+            continue;
+        }
+        let head = first.split('.').next().unwrap_or(first);
+        let lines = uses_of(whole, 0, head);
+        out.push(mount_ref(
+            whole,
+            m.start(),
+            &p[1],
+            None,
+            &lines,
+            Some(first),
+        ));
+    }
+    calls.sort_by_key(|c| c.0);
+    for (start, recv, path, open) in calls {
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let args = &whole[open + 1..close];
+        let parts = split_top(args, ',');
+        let rest = parts.get(1..).map(|r| r.join(",")).unwrap_or_default();
+        let prefix = match vars.get(&recv) {
+            Some(p) => join_paths(p, &path),
+            None => path.clone(),
+        };
+        if is_closure_text(&rest) {
+            let end = line_at(whole, close);
+            out.push(mount_ref(whole, start, &prefix, Some(end), &[], None));
+            continue;
+        }
+        let line_start = whole[..start].rfind('\n').map_or(0, |i| i + 1);
+        if let Some(var) = ASSIGNED_TO
+            .captures(&whole[line_start..start])
+            .map(|c| c[1].to_string())
+        {
+            let lines = uses_of(whole, close, &var);
+            vars.insert(var, prefix.clone());
+            out.push(mount_ref(whole, start, &prefix, None, &lines, None));
+            continue;
+        }
+        let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");
+        if parts.len() == 2 && IDENT.is_match(arg) {
+            let head = arg.split('.').next().unwrap_or(arg);
+            let lines = uses_of(whole, 0, head);
+            out.push(mount_ref(whole, start, &prefix, None, &lines, Some(arg)));
+        }
+    }
+    facts.view_refs.extend(out);
+}
+
+fn mount_ref(
+    whole: &str,
+    start: usize,
+    prefix: &str,
+    closure_end: Option<u32>,
+    lines: &[u32],
+    arg: Option<&str>,
+) -> ViewRef {
+    let mut detail = Vec::new();
+    if let Some(e) = closure_end {
+        detail.push(format!("closure_end={e}"));
+    }
+    if !lines.is_empty() {
+        let l: Vec<String> = lines.iter().map(u32::to_string).collect();
+        detail.push(format!("lines={}", l.join(",")));
+    }
+    if let Some(a) = arg {
+        detail.push(format!("arg={a}"));
+    }
+    ViewRef {
+        kind: MOUNT_KIND.into(),
+        name: prefix.to_string(),
+        site_line: line_at(whole, start),
+        site_byte: start as u32,
+        detail: detail.join("\n"),
+    }
+}

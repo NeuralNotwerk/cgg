@@ -110,7 +110,7 @@ app = Flask(__name__)
 def get_item(item_id):
     return {}
 
-@app.post("/items")
+@app.post("/api/items")
 def make_item():
     return {}
 "#;
@@ -123,7 +123,7 @@ def fetch_item(i):
     return requests.get(f"{BASE}/items/{i}").json()
 
 def add_item(x):
-    url = BASE + "/items"
+    url = BASE + "/api/items"
     return requests.post(url, json=x)
 
 def wrong_method(i):
@@ -144,8 +144,12 @@ fn python_requests_reach_flask_routes() {
 const FASTAPI: &str = r#"from fastapi import FastAPI
 app = FastAPI()
 
-@app.get("/health")
+@app.get("/api/health")
 def health():
+    return {}
+
+@app.get("/ping")
+def ping():
     return {}
 
 @app.put("/orders/{order_id}/status")
@@ -157,7 +161,8 @@ const HTTPX_CLIENT: &str = r#"import httpx
 
 async def check(base):
     async with httpx.AsyncClient() as client:
-        await client.get(f"{base}/health")
+        await client.get(f"{base}/api/health")
+        await client.get(f"{base}/ping")
         await client.put(f"{base}/orders/{42}/status", json={})
 "#;
 
@@ -166,6 +171,9 @@ fn python_httpx_reaches_fastapi_routes() {
     let e = http_edges(&[("api.py", FASTAPI), ("probe.py", HTTPX_CLIENT)]);
     assert!(has(&e, "probe.check", "api.health"), "{e:?}");
     assert!(has(&e, "probe.check", "api.set_status"), "{e:?}");
+    // One segment after an unknown base names no route: the base may
+    // be a mount the tree does not write.
+    assert!(!has(&e, "probe.check", "api.ping"), "{e:?}");
 }
 
 const SPRING: &str = r#"package demo;
@@ -512,4 +520,100 @@ def test_second():
         "{e:?}"
     );
     assert!(has(&e, "test_first", "test_first.protected_route"), "{e:?}");
+}
+
+/// A client path longer than a route by leading segments reaches it
+/// only through a mount the tree writes: `/api/topics` is not a
+/// router's bare `/topics` by guess.
+#[test]
+fn leading_segments_need_a_written_mount() {
+    let server = r#"package main
+
+import "github.com/gin-gonic/gin"
+
+func topics(c *gin.Context) {}
+
+func main() {
+	r := gin.Default()
+	r.GET("/topics", topics)
+	r.Run()
+}
+"#;
+    let client = r#"package probe
+
+import "net/http"
+
+func listTopics() {
+	http.Get("http://localhost:4161/api/topics")
+}
+"#;
+    let e = http_edges(&[("server/main.go", server), ("probe/probe.go", client)]);
+    assert!(e.is_empty(), "{e:?}");
+}
+
+/// Routes registered in a group's closure are served under the group's
+/// path, nested groups joined: a client of the whole path reaches the
+/// handler, one naming only the route's own segment does not.
+#[test]
+fn closure_groups_are_joined_to_their_routes() {
+    let server = r#"package routes
+
+import "gopkg.in/macaron.v1"
+
+func listNotifications(ctx *macaron.Context) {}
+
+func Register(m *macaron.Macaron) {
+	m.Group("/api/v1", func() {
+		m.Group("/repos", func() {
+			m.Get("/notifications", listNotifications)
+		})
+	})
+}
+"#;
+    let go_client = r#"package probe
+
+import "net/http"
+
+func poll() {
+	http.Get("http://localhost:3000/api/v1/repos/notifications")
+}
+"#;
+    let js_client = r#"export async function refresh() {
+  return fetch(`${AppSubUrl}/notifications`);
+}
+"#;
+    let e = http_edges(&[
+        ("routes/routes.go", server),
+        ("probe/probe.go", go_client),
+        ("web/notify.js", js_client),
+    ]);
+    assert!(has(&e, "poll", "listNotifications"), "{e:?}");
+    assert!(!e.iter().any(|(s, _)| s.ends_with("refresh")), "{e:?}");
+}
+
+/// A router mounted by another file (`app.use('/api', usersRouter)`,
+/// the router `require`d from it) serves its routes under the mount.
+#[test]
+fn a_router_mounted_from_another_file_serves_under_the_mount() {
+    let routes = r#"const express = require('express');
+const router = express.Router();
+function createUser(req, res) { res.json({}); }
+router.post('/users', createUser);
+module.exports = router;
+"#;
+    let app = r#"const express = require('express');
+const usersRouter = require('./routes/users');
+const app = express();
+app.use('/api', usersRouter);
+"#;
+    let client = r#"export function save(u: any) {
+  return fetch('/api/users', { method: 'POST', body: JSON.stringify(u) });
+}
+"#;
+    let e = http_edges(&[
+        ("server/routes/users.js", routes),
+        ("server/app.js", app),
+        ("web/save.ts", client),
+    ]);
+    assert!(has(&e, "save", "createUser"), "{e:?}");
 }

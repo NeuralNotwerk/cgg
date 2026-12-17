@@ -727,6 +727,11 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         {
                             cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
                         }
+                        // Route mounts and groups written with a literal
+                        // path, joined to the routes under them.
+                        if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                            cgg_lang::http::collect_mounts(&bytes, &mut f);
+                        }
                         // tRPC routers and proxy calls (`cgg_lang::trpc`).
                         if cgg_lang::trpc::applies(lang, &bytes)
                             && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
