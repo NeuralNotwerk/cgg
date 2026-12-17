@@ -48,6 +48,7 @@ pub use deadcode::{
 };
 pub use external::{
     ClassifyResult, FileAliases, build_alias_map, build_known_names, classify_external,
+    classify_external_with_locals,
 };
 pub use externals::{
     EXTERNALS_DISCLAIMER, EXTERNALS_SCHEMA, ExternalEvidence, ExternalKind, ExternalUse,

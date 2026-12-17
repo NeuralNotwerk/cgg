@@ -1204,6 +1204,33 @@ impl<'a> Walker<'a> {
             node.child_by_field_name("receiver"),
             node.child_by_field_name("parameters"),
         ];
+        // `func F[T any](url T)` and `func (b *Box[T]) M(url T)`: a type
+        // parameter names no type.
+        let mut type_params: Vec<String> = node
+            .child_by_field_name("type_parameters")
+            .map(|tp| {
+                let mut c = tp.walk();
+                tp.named_children(&mut c)
+                    .flat_map(|d| {
+                        let mut dc = d.walk();
+                        d.children_by_field_name("name", &mut dc)
+                            .map(|n| self.text(n).to_string())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(recv) = node.child_by_field_name("receiver") {
+            let text = self.text(recv);
+            if let (Some(open), Some(close)) = (text.find('['), text.rfind(']')) {
+                type_params.extend(
+                    text[open + 1..close]
+                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .filter(|w| !w.is_empty())
+                        .map(str::to_string),
+                );
+            }
+        }
         let mut shadows: Vec<(String, String)> = Vec::new();
         for list in lists.into_iter().flatten() {
             let mut c = list.walk();
@@ -1215,14 +1242,41 @@ impl<'a> Walker<'a> {
                         t.split('[').next().unwrap_or(t).trim().to_string()
                     })
                     .unwrap_or_default();
-                let typed = ty.split_once('.').is_some_and(|(pkg, t)| {
+                // `url *app.URL` through an import, or `url *Q` of the
+                // calling package: a named type, never a predeclared one
+                // (`int`, `error`), a type parameter or a composite
+                // (`[]T`, `map[K]V`, `func(…)`, `chan T`).
+                let qualified = ty.split_once('.').is_some_and(|(pkg, t)| {
                     self.imports_bind(pkg) && t.starts_with(char::is_uppercase)
                 });
+                // The calling package's own type, written bare: a span
+                // type of the body (`scoped_types`), so the file-wide
+                // reading of the name, which other functions' sites fall
+                // back to, never learns it.
+                let own = !ty.contains('.')
+                    && !ty.is_empty()
+                    && ty.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    && !ty.starts_with(|c: char| c.is_ascii_digit())
+                    && !matches!(
+                        ty.as_str(),
+                        "map" | "func" | "chan" | "struct" | "interface"
+                    )
+                    && !cgg_core::stdlib::GO_PREDECLARED_TYPES.contains(&ty.as_str())
+                    && !type_params.contains(&ty)
+                    && !self.imports_bind(&ty);
                 let mut nc = p.walk();
                 for n in p.children_by_field_name("name", &mut nc) {
                     let name = self.text(n).to_string();
                     if self.imports_bind(&name) {
-                        let ty = if typed {
+                        if own {
+                            self.facts.scoped_types.push(cgg_core::ScopedType {
+                                name: name.clone(),
+                                type_name: ty.clone(),
+                                start_byte: body.start_byte() as u32,
+                                end_byte: body.end_byte() as u32,
+                            });
+                        }
+                        let ty = if qualified {
                             ty.clone()
                         } else {
                             LOCAL_SHADOW.to_string()

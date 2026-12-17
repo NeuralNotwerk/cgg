@@ -650,6 +650,42 @@ impl CopyScope<'_> {
 /// lookup's own answer stands. Copies — one package, or none declared —
 /// narrow to the group nearest the caller (`nearest_class_copies`); a
 /// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
+/// A Rust callable and its `#[cfg]` twins: every callable of the same
+/// file and qualified name (`by_qn` keeps one of them). Bound together,
+/// as an overload set, never one picked by indexing order.
+fn rust_cfg_twins(
+    graph: &Graph,
+    cid: CallableId,
+    by_full_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+) -> Vec<CallableId> {
+    let Some(n) = graph.callables.get(&cid) else {
+        return vec![cid];
+    };
+    if n.language != "rust" {
+        return vec![cid];
+    }
+    let Some(owner) = crate::names::full_owner_from_qn(&n.qualified_name) else {
+        return vec![cid];
+    };
+    let twins: Vec<CallableId> = by_full_owner_method
+        .get(&(n.language.clone(), owner.to_string(), n.simple_name.clone()))
+        .map(|v| {
+            v.iter()
+                .copied()
+                .filter(|c| {
+                    graph.callables.get(c).is_some_and(|m| {
+                        m.file == n.file && m.qualified_name == n.qualified_name
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if twins.len() < 2 || !twins.contains(&cid) {
+        return vec![cid];
+    }
+    twins
+}
+
 fn qn_copies_near(
     graph: &Graph,
     cid: CallableId,
@@ -1662,6 +1698,7 @@ pub fn resolve(
         };
         for i in 1..=last {
             rust_path_heads.module_paths.insert(segs[..i].join("::"));
+            rust_path_heads.module_names.insert(segs[i - 1].to_string());
         }
     }
     // A crate made only of re-exports (`salvo`'s `lib.rs`) contributes no
@@ -4301,11 +4338,22 @@ pub fn resolve(
                     // one the file imports, the import named something
                     // the lookup did not find (`from pkg import config`
                     // with no `config` in `pkg`), so it vouches for
-                    // nothing found under the name elsewhere.
+                    // nothing found under the name elsewhere (Kotlin
+                    // alike). In Rust, `use ext::helper` with `ext` no
+                    // crate of the tree vouches for no in-tree `helper`;
+                    // a path through the tree's own crates keeps its
+                    // reading (re-exports and globs reach the callee by
+                    // another path than its definition's).
                     _ if by_name
                         && (cgg_core::same_family(lang.as_str(), "c")
                             || lang == "lua"
-                            || lang == "python"
+                            || lang == "rust"
+                                && rust_imports_only_outside(
+                                    direct_imports.get(&r.name),
+                                    &rust_path_heads,
+                                    facts.manifest_deps.as_ref(),
+                                )
+                            || matches!(lang.as_str(), "python" | "kotlin")
                                 && !resolved.as_ref().is_some_and(|cids| {
                                     cids.len() == 1
                                         && graph.callables.get(&cids[0]).is_some_and(
@@ -6497,6 +6545,83 @@ impl KotlinExtensions {
     }
 }
 
+impl KotlinExtensions {
+    /// The package a top-level Kotlin function or extension `cid` is
+    /// declared in; `None` for anything else (a member, a local).
+    fn top_level_package<'a>(
+        &'a self,
+        graph: &'a Graph,
+        cid: CallableId,
+    ) -> Option<&'a str> {
+        if let Some(p) = self.top_level_pkg.get(&cid) {
+            return Some(p.as_str());
+        }
+        if !self.top_level_fns.contains(&cid) {
+            return None;
+        }
+        let c = graph.callables.get(&cid)?;
+        Some(self.file_scope.get(&c.file).map_or("", |(p, _)| p.as_str()))
+    }
+
+    /// Whether `cid` is a top-level function (not an extension, which
+    /// needs a receiver) of the package `caller_file` declares, in another
+    /// file: what a bare call reaches with no import.
+    fn same_package_top_level(
+        &self,
+        graph: &Graph,
+        cid: CallableId,
+        caller_file: FileId,
+    ) -> bool {
+        if !self.top_level_fns.contains(&cid) {
+            return false;
+        }
+        let Some(c) = graph.callables.get(&cid) else {
+            return false;
+        };
+        if c.file == caller_file {
+            return false;
+        }
+        let (Some((own, _)), Some((theirs, _))) = (
+            self.file_scope.get(&caller_file),
+            self.file_scope.get(&c.file),
+        ) else {
+            return false;
+        };
+        own == theirs
+    }
+
+    /// Whether a bare call in `caller_file` can reach `cid`: anything but
+    /// a top-level function or extension can (a member is judged
+    /// elsewhere); one of those only when it is declared in the calling
+    /// file or its package, imported by name, or its package imported
+    /// whole.
+    fn top_level_in_scope(
+        &self,
+        graph: &Graph,
+        cid: CallableId,
+        caller_file: FileId,
+        direct_imports: &HashMap<String, Vec<String>>,
+    ) -> bool {
+        let Some(pkg) = self.top_level_package(graph, cid) else {
+            return true;
+        };
+        let Some(c) = graph.callables.get(&cid) else {
+            return true;
+        };
+        if c.file == caller_file
+            || direct_imports.get(&c.simple_name).is_some_and(|qns| {
+                qns.iter()
+                    .any(|q| kotlin_import_path(q) == c.qualified_name)
+            })
+        {
+            return true;
+        }
+        self.file_scope
+            .get(&caller_file)
+            .is_none_or(|(own, imports)| own == pkg || imports.contains(pkg))
+    }
+}
+
 /// Whether a Kotlin declaration's signature declares an extension:
 /// `fun Foo.ext(`, `private fun <T> List<T>.ext(`, `suspend fun
 /// CoroutineScope.ext(` — a receiver type and a `.` in front of the name.
@@ -7217,6 +7342,43 @@ struct BareScope<'s> {
 /// name (`from pkg import config`, `config` a module, and some other
 /// file's `config`; `from flask import redirect` and a test's `redirect`)
 /// is a guess.
+/// Whether every import of a name is a Rust path headed by a crate
+/// outside the tree: `std`/`core`/`alloc`, or a dependency the caller's
+/// manifest declares, and never `crate`/`self`/`super`, a crate root or a
+/// module of the tree. Positive evidence only: a head that is none of
+/// these (a module the index names differently, `mod utils;` in a test
+/// target) keeps its reading. No import at all is not such a path.
+fn rust_imports_only_outside(
+    paths: Option<&Vec<String>>,
+    vocab: &RustPathVocab,
+    deps: Option<&cgg_core::ManifestDeps>,
+) -> bool {
+    let Some(paths) = paths.filter(|p| !p.is_empty()) else {
+        return false;
+    };
+    let declared = |head: &str| {
+        deps.is_some_and(|d| {
+            d.normal
+                .iter()
+                .chain(&d.dev)
+                .chain(&d.build)
+                .any(|n| n.replace('-', "_") == head)
+        })
+    };
+    paths.iter().all(|p| {
+        let head = p
+            .trim_start_matches("::")
+            .split("::")
+            .next()
+            .unwrap_or("")
+            .replace('-', "_");
+        !head.is_empty()
+            && !vocab.crate_roots.contains(&head)
+            && !vocab.module_names.contains(&head)
+            && (matches!(head.as_str(), "std" | "core" | "alloc") || declared(&head))
+    })
+}
+
 fn import_names_callee(paths: Option<&Vec<String>>, name: &str, qn: &str) -> bool {
     fn segs(s: &str) -> Vec<&str> {
         s.split(['.', ':', '/', '\\'])
@@ -7257,6 +7419,9 @@ fn import_names_callee(paths: Option<&Vec<String>>, name: &str, qn: &str) -> boo
         // the import names its class (a constructor).
         agree(&q, &with_name) && (q.len() >= 2 || p.len() <= 1 || p.last() == Some(&name))
             || !owner.is_empty() && p.last() == owner.last() && agree(owner, &p)
+            // A renamed import (`use a::f as g`, `from a import f as g`,
+            // Kotlin `import a.f as g`): the path names the callee itself.
+            || p.len() >= 2 && p.last() == q.last() && p.last() != Some(&name) && agree(&q, &p)
     })
 }
 
@@ -10503,6 +10668,26 @@ fn try_resolve_ref(
                 );
             }
         }
+        // Step 1c-kotlin: a bare call to a top-level function of the
+        // caller's own package, which Kotlin reaches with no import (the
+        // file may import nothing at all). Same-file definitions were
+        // `intra_file`'s to weigh.
+        if lang == "kotlin"
+            && !r.dot_call
+            && !r.paren_less
+            && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+        {
+            let same: Vec<CallableId> = cids
+                .iter()
+                .copied()
+                .filter(|c| {
+                    kotlin_extensions.same_package_top_level(graph, *c, caller_file)
+                })
+                .collect();
+            if !same.is_empty() && same.len() <= fanout_cap.max(1) {
+                return Some(same);
+            }
+        }
         // Step 1d: global by-simple fallback. Last resort — only when
         // the file has at least one import and the simple name is
         // unique-ish (≤3 candidates). Skip stdlib-ish names.
@@ -10553,6 +10738,17 @@ fn try_resolve_ref(
                 let cids: Vec<CallableId> = cids
                     .into_iter()
                     .filter(|c| bare_call_reaches(graph, lang, &bare_scope, *c, false))
+                    // Kotlin: a top-level function of another package is
+                    // reached only through an import of it or its package.
+                    .filter(|c| {
+                        lang != "kotlin"
+                            || kotlin_extensions.top_level_in_scope(
+                                graph,
+                                *c,
+                                caller_file,
+                                direct_imports,
+                            )
+                    })
                     .collect();
                 let cids = if cgg_core::same_family(lang, "c") {
                     let cids = c_declared_bodies_only(
@@ -10689,13 +10885,16 @@ fn try_resolve_ref(
                         .get(&(lang.to_string(), rh.to_string(), r.name.clone()))
                         .is_some_and(|v| v.len() > 1);
                 if !several {
-                    let near = qn_copies_near(
+                    let mut near = qn_copies_near(
                         graph,
                         cid,
                         multi_file_qns,
                         by_full_owner_method,
                         &copy_scope,
                     )?;
+                    if let [one] = near[..] {
+                        near = rust_cfg_twins(graph, one, by_full_owner_method);
+                    }
                     *module_certain = near.len() == 1 && written_path(near[0]);
                     return Some(near);
                 }
@@ -10725,10 +10924,12 @@ fn try_resolve_ref(
                         // caller holds the same relative path: the
                         // shortest prefix is tried first, not because it
                         // is the one `rustc` would pick.
-                        *module_certain = cert.path(&[cid])
+                        let twins = rust_cfg_twins(graph, cid, by_full_owner_method);
+                        *module_certain = twins.len() == 1
+                            && cert.path(&[cid])
                             && (i + 1..segs.len())
                                 .all(|j| found_at(j).is_none_or(|c| c == cid));
-                        return Some(vec![cid]);
+                        return Some(twins);
                     }
                 }
             }
@@ -10758,14 +10959,18 @@ fn try_resolve_ref(
                     {
                         // Copies of the imported path in several files
                         // narrow to the nearest, a tie refused.
-                        let near = qn_copies_near(
+                        let mut near = qn_copies_near(
                             graph,
                             cid,
                             multi_file_qns,
                             by_full_owner_method,
                             &copy_scope,
                         )?;
-                        *module_certain = one_import && cert.path(&near);
+                        if let [one] = near[..] {
+                            near = rust_cfg_twins(graph, one, by_full_owner_method);
+                        }
+                        *module_certain =
+                            one_import && near.len() == 1 && cert.path(&near);
                         return Some(near);
                     }
                 }
@@ -10821,8 +11026,9 @@ fn try_resolve_ref(
                     lookup_with_reexports(lang, &candidate, by_qn, reexports)
                 {
                     // `crate::`/`self::`/`super::` anchor the path.
-                    *module_certain = cert.path(&[cid]);
-                    return Some(vec![cid]);
+                    let twins = rust_cfg_twins(graph, cid, by_full_owner_method);
+                    *module_certain = twins.len() == 1 && cert.path(&[cid]);
+                    return Some(twins);
                 }
                 rh_buf = rewritten;
             }
@@ -12052,6 +12258,9 @@ fn rust_external_import(
 struct RustPathVocab {
     crate_roots: std::collections::HashSet<String>,
     module_paths: std::collections::HashSet<String>,
+    /// The last segment of every module path: a `use` head naming one
+    /// may be a module in scope rather than a crate.
+    module_names: std::collections::HashSet<String>,
 }
 
 /// The `::`-segments of a Rust qualified name up to (not including) the

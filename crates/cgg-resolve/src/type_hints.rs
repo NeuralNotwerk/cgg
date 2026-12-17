@@ -460,12 +460,75 @@ pub fn settle_python_member_refs(
         }
     }
     let locals = crate::scope::FileLocals::build(facts);
+    // A method's own field types (`self.<field>` local types the plugin
+    // copies onto each method of the class, keyed by the method's start).
+    let self_fields: HashMap<(u32, &str), &str> = facts
+        .local_types
+        .iter()
+        .filter(|lt| lt.var_name.starts_with("self.") && !lt.type_name.is_empty())
+        .map(|lt| ((lt.scope_byte, lt.var_name.as_str()), lt.type_name.as_str()))
+        .collect();
+    let def_spans: Vec<(u32, u32)> = facts
+        .definitions
+        .iter()
+        .map(|d| (d.start_byte, d.end_byte))
+        .collect();
+    // `self.<field>` bound to a function value (`class C: f = helper`,
+    // `self.check = self._check`; recorded per method of the class, keyed
+    // by the method's start): name → [(method start, head, member)].
+    let mut field_fns: HashMap<&str, Vec<(u32, &str, &str)>> = HashMap::new();
+    for a in &facts.member_aliases {
+        if let Some(field) = a.name.strip_prefix("self.") {
+            field_fns.entry(field).or_default().push((
+                a.decl_byte,
+                a.head.as_str(),
+                a.member.as_str(),
+            ));
+        }
+    }
+    let mut field_fn_calls: Vec<(usize, String, String)> = Vec::new();
+    if !field_fns.is_empty() {
+        for (i, r) in facts.references.iter().enumerate() {
+            if r.receiver_hint != "self" || r.value_ref || r.paren_less {
+                continue;
+            }
+            let Some(entries) = field_fns.get(r.name.as_str()) else {
+                continue;
+            };
+            // The innermost method around the site that carries the field.
+            let hit = def_spans
+                .iter()
+                .filter(|(s, e)| *s <= r.site_byte && r.site_byte < *e)
+                .filter_map(|(s, e)| {
+                    entries
+                        .iter()
+                        .find(|(start, _, _)| start == s)
+                        .map(|(_, h, m)| (e - s, *h, *m))
+                })
+                .min_by_key(|(w, _, _)| *w);
+            if let Some((_, head, member)) = hit {
+                field_fn_calls.push((i, head.to_string(), member.to_string()));
+            }
+        }
+    }
+    // The field's value is the class's own assignment: a subclass may
+    // assign it another (`response_class = HtmlResponse` below
+    // `response_class = TextResponse`), and an inherited method then
+    // calls that one. The callee is a reading, never certain.
+    for (i, head, member) in field_fn_calls {
+        let r = &mut facts.references[i];
+        r.receiver_hint = head;
+        r.name = member;
+        r.dot_call = !r.receiver_hint.is_empty();
+        r.weak_receiver_type = true;
+    }
     let mut written: Vec<(u32, String, String)> = Vec::new();
     for r in &mut facts.references {
         // The alias rewrite. A value reference or a paren-less site is
         // not a call; a typed local already routes through the call
         // operator (step 7); and the alias must be the binding in scope
         // at the site, not an outer or later one of the same name.
+        let mut aliased = false;
         if r.receiver_hint.is_empty()
             && !r.dot_call
             && !r.value_ref
@@ -481,6 +544,49 @@ pub fn settle_python_member_refs(
             r.receiver_hint = alias.head.clone();
             r.name = alias.member.clone();
             r.dot_call = true;
+            aliased = true;
+        }
+        // An alias through the method's own field (`f = self.loader.load;
+        // f()`): the propagator, which ran before the rewrite, types
+        // `self.loader.load()` from the field the class assigns; the
+        // rewritten call reads the same entry, from the innermost method
+        // around the site that has one, and follows any later segment
+        // through the run-wide field table.
+        if aliased && let Some(rest) = r.receiver_hint.strip_prefix("self.") {
+            let mut segs = rest.split('.');
+            let first = segs.next().unwrap_or("");
+            let key = format!("self.{first}");
+            let field_ty = def_spans
+                .iter()
+                .filter(|(s, e)| *s <= r.site_byte && r.site_byte < *e)
+                .filter_map(|(s, e)| {
+                    self_fields
+                        .get(&(*s, key.as_str()))
+                        .map(|t| (e - s, (*t).to_string()))
+                })
+                .min_by_key(|(w, _)| *w)
+                .map(|(_, t)| t);
+            if let Some(mut ty) = field_ty {
+                let mut hops = 0;
+                let mut resolved = true;
+                for seg in segs {
+                    hops += 1;
+                    match fields.get(&ty).and_then(|f| f.get(seg)) {
+                        Some(next) => ty = next.clone(),
+                        None => {
+                            resolved = false;
+                            break;
+                        }
+                    }
+                }
+                if resolved && ty.chars().next().is_some_and(|c| c.is_uppercase()) {
+                    let as_written = std::mem::replace(&mut r.receiver_hint, ty);
+                    written.push((r.site_byte, r.name.clone(), as_written));
+                    r.typed_receiver = true;
+                    r.weak_receiver_type = hops > 0;
+                }
+            }
+            continue;
         }
         // The chain typing. `self.a` receivers are the propagator's
         // own `self_field_map` reading; a `self.`-headed chain types
@@ -886,8 +992,11 @@ pub fn propagate_types_with_fields(
     }
     let spans = SpanIndex::build(&facts.definitions);
     if facts.language == "rust" {
-        settle_unwrapped_bindings(facts, &spans);
+        // A pattern over a method-chain `let` (`let x = r.find(); if let
+        // Some(i) = x`) waits for the chain's type.
+        settle_unwrapped_bindings(facts, &spans, true);
         settle_rust_method_call_locals(facts, &spans, &return_types.rust_methods);
+        settle_unwrapped_bindings(facts, &spans, false);
     }
     if facts.language == "go" {
         drop_go_calls_through_locals(facts, &|f| return_types.go_result_fns.contains(f));
@@ -3755,8 +3864,14 @@ fn rust_def_generic_bounds(def: &DefRecord) -> Vec<(String, Option<String>)> {
 /// `m` has the type `x`'s declared `Option<T>` / `Result<T, _>` holds —
 /// `x` a parameter of the enclosing function, or a `let` before the
 /// pattern in it. A binding whose source is not typed that way is dropped,
-/// leaving `m` as untyped as it was.
-fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
+/// leaving `m` as untyped as it was. With `defer_chains`, a binding whose
+/// source is a `let` of a method chain not yet settled
+/// ([`settle_rust_method_call_locals`]) is left for a later pass.
+fn settle_unwrapped_bindings(
+    facts: &mut FileFacts,
+    spans: &SpanIndex,
+    defer_chains: bool,
+) {
     if !facts
         .local_types
         .iter()
@@ -3785,31 +3900,48 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
             .and_then(|r| r.split_once(':'))
             // A method chain is settled after these, by
             // [`settle_rust_method_call_locals`].
-            .filter(|(w, _)| *w != RUST_CALL_MARK)
+            .filter(|(w, _)| *w != RUST_CALL_MARK && *w != RUST_WRAPPED_MARK)
         else {
             settled.push(None);
             continue;
         };
         let enclosing = enclosing_def(facts, spans, lt.scope_byte);
+        let param_type = enclosing
+            .and_then(|d| rust_param_decl_type(&d.signature_hint, src))
+            .map(str::to_string);
+        // The latest `let` of the source before the pattern in the same
+        // function: a plain one, or a method chain's.
+        let latest_let = || {
+            facts.local_types[..i].iter().rev().find(|o| {
+                o.var_name == src
+                    && o.scope_byte < lt.scope_byte
+                    && (!o.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
+                        || is_rust_call_marker(&o.type_name)
+                        || wrapped_chain_type(&o.type_name).is_some())
+                    && enclosing.is_some_and(|d| {
+                        d.start_byte <= o.scope_byte && o.scope_byte < d.end_byte
+                    })
+            })
+        };
+        if defer_chains
+            && param_type.is_none()
+            && latest_let().is_some_and(|o| is_rust_call_marker(&o.type_name))
+        {
+            settled.push(None);
+            continue;
+        }
         // The declared type of the source: a parameter, else the latest
         // plain `let` of it before the pattern in the same function.
-        let declared: Option<String> = enclosing
-            .and_then(|d| rust_param_decl_type(&d.signature_hint, src))
-            .map(str::to_string)
-            .or_else(|| {
-                facts.local_types[..i]
-                    .iter()
-                    .rev()
-                    .find(|o| {
-                        o.var_name == src
-                            && o.scope_byte < lt.scope_byte
-                            && !o.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
-                            && enclosing.is_some_and(|d| {
-                                d.start_byte <= o.scope_byte && o.scope_byte < d.end_byte
-                            })
-                    })
-                    .map(|o| format!("{wrapper}<{}>", o.type_name))
-            });
+        let declared: Option<String> = param_type.or_else(|| {
+            latest_let()
+                .map(|o| match wrapped_chain_type(&o.type_name) {
+                    Some(t) => t.to_string(),
+                    None => o.type_name.clone(),
+                })
+                .filter(|t| !t.is_empty() && !t.starts_with(cgg_core::ARG_VAR_PREFIX))
+            // The `let`'s own type, `Option<T>` / `Result<T, E>` as
+            // declared or as its chain settled.
+        });
         let inner = declared.and_then(|t| unwrap_option_like(&t, wrapper));
         // `if let Some(c) = &self.cache`, `let c = self.cache.as_mut()
         // .unwrap()`: the field's `Option` payload, in a method of the
@@ -3851,7 +3983,22 @@ fn settle_unwrapped_bindings(facts: &mut FileFacts, spans: &SpanIndex) {
             Some(_) => {}
         }
     }
+    // The last pass: a chain left wrapped types nothing as a receiver.
+    if !defer_chains {
+        for lt in &mut keep {
+            if wrapped_chain_type(&lt.type_name).is_some() {
+                lt.type_name.clear();
+            }
+        }
+    }
     facts.local_types = keep;
+}
+
+/// The `Option`/`Result` type a [`RUST_WRAPPED_MARK`] entry carries.
+fn wrapped_chain_type(ty: &str) -> Option<&str> {
+    ty.strip_prefix(cgg_core::ARG_VAR_PREFIX)?
+        .strip_prefix(RUST_WRAPPED_MARK)?
+        .strip_prefix(':')
 }
 
 /// The plugin's marker for a `let` bound to a method chain
@@ -4323,8 +4470,22 @@ fn rust_chain_type(
         && !ty.starts_with("impl ")
         && !ty.starts_with('(')
         && !ty.starts_with('[');
+    if !ok && cgg_core::rust_types::is_return_wrapper(key) && !generic {
+        // An `Option<T>` / `Result<T, E>` the chain leaves wrapped: no
+        // receiver type, but what a later `if let Some(x)` / `Ok(x)` over
+        // the local unwraps (`settle_unwrapped_bindings`).
+        return Some(format!(
+            "{}{RUST_WRAPPED_MARK}:{}",
+            cgg_core::ARG_VAR_PREFIX,
+            ty.trim()
+        ));
+    }
     ok.then(|| ty.trim_start_matches("dyn ").trim().to_string())
 }
+
+/// The type [`rust_chain_type`] gives a chain ending in an `Option` /
+/// `Result` it does not unwrap, for [`settle_unwrapped_bindings`] only.
+const RUST_WRAPPED_MARK: &str = "Wrapped";
 
 /// `Option<&T>` (for `Some`) / `Result<T, E>` (for `Ok`), either (for
 /// `Unwrap`, an `.unwrap()`/`.expect(..)`), references first stripped:

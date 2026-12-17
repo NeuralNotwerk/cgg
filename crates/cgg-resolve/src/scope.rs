@@ -71,8 +71,9 @@ const CASE_INSENSITIVE_LANGS: &[&str] = &["fortran"];
 
 /// Whether the parameter `name` declared at `decl` has a function type,
 /// read from the signature of the innermost definition holding `decl`:
-/// Kotlin `name: (A) -> B` / `name: T.() -> B`, Groovy `Closure name` or
-/// an untyped `name`. Other languages of
+/// Kotlin `name: (A) -> B` / `name: T.() -> B` or a lambda parameter
+/// (which that signature does not declare), Groovy `Closure name` or an
+/// untyped `name`. Other languages of
 /// [`SEPARATE_CALL_NAMESPACE_LANGS`] never call a parameter by name.
 fn callable_param(facts: &FileFacts, name: &str, decl: u32) -> bool {
     let lang = facts.language.as_str();
@@ -120,6 +121,21 @@ fn callable_param(facts: &FileFacts, name: &str, decl: u32) -> bool {
         }
     }
     let is_word = |t: &str| t == name;
+    // Kotlin: a parameter the innermost definition does not declare is a
+    // lambda's or an anonymous function's (`items.map { f -> f(x) }`),
+    // whose type is seldom written: it may hold a function, so a bare
+    // call through it is not the import's.
+    if lang == "kotlin"
+        && !parts.iter().any(|p| {
+            p.split_once(':')
+                .map_or(p.trim(), |(lhs, _)| lhs)
+                .split_whitespace()
+                .last()
+                .is_some_and(is_word)
+        })
+    {
+        return true;
+    }
     parts.iter().any(|p| {
         let p = p.trim();
         if lang == "kotlin" {
@@ -326,6 +342,38 @@ impl FileLocals {
         let head = &rh[..end];
         !head.is_empty() && self.binds(head, r.site_byte)
     }
+}
+
+/// For each unresolved call of `facts`'s file, whether its receiver is
+/// headed by a parameter or local in scope at the site
+/// ([`FileLocals::shadows_receiver_head`] on the reference behind it):
+/// read by the external classifier, which must not take such a value for
+/// the module it is named like. Only built when some call has a receiver.
+pub fn local_receiver_heads(
+    facts: &FileFacts,
+    calls: &[cgg_core::AuditUnresolvedCall],
+) -> Vec<bool> {
+    if facts.locals.is_empty() || calls.iter().all(|c| c.receiver_hint.is_empty()) {
+        return Vec::new();
+    }
+    let locals = FileLocals::build(facts);
+    let by_site: std::collections::HashMap<(u32, &str), &RefRecord> = facts
+        .references
+        .iter()
+        .map(|r| ((r.site_byte, r.name.as_str()), r))
+        .collect();
+    calls
+        .iter()
+        .map(|c| {
+            !c.receiver_hint.is_empty()
+                && by_site
+                    .get(&(c.site_byte, c.name.as_str()))
+                    .is_some_and(|r| {
+                        r.receiver_hint == c.receiver_hint
+                            && locals.shadows_receiver_head(r)
+                    })
+        })
+        .collect()
 }
 
 #[cfg(test)]
