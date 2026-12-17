@@ -1323,7 +1323,7 @@ fn collect_value_refs(
                 for r in out[before..]
                     .iter_mut()
                     .chain(fac[fac_before..].iter_mut().map(|f| &mut f.record))
-                    .filter(|r| r.site_byte != at)
+                    .filter(|r| r.site_byte != at && r.slot != cgg_core::QUALIFIER_SLOT)
                 {
                     r.slot.clone_from(&slot);
                 }
@@ -1538,7 +1538,15 @@ fn collect_value_refs(
                     retyped_receiver: false,
                     receiver_module: None,
                     name_arg: String::new(),
-                    slot: String::new(),
+                    // `this.m.bind(this)` hands over `m` itself: the
+                    // qualifier is the handler, not an owner.
+                    slot: if callee.rsplit('.').next().is_some_and(|m| {
+                        cgg_core::stdlib::JS_FUNCTION_VALUE_ADAPTERS.contains(&m)
+                    }) {
+                        String::new()
+                    } else {
+                        cgg_core::QUALIFIER_SLOT.to_string()
+                    },
                 });
             }
         }

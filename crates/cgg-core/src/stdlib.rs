@@ -1668,6 +1668,32 @@ pub fn is_top_type(lang: &str, name: &str) -> bool {
     lang_table(TOP_TYPES, lang).contains(&name)
 }
 
+/// Builtin container and string types: a receiver typed as one (a
+/// literal, a builtin constructor, an annotation) calls the language's
+/// own method, never an in-tree class's method of the same name.
+pub const BUILTIN_CONTAINER_TYPES: &[(&str, &[&str])] = &[
+    (
+        "python",
+        &[
+            "dict",
+            "list",
+            "set",
+            "str",
+            "tuple",
+            "frozenset",
+            "bytes",
+            "bytearray",
+        ],
+    ),
+    ("javascript", &["Array", "String"]),
+    ("typescript", &["Array", "String"]),
+];
+
+/// Whether `name` is one of `lang`'s [`BUILTIN_CONTAINER_TYPES`].
+pub fn is_builtin_container_type(lang: &str, name: &str) -> bool {
+    lang_table(BUILTIN_CONTAINER_TYPES, lang).contains(&name)
+}
+
 fn lang_table<'a>(table: &'a [(&str, &'a [&'a str])], lang: &str) -> &'a [&'a str] {
     table
         .iter()

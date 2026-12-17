@@ -1537,6 +1537,21 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     }
     metrics.edges += cf_out.edges.len() as u64;
     graph.edges.extend(cf_out.edges);
+    if !cf_out.demoted.is_empty() {
+        let demoted: std::collections::HashSet<_> =
+            cf_out.demoted.iter().copied().collect();
+        for e in graph.edges.iter_mut() {
+            if e.confidence == cgg_core::graph::Confidence::High
+                && demoted.contains(&(e.src, e.dst, e.site_byte))
+            {
+                e.confidence = cgg_core::graph::Confidence::Medium;
+                e.uncertain = Some(cgg_core::graph::Uncertainty::GuessedType);
+                metrics.confidence_histogram.high =
+                    metrics.confidence_histogram.high.saturating_sub(1);
+                metrics.confidence_histogram.medium += 1;
+            }
+        }
+    }
 
     // Handler factories (`app.get("/x", makeHandler(db))`): which
     // in-tree function each such call binds to, read now, while the

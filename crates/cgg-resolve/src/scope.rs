@@ -32,10 +32,6 @@ pub(crate) struct Binding {
 /// One file's value bindings, by name.
 #[derive(Debug, Default)]
 pub(crate) struct FileLocals {
-    /// Names the file's imports bind: a bare call through a local of that
-    /// name is left to the import reading (a component's prop that is the
-    /// bound action creator it imports).
-    imported: std::collections::HashSet<String>,
     /// Per name: binding spans sorted by start (outermost first at equal
     /// starts), each with the index of its innermost enclosing span of
     /// the same name — a minified bundle binds one short name thousands
@@ -44,12 +40,108 @@ pub(crate) struct FileLocals {
     /// The language's names are case-insensitive (Fortran, WS27): the
     /// plugin records bindings lowercased, and a name is looked up so.
     fold_case: bool,
+    /// Names the file's imports bind, kept only in a language whose
+    /// calls look functions up apart from values
+    /// ([`SEPARATE_CALL_NAMESPACE_LANGS`]): there a local named like an
+    /// import leaves a bare call to the import.
+    imported: std::collections::HashSet<String>,
+    /// In those languages, the parameters (by name and binding start)
+    /// whose declared type is a function (Kotlin `f: (T) -> R`, Groovy
+    /// `Closure f` or an untyped `f`): the only bindings a bare call
+    /// names there.
+    callable_params: std::collections::HashSet<(String, u32)>,
 }
+
+/// Languages in which a bare call `f(…)` names a function even where a
+/// local value `f` is in scope (Kotlin and Groovy unless the value is
+/// invocable, Ruby's parenthesized call, Elixir/Erlang function names,
+/// PHP and Perl sigils, Java's method namespace): a local named like an
+/// import does not take the call from the import. A parameter of a
+/// function type does (`fun f(readFile: Decoder.() -> File)` calls the
+/// parameter); one of another type (`fun g(varargType: KType)` calling
+/// `varargType(varargType)`) does not.
+const SEPARATE_CALL_NAMESPACE_LANGS: &[&str] = &[
+    "kotlin", "groovy", "ruby", "elixir", "erlang", "php", "perl", "java",
+];
 
 /// Languages whose names are case-insensitive: their locals are recorded
 /// lowercased (`cgg_lang::locals`), and a call site's name is folded to
 /// match.
 const CASE_INSENSITIVE_LANGS: &[&str] = &["fortran"];
+
+/// Whether the parameter `name` declared at `decl` has a function type,
+/// read from the signature of the innermost definition holding `decl`:
+/// Kotlin `name: (A) -> B` / `name: T.() -> B`, Groovy `Closure name` or
+/// an untyped `name`. Other languages of
+/// [`SEPARATE_CALL_NAMESPACE_LANGS`] never call a parameter by name.
+fn callable_param(facts: &FileFacts, name: &str, decl: u32) -> bool {
+    let lang = facts.language.as_str();
+    if !matches!(lang, "kotlin" | "groovy") {
+        return false;
+    }
+    let Some(def) = facts
+        .definitions
+        .iter()
+        .filter(|d| d.start_byte <= decl && decl < d.end_byte)
+        .min_by_key(|d| d.end_byte - d.start_byte)
+    else {
+        return false;
+    };
+    let sig = def.signature_hint.as_str();
+    let Some(open) = sig.find('(') else {
+        return false;
+    };
+    // The parameter list, split at depth-0 commas.
+    let mut depth = 0i32;
+    let mut parts: Vec<&str> = Vec::new();
+    let mut from = open + 1;
+    for (i, c) in sig[open + 1..]
+        .char_indices()
+        .map(|(i, c)| (i + open + 1, c))
+    {
+        match c {
+            '(' | '<' | '[' | '{' => depth += 1,
+            ')' | '>' | ']' | '}' if depth > 0 => {
+                // `->` is no closer.
+                if c == '>' && sig[..i].ends_with('-') {
+                    continue;
+                }
+                depth -= 1;
+            }
+            ')' => {
+                parts.push(&sig[from..i]);
+                break;
+            }
+            ',' if depth == 0 => {
+                parts.push(&sig[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let is_word = |t: &str| t == name;
+    parts.iter().any(|p| {
+        let p = p.trim();
+        if lang == "kotlin" {
+            let Some((lhs, ty)) = p.split_once(':') else {
+                return false;
+            };
+            lhs.split_whitespace().last().is_some_and(is_word) && ty.contains("->")
+        } else {
+            let words: Vec<&str> = p
+                .split('=')
+                .next()
+                .unwrap_or(p)
+                .split_whitespace()
+                .collect();
+            match words.as_slice() {
+                [n] => is_word(n),
+                [.., t, n] => is_word(n) && (*t == "def" || t.starts_with("Closure")),
+                _ => false,
+            }
+        }
+    })
+}
 
 impl FileLocals {
     pub(crate) fn build(facts: &FileFacts) -> Self {
@@ -116,11 +208,28 @@ impl FileLocals {
             }
             spans.insert(name, out);
         }
-        let imported = import_sites.keys().map(|k| (*k).to_string()).collect();
+        let separate = SEPARATE_CALL_NAMESPACE_LANGS.contains(&facts.language.as_str());
+        let imported: std::collections::HashSet<String> = if separate {
+            import_sites.keys().map(|k| (*k).to_string()).collect()
+        } else {
+            Default::default()
+        };
+        let callable_params = if separate {
+            facts
+                .locals
+                .iter()
+                .filter(|l| l.param && imported.contains(&l.name))
+                .filter(|l| callable_param(facts, &l.name, l.decl_byte))
+                .map(|l| (l.name.clone(), l.start_byte))
+                .collect()
+        } else {
+            Default::default()
+        };
         FileLocals {
             spans,
-            imported,
             fold_case: CASE_INSENSITIVE_LANGS.contains(&facts.language.as_str()),
+            imported,
+            callable_params,
         }
     }
 
@@ -162,19 +271,29 @@ impl FileLocals {
     }
 
     /// A bare call (`f()`, no receiver and no dot) through a value
-    /// binding, which no other file's function can be the callee of.
+    /// binding, which no other file's function can be the callee of. A
+    /// parameter or local in scope beats an import of the same name
+    /// (`import { save } from './a'; function g(save) { save(); }` calls
+    /// the parameter): the value a parameter holds is not read, so a
+    /// component's prop named like the action creator the file imports
+    /// is not that creator either. A local the import itself declares
+    /// (`const m = require('./m')`) is not a binding here (see
+    /// [`Self::build`]).
     pub(crate) fn shadows_bare_call(&self, r: &RefRecord) -> bool {
         r.receiver_hint.is_empty()
             && !r.dot_call
             && !r.macro_call
-            && !self.imported.contains(r.name.as_str())
-            && self.binds(&r.name, r.site_byte)
+            && self.binding_decl_at(&r.name, r.site_byte).is_some_and(|b| {
+                !self.imported.contains(r.name.as_str())
+                    || (b.param
+                        && self.callable_params.contains(&(r.name.clone(), b.start)))
+            })
     }
 
-    /// [`Self::shadows_bare_call`] for a value handed over, where no
-    /// import reading applies: a parameter or local in scope at the site
-    /// is the value named, whatever the file imports (a pytest fixture
-    /// the file imports and takes as a parameter is the fixture's value).
+    /// [`Self::shadows_bare_call`] for a value handed over: a parameter
+    /// or local in scope at the site is the value named, whatever the
+    /// file imports (a pytest fixture the file imports and takes as a
+    /// parameter is the fixture's value).
     pub(crate) fn shadows_bare_value(&self, r: &RefRecord) -> bool {
         r.receiver_hint.is_empty()
             && !r.dot_call
@@ -315,5 +434,26 @@ mod tests {
         });
         let l = FileLocals::build(&f);
         assert!(l.shadows_receiver_head(&call("json", "c", 20)));
+    }
+
+    /// A parameter or local named like a file-level import is the value
+    /// it holds: a bare call through it is shadowed, never the import's.
+    #[test]
+    fn a_binding_named_like_an_import_shadows_it() {
+        let mut f = facts();
+        f.locals[0].param = true;
+        f.imports.push(cgg_core::ImportRecord {
+            scope: None,
+            kind: "import".into(),
+            path: "./actions".into(),
+            alias: "cb, other".into(),
+            site_line: 1,
+            site_byte: 0,
+        });
+        let l = FileLocals::build(&f);
+        assert!(l.shadows_bare_call(&call("cb", "", 20)));
+        // Outside the binding the import reading stands.
+        assert!(!l.shadows_bare_call(&call("cb", "", 60)));
+        assert!(!l.shadows_bare_call(&call("other", "", 20)));
     }
 }
