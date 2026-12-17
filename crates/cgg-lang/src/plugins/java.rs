@@ -769,8 +769,10 @@ impl<'a> JavaWalker<'a> {
 
     /// A type as written without its type arguments: `new Box<>()` and
     /// `new Box<String>()` construct `Box`, the class's own name.
+    /// Java only: Apex reads its generic collections (`new List<X>()`)
+    /// as written.
     fn type_without_args(&self, t: Node) -> String {
-        let t = if t.kind() == "generic_type" {
+        let t = if t.kind() == "generic_type" && self.facts.language == "java" {
             t.named_child(0).unwrap_or(t)
         } else {
             t

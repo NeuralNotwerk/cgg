@@ -8327,8 +8327,39 @@ fn try_resolve_ref(
         // names is a call into a base outside the tree
         // (`super.componentDidMount()`, `super.dispose()`,
         // `[super setUp]`), refused as `super-base-out-of-graph`.
-        match super_chains.walk(lang, own, &r.name, by_owner_method, bases_by_owner) {
-            SuperWalk::Found(cids) => return Some(cids),
+        // Not in a minified bundle, whose one-letter class names the
+        // bundler reuses for unrelated classes.
+        let walked = if cert.minified_caller() {
+            SuperWalk::Unknown
+        } else {
+            super_chains.walk(lang, own, &r.name, by_owner_method, bases_by_owner)
+        };
+        match walked {
+            SuperWalk::Found(cids) => {
+                // Same-named bases in several files (copies, minified
+                // bundles naming every class `E`): the caller's own file's,
+                // else the nearest copies; over the cap, refused.
+                let own_file: Vec<CallableId> = cids
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        graph
+                            .callables
+                            .get(c)
+                            .is_some_and(|n| n.file == caller_file)
+                    })
+                    .collect();
+                let cids = if !own_file.is_empty() {
+                    own_file
+                } else {
+                    nearest_class_copies(graph, &cids, caller_file).unwrap_or(cids)
+                };
+                if cids.len() > fanout_cap && !one_method(graph, &cids, fanout_cap) {
+                    *capped = cids.len() as u32;
+                    return None;
+                }
+                return Some(cids);
+            }
             SuperWalk::LeavesTree => return None,
             SuperWalk::Unknown => {}
         }

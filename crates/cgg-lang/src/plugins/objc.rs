@@ -103,9 +103,13 @@ impl<'a> ObjcWalker<'a> {
                     let mut c = node.walk();
                     node.children(&mut c).any(|k| k.kind() == "(")
                 };
-                if !category {
-                    let bases: Vec<String> = node
-                        .child_by_field_name("superclass")
+                // An `@implementation` names its superclass only rarely:
+                // without one it says nothing of the class's bases, which
+                // its `@interface` (often in a header) declares.
+                let superclass = node.child_by_field_name("superclass");
+                if !category && (node.kind() == "class_interface" || superclass.is_some())
+                {
+                    let bases: Vec<String> = superclass
                         .map(|s| vec![self.text(s).to_string()])
                         .unwrap_or_default();
                     super::record_class_bases(self.facts, node, &name, &bases);
