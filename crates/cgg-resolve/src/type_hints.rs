@@ -511,11 +511,16 @@ pub fn settle_python_member_refs(
             }
         }
     }
+    // The field's value is the class's own assignment: a subclass may
+    // assign it another (`response_class = HtmlResponse` below
+    // `response_class = TextResponse`), and an inherited method then
+    // calls that one. The callee is a reading, never certain.
     for (i, head, member) in field_fn_calls {
         let r = &mut facts.references[i];
         r.receiver_hint = head;
         r.name = member;
         r.dot_call = !r.receiver_hint.is_empty();
+        r.weak_receiver_type = true;
     }
     let mut written: Vec<(u32, String, String)> = Vec::new();
     for r in &mut facts.references {

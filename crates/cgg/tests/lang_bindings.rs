@@ -198,6 +198,13 @@ fn python_class_assigned_callable_fields() {
     )]);
     assert!(has(&es, "a.C.run", "a.helper"), "{es:?}");
     assert!(has(&es, "a.C.run", "a.C._check"), "{es:?}");
+    // A field is the class's own assignment, which a subclass may
+    // replace: the call it holds is a reading, never `high`.
+    assert_eq!(
+        conf(&es, "a.C.run", "a.helper").as_deref(),
+        Some("medium"),
+        "{es:?}"
+    );
     // `self.cb` holds the constructor's argument, never the module's `cb`:
     // attribute lookup on `self` does not read module globals.
     assert!(!has(&es, "a.C.run", "a.cb"), "{es:?}");
@@ -306,6 +313,20 @@ fn rust_by_name_binding_through_an_import_of_another_path_is_not_high() {
     assert_eq!(
         conf(&es, "rs2::main", "rs2::b::third").as_deref(),
         Some("high"),
+        "{es:?}"
+    );
+}
+
+#[test]
+fn python_class_field_a_subclass_reassigns_is_not_certain() {
+    let es = edges(&[(
+        "a.py",
+        "class Text:\n    def __init__(self, u):\n        pass\n\nclass Html(Text):\n    def __init__(self, u):\n        pass\n\nclass T:\n    response_class = Text\n\n    def test_a(self):\n        self.response_class('x')\n\nclass H(T):\n    response_class = Html\n",
+    )]);
+    // `test_a` also runs on `H`, where the field holds `Html`.
+    assert_eq!(
+        conf(&es, "a.T.test_a", "a.Text.__init__").as_deref(),
+        Some("medium"),
         "{es:?}"
     );
 }
