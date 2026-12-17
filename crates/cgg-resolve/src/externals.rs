@@ -715,6 +715,10 @@ struct FileCtx<'a> {
     /// Sites whose receiver head is one of `harness` but a local or
     /// parameter binds it there.
     harness_shadowed: HashSet<u32>,
+    /// Sites whose receiver head names an import or a standard-library
+    /// module but a local or parameter binds it there (`def f(parser,
+    /// token): token.split_contents()`): the value, never the module.
+    head_shadowed: HashSet<u32>,
     /// JS/TS names bound to a module's default export (`import express
     /// from "express"`): the library's own entry point, read like the
     /// module itself when a receiver is followed back to a call of it.
@@ -998,6 +1002,7 @@ impl Pass {
                 })
                 .collect(),
             harness_shadowed: HashSet::new(),
+            head_shadowed: HashSet::new(),
         };
         if !ctx.harness.is_empty()
             && let Some(h) = heads.as_ref()
@@ -1490,6 +1495,26 @@ impl Pass {
                 ctx.constructed.insert(var, head);
             }
         }
+        if !facts.locals.is_empty() {
+            let own;
+            let locals = match heads.as_ref() {
+                Some(h) => &h.locals,
+                None => {
+                    own = crate::scope::FileLocals::build(facts);
+                    &own
+                }
+            };
+            for r in &facts.references {
+                let head = leading_ident(r.receiver_hint.trim()).trim_start_matches('$');
+                if !head.is_empty()
+                    && (ctx.binds.contains_key(head)
+                        || (module_headed(lang) && self.is_stdlib(lang, head)))
+                    && locals.shadows_receiver_head(r)
+                {
+                    ctx.head_shadowed.insert(r.site_byte);
+                }
+            }
+        }
         ctx
     }
 
@@ -1751,6 +1776,7 @@ impl Pass {
         if found.is_none() && !qual.is_empty() && !head.is_empty() {
             if let Some(b) = ctx.binds.get(&head)
                 && b.class != Class::Internal
+                && !ctx.head_shadowed.contains(&c.site_byte)
             {
                 // A chained call is the dependency's only when the head is
                 // the module itself or a type (`requests.get(u).json()`,
@@ -1850,6 +1876,7 @@ impl Pass {
                 } else if self.is_stdlib(lang, &head)
                     && bucket_stdlib
                     && module_headed(lang)
+                    && !ctx.head_shadowed.contains(&c.site_byte)
                 {
                     found = Some((
                         ExternalKind::Stdlib,
@@ -2113,7 +2140,7 @@ impl Pass {
                 ExternalEvidence::UndefinedInstance,
             ));
         }
-        if found.is_none() && bucket_stdlib {
+        if found.is_none() && bucket_stdlib && !ctx.head_shadowed.contains(&c.site_byte) {
             let lib = stdlib_library_name(lang).to_string();
             found = Some((
                 ExternalKind::Stdlib,

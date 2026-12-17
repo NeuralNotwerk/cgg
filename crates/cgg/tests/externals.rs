@@ -1778,3 +1778,35 @@ fn a_template_directory_does_not_make_a_library_the_trees() {
         "{sites:?}"
     );
 }
+
+#[test]
+fn a_parameter_named_like_a_stdlib_module_is_no_module() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "tags.py",
+        "import token\n\n\ndef parse(parser, token):\n    return token.split_contents()\n\n\n\
+         def name_of(n):\n    return token.tok_name.get(n)\n",
+    );
+    write(
+        d,
+        "b.py",
+        "def action_url(parser, token):\n    return token.contents.partition(' ')\n",
+    );
+    let sites = sites_of(&report(d));
+    assert!(
+        !sites.iter().any(|(_, _, s)| s.contains("partition")),
+        "{sites:?}"
+    );
+    assert!(
+        !sites.iter().any(|(_, _, s)| s.contains("split_contents")),
+        "{sites:?}"
+    );
+    assert!(
+        sites
+            .iter()
+            .any(|(_, l, s)| l == "token" && s.contains("tok_name")),
+        "{sites:?}"
+    );
+}
