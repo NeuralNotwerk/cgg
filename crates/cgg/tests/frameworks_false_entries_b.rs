@@ -239,3 +239,60 @@ fn a_cypress_command_call_reaches_its_registration_not_a_same_named_method() {
     assert!(reached("seed"), "{e:#?}");
     assert!(reached("handler_at_6"), "{e:#?}");
 }
+
+#[test]
+fn codeigniter_enters_public_actions_and_its_own_lifecycle_apart() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "app/Controllers/Home.php",
+        "<?php\nnamespace App\\Controllers;\nuse CodeIgniter\\Controller;\n\
+         class Home extends BaseController {\n    public function index() { return $this->helper(); }\n\
+         private function helper() { return 1; }\n    protected function prot() { return 2; }\n\
+         public function initController($a, $b, $c) { parent::initController($a, $b, $c); }\n}\n",
+    );
+    write(
+        d.path(),
+        "app/Controllers/BaseController.php",
+        "<?php\nnamespace App\\Controllers;\nuse CodeIgniter\\Controller;\n\
+         abstract class BaseController extends Controller {\n    public function initController($request, $response, $logger) {}\n}\n",
+    );
+    write(
+        d.path(),
+        "app/Controllers/Users.php",
+        "<?php\nnamespace App\\Controllers;\nclass Users extends BaseController { public function show($id) {} }\n",
+    );
+    write(
+        d.path(),
+        "app/Config/Routes.php",
+        "<?php\n$routes->get('/', 'Home::index');\n$routes->get('users/(:num)', 'Users::show/$1');\n",
+    );
+    write(
+        d.path(),
+        "app/Commands/Seed.php",
+        "<?php\nnamespace App\\Commands;\nuse CodeIgniter\\CLI\\BaseCommand;\n\
+         class Seed extends BaseCommand {\n    public function run(array $params) {}\n}\n",
+    );
+    write(
+        d.path(),
+        "app/Filters/Auth.php",
+        "<?php\nnamespace App\\Filters;\nuse CodeIgniter\\Filters\\FilterInterface;\n\
+         class Auth implements FilterInterface {\n    public function before($request, $arguments = null) {}\n}\n",
+    );
+    let v = entries(d.path());
+    assert!(has(&v, "codeigniter::get(\"/\") -> Home::index"), "{v:#?}");
+    assert!(has(&v, "-> Users::show"), "{v:#?}");
+    assert!(!has(&v, "Home::prot"), "{v:#?}");
+    assert!(!has(&v, "Home::helper"), "{v:#?}");
+    assert!(
+        !v.iter()
+            .any(|e| e.contains("::codeigniter::") && e.contains("initController")),
+        "{v:#?}"
+    );
+    assert!(
+        has(&v, "codeigniter-lifecycle::Home::initController"),
+        "{v:#?}"
+    );
+    assert!(has(&v, "-> Auth::before"), "{v:#?}");
+    assert!(has(&v, "codeigniter-cli::Seed::run"), "{v:#?}");
+}

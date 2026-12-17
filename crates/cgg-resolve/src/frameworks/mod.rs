@@ -5484,6 +5484,14 @@ fn decode_string_target(s: &str, language: &str) -> Option<(Option<String>, Stri
     }
     // A C++ function object's call operator (`K::operator()`, a SYCL
     // kernel functor handed to `single_task`) is a method too.
+    // CodeIgniter passes route segments on: `'Users::show/$1'` is
+    // `Users::show`.
+    let s = match s.split_once("::") {
+        Some((_, rest)) if language == "php" && rest.contains('/') => {
+            &s[..s.len() - rest.len() + rest.find('/').unwrap_or(rest.len())]
+        }
+        _ => s,
+    };
     if let Some((class, method)) = s.rsplit_once("::")
         && (is_identifierish(method) || method == "operator()")
     {

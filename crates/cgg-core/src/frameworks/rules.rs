@@ -5996,13 +5996,64 @@ pub const SPECS: &[RuleSpec] = &[
         language: "php",
         kind: TrustKind::Network,
         detect: &["CodeIgniter"],
-        detect_paths: &["app/Config/Routes.php"],
+        detect_paths: &["app/Config/Routes.php", "application/config/routes.php"],
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["get", "post", "put", "patch", "delete", "add", "match"],
-        base_types: &["BaseController", "Controller"],
+        // `cli` routes a command-line request to a controller method.
+        registrars: &[
+            "get", "post", "put", "patch", "delete", "add", "match", "cli",
+        ],
+        // A controller's public methods are its routes (auto-routing, and
+        // the targets `Routes.php` names); `CI_Controller` is CodeIgniter
+        // 3's base. Protected, private and static members are not routed
+        // (`public_members_are_entries`), nor the framework's own
+        // `initController` (`codeigniter-lifecycle`).
+        base_types: &["BaseController", "Controller", "CI_Controller"],
         methods: NONE,
         string_targets: true,
+        node: true,
+        gap: "CodeIgniter 3's `application/config/routes.php` (`$route['x'] = 'c/m'`) is not read: its controllers' public methods are entries through the `CI_Controller` base, without their routes.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // What CodeIgniter itself calls on the classes it runs: a
+        // controller's `initController` and `_remap`, a filter's
+        // `before`/`after`.
+        id: "codeigniter-lifecycle",
+        language: "php",
+        kind: TrustKind::Lifecycle,
+        detect: &["CodeIgniter"],
+        detect_paths: &["app/Config/Routes.php", "application/config/routes.php"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &[
+            "BaseController",
+            "Controller",
+            "CI_Controller",
+            "FilterInterface",
+        ],
+        methods: &["initController", "_remap", "before", "after"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // A spark command: `BaseCommand::run`.
+        id: "codeigniter-cli",
+        language: "php",
+        kind: TrustKind::Cli,
+        detect: &["CodeIgniter\\CLI"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["BaseCommand"],
+        methods: &["run"],
+        string_targets: false,
         node: true,
         gap: "",
         observer_types: NONE,
@@ -29834,7 +29885,7 @@ pub const LEXICAL_CONSTANT_LANGS: &[&str] = &["ruby"];
 pub fn public_members_are_entries(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
-        ("livewire" | "nextcloud", "php")
+        ("livewire" | "nextcloud" | "codeigniter", "php")
             | ("cloudflare-workers-rpc", "javascript" | "typescript")
             | ("aspnet-mvc", "csharp")
             | ("gwt-rpc", "java")
@@ -29868,6 +29919,7 @@ pub fn public_member_exclusions(
     match (id, language) {
         ("aspnet-mvc", "csharp") => (&["NonAction"], &["Dispose"]),
         ("thor", "ruby") => (RUBY_UNDISPATCHED_BLOCKS, NONE),
+        ("codeigniter", "php") => (NONE, &["initController", "_remap"]),
         _ => (NONE, NONE),
     }
 }
