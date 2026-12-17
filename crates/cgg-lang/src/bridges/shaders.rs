@@ -43,13 +43,16 @@ pub(crate) fn applies(language: &str, text: &str) -> bool {
     if language == "glsl" {
         return text.contains("main");
     }
-    text.contains(".spv")
-        || GLSL_EXTENSIONS.iter().any(|e| {
-            text.match_indices(e).any(|(i, _)| {
-                matches!(text.as_bytes().get(i + e.len()), Some(b'"' | b'\'' | b'.'))
-            })
-        })
+    text.contains(".spv") || STAGE_NAMED.is_match(text)
 }
+
+/// A shader-stage extension followed by a quote or a dot, in one pass
+/// (each extension starts with its only `.`, so no two occurrences of one
+/// overlap and any occurrence may be the one followed so).
+static STAGE_NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    let exts: Vec<String> = GLSL_EXTENSIONS.iter().map(|e| regex::escape(e)).collect();
+    Regex::new(&format!(r#"(?:{})["'.]"#, exts.join("|"))).unwrap()
+});
 
 pub(crate) fn collect(language: &str, path: &str, src: &Source, out: &mut Vec<ViewRef>) {
     if language == "glsl" {
@@ -110,6 +113,17 @@ fn serve(path: &str, src: &Source, out: &mut Vec<ViewRef>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applies_needs_a_stage_extension_before_a_quote_or_dot() {
+        assert!(applies("cpp", r#"load("a.vert")"#));
+        assert!(applies("cpp", "load('a.frag.spv')"));
+        assert!(applies("cpp", "x.spv"));
+        assert!(!applies("cpp", "a.component(); b.vertex = 1;"));
+        assert!(!applies("cpp", "a.comp + 1"));
+        assert!(applies("glsl", "void main() {}"));
+        assert!(!applies("glsl", "void f() {}"));
+    }
 
     fn keys(src: &str) -> Vec<String> {
         let s = Source::new(src);

@@ -1434,14 +1434,38 @@ mod tests {
         // `fetch` and `HttpClient` need no import, but a file must write a
         // table's verb (and a receiver it names) for the table to apply.
         assert!(!applies("typescript", &[], b"export class A {}"));
-        assert!(applies("typescript", &[], b"export const f = () => fetch('/x');"));
-        assert!(applies("typescript", &[], b"export const f = () => api.get('/x');"));
+        assert!(applies(
+            "typescript",
+            &[],
+            b"export const f = () => fetch('/x');"
+        ));
+        assert!(applies(
+            "typescript",
+            &[],
+            b"export const f = () => api.get('/x');"
+        ));
         // `get` with no receiver the wrapper table names: not a request.
-        assert!(!applies("typescript", &[], b"export const f = (m) => m.get('k');"));
+        assert!(!applies(
+            "typescript",
+            &[],
+            b"export const f = (m) => m.get('k');"
+        ));
         assert!(!applies("csharp", &[], b"class A {}"));
-        assert!(applies("csharp", &[], b"class A { void M() { c.GetAsync(u); } }"));
-        assert!(!applies("python", &[], b"def f(d):\n    return d.get('k')\n"));
-        assert!(applies("python", &[], b"def f(client):\n    return client.get('/x')\n"));
+        assert!(applies(
+            "csharp",
+            &[],
+            b"class A { void M() { c.GetAsync(u); } }"
+        ));
+        assert!(!applies(
+            "python",
+            &[],
+            b"def f(d):\n    return d.get('k')\n"
+        ));
+        assert!(applies(
+            "python",
+            &[],
+            b"def f(client):\n    return client.get('/x')\n"
+        ));
     }
 
     #[test]

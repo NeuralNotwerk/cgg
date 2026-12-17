@@ -83,8 +83,9 @@ pub fn clients_for(
         .unwrap_or_default();
     let matched = CHANNEL_CLIENTS
         .iter()
-        .filter(|c| c.language == language)
-        .filter(|c| {
+        .enumerate()
+        .filter(|(_, c)| c.language == language)
+        .filter(|(_, c)| {
             if c.detect.is_empty() {
                 // Bare verbs with no evidence (Celery `delay`): the key
                 // itself must name a handler the tree declares.
@@ -96,24 +97,48 @@ pub fn clients_for(
                 matched_prefix(c, imports) > 0
             }
         })
-        .collect::<Vec<_>>();
+        .collect::<Vec<(usize, &'static ChannelClient)>>();
     // Of one protocol's tables, only the most specific import applies: a
     // `Microsoft.AspNetCore.SignalR.Client` file is a client, not a hub,
     // though it also carries the hub's prefix.
     let best = |protocol: &str| {
         matched
             .iter()
-            .filter(|c| c.protocol == protocol)
-            .map(|c| matched_prefix(c, imports))
+            .filter(|(_, c)| c.protocol == protocol)
+            .map(|(_, c)| matched_prefix(c, imports))
             .max()
             .unwrap_or(0)
     };
+    // Last, after the most specific tables are chosen: a table none of
+    // whose verbs the file writes matches no call of it.
     matched
         .iter()
-        .filter(|c| matched_prefix(c, imports) == best(c.protocol))
-        .copied()
+        .filter(|(_, c)| matched_prefix(c, imports) == best(c.protocol))
+        .filter(|(i, _)| VERB_NAMES[*i].as_ref().is_some_and(|v| v.is_match(src)))
+        .map(|(_, c)| *c)
         .collect()
 }
+
+/// Per client table (in `CHANNEL_CLIENTS` order), the names its verbs
+/// end in (`invoke` of `ipcRenderer.invoke`, `X` of `new X`): a call
+/// matches the table only through a verb read from the file's text.
+static VERB_NAMES: LazyLock<Vec<Option<regex::bytes::Regex>>> = LazyLock::new(|| {
+    CHANNEL_CLIENTS
+        .iter()
+        .map(|c| {
+            let names: Vec<String> = c
+                .calls
+                .iter()
+                .map(|(v, _)| {
+                    let v = v.strip_prefix("new ").unwrap_or(v);
+                    regex::escape(v.rsplit('.').next().unwrap_or(v))
+                })
+                .collect();
+            (!names.is_empty())
+                .then(|| regex::bytes::Regex::new(&names.join("|")).unwrap())
+        })
+        .collect()
+});
 
 /// The length of the longest import prefix of `c` the file carries.
 fn matched_prefix(c: &ChannelClient, imports: &[ImportRecord]) -> usize {
@@ -1285,6 +1310,19 @@ mod tests {
         assert!(electron(b"window.electron.ipcRenderer.invoke('x')"));
         assert!(!electron(b"window.electron.invoke('x')"));
         assert!(!electron(b"window.electron.IPCRENDERER.invoke('x')"));
+        // The receiver alone is not enough: no verb of the table written.
+        assert!(!electron(b"const r = window.electron.ipcRenderer;"));
+    }
+
+    #[test]
+    fn tables_apply_only_where_a_verb_is_written() {
+        let emitter = |src: &[u8]| {
+            clients_for("typescript", &[], src)
+                .iter()
+                .any(|c| c.protocol == "event-emitter")
+        };
+        assert!(emitter(b"bus.emit('x')"));
+        assert!(!emitter(b"bus.on('x', f)"));
     }
 
     #[test]
