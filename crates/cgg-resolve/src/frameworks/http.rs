@@ -51,6 +51,10 @@ struct Route {
     method: Option<&'static str>,
     segs: Vec<String>,
     target: CallableId,
+    /// The registration: its file and line. One registration naming a
+    /// middleware factory and a handler (`r.Get("/x", mw(), h)`) is one
+    /// route with several targets.
+    registration: (FileId, u32),
     /// For a handler in a test file, the only file whose clients it
     /// serves; in a mock directory, the only directory.
     local_dir: Option<String>,
@@ -258,6 +262,7 @@ fn served_routes(
             method,
             segs,
             target: e.target,
+            registration: (e.file, e.site_line),
             local_dir,
         });
     }
@@ -446,8 +451,7 @@ pub fn edges(
             let here = path_of(f.file);
             let here_dir = here.rsplit_once('/').map_or("", |(d, _)| d);
             let mut best: Option<(bool, usize, usize)> = None;
-            let mut handlers: BTreeSet<CallableId> = BTreeSet::new();
-            let mut methodless = false;
+            let mut matched: Vec<usize> = Vec::new();
             for &i in candidates {
                 let r = &routes[i];
                 if let Some(d) = &r.local_dir
@@ -466,36 +470,49 @@ pub fn edges(
                 };
                 match best {
                     Some(b) if sc < b => {}
-                    Some(b) if sc == b => {
-                        handlers.insert(r.target);
-                        methodless |= r.method.is_none();
-                    }
+                    Some(b) if sc == b => matched.push(i),
                     _ => {
                         best = Some(sc);
-                        handlers.clear();
-                        handlers.insert(r.target);
-                        methodless = r.method.is_none();
+                        matched.clear();
+                        matched.push(i);
                     }
                 }
             }
             let Some((exact, _, _)) = best else { continue };
             // Copies of one route (versioned controllers, a test's own
-            // app): the ones nearest the caller, when nearness tells.
-            if handlers.len() > 1 {
-                let near = |id: &CallableId| {
-                    graph
-                        .callables
-                        .get(id)
-                        .map_or(0, |c| shared_dirs(&here, &path_of(c.file)))
-                };
-                let best_near = handlers.iter().map(near).max().unwrap_or(0);
-                handlers.retain(|id| near(id) == best_near);
+            // app): the ones nearest the caller, when nearness tells. A
+            // registration is as near as its nearest target, so its
+            // middleware is kept with its handler.
+            let mut reg_near: BTreeMap<(FileId, u32), usize> = BTreeMap::new();
+            for &i in &matched {
+                let r = &routes[i];
+                let n = graph
+                    .callables
+                    .get(&r.target)
+                    .map_or(0, |c| shared_dirs(&here, &path_of(c.file)));
+                let slot = reg_near.entry(r.registration).or_default();
+                *slot = (*slot).max(n);
             }
-            // Several handlers of one path are one per method; when a
-            // route states none, which one serves is unknown.
-            if handlers.len() > if exact && !methodless { CAP } else { 1 } {
+            let best_near = reg_near.values().copied().max().unwrap_or(0);
+            matched.retain(|i| reg_near[&routes[*i].registration] == best_near);
+            // What is counted is routes, not their targets: a
+            // registration entering a middleware factory beside its
+            // handler is one route. Several routes of one path are one
+            // per method; when a route states none, which one serves is
+            // unknown.
+            let registrations: BTreeSet<_> = matched
+                .iter()
+                .map(|&i| {
+                    let r = &routes[i];
+                    (r.registration, r.method, &r.segs)
+                })
+                .collect();
+            let methodless = matched.iter().any(|&i| routes[i].method.is_none());
+            if registrations.len() > if exact && !methodless { CAP } else { 1 } {
                 continue;
             }
+            let handlers: BTreeSet<CallableId> =
+                matched.iter().map(|&i| routes[i].target).collect();
             let Some(src) = innermost(f.file, v.site_byte) else {
                 continue;
             };

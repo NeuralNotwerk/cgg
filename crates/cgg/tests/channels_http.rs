@@ -328,6 +328,43 @@ module.exports = { a, b };
     assert!(e.is_empty(), "{e:?}");
 }
 
+/// A suffix match must reach one route, and a route is one
+/// registration however many targets it enters: a middleware factory
+/// beside the handler (`router.get('/x', requireAuth('admin'), h)`)
+/// is entered too, and the client reaches both. Two registrations of
+/// the path still link nothing (`ambiguous_keys_link_nothing`).
+#[test]
+fn a_route_entering_a_middleware_factory_is_one_route() {
+    let server = r#"const express = require('express');
+const router = express.Router();
+function requireAuth(role) {
+  return (req, res, next) => { next(); };
+}
+function getItem(req, res) { res.json({}); }
+router.get('/items/:id', requireAuth('admin'), getItem);
+module.exports = router;
+"#;
+    let client = r#"export function loadItem(id: string) {
+  return fetch(`${BASE}/items/${id}`);
+}
+"#;
+    let e = http_edges(&[("server/app.js", server), ("web/client.ts", client)]);
+    assert!(has(&e, "loadItem", "getItem"), "{e:?}");
+    assert!(has(&e, "loadItem", "requireAuth"), "{e:?}");
+    let other = r#"const express = require('express');
+const r = express.Router();
+function otherItem(req, res) {}
+r.get('/items/:id', otherItem);
+module.exports = r;
+"#;
+    let e = http_edges(&[
+        ("server/app.js", server),
+        ("server/other.js", other),
+        ("web/client.ts", client),
+    ]);
+    assert!(e.is_empty(), "{e:?}");
+}
+
 #[test]
 fn a_client_without_a_matching_server_links_nothing() {
     let e = http_edges(&[("web/api.ts", TS_CLIENT), ("app.py", FLASK)]);
