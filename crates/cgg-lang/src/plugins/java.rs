@@ -362,7 +362,11 @@ impl<'a> JavaWalker<'a> {
             }
             // A class field types its name like a local: `private final
             // Svc svc;` makes `svc.run()` a call of `Svc.run` (issue #18).
-            "local_variable_declaration" | "field_declaration" => {
+            // An interface's fields are `constant_declaration`s, implicitly
+            // `static final`.
+            "local_variable_declaration"
+            | "field_declaration"
+            | "constant_declaration" => {
                 self.record_local_type(node);
                 // `static final Reg R = Reg.register("x", (o, x) -> o.m(x));`
                 // runs when the class loads (an instance field's initializer
@@ -371,7 +375,7 @@ impl<'a> JavaWalker<'a> {
                 // `<instance-init>`, as a `static { … }` block's do. Not an
                 // anonymous class's field, whose initializer runs inside
                 // the method creating it.
-                if node.kind() == "field_declaration"
+                if matches!(node.kind(), "field_declaration" | "constant_declaration")
                     && self.facts.language == "java"
                     && field_initializer_calls(node)
                     && node.parent().is_some_and(|p| {
@@ -384,6 +388,7 @@ impl<'a> JavaWalker<'a> {
                     })
                 {
                     let static_field = has_modifier(node, "static")
+                        || node.kind() == "constant_declaration"
                         || node.parent().is_some_and(|p| p.kind() == "interface_body");
                     self.record_initializer(
                         node,

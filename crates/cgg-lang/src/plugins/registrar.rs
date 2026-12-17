@@ -1577,6 +1577,17 @@ fn collect_value_refs(
     if !is_kind(arg, IDENT_KINDS) {
         return;
     }
+    // C-family `obj->cb` / `menu.find_usage` reads a field (a function
+    // pointer at most), never names a function; only C++'s `this->f`
+    // can name a (static) member function.
+    if kind == "field_expression"
+        && cgg_core::same_family(ctx.language, "c")
+        && arg
+            .child_by_field_name("argument")
+            .is_none_or(|o| o.kind() != "this")
+    {
+        return;
+    }
     // Only C#'s shape (`expression`.`name`) names a member that can be a
     // method group; PHP's (`object`->`name`) is a property read.
     if kind == "member_access_expression"

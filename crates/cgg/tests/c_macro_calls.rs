@@ -298,19 +298,26 @@ void computed(void) { CALL_RESULT(); }
 }
 
 /// C++ reads its own macros the same way; a scope-qualified callee in a
-/// replacement list is not a bare call and binds nothing here.
+/// replacement list binds through its scope, like the call written in
+/// the function, and a scope a parameter supplies binds nothing.
 #[test]
 fn cpp_macro_body_calls() {
     let cpp = r#"namespace ns { int qualified() { return 1; } }
+namespace other { int qualified() { return 3; } }
 static int helper() { return 2; }
 #define BOTH() (helper() + ns::qualified())
 #define DISCARD(x) 0
 #define INNER() helper()
+#define VIA(S) S::qualified()
 int caller() { return BOTH(); }
 int discarded() { return DISCARD(INNER()); }
+int via() { return VIA(other); }
 "#;
     assert_eq!(
         inferred_pairs("main.cpp", cpp),
-        [("caller".to_string(), "helper".to_string())]
+        [
+            ("caller".to_string(), "helper".to_string()),
+            ("caller".to_string(), "ns::qualified".to_string())
+        ]
     );
 }

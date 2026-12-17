@@ -191,6 +191,32 @@ impl<'a> ErlangWalker<'a> {
             }
         }
         if !module_name.is_empty() {
+            // The functions the list names (`g/1`): a bare `g(…)` in this
+            // module is `module_name:g`.
+            let mut names: Vec<String> = Vec::new();
+            let mut stack = vec![node];
+            while let Some(n) = stack.pop() {
+                if n.kind() == "fa" {
+                    if let Some(a) =
+                        n.child_by_field_name("fun").filter(|a| a.kind() == "atom")
+                    {
+                        names.push(self.text(a).to_string());
+                    }
+                    continue;
+                }
+                let mut c = n.walk();
+                stack.extend(n.named_children(&mut c));
+            }
+            if !names.is_empty() {
+                names.sort();
+                names.dedup();
+                self.facts.import_lists.push(cgg_core::ImportList {
+                    path: module_name.clone(),
+                    site_byte: node.start_byte() as u32,
+                    hiding: false,
+                    names,
+                });
+            }
             self.facts.imports.push(ImportRecord {
                 scope: None,
                 kind: "import".to_string(),

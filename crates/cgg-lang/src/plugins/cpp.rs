@@ -1434,7 +1434,7 @@ fn callee_name(n: Node, src: &[u8]) -> String {
 /// the tree's nested `qualified_identifier`s, never the text, so `::`
 /// inside a template argument (`f<std::string>`) stays in place. `None`
 /// when `n` is not a qualified name.
-fn split_qualified(n: Node, src: &[u8]) -> Option<(String, String)> {
+pub(super) fn split_qualified(n: Node, src: &[u8]) -> Option<(String, String)> {
     if n.kind() != "qualified_identifier" {
         return None;
     }

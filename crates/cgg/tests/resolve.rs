@@ -12714,6 +12714,30 @@ class Holder {
         "{edges:?}"
     );
 
+    // An interface's constants are implicitly `static final`: their
+    // initializers run in the interface's `<clinit>`, never in a default
+    // method beside them.
+    let edges = owners_edges(&[(
+        "K.java",
+        "package p;
+class Reg { static Reg register(String n) { return null; } static Reg other() { return null; } }
+interface Keys {
+    Reg A = Reg.register(\"a\");
+    default Reg m() { return Reg.other(); }
+    Reg B = Reg.register(\"b\");
+}
+",
+    )]);
+    assert!(
+        has_edge(&edges, "p.Keys.<clinit>", "p.Reg.register"),
+        "{edges:?}"
+    );
+    assert!(
+        !has_edge(&edges, "p.Keys.<clinit>", "p.Reg.other"),
+        "{edges:?}"
+    );
+    assert!(!has_edge(&edges, "p.Keys.m", "p.Reg.register"), "{edges:?}");
+
     let edges = owners_edges(&[(
         "A.cs",
         "using System;

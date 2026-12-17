@@ -17290,6 +17290,25 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Neo native contracts: the VM reaches a `[ContractMethod]` member
+    // (private ones included) by reflection when a transaction calls it.
+    RuleSpec {
+        id: "neo-native-contract",
+        language: "csharp",
+        kind: TrustKind::Network,
+        detect: &["Neo.SmartContract"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["ContractMethod"],
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "csharp-runtime",
         language: "csharp",

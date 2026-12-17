@@ -398,6 +398,12 @@ impl MemberReach {
         if callers.is_empty() {
             return true;
         }
+        // Scala: a class and its companion object share an owner name
+        // (`Circle::unit`), but neither body sees the other's members
+        // unqualified; only an import (`import Circle._`) brings them in.
+        if facts.language == "scala" && scala_companion_apart(facts, d, site) {
+            return false;
+        }
         let d_qn = if facts.language == "cpp" {
             without_anonymous(&d.qualified_name)
         } else {
@@ -548,6 +554,39 @@ impl MemberReach {
         };
         self.import_segments.contains(&key)
     }
+}
+
+/// Whether `d` is a member of a Scala class, trait or object whose
+/// companion (the same name, the other kind) holds `site`, with no import
+/// of the type's members in the file.
+fn scala_companion_apart(facts: &FileFacts, d: &DefRecord, site: u32) -> bool {
+    let innermost = |b: u32| {
+        facts
+            .type_spans
+            .iter()
+            .filter(|t| {
+                !t.name.is_empty()
+                    && matches!(t.kind.as_str(), "class" | "trait" | "object" | "enum")
+                    && t.start_byte <= b
+                    && b < t.end_byte
+            })
+            .min_by_key(|t| t.end_byte - t.start_byte)
+    };
+    let (Some(def_ty), Some(site_ty)) = (innermost(d.start_byte), innermost(site)) else {
+        return false;
+    };
+    if def_ty.name != site_ty.name
+        || def_ty.start_byte == site_ty.start_byte
+        || (def_ty.kind == "object") == (site_ty.kind == "object")
+    {
+        return false;
+    }
+    let last = def_ty.name.rsplit('.').next().unwrap_or(&def_ty.name);
+    !facts
+        .imports
+        .iter()
+        .filter(|i| i.visible_at(site))
+        .any(|i| i.path.split(['.', ' ', '{', '}', ',']).any(|s| s == last))
 }
 
 /// How a file's definitions nest, computed once per file: each
@@ -1931,6 +1970,27 @@ pub fn link_file_with_cap(
         // new external or stdlib site.
         if macro_body && candidates.len() != 1 {
             continue;
+        }
+        // A C-family macro redefined in the file (`#undef PICK` then
+        // `#define PICK() …` again): the invocation expands the
+        // definition in effect at it, the last one written before it.
+        // Only unconditional definitions: ones in preprocessor branches
+        // are configuration alternatives, bound below.
+        if candidates.len() > 1
+            && cgg_core::same_family(&facts.language, "c")
+            && rref.receiver_hint.is_empty()
+            && candidates.iter().all(|(_, d)| {
+                d.preproc_branches.is_empty() && d.attributes.iter().any(|a| a == "macro")
+            })
+            && let Some(pos) = candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, d))| d.start_byte < rref.site_byte)
+                .max_by_key(|(_, (_, d))| d.start_byte)
+                .map(|(k, _)| k)
+        {
+            let keep = candidates[pos];
+            candidates = vec![keep];
         }
         match candidates.as_slice() {
             [] => {

@@ -82,6 +82,9 @@ struct ScalaType<'a> {
     package: &'a str,
     kind: &'a str,
     bases: &'a [String],
+    /// The types a self-type annotation names (`this: Logging =>`):
+    /// their members are the body's own, as a base's are.
+    self_types: &'a [String],
     span: (u32, u32),
 }
 
@@ -805,6 +808,7 @@ impl<'a> LibIndex<'a> {
                     package: t.package.as_str(),
                     kind: t.kind.as_str(),
                     bases: &t.bases,
+                    self_types: &t.self_types,
                     span: (t.start_byte, t.end_byte),
                 });
                 self.scala_file_types.entry(f.file).or_default().push(i);
@@ -1053,6 +1057,62 @@ impl<'a> LibIndex<'a> {
         (!known).then(|| Scoped::External(target.clone()))
     }
 
+    /// Scala: whether the innermost named type around `site` in `file`
+    /// and the one around `def_start` in `def_file` are a class (or
+    /// trait) and its companion object: the same path, one an object and
+    /// the other not. Neither sees the other's members unqualified, unless
+    /// `file` imports them (`import Circle._`, `import Circle.unit`).
+    pub(crate) fn scala_companion_apart(
+        &self,
+        file: FileId,
+        site: u32,
+        def_file: FileId,
+        def_start: u32,
+    ) -> bool {
+        let innermost = |f: FileId, b: u32| {
+            self.scala_file_types.get(&f).and_then(|ix| {
+                ix.iter()
+                    .map(|&i| &self.scala_types[i])
+                    .filter(|t| {
+                        !t.path.is_empty()
+                            && matches!(t.kind, "class" | "trait" | "object" | "enum")
+                            && t.span.0 <= b
+                            && b < t.span.1
+                    })
+                    .min_by_key(|t| t.span.1 - t.span.0)
+            })
+        };
+        let (Some(a), Some(b)) = (innermost(file, site), innermost(def_file, def_start))
+        else {
+            return false;
+        };
+        if a.path != b.path
+            || a.package != b.package
+            || (a.file == b.file && a.span == b.span)
+            || (a.kind == "object") == (b.kind == "object")
+        {
+            return false;
+        }
+        let last = a.path.rsplit('.').next().unwrap_or(a.path);
+        // `object R extends R` (a companion inheriting its trait): the
+        // trait's members are the object's own.
+        let extends_other = |t: &ScalaType<'_>| {
+            t.bases.iter().any(|base| {
+                let base = base.split('[').next().unwrap_or(base).trim();
+                base.rsplit('.').next() == Some(last)
+            })
+        };
+        if extends_other(a) || extends_other(b) {
+            return false;
+        }
+        let imported = self.scala_imports.get(&file).is_some_and(|im| {
+            let im = im.at(site);
+            let names = |p: &str| p.split('.').any(|s| s == last);
+            im.wild.iter().any(|w| names(w)) || im.exact.values().any(|v| names(v))
+        });
+        !imported
+    }
+
     /// Scala: the files declaring a type of fully qualified name `fqn`,
     /// `None` when the tree declares none.
     pub(crate) fn scala_type_files(&self, fqn: &str) -> Option<Vec<FileId>> {
@@ -1192,7 +1252,8 @@ impl<'a> LibIndex<'a> {
                     guessed |= g;
                     continue;
                 }
-                for b in self.scala_types[u].bases {
+                let ty = &self.scala_types[u];
+                for b in ty.bases.iter().chain(ty.self_types) {
                     if let Some((ts, by_name)) = self.scala_base(u, b) {
                         next.extend(ts.into_iter().map(|x| (x, g || by_name)));
                     }
@@ -1842,7 +1903,16 @@ impl<'a> LibIndex<'a> {
     pub(crate) fn resolve_zig(&self, file: FileId, r: &RefRecord) -> Option<Scoped> {
         let rh = r.receiver_hint.trim();
         if rh.is_empty() {
-            return None;
+            // A bare call of a file-level alias (`const f =
+            // @import("x.zig").f;`, `const f = mod.path.f;`): the one
+            // declaration the alias names, never a same-named function of
+            // another file.
+            return match self.zig_bind(file, &r.name, Some(r.site_byte))? {
+                ZigBind::Import(_) => None,
+                ZigBind::Alias(_) | ZigBind::ImportMember(..) => {
+                    self.zig_follow(file, r.name.clone())
+                }
+            };
         }
         if let Some(open) = rh.find('(') {
             return self.zig_generic_call(
@@ -1866,12 +1936,18 @@ impl<'a> LibIndex<'a> {
             // call is that container's member.
             return self.zig_member_call(file, &segs, &r.name, Some(r.site_byte), 0);
         };
-        let mut g = match g {
+        let g = match g {
             Target::File(g) => g,
             Target::External(m) => return Some(Scoped::External(m)),
             Target::Unknown => return None,
         };
-        let mut name = r.name.clone();
+        self.zig_follow(g, r.name.clone())
+    }
+
+    /// `name` in Zig file `g`: its one top-level declaration there, or,
+    /// when `g` binds `name` to an alias or an imported member, what that
+    /// names, followed.
+    fn zig_follow(&self, mut g: FileId, mut name: String) -> Option<Scoped> {
         // The name may itself be a re-export of the file reached:
         // `pub const checksum = @import("vsr/checksum.zig").checksum;`.
         for _ in 0..MAX_DEPTH {

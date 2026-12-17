@@ -2895,7 +2895,7 @@ pub fn resolve(
                             imp.alias.as_str()
                         };
                         if !alias.is_empty() {
-                            module_aliases.insert(alias.to_string(), path.to_string());
+                            insert_haskell_alias(&mut module_aliases, alias, path);
                         }
                     }
                     "import" => {
@@ -3031,14 +3031,43 @@ pub fn resolve(
                                     path
                                 };
                                 unqualified_prefixes.push(path.to_string());
-                                if let Some(last) = path.rsplit('.').next() {
+                                // A Haskell module imported without `as` is
+                                // named only by its full name (`A.B.f`), so
+                                // its last segment is no alias: it would
+                                // compete with a real `as B` of another
+                                // module.
+                                if lang != "haskell"
+                                    && let Some(last) = path.rsplit('.').next()
+                                {
                                     module_aliases
                                         .insert(last.to_string(), path.to_string());
                                 }
+                                // Erlang `-import(m, [f/1])`: a bare `f(…)`
+                                // is `m:f`.
+                                if lang == "erlang" {
+                                    for list in facts.import_lists.iter().filter(|l| {
+                                        l.site_byte == imp.site_byte && l.path == path
+                                    }) {
+                                        for name in &list.names {
+                                            direct_imports
+                                                .entry(name.clone())
+                                                .or_default()
+                                                .push(format!("{path}:{name}"));
+                                        }
+                                    }
+                                }
                                 // Haskell `import Data.Map as M`: `M.f` too.
+                                // Several imports may share one alias
+                                // (`import qualified B as U`, `import
+                                // qualified C as U`): the first keeps the
+                                // plain key, the others numbered keys
+                                // ([`HASKELL_ALIAS_SEP`]).
                                 if lang == "haskell" && !imp.alias.is_empty() {
-                                    module_aliases
-                                        .insert(imp.alias.clone(), path.to_string());
+                                    insert_haskell_alias(
+                                        &mut module_aliases,
+                                        imp.alias.trim(),
+                                        path,
+                                    );
                                 }
                             }
                             _ => {
@@ -3816,6 +3845,43 @@ pub fn resolve(
                     }),
                     None => resolved,
                 };
+                // Scala: a bare call never reaches a member of the
+                // calling class's companion object (or, from the object,
+                // the class's), whatever path found it by owner name.
+                let resolved = if lang == "scala" && r.receiver_hint.is_empty() {
+                    resolved.and_then(|cids| {
+                        let kept: Vec<CallableId> = cids
+                            .into_iter()
+                            .filter(|c| {
+                                graph.callables.get(c).is_none_or(|n| {
+                                    !libix.scala_companion_apart(
+                                        facts.file,
+                                        r.site_byte,
+                                        n.file,
+                                        n.start_byte,
+                                    )
+                                })
+                            })
+                            .collect();
+                        if kept.is_empty() {
+                            module_certain = false;
+                            None
+                        } else {
+                            Some(kept)
+                        }
+                    })
+                } else {
+                    resolved
+                };
+                // Nix: `import ./helpers.nix` is that file and `import
+                // ./helpers` the directory's `default.nix`; a call through
+                // the binding is never the same-named attribute of the
+                // other, which matches the module name as well.
+                let resolved = if lang == "nix" && !r.receiver_hint.is_empty() {
+                    resolved.map(|cids| nix_import_targets_only(graph, facts, cids))
+                } else {
+                    resolved
+                };
                 let resolved = if r.receiver_hint.is_empty()
                     && matches!(
                         lang.as_str(),
@@ -4484,10 +4550,27 @@ pub fn resolve(
                             .push((src, r.site_byte, r.name.clone(), cands));
                     }
                     for cid in cids {
-                        // Skip self-edges that coincide with intra-file's
-                        // ones (they'd be duplicates with the same resolver).
+                        // A self-edge intra-file did not emit is a
+                        // recursive call it could not see (`parent.m()`
+                        // inside `m`, `parent` a subclass inheriting it):
+                        // kept when certain, never a by-name guess, and
+                        // never when the caller's own parameter list cannot
+                        // take the call's arguments (`m(23)` inside `m()`
+                        // calls an inherited overload).
                         if let Some(src) = enclosing {
-                            if src == cid {
+                            if src == cid
+                                && (confidence != Confidence::High
+                                    || r.arity.is_some_and(|n| {
+                                        graph.callables.get(&cid).is_none_or(|node| {
+                                            let sig = signatures
+                                                .get(&cid)
+                                                .copied()
+                                                .unwrap_or(node.signature_hint.as_str());
+                                            crate::type_hints::accepts_arity(sig, n)
+                                                != Some(true)
+                                        })
+                                    }))
+                            {
                                 continue;
                             }
                             // Avoid duplicating intra-file-emitted edges.
@@ -5375,6 +5458,44 @@ fn is_platform_header(path: &str) -> bool {
 }
 
 /// Whether a path has a `.` or `..` segment (`./x.h`, `../x.h`, `a/../b`).
+/// Nix: of `cids`, those in a file one of `facts`' path imports names
+/// exactly (`./x.nix` the file, `./x` the file or `./x/default.nix`),
+/// when there are any; otherwise `cids` as they were.
+fn nix_import_targets_only(
+    graph: &Graph,
+    facts: &FileFacts,
+    cids: Vec<CallableId>,
+) -> Vec<CallableId> {
+    let dir = facts.path.parent().unwrap_or(std::path::Path::new(""));
+    let mut targets: Vec<std::path::PathBuf> = Vec::new();
+    for imp in facts.imports.iter().filter(|i| i.kind == "import") {
+        let p = imp.path.trim();
+        if !(p.starts_with("./") || p.starts_with("../")) {
+            continue;
+        }
+        let base = normalize_lexically(&dir.join(p));
+        if !p.ends_with(".nix") {
+            targets.push(base.join("default.nix"));
+        }
+        targets.push(base);
+    }
+    if targets.is_empty() {
+        return cids;
+    }
+    let in_target = |c: &CallableId| {
+        graph
+            .callables
+            .get(c)
+            .and_then(|n| graph.files.get(&n.file))
+            .is_some_and(|f| targets.contains(&f.path))
+    };
+    if cids.iter().any(in_target) {
+        cids.into_iter().filter(in_target).collect()
+    } else {
+        cids
+    }
+}
+
 fn has_dot_segment(path: &str) -> bool {
     path.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
 }
@@ -7342,6 +7463,9 @@ fn bare_call_reaches(
             };
             caller_qn.and_then(module).as_deref() == Some(target.as_str())
                 || unqualified_prefixes.contains(&target)
+                // Written in a `quote`: it runs in the module the macro
+                // expands into, which the defining module cannot tell.
+                || r.loose_self
         }
         "java" | "csharp" | "scala" | "apex" | "swift" | "solidity" | "ql" => {
             // Scala records every `def` as a function; a member is one
@@ -8894,6 +9018,36 @@ fn perl_package(qn: &str) -> &str {
     }
 }
 
+/// Separates a Haskell alias from the number of a further module imported
+/// under it in a file's module-alias map (`U\u{1f}1`): no written name
+/// holds it, so no other reader of the map ever matches such a key.
+const HASKELL_ALIAS_SEP: char = '\u{1f}';
+
+/// Record Haskell's `import … as alias` of `path`. Several imports may
+/// share one alias (`import qualified B as U`, `import qualified C as
+/// U`): the first keeps the plain key, the others numbered keys.
+fn insert_haskell_alias(aliases: &mut HashMap<String, String>, alias: &str, path: &str) {
+    match aliases.get(alias) {
+        None => {
+            aliases.insert(alias.to_string(), path.to_string());
+        }
+        Some(m) if m == path => {}
+        Some(_) => {
+            for n in 1.. {
+                let key = format!("{alias}{HASKELL_ALIAS_SEP}{n}");
+                match aliases.get(&key) {
+                    Some(m) if m == path => return,
+                    Some(_) => {}
+                    None => {
+                        aliases.insert(key, path.to_string());
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn try_resolve_ref(
     graph: &Graph,
     caller_file: FileId,
@@ -9620,16 +9774,47 @@ fn try_resolve_ref(
     // does not declare the name, binds nothing.
     if lang == "haskell" && !r.receiver_hint.is_empty() {
         let rh = r.receiver_hint.as_str();
-        let module = module_aliases.get(rh).map(String::as_str).or_else(|| {
-            unqualified_prefixes
-                .iter()
-                .chain(module_aliases.values())
-                .find(|m| m.as_str() == rh)
-                .map(String::as_str)
-        })?;
-        let cid = by_qn.get(&(lang.to_string(), format!("{module}.{}", r.name)))?;
-        *module_certain = true;
-        return Some(vec![*cid]);
+        // Every module imported under the alias (`import qualified B as
+        // U` and `import qualified C as U` both answer `U.f`).
+        let mut modules: Vec<&str> = module_aliases
+            .get(rh)
+            .map(String::as_str)
+            .into_iter()
+            .chain(
+                (1..)
+                    .map_while(|n| {
+                        module_aliases.get(&format!("{rh}{HASKELL_ALIAS_SEP}{n}"))
+                    })
+                    .map(String::as_str),
+            )
+            .collect();
+        if modules.is_empty() {
+            modules.extend(
+                unqualified_prefixes
+                    .iter()
+                    .chain(module_aliases.values())
+                    .find(|m| m.as_str() == rh)
+                    .map(String::as_str),
+            );
+        }
+        let mut found: Vec<CallableId> = modules
+            .iter()
+            .filter_map(|m| by_qn.get(&(lang.to_string(), format!("{m}.{}", r.name))))
+            .copied()
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        // Several modules under one alias declaring the name: a class
+        // method and an instance body (both recorded as functions), or a
+        // name GHC would call ambiguous. Each is a candidate, none certain.
+        match found.len() {
+            0 => return None,
+            1 => {
+                *module_certain = true;
+                return Some(found);
+            }
+            _ => return Some(found),
+        }
     }
     // WS34: F# `Mod.f` through the module path the file can see.
     if lang == "fsharp"
@@ -10321,10 +10506,14 @@ fn try_resolve_ref(
         // Step 1d: global by-simple fallback. Last resort — only when
         // the file has at least one import and the simple name is
         // unique-ish (≤3 candidates). Skip stdlib-ish names.
+        // A CMake function is global once defined, whichever file
+        // defined it: a subdirectory's `CMakeLists.txt` calls the helpers
+        // its parent `include()`d without an import of its own.
         let has_imports = file_has_scoped
             || !direct_imports.is_empty()
             || !module_aliases.is_empty()
-            || !unqualified_prefixes.is_empty();
+            || !unqualified_prefixes.is_empty()
+            || lang == "cmake";
         if has_imports && !r.paren_less {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));

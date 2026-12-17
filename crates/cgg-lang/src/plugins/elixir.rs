@@ -86,7 +86,41 @@ impl LanguagePlugin for ElixirPlugin {
             module_bases: Vec::new(),
         };
         w.walk(tree.root_node());
+        mark_quoted_calls(&mut facts, tree.root_node(), source);
         facts
+    }
+}
+
+/// A bare call written inside a `quote` runs in whichever module the
+/// macro's expansion lands in, not the module defining the macro: mark it
+/// `loose_self`, so the module scoping keeps another module's function as
+/// a guess rather than refusing it.
+fn mark_quoted_calls(facts: &mut FileFacts, root: Node, source: &[u8]) {
+    let mut spans: Vec<(u32, u32)> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        if n.kind() == "call"
+            && n.child_by_field_name("target").is_some_and(|t| {
+                t.kind() == "identifier" && t.utf8_text(source) == Ok("quote")
+            })
+        {
+            spans.push((n.start_byte() as u32, n.end_byte() as u32));
+            continue;
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+    if spans.is_empty() {
+        return;
+    }
+    for r in facts.references.iter_mut() {
+        if r.receiver_hint.is_empty()
+            && spans
+                .iter()
+                .any(|&(s, e)| s <= r.site_byte && r.site_byte < e)
+        {
+            r.loose_self = true;
+        }
     }
 }
 
