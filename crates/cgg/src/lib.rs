@@ -1555,8 +1555,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             std::mem::take(&mut intra_top_level),
             cf_out.top_level,
         );
-        let bound =
-            cgg_resolve::factories::bound_factories(&graph, &all_facts, &top_level);
+        let bound = {
+            let _s = cgg_core::profile::span("factories::bound");
+            cgg_resolve::factories::bound_factories(&graph, &all_facts, &top_level)
+        };
         let returning = factories_returning_functions(&graph, &pool, &bound);
         cgg_resolve::factories::factory_targets(&bound, &returning)
     };
@@ -3996,7 +3998,11 @@ fn factories_returning_functions(
         if pending.is_empty() {
             break;
         }
-        read_factory_bodies(graph, pool, &pending, &mut read);
+        {
+            let _s = cgg_core::profile::span("factories::read-bodies");
+            read_factory_bodies(graph, pool, &pending, &mut read);
+        }
+        let _s = cgg_core::profile::span("factories::delegates");
         // The calls those bodies return, bound as the resolvers bound
         // them: one direct `high` edge from the factory at the call to a
         // callable of the name written.
@@ -4164,6 +4170,8 @@ fn read_factory_bodies(
     // they are sorted anyway, so the work split is the same every run.
     let mut by_file: Vec<(FileId, Vec<CallableId>)> = by_file.into_iter().collect();
     by_file.sort_unstable_by_key(|(file, _)| *file);
+    cgg_core::profile::count("factories::files-read", by_file.len() as u64);
+    cgg_core::profile::count("factories::bodies-read", ids.len() as u64);
     let bodies: Vec<Bodies> = by_file
         .par_iter()
         .map(|(file, ids)| {
