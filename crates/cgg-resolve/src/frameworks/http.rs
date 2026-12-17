@@ -58,6 +58,15 @@ struct Route {
     /// For a handler in a test file, the only file whose clients it
     /// serves; in a mock directory, the only directory.
     local_dir: Option<String>,
+    /// For a test server whose file also registers a route at a computed
+    /// path: the lines of the outermost callable holding the
+    /// registration, the only place whose clients it serves (a helper
+    /// elsewhere in the file may be calling the computed route).
+    local_lines: Option<(u32, u32)>,
+    /// For a test server registered inside a test function: that
+    /// function's lines. A client there prefers the routes its own test
+    /// registers.
+    own_lines: Option<(u32, u32)>,
 }
 
 /// Where a route registered in `path` is reachable from: the file itself
@@ -349,6 +358,7 @@ fn served_routes(
         })
         .map(|e| e.file)
         .collect();
+    let mut outer_spans: BTreeMap<FileId, Vec<(u32, u32)>> = BTreeMap::new();
     let mut out = Vec::new();
     for e in entries {
         if e.kind != TrustKind::Network || channel_rules.contains(e.framework.as_str()) {
@@ -516,9 +526,29 @@ fn served_routes(
         let local_dir = files
             .get(&e.file)
             .and_then(|(path, below_root, lang)| test_dir(path, below_root, lang));
-        if local_dir.is_some() && computed.contains(&e.file) {
+        let own_lines = if local_dir.is_some() {
+            outer_spans
+                .entry(e.file)
+                .or_insert_with(|| {
+                    graph
+                        .callables
+                        .values()
+                        .filter(|c| c.file == e.file && !c.synthetic)
+                        .map(|c| (c.start_line, c.end_line))
+                        .collect()
+                })
+                .iter()
+                .filter(|(a, b)| *a <= e.site_line && e.site_line <= *b)
+                .max_by_key(|(a, b)| (b - a, std::cmp::Reverse(*a)))
+                .copied()
+        } else {
+            None
+        };
+        let strict = local_dir.is_some() && computed.contains(&e.file);
+        if strict && own_lines.is_none() {
             continue;
         }
+        let local_lines = own_lines.filter(|_| strict);
         for full in fulls {
             let Some(segs) = server_segments(&full) else {
                 continue;
@@ -529,6 +559,8 @@ fn served_routes(
                 target: e.target,
                 registration: (e.file, e.site_line),
                 local_dir: local_dir.clone(),
+                local_lines,
+                own_lines,
             });
         }
     }
@@ -709,6 +741,11 @@ pub fn edges(
                 {
                     continue;
                 }
+                if let Some((a, b)) = r.local_lines
+                    && (f.file != r.registration.0 || v.site_line < a || v.site_line > b)
+                {
+                    continue;
+                }
                 if let (Some(a), Some(b)) = (method, r.method)
                     && a != b
                 {
@@ -728,6 +765,16 @@ pub fn edges(
                 }
             }
             let Some((exact, _, _)) = best else { continue };
+            // A test's own routes, when it registers some that match.
+            let own = |i: &usize| {
+                let r = &routes[*i];
+                r.registration.0 == f.file
+                    && r.own_lines
+                        .is_some_and(|(a, b)| a <= v.site_line && v.site_line <= b)
+            };
+            if matched.iter().any(own) {
+                matched.retain(own);
+            }
             // Copies of one route (versioned controllers, a test's own
             // app): the ones nearest the caller, when nearness tells. A
             // registration is as near as its nearest target, so its

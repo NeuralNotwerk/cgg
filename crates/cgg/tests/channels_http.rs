@@ -688,7 +688,8 @@ static IResult GetTodo(int id) => Results.Ok();
 
 /// A test file registering a route at a computed path
 /// (`app.add_api_route(path, boom)`) serves something the linker cannot
-/// read; its literal routes answer no client there by guess.
+/// read: its literal routes answer only clients in the test that
+/// registers them, never a helper elsewhere that may call the computed one.
 #[test]
 fn a_test_server_with_a_computed_route_answers_nothing_by_guess() {
     let tests = r#"from fastapi import FastAPI
@@ -716,7 +717,8 @@ def test_literal():
     TestClient(app).get("/boom")
 "#;
     let e = http_edges(&[("tests/test_handlers.py", tests)]);
-    assert!(e.is_empty(), "{e:?}");
+    assert!(!has(&e, "_get", "boom"), "{e:?}");
+    assert!(has(&e, "test_literal", "test_literal.boom"), "{e:?}");
 }
 
 /// A router built with its own prefix (`APIRouter(prefix="/api/models")`)
@@ -927,4 +929,33 @@ def fetch_admin(base, uid):
     assert!(!has(&e, "fetch_scim", "get_admin_user"), "{e:?}");
     assert!(has(&e, "fetch_admin", "get_admin_user"), "{e:?}");
     assert!(!has(&e, "fetch_admin", "get_scim_user"), "{e:?}");
+}
+
+/// Two tests of one file each register `/more` on their own app: a
+/// client in either reaches its own test's handler.
+#[test]
+fn a_tests_client_prefers_the_routes_its_own_test_registers() {
+    let tests = r#"import flask
+
+def test_dispatching(app, client):
+    @app.route("/more", methods=["GET", "POST"])
+    def more():
+        return "x"
+
+    client.post("/more")
+
+def test_mapping(app, client):
+    def more():
+        return "y"
+
+    app.add_url_rule("/more", "more", more)
+    client.get("/more")
+"#;
+    let e = http_edges(&[("tests/test_basic.py", tests)]);
+    assert!(
+        has(&e, "test_dispatching", "test_dispatching.more"),
+        "{e:?}"
+    );
+    assert!(has(&e, "test_mapping", "test_mapping.more"), "{e:?}");
+    assert!(!has(&e, "test_dispatching", "test_mapping.more"), "{e:?}");
 }
