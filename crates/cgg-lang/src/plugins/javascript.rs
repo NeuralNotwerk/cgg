@@ -2245,6 +2245,7 @@ impl<'a> JsWalker<'a> {
                 macro_call: false,
                 invocant: false,
                 implicit_receiver: false,
+                loose_self: false,
                 not_def: None,
                 arity: None,
                 value_ref: false,

@@ -712,6 +712,7 @@ impl<'a> ElixirWalker<'a> {
             macro_call: false,
             invocant: false,
             implicit_receiver: false,
+            loose_self: false,
             not_def: None,
             name,
             receiver_hint: hint.to_string(),
