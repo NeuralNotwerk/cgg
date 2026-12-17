@@ -465,3 +465,75 @@ fn a_mixin_with_a_value_base_keeps_its_self_calls_as_guesses() {
         "{es:?}"
     );
 }
+
+/// `self.m()` from the base's own `n` may run a subclass's override: the
+/// edge to `B.m` is a guess whether the override sits in the base's file
+/// or another one. A sibling class that does not override keeps `high`.
+#[test]
+fn a_self_call_overridden_below_the_caller_is_not_certain() {
+    let base = "class B:\n    def m(self):\n        return 1\n\n    def n(self):\n        return self.m()\n";
+    let sub = "\n\nclass C(B):\n    def m(self):\n        return 2\n";
+    let same = edges(&[("b.py", &format!("{base}{sub}"))]);
+    assert_eq!(
+        conf(&same, "b.B.n", "b.B.m").as_deref(),
+        Some("medium"),
+        "{same:?}"
+    );
+    let split = edges(&[
+        ("b.py", base),
+        ("c.py", &format!("from b import B{sub}")),
+        (
+            "d.py",
+            "from b import B\n\n\nclass D(B):\n    def k(self):\n        return self.m()\n",
+        ),
+    ]);
+    assert_eq!(
+        conf(&split, "b.B.n", "b.B.m").as_deref(),
+        Some("medium"),
+        "{split:?}"
+    );
+    // D overrides nothing and nothing derives from D: certain.
+    assert_eq!(
+        conf(&split, "d.D.k", "b.B.m").as_deref(),
+        Some("high"),
+        "{split:?}"
+    );
+}
+
+/// Without any override the same call stays certain.
+#[test]
+fn a_self_call_with_no_override_below_stays_certain() {
+    let es = edges(&[(
+        "b.py",
+        "class B:\n    def m(self):\n        return 1\n\n    def n(self):\n        return self.m()\n\n\nclass C(B):\n    def k(self):\n        return 2\n",
+    )]);
+    assert_eq!(
+        conf(&es, "b.B.n", "b.B.m").as_deref(),
+        Some("high"),
+        "{es:?}"
+    );
+}
+
+/// Java `this.m()` overridden in a subclass is a guess; a `private`
+/// member is not dispatched, so a same-named subclass method leaves it
+/// certain.
+#[test]
+fn java_this_call_overridden_below_is_not_certain_unless_private() {
+    let es = edges(&[(
+        "B.java",
+        "class B {\n    void m() {}\n    private void p() {}\n    void n() { this.m(); this.p(); }\n}\nclass C extends B {\n    void m() {}\n    void p() {}\n}\n",
+    )]);
+    assert_eq!(conf(&es, "B.n", "B.m").as_deref(), Some("medium"), "{es:?}");
+    assert_eq!(conf(&es, "B.n", "B.p").as_deref(), Some("high"), "{es:?}");
+}
+
+/// An inherited member two ancestors declare is no single declaration.
+#[test]
+fn an_inherited_self_call_declared_by_two_ancestors_is_not_certain() {
+    let es = edges(&[(
+        "b.py",
+        "class A:\n    def m(self):\n        return 0\n\n\nclass B(A):\n    def m(self):\n        return 1\n\n\nclass C(B):\n    def n(self):\n        return self.m()\n",
+    )]);
+    let c = conf(&es, "b.C.n", "b.B.m");
+    assert!(c.as_deref() != Some("high"), "{es:?}");
+}

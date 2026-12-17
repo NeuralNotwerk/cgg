@@ -419,6 +419,12 @@ pub struct CrossFileOutput {
     /// bound them to (`crate::factories`): with no caller there is no
     /// edge to carry the binding.
     pub top_level: Vec<crate::factories::TopLevelBinding>,
+    /// `high` edges an earlier pass (`intra_file`) drew for a `self`/`this`
+    /// call that are not certain once every file's classes are known: a
+    /// class derived from the caller's overrides the member, or several
+    /// ancestors declare it ([`self_call_doubts`]). The driver lowers
+    /// them to `medium` (`guessed-type`).
+    pub demoted: Vec<(CallableId, CallableId, u32)>,
 }
 
 /// What a language calls the method a constructor call lands on.
@@ -472,9 +478,17 @@ fn push_bare_base(slot: &mut Vec<String>, b: &str) {
 fn derived_index(
     bases_by_owner: &HashMap<(String, String), Vec<String>>,
 ) -> HashMap<(String, String), Vec<String>> {
+    derived_index_for(bases_by_owner, |lang| matches!(lang, "java" | "csharp"))
+}
+
+/// [`derived_index`] over the languages `keep` admits.
+fn derived_index_for(
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    keep: impl Fn(&str) -> bool,
+) -> HashMap<(String, String), Vec<String>> {
     let mut out: HashMap<(String, String), Vec<String>> = HashMap::new();
     for ((lang, owner), bases) in bases_by_owner {
-        if !matches!(lang.as_str(), "java" | "csharp") {
+        if !keep(lang.as_str()) {
             continue;
         }
         for b in bases {
@@ -4288,12 +4302,118 @@ pub fn resolve(
         }
     }
 
+    // A `self.m()`/`this.m()` edge is certain only when no class derived
+    // from the caller's overrides `m` and, for an inherited member,
+    // exactly one ancestor declares it: `self` may be an instance of any
+    // subclass, so the call can dispatch to an override at run time.
+    {
+        // Every language with a `self`/`this` receiver, not only the
+        // Java/C# classes `derived_by_base` keeps for bare calls.
+        let derived_by_any_base = derived_index_for(&bases_by_owner, |lang| {
+            crate::intra_file::self_receiver_reaches_bases(lang, "self")
+                || crate::intra_file::self_receiver_reaches_bases(lang, "this")
+        });
+        let doubts = self_call_doubts(
+            graph,
+            facts,
+            graph.edges.iter().chain(out.edges.iter()),
+            &by_owner_method,
+            &bases_by_owner,
+            &derived_by_any_base,
+        );
+        for e in out.edges.iter_mut() {
+            if doubts.contains(&(e.src, e.dst, e.site_byte)) {
+                e.confidence = Confidence::Medium;
+                e.uncertain = Some(cgg_core::graph::Uncertainty::GuessedType);
+            }
+        }
+        let mut demoted: Vec<(CallableId, CallableId, u32)> = graph
+            .edges
+            .iter()
+            .map(|e| (e.src, e.dst, e.site_byte))
+            .filter(|k| doubts.contains(k))
+            .collect();
+        demoted.sort();
+        demoted.dedup();
+        out.demoted = demoted;
+    }
+
     // C++ virtual and member-pointer fan-out is `Via::Dynamic`, and every
     // dynamic edge is opt-in: `--dynamic-dispatch` (which `--dead-code`
     // turns on) never changes the default graph.
     if dynamic_dispatch {
         let extra = cpp_virtual_dispatch(graph, facts, &out.edges, &by_owner_method);
         out.edges.extend(extra);
+    }
+    out
+}
+
+/// The `high` direct edges among `edges` at a `self`/`this` call site
+/// ([`crate::intra_file::self_receiver_reaches_bases`]) that dispatch can
+/// take elsewhere: a class derived from the caller's class overrides the
+/// member, or the member is inherited and more than one ancestor of the
+/// caller's class declares it.
+fn self_call_doubts<'e>(
+    graph: &Graph,
+    facts: &[FileFacts],
+    edges: impl Iterator<Item = &'e CallEdge>,
+    by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+    bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    derived_by_base: &HashMap<(String, String), Vec<String>>,
+) -> std::collections::HashSet<(CallableId, CallableId, u32)> {
+    let mut sites: std::collections::HashSet<(FileId, u32, &str)> =
+        std::collections::HashSet::new();
+    for f in facts {
+        for r in &f.references {
+            if crate::intra_file::self_receiver_reaches_bases(
+                &f.language,
+                &r.receiver_hint,
+            ) {
+                sites.insert((f.file, r.site_byte, r.name.as_str()));
+            }
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    if sites.is_empty() {
+        return out;
+    }
+    for e in edges {
+        if e.confidence != Confidence::High || !matches!(e.via, Via::Direct) {
+            continue;
+        }
+        let (Some(src), Some(dst)) =
+            (graph.callables.get(&e.src), graph.callables.get(&e.dst))
+        else {
+            continue;
+        };
+        let name = dst.simple_name.as_str();
+        if !sites.contains(&(src.file, e.site_byte, name)) {
+            continue;
+        }
+        let lang = src.language.as_str();
+        let Some(own) = owner_from_qn(&src.qualified_name) else {
+            continue;
+        };
+        // A private or static member is not dispatched: a subclass's
+        // same-named member hides it rather than overriding it.
+        let sig = dst.signature_hint.as_str();
+        if sig
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .take_while(|w| *w != dst.simple_name)
+            .any(|w| w == "private" || w == "static")
+        {
+            continue;
+        }
+        let overridden =
+            overrides_below(lang, &[own], name, by_owner_method, derived_by_base)
+                .iter()
+                .any(|c| *c != e.dst);
+        let inherited = owner_from_qn(&dst.qualified_name) != Some(own);
+        let ambiguous = inherited
+            && !one_declaring_ancestor(lang, own, name, by_owner_method, bases_by_owner);
+        if overridden || ambiguous {
+            out.insert((e.src, e.dst, e.site_byte));
+        }
     }
     out
 }
