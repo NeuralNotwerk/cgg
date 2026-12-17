@@ -546,6 +546,7 @@ fn scala_companion_apart(facts: &FileFacts, d: &DefRecord, site: u32) -> bool {
     !facts
         .imports
         .iter()
+        .filter(|i| i.visible_at(site))
         .any(|i| i.path.split(['.', ' ', '{', '}', ',']).any(|s| s == last))
 }
 

@@ -425,15 +425,21 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
                 )
             };
             let start = refs.len();
-            for (name, outer) in calls {
-                if is_macro(name.as_str())
+            for (name, scope, outer) in calls {
+                if (scope.is_empty() && is_macro(name.as_str()))
                     || outer.iter().any(|p| is_macro(p))
-                    || refs[start..].iter().any(|r| r.name == *name)
+                    || refs[start..]
+                        .iter()
+                        .any(|r| r.name == *name && r.receiver_hint == *scope)
                 {
                     continue;
                 }
+                // `ns::f()` in a C++ replacement list: a scope path, read
+                // like the same call written in the function.
                 refs.push(RefRecord {
                     name: name.clone(),
+                    receiver_hint: scope.clone(),
+                    path_receiver: !scope.is_empty(),
                     site_byte: site.site_byte,
                     site_line: site.site_line,
                     ..Default::default()
@@ -446,7 +452,13 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
 
 /// The outer call names matter: a macro may discard its arguments, so
 /// `MACRO(helper())` does not by itself make `helper` an executable call.
-fn calls(m: &FnMacro, parser: &mut Parser, lang: &str) -> Vec<(String, Vec<String>)> {
+/// Each call is `(name, scope, outer)`: `scope` is the path of a C++
+/// qualified callee (`ns::f()`), empty for a plain name.
+fn calls(
+    m: &FnMacro,
+    parser: &mut Parser,
+    lang: &str,
+) -> Vec<(String, String, Vec<String>)> {
     if m.body.len() > MAX_EXPANSION_BYTES || !m.body.contains('(') {
         return Vec::new();
     }
@@ -508,6 +520,8 @@ fn calls(m: &FnMacro, parser: &mut Parser, lang: &str) -> Vec<(String, Vec<Strin
             // (`factory()()`) runs whatever the outer call is; a call
             // through a pointer (`(*fp)(x)`) evaluates its arguments.
             let mut outer = Vec::new();
+            let mut scope = String::new();
+            let mut scoped_name = String::new();
             let mut shadowed = false;
             let mut child = n;
             let mut cur = Some(n);
@@ -536,8 +550,33 @@ fn calls(m: &FnMacro, parser: &mut Parser, lang: &str) -> Vec<(String, Vec<Strin
                             // An indirect callee: this call is not a
                             // direct one, its arguments still run.
                             None if call == n => {
-                                shadowed = true;
-                                break;
+                                // A C++ qualified callee names its scope;
+                                // a parameter heading it is computed.
+                                let split = f
+                                    .filter(|f| {
+                                        lang == "cpp"
+                                            && f.kind() == "qualified_identifier"
+                                    })
+                                    .and_then(|q| {
+                                        crate::plugins::cpp::split_qualified(
+                                            q,
+                                            text.as_bytes(),
+                                        )
+                                    })
+                                    .filter(|(sc, name)| {
+                                        !sc.is_empty()
+                                            && !m.params.iter().any(|p| {
+                                                sc.split("::").any(|s| s == p)
+                                                    || p == name
+                                            })
+                                    });
+                                let Some((sc, name)) = split else {
+                                    shadowed = true;
+                                    break;
+                                };
+                                scope = sc;
+                                scoped_name = name;
+                                outer.push("");
                             }
                             None => {}
                         }
@@ -547,8 +586,14 @@ fn calls(m: &FnMacro, parser: &mut Parser, lang: &str) -> Vec<(String, Vec<Strin
                 cur = call.parent().filter(|p| *p != body);
             }
             if !shadowed && let Some((name, outer)) = outer.split_first() {
+                let name = if scope.is_empty() {
+                    (*name).to_string()
+                } else {
+                    scoped_name
+                };
                 out.push((
-                    (*name).to_string(),
+                    name,
+                    scope,
                     outer.iter().map(|s| (*s).to_string()).collect(),
                 ));
             }

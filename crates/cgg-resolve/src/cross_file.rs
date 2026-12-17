@@ -4543,10 +4543,12 @@ pub fn resolve(
                             .push((src, r.site_byte, r.name.clone(), cands));
                     }
                     for cid in cids {
-                        // Skip self-edges that coincide with intra-file's
-                        // ones (they'd be duplicates with the same resolver).
+                        // A self-edge intra-file did not emit is a
+                        // recursive call it could not see (`parent.m()`
+                        // inside `m`, `parent` a subclass inheriting it):
+                        // kept when certain, never a by-name guess.
                         if let Some(src) = enclosing {
-                            if src == cid {
+                            if src == cid && confidence != Confidence::High {
                                 continue;
                             }
                             // Avoid duplicating intra-file-emitted edges.
