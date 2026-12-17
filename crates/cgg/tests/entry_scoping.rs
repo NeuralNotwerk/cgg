@@ -327,37 +327,42 @@ fn declarative_http_clients_are_not_routes_and_abstract_routes_move_to_overrides
     assert!(t.contains("PetsController.getPet"), "{t:?}");
 }
 
-/// A JAX-RS interface's class `@Path` still prefixes the route once the
-/// entry moves to the implementation in another file, so an HTTP client
-/// keeps reaching it.
+/// A JAX-RS interface's class `@Path` and its methods' `@GET`/`@DELETE`
+/// still apply once the entries move to the implementation in another
+/// file, so an HTTP client keeps reaching the right method.
 #[test]
 fn moved_interface_routes_keep_their_class_prefix() {
     let tmp = TempDir::new().unwrap();
     write(
         tmp.path(),
         "api/IEngine.java",
-        "package api;
+        r#"package api;
 import jakarta.ws.rs.*;
-         @Path(\"/engine\")
+@Path("/engine")
 public interface IEngine {
-         \x20 @POST @Path(\"/start\") String start();
+    @POST @Path("/start") String start();
+    @GET @Path("/{id}") String read(@PathParam("id") String id);
+    @DELETE @Path("/{id}") void drop(@PathParam("id") String id);
 }
-",
+"#,
     );
     write(
         tmp.path(),
         "impl/Engine.java",
-        "package impl;
+        r#"package impl;
 import api.IEngine;
-         public class Engine implements IEngine {
-         \x20 @Override public String start() { return \"\"; }
+public class Engine implements IEngine {
+    @Override public String start() { return ""; }
+    @Override public String read(String id) { return id; }
+    @Override public void drop(String id) { }
 }
-",
+"#,
     );
     write(
         tmp.path(),
         "web/client.js",
-        "export async function go() { return fetch('/engine/start', { method: 'POST' }); }\n",
+        "export async function go() { return fetch('/engine/start', { method: 'POST' }); }\n\
+         export async function get(id) { return fetch(`/engine/${id}`); }\n",
     );
     let out = cgg()
         .args(["-t", "json", "--jobs", "1"])
@@ -372,18 +377,19 @@ import api.IEngine;
             .unwrap_or_default()
             .to_string()
     };
-    let http: Vec<(String, String)> = doc["edges"]
+    let http: BTreeSet<(String, String)> = doc["edges"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|e| e["resolver"] == "channel")
         .map(|e| (name(&e["src"]), name(&e["dst"])))
         .collect();
-    assert_eq!(
-        http,
-        vec![("go".to_string(), "impl.Engine.start".to_string())],
-        "{http:?}"
-    );
+    let want: BTreeSet<(String, String)> =
+        [("get", "impl.Engine.read"), ("go", "impl.Engine.start")]
+            .into_iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+    assert_eq!(http, want);
 }
 
 #[test]

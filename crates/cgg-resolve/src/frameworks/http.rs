@@ -96,14 +96,19 @@ fn owner_last(qn: &str) -> &str {
     segs.next().unwrap_or("")
 }
 
-/// The class prefix of the declaration an entry was moved from (its
-/// evidence ends "(on `Iface.m`)"), when every class of that name agrees.
+/// The declaration an entry was moved from onto an in-tree
+/// implementation: its evidence ends "(on `Iface.m`)".
+fn moved_from(evidence: &str) -> Option<&str> {
+    Some(evidence.strip_suffix("`)")?.rsplit_once("(on `")?.1)
+}
+
+/// The class prefix of the declaration an entry was moved from, when
+/// every class of that name agrees.
 fn declared_prefix<'a>(
     evidence: &str,
     class_prefixes: &BTreeMap<&str, BTreeSet<&'a str>>,
 ) -> Option<&'a str> {
-    let decl = evidence.strip_suffix("`)")?.rsplit_once("(on `")?.1;
-    let set = class_prefixes.get(owner_last(decl))?;
+    let set = class_prefixes.get(owner_last(moved_from(evidence)?))?;
     (set.len() == 1).then(|| *set.iter().next().expect("one prefix"))
 }
 
@@ -121,6 +126,7 @@ fn served_routes(
     facts: &[FileFacts],
     entries: &[FrameworkEntry],
     declared: &BTreeMap<CallableId, &'static str>,
+    declared_by_name: &BTreeMap<&str, BTreeSet<&'static str>>,
 ) -> Vec<Route> {
     let files: BTreeMap<FileId, (String, String, &str)> = facts
         .iter()
@@ -208,8 +214,14 @@ fn served_routes(
             path = rest.trim().to_string();
         }
         if method.is_none() {
-            method =
-                evidence_method(&e.evidence).or_else(|| declared.get(&e.target).copied());
+            method = evidence_method(&e.evidence)
+                .or_else(|| declared.get(&e.target).copied())
+                .or_else(|| {
+                    // The HTTP method annotation stays on the
+                    // declaration the entry moved from.
+                    let set = declared_by_name.get(moved_from(&e.evidence)?)?;
+                    (set.len() == 1).then(|| *set.iter().next().expect("one method"))
+                });
         }
         let own = e.target_name.rsplit(['.', ':', '#']).next().unwrap_or("");
         let controller = owner.strip_suffix("Controller").unwrap_or(owner);
@@ -338,7 +350,16 @@ pub fn edges(
             }
         }
     }
-    let mut routes = served_routes(facts, entries, &declared);
+    let mut declared_by_name: BTreeMap<&str, BTreeSet<&'static str>> = BTreeMap::new();
+    for (id, m) in &declared {
+        if let Some(n) = graph.callables.get(id) {
+            declared_by_name
+                .entry(n.qualified_name.as_str())
+                .or_default()
+                .insert(m);
+        }
+    }
+    let mut routes = served_routes(facts, entries, &declared, &declared_by_name);
     if routes.is_empty() {
         return Vec::new();
     }
