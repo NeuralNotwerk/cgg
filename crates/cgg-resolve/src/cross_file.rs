@@ -1331,6 +1331,8 @@ pub fn resolve(
                 .map(|p| (f.file, p.clone()))
         })
         .collect();
+    let export_lists = ExportLists::build(facts);
+    let lean_imports = LeanImports::build(facts);
     let mut multi_file_qns: std::collections::HashSet<(String, String)> =
         std::collections::HashSet::new();
     // Functions nested in another function, in the languages whose bare
@@ -2601,6 +2603,15 @@ pub fn resolve(
                             StarlarkLoad::Nothing => {}
                         }
                     }
+                    // Fortran `use m, x => f`: `x` is `m::f`.
+                    k if lang == "fortran"
+                        && k == cgg_lang::plugins::fortran::USE_RENAME_KIND =>
+                    {
+                        let slot = direct_imports.entry(imp.alias.clone()).or_default();
+                        if !slot.contains(&imp.path) {
+                            slot.push(imp.path.clone());
+                        }
+                    }
                     // Nix `with import ./f.nix; body` (or `with h;`, `h`
                     // bound to the import): the file's names over the
                     // body. The record is scoped, so only the body's sites
@@ -2820,8 +2831,11 @@ pub fn resolve(
                                         .push(path.to_string());
                                 }
                             }
-                            "haskell" | "erlang" | "elixir" | "fsharp" | "ocaml"
-                            | "lean" => {
+                            // Lean `import A.B` loads a file, opening no
+                            // namespace (`open` does): its declarations are
+                            // in reach (`LeanImports`), not bare names.
+                            "lean" => {}
+                            "haskell" | "erlang" | "elixir" | "fsharp" | "ocaml" => {
                                 // Elixir `import M, only: [f: 1]`: the
                                 // module is what precedes the options.
                                 let path = if lang == "elixir" {
@@ -2833,6 +2847,11 @@ pub fn resolve(
                                 if let Some(last) = path.rsplit('.').next() {
                                     module_aliases
                                         .insert(last.to_string(), path.to_string());
+                                }
+                                // Haskell `import Data.Map as M`: `M.f` too.
+                                if lang == "haskell" && !imp.alias.is_empty() {
+                                    module_aliases
+                                        .insert(imp.alias.clone(), path.to_string());
                                 }
                             }
                             _ => {
@@ -2911,15 +2930,32 @@ pub fn resolve(
                             || lang == "fortran"
                         {
                             let path = imp.path.trim();
-                            for try_path in [
-                                path.to_string(),
-                                format!("{path}.cmake"),
-                                format!("{path}.v"),
-                                format!("{path}.hrl"),
-                                format!("{path}.f90"),
-                                format!("{path}.f95"),
-                                "CMakeLists.txt".to_string(),
-                            ] {
+                            // The files the statement can name: CMake's
+                            // `add_subdirectory(dir)` is `dir/CMakeLists.txt`
+                            // (never any other `CMakeLists.txt` of the
+                            // tree), `find_package(P)` a `FindP.cmake` or
+                            // `PConfig.cmake` module, `include(x)` the file
+                            // or module `x.cmake`.
+                            let tries: Vec<String> = match (lang.as_str(), imp.kind.as_str()) {
+                                ("cmake", "add_subdirectory") => {
+                                    vec![format!("{}/CMakeLists.txt", path.trim_end_matches('/'))]
+                                }
+                                ("cmake", "find_package") => vec![
+                                    format!("Find{path}.cmake"),
+                                    format!("{path}Config.cmake"),
+                                    format!("{}-config.cmake", path.to_ascii_lowercase()),
+                                ],
+                                ("cmake", _) => vec![path.to_string(), format!("{path}.cmake")],
+                                ("verilog", _) => vec![path.to_string(), format!("{path}.v")],
+                                ("erlang", _) => vec![path.to_string(), format!("{path}.hrl")],
+                                ("fortran", _) => vec![
+                                    path.to_string(),
+                                    format!("{path}.f90"),
+                                    format!("{path}.f95"),
+                                ],
+                                _ => vec![path.to_string()],
+                            };
+                            for try_path in tries {
                                 collect_include_defs(
                                     &try_path,
                                     facts,
@@ -3000,6 +3036,8 @@ pub fn resolve(
             }
 
             let heads = crate::heads::FileHeads::build(facts, &vocab);
+            // Lean: the files this one's `import`s reach, transitively.
+            let lean_reach = (lang == "lean").then(|| lean_imports.reach(facts.file));
             let locals = &heads.locals;
             let scala_wild = if lang == "scala" {
                 with_ancestors(
@@ -3486,6 +3524,99 @@ pub fn resolve(
                             None
                         } else {
                             Some(cids)
+                        }
+                    })
+                } else {
+                    resolved
+                };
+                // An import that does not bring the name: a Haskell module
+                // imported only `qualified`, or with a list leaving the name
+                // out (`hiding (f)`, `(g)`); a Fortran `use … only:` or
+                // rename; a Perl module whose `@EXPORT`/import list does not
+                // name it; a PowerShell module that does not export it.
+                // Julia: a bare name of another module is in scope only
+                // through `using` (see `intra_file::julia_module_sees`).
+                let resolved = if lang == "julia"
+                    && r.receiver_hint.is_empty()
+                    && let Some(caller) = caller_qn
+                {
+                    resolved.and_then(|cids| {
+                        let kept: Vec<CallableId> = cids
+                            .into_iter()
+                            .filter(|c| {
+                                graph.callables.get(c).is_none_or(|n| {
+                                    crate::intra_file::julia_module_sees(
+                                        facts,
+                                        caller,
+                                        &n.qualified_name,
+                                        r.site_byte,
+                                    )
+                                })
+                            })
+                            .collect();
+                        if kept.is_empty() {
+                            module_certain = false;
+                            None
+                        } else {
+                            Some(kept)
+                        }
+                    })
+                } else {
+                    resolved
+                };
+                // Lean: a declaration of another file is in scope only
+                // through the `import` chain (`B.foo` with no `import B`
+                // is no call of `B.foo`).
+                let resolved = match &lean_reach {
+                    Some(reach) => resolved.and_then(|cids| {
+                        let (kept, hidden): (Vec<CallableId>, Vec<CallableId>) =
+                            cids.into_iter().partition(|c| {
+                                graph
+                                    .callables
+                                    .get(c)
+                                    .is_none_or(|n| reach.contains(&n.file))
+                            });
+                        if kept.is_empty() {
+                            refused_module = hidden.first().and_then(|c| {
+                                graph
+                                    .callables
+                                    .get(c)
+                                    .and_then(|n| lean_imports.module_of(n.file))
+                            });
+                            module_certain = false;
+                            None
+                        } else {
+                            Some(kept)
+                        }
+                    }),
+                    None => resolved,
+                };
+                let resolved = if r.receiver_hint.is_empty()
+                    && matches!(lang.as_str(), "haskell" | "fortran" | "perl" | "powershell")
+                {
+                    resolved.and_then(|cids| {
+                        let mut hidden_from: Option<String> = None;
+                        let kept: Vec<CallableId> = cids
+                            .into_iter()
+                            .filter(|c| {
+                                let Some(n) = graph.callables.get(c) else {
+                                    return true;
+                                };
+                                match export_lists.hidden_from(facts, r, n) {
+                                    Some(m) => {
+                                        hidden_from.get_or_insert(m);
+                                        false
+                                    }
+                                    None => true,
+                                }
+                            })
+                            .collect();
+                        if kept.is_empty() {
+                            refused_module = hidden_from;
+                            module_certain = false;
+                            None
+                        } else {
+                            Some(kept)
                         }
                     })
                 } else {
@@ -7443,6 +7574,207 @@ pub(crate) fn one_method(graph: &Graph, cids: &[CallableId], fanout_cap: usize) 
         })
 }
 
+/// Lean's import graph: each `.lean` file's module name (its path, `/`
+/// as `.`, less `.lean`) and the files its `import`s name, a module
+/// matched as a suffix of a path on a segment boundary (the package root
+/// is not read).
+#[derive(Default)]
+struct LeanImports {
+    modules: HashMap<FileId, String>,
+    edges: HashMap<FileId, Vec<FileId>>,
+}
+
+impl LeanImports {
+    fn build(facts: &[FileFacts]) -> Self {
+        let lean: Vec<&FileFacts> = facts.iter().filter(|f| f.language == "lean").collect();
+        let mut out = Self::default();
+        if lean.is_empty() {
+            return out;
+        }
+        let mut by_suffix: HashMap<String, Vec<FileId>> = HashMap::new();
+        for f in &lean {
+            let stem = f.path.with_extension("");
+            let segs: Vec<String> = stem
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            for i in 0..segs.len() {
+                by_suffix.entry(segs[i..].join(".")).or_default().push(f.file);
+            }
+            out.modules.insert(f.file, segs.join("."));
+        }
+        for f in &lean {
+            let mut to: Vec<FileId> = f
+                .imports
+                .iter()
+                .filter(|i| i.kind == "import")
+                .flat_map(|i| by_suffix.get(i.path.trim()).into_iter().flatten().copied())
+                .collect();
+            to.sort();
+            to.dedup();
+            out.edges.insert(f.file, to);
+        }
+        out
+    }
+
+    /// `file` and every file its imports reach.
+    fn reach(&self, file: FileId) -> std::collections::HashSet<FileId> {
+        let mut seen = std::collections::HashSet::from([file]);
+        let mut stack = vec![file];
+        while let Some(f) = stack.pop() {
+            for &g in self.edges.get(&f).map(Vec::as_slice).unwrap_or(&[]) {
+                if seen.insert(g) {
+                    stack.push(g);
+                }
+            }
+        }
+        seen
+    }
+
+    fn module_of(&self, file: FileId) -> Option<String> {
+        self.modules.get(&file).cloned()
+    }
+}
+
+/// A PowerShell wildcard (`*`, `?`) against a name, ignoring ASCII case.
+fn ps_wildcard_matches(pattern: &str, name: &str) -> bool {
+    let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
+    let n: Vec<char> = name.to_ascii_lowercase().chars().collect();
+    let (mut pi, mut ni) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, ni));
+            pi += 1;
+        } else if let Some((sp, sn)) = star {
+            pi = sp + 1;
+            ni = sn + 1;
+            star = Some((sp, sn + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// What a module lets an importing file see, read run-wide: Perl
+/// packages' `@EXPORT`/`@EXPORT_OK`, PowerShell modules'
+/// `Export-ModuleMember` functions.
+#[derive(Default)]
+struct ExportLists {
+    /// Perl package -> (`@EXPORT`, `@EXPORT_OK`).
+    perl: HashMap<String, (Vec<String>, Vec<String>)>,
+    /// PowerShell module file -> (its module name, the names and patterns
+    /// it exports).
+    powershell: HashMap<FileId, (String, Vec<String>)>,
+}
+
+impl ExportLists {
+    fn build(facts: &[FileFacts]) -> Self {
+        let mut out = Self::default();
+        for f in facts {
+            for e in &f.exports {
+                if e.kind == cgg_lang::plugins::perl::PERL_EXPORT_KIND {
+                    out.perl.entry(e.target.clone()).or_default().0.push(e.name.clone());
+                } else if e.kind == cgg_lang::plugins::perl::PERL_EXPORT_OK_KIND {
+                    out.perl.entry(e.target.clone()).or_default().1.push(e.name.clone());
+                } else if e.kind == cgg_lang::plugins::powershell::PS_EXPORT_KIND
+                    && f.path
+                        .extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("psm1"))
+                {
+                    let v = out.powershell.entry(f.file).or_insert_with(|| {
+                        let stem = f.path.file_stem().map_or_else(String::new, |s| {
+                            s.to_string_lossy().into_owned()
+                        });
+                        (stem, Vec::new())
+                    });
+                    if !e.name.is_empty() {
+                        v.1.push(e.name.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The module the calling file reaches the callable `n` through, when
+    /// none of its imports of that module brings `n`'s name in: the call
+    /// is not `n`. `None` when some import brings it (or nothing says).
+    fn hidden_from(
+        &self,
+        facts: &FileFacts,
+        r: &cgg_core::RefRecord,
+        n: &cgg_core::graph::CallableNode,
+    ) -> Option<String> {
+        if n.file == facts.file {
+            return None;
+        }
+        let lang = facts.language.as_str();
+        if lang == "powershell" {
+            let (module, exported) = self.powershell.get(&n.file)?;
+            let name = n.simple_name.as_str();
+            let visible = exported.iter().any(|p| ps_wildcard_matches(p, name));
+            return (!visible).then(|| module.clone());
+        }
+        let sep = if lang == "haskell" { "." } else { "::" };
+        let (module, name) = n.qualified_name.rsplit_once(sep)?;
+        let fold = lang == "fortran";
+        let same = |a: &str, b: &str| if fold { a.eq_ignore_ascii_case(b) } else { a == b };
+        // Called under another name: a rename (`use m, x => f`) brought it
+        // in, which no list takes away.
+        if !same(&r.name, name) {
+            return None;
+        }
+        let perl = (lang == "perl").then(|| self.perl.get(module)).flatten();
+        if lang == "perl" && perl.is_none() {
+            return None;
+        }
+        let mut imported = false;
+        for imp in facts
+            .imports
+            .iter()
+            .filter(|i| i.visible_at(r.site_byte) && same(i.path.trim(), module))
+        {
+            match (lang, imp.kind.as_str()) {
+                ("haskell", "import") | ("fortran" | "perl", "use") => {}
+                // `import qualified M`: no bare name of `M`.
+                ("haskell", "import qualified") => {
+                    imported = true;
+                    continue;
+                }
+                _ => continue,
+            }
+            imported = true;
+            let list = facts
+                .import_lists
+                .iter()
+                .find(|l| l.site_byte == imp.site_byte && same(&l.path, module));
+            let admitted = match (list, perl) {
+                // Perl: a `:tag` may take any exportable name.
+                (Some(l), Some((ex, ok))) => {
+                    l.admits(name, false)
+                        || (l.names.iter().any(|t| t.starts_with(':'))
+                            && ex.iter().chain(ok).any(|e| e == name))
+                }
+                (Some(l), None) => l.admits(name, fold),
+                (None, Some((ex, _))) => ex.iter().any(|e| e == name),
+                (None, None) => true,
+            };
+            if admitted {
+                return None;
+            }
+        }
+        imported.then(|| module.to_string())
+    }
+}
+
 /// Lua: the host global a call's receiver is headed by, and the member
 /// path it is written through (`kong.db.users` for
 /// `kong.db.users:select()`, `_G.` dropped), when the head is one of
@@ -7489,6 +7821,7 @@ const NESTED_SCOPE_LANGS: &[&str] = &[
     "julia",
     "nix",
     "starlark",
+    "r",
 ];
 
 /// The functions (and named closures) defined inside another function or
@@ -8588,6 +8921,24 @@ fn try_resolve_ref(
         }
         return None;
     }
+    // Haskell `U.helper` / `Data.Map.lookup`: the function of the module
+    // the file imports under that name (an `as` alias, or the module's
+    // own name), its exact qualified name — never another module's
+    // same-named function. A module the file does not import, or one that
+    // does not declare the name, binds nothing.
+    if lang == "haskell" && !r.receiver_hint.is_empty() {
+        let rh = r.receiver_hint.as_str();
+        let module = module_aliases.get(rh).map(String::as_str).or_else(|| {
+            unqualified_prefixes
+                .iter()
+                .chain(module_aliases.values())
+                .find(|m| m.as_str() == rh)
+                .map(String::as_str)
+        })?;
+        let cid = by_qn.get(&(lang.to_string(), format!("{module}.{}", r.name)))?;
+        *module_certain = true;
+        return Some(vec![*cid]);
+    }
     // WS34: F# `Mod.f` through the module path the file can see.
     if lang == "fsharp"
         && let Some(cids) = libix.resolve_fsharp(caller_file, r)
@@ -8606,7 +8957,8 @@ fn try_resolve_ref(
                 let found =
                     crate::intra_file::first_clause_per_arity(graph, &cids, r.arity);
                 *module_certain = found.len() == 1;
-                return Some(found);
+                // No function of the module takes the call's arity.
+                return (!found.is_empty()).then_some(found);
             }
             crate::modules::Scoped::External(module) => {
                 *external_out = Some(module);
@@ -8684,7 +9036,7 @@ fn try_resolve_ref(
             // and the first clause stands for the function.
             let found = crate::intra_file::first_clause_per_arity(graph, &found, r.arity);
             *module_certain = found.len() == 1;
-            return Some(found);
+            return (!found.is_empty()).then_some(found);
         }
     }
     // JS/TS qualified names carry no module (`spawnJob`, `Runner.start`):

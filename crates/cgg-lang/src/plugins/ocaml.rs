@@ -280,10 +280,15 @@ impl<'a> OcamlWalker<'a> {
         }
 
         // A binding with no parameter whose value is not a `fun` or
-        // `function` is data (`let name = …`): a value naming it reads
-        // it, never passes a function (`value_refs::prune`).
+        // `function` is data (`let name = …`, `let doc = "…" in`): a value
+        // naming it reads it, never passes a function
+        // (`value_refs::prune`), and it is no callable — nothing calls
+        // it, and what its value calls runs where it is written (at
+        // module initialisation, or in the function holding the `let …
+        // in`).
         if node.kind() == "let_binding" && !self.binds_function(node) {
-            self.facts.data_members.push(name.clone());
+            self.facts.data_members.push(name);
+            return;
         }
         let qn = self.qn(&name);
         let (sl, el) = (
@@ -504,6 +509,24 @@ mod tests {
         assert!(names.contains(&"main"), "got: {names:?}");
         let refs: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
         assert!(refs.contains(&"helper"), "got: {refs:?}");
+    }
+
+    /// A `let` binding no function (`let count = Arg.(…)`, `let doc = "…"
+    /// in`) is data, never a callable: a bare call of the name elsewhere is
+    /// not it.
+    #[test]
+    fn data_bindings_are_not_callables() {
+        let src = "let count =\n  let doc = \"n\" in\n  Arg.opt doc\nlet cmd =\n  let info = Cmd.info \"x\" in\n  Cmd.v info\nlet run () = let local x = x in local 1\nlet k = fun x -> x\n";
+        let f = extract(src);
+        let names: Vec<&str> = f
+            .definitions
+            .iter()
+            .map(|d| d.qualified_name.as_str())
+            .collect();
+        assert_eq!(names, ["run", "local", "k"], "{names:?}");
+        for d in ["count", "doc", "cmd", "info"] {
+            assert!(f.data_members.iter().any(|m| m == d), "{d}: {:?}", f.data_members);
+        }
     }
 
     #[test]

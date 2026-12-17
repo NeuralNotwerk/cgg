@@ -58,7 +58,7 @@ pub use facts::{
     CLOJURE_MULTIMETHOD_ATTR, CLOJURE_PROTOCOL_ATTR, CLOJURE_REEXPORT_KIND, CallAssign,
     ClassDecl, ClassFieldDecl, ClosureArg, DEREF_SUFFIX, DYN_MEMBERS_OF,
     DYN_MODULE_LOADERS, DefRecord, DefVariant, DynUse, ExportRecord, FRIEND_ATTR,
-    FieldType, FileFacts, FnMacro, FunctionReturn, HandlerFactory, ImportRecord,
+    FieldType, FileFacts, FnMacro, FunctionReturn, HandlerFactory, ImportList, ImportRecord,
     LocalBinding, LocalType, MODULE_SCOPE_ATTR, MODULE_SCOPE_DEF_INDEX, MacroAlias,
     MacroInvocation, ManifestDeps, ManifestTarget, MarkupBinding, MemberAlias,
     MemberPtrTake, ModuleType, NameMention, OBJC_SELECTOR_RECEIVER,

@@ -358,7 +358,8 @@ const ROWS: &[Row] = &[
             ),
             (
                 "Main.lean",
-                "open M in\ndef a (x : Nat) : Nat := f x\n\
+                // Another file's declarations are in scope through `import`.
+                "import M\nopen M in\ndef a (x : Nat) : Nat := f x\n\
                  open N in\ndef b (x : Nat) : Nat := f x\n\
                  def c (x : Nat) : Nat := f x\n",
             ),
@@ -470,7 +471,7 @@ const ROWS: &[Row] = &[
             ),
             (
                 "Main.lean",
-                "section\nopen M\ndef a (x : Nat) : Nat := f x\nend\n\
+                "import M\nsection\nopen M\ndef a (x : Nat) : Nat := f x\nend\n\
                  namespace Foo\nopen N\ndef b (x : Nat) : Nat := f x\nend Foo\n\
                  def c (x : Nat) : Nat := f x\n",
             ),

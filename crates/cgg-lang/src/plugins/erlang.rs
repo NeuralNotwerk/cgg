@@ -276,10 +276,16 @@ impl<'a> ErlangWalker<'a> {
                 && let Some(module) = parent
                     .child_by_field_name("module")
                     .and_then(|m| m.child_by_field_name("module").or(Some(m)))
-                && module.kind() == "atom"
                 && !name.contains(':')
             {
-                name = format!("{}:{name}", self.text(module));
+                let m = self.text(module).trim();
+                // `Mod:f()` through a variable (or any other expression)
+                // names a module chosen at run time: recorded with it as
+                // written, it binds no module of the tree and never the
+                // caller's own `f`. `?MODULE:f()` is the module itself.
+                if module.kind() == "atom" || (m != "?MODULE" && !m.is_empty()) {
+                    name = format!("{m}:{name}");
+                }
             }
 
             let receiver_hint = if name.contains(':') {
@@ -528,6 +534,20 @@ mod tests {
             .map(|r| (r.name.as_str(), r.receiver_hint.as_str()))
             .collect();
         assert_eq!(refs, vec![("other_mod:gen", "other_mod"), ("local", "")]);
+    }
+
+    /// `Mod:f()` through a variable names a module chosen at run time: it
+    /// is recorded with the variable as its module, never as the bare
+    /// local `f`; `?MODULE:f()` is the module's own `f`.
+    #[test]
+    fn a_call_through_a_variable_module_is_not_a_local_call() {
+        let f = extract("-module(a).\nrun(Mod) -> Mod:handle(1), ?MODULE:local(2).\n");
+        let refs: Vec<(&str, &str)> = f
+            .references
+            .iter()
+            .map(|r| (r.name.as_str(), r.receiver_hint.as_str()))
+            .collect();
+        assert_eq!(refs, vec![("Mod:handle", "Mod"), ("local", "")]);
     }
 
     fn extract_with_refs(src: &str) -> FileFacts {

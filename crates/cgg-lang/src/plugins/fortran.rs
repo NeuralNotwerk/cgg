@@ -5,6 +5,9 @@ use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::F
 use std::path::Path;
 use tree_sitter::{Node, Tree};
 
+/// `use m, x => f`: the module's `f` (path `m::f`) brought in as `x`.
+pub const USE_RENAME_KIND: &str = "use-rename";
+
 #[derive(Debug)]
 pub struct FortranPlugin;
 
@@ -214,14 +217,95 @@ impl<'a> FortranWalker<'a> {
                 self.facts.imports.push(ImportRecord {
                     scope,
                     kind: "use".to_string(),
-                    path: module_name,
+                    path: module_name.clone(),
                     alias: String::new(),
                     site_line: (node.start_position().row as u32) + 1,
                     site_byte: node.start_byte() as u32,
                 });
+                self.record_use_list(node, &module_name, scope);
                 break;
             }
         }
+    }
+
+    /// `use m, only: f, g` admits only the names listed; a rename
+    /// `x => f` (in an `only` list or not) brings `f` in as `x` alone: a
+    /// `use-rename` record (`m::f`, alias `x`) and, without `only`, a
+    /// hiding list taking `f` away.
+    fn record_use_list(&mut self, node: Node, module: &str, scope: Option<(u32, u32)>) {
+        let site_byte = node.start_byte() as u32;
+        let mut only: Option<Vec<String>> = None;
+        let mut renamed: Vec<String> = Vec::new();
+        let mut c = node.walk();
+        for child in node.named_children(&mut c) {
+            match child.kind() {
+                "use_alias" => {
+                    if let Some(orig) = self.record_rename(child, module, scope, site_byte) {
+                        renamed.push(orig);
+                    }
+                }
+                "included_items" => {
+                    let names = only.get_or_insert_with(Vec::new);
+                    let mut ic = child.walk();
+                    for item in child.named_children(&mut ic) {
+                        match item.kind() {
+                            "identifier" => names.push(self.text(item).to_string()),
+                            "use_alias" => {
+                                self.record_rename(item, module, scope, site_byte);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let list = match only {
+            Some(names) => Some((false, names)),
+            None if !renamed.is_empty() => Some((true, renamed)),
+            None => None,
+        };
+        if let Some((hiding, names)) = list {
+            self.facts.import_lists.push(cgg_core::ImportList {
+                path: module.to_string(),
+                site_byte,
+                hiding,
+                names,
+            });
+        }
+    }
+
+    /// One `local => name` rename of a `use`: the original name.
+    fn record_rename(
+        &mut self,
+        alias: Node,
+        module: &str,
+        scope: Option<(u32, u32)>,
+        site_byte: u32,
+    ) -> Option<String> {
+        let mut c = alias.walk();
+        let mut local = None;
+        let mut orig = None;
+        for part in alias.named_children(&mut c) {
+            match part.kind() {
+                "local_name" => local = Some(self.text(part).to_string()),
+                "identifier" => orig = Some(self.text(part).to_string()),
+                _ => {}
+            }
+        }
+        let (local, orig) = (local?, orig?);
+        if local.is_empty() || orig.is_empty() {
+            return None;
+        }
+        self.facts.imports.push(ImportRecord {
+            scope,
+            kind: USE_RENAME_KIND.to_string(),
+            path: format!("{module}::{orig}"),
+            alias: local,
+            site_line: (alias.start_position().row as u32) + 1,
+            site_byte,
+        });
+        Some(orig)
     }
 
     fn record_callable(&mut self, node: Node) {
@@ -331,6 +415,28 @@ mod tests {
         }
         assert!(!f.definitions.is_empty(), "Expected definitions, got none");
         assert_eq!(f.definitions[0].simple_name, "add");
+    }
+
+    /// `use m, only: f, x => g` admits `f` and brings `g` in as `x` only;
+    /// a rename without `only` takes its original name away.
+    #[test]
+    fn use_only_lists_and_renames_are_recorded() {
+        let f = extract(
+            "subroutine a()\n  use mb, only: area, myvol => volume\n  use mc, rn => other\n  call area()\nend subroutine\n",
+        );
+        let lists: Vec<(&str, bool, Vec<&str>)> = f
+            .import_lists
+            .iter()
+            .map(|l| (l.path.as_str(), l.hiding, l.names.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(lists, vec![("mb", false, vec!["area"]), ("mc", true, vec!["other"])]);
+        let renames: Vec<(&str, &str)> = f
+            .imports
+            .iter()
+            .filter(|i| i.kind == USE_RENAME_KIND)
+            .map(|i| (i.path.as_str(), i.alias.as_str()))
+            .collect();
+        assert_eq!(renames, vec![("mb::volume", "myvol"), ("mc::other", "rn")]);
     }
 
     /// The definitions named `qn` and whether each is tagged `abstract`.

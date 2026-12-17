@@ -214,6 +214,9 @@ impl<'a> ClojureWalker<'a> {
         match node.kind() {
             // `#_form`: commented-out code — no callable, call or value.
             "dis_expr" => {}
+            // `(comment …)`: a rich comment, never evaluated (it expands to
+            // `nil`) — the same as a discarded form.
+            "list_lit" if self.is_comment_form(node) => {}
             // `#(f %)` is a function whose body is the call `(f %)`.
             "list_lit" | "anon_fn_lit" => {
                 if self.is_ns_form(node) {
@@ -1233,6 +1236,17 @@ impl ClojureWalker<'_> {
             .child_by_field_name("namespace")
             .map_or("", |n| self.text(n));
         (ns, name)
+    }
+
+    /// `(comment …)` or `(clojure.core/comment …)`.
+    fn is_comment_form(&self, list: Node) -> bool {
+        let Some(&head) = forms(list).first() else {
+            return false;
+        };
+        if head.kind() != "sym_lit" {
+            return false;
+        }
+        matches!(self.sym_parts(head), ("" | "clojure.core", "comment"))
     }
 
     /// The operator's name, without namespace (`clojure.core/let` is `let`).
@@ -2469,6 +2483,18 @@ mod tests {
         );
         assert_eq!(defs(&f), vec!["a/kept"]);
         assert!(f.references.is_empty(), "{:?}", f.references);
+    }
+
+    /// `(comment …)` is a rich comment, never evaluated: nothing in it is
+    /// a callable, a call or a value.
+    #[test]
+    fn a_comment_form_yields_nothing() {
+        let f = extract_with_refs(
+            "(ns a)\n(defn kept [] (comment (inner 1)) (inner 2))\n(comment\n  (defn scratch [] (inner 9))\n  (run)\n  (map inner [1]))\n",
+        );
+        assert_eq!(defs(&f), vec!["a/kept"]);
+        let names: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, vec!["inner"]);
     }
 
     /// A type's method lists are method definitions, not calls; a

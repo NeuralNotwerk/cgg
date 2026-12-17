@@ -104,8 +104,12 @@ impl<'a> HclWalker<'a> {
                 (node.start_position().row as u32) + 1,
                 (node.end_position().row as u32) + 1,
             );
+            // A block is named by its whole label path: its last label is
+            // no function name (HCL calls only built-in and provider
+            // functions), so `upper("a")` never reaches `resource "x"
+            // "upper"`.
             self.facts.definitions.push(DefRecord {
-                simple_name: labels.last().unwrap().clone(),
+                simple_name: qn.clone(),
                 qualified_name: qn,
                 variant: DefVariant::FreeFunction,
                 start_line: sl,
@@ -184,5 +188,22 @@ mod tests {
             !f.definitions.is_empty(),
             "should extract module definitions"
         );
+    }
+
+    /// A block is named by its whole label path, so a function call
+    /// sharing its last label (`upper("a")`) never names it.
+    #[test]
+    fn a_block_is_named_by_its_label_path() {
+        let f = extract("resource \"aws_s3_bucket\" \"upper\" {}\nlocals {\n  x = upper(\"a\")\n}\n");
+        let names: Vec<(&str, &str)> = f
+            .definitions
+            .iter()
+            .map(|d| (d.simple_name.as_str(), d.qualified_name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("resource::aws_s3_bucket::upper", "resource::aws_s3_bucket::upper")]
+        );
+        assert!(f.references.iter().any(|r| r.name == "upper"));
     }
 }

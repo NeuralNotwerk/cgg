@@ -89,6 +89,27 @@ impl<'a> JuliaWalker<'a> {
                 self.walk_children(node);
                 return;
             }
+            // `struct Circle … end`: a type, whose default constructor is
+            // no callable of the file (`Circle(r::Int) = Circle(Float64(r))`
+            // calls it, not itself).
+            "struct_definition" => {
+                if let Some(head) = node
+                    .children(&mut node.walk())
+                    .find(|c| c.kind() == "type_head")
+                {
+                    let name: String = self
+                        .text(head)
+                        .trim_start()
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '!')
+                        .collect();
+                    if !name.is_empty() && !self.facts.type_names.contains(&name) {
+                        self.facts.type_names.push(name);
+                    }
+                }
+                self.walk_children(node);
+                return;
+            }
             "function_definition" => {
                 // In tree-sitter-julia, function_definition has a "signature" child
                 // The signature text is like "greet(name)" - extract the name before the paren
