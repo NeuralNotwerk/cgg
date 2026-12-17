@@ -846,8 +846,10 @@ impl<'a> PerlWalker<'a> {
                 }
                 self.text(arg)
             }
-            // `$handler` — a code ref held in a scalar.
-            "scalar_variable" => self.text(arg),
+            // `$handler` — a code ref held in a scalar. Its own name is
+            // not a sub's, so it names one only through the `\&sub` the
+            // file assigns it (one distinct sub, never a guess).
+            "scalar_variable" => return self.scalar_code_ref(self.text(arg)),
             // A bareword sub name. `controller => 'Chat'` is a hash key,
             // not a handler, so a bareword followed by `=>` is skipped:
             // minting an entry for every option name would put the
@@ -870,6 +872,64 @@ impl<'a> PerlWalker<'a> {
             return None;
         }
         Some(name.to_string())
+    }
+
+    /// The sub a scalar holds when every assignment of it in the file
+    /// (`$h = \&name`, `my $h = \&Pkg::name`) names the same one, and
+    /// there is at least one. Anything else assigned to it (an anonymous
+    /// sub, a call, another variable) refuses, because the scalar's own
+    /// name says nothing of what it holds.
+    fn scalar_code_ref(&self, scalar: &str) -> Option<String> {
+        let var = scalar.trim();
+        if var.len() < 2 || !var.starts_with('$') {
+            return None;
+        }
+        let text = std::str::from_utf8(self.source).ok()?;
+        let mut found: Option<String> = None;
+        let mut from = 0;
+        while let Some(at) = text[from..].find(var) {
+            let start = from + at;
+            from = start + var.len();
+            let after = &text[from..];
+            // The whole variable, not a prefix of a longer one.
+            if after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':') {
+                continue;
+            }
+            if start > 0
+                && text[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            {
+                continue;
+            }
+            let rest = after.trim_start();
+            let Some(value) = rest.strip_prefix('=') else {
+                continue;
+            };
+            if value.starts_with(['=', '~', '>']) {
+                continue;
+            }
+            let value = value.trim_start();
+            let Some(sub) = value.strip_prefix("\\&") else {
+                return None;
+            };
+            let name: String = sub
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+                .collect();
+            let name = super::registrar::last_segment(&name).to_string();
+            if name.len() < 2
+                || !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            {
+                return None;
+            }
+            match &found {
+                Some(prev) if *prev != name => return None,
+                _ => found = Some(name),
+            }
+        }
+        found
     }
 
     /// Name the `sub { … }` of a route registration so it can be a
@@ -1328,6 +1388,33 @@ mod tests {
         assert_eq!(r.name, "list_users");
         assert_eq!(r.route, "/users");
         assert_eq!(r.context, "$r.get");
+    }
+
+    /// A scalar handler's own name is not a sub's: `$handler` names
+    /// `sub list` only through the `\&list` assigned to it, and never
+    /// the unrelated `sub handler`.
+    #[test]
+    fn a_scalar_handler_names_only_the_sub_assigned_to_it() {
+        let values = |src: &str| -> Vec<String> {
+            extract(src)
+                .references
+                .iter()
+                .filter(|r| r.receiver_hint == cgg_core::VALUE_REF_HINT)
+                .map(|r| r.name.clone())
+                .collect()
+        };
+        let unassigned = "sub handler { }\nsub startup {\n  my $r = $self->routes;\n  \
+                          $r->get('/x' => $handler);\n}\n";
+        assert!(values(unassigned).is_empty(), "{:?}", values(unassigned));
+        let assigned = "sub handler { }\nsub list { }\nsub startup {\n  my $handler = \\&list;\n  \
+                        my $r = $self->routes;\n  $r->get('/x' => $handler);\n}\n";
+        assert_eq!(values(assigned), ["list"]);
+        let anon = "sub handler { }\nsub startup {\n  my $handler = sub { 1 };\n  \
+                    my $r = $self->routes;\n  $r->get('/x' => $handler);\n}\n";
+        assert!(values(anon).is_empty(), "{:?}", values(anon));
+        let two = "sub a { }\nsub b { }\nsub startup {\n  my $h = \\&a;\n  $h = \\&b;\n  \
+                   my $r = $self->routes;\n  $r->get('/x' => $h);\n}\n";
+        assert!(values(two).is_empty(), "{:?}", values(two));
     }
 
     #[test]
