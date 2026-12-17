@@ -1105,8 +1105,18 @@ mod tests {
             "void draw()",
         ));
         java_class(&mut ds, "drawing.Shape", &[]);
-        let edges = inheritance_fanout(&g, &[b, bs, d, ds]);
+        let files = [b, bs, d, ds];
+        let edges = inheritance_fanout(&g, &files);
         assert_eq!(edge_pairs(&edges), vec![(0, 1), (2, 3)], "{edges:?}");
+        // The name-filtered pass returns exactly the full pass's edges for
+        // the names asked, and none for a name no declaration carries.
+        let draw: HashSet<(&str, &str)> = [("java", "draw")].into_iter().collect();
+        assert_eq!(
+            edge_pairs(&inheritance_fanout_named(&g, &files, Some(&draw))),
+            edge_pairs(&edges)
+        );
+        let other: HashSet<(&str, &str)> = [("java", "paint")].into_iter().collect();
+        assert!(inheritance_fanout_named(&g, &files, Some(&other)).is_empty());
     }
 
     #[test]
