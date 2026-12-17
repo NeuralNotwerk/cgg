@@ -4751,6 +4751,9 @@ fn match_registrars(
         return;
     }
     let is_harness = rule.kind == TrustKind::Test;
+    // Each file's parameters and locals, built when a handler named bare
+    // must be told from a value binding of that name.
+    let mut file_locals: HashMap<FileId, crate::scope::FileLocals> = HashMap::new();
 
     // Walk only the references whose verb some registrar of THIS rule
     // names, instead of every reference in the tree once per rule.
@@ -5295,9 +5298,27 @@ fn match_registrars(
                             .get(r.name.as_str())
                             .is_some_and(|os| os.iter().any(|o| o == last))
                     });
-                    (rails_action.is_none() && !held_declares)
-                        .then(|| index.by_simple(&r.name, f.file))
-                        .flatten()
+                    if rails_action.is_some() || held_declares {
+                        return None;
+                    }
+                    // A parameter or local in scope is the value handed
+                    // over (`handleSettings(store)` passing a variable
+                    // `store`), never a function that shares its name.
+                    let locals = file_locals
+                        .entry(f.file)
+                        .or_insert_with(|| crate::scope::FileLocals::build(f));
+                    let shadowed = if r.receiver_hint == cgg_core::VALUE_REF_HINT {
+                        let mut bare = r.clone();
+                        bare.receiver_hint.clear();
+                        crate::value_refs::value_shadowed(f, locals, &bare)
+                    } else {
+                        crate::value_refs::value_shadowed(f, locals, r)
+                    };
+                    if shadowed {
+                        None
+                    } else {
+                        index.by_simple_at(graph, &r.name, f.file, r.site_byte)
+                    }
                 });
                 // A constructor written as the handler (`mux.Handle("x",
                 // NewProcessor())`) hands over the value it returns: the
@@ -6120,6 +6141,70 @@ impl NameIndex {
     /// file. Ambiguity across files is resolved by preferring the local
     /// one and otherwise giving up — an entry node pointing at the wrong
     /// handler is worse than none.
+    /// [`Self::by_simple`] for a name written at `site` in `from`: of
+    /// several same-named definitions of that file, the one lexically
+    /// visible there (a function nested in the function holding the
+    /// site, the innermost such scope first) before the first written.
+    /// `add_api_route("/p", protected_route)` in one test names that
+    /// test's nested `protected_route`, not another test's.
+    fn by_simple_at(
+        &self,
+        graph: &Graph,
+        name: &str,
+        from: FileId,
+        site: u32,
+    ) -> Option<CallableId> {
+        let local: Vec<CallableId> = self
+            .by_simple
+            .get(name)
+            .map(|c| {
+                c.iter()
+                    .filter(|(f, _)| *f == from)
+                    .map(|(_, id)| *id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if local.len() < 2 {
+            return self.by_simple(name, from);
+        }
+        // The function enclosing each candidate: the innermost other
+        // callable of the file whose span holds it.
+        let in_file: Vec<(u32, u32)> = graph
+            .callables
+            .values()
+            .filter(|c| c.file == from && !c.synthetic)
+            .map(|c| (c.start_byte, c.end_byte))
+            .collect();
+        let parent = |id: &CallableId| -> Option<Option<(u32, u32)>> {
+            let n = graph.callables.get(id)?;
+            Some(
+                in_file
+                    .iter()
+                    .copied()
+                    .filter(|&(s, e)| {
+                        s <= n.start_byte
+                            && n.end_byte <= e
+                            && (s, e) != (n.start_byte, n.end_byte)
+                    })
+                    .min_by_key(|(s, e)| e - s),
+            )
+        };
+        let mut visible: Vec<(u32, CallableId)> = Vec::new();
+        for id in &local {
+            match parent(id) {
+                Some(Some((s, e))) if s <= site && site < e => visible.push((e - s, *id)),
+                Some(None) => visible.push((u32::MAX, *id)),
+                _ => {}
+            }
+        }
+        visible.sort();
+        match visible.as_slice() {
+            [(_, id)] => Some(*id),
+            [(w, id), (w2, _), ..] if w < w2 => Some(*id),
+            _ => self.by_simple(name, from),
+        }
+    }
+
     fn by_simple(&self, name: &str, from: FileId) -> Option<CallableId> {
         let cands = self.by_simple.get(name)?;
         if let Some((_, id)) = cands.iter().find(|(f, _)| *f == from) {

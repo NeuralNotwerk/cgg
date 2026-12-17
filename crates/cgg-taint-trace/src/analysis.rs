@@ -26,6 +26,13 @@ use tree_sitter::{Node, Tree};
 
 const MAX_TRACE_STEPS: usize = 64;
 const MAX_DYNAMIC_TARGETS: usize = 64;
+/// The most in-tree methods a call of unknown receiver type fans out to
+/// by name: cgg's own default `--fanout-cap`
+/// (`cgg_resolve::cross_file::DEFAULT_FANOUT_CAP`). Past it cgg refuses
+/// to guess, and so does the tracer: a guessed hop into one of dozens
+/// of same-named methods of unrelated classes, chained, made most of the
+/// findings a corpus run reported.
+const NAME_FANOUT_CAP: usize = 5;
 
 /// A language this build can parse and lower into shared flow operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1881,8 +1888,9 @@ fn augment_dynamic_edges(
             ) {
                 return;
             }
-            if candidates.len() > MAX_DYNAMIC_TARGETS {
-                engine::note(engine::Cap::DynamicTargets);
+            if candidates.len() > NAME_FANOUT_CAP {
+                // As many candidates as cgg refuses to guess between: the
+                // unknown-call policy applies instead.
             } else {
                 let receiver_is_registry = callee
                     .child_by_field_name("object")
@@ -1933,8 +1941,9 @@ fn augment_dynamic_edges(
 }
 
 /// Whether a method call cgg left without an edge may fan out to every
-/// in-tree method of its name: only when cgg could not tell the receiver's
-/// type. That is a site refused for the fan-out cap or as ambiguous, or one
+/// in-tree method of its name (at most [`NAME_FANOUT_CAP`] of them): only
+/// when cgg could not tell the receiver's type. That is a site refused as
+/// ambiguous or for a fan-out cap below the default, or one
 /// whose untyped receiver (the hint is the receiver as written) met a
 /// name-only screen. A site with no record cgg filed as an external or
 /// standard-library call, and a refusal through a typed receiver (the hint
@@ -1951,8 +1960,13 @@ fn name_fanout_allowed<'g>(
         return false;
     };
     match &record.reason {
-        UnresolvedReason::FanoutCapExceeded { .. }
-        | UnresolvedReason::AmbiguousInFile => true,
+        // A graph written with a lower `--fanout-cap` than the default
+        // refuses sets the default would have bound; past the default,
+        // cgg's refusal stands.
+        UnresolvedReason::FanoutCapExceeded { candidates } => {
+            *candidates as usize <= NAME_FANOUT_CAP
+        }
+        UnresolvedReason::AmbiguousInFile => true,
         UnresolvedReason::CandidatesInOtherFiles { .. } => callee
             .child_by_field_name("object")
             .and_then(|receiver| receiver.utf8_text(source).ok())

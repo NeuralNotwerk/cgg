@@ -1413,6 +1413,465 @@ fn jaxrs_methods(body: Node, src: &[u8], out: &mut Vec<ViewRef>) {
     }
 }
 
+/// `ViewRef::kind` of a route mount or group the source writes with a
+/// literal path (`name` the full prefix, enclosing groups held in
+/// variables joined). `detail`: `closure_end=<line>` for a group whose
+/// routes are registered in a closure handed to it (`m.Group("/x",
+/// func() { … })`, chi `r.Route`), the routes being those registered on
+/// lines up to that one; `lines=<a,b,…>` for the lines registering
+/// through the group's variable (`v1 := r.Group("/v1")`, then
+/// `v1.GET(…)`) or through the router a mount names
+/// (`app.use('/api', router)`, `router.get(…)`); `arg=<name>` for the
+/// router value a mount takes, which may be another file's;
+/// `file=<path>` for a group loading a routes file (Laravel
+/// `->group(base_path('routes/api.php'))`); `global=1` for a prefix the
+/// application puts before every route of its language (NestJS
+/// `app.setGlobalPrefix('api')`, with `/v<N>` after it when
+/// `enableVersioning` sets a URI `defaultVersion`).
+pub const MOUNT_KIND: &str = "http-mount";
+
+static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(use|Use|Group|group|MapGroup|Route|route|Mount|mount|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\("#,
+    )
+    .unwrap()
+});
+/// Laravel: `Route::prefix('api')->middleware(…)->group(…)` and
+/// `Route::group(['prefix' => 'api'], …)`; the prefix written without its
+/// leading `/`.
+static PHP_PREFIX_GROUP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"prefix\(\s*['"]/?([^'"\s$]*)['"]\s*\)(?:\s*->\s*\w+\s*\([^()]*\))*\s*->\s*group\s*\("#,
+    )
+    .unwrap()
+});
+static PHP_GROUP_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"::group\(\s*\[[^\]]*['"]prefix['"]\s*=>\s*['"]/?([^'"\s$]*)['"]"#)
+        .unwrap()
+});
+/// A group handed a routes file (`->group(base_path('routes/api.php'))`).
+static PHP_GROUP_FILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*(?:base_path\(\s*)?['"]([^'"]+\.php)['"]"#).unwrap()
+});
+/// A router or blueprint built with its own prefix
+/// (`router = APIRouter(prefix="/api/x")`, `bp = Blueprint("x", __name__,
+/// url_prefix="/x")`).
+static PY_PREFIXED_ROUTER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^[ \t]*([A-Za-z_]\w*)\s*(?::\s*[\w.\[\]]+\s*)?=\s*(?:[\w.]*\.)?(?:APIRouter|Blueprint|Router)\s*\(")
+        .unwrap()
+});
+static NEST_GLOBAL_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\.setGlobalPrefix\(\s*['"`]/?([^'"`\s]+?)/?['"`]"#).unwrap()
+});
+static NEST_URI_VERSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\.enableVersioning\(\s*\{[^}]*?defaultVersion\s*:\s*['"`](\w+)['"`]"#)
+        .unwrap()
+});
+/// A module-level string constant: `NAME = "/x"` or `NAME: str = "/x"`.
+static PY_STR_CONST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^([A-Za-z_]\w*)\s*(?::\s*\w+\s*)?=\s*["'](/[^"'\s{}]*)["']\s*$"#)
+        .unwrap()
+});
+static PY_PREFIX_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:url_)?prefix\s*=\s*([A-Za-z_]\w*)\s*(?:[,)]|$)").unwrap()
+});
+
+/// The `prefix=`/`url_prefix=` an argument list writes: a literal path,
+/// or the name of a string constant the file assigns once at module level.
+fn py_prefix(whole: &str, args: &str) -> Option<String> {
+    if let Some(p) = PY_PREFIX_KW.captures(args) {
+        return Some(p[1].to_string());
+    }
+    let name = PY_PREFIX_NAME.captures(args)?;
+    let mut values = PY_STR_CONST
+        .captures_iter(whole)
+        .filter(|c| c[1] == name[1])
+        .map(|c| c[2].to_string());
+    let v = values.next()?;
+    values.next().is_none().then_some(v)
+}
+
+static PY_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\.\s*(?:include_router|register_blueprint)\s*\(").unwrap()
+});
+static PY_PREFIX_KW: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b(?:url_)?prefix\s*=\s*["'](/[^"'\s{}]*)["']"#).unwrap()
+});
+static ASSIGNED_TO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:^|[\s;{(])(?:(?:const|let|var|val)\s+)?([A-Za-z_$][\w$]*)\s*(?::=|=)\s*$",
+    )
+    .unwrap()
+});
+static IDENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$").unwrap());
+
+/// Lines (1-based) of `src[from..]` where `name.<member>(` is written,
+/// stopping at the next reassignment of `name` when `from` follows its
+/// binding.
+fn uses_of(whole: &str, from: usize, name: &str) -> Vec<u32> {
+    let Ok(use_re) = Regex::new(&format!(
+        r"(?:^|[^\w$.]){}\s*\.\s*[\w$]+\s*\(",
+        regex::escape(name)
+    )) else {
+        return Vec::new();
+    };
+    let Ok(assign_re) =
+        Regex::new(&format!(r"(?:^|[^\w$.]){}\s*:?=[^=]", regex::escape(name)))
+    else {
+        return Vec::new();
+    };
+    let rest = &whole[from.min(whole.len())..];
+    let stop = if from == 0 {
+        rest.len()
+    } else {
+        assign_re.find(rest).map_or(rest.len(), |m| m.start())
+    };
+    let base_line = line_at(whole, from);
+    let lines: Vec<u32> = use_re
+        .find_iter(&rest[..stop])
+        .map(|m| {
+            base_line
+                + rest[..m.start()].matches('\n').count() as u32
+                + u32::from(rest[m.start()..].starts_with('\n'))
+        })
+        .collect();
+    decorated_lines(whole, lines)
+}
+
+/// `lines`, plus for each that is a decorator (`@router.get("/x")`) the
+/// line of the definition it decorates, where the route is registered.
+fn decorated_lines(whole: &str, lines: Vec<u32>) -> Vec<u32> {
+    let text: Vec<&str> = whole.lines().collect();
+    let mut out = Vec::new();
+    for l in lines {
+        out.push(l);
+        let Some(t) = text.get(l as usize - 1) else {
+            continue;
+        };
+        if !t.trim_start().starts_with('@') {
+            continue;
+        }
+        let mut depth: i32 = 0;
+        for (i, t) in text.iter().enumerate().skip(l as usize - 1) {
+            let line_no = i as u32 + 1;
+            if line_no > l + 50 {
+                break;
+            }
+            let trimmed = t.trim_start();
+            if depth == 0
+                && line_no != l
+                && !trimmed.is_empty()
+                && !trimmed.starts_with('@')
+                && !trimmed.starts_with('#')
+            {
+                out.push(line_no);
+                break;
+            }
+            for c in t.chars() {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+fn line_at(whole: &str, byte: usize) -> u32 {
+    whole[..byte.min(whole.len())].matches('\n').count() as u32 + 1
+}
+
+fn is_closure_text(args: &str) -> bool {
+    ["func(", "func (", "function", "=>", "lambda", "->", " do"]
+        .iter()
+        .any(|t| args.contains(t))
+}
+
+/// Record every route mount and group with a literal path
+/// ([`MOUNT_KIND`]), for the linker to join to the routes under it.
+pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
+    let Ok(whole) = std::str::from_utf8(src) else {
+        return;
+    };
+    if !whole.contains("(\"/")
+        && !whole.contains("('/")
+        && !whole.contains("(`/")
+        && !whole.contains("prefix")
+        && !whole.contains("GlobalPrefix")
+    {
+        return;
+    }
+    let mut vars: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut out = Vec::new();
+    // (start, receiver, path, `(` offset)
+    let mut calls: Vec<(usize, String, String, usize)> = Vec::new();
+    for c in MOUNT_CALL.captures_iter(whole) {
+        let all = c.get(0).expect("match");
+        let recv = c.get(1).expect("receiver");
+        calls.push((
+            recv.start(),
+            recv.as_str().to_string(),
+            c[2].to_string(),
+            all.end() - 1,
+        ));
+    }
+    for c in PHP_PREFIX_GROUP.captures_iter(whole) {
+        let all = c.get(0).expect("match");
+        let prefix = format!("/{}", &c[1]);
+        let open = all.end() - 1;
+        php_group(whole, all.start(), &prefix, open, &mut out);
+    }
+    for c in PHP_GROUP_ARRAY.captures_iter(whole) {
+        let all = c.get(0).expect("match");
+        let prefix = format!("/{}", &c[1]);
+        let open = all.start() + whole[all.start()..].find('(').unwrap_or(0);
+        php_group(whole, all.start(), &prefix, open, &mut out);
+    }
+    let mut py_routers: std::collections::BTreeMap<String, String> = Default::default();
+    for m in PY_PREFIXED_ROUTER.captures_iter(whole) {
+        let all = m.get(0).expect("match");
+        let open = all.end() - 1;
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let Some(prefix) = py_prefix(whole, &whole[open + 1..close]) else {
+            continue;
+        };
+        let var = m[1].to_string();
+        let lines = uses_of(whole, close, &var);
+        let start = m.get(1).expect("name").start();
+        out.push(mount_ref(whole, start, &prefix, None, &lines, None));
+        py_routers.insert(var, prefix);
+    }
+    // `app.include_router(r, prefix="/x")`, and `outer.include_router(r)`
+    // where `outer` is a router of this file built with its own prefix.
+    for m in PY_INCLUDE.find_iter(whole) {
+        let open = m.end() - 1;
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let args = &whole[open + 1..close];
+        let receiver = whole[..m.start()]
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        let own = py_prefix(whole, args).unwrap_or_default();
+        let prefix = match py_routers.get(receiver) {
+            Some(outer) => join_paths(outer, &own),
+            None => own,
+        };
+        if prefix.is_empty() {
+            continue;
+        }
+        let first = split_top(args, ',').first().map(|s| s.trim()).unwrap_or("");
+        if !IDENT.is_match(first) {
+            continue;
+        }
+        let head = first.split('.').next().unwrap_or(first);
+        let lines = uses_of(whole, 0, head);
+        out.push(mount_ref(
+            whole,
+            m.start(),
+            &prefix,
+            None,
+            &lines,
+            Some(first),
+        ));
+    }
+    if let Some(g) = NEST_GLOBAL_PREFIX.captures(whole) {
+        let all = g.get(0).expect("match");
+        let mut prefix = format!("/{}", &g[1]);
+        if let Some(v) = NEST_URI_VERSION.captures(whole)
+            && whole[v.get(0).expect("match").start()..].contains("VersioningType.URI")
+        {
+            prefix = format!("{prefix}/v{}", &v[1]);
+        }
+        let mut r = mount_ref(whole, all.start(), &prefix, None, &[], None);
+        r.detail = "global=1".into();
+        out.push(r);
+    }
+    calls.sort_by_key(|c| c.0);
+    for (start, recv, verb, open) in calls {
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let args = &whole[open + 1..close];
+        let parts = split_top(args, ',');
+        let rest = parts.get(1..).map(|r| r.join(",")).unwrap_or_default();
+        let closure = is_closure_text(&rest);
+        let line_start = whole[..start].rfind('\n').map_or(0, |i| i + 1);
+        let var = ASSIGNED_TO
+            .captures(&whole[line_start..start])
+            .map(|c| c[1].to_string());
+        // The first argument a literal path, or (for a group verb) a
+        // computed one, whose routes then have no path the linker knows.
+        let Some(path) = literal_path(parts.first().copied().unwrap_or("")) else {
+            let first = parts.first().map_or("", |a| a.trim());
+            // A computed path: a name or call, never a number or other
+            // literal (`m.group(1)`, `m.group("name")` read a regex match).
+            let computed_arg = first
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
+            if GROUP_VERBS.contains(&verb.as_str()) && computed_arg {
+                if closure {
+                    let end = line_at(whole, close);
+                    let mut r = mount_ref(whole, start, "", Some(end), &[], None);
+                    r.detail.push_str("\ncomputed=1");
+                    out.push(r);
+                } else if let Some(var) = var {
+                    // Only the lines registering a route through it.
+                    let lines: Vec<u32> = uses_of(whole, close, &var)
+                        .into_iter()
+                        .filter(|l| registers_route(whole, *l, &var))
+                        .collect();
+                    if lines.is_empty() {
+                        continue;
+                    }
+                    let mut r = mount_ref(whole, start, "", None, &lines, None);
+                    r.detail.push_str("\ncomputed=1");
+                    out.push(r);
+                }
+            }
+            continue;
+        };
+        let prefix = match vars.get(&recv) {
+            Some(p) => join_paths(p, &path),
+            None => path.clone(),
+        };
+        if closure {
+            let end = line_at(whole, close);
+            out.push(mount_ref(whole, start, &prefix, Some(end), &[], None));
+            continue;
+        }
+        if let Some(var) = var {
+            let lines = uses_of(whole, close, &var);
+            vars.insert(var, prefix.clone());
+            out.push(mount_ref(whole, start, &prefix, None, &lines, None));
+            continue;
+        }
+        let arg = parts.get(1).map(|s| s.trim()).unwrap_or("");
+        if parts.len() == 2 && IDENT.is_match(arg) {
+            let head = arg.split('.').next().unwrap_or(arg);
+            let lines = uses_of(whole, 0, head);
+            out.push(mount_ref(whole, start, &prefix, None, &lines, Some(arg)));
+        }
+    }
+    facts.view_refs.extend(out);
+}
+
+/// Verbs that open a route group, whose path, when computed, leaves the
+/// routes under it with none the linker knows.
+const GROUP_VERBS: &[&str] = &[
+    "Group", "group", "MapGroup", "Party", "Route", "Prefix", "prefix",
+];
+
+/// Whether line `line` (1-based) calls an HTTP route verb through `var`
+/// (`api.GET(`, `v1.post(`).
+fn registers_route(whole: &str, line: u32, var: &str) -> bool {
+    let Some(text) = whole.lines().nth(line as usize - 1) else {
+        return false;
+    };
+    let pat = format!("{var}.");
+    text.match_indices(&pat).any(|(i, _)| {
+        let before_ok = text[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        let rest = &text[i + pat.len()..];
+        let verb: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        before_ok
+            && rest[verb.len()..].trim_start().starts_with('(')
+            && cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+                .contains(&verb.to_ascii_lowercase().as_str())
+    })
+}
+
+/// A first argument that is one literal path (`"/api"`, `'/{node}/x'`),
+/// nothing interpolated.
+fn literal_path(arg: &str) -> Option<String> {
+    let a = arg.trim();
+    let q = a.chars().next()?;
+    if !matches!(q, '"' | '\'' | '`') || a.len() < 2 || !a.ends_with(q) {
+        return None;
+    }
+    let inner = &a[1..a.len() - 1];
+    if !inner.starts_with('/')
+        || inner.contains(q)
+        || inner.contains('$')
+        || inner.contains("#{")
+        || inner.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
+/// A Laravel prefix group: its closure, or the routes file it loads.
+fn php_group(
+    whole: &str,
+    start: usize,
+    prefix: &str,
+    open: usize,
+    out: &mut Vec<ViewRef>,
+) {
+    let Some(close) = matching_close(whole, open) else {
+        return;
+    };
+    let args = &whole[open + 1..close];
+    let last = split_top(args, ',').last().copied().unwrap_or("");
+    if is_closure_text(last) {
+        out.push(mount_ref(
+            whole,
+            start,
+            prefix,
+            Some(line_at(whole, close)),
+            &[],
+            None,
+        ));
+    } else if let Some(f) = PHP_GROUP_FILE.captures(last) {
+        let mut r = mount_ref(whole, start, prefix, None, &[], None);
+        r.detail = format!("file={}", &f[1]);
+        out.push(r);
+    }
+}
+
+fn mount_ref(
+    whole: &str,
+    start: usize,
+    prefix: &str,
+    closure_end: Option<u32>,
+    lines: &[u32],
+    arg: Option<&str>,
+) -> ViewRef {
+    let mut detail = Vec::new();
+    if let Some(e) = closure_end {
+        detail.push(format!("closure_end={e}"));
+    }
+    if !lines.is_empty() {
+        let l: Vec<String> = lines.iter().map(u32::to_string).collect();
+        detail.push(format!("lines={}", l.join(",")));
+    }
+    if let Some(a) = arg {
+        detail.push(format!("arg={a}"));
+    }
+    ViewRef {
+        kind: MOUNT_KIND.into(),
+        name: prefix.to_string(),
+        site_line: line_at(whole, start),
+        site_byte: start as u32,
+        detail: detail.join("\n"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::applies;
