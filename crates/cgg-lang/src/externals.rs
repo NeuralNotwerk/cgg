@@ -372,12 +372,17 @@ pub fn extract(
         }
         if want_declares
             && let Some(name) = if language == "ocaml" {
-                (k == "module_binding")
-                    .then(|| {
-                        let mut c = n.walk();
-                        n.named_children(&mut c).find(|c| c.kind() == "module_name")
-                    })
-                    .flatten()
+                // An alias (`module Db = Current.Db`) declares nothing of
+                // the tree's own: its calls are the aliased module's.
+                (k == "module_binding"
+                    && !n.child_by_field_name("body").is_some_and(|b| {
+                        matches!(b.kind(), "module_path" | "extended_module_path")
+                    }))
+                .then(|| {
+                    let mut c = n.walk();
+                    n.named_children(&mut c).find(|c| c.kind() == "module_name")
+                })
+                .flatten()
             } else if declares_type(k) {
                 n.child_by_field_name("name")
             } else {
