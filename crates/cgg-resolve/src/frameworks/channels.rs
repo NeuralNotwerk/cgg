@@ -1323,13 +1323,16 @@ pub fn queue_entries(graph: &Graph, facts: &[FileFacts]) -> Vec<FrameworkEntry> 
             } else {
                 Vec::new()
             };
+            let keys: Vec<&str> = v
+                .detail
+                .lines()
+                .filter_map(|l| l.strip_prefix("key="))
+                .filter(|k| !k.starts_with('\u{1}'))
+                .collect();
+            // A constant read to its value is routed by the value alone.
+            let literal = keys.iter().any(|k| !k.starts_with('$'));
             for c in handlers {
-                for key in v
-                    .detail
-                    .lines()
-                    .filter_map(|l| l.strip_prefix("key="))
-                    .filter(|k| !k.starts_with('\u{1}'))
-                {
+                for key in keys.iter().filter(|k| !(literal && k.starts_with('$'))) {
                     // A constant's name (`$QUEUE_X`) reads as written.
                     let key = key.trim_start_matches('$');
                     if !seen.insert((c.id, key.to_string())) {

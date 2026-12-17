@@ -579,7 +579,28 @@ fn a_typed_local_handed_to_a_router_names_its_types_handler() {
          func Serve() {\n\tlistener := &ipn.Listener{}\n\tmux := http.NewServeMux()\n\
          \tmux.Handle(\"/ipn\", listener)\n}\n",
     );
+    // A handler built by a constructor of another package keeps its
+    // routes.
+    write(
+        d.path(),
+        "todo/handler.go",
+        "package todo\n\nimport \"github.com/gofiber/fiber/v2\"\n\n\
+         type TodoHandler struct{}\n\n\
+         func NewTodoHandler() *TodoHandler { return &TodoHandler{} }\n\n\
+         func (h *TodoHandler) GetAllTodos(c *fiber.Ctx) error { return nil }\n",
+    );
+    write(
+        d.path(),
+        "cmd/main.go",
+        "package main\n\nimport (\n\t\"github.com/gofiber/fiber/v2\"\n\t\"example.com/w/todo\"\n)\n\n\
+         func main() {\n\tapp := fiber.New()\n\ttodoHandler := todo.NewTodoHandler()\n\
+         \tapp.Get(\"/todos\", todoHandler.GetAllTodos)\n\tapp.Listen(\":3000\")\n}\n",
+    );
     let v = entries(d.path());
+    assert!(
+        has(&v, "get(\"/todos\") -> todo.TodoHandler.GetAllTodos"),
+        "{v:#?}"
+    );
     assert!(has(&v, "post(\"/create\") -> srv.Wrapper.Create"), "{v:#?}");
     assert!(
         has(&v, "post(\"/v3/create\") -> v3.Wrapper.Create"),

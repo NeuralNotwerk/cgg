@@ -5282,7 +5282,19 @@ fn match_registrars(
                     None
                 }
                 .or_else(|| {
-                    (rails_action.is_none() && held_type.is_none())
+                    // A typed local whose type declares the method but
+                    // whose copy could not be told apart binds nothing by
+                    // name; a type the index does not know with it (what a
+                    // constructor returned, read as written) keeps the
+                    // by-name reading.
+                    let held_declares = held_type.as_deref().is_some_and(|ty| {
+                        let last = ty.rsplit(['.', ':']).next().unwrap_or(ty);
+                        index
+                            .owners_by_method
+                            .get(r.name.as_str())
+                            .is_some_and(|os| os.iter().any(|o| o == last))
+                    });
+                    (rails_action.is_none() && !held_declares)
                         .then(|| index.by_simple(&r.name, f.file))
                         .flatten()
                 });
