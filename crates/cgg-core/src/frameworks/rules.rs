@@ -5590,6 +5590,7 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: &["routes/web.php", "routes/api.php", "routes/console.php"],
         detect_calls: NONE,
         attributes: NONE,
+        // `view`/`redirect` name a template or a URL, never a handler.
         registrars: &[
             "get",
             "post",
@@ -5600,8 +5601,6 @@ pub const SPECS: &[RuleSpec] = &[
             "match",
             "resource",
             "apiResource",
-            "redirect",
-            "view",
         ],
         base_types: &["Controller", "Command", "Job"],
         methods: &[
@@ -29067,10 +29066,24 @@ pub fn test_files_need_evidence(id: &str, language: &str) -> bool {
     matches!(
         (id, language),
         (
-            "express" | "koa" | "fastify" | "hapi" | "restify" | "polka" | "hono" | "elysia",
+            "express"
+                | "koa"
+                | "fastify"
+                | "hapi"
+                | "restify"
+                | "polka"
+                | "hono"
+                | "elysia",
             "javascript" | "typescript"
         ) | (
-            "gin" | "echo" | "fiber" | "macaron" | "chi" | "martini" | "hertz" | "httprouter",
+            "gin"
+                | "echo"
+                | "fiber"
+                | "macaron"
+                | "chi"
+                | "martini"
+                | "hertz"
+                | "httprouter",
             "go"
         ) | ("rails" | "sinatra" | "grape", "ruby")
             | ("laravel" | "codeigniter", "php")
@@ -29126,19 +29139,101 @@ pub fn route_is_not_served(route: &str) -> bool {
 /// POSIX (and Windows `SIGBREAK`) signal names a process registers
 /// handlers for.
 pub const POSIX_SIGNALS: &[&str] = &[
-    "SIGABRT", "SIGALRM", "SIGBREAK", "SIGBUS", "SIGCHLD", "SIGCONT", "SIGEMT", "SIGFPE",
-    "SIGHUP", "SIGILL", "SIGINFO", "SIGINT", "SIGIO", "SIGKILL", "SIGLOST", "SIGPIPE",
-    "SIGPOLL", "SIGPROF", "SIGPWR", "SIGQUIT", "SIGSEGV", "SIGSTKFLT", "SIGSTOP", "SIGSYS",
-    "SIGTERM", "SIGTRAP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGUSR1", "SIGUSR2",
-    "SIGVTALRM", "SIGWINCH", "SIGXCPU", "SIGXFSZ",
+    "SIGABRT",
+    "SIGALRM",
+    "SIGBREAK",
+    "SIGBUS",
+    "SIGCHLD",
+    "SIGCONT",
+    "SIGEMT",
+    "SIGFPE",
+    "SIGHUP",
+    "SIGILL",
+    "SIGINFO",
+    "SIGINT",
+    "SIGIO",
+    "SIGKILL",
+    "SIGLOST",
+    "SIGPIPE",
+    "SIGPOLL",
+    "SIGPROF",
+    "SIGPWR",
+    "SIGQUIT",
+    "SIGSEGV",
+    "SIGSTKFLT",
+    "SIGSTOP",
+    "SIGSYS",
+    "SIGTERM",
+    "SIGTRAP",
+    "SIGTSTP",
+    "SIGTTIN",
+    "SIGTTOU",
+    "SIGURG",
+    "SIGUSR1",
+    "SIGUSR2",
+    "SIGVTALRM",
+    "SIGWINCH",
+    "SIGXCPU",
+    "SIGXFSZ",
 ];
+
+/// String-target rules whose handler strings are always qualified: a
+/// Rails `"c#a"`, a Laravel/CodeIgniter `'C@m'`/`'C::m'`. A bare
+/// identifier string (`Cache::get('users')`, `$this->get('name')`) or a
+/// dotted one is never a handler there, and a string standing alone as
+/// the call's route is never also its handler.
+pub fn string_targets_qualified(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("rails", "ruby") | ("laravel" | "codeigniter", "php")
+    )
+}
+
+/// String-target rules whose handlers are named the AWS-runtime way,
+/// `module.function` (`handler="app.lambda_handler"`), or as a dotted
+/// import path of a task/job function. Only these decode a dotted string.
+pub fn string_targets_dotted(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("aws-cdk" | "gcp-functions", _) | ("rq" | "dramatiq" | "apscheduler", "python")
+    )
+}
+
+/// Rules whose `detect_paths` count only in a tree that also imports the
+/// framework somewhere: Rails shares `config/routes.rb` and
+/// `app/controllers/` with Hanami and other Rack frameworks, and every
+/// Rails app requires `rails` (or `action_controller`) in
+/// `config/application.rb`.
+pub fn detect_paths_need_import(id: &str, language: &str) -> bool {
+    matches!((id, language), ("rails", "ruby"))
+}
+
+/// Files a rule's registrar verbs count in: Rails routes are drawn in
+/// `config/routes.rb` (or files under `config/routes/`); a `get "/x"`
+/// anywhere else is a client, a spec or another DSL.
+pub fn registrar_paths_for(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("rails", "ruby") => &["config/routes.rb", "config/routes/"],
+        _ => &[],
+    }
+}
+
+/// Route-grouping verbs of a rule: their blocks and names group routes
+/// and serve none (`resources :photos`, `namespace :admin do … end`).
+pub fn container_verbs(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("rails", "ruby") => &["resources", "resource", "namespace", "scope"],
+        _ => &[],
+    }
+}
 
 /// Receivers no network or queue rule takes a registration through:
 /// Node's `process` object (`process.on("SIGTERM", h)`) and the DOM and
 /// jQuery globals (`$(document).on("click", h)`, `window.addEventListener`),
 /// whose events are the runtime's, not a server's. Compared with the
 /// receiver's head identifier.
-pub const HOST_EVENT_RECEIVERS: &[&str] = &["process", "document", "window", "$", "jQuery"];
+pub const HOST_EVENT_RECEIVERS: &[&str] =
+    &["process", "document", "window", "$", "jQuery"];
 
 pub fn registrars_need_file_evidence(id: &str, language: &str) -> bool {
     matches!(

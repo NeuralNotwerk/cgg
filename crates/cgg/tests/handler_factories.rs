@@ -442,6 +442,13 @@ fn perl_dancer2_factory() {
 #[test]
 fn ruby_rails_rack_factory() {
     let tmp = TempDir::new().unwrap();
+    // A Rails app requires the framework; route files alone are shared
+    // with other Rack frameworks.
+    write(
+        tmp.path(),
+        "config/application.rb",
+        "require \"rails/all\"\n",
+    );
     write(
         tmp.path(),
         "config/routes.rb",

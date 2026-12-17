@@ -305,6 +305,10 @@ impl Detection {
         let mut hits: BTreeMap<(String, String), u32> = BTreeMap::new();
         let mut files_by_language: BTreeMap<String, u32> = BTreeMap::new();
         let mut file_hits: HashSet<(String, String, FileId)> = HashSet::new();
+        // Rules some file imports: a rule whose paths are shared with
+        // another framework (`config/routes.rb` is Hanami's too) counts its
+        // path hits only where the tree imports it somewhere.
+        let mut imported_rules: HashSet<(String, String)> = HashSet::new();
 
         let own_vocabulary = OwnVocabulary::build(graph);
 
@@ -472,6 +476,9 @@ impl Detection {
 
             for (ri, rule) in candidates {
                 let mut hit = import_hits.contains(ri);
+                if hit {
+                    imported_rules.insert((rule.id.clone(), rule.language.clone()));
+                }
                 if !hit {
                     hit = rule.detect_paths.iter().any(|p| path_matches(&path, p));
                 }
@@ -574,6 +581,25 @@ impl Detection {
                         .entry((rule.id.clone(), rule.language.clone()))
                         .or_default() += 1;
                     file_hits.insert((rule.id.clone(), rule.language.clone(), f.file));
+                }
+            }
+        }
+
+        let path_only: Vec<(String, String, FileId)> = file_hits
+            .iter()
+            .filter(|(id, lang, _)| {
+                rules::detect_paths_need_import(id, lang)
+                    && !imported_rules.contains(&(id.clone(), lang.clone()))
+            })
+            .cloned()
+            .collect();
+        for key in path_only {
+            file_hits.remove(&key);
+            let rk = (key.0, key.1);
+            if let Some(n) = hits.get_mut(&rk) {
+                *n -= 1;
+                if *n == 0 {
+                    hits.remove(&rk);
                 }
             }
         }
@@ -2304,7 +2330,8 @@ impl OwnMembers {
         };
         for f in facts.iter().filter(|f| f.language == language) {
             for d in &f.definitions {
-                let Some((owner, name)) = crate::names::split_last_segment(&d.qualified_name)
+                let Some((owner, name)) =
+                    crate::names::split_last_segment(&d.qualified_name)
                 else {
                     continue;
                 };
@@ -2352,7 +2379,13 @@ impl OwnMembers {
             })
     }
 
-    fn declares(&self, owner: &str, verb: &str, depth: u8, seen: &mut HashSet<String>) -> bool {
+    fn declares(
+        &self,
+        owner: &str,
+        verb: &str,
+        depth: u8,
+        seen: &mut HashSet<String>,
+    ) -> bool {
         if !seen.insert(owner.to_string()) {
             return false;
         }
@@ -3982,6 +4015,17 @@ fn match_registrars(
         if is_harness && !harness.allows(rule, f) {
             continue;
         }
+        // A rule that registers only in fixed files (Rails'
+        // `config/routes.rb`) takes nothing anywhere else.
+        let reg_paths = rules::registrar_paths_for(&rule.id, &rule.language);
+        if !reg_paths.is_empty()
+            && !graph.files.get(&f.file).is_some_and(|fr| {
+                let path = normalize_path(&fr.path_below_root());
+                reg_paths.iter().any(|g| path_matches(&path, g))
+            })
+        {
+            continue;
+        }
         // A file another framework owns (Koa's `router.post`) is not this
         // rule's unless it imports this rule's framework too.
         let yields = rules::yields_in_files_importing(&rule.id, &rule.language);
@@ -4099,8 +4143,10 @@ fn match_registrars(
             {
                 continue;
             }
-            if eq_any_ci(rules::verbs_need_file_evidence(&rule.id, &rule.language), verb)
-                && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            if eq_any_ci(
+                rules::verbs_need_file_evidence(&rule.id, &rule.language),
+                verb,
+            ) && !evidence.file_carries(&rule.id, &rule.language, f.file)
             {
                 continue;
             }
@@ -4387,6 +4433,21 @@ fn match_registrars(
                 } else {
                     EntryShape::Registrar
                 };
+                // Where handlers are only ever named by a qualified string
+                // (`to: "c#a"`), a symbol or name argument (`resources
+                // :reports`, `as: :x`) is a resource or route name, never a
+                // handler; and a container verb's block (`namespace :api
+                // do`) only groups routes.
+                if rules::string_targets_qualified(&rule.id, &rule.language)
+                    && rule.language == "ruby"
+                    && (shape == EntryShape::Registrar
+                        || eq_any_ci(
+                            rules::container_verbs(&rule.id, &rule.language),
+                            verb,
+                        ))
+                {
+                    continue;
+                }
                 (id, shape)
             } else {
                 // Shape E is opt-in per rule: decoding a string into a
@@ -4396,7 +4457,23 @@ fn match_registrars(
                 if !rule.string_targets {
                     continue;
                 }
-                match decode_string_target(&r.name, &rule.language) {
+                // A lone string is the call's route (`$this->get('name')`),
+                // not its handler, where handlers are always qualified.
+                let qualified = rules::string_targets_qualified(&rule.id, &rule.language);
+                if qualified && r.name == r.route {
+                    continue;
+                }
+                let decoded =
+                    decode_string_target(&r.name, &rule.language).filter(|(owner, _)| {
+                        if qualified {
+                            return owner.is_some() && !r.name.contains('.');
+                        }
+                        // `module.function` only for rules naming handlers so.
+                        owner.is_none()
+                            || r.name.contains(['#', '@', ':'])
+                            || rules::string_targets_dotted(&rule.id, &rule.language)
+                    });
+                match decoded {
                     Some((owner, method)) => (
                         index.by_owner_method(owner.as_deref(), &method, f.file),
                         EntryShape::StringTarget,
