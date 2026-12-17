@@ -11156,16 +11156,16 @@ fn import_binding_certain(
                     || declared_body_near(graph, d, &[cid], caller_file).is_some()
             })
         };
-        // A bodiless prototype the closure declares stands for a body
-        // some translation unit defines; when a body of the name in the C
-        // family sits beside the caller (its own `malloc`, `memcpy`) and
-        // was not picked, the prototype is one of several readings.
+        // A bodiless prototype the closure declares stands for the body
+        // some translation unit defines; when several files define one
+        // (a program's own `malloc` and a test double, two platform
+        // ports), the prototype is one of several readings.
         let c_family = cgg_core::same_family(&n.language, "c");
         let open_prototype = || {
             c_family
                 && n.signature_hint.trim_end().ends_with(';')
                 && !n.attributes.iter().any(|a| a == "macro")
-                && c_body_beside(graph, n, caller_file, by_simple)
+                && c_external_bodies_compete(graph, n, by_simple)
         };
         !file_mods.uncertain_includes.contains(&n.file)
             && ((in_closure && !open_prototype())
@@ -11226,32 +11226,32 @@ fn c_member_in_scope(
     false
 }
 
-/// C family: whether a body of `n`'s qualified name (any C-family
-/// language, never a prototype or macro) sits in a file of the caller's
-/// directory other than `n`'s own.
-fn c_body_beside(
+/// C family: whether bodies of `n`'s qualified name with external
+/// linkage (any C-family language, never a prototype, macro or `static`
+/// function) sit in two or more files other than `n`'s own: which one a
+/// program links is the build's choice, not the source's.
+fn c_external_bodies_compete(
     graph: &Graph,
     n: &cgg_core::graph::CallableNode,
-    caller_file: FileId,
     by_simple: &HashMap<(String, String), Vec<CallableId>>,
 ) -> bool {
-    let dir_of = |f: FileId| graph.files.get(&f).and_then(|r| r.path.parent());
-    let Some(caller_dir) = dir_of(caller_file) else {
-        return false;
-    };
-    cgg_core::language_family(&n.language)
+    let mut files: Vec<FileId> = cgg_core::language_family(&n.language)
         .iter()
         .filter_map(|l| by_simple.get(&((*l).to_string(), n.simple_name.clone())))
         .flatten()
         .filter_map(|c| graph.callables.get(c))
-        .any(|o| {
+        .filter(|o| {
             o.file != n.file
                 && o.qualified_name == n.qualified_name
                 && !o.signature_hint.trim_end().ends_with(';')
                 && !o.attributes.iter().any(|a| a == "macro")
                 && !c_internal_linkage(o)
-                && dir_of(o.file) == Some(caller_dir)
         })
+        .map(|o| o.file)
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    files.len() > 1
 }
 
 /// C family: a `static` free function, visible only in its own

@@ -6678,6 +6678,29 @@ fn a_far_text_identical_body_of_a_callers_prototype_is_not_high() {
         run.len() == 1 && run[0].0.starts_with("lib/util.") && run[0].2 == "high",
         "{run:?}"
     );
+
+    // One external body beside `static` copies of the name in sibling
+    // files: the header's declaration is that body's, still certain.
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(d, "src/clock.h", b"long now_ms(void);\n");
+    write(d, "src/clock.c", b"long now_ms(void) { return 1; }\n");
+    write(
+        d,
+        "src/bench.c",
+        b"static long now_ms(void) { return 2; }\n",
+    );
+    write(d, "src/cli.c", b"static long now_ms(void) { return 3; }\n");
+    write(
+        d,
+        "src/run.c",
+        b"#include \"clock.h\"\nlong run(void) { return now_ms(); }\n",
+    );
+    let run = edges_from(d, "run");
+    assert!(
+        run.len() == 1 && run[0].0.starts_with("src/clock.") && run[0].2 == "high",
+        "{run:?}"
+    );
 }
 
 /// A bare C++ call names a class's method only from inside the class or
