@@ -7347,14 +7347,10 @@ fn import_vouches(
             let file = file.path_in_tree();
             let strip_ext = |s: &str| -> String {
                 match s.rsplit_once('.') {
-                    Some((stem, ext))
-                        if matches!(
-                            ext,
-                            "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts"
-                        ) =>
-                    {
-                        stem.to_string()
-                    }
+                    Some((
+                        stem,
+                        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts",
+                    )) => stem.to_string(),
                     _ => s.to_string(),
                 }
             };
@@ -7373,9 +7369,9 @@ fn import_vouches(
                     .split('/')
                     .enumerate()
                     .filter(|(i, s)| {
-                        !s.is_empty()
-                            && !matches!(*s, "." | ".." | "~")
-                            && !(*i == 0 && s.starts_with('@'))
+                        !(s.is_empty()
+                            || matches!(*s, "." | ".." | "~")
+                            || *i == 0 && s.starts_with('@'))
                     })
                     .map(|(_, s)| strip_ext(s))
                     .collect();
