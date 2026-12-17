@@ -45,6 +45,7 @@
 //! types or fixtures, so it makes no claim about those at all.
 
 pub(crate) mod adj;
+pub(crate) mod annotations;
 pub(crate) mod caps;
 pub(crate) mod evidence;
 pub mod roots;
@@ -91,6 +92,12 @@ pub struct DeadCodeOptions {
     /// that deliberately mint none, where the only way to express "the
     /// runtime calls this" is to mark it directly.
     pub framework_roots: Vec<(String, CallableId)>,
+    /// The import prefixes of the frameworks the run detected, as
+    /// `(language, prefix, framework id)`: a `detect` prefix of every
+    /// rule whose evidence some file carried. An annotation imported from
+    /// under one that rooted nothing is
+    /// [`Evidence::UnrecognisedFrameworkAnnotation`].
+    pub framework_markers: Vec<(String, String, String)>,
 }
 
 /// Edges that count as "something uses this".
@@ -739,6 +746,22 @@ fn is_candidate(node: &cgg_core::graph::CallableNode) -> bool {
     !node.synthetic && node.kind != CallableKind::Destructor
 }
 
+/// Whether `node` declares code implemented outside the tree rather than
+/// implementing any: a member of a declaration file (`.d.ts`, `.pyi`) or
+/// of a TypeScript `declare` block ([`cgg_core::AMBIENT_DECLARATION`]).
+/// Such a declaration has no body — removing it deletes no code — and a
+/// generated one (`wrangler types`, protobuf's `_pb2.pyi`) describes a
+/// whole runtime or message API of which a tree uses a sliver.
+fn is_ambient_declaration(graph: &Graph, node: &CallableNode) -> bool {
+    node.attributes
+        .iter()
+        .any(|a| a == cgg_core::AMBIENT_DECLARATION)
+        || graph
+            .files
+            .get(&node.file)
+            .is_some_and(|f| cgg_core::is_declaration_file(&node.language, &f.path))
+}
+
 /// Run the analysis. Pure over `graph`; performs no I/O.
 pub fn analyze(
     graph: &Graph,
@@ -752,6 +775,8 @@ pub fn analyze(
     let measured = caps::measure(graph, &opts.language_signals);
     let unresolved = UnresolvedIndex::build(graph, file_audits);
     let root_set = roots::discover(graph, facts, &opts.user_roots, &opts.framework_roots);
+    let framework_annotations =
+        annotations::FrameworkAnnotations::build(facts, &opts.framework_markers);
 
     // Identifier-shaped literals in reflective positions. Never an edge
     // — only a reason to doubt a finding. A member lookup by a literal
@@ -940,7 +965,7 @@ pub fn analyze(
 
     // --- Build findings ----------------------------------------------------
     let mut findings: Vec<DeadCodeFinding> = Vec::new();
-    let mut withheld: BTreeMap<(String, FindingCategory), (SuppressionReason, u32)> =
+    let mut withheld: BTreeMap<(String, FindingCategory, SuppressionReason), u32> =
         BTreeMap::new();
 
     for i in 0..n as u32 {
@@ -969,14 +994,22 @@ pub fn analyze(
             _ => None,
         };
         if cat == FindingCategory::OnlyUsedByTests && !opts.include_tests {
-            withheld
-                .entry((lang.clone(), cat))
-                .or_insert((SuppressionReason::MissingSignal, 0))
-                .1 += 1;
+            *withheld
+                .entry((lang.clone(), cat, SuppressionReason::TestsNotRequested))
+                .or_insert(0) += 1;
             continue;
         }
         if let Some(reason) = suppression {
-            withheld.entry((lang.clone(), cat)).or_insert((reason, 0)).1 += 1;
+            *withheld.entry((lang.clone(), cat, reason)).or_insert(0) += 1;
+            continue;
+        }
+        // A declaration of code implemented elsewhere: no body, so
+        // nothing to delete, only an API the tree uses less of than it
+        // declares (`SuppressionReason::AmbientDeclaration`).
+        if is_ambient_declaration(graph, nd) {
+            *withheld
+                .entry((lang.clone(), cat, SuppressionReason::AmbientDeclaration))
+                .or_insert(0) += 1;
             continue;
         }
 
@@ -1043,6 +1076,9 @@ pub fn analyze(
             ev.push(e);
         }
         ev.extend(mentions.evidence_for(nd));
+        if let Some(e) = framework_annotations.evidence_for(nd) {
+            ev.push(e);
+        }
         if let Some(m) = nd.attributes.iter().find_map(|a| a.strip_prefix("macro:")) {
             ev.push(Evidence::MacroGenerated {
                 macro_name: m.to_string(),
@@ -1071,24 +1107,7 @@ pub fn analyze(
         }
 
         if let Some(m) = m {
-            if !m.visibility.is_present() {
-                ev.push(Evidence::LanguageLacksVisibility);
-            }
-            if !m.attributes.is_present() {
-                ev.push(Evidence::LanguageLacksAttributes);
-            }
-            if !m.value_references.is_present() {
-                ev.push(Evidence::LanguageLacksValueReferences);
-            }
-            if !m.dispatch.is_present() {
-                ev.push(Evidence::LanguageLacksDispatchModel);
-            }
-            match m.class {
-                LanguageClass::Descriptor => ev.push(Evidence::LanguageIsDescriptor),
-                LanguageClass::ScriptDriven => ev.push(Evidence::LanguageIsScriptDriven),
-                LanguageClass::Analyzable => ev.push(Evidence::LanguageSignalsComplete),
-                LanguageClass::Degraded => {}
-            }
+            ev.extend(caps::language_evidence(m));
         }
         if cat.depends_on_roots() && !coverage_ok(&lang) {
             ev.push(Evidence::LowRootCoverage {
@@ -1307,11 +1326,11 @@ pub fn analyze(
             dispatch: m.dispatch,
             exports: m.exports,
             test_tagging: m.test_tagging,
-            max_confidence: if m.signals_complete() {
-                Confidence::High
-            } else {
-                Confidence::Medium
-            },
+            // The ceiling the language's own evidence imposes on every
+            // finding — the caps actually applied, not `signals_complete`
+            // alone: a language with visibility and attributes but no
+            // dispatch model (Kotlin) is capped at medium all the same.
+            max_confidence: m.max_confidence(),
             root_rules_active: root_set
                 .rules_by_language
                 .get(lang)
@@ -1356,7 +1375,7 @@ pub fn analyze(
             regions: regions.len() as u32,
             withheld: withheld
                 .into_iter()
-                .map(|((language, category), (reason, would_have_reported))| {
+                .map(|((language, category, reason), would_have_reported)| {
                     SuppressedCategory {
                         language,
                         category,

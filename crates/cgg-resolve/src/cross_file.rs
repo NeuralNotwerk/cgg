@@ -11132,10 +11132,41 @@ fn import_binding_certain(
         // closure's declaration was merged into (in C, same-named bodies
         // of other signatures are other programs, which the caller may
         // belong to).
+        // A body reached only because a declaration of the closure was
+        // merged into it (`FileModules::declared`) is certain only where
+        // that declaration vouches for it (`declared_body_near`: beside
+        // the caller or beside the declaring file). A far body that
+        // matched a libc-style prototype's text alone (`memcpy` declared
+        // by the caller, defined once in a bundled libc elsewhere) is
+        // not structurally the caller's.
+        let declaration_vouches = || {
+            let mut listing = file_mods
+                .declared
+                .get(&n.qualified_name)
+                .into_iter()
+                .flatten()
+                .filter(|d| d.bodies.contains(&cid))
+                .peekable();
+            listing.peek().is_none()
+                || listing
+                    .any(|d| declared_body_near(graph, d, &[cid], caller_file).is_some())
+        };
+        // A bodiless prototype the closure declares stands for a body
+        // some translation unit defines; when bodies of the name exist in
+        // other files of the C family and none was picked, the prototype
+        // is one of several readings, not the callee.
+        let c_family = cgg_core::same_family(&n.language, "c");
+        let open_prototype = || {
+            c_family
+                && n.signature_hint.trim_end().ends_with(';')
+                && !n.attributes.iter().any(|a| a == "macro")
+                && c_body_elsewhere(graph, n, by_simple)
+        };
         !file_mods.uncertain_includes.contains(&n.file)
-            && (in_closure
-                || (cgg_core::same_family(&n.language, "c")
-                    && !c_body_elsewhere(graph, n, by_simple))
+            && ((in_closure && !open_prototype())
+                || (c_family
+                    && !c_body_elsewhere(graph, n, by_simple)
+                    && declaration_vouches())
                 || (!cgg_core::same_family(&n.language, "c") && !copied_elsewhere()))
     })
 }
@@ -11191,22 +11222,33 @@ fn c_member_in_scope(
 }
 
 /// C family: whether a file other than `n`'s holds a body or macro of
-/// `n`'s qualified name in `n`'s language (a prototype is not one).
+/// `n`'s qualified name in any language of the C family (a prototype is
+/// not one). C, C++ and Objective-C link into one symbol namespace, so a
+/// `memcpy` body in a `.cpp` beside a `.c` caller makes the `.c` copy one
+/// of several just as a second `.c` body would.
 fn c_body_elsewhere(
     graph: &Graph,
     n: &cgg_core::graph::CallableNode,
     by_simple: &HashMap<(String, String), Vec<CallableId>>,
 ) -> bool {
-    by_simple
-        .get(&(n.language.clone(), n.simple_name.clone()))
-        .is_some_and(|v| {
-            v.iter().filter_map(|c| graph.callables.get(c)).any(|o| {
-                o.file != n.file
-                    && o.qualified_name == n.qualified_name
-                    && (!o.signature_hint.trim_end().ends_with(';')
-                        || o.attributes.iter().any(|a| a == "macro"))
+    let family = cgg_core::language_family(&n.language);
+    let languages: Vec<&str> = if family.is_empty() {
+        vec![n.language.as_str()]
+    } else {
+        family.to_vec()
+    };
+    languages.iter().any(|lang| {
+        by_simple
+            .get(&((*lang).to_string(), n.simple_name.clone()))
+            .is_some_and(|v| {
+                v.iter().filter_map(|c| graph.callables.get(c)).any(|o| {
+                    o.file != n.file
+                        && o.qualified_name == n.qualified_name
+                        && (!o.signature_hint.trim_end().ends_with(';')
+                            || o.attributes.iter().any(|a| a == "macro"))
+                })
             })
-        })
+    })
 }
 
 /// C family: whether `cids` are bodies a declaration of the include

@@ -18,8 +18,8 @@
 
 use std::collections::BTreeMap;
 
-use cgg_core::deadcode::{LanguageClass, LanguageSignals, SignalSupport};
-use cgg_core::graph::{Graph, Via};
+use cgg_core::deadcode::{Evidence, LanguageClass, LanguageSignals, SignalSupport};
+use cgg_core::graph::{Confidence, Graph, Via};
 
 /// Languages whose primary invocation path is top-level script code that
 /// cgg does not model as a callable. A property of the language, not of
@@ -42,9 +42,15 @@ const DESCRIPTOR: &[&str] = &["smithy", "proto", "graphql", "openapi", "asyncapi
 
 /// The markers plugins record from a keyword or the shape of a
 /// declaration rather than from attribute capture: `override` (Swift,
-/// Scala, Dart) and `abstract` (a bodiless interface or abstract member,
-/// tagged in plugins that capture no attributes at all, such as Go's).
-const KEYWORD_MARKERS: &[&str] = &["override", "@override", "abstract"];
+/// Scala, Dart), `abstract` (a bodiless interface or abstract member,
+/// tagged in plugins that capture no attributes at all, such as Go's) and
+/// TypeScript's `declare` context ([`cgg_core::AMBIENT_DECLARATION`]).
+const KEYWORD_MARKERS: &[&str] = &[
+    "override",
+    "@override",
+    "abstract",
+    cgg_core::AMBIENT_DECLARATION,
+];
 
 /// Known blind spots worth naming explicitly in the report.
 const BLIND_SPOTS: &[(&str, &[&str])] = &[
@@ -100,6 +106,44 @@ impl Measured {
             && self.visibility.is_present()
             && self.attributes.is_present()
     }
+
+    /// The highest confidence any finding of this language can reach:
+    /// `High` with every cap [`language_evidence`] puts on each finding
+    /// applied. `signals_complete` alone overstated it — Kotlin cleared
+    /// that bar while every finding carried `language-lacks-dispatch-model`
+    /// and sat at medium.
+    pub(crate) fn max_confidence(&self) -> Confidence {
+        // No cap left means an analyzable language with visibility and
+        // attributes: exactly `signals_complete`.
+        super::evidence::apply_caps(Confidence::High, &language_evidence(self))
+    }
+}
+
+/// The evidence a language's capability puts on every one of its
+/// findings: the signals it lacks, its class, or that its signals are
+/// complete. One list for the findings and the capability table's
+/// `max_confidence`, so the two cannot disagree.
+pub(crate) fn language_evidence(m: &Measured) -> Vec<Evidence> {
+    let mut ev = Vec::new();
+    if !m.visibility.is_present() {
+        ev.push(Evidence::LanguageLacksVisibility);
+    }
+    if !m.attributes.is_present() {
+        ev.push(Evidence::LanguageLacksAttributes);
+    }
+    if !m.value_references.is_present() {
+        ev.push(Evidence::LanguageLacksValueReferences);
+    }
+    if !m.dispatch.is_present() {
+        ev.push(Evidence::LanguageLacksDispatchModel);
+    }
+    match m.class {
+        LanguageClass::Descriptor => ev.push(Evidence::LanguageIsDescriptor),
+        LanguageClass::ScriptDriven => ev.push(Evidence::LanguageIsScriptDriven),
+        LanguageClass::Analyzable => ev.push(Evidence::LanguageSignalsComplete),
+        LanguageClass::Degraded => {}
+    }
+    ev
 }
 
 /// Measure signal availability per language from the graph itself.

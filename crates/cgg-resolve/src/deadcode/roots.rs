@@ -27,9 +27,31 @@ const LANG_ENTRY: &[(&str, &[&str])] = &[
     ("elixir", &["start", "start_link", "init", "child_spec"]),
     ("erlang", &["start", "start_link", "init"]),
     // `Reset_Handler` is the CMSIS linker-script entry (`ENTRY(Reset_Handler)`)
-    // of every Cortex-M startup file, written in C or assembly.
-    ("c", &["_start", "WinMain", "DllMain", "Reset_Handler"]),
-    ("cpp", &["_start", "WinMain", "DllMain", "Reset_Handler"]),
+    // of every Cortex-M startup file, written in C or assembly. `wmain` and
+    // `wWinMain` are the wide-character forms of `main` and `WinMain` the
+    // Windows C runtime calls (`/ENTRY` or `UNICODE` builds).
+    (
+        "c",
+        &[
+            "_start",
+            "WinMain",
+            "wWinMain",
+            "wmain",
+            "DllMain",
+            "Reset_Handler",
+        ],
+    ),
+    (
+        "cpp",
+        &[
+            "_start",
+            "WinMain",
+            "wWinMain",
+            "wmain",
+            "DllMain",
+            "Reset_Handler",
+        ],
+    ),
     ("zig", &["_start"]),
     ("asm", &["_start", "Reset_Handler"]),
     ("rust", &["_start"]),
@@ -1968,6 +1990,27 @@ mod tests {
         );
         assert!(!is_test_name("python", "contest"));
         assert!(is_test_name("python", "test_thing"));
+    }
+
+    // The wide-character entry points the Windows C runtime calls are
+    // program entries in C and C++, like `main` and `WinMain`; elsewhere
+    // the names mean nothing.
+    #[test]
+    fn windows_wide_entry_points_are_roots_in_c_and_cpp() {
+        for lang in ["c", "cpp"] {
+            for name in ["wmain", "wWinMain", "WinMain"] {
+                let n = node(0, name, name, lang);
+                let set = discover(&graph_with(vec![n]), &[], &[], &[]);
+                assert_eq!(set.records.len(), 1, "{lang} {name}");
+                assert_eq!(set.records[0].kind, RootKind::ProgramEntry);
+            }
+        }
+        let n = node(0, "app.wmain", "wmain", "python");
+        assert!(
+            discover(&graph_with(vec![n]), &[], &[], &[])
+                .records
+                .is_empty()
+        );
     }
 
     #[test]

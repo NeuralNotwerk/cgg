@@ -225,7 +225,7 @@ pub fn detect_with_templates(
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-member-sources");
-                match_member_sources(graph, names, rule, &mut entries);
+                match_member_sources(graph, facts, names, rule, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-signatures");
@@ -3237,6 +3237,7 @@ fn named_members(attr: &str, named: &[rules::NamedElement]) -> NamedMembers {
 /// a unique one is taken. Marks a root only — never an edge.
 fn match_member_sources(
     graph: &Graph,
+    facts: &[FileFacts],
     index: &NameIndex,
     rule: &FrameworkRule,
     out: &mut Vec<FrameworkEntry>,
@@ -3244,6 +3245,54 @@ fn match_member_sources(
     let sources = rules::member_sources_for(&rule.id, &rule.language);
     if sources.is_empty() {
         return;
+    }
+    // A class annotation (`@XmlType(factoryMethod = "newX")`, recorded
+    // as an attributed container owned by the class) names a member the
+    // same way, the class itself standing for the annotated method's.
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        for c in f
+            .attributed_containers
+            .iter()
+            .filter(|c| !c.owner.is_empty())
+        {
+            for attr in &c.attributes {
+                let (key, verb) = (attribute_key(attr), attribute_verb(attr));
+                let Some(src) = sources.iter().find(|s| {
+                    s.attribute.eq_ignore_ascii_case(key)
+                        || s.attribute.eq_ignore_ascii_case(verb)
+                }) else {
+                    continue;
+                };
+                let named = named_members(attr, src.named);
+                for (qual, member) in &named.members {
+                    let owner = qual
+                        .clone()
+                        .or_else(|| named.owner_type.clone())
+                        .unwrap_or_else(|| c.owner.clone());
+                    for target in index.owner_members(graph, &owner, member, f.file) {
+                        let Some(t) = graph.callables.get(&target) else {
+                            continue;
+                        };
+                        out.push(FrameworkEntry {
+                            framework: rule.id.clone(),
+                            kind: rule.kind,
+                            shape: EntryShape::StringTarget,
+                            route: String::new(),
+                            target,
+                            target_name: t.qualified_name.clone(),
+                            evidence: format!(
+                                "named by `{}` on `{}`",
+                                attr.trim(),
+                                c.owner
+                            ),
+                            file: f.file,
+                            site_line: t.start_line,
+                            node: rule.node,
+                        });
+                    }
+                }
+            }
+        }
     }
     for (id, node) in &graph.callables {
         if node.language != rule.language || node.synthetic {
@@ -5314,6 +5363,7 @@ mod tests {
             start_byte: 100,
             end_byte: 200,
             attributes: vec!["#[pymethods]".into()],
+            owner: String::new(),
         });
         let mut inside = node(0, "c::It::__next__", "__next__", "rust");
         (inside.start_byte, inside.end_byte) = (120, 150);

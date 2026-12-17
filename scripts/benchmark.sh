@@ -247,7 +247,7 @@ APPS=(
     "app-casdoor-beego|https://github.com/casdoor/casdoor.git|net-http,react,robfig-cron,~beego"
     "app-golangflow-buffalo|https://github.com/bscott/golangflow.git|~go-encoding,~buffalo"
     "app-passbolt-cakephp|https://github.com/passbolt/passbolt_api.git|phpunit,~cakephp"
-    "app-kapua-camel|https://github.com/eclipse-kapua/kapua.git|jakarta-rs,java-closeable,java-concurrent,jpa-lifecycle,junit,gwt,gwt-rpc,~spring,~camel,cucumber"
+    "app-kapua-camel|https://github.com/eclipse-kapua/kapua.git|jakarta-rs,java-closeable,java-concurrent,jpa-lifecycle,junit,gwt,gwt-rpc,~spring,~camel,cucumber,jaxb"
     "app-metacpan-catalyst|https://github.com/metacpan/metacpan-web.git|~node-event-emitter,~catalyst"
     "app-ghcli-cobra|https://github.com/cli/cli.git|go-encoding,net-http,~gorilla-mux,~cobra"
     "app-codeedit-combine|https://github.com/CodeEditApp/CodeEdit.git|appkit,cocoa-delegate,uikit-appdelegate,uikit-lifecycle,~combine"

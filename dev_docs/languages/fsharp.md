@@ -280,7 +280,7 @@ Notes on each rule:
 - **`reqnroll`** (F# twin, rules.rs:24521, 0.14.0): an attribute harness for SpecFlow/Reqnroll step bindings (`Given`/`When`/`Then`, hooks).
 - **FsCheck properties, `[<Property>]`, xUnit through `FsUnit.Xunit`, BenchmarkDotNet in F#**: no F# rule. `benchmarkdotnet` is C#-only.
 - **`--no-test-entries`**: generic. It turns the harness node into root marks (not exercised for F#).
-- **Test tagging (`TestRole`)**: none. `test_defs` is not declared; capabilities show `"test_tagging": "none"` (fixture f6). One `only-used-by-tests` finding was withheld for `missing-signal`.
+- **Test tagging (`TestRole`)**: none. `test_defs` is not declared; capabilities show `"test_tagging": "none"` (fixture f6). One `only-used-by-tests` finding was withheld for `tests-not-requested` (`missing-signal` before 0.19.1).
 
 ## 12. Dead-code analysis
 

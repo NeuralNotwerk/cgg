@@ -630,6 +630,41 @@ pub const LANGUAGE_MARKERS: &[(&str, &[&str], &[&str])] = &[
     ),
 ];
 
+/// Annotations libraries put on methods that say something about the
+/// method to a reader, a checker or the compiler (nullness, thread
+/// safety, API status, generated code, meta-annotations), never a
+/// framework's mark of a method it calls. Compared by simple name. The
+/// dead-code pass skips these when it looks for a detected framework's
+/// unrecognised annotation (`Evidence::UnrecognisedFrameworkAnnotation`).
+pub const INERT_ANNOTATIONS: &[&str] = &[
+    "Nullable",
+    "NonNull",
+    "Nonnull",
+    "NotNull",
+    "CheckForNull",
+    "ParametersAreNonnullByDefault",
+    "NullMarked",
+    "NullUnmarked",
+    "Generated",
+    "VisibleForTesting",
+    "Beta",
+    "GuardedBy",
+    "ThreadSafe",
+    "NotThreadSafe",
+    "Immutable",
+    "CheckReturnValue",
+    "CanIgnoreReturnValue",
+    "MustBeClosed",
+    "Contract",
+    "Documented",
+    "Inherited",
+    "Retention",
+    "Target",
+    "Repeatable",
+    "SneakyThrows",
+    "Synchronized",
+];
+
 /// Keyword markers plugins record as attributes in every language: the
 /// `override` modifier, `abstract` bodiless members, C++ `virtual` and
 /// `friend`.
@@ -705,7 +740,8 @@ pub fn is_language_marker(language: &str, attribute: &str) -> bool {
         })
 }
 
-fn split_top_level_commas(s: &str) -> Vec<&str> {
+/// Split `s` on the commas outside any brackets or quotes.
+pub fn split_top_level_commas(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
     let mut in_str = false;

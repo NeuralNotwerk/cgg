@@ -6569,6 +6569,85 @@ fn a_merged_declaration_reaches_the_body_it_was_merged_into() {
     );
 }
 
+/// A C caller's own libc-style prototype merged into the one
+/// text-identical body the tree holds, in another program's directory,
+/// binds that body, never at `high`: the declaration vouches only for a
+/// body beside the caller or beside itself. The same body beside the
+/// caller is structurally the caller's (`high`). A C body of the name
+/// beside a C++ copy is one of several in the C family's one link
+/// namespace, so neither is `high` either.
+#[test]
+fn a_far_text_identical_body_of_a_callers_prototype_is_not_high() {
+    let s = |f: &str, q: &str, c: &str, u: &str| {
+        (f.to_string(), q.to_string(), c.to_string(), u.to_string())
+    };
+    let proto = b"void *copy_bytes(void *d, const void *s, unsigned long n);\n";
+    let body =
+        b"void *copy_bytes(void *d, const void *s, unsigned long n) { return d; }\n";
+
+    // Far: the only body is in a bundled libc elsewhere.
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "app/main.c",
+        &[
+            &proto[..],
+            b"int run(void) { char a[2], b[2]; copy_bytes(a, b, 2); return 0; }\n",
+        ]
+        .concat(),
+    );
+    write(d, "libs/minilibc/copy_bytes.c", body);
+    assert_eq!(
+        edges_from(d, "run"),
+        vec![s(
+            "libs/minilibc/copy_bytes.c",
+            "copy_bytes",
+            "medium",
+            "name-only"
+        )]
+    );
+
+    // Near: the body sits beside the caller.
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "app/main.c",
+        &[
+            &proto[..],
+            b"int run(void) { char a[2], b[2]; copy_bytes(a, b, 2); return 0; }\n",
+        ]
+        .concat(),
+    );
+    write(d, "app/copy_bytes.c", body);
+    assert_eq!(
+        edges_from(d, "run"),
+        vec![s("app/copy_bytes.c", "copy_bytes", "high", "")]
+    );
+
+    // Family: a C++ body of the name (`extern "C"`) beside the C one.
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(d, "inc/mem.h", proto);
+    write(
+        d,
+        "app/main.c",
+        b"#include \"../inc/mem.h\"\nint run(void) { char a[2], b[2]; copy_bytes(a, b, 2); return 0; }\n",
+    );
+    write(d, "app/copy_bytes.c", body);
+    write(
+        d,
+        "app/shim.cpp",
+        b"extern \"C\" void *copy_bytes(void *d, const void *s, unsigned long n) { return d; }\n",
+    );
+    let run = edges_from(d, "run");
+    assert!(
+        !run.is_empty() && run.iter().all(|(_, _, c, _)| c != "high"),
+        "{run:?}"
+    );
+}
+
 /// A bare C++ call names a class's method only from inside the class or
 /// a class derived from it. A member another class's header declares is
 /// in the include closure but not in the call's scope (the caller's

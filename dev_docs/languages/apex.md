@@ -240,7 +240,7 @@ coverage lists every one, each entry edge `low`:
   not entered: `SvcTest.legacy` is a dead-code finding.
 - `test_role` is not set on any Apex callable and the capability row
   reports `test_tagging: none`; the dead-code report withholds
-  `only-used-by-tests` for Apex (`missing-signal`).
+  `only-used-by-tests` for Apex (`tests-not-requested`; `missing-signal` before 0.19.1).
 
 ## 12. Dead-code analysis
 

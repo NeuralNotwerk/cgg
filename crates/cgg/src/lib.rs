@@ -2266,6 +2266,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // Bucket the unresolved population by the dependency it belongs to,
     // before the records are moved into the event stream.
     let unresolved_modules = group_unresolved_by_module(&file_records, &all_facts);
+    let (unresolved_sites, external_sites) =
+        file_records.iter().fold((0usize, 0usize), |(u, e), r| {
+            (u + r.unresolved_calls.len(), e + r.external_calls.len())
+        });
 
     // Push every per-file audit record as a FileAnalyzed event.
     for rec in file_records {
@@ -2309,9 +2313,13 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         // from here, and how much of it is there" is often the actual
         // question in audit work, and the tally quantifies the evidence
         // gap for free — but only if it is in front of the reader.
+        // The tally reads both buckets (see `group_unresolved_by_module`):
+        // a call screened as external is as invisible as one no resolver
+        // placed. Say so — "N unresolved" counted the external ones too.
         let total: u32 = unresolved_modules.iter().map(|m| m.count).sum();
         let mut line = format!(
-            "cgg: {total} unresolved call(s) across {} module(s) — largest:",
+            "cgg: {total} call(s) outside the graph ({unresolved_sites} unresolved, \
+             {external_sites} external) across {} module(s) — largest:",
             unresolved_modules.len()
         );
         for m in unresolved_modules.iter().take(3) {
@@ -2508,6 +2516,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &config,
             config_path.as_deref(),
             &framework_roots,
+            &framework_markers(&framework_coverage),
             &mut transcript,
         )
         .context("running dead-code analysis")?;
@@ -2925,6 +2934,43 @@ struct DeadCodeOutcome {
     roots_baseline: Option<String>,
 }
 
+/// The import prefixes of every framework the run detected, as
+/// `(language, prefix, framework id)`: each `detect` prefix of the
+/// built-in rule behind a recognised or seen-without-rules coverage row.
+/// The dead-code pass caps a finding carrying an annotation imported from
+/// under one (`Evidence::UnrecognisedFrameworkAnnotation`).
+fn framework_markers(
+    coverage: &cgg_core::FrameworkCoverage,
+) -> Vec<(String, String, String)> {
+    let detected: HashSet<(&str, &str)> = coverage
+        .recognised
+        .iter()
+        .map(|r| (r.id.as_str(), r.language.as_str()))
+        .chain(
+            coverage
+                .seen_no_rules
+                .iter()
+                .map(|s| (s.id.as_str(), s.language.as_str())),
+        )
+        .collect();
+    if detected.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, String, String)> = cgg_core::frameworks::rules::builtin()
+        .into_iter()
+        .filter(|r| detected.contains(&(r.id.as_str(), r.language.as_str())))
+        .flat_map(|r| {
+            r.detect
+                .iter()
+                .map(|p| (r.language.clone(), p.clone(), r.id.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Run the dead-code analysis and annotate the graph.
 ///
 /// Pushes its diagnostics onto `notices` in the order the pre-split code
@@ -2940,6 +2986,7 @@ fn dead_code_analysis(
     cfg: &deadcode::config::DeadCodeConfigFile,
     cfg_path: Option<&std::path::Path>,
     framework_roots: &[(String, CallableId)],
+    framework_markers: &[(String, String, String)],
     transcript: &mut Vec<Emission>,
 ) -> Result<DeadCodeOutcome> {
     // Aliased: `analyze` is this crate's own entry point, and an
@@ -3004,6 +3051,7 @@ fn dead_code_analysis(
         // stops `Encoder.forward` and every private helper it calls from
         // being reported — the cascade the design measured.
         framework_roots: framework_roots.to_vec(),
+        framework_markers: framework_markers.to_vec(),
         ..Default::default()
     };
 

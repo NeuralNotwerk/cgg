@@ -160,6 +160,7 @@ impl<'a> JavaWalker<'a> {
                         base_types: bases.clone(),
                         line: (node.start_position().row as u32) + 1,
                     });
+                    super::record_class_annotations(self.facts, node, self.source, &name);
                     self.scope.push(name);
                     self.bases.push(bases);
                     self.sharing.push(apex_sharing(node));

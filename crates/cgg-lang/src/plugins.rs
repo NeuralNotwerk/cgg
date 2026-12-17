@@ -171,6 +171,36 @@ pub(crate) fn header_type_params(header: &str) -> Vec<String> {
         .collect()
 }
 
+/// Records a JVM class's annotations that hand members to a framework
+/// (`cgg_core::frameworks::rules::CLASS_ANNOTATION_MARKERS`: JAXB's
+/// `@XmlRegistry`, `@XmlType`) as an attributed container spanning the
+/// class, owned by its bare name. Other class annotations are not
+/// recorded: a container's attributes are detection markers too.
+pub(crate) fn record_class_annotations(
+    facts: &mut cgg_core::FileFacts,
+    class: tree_sitter::Node,
+    source: &[u8],
+    name: &str,
+) {
+    let attrs: Vec<String> = attrs::collect(class, source)
+        .into_iter()
+        .filter(|a| {
+            cgg_core::frameworks::rules::is_class_annotation_marker(&facts.language, a)
+        })
+        .collect();
+    if attrs.is_empty() {
+        return;
+    }
+    facts
+        .attributed_containers
+        .push(cgg_core::AttributedContainer {
+            start_byte: class.start_byte() as u32,
+            end_byte: class.end_byte() as u32,
+            attributes: attrs,
+            owner: name.to_string(),
+        });
+}
+
 /// The typed fields of the class `owner` (`(name, type)`, types already
 /// read by [`field_type`]), recorded as local types `<prefix><name>` of
 /// each method of the class from `first_def` on: one per method, keyed by
