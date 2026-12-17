@@ -520,17 +520,28 @@ fn a_typed_local_handed_to_a_router_names_its_types_handler() {
          func (Unimplemented) Create(w http.ResponseWriter, r *http.Request) {}\n\n\
          type Wrapper struct{ H Iface }\n\n\
          func (w *Wrapper) Create(rw http.ResponseWriter, r *http.Request) { w.H.Create(rw, r) }\n\n\
-         type Listener struct{}\n\n\
-         func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {}\n\n\
          func Mount(si Iface, base string) http.Handler {\n\tr := chi.NewRouter()\n\
-         \twrapper := Wrapper{H: si}\n\tr.Post(\"/create\", wrapper.Create)\n\
-         \tlistener := &Listener{}\n\tr.Handle(\"/ipn\", listener)\n\treturn r\n}\n",
+         \twrapper := Wrapper{H: si}\n\tr.Post(\"/create\", wrapper.Create)\n\treturn r\n}\n",
+    );
+    write(
+        d.path(),
+        "ipn/listener.go",
+        "package ipn\n\nimport \"net/http\"\n\n\
+         type Listener struct{}\n\n\
+         func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {}\n",
+    );
+    write(
+        d.path(),
+        "srv/main.go",
+        "package srv\n\nimport (\n\t\"net/http\"\n\t\"example.com/w/ipn\"\n)\n\n\
+         func Serve() {\n\tlistener := &ipn.Listener{}\n\tmux := http.NewServeMux()\n\
+         \tmux.Handle(\"/ipn\", listener)\n}\n",
     );
     let v = entries(d.path());
     assert!(has(&v, "post(\"/create\") -> srv.Wrapper.Create"), "{v:#?}");
     assert!(!has(&v, "-> srv.Unimplemented.Create"), "{v:#?}");
     assert!(
-        has(&v, "handle(\"/ipn\") -> srv.Listener.ServeHTTP"),
+        has(&v, "handle(\"/ipn\") -> ipn.Listener.ServeHTTP"),
         "{v:#?}"
     );
 }
