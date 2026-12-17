@@ -240,7 +240,9 @@ impl<'a> FortranWalker<'a> {
         for child in node.named_children(&mut c) {
             match child.kind() {
                 "use_alias" => {
-                    if let Some(orig) = self.record_rename(child, module, scope, site_byte) {
+                    if let Some(orig) =
+                        self.record_rename(child, module, scope, site_byte)
+                    {
                         renamed.push(orig);
                     }
                 }
@@ -427,9 +429,18 @@ mod tests {
         let lists: Vec<(&str, bool, Vec<&str>)> = f
             .import_lists
             .iter()
-            .map(|l| (l.path.as_str(), l.hiding, l.names.iter().map(String::as_str).collect()))
+            .map(|l| {
+                (
+                    l.path.as_str(),
+                    l.hiding,
+                    l.names.iter().map(String::as_str).collect(),
+                )
+            })
             .collect();
-        assert_eq!(lists, vec![("mb", false, vec!["area"]), ("mc", true, vec!["other"])]);
+        assert_eq!(
+            lists,
+            vec![("mb", false, vec!["area"]), ("mc", true, vec!["other"])]
+        );
         let renames: Vec<(&str, &str)> = f
             .imports
             .iter()

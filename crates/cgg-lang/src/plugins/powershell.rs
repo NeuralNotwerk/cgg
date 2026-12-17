@@ -459,7 +459,8 @@ fn ps_exported_functions(args: &str) -> Vec<String> {
         if let Some(param) = tok.strip_prefix('-')
             && param.chars().next().is_some_and(char::is_alphabetic)
         {
-            taking = "function".starts_with(&param.to_ascii_lowercase()) && param.len() >= 2;
+            taking =
+                "function".starts_with(&param.to_ascii_lowercase()) && param.len() >= 2;
             continue;
         }
         if !taking {

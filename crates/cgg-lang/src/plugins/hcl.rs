@@ -105,11 +105,16 @@ impl<'a> HclWalker<'a> {
                 (node.end_position().row as u32) + 1,
             );
             // A block is named by its whole label path: its last label is
-            // no function name (HCL calls only built-in and provider
-            // functions), so `upper("a")` never reaches `resource "x"
-            // "upper"`.
+            // no function name, so `upper("a")` never reaches `resource "x"
+            // "upper"`. A `function "f"` block (Docker Bake, Packer) is the
+            // one block a call names.
+            let simple_name = if labels.len() == 2 && labels[0] == "function" {
+                labels[1].clone()
+            } else {
+                qn.clone()
+            };
             self.facts.definitions.push(DefRecord {
-                simple_name: qn.clone(),
+                simple_name,
                 qualified_name: qn,
                 variant: DefVariant::FreeFunction,
                 start_line: sl,
@@ -194,7 +199,9 @@ mod tests {
     /// sharing its last label (`upper("a")`) never names it.
     #[test]
     fn a_block_is_named_by_its_label_path() {
-        let f = extract("resource \"aws_s3_bucket\" \"upper\" {}\nlocals {\n  x = upper(\"a\")\n}\n");
+        let f = extract(
+            "resource \"aws_s3_bucket\" \"upper\" {}\nfunction \"tags\" {\n  result = []\n}\nlocals {\n  x = upper(\"a\")\n}\n",
+        );
         let names: Vec<(&str, &str)> = f
             .definitions
             .iter()
@@ -202,7 +209,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec![("resource::aws_s3_bucket::upper", "resource::aws_s3_bucket::upper")]
+            vec![
+                (
+                    "resource::aws_s3_bucket::upper",
+                    "resource::aws_s3_bucket::upper"
+                ),
+                ("tags", "function::tags"),
+            ]
         );
         assert!(f.references.iter().any(|r| r.name == "upper"));
     }

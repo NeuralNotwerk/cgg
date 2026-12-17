@@ -202,9 +202,8 @@ impl<'a> LuaWalker<'a> {
                     // (and as positional) as `local function f`: its
                     // signature is read from the declaration, so it starts
                     // `local ` as that one's does (`lua_local_scope_start`).
-                    let local = node
-                        .parent()
-                        .filter(|p| p.kind() == "variable_declaration");
+                    let local =
+                        node.parent().filter(|p| p.kind() == "variable_declaration");
                     for (name, val) in names.iter().zip(vals.iter()) {
                         if val.kind() == "function_definition" {
                             let before = self.facts.definitions.len();
@@ -213,8 +212,9 @@ impl<'a> LuaWalker<'a> {
                                 && self.facts.definitions.len() > before
                                 && let Some(d) = self.facts.definitions.last_mut()
                             {
-                                d.signature_hint =
-                                    super::extract_signature(decl.utf8_text(self.source).unwrap_or(""));
+                                d.signature_hint = super::extract_signature(
+                                    decl.utf8_text(self.source).unwrap_or(""),
+                                );
                             }
                         }
                     }
@@ -354,7 +354,9 @@ impl<'a> LuaWalker<'a> {
     fn record_host_global_write(&mut self, target: Node) {
         if !matches!(
             target.kind(),
-            "dot_index_expression" | "method_index_expression" | "bracket_index_expression"
+            "dot_index_expression"
+                | "method_index_expression"
+                | "bracket_index_expression"
         ) {
             return;
         }

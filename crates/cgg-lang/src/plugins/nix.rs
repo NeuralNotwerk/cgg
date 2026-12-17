@@ -167,7 +167,10 @@ impl<'a> NixWalker<'a> {
                 ) && let Some(path) = self.imported_path(e)
                 {
                     let mut c = attrs.walk();
-                    for a in attrs.named_children(&mut c).filter(|a| a.kind() == "identifier") {
+                    for a in attrs
+                        .named_children(&mut c)
+                        .filter(|a| a.kind() == "identifier")
+                    {
                         self.facts.imports.push(ImportRecord {
                             scope: None,
                             kind: INHERIT_IMPORT_KIND.into(),

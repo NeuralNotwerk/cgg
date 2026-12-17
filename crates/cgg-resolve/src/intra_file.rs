@@ -493,7 +493,15 @@ pub(crate) fn julia_module_sees(
     let (Some(from), Some(to)) = (module(caller_qn), module(callee_qn)) else {
         return true;
     };
-    if from == to {
+    // The caller's own module, or one enclosing it: a method extending
+    // another module's function (`Genie.Router.error(…) = …` written in
+    // module `Json`) is named under that module but runs in the module
+    // writing it, which a qualified name cannot tell from a submodule.
+    if from == to
+        || from
+            .strip_prefix(to.as_str())
+            .is_some_and(|r| r.starts_with('.'))
+    {
         return true;
     }
     // A path ends `to` on a segment boundary: `Inner` and `Outer.Inner`
@@ -506,14 +514,18 @@ pub(crate) fn julia_module_sees(
                     .strip_suffix(p)
                     .is_some_and(|head| head.ends_with('.')))
     };
-    facts.imports.iter().filter(|i| i.visible_at(site)).any(|i| {
-        match i.kind.as_str() {
-            // `import M` binds `M` only; `using M` brings its names.
-            "using" => names(&i.path, &to),
-            "import-name" => names(&i.path, callee_qn),
-            _ => false,
-        }
-    })
+    facts
+        .imports
+        .iter()
+        .filter(|i| i.visible_at(site))
+        .any(|i| {
+            match i.kind.as_str() {
+                // `import M` binds `M` only; `using M` brings its names.
+                "using" => names(&i.path, &to),
+                "import-name" => names(&i.path, callee_qn),
+                _ => false,
+            }
+        })
 }
 
 /// Lua: where a `local` function's binding comes into scope, `None` for
@@ -951,7 +963,8 @@ pub fn link_file_with_cap(
         if matches!(facts.language.as_str(), "erlang" | "elixir")
             && let Some(a) = rref.arity
         {
-            candidates.retain(|(_, d)| arity_admits(&d.signature_hint, &d.simple_name, a));
+            candidates
+                .retain(|(_, d)| arity_admits(&d.signature_hint, &d.simple_name, a));
         }
 
         // Elixir: a bare call reaches the calling module's own functions
@@ -1003,7 +1016,7 @@ pub fn link_file_with_cap(
         if facts.language == "julia"
             && rref.receiver_hint.is_empty()
             && let Some(caller) = enclosing
-            && facts.type_names.iter().any(|t| *t == rref.name)
+            && facts.type_names.contains(&rref.name)
         {
             candidates.retain(|(i, _)| *i as usize != caller);
         }
@@ -1014,7 +1027,9 @@ pub fn link_file_with_cap(
         // the global `f`'s, never that local's.
         if rref.receiver_hint.is_empty() && !rref.dot_call && facts.language == "lua" {
             let site = rref.site_byte;
-            candidates.retain(|(_, d)| lua_local_scope_start(d).is_none_or(|from| from <= site));
+            candidates.retain(|(_, d)| {
+                lua_local_scope_start(d).is_none_or(|from| from <= site)
+            });
         }
 
         // Lexical scope for a bare call (Python; WS14: every language in
@@ -2040,8 +2055,59 @@ fn clause_params(hint: &str, name: &str) -> Option<(u32, u32)> {
     let (mut depth, mut commas, mut any) = (1u32, 0u32, false);
     let mut defaults = 0u32;
     let mut prev = ' ';
-    for c in body.chars() {
+    // Inside a string (`"a, b"`, `'x,y'` atoms, `$,` characters) a comma
+    // separates nothing.
+    let mut quote: Option<char> = None;
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
         match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                any = true;
+            }
+            '$' => {
+                // An Erlang character literal (`$,`, `$)`).
+                chars.next();
+                any = true;
+            }
+            // A binary (`<<B:8, Rest/binary>>`) is one parameter.
+            '<' if chars.peek() == Some(&'<') => {
+                chars.next();
+                depth += 1;
+                any = true;
+            }
+            '>' if chars.peek() == Some(&'>') && depth > 1 => {
+                chars.next();
+                depth -= 1;
+            }
+            // An Elixir anonymous function default (`f \\\\ fn a, _ -> a
+            // end`) is one parameter.
+            c if c.is_alphabetic() && !ident(prev) => {
+                let mut word = String::from(c);
+                while let Some(&n) = chars.peek() {
+                    if !ident(n) {
+                        break;
+                    }
+                    word.push(n);
+                    chars.next();
+                }
+                match word.as_str() {
+                    "fn" => depth += 1,
+                    "end" if depth > 1 => depth -= 1,
+                    _ => {}
+                }
+                any = true;
+                prev = 'a';
+                continue;
+            }
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => {
                 depth -= 1;
@@ -2069,6 +2135,27 @@ mod tests {
     use super::*;
     use cgg_core::{DefRecord, DefVariant, FileFacts, RefRecord};
     use std::path::PathBuf;
+
+    /// A binary, a string or a character literal holding a comma is one
+    /// parameter.
+    #[test]
+    fn clause_params_reads_binaries_and_strings_as_one_parameter() {
+        assert_eq!(
+            clause_params("peek8(<<B:8,_/binary>>) ->", "peek8"),
+            Some((1, 0))
+        );
+        assert_eq!(
+            clause_params("f(<<1:1, _:7, R/binary>>, Z1, Z2) ->", "f"),
+            Some((3, 0))
+        );
+        assert_eq!(clause_params("g(\"a,b\", $,, 'x,y') ->", "g"), Some((3, 0)));
+        assert_eq!(clause_params("def h(a, b \\\\ 1)", "h"), Some((2, 1)));
+        assert_eq!(clause_params("k(A) when A >> 1 > 0 ->", "k"), Some((1, 0)));
+        assert_eq!(
+            clause_params("def t(f, s \\\\ nil, g \\\\ fn s, _ -> s end) do", "t"),
+            Some((3, 2))
+        );
+    }
 
     fn mk_def(
         simple: &str,

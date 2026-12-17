@@ -799,7 +799,24 @@ fn a_lua_host_global_call_never_binds_a_same_named_tree_function() {
             "mod.lua",
             "local ngx = require(\"util\")\nfunction viamod()\n  ngx.get_headers()\nend\n",
         ),
+        // A spec's stand-in for a host function serves its own tests only.
+        (
+            "spec/log_spec.lua",
+            "_G.ngx.log = function(...) end\nfunction in_spec()\n  ngx.log(1, \"x\")\nend\n",
+        ),
+        (
+            "logger.lua",
+            "function prod_log()\n  ngx.log(1, \"x\")\nend\n",
+        ),
     ]);
+    assert!(
+        conf(&edges, "prod_log", "_G.ngx.log").is_empty(),
+        "{edges:#?}"
+    );
+    assert!(
+        !conf(&edges, "in_spec", "_G.ngx.log").is_empty(),
+        "{edges:#?}"
+    );
     for dst in ["M.get_headers", "M.push", "M.nvim_create_autocmd", "M.err"] {
         assert!(conf(&edges, "handle", dst).is_empty(), "{dst}: {edges:#?}");
     }
@@ -808,7 +825,11 @@ fn a_lua_host_global_call_never_binds_a_same_named_tree_function() {
         medium(),
         "{edges:#?}"
     );
-    assert_eq!(conf(&edges, "viamod", "M.get_headers"), high(), "{edges:#?}");
+    assert_eq!(
+        conf(&edges, "viamod", "M.get_headers"),
+        high(),
+        "{edges:#?}"
+    );
 }
 
 /// Lua: a file-scope `local log = ngx.log` is a value the file holds; a
@@ -1468,7 +1489,10 @@ fn a_module_alias_binds_only_the_module_it_names() {
 #[test]
 fn a_nix_bare_name_reaches_an_imported_file_only_through_with_or_inherit() {
     let edges = graph(&[
-        ("b.nix", "{ double = x: x * 2; quad = x: x * 4; triple = x: x * 3; }\n"),
+        (
+            "b.nix",
+            "{ double = x: x * 2; quad = x: x * 4; triple = x: x * 3; }\n",
+        ),
         ("c.nix", "{ cfn = x: x; }\n"),
         (
             "a.nix",
@@ -1496,10 +1520,23 @@ fn a_haskell_hidden_or_qualified_import_brings_no_bare_name() {
             "module Main where\nimport qualified Util as U\nimport C hiding (h)\nmain = U.helper 1\nviaHidden = h 2\nviaList = k 3\nbare = helper 4\n",
         ),
     ]);
-    assert_eq!(conf(&edges, "Main.main", "Util.helper"), high(), "{edges:#?}");
-    assert!(conf(&edges, "Main.viaHidden", "C.h").is_empty(), "{edges:#?}");
-    assert!(!conf(&edges, "Main.viaList", "C.k").is_empty(), "{edges:#?}");
-    assert!(conf(&edges, "Main.bare", "Util.helper").is_empty(), "{edges:#?}");
+    assert_eq!(
+        conf(&edges, "Main.main", "Util.helper"),
+        high(),
+        "{edges:#?}"
+    );
+    assert!(
+        conf(&edges, "Main.viaHidden", "C.h").is_empty(),
+        "{edges:#?}"
+    );
+    assert!(
+        !conf(&edges, "Main.viaList", "C.k").is_empty(),
+        "{edges:#?}"
+    );
+    assert!(
+        conf(&edges, "Main.bare", "Util.helper").is_empty(),
+        "{edges:#?}"
+    );
 }
 
 /// Erlang/Elixir: arity is part of a function's identity, and `Mod:f()`
@@ -1550,8 +1587,15 @@ fn a_clojure_comment_form_makes_no_edges() {
         "a.clj",
         "(ns app.a)\n(defn inner [x] x)\n(defn run [] (comment (inner 1)) (inner 2))\n(comment\n  (defn scratch [] (inner 9))\n  (run))\n",
     )]);
-    assert_eq!(conf(&edges, "app.a/run", "app.a/inner"), high(), "{edges:#?}");
-    assert!(conf(&edges, "app.a/scratch", "app.a/inner").is_empty(), "{edges:#?}");
+    assert_eq!(
+        conf(&edges, "app.a/run", "app.a/inner"),
+        high(),
+        "{edges:#?}"
+    );
+    assert!(
+        conf(&edges, "app.a/scratch", "app.a/inner").is_empty(),
+        "{edges:#?}"
+    );
 }
 
 /// OCaml: a `let` binding no function is data, no callable: a bare `info`
@@ -1590,10 +1634,22 @@ fn perl_block_packages_and_exporter_lists_scope_bare_calls() {
         ),
     ]);
     assert!(conf(&edges, "g", "X::f").is_empty(), "{edges:#?}");
-    assert!(conf(&edges, "run", "Util::not_exported").is_empty(), "{edges:#?}");
-    assert!(conf(&edges, "run", "Util::on_request").is_empty(), "{edges:#?}");
-    assert!(!conf(&edges, "run", "Util::util_fn").is_empty(), "{edges:#?}");
-    assert!(!conf(&edges, "run2", "Util::on_request").is_empty(), "{edges:#?}");
+    assert!(
+        conf(&edges, "run", "Util::not_exported").is_empty(),
+        "{edges:#?}"
+    );
+    assert!(
+        conf(&edges, "run", "Util::on_request").is_empty(),
+        "{edges:#?}"
+    );
+    assert!(
+        !conf(&edges, "run", "Util::util_fn").is_empty(),
+        "{edges:#?}"
+    );
+    assert!(
+        !conf(&edges, "run2", "Util::on_request").is_empty(),
+        "{edges:#?}"
+    );
 }
 
 /// Fortran: `use m, only: x => f` brings `f` in as `x` only.
@@ -1622,17 +1678,33 @@ fn julia_module_scope_and_outer_constructors() {
         "a.jl",
         "module Outer\nmodule Inner\ndeep(x) = x\nend\nusing .Inner\nc2() = deep(4)\nstruct Circle\n  r::Float64\nend\nCircle(r::Int) = Circle(Float64(r))\nend\nmodule Other\nmodule Inner2\ndeep2(x) = x\nend\nc3() = deep2(4)\nend\n",
     )]);
-    assert_eq!(conf(&edges, "Outer.c2", "Outer.Inner.deep"), high(), "{edges:#?}");
-    assert!(conf(&edges, "Other.c3", "Other.Inner2.deep2").is_empty(), "{edges:#?}");
-    assert!(conf(&edges, "Outer.Circle", "Outer.Circle").is_empty(), "{edges:#?}");
+    assert_eq!(
+        conf(&edges, "Outer.c2", "Outer.Inner.deep"),
+        high(),
+        "{edges:#?}"
+    );
+    assert!(
+        conf(&edges, "Other.c3", "Other.Inner2.deep2").is_empty(),
+        "{edges:#?}"
+    );
+    assert!(
+        conf(&edges, "Outer.Circle", "Outer.Circle").is_empty(),
+        "{edges:#?}"
+    );
 }
 
 /// Lean: another file's declaration is in scope only through `import`.
 #[test]
 fn a_lean_declaration_is_reached_only_through_imports() {
     let edges = graph(&[
-        ("A.lean", "namespace A\ndef go (x : Nat) : Nat := x\nend A\n"),
-        ("B.lean", "namespace B\ndef foo (x : Nat) : Nat := x\nend B\n"),
+        (
+            "A.lean",
+            "namespace A\ndef go (x : Nat) : Nat := x\nend A\n",
+        ),
+        (
+            "B.lean",
+            "namespace B\ndef foo (x : Nat) : Nat := x\nend B\n",
+        ),
         (
             "C.lean",
             "import A\ndef callB (n : Nat) : Nat := B.foo n\ndef callA (n : Nat) : Nat := A.go n\n",
@@ -1656,8 +1728,14 @@ fn a_powershell_module_private_function_is_not_imported() {
             "Import-Module ./Mod.psm1\nfunction Main2 { Get-Private; Get-Public }\n",
         ),
     ]);
-    assert!(conf(&edges, "Main2", "Get-Private").is_empty(), "{edges:#?}");
-    assert!(!conf(&edges, "Main2", "Get-Public").is_empty(), "{edges:#?}");
+    assert!(
+        conf(&edges, "Main2", "Get-Private").is_empty(),
+        "{edges:#?}"
+    );
+    assert!(
+        !conf(&edges, "Main2", "Get-Public").is_empty(),
+        "{edges:#?}"
+    );
 }
 
 /// HCL: a call is a built-in function, never a block sharing its label.
@@ -1675,10 +1753,22 @@ fn an_hcl_call_never_binds_a_block_label() {
 #[test]
 fn a_cmake_include_does_not_reach_every_cmakelists() {
     let edges = graph(&[
-        ("CMakeLists.txt", "function(rootfn)\n  message(\"x\")\nendfunction()\nadd_subdirectory(sub)\n"),
-        ("m/x.cmake", "include(nothing_here)\nfunction(caller)\n  rootfn()\nendfunction()\n"),
+        (
+            "CMakeLists.txt",
+            "function(rootfn)\n  message(\"x\")\nendfunction()\nadd_subdirectory(sub)\n",
+        ),
+        (
+            "m/x.cmake",
+            "include(nothing_here)\nfunction(caller)\n  rootfn()\nendfunction()\n",
+        ),
         ("sub/CMakeLists.txt", "function(subfn)\nendfunction()\n"),
-        ("sub/use.cmake", "function(user)\n  subfn()\nendfunction()\n"),
+        (
+            "sub/use.cmake",
+            "function(user)\n  subfn()\nendfunction()\n",
+        ),
     ]);
-    assert!(conf(&edges, "caller", "rootfn").iter().all(|c| c != "high"), "{edges:#?}");
+    assert!(
+        conf(&edges, "caller", "rootfn").iter().all(|c| c != "high"),
+        "{edges:#?}"
+    );
 }

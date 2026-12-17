@@ -418,9 +418,9 @@ impl<'a> PerlWalker<'a> {
         let text = self.text(node);
         let t = text.trim_start();
         let t = t.strip_prefix("our").map_or(t, str::trim_start);
-        let t = t.strip_prefix("push").map_or(t, |r| {
-            r.trim_start().trim_start_matches('(').trim_start()
-        });
+        let t = t
+            .strip_prefix("push")
+            .map_or(t, |r| r.trim_start().trim_start_matches('(').trim_start());
         let (kind, rest) = if let Some(r) = t.strip_prefix("@EXPORT_OK") {
             (PERL_EXPORT_OK_KIND, r)
         } else if let Some(r) = t.strip_prefix("@EXPORT") {
@@ -954,7 +954,10 @@ pub const PERL_EXPORT_OK_KIND: &str = "perl-export-ok";
 /// be read.
 fn perl_word_list(text: &str) -> Option<Vec<String>> {
     let t = text.trim().trim_end_matches(';').trim();
-    let t = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).unwrap_or(t);
+    let t = t
+        .strip_prefix('(')
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(t);
     let mut out = Vec::new();
     let mut rest = t.trim();
     while !rest.is_empty() {
@@ -1259,11 +1262,20 @@ mod tests {
         let lists: Vec<(&str, Vec<&str>)> = f
             .import_lists
             .iter()
-            .map(|l| (l.path.as_str(), l.names.iter().map(String::as_str).collect()))
+            .map(|l| {
+                (
+                    l.path.as_str(),
+                    l.names.iter().map(String::as_str).collect(),
+                )
+            })
             .collect();
         assert_eq!(
             lists,
-            vec![("Exporter", vec!["import"]), ("Util", vec!["c", ":all"]), ("Third", vec![])]
+            vec![
+                ("Exporter", vec!["import"]),
+                ("Util", vec!["c", ":all"]),
+                ("Third", vec![])
+            ]
         );
     }
 

@@ -2616,9 +2616,13 @@ pub fn resolve(
                     // bound to the import): the file's names over the
                     // body. The record is scoped, so only the body's sites
                     // see it.
-                    k if lang == "nix" && k == cgg_lang::plugins::nix::WITH_IMPORT_KIND => {
+                    k if lang == "nix"
+                        && k == cgg_lang::plugins::nix::WITH_IMPORT_KIND =>
+                    {
                         let cleaned = imp.path.trim();
-                        for try_path in [cleaned.to_string(), format!("{cleaned}/default.nix")] {
+                        for try_path in
+                            [cleaned.to_string(), format!("{cleaned}/default.nix")]
+                        {
                             collect_include_defs(
                                 &try_path,
                                 facts,
@@ -2631,11 +2635,15 @@ pub fn resolve(
                         }
                     }
                     // Nix `inherit (import ./f.nix) a;`: that file's `a`.
-                    k if lang == "nix" && k == cgg_lang::plugins::nix::INHERIT_IMPORT_KIND => {
+                    k if lang == "nix"
+                        && k == cgg_lang::plugins::nix::INHERIT_IMPORT_KIND =>
+                    {
                         let cleaned = imp.path.trim();
                         let mut from: HashMap<String, Vec<String>> = HashMap::new();
                         let mut visited = IncludeClosure::default();
-                        for try_path in [cleaned.to_string(), format!("{cleaned}/default.nix")] {
+                        for try_path in
+                            [cleaned.to_string(), format!("{cleaned}/default.nix")]
+                        {
                             collect_include_defs(
                                 &try_path,
                                 facts,
@@ -2647,7 +2655,8 @@ pub fn resolve(
                             );
                         }
                         if let Some(qns) = from.remove(&imp.alias) {
-                            let slot = direct_imports.entry(imp.alias.clone()).or_default();
+                            let slot =
+                                direct_imports.entry(imp.alias.clone()).or_default();
                             for qn in qns.into_iter().filter(|q| *q == imp.alias) {
                                 if !slot.contains(&qn) {
                                     slot.push(qn);
@@ -2930,31 +2939,53 @@ pub fn resolve(
                             || lang == "fortran"
                         {
                             let path = imp.path.trim();
+                            // `include(${PROJECT_DIR}/cmake/x.cmake)`: the
+                            // variable is a directory of the tree; what
+                            // follows it is matched as a path suffix.
+                            let path = match path.strip_prefix("${") {
+                                Some(_) if lang == "cmake" => {
+                                    path.split_once("}/").map_or(path, |(_, rest)| rest)
+                                }
+                                _ => path,
+                            };
                             // The files the statement can name: CMake's
                             // `add_subdirectory(dir)` is `dir/CMakeLists.txt`
                             // (never any other `CMakeLists.txt` of the
                             // tree), `find_package(P)` a `FindP.cmake` or
                             // `PConfig.cmake` module, `include(x)` the file
                             // or module `x.cmake`.
-                            let tries: Vec<String> = match (lang.as_str(), imp.kind.as_str()) {
-                                ("cmake", "add_subdirectory") => {
-                                    vec![format!("{}/CMakeLists.txt", path.trim_end_matches('/'))]
-                                }
-                                ("cmake", "find_package") => vec![
-                                    format!("Find{path}.cmake"),
-                                    format!("{path}Config.cmake"),
-                                    format!("{}-config.cmake", path.to_ascii_lowercase()),
-                                ],
-                                ("cmake", _) => vec![path.to_string(), format!("{path}.cmake")],
-                                ("verilog", _) => vec![path.to_string(), format!("{path}.v")],
-                                ("erlang", _) => vec![path.to_string(), format!("{path}.hrl")],
-                                ("fortran", _) => vec![
-                                    path.to_string(),
-                                    format!("{path}.f90"),
-                                    format!("{path}.f95"),
-                                ],
-                                _ => vec![path.to_string()],
-                            };
+                            let tries: Vec<String> =
+                                match (lang.as_str(), imp.kind.as_str()) {
+                                    ("cmake", "add_subdirectory") => {
+                                        vec![format!(
+                                            "{}/CMakeLists.txt",
+                                            path.trim_end_matches('/')
+                                        )]
+                                    }
+                                    ("cmake", "find_package") => vec![
+                                        format!("Find{path}.cmake"),
+                                        format!("{path}Config.cmake"),
+                                        format!(
+                                            "{}-config.cmake",
+                                            path.to_ascii_lowercase()
+                                        ),
+                                    ],
+                                    ("cmake", _) => {
+                                        vec![path.to_string(), format!("{path}.cmake")]
+                                    }
+                                    ("verilog", _) => {
+                                        vec![path.to_string(), format!("{path}.v")]
+                                    }
+                                    ("erlang", _) => {
+                                        vec![path.to_string(), format!("{path}.hrl")]
+                                    }
+                                    ("fortran", _) => vec![
+                                        path.to_string(),
+                                        format!("{path}.f90"),
+                                        format!("{path}.f95"),
+                                    ],
+                                    _ => vec![path.to_string()],
+                                };
                             for try_path in tries {
                                 collect_include_defs(
                                     &try_path,
@@ -3592,8 +3623,10 @@ pub fn resolve(
                     None => resolved,
                 };
                 let resolved = if r.receiver_hint.is_empty()
-                    && matches!(lang.as_str(), "haskell" | "fortran" | "perl" | "powershell")
-                {
+                    && matches!(
+                        lang.as_str(),
+                        "haskell" | "fortran" | "perl" | "powershell"
+                    ) {
                     resolved.and_then(|cids| {
                         let mut hidden_from: Option<String> = None;
                         let kept: Vec<CallableId> = cids
@@ -7586,7 +7619,8 @@ struct LeanImports {
 
 impl LeanImports {
     fn build(facts: &[FileFacts]) -> Self {
-        let lean: Vec<&FileFacts> = facts.iter().filter(|f| f.language == "lean").collect();
+        let lean: Vec<&FileFacts> =
+            facts.iter().filter(|f| f.language == "lean").collect();
         let mut out = Self::default();
         if lean.is_empty() {
             return out;
@@ -7597,12 +7631,17 @@ impl LeanImports {
             let segs: Vec<String> = stem
                 .components()
                 .filter_map(|c| match c {
-                    std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                    std::path::Component::Normal(s) => {
+                        Some(s.to_string_lossy().into_owned())
+                    }
                     _ => None,
                 })
                 .collect();
             for i in 0..segs.len() {
-                by_suffix.entry(segs[i..].join(".")).or_default().push(f.file);
+                by_suffix
+                    .entry(segs[i..].join("."))
+                    .or_default()
+                    .push(f.file);
             }
             out.modules.insert(f.file, segs.join("."));
         }
@@ -7681,9 +7720,17 @@ impl ExportLists {
         for f in facts {
             for e in &f.exports {
                 if e.kind == cgg_lang::plugins::perl::PERL_EXPORT_KIND {
-                    out.perl.entry(e.target.clone()).or_default().0.push(e.name.clone());
+                    out.perl
+                        .entry(e.target.clone())
+                        .or_default()
+                        .0
+                        .push(e.name.clone());
                 } else if e.kind == cgg_lang::plugins::perl::PERL_EXPORT_OK_KIND {
-                    out.perl.entry(e.target.clone()).or_default().1.push(e.name.clone());
+                    out.perl
+                        .entry(e.target.clone())
+                        .or_default()
+                        .1
+                        .push(e.name.clone());
                 } else if e.kind == cgg_lang::plugins::powershell::PS_EXPORT_KIND
                     && f.path
                         .extension()
@@ -7726,7 +7773,13 @@ impl ExportLists {
         let sep = if lang == "haskell" { "." } else { "::" };
         let (module, name) = n.qualified_name.rsplit_once(sep)?;
         let fold = lang == "fortran";
-        let same = |a: &str, b: &str| if fold { a.eq_ignore_ascii_case(b) } else { a == b };
+        let same = |a: &str, b: &str| {
+            if fold {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
         // Called under another name: a rename (`use m, x => f`) brought it
         // in, which no list takes away.
         if !same(&r.name, name) {
@@ -7771,8 +7824,50 @@ impl ExportLists {
                 return None;
             }
         }
-        imported.then(|| module.to_string())
+        if !imported {
+            return None;
+        }
+        // Another import may bring the name in re-exported. Fortran: a
+        // module re-exports what it uses unless it says otherwise, so any
+        // other module used without an `only` list (an intrinsic module
+        // aside), or one whose list names the name, may. Haskell: an
+        // import listing the name, or an open import of an enclosing
+        // module (`Text.Pandoc.Parsing` re-exporting
+        // `Text.Pandoc.Parsing.General`), may.
+        let reexported = facts.imports.iter().any(|imp| {
+            let path = imp.path.trim();
+            if !imp.visible_at(r.site_byte) || same(path, module) {
+                return false;
+            }
+            let list = facts
+                .import_lists
+                .iter()
+                .find(|l| l.site_byte == imp.site_byte && same(&l.path, path));
+            match (lang, imp.kind.as_str()) {
+                ("fortran", "use") => match list {
+                    Some(l) if !l.hiding => l.admits(name, true),
+                    _ => !is_fortran_intrinsic_module(path),
+                },
+                ("haskell", "import") => match list {
+                    Some(l) if !l.hiding => l.admits(name, false),
+                    _ => module
+                        .strip_prefix(path)
+                        .is_some_and(|rest| rest.starts_with('.')),
+                },
+                _ => false,
+            }
+        });
+        (!reexported).then(|| module.to_string())
     }
+}
+
+/// Fortran's intrinsic modules, which re-export nothing of the tree.
+fn is_fortran_intrinsic_module(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    matches!(
+        p.as_str(),
+        "iso_c_binding" | "iso_fortran_env" | "omp_lib" | "omp_lib_kinds"
+    ) || p.starts_with("ieee_")
 }
 
 /// Lua: the host global a call's receiver is headed by, and the member
@@ -7793,11 +7888,7 @@ fn lua_host_receiver(
     let path = cgg_lang::plugins::lua::host_global_path(&bare)?;
     let path = path.strip_suffix(".x")?.to_string();
     let host = path.split('.').next()?.to_string();
-    let written_head = rh
-        .split(['.', ':'])
-        .next()
-        .unwrap_or("")
-        .trim();
+    let written_head = rh.split(['.', ':']).next().unwrap_or("").trim();
     if heads.locals.shadows_receiver_head(r) || file_mods.binds_lua(written_head) {
         return None;
     }
@@ -8719,10 +8810,28 @@ fn try_resolve_ref(
                 })
             })
             .collect();
+        // A test's stand-in for a host function (`_G.ngx.log = function`
+        // in a spec) is the host's function to tests only: production
+        // code calls the host's own.
+        let in_test = |f: FileId| {
+            graph
+                .files
+                .get(&f)
+                .is_some_and(|rec| rec.test_role.is_some())
+        };
+        let stubbed = !exact.is_empty();
+        let exact: Vec<CallableId> = if in_test(caller_file) {
+            exact
+        } else {
+            exact
+                .into_iter()
+                .filter(|c| graph.callables.get(c).is_some_and(|n| !in_test(n.file)))
+                .collect()
+        };
         if !exact.is_empty() {
             return Some(exact);
         }
-        if !vocab.lua_host_supplies(&path) {
+        if stubbed || !vocab.lua_host_supplies(&path) {
             *external_out = Some(host);
             return None;
         }
