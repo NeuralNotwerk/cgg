@@ -150,6 +150,9 @@ impl WorkspaceVocab {
             .collect();
         for f in facts {
             match f.language.as_str() {
+                // A Jinja template read as Python (`templates/django/x.html`)
+                // is no module: its path names no package.
+                "python" if is_view_template(f) => {}
                 "python" => {
                     path_names(&tree(f), &mut v.py_names);
                     py_module_keys(&tree(f), &py_package_dirs, &mut v.py_modules);
@@ -1382,6 +1385,25 @@ fn path_names(path: &Path, out: &mut HashSet<String>) {
                 _ => break,
             }
         }
+    }
+}
+
+/// Whether `f` is a view template a plugin reads through a rewrite, by its
+/// language and extension.
+pub(crate) fn is_view_template(f: &FileFacts) -> bool {
+    let ext = f
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match f.language.as_str() {
+        "python" => !matches!(ext.as_str(), "py" | "pyi" | "pyw" | "pyx" | "ipynb" | ""),
+        "java" => matches!(ext.as_str(), "jsp" | "jspf" | "jspx" | "tag" | "tagx"),
+        "csharp" => ext == "cshtml",
+        "ruby" => matches!(ext.as_str(), "haml" | "erb" | "rhtml"),
+        "elixir" => matches!(ext.as_str(), "eex" | "heex" | "leex"),
+        _ => false,
     }
 }
 

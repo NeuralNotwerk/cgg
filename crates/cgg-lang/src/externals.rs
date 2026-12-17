@@ -324,7 +324,10 @@ pub fn extract(
     // Rust is the one plugin that records no declaration for an `enum`
     // or `struct` without an `impl`; the others' qualified names carry
     // their types already.
-    let want_declares = language == "rust";
+    // OCaml qualified names do not carry the nested module they sit in
+    // (`module Inner = struct … end`), so its name is declared here: a
+    // call through `Inner.f` or `open Inner` is the tree's.
+    let want_declares = matches!(language, "rust" | "ocaml");
     // A file that never spells an API's last identifier cannot call it.
     let mentions_api = tails
         .iter()
@@ -368,8 +371,26 @@ pub fn extract(
             continue;
         }
         if want_declares
-            && declares_type(k)
-            && let Some(name) = n.child_by_field_name("name")
+            && let Some(name) = if language == "ocaml" {
+                // Only a module whose body the tree writes (`struct … end`,
+                // a functor) declares one: an alias (`module Db =
+                // Current.Db`), a functor application (`Map.Make(String)`)
+                // or an unpacked value (`(val Logs.src_log src)`) holds the
+                // other module's functions. A signature-only binding (an
+                // `.mli`) declares the module its `.ml` writes.
+                (k == "module_binding"
+                    && n.child_by_field_name("body")
+                        .is_none_or(|b| matches!(b.kind(), "structure" | "functor")))
+                .then(|| {
+                    let mut c = n.walk();
+                    n.named_children(&mut c).find(|c| c.kind() == "module_name")
+                })
+                .flatten()
+            } else if declares_type(k) {
+                n.child_by_field_name("name")
+            } else {
+                None
+            }
         {
             let t = text(name);
             if !t.is_empty() && t.len() < 128 {
@@ -1336,7 +1357,26 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<Passed<'s>>
             })
         }
         // PHP `'f'`: a function named by a string.
-        "string" | "encapsed_string" if language == "php" => php_string(a, src).map(bare),
+        // A namespaced `'App\f'` names `f`, and `'App\C::m'` `m` through
+        // `App\C`, as the plugin's own value reference reads them.
+        "string" | "encapsed_string" if language == "php" => {
+            let t = php_string(a, src)?;
+            match t.rsplit_once("::") {
+                Some((class, m)) => {
+                    let class = class.trim_start_matches('\\');
+                    (!class.is_empty() && !m.is_empty()).then(|| path(class, m, true))
+                }
+                // `'App\f'` only in the namespace it names: anywhere else
+                // the bare reading would be another namespace's `f`.
+                None => match t.trim_start_matches('\\').rsplit_once('\\') {
+                    Some((ns, name)) => (!name.is_empty()
+                        && php_file_namespace(a, src)
+                            .is_some_and(|f| f.eq_ignore_ascii_case(ns)))
+                    .then(|| bare(name)),
+                    None => (!t.is_empty()).then(|| bare(t)),
+                },
+            }
+        }
         // PHP `[$this, 'm']`, `[self::class, 'm']`, `[static::class, 'm']`,
         // `[X::class, 'm']`.
         "array_creation_expression" if language == "php" => {
@@ -1430,6 +1470,31 @@ fn qualified<'s>(q: Node, src: &'s [u8]) -> Option<Passed<'s>> {
 }
 
 /// The text of a PHP string literal with no interpolation.
+/// The namespace a PHP file's `namespace X;` (or the `namespace X { … }`
+/// holding `n`) declares.
+fn php_file_namespace<'s>(n: Node, src: &'s [u8]) -> Option<&'s str> {
+    let mut root = n;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    let mut c = root.walk();
+    let mut found = None;
+    for d in root.named_children(&mut c) {
+        if d.kind() != "namespace_definition" || d.start_byte() > n.start_byte() {
+            continue;
+        }
+        // A braced namespace counts only around `n`.
+        if d.child_by_field_name("body").is_some() && d.end_byte() < n.end_byte() {
+            continue;
+        }
+        found = d
+            .child_by_field_name("name")
+            .and_then(|x| std::str::from_utf8(&src[x.byte_range()]).ok())
+            .map(|x| x.trim_start_matches('\\'));
+    }
+    found
+}
+
 fn php_string<'s>(n: Node, src: &'s [u8]) -> Option<&'s str> {
     if !matches!(n.kind(), "string" | "encapsed_string") {
         return None;

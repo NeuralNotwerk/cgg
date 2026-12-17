@@ -115,6 +115,7 @@ fwrite
 gc_collect_cycles
 Generator
 get_class
+get_class_methods
 getcwd
 getimagesize
 get_object_vars

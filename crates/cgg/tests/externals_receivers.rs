@@ -567,3 +567,118 @@ fn the_trees_own_modules_and_namespaces_are_no_library() {
         assert!(un.iter().any(|u| u == n), "{n} attributed: {un:?}");
     }
 }
+
+/// A name reassigned only from a call on itself (`q = select(T)` … `if c:
+/// q = q.where(x)`) still holds a value of the first binding's library,
+/// in every language whose bindings are recorded; another write of the
+/// name (`q = make()`) still stops the follower.
+#[test]
+fn a_self_reassigned_receiver_keeps_its_library() {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in [
+        (
+            "a.py",
+            "import fancysql\nfrom mylib import make\n\ndef list_items(done):\n    query = fancysql.select(1)\n    if done:\n        query = query.where(2)\n    query.order_by(3)\n\ndef mixed(done):\n    q = fancysql.select(1)\n    q = q.where(2)\n    q = make()\n    q.limit(1)\n",
+        ),
+        (
+            "b.ts",
+            "import fancysql from \"fancysql\";\nexport function list(done: boolean) {\n  let query = fancysql.select(1);\n  if (done) {\n    query = query.where(2);\n  }\n  query.orderBy(3);\n}\n",
+        ),
+        (
+            "c.js",
+            "const fancysql = require('fancysql');\nfunction list(done) {\n  let query = fancysql.select(1);\n  if (done) {\n    query = query.where(2);\n  }\n  query.orderBy(3);\n}\n",
+        ),
+        (
+            "d.go",
+            "package main\n\nimport \"github.com/fancy/sql\"\n\nfunc list(done bool) {\n\tq := sql.Select(1)\n\tif done {\n\t\tq = q.Where(2)\n\t}\n\tq.OrderBy(3)\n}\n",
+        ),
+        (
+            "com/acme/E.java",
+            "package com.acme;\n\nimport org.fancy.Sql;\n\nclass E {\n    void list(boolean done) {\n        var q = Sql.select(1);\n        if (done) {\n            q = q.where(2);\n        }\n        q.orderBy(3);\n    }\n}\n",
+        ),
+        (
+            "F.kt",
+            "import org.fancy.Sql\n\nfun list(done: Boolean) {\n    var q = Sql.select(1)\n    if (done) {\n        q = q.where(2)\n    }\n    q.orderBy(3)\n}\n",
+        ),
+        (
+            "G.groovy",
+            "import org.fancy.Sql\n\nclass G {\n    def list(boolean done) {\n        def q = Sql.select(1)\n        if (done) {\n            q = q.where(2)\n        }\n        q.orderBy(3)\n    }\n}\n",
+        ),
+        (
+            "H.scala",
+            "import org.fancy.Sql\n\nclass H {\n  def list(done: Boolean): Unit = {\n    var q = Sql.select(1)\n    if (done) {\n      q = q.where(2)\n    }\n    q.orderBy(3)\n  }\n}\n",
+        ),
+        (
+            "i.php",
+            "<?php\nnamespace App;\nuse Fancy\\Sql;\n\nfunction listing($done) {\n    $q = Sql::select(1);\n    if ($done) {\n        $q = $q->where(2);\n    }\n    $q->orderBy(3);\n}\n",
+        ),
+        (
+            "j.lua",
+            "local sql = require(\"fancysql\")\nlocal function list(done)\n  local q = sql.select(1)\n  if done then\n    q = q:where(2)\n  end\n  q:order_by(3)\nend\nreturn { list = list }\n",
+        ),
+        (
+            "r/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "r/src/lib.rs",
+            "use fancysql::Query;\n\npub fn list(done: bool) {\n    let mut q = Query::select(1);\n    if done {\n        q = q.filter(2);\n    }\n    q.order_by(3);\n}\n",
+        ),
+    ] {
+        write(tmp.path(), name, body);
+    }
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    let mut missing = Vec::new();
+    for symbol in [
+        "select(…).order_by",
+        "fancysql.select(…).orderBy",
+        "select(…).orderBy",
+        "Select(…).OrderBy",
+        "Sql.select(…).orderBy",
+        "Sql::select(…)::orderBy",
+        "Query::select(…)::order_by",
+    ] {
+        if !got
+            .iter()
+            .any(|(s, e, c)| s == symbol && e == "call-result-receiver" && c == "medium")
+        {
+            missing.push(symbol);
+        }
+    }
+    assert!(missing.is_empty(), "missing {missing:?} in {got:?}");
+    // `q = make()` is another write: `q.limit` names no library.
+    assert!(unattributed(&doc).iter().any(|u| u == "limit"), "{got:?}");
+}
+
+#[test]
+fn a_local_named_like_the_import_it_calls_holds_the_libraries_value() {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in [
+        // Python is absent: a name assigned in a function is local to all
+        // of it, so `client = client(3)` there reads an unbound local.
+        (
+            "r/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "r/src/lib.rs",
+            "use fancyrt::time::interval;\n\npub fn f() {\n    let mut interval = interval(10);\n    interval.tick();\n}\n",
+        ),
+        (
+            "d.go",
+            "package main\n\nimport \"github.com/fancy/sql\"\n\nfunc other() {\n\tsql := 3\n\t_ = sql\n}\n\nfunc list() {\n\tq := sql.Select(1)\n\tq.OrderBy(3)\n}\n",
+        ),
+    ] {
+        write(tmp.path(), name, body);
+    }
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    for symbol in ["time::interval(…)::tick", "Select(…).OrderBy"] {
+        assert!(
+            got.iter()
+                .any(|(s, e, _)| s == symbol && e == "call-result-receiver"),
+            "missing {symbol} in {got:?}"
+        );
+    }
+}

@@ -189,7 +189,17 @@ struct TreeNames {
     declared: HashMap<String, HashSet<String>>,
     /// `paths` by their last segment.
     by_last: HashMap<String, Vec<String>>,
+    /// JVM languages: the packages the tree declares (`package` clauses,
+    /// and the lowercase segments heading a qualified name). JVM package
+    /// names are reverse-domain, so a shared first segment (`com`, `io`,
+    /// `org`) says nothing: only these make an import internal.
+    jvm_packages: HashMap<String, HashSet<String>>,
 }
+
+/// Languages whose packages are reverse-domain names: an import is the
+/// tree's only under a package the tree declares
+/// ([`TreeNames::declares_jvm_package`]).
+const JVM_LANGS: &[&str] = &["java", "kotlin", "scala", "groovy"];
 
 impl TreeNames {
     fn build(facts: &[FileFacts]) -> Self {
@@ -247,6 +257,36 @@ impl TreeNames {
             for p in &f.packages {
                 add(p);
                 add(head_segment(p));
+            }
+            if JVM_LANGS.contains(&lang) {
+                let pk = t.jvm_packages.entry(lang.to_string()).or_default();
+                for p in &f.packages {
+                    pk.insert(p.trim().to_string());
+                }
+                for imp in &f.imports {
+                    if matches!(imp.kind.as_str(), "scala-package" | "package") {
+                        pk.insert(imp.path.trim().to_string());
+                    }
+                }
+                // `com.example.Service.run` (Groovy, Scala): the package
+                // is the lowercase segments before the first type.
+                for d in &f.definitions {
+                    let segs: Vec<&str> = d
+                        .qualified_name
+                        .split(['.', ':'])
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    let n = segs
+                        .iter()
+                        .take_while(|s| s.starts_with(|c: char| c.is_ascii_lowercase()))
+                        .count();
+                    // A package needs a type after it, and two segments
+                    // (a bare `run` is a method, not a package).
+                    if n >= 2 && n < segs.len() {
+                        pk.insert(segs[..n].join("."));
+                    }
+                }
+                pk.remove("");
             }
             for u in &f.external_uses {
                 if u.kind == ExternalUseKind::Declares {
@@ -314,6 +354,13 @@ impl TreeNames {
                     }
                 }
                 d.remove("");
+            }
+            // A view template read as code (Jinja `.html` under
+            // `templates/`, JSP, Razor, HAML/ERB, EEx) is no module: its
+            // path names nothing an import reaches (`templates/django/`
+            // does not make `from django import template` the tree's).
+            if crate::heads::is_view_template(f) {
+                continue;
             }
             if let Some(stem) = f.path.file_stem().and_then(|s| s.to_str()) {
                 add(stem);
@@ -389,6 +436,33 @@ impl TreeNames {
             })
     }
 
+    /// JVM: whether the tree declares packages at all in `lang`, and if
+    /// so whether `module` is one of them, below one, or a package one of
+    /// them sits below (`import com.mycorp._` for `com.mycorp.app`).
+    fn declares_jvm_package(&self, lang: &str, module: &str) -> Option<bool> {
+        let pk = self.jvm_packages.get(lang).filter(|p| !p.is_empty())?;
+        let m = module
+            .trim()
+            .trim_end_matches("._")
+            .trim_end_matches(".*")
+            .trim_end_matches('.');
+        Some(pk.iter().any(|p| {
+            m == p
+                || m.strip_prefix(p.as_str())
+                    .is_some_and(|r| r.starts_with('.'))
+                || p.strip_prefix(m).is_some_and(|r| r.starts_with('.'))
+        }))
+    }
+
+    /// JVM: whether `head` is the first segment of a package the tree
+    /// declares (`com` for `com.mycorp.app`).
+    fn is_jvm_package_root(&self, lang: &str, head: &str) -> bool {
+        self.jvm_packages.get(lang).is_some_and(|pk| {
+            pk.iter()
+                .any(|p| p.split('.').next().is_some_and(|h| h == head))
+        })
+    }
+
     fn knows(&self, lang: &str, name: &str) -> bool {
         self.names.get(lang).is_some_and(|s| s.contains(name))
             // PHP namespaces and class names are case-insensitive.
@@ -453,6 +527,13 @@ fn separator(lang: &str) -> &'static str {
 /// Map a module as written to its distribution unit.
 fn library_of(lang: &str, module: &str, class: Class) -> String {
     let m = module.trim().trim_matches(['"', '\'']);
+    // C# `global::System.Console`: the alias qualifier names the root
+    // namespace and is no part of the library's name.
+    let m = if lang == "csharp" {
+        m.strip_prefix("global::").unwrap_or(m)
+    } else {
+        m
+    };
     let segs = |sep: &[char]| -> Vec<&str> {
         m.split(sep).filter(|s| !s.is_empty()).collect::<Vec<_>>()
     };
@@ -497,8 +578,9 @@ fn library_of(lang: &str, module: &str, class: Class) -> String {
         "java" | "kotlin" | "scala" | "groovy" => {
             let mut s = segs(&['.']);
             while s.len() > 1
-                && s.last()
-                    .is_some_and(|l| l.starts_with(char::is_uppercase) || *l == "*")
+                && s.last().is_some_and(|l| {
+                    l.starts_with(char::is_uppercase) || *l == "*" || *l == "_"
+                })
             {
                 s.pop();
             }
@@ -633,6 +715,10 @@ struct FileCtx<'a> {
     /// Sites whose receiver head is one of `harness` but a local or
     /// parameter binds it there.
     harness_shadowed: HashSet<u32>,
+    /// Sites whose receiver head names an import or a standard-library
+    /// module but a local or parameter binds it there (`def f(parser,
+    /// token): token.split_contents()`): the value, never the module.
+    head_shadowed: HashSet<u32>,
     /// JS/TS names bound to a module's default export (`import express
     /// from "express"`): the library's own entry point, read like the
     /// module itself when a receiver is followed back to a call of it.
@@ -770,6 +856,22 @@ impl Pass {
         if self.tree.names_file(m) {
             return Class::Internal;
         }
+        // JVM: a name headed by the first segment of a package the tree
+        // declares is the tree's only under one of its packages:
+        // `io.circe` is not the tree's for having `io.app`, nor
+        // `com.google…` for `com.mycorp`. Any other head (an in-tree
+        // object, a Scala relative import) is read as before.
+        if JVM_LANGS.contains(&lang)
+            && m.contains('.')
+            && self.tree.is_jvm_package_root(lang, head_segment(m))
+            && let Some(own) = self.tree.declares_jvm_package(lang, m)
+        {
+            return if own || self.tree.knows(lang, m) {
+                Class::Internal
+            } else {
+                self.external_class(lang, m)
+            };
+        }
         let head = head_segment(m);
         if self.tree.knows(lang, m) || (!head.is_empty() && self.tree.knows(lang, head)) {
             return Class::Internal;
@@ -900,6 +1002,7 @@ impl Pass {
                 })
                 .collect(),
             harness_shadowed: HashSet::new(),
+            head_shadowed: HashSet::new(),
         };
         if !ctx.harness.is_empty()
             && let Some(h) = heads.as_ref()
@@ -1121,6 +1224,18 @@ impl Pass {
                             line,
                             class,
                         });
+                        // Java and Groovy record `import a.b.*` as `a.b`
+                        // named `b`; a type import names a type, so a
+                        // lowercase name is the package's wildcard, which
+                        // binds no name (`http.send()` through a local
+                        // `http` is not `io.micronaut.http`'s).
+                        if matches!(lang, "java" | "groovy")
+                            && kind == "import"
+                            && local_alias.starts_with(char::is_lowercase)
+                            && module.rsplit('.').next() == Some(local_alias.as_str())
+                        {
+                            continue;
+                        }
                         if ns_alias {
                             bind(
                                 &mut ctx,
@@ -1192,7 +1307,9 @@ impl Pass {
                             || module.ends_with("._")
                             || matches!(
                                 kind,
-                                "open" | "using" | "refer-all" | "module-use" | "use"
+                                // Never OCaml's `module-use` (a module named
+                                // qualified, `Lwt.return`): it opens nothing.
+                                "open" | "using" | "refer-all" | "use"
                             ) && matches!(
                                 lang,
                                 "ocaml"
@@ -1378,6 +1495,26 @@ impl Pass {
                 ctx.constructed.insert(var, head);
             }
         }
+        if !facts.locals.is_empty() {
+            let own;
+            let locals = match heads.as_ref() {
+                Some(h) => &h.locals,
+                None => {
+                    own = crate::scope::FileLocals::build(facts);
+                    &own
+                }
+            };
+            for r in &facts.references {
+                let head = leading_ident(r.receiver_hint.trim()).trim_start_matches('$');
+                if !head.is_empty()
+                    && (ctx.binds.contains_key(head)
+                        || (module_headed(lang) && self.is_stdlib(lang, head)))
+                    && locals.shadows_receiver_head(r)
+                {
+                    ctx.head_shadowed.insert(r.site_byte);
+                }
+            }
+        }
         ctx
     }
 
@@ -1533,6 +1670,29 @@ impl Pass {
             let cmdlet = lang == "powershell"
                 && n.contains('-')
                 && n.chars().next().is_some_and(char::is_uppercase);
+            // A cmdlet that runs a program (`Start-Process git`): the
+            // program is the call's, as a Python `subprocess.run` is.
+            if cmdlet
+                && externals_table(PROCESS_SPAWN_APIS, lang)
+                    .iter()
+                    .any(|e| e.eq_ignore_ascii_case(n))
+            {
+                let prog = ctx
+                    .uses_at
+                    .get(&c.site_byte)
+                    .into_iter()
+                    .flatten()
+                    .chain(ctx.uses_by_line.get(&c.site_line).into_iter().flatten())
+                    .find(|u| u.kind == ExternalUseKind::ProcessSpawn)
+                    .map(|u| program_of(&u.module))
+                    .unwrap_or_else(|| "<dynamic>".into());
+                let ev = if prog == "<dynamic>" {
+                    ExternalEvidence::None
+                } else {
+                    ExternalEvidence::LiteralArgument
+                };
+                return mk(ExternalKind::Process, prog.clone(), prog, n.into(), ev);
+            }
             if builtin || cmdlet {
                 return mk(
                     ExternalKind::Stdlib,
@@ -1616,6 +1776,7 @@ impl Pass {
         if found.is_none() && !qual.is_empty() && !head.is_empty() {
             if let Some(b) = ctx.binds.get(&head)
                 && b.class != Class::Internal
+                && !ctx.head_shadowed.contains(&c.site_byte)
             {
                 // A chained call is the dependency's only when the head is
                 // the module itself or a type (`requests.get(u).json()`,
@@ -1715,11 +1876,24 @@ impl Pass {
                 } else if self.is_stdlib(lang, &head)
                     && bucket_stdlib
                     && module_headed(lang)
+                    && !ctx.head_shadowed.contains(&c.site_byte)
                 {
                     found = Some((
                         ExternalKind::Stdlib,
                         library_of(lang, &head, Class::Stdlib),
                         head.clone(),
+                        ExternalEvidence::StdlibScreen,
+                    ));
+                } else if lang == "rust"
+                    && !own
+                    && cgg_core::rust_types::PRELUDE_TYPES.contains(&head.as_str())
+                {
+                    // `v.push()` typed `Vec<u32>`: the prelude's, never a
+                    // glob import's (`use bevy::prelude::*`).
+                    found = Some((
+                        ExternalKind::Stdlib,
+                        stdlib_library_name(lang).to_string(),
+                        stdlib_library_name(lang).to_string(),
                         ExternalEvidence::StdlibScreen,
                     ));
                 } else if lang == "csharp"
@@ -1756,6 +1930,11 @@ impl Pass {
                     // Lean's prelude namespaces (`Option`, `List`) are
                     // open everywhere; an import does not supply them.
                     && lang != "lean"
+                    // Java and Groovy record a wildcard only for `import
+                    // static X.*`, which brings X's members, never a type
+                    // (`Assertions.assertTrue`, `LOGGER.warn` are not
+                    // Hamcrest's for `import static …Matchers.*`).
+                    && !matches!(lang, "java" | "groovy")
                 {
                     // `JsonConvert.Serialize()` after `using Newtonsoft.Json;`
                     // as the file's only external wildcard import.
@@ -1961,7 +2140,7 @@ impl Pass {
                 ExternalEvidence::UndefinedInstance,
             ));
         }
-        if found.is_none() && bucket_stdlib {
+        if found.is_none() && bucket_stdlib && !ctx.head_shadowed.contains(&c.site_byte) {
             let lib = stdlib_library_name(lang).to_string();
             found = Some((
                 ExternalKind::Stdlib,
@@ -2119,6 +2298,8 @@ fn symbol_for(
 ) -> String {
     let rel = |path: &str| -> String {
         let p = path.trim_start_matches("::");
+        // C#'s `global::` alias qualifier, as `library_of` reads it.
+        let p = p.strip_prefix("global::").unwrap_or(p);
         let rest = p.strip_prefix(library).unwrap_or(p);
         rest.trim_start_matches(['.', ':', '/', '\\']).to_string()
     };
@@ -2148,7 +2329,18 @@ fn symbol_for(
             }
         }
         ExternalEvidence::ConstructedReceiver => {
+            // A module whose last segment is the type itself (Zig `Ast`
+            // of `std.zig.Ast`) is written once: `zig.Ast.parse`, never
+            // `zig.Ast.Ast.parse`.
             let m = rel(module);
+            let first = qual.split(['.', ':', '/', '\\']).next().unwrap_or(qual);
+            let m = match m.rsplit_once(['.', ':', '/', '\\']) {
+                Some((pre, last)) if last == first => {
+                    pre.trim_end_matches(':').to_string()
+                }
+                None if m == first => String::new(),
+                _ => m,
+            };
             if !m.is_empty() {
                 parts.push(m);
             }
@@ -2163,7 +2355,18 @@ fn symbol_for(
             }
         }
         ExternalEvidence::SelectiveImport => {
+            // A binding recorded with the name it imports (Scala
+            // `import io.circe.parser.decode` binds `decode` to the whole
+            // path): the name is written once. A file path's last segment
+            // (`lib/es/x` importing `x`) is the file, and stays.
             let m = rel(module);
+            let m = match m.rsplit_once(['.', ':', '\\']) {
+                Some((pre, last)) if last == name => {
+                    pre.trim_end_matches(':').to_string()
+                }
+                None if m == name => String::new(),
+                _ => m,
+            };
             if !m.is_empty() {
                 parts.push(m);
             }
@@ -2709,6 +2912,11 @@ pub fn inventory(
         }
     }
 
+    // PHP namespaces are case-insensitive: `GuzzleHttp\Client` and
+    // `guzzlehttp\client` are one library, named as the tree spells it
+    // most often (ties: the first spelling in byte order).
+    merge_php_case(&mut libs, &mut leaves, &by_file);
+
     // Assemble, most-used first within each kind.
     let mut libraries: Vec<Library> = libs
         .into_iter()
@@ -2797,6 +3005,79 @@ pub fn inventory(
         leaves,
         accounted,
         decorated,
+    }
+}
+
+/// Merge PHP libraries whose names differ only in case into the spelling
+/// with the most imports and sites, renaming the leaves to match.
+fn merge_php_case(
+    libs: &mut BTreeMap<(ExternalKind, String, String), LibAcc>,
+    leaves: &mut [LeafSite],
+    by_file: &HashMap<FileId, &FileFacts>,
+) {
+    let mut groups: BTreeMap<(ExternalKind, String), Vec<String>> = BTreeMap::new();
+    for (kind, lang, name) in libs.keys() {
+        if lang == "php" {
+            groups
+                .entry((*kind, name.to_ascii_lowercase()))
+                .or_default()
+                .push(name.clone());
+        }
+    }
+    let mut renamed: HashMap<(ExternalKind, String), String> = HashMap::new();
+    for ((kind, _), names) in groups {
+        if names.len() < 2 {
+            continue;
+        }
+        let weight = |n: &String| {
+            libs.get(&(kind, "php".to_string(), n.clone()))
+                .map_or(0, |a| a.imports.len() + a.sites.len())
+        };
+        // `names` is in byte order (the map's): the first of the heaviest.
+        let canon = names
+            .iter()
+            .max_by(|a, b| weight(a).cmp(&weight(b)).then_with(|| b.cmp(a)))
+            .cloned()
+            .unwrap_or_default();
+        let mut into = libs
+            .remove(&(kind, "php".to_string(), canon.clone()))
+            .unwrap_or_default();
+        for n in names.iter().filter(|n| **n != canon) {
+            let Some(acc) = libs.remove(&(kind, "php".to_string(), n.clone())) else {
+                continue;
+            };
+            into.modules.extend(acc.modules);
+            into.imports.extend(acc.imports);
+            for (sym, c) in acc.symbols {
+                *into.symbols.entry(sym).or_default() += c;
+            }
+            for (k, (id, c)) in acc.callers {
+                into.callers.entry(k).or_insert((id, 0)).1 += c;
+            }
+            into.sites.extend(acc.sites);
+            for h in acc.handoffs {
+                if !into.handoffs.contains(&h) {
+                    into.handoffs.push(h);
+                }
+            }
+            into.outside_tests |= acc.outside_tests;
+            renamed.insert((kind, n.clone()), canon.clone());
+        }
+        into.imports
+            .sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+        into.sites
+            .sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+        libs.insert((kind, "php".to_string(), canon), into);
+    }
+    if renamed.is_empty() {
+        return;
+    }
+    for l in leaves.iter_mut() {
+        if by_file.get(&l.file).is_some_and(|f| f.language == "php")
+            && let Some(c) = renamed.get(&(l.kind, l.library.clone()))
+        {
+            l.library = c.clone();
+        }
     }
 }
 

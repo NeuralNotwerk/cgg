@@ -403,7 +403,7 @@ impl Follow<'_, '_> {
         if depth > MAX_DEPTH {
             return None;
         }
-        let (mut value, rest): (Value, &[Link]) = if chain.head == "this" {
+        let (value, rest): (Value, &[Link]) = if chain.head == "this" {
             let owner = self.rv.owner_at(at)?;
             (Value::Tree(owner), &chain.links[..])
         } else if let Some(v) = self.import_root(chain, at, span) {
@@ -415,6 +415,18 @@ impl Follow<'_, '_> {
         } else {
             return None;
         };
+        self.apply_links(value, rest, span, depth)
+    }
+
+    /// `value` followed through `rest`: members of a library value and
+    /// calls of them that left the tree, fields of an in-tree one.
+    fn apply_links(
+        &mut self,
+        mut value: Value,
+        rest: &[Link],
+        span: Span,
+        depth: u32,
+    ) -> Option<Value> {
         // The links after the head (or after the import root's own
         // construction or call).
         let mut last_member: Option<String> = None;
@@ -616,7 +628,21 @@ impl Follow<'_, '_> {
         }
         // The import's own declaration (`const m = require("m")`, Lua's
         // `local m = require("m")`) binds the name to the import.
-        let records = rv.by_target.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        // A binding of the name elsewhere in the file shadows it here too
+        // (conservatively), but never the binding whose own initializer is
+        // being read (`let interval = interval(d)`: the import), nor one in
+        // a definition that does not enclose `at`.
+        let levels = rv.levels(at);
+        let records: Vec<&ReceiverBinding> = rv
+            .by_target
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|b| !(b.byte <= at && at < b.end_byte))
+            .filter(|b| rv.innermost_def(b.byte).is_none_or(|d| levels.contains(&d)))
+            .collect();
         if !records.is_empty() {
             return !records.iter().all(|b| is_import_call(&b.value));
         }
@@ -667,7 +693,7 @@ impl Follow<'_, '_> {
                 continue;
             }
             if here.len() != 1 || locals > 1 {
-                return None;
+                return self.self_reassigned(name, &here, locals, n == 0, at, depth);
             }
             let b = here[0];
             // In the scope of the use, the binding comes first.
@@ -681,6 +707,54 @@ impl Follow<'_, '_> {
             return self.field_value(&owner, name, depth + 1);
         }
         None
+    }
+
+    /// Several bindings of `name` in one scope, every one after the first
+    /// a call through the name itself (`q = select(T)` … `q = q.where(c)`):
+    /// whichever ran last, the name holds the first binding's value or a
+    /// result of the library's own methods on it, so it is that value's
+    /// library. Every later binding must be such a reassignment whose calls
+    /// left the tree, and no other write of the name may be in the scope.
+    fn self_reassigned(
+        &mut self,
+        name: &str,
+        here: &[&ReceiverBinding],
+        locals: usize,
+        use_scope: bool,
+        at: u32,
+        depth: u32,
+    ) -> Option<Value> {
+        let mut here = here.to_vec();
+        here.sort_by_key(|b| b.byte);
+        let (first, later) = here.split_first()?;
+        // A local per binding at most: no other declaration of the name.
+        if later.is_empty() || locals > here.len() || (use_scope && first.end_byte > at) {
+            return None;
+        }
+        let origin = self.binding_value(first, depth + 1)?;
+        let Value::Lib(o) = &origin else { return None };
+        let lang = self.rv.lang;
+        for b in later {
+            let chain = parse_chain(lang, &b.value)?;
+            if chain.new
+                || chain.head != name
+                || !b.declared.is_empty()
+                || b.byte < first.end_byte
+                || !chain.links.contains(&Link::Call)
+            {
+                return None;
+            }
+            match self.apply_links(
+                origin.clone(),
+                &chain.links,
+                Span::Bytes(b.byte, b.end_byte),
+                depth + 1,
+            )? {
+                Value::Lib(v) if v.library == o.library && v.kind == o.kind => {}
+                _ => return None,
+            }
+        }
+        Some(origin)
     }
 
     fn param_value(&mut self, def: usize, name: &str) -> Option<Value> {
@@ -1039,6 +1113,12 @@ fn parse_chain(lang: &str, raw: &str) -> Option<Chain> {
         .replace("!.", ".")
         .replace("->", ".")
         .replace("::", ".");
+    // A Lua method call (`q:where(…)`) is a member call.
+    let s = if lang == "lua" {
+        s.replace(':', ".")
+    } else {
+        s
+    };
     let s = s.trim_start_matches('.');
     let mut rest = s;
     // The head.
