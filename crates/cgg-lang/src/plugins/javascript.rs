@@ -71,6 +71,7 @@ impl LanguagePlugin for JavaScriptPlugin {
         let mut out = facts;
         scope_assigned_requires(&mut out, &assigned, tree, source);
         push_package_name(&mut out, own_package, exported_as);
+        mark_default_exports(&mut out, tree.root_node(), source);
         if ctx.deadcode_signals {
             out.unreachable =
                 super::cfg::unreachable_after_terminator(tree, &super::cfg::JS);
@@ -96,6 +97,161 @@ pub(crate) fn value_position_ctx<'a>(
         ctx.with_reference_sites(false)
     } else {
         *ctx
+    }
+}
+
+/// Marks with [`cgg_core::DEFAULT_EXPORT_ATTR`] the callables the module
+/// default-exports: the function itself (`export default function h`,
+/// `export default h`, `module.exports = h`) or each function-valued member
+/// of the object it exports (`export default { fetch() {…} }`, possibly
+/// through `satisfies`/`as`, a parenthesis, or a top-level `const w = {…}`
+/// named by `export default w` / `module.exports = w`).
+pub(crate) fn mark_default_exports(facts: &mut FileFacts, root: Node, source: &[u8]) {
+    let text = |n: Node| n.utf8_text(source).unwrap_or("");
+    fn unwrap(mut n: Node<'_>) -> Node<'_> {
+        while matches!(
+            n.kind(),
+            "parenthesized_expression" | "satisfies_expression" | "as_expression"
+        ) {
+            match n.named_child(0) {
+                Some(c) => n = c,
+                None => break,
+            }
+        }
+        n
+    }
+    // The exported values: a node, or a top-level name to look up.
+    let mut values: Vec<Node> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut c = root.walk();
+    for stmt in root.named_children(&mut c) {
+        match stmt.kind() {
+            "export_statement" => {
+                let mut sc = stmt.walk();
+                if !stmt.children(&mut sc).any(|n| n.kind() == "default") {
+                    continue;
+                }
+                if let Some(d) = stmt.child_by_field_name("declaration") {
+                    values.push(d);
+                } else if let Some(v) = stmt.child_by_field_name("value") {
+                    let v = unwrap(v);
+                    if v.kind() == "identifier" {
+                        names.push(text(v).to_string());
+                    } else {
+                        values.push(v);
+                    }
+                }
+            }
+            "expression_statement" => {
+                let Some(a) = stmt
+                    .named_child(0)
+                    .filter(|a| a.kind() == "assignment_expression")
+                else {
+                    continue;
+                };
+                let left = a.child_by_field_name("left").map(text).unwrap_or("");
+                if left != "module.exports" {
+                    continue;
+                }
+                if let Some(v) = a.child_by_field_name("right").map(unwrap) {
+                    if v.kind() == "identifier" {
+                        names.push(text(v).to_string());
+                    } else {
+                        values.push(v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !names.is_empty() {
+        let mut c = root.walk();
+        for stmt in root.named_children(&mut c) {
+            let decl = if stmt.kind() == "export_statement" {
+                stmt.child_by_field_name("declaration")
+            } else {
+                Some(stmt)
+            };
+            let Some(decl) = decl else { continue };
+            match decl.kind() {
+                "function_declaration"
+                | "generator_function_declaration"
+                | "class_declaration" => {
+                    if decl
+                        .child_by_field_name("name")
+                        .is_some_and(|n| names.iter().any(|x| x == text(n)))
+                    {
+                        values.push(decl);
+                    }
+                }
+                "lexical_declaration" | "variable_declaration" => {
+                    let mut dc = decl.walk();
+                    for d in decl.named_children(&mut dc) {
+                        if d.kind() != "variable_declarator" {
+                            continue;
+                        }
+                        let named = d
+                            .child_by_field_name("name")
+                            .is_some_and(|n| names.iter().any(|x| x == text(n)));
+                        if let (true, Some(v)) = (named, d.child_by_field_name("value")) {
+                            values.push(unwrap(v));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // The spans whose outermost definition is exported.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for v in values {
+        match v.kind() {
+            "object" => {
+                let mut oc = v.walk();
+                for m in v.named_children(&mut oc) {
+                    match m.kind() {
+                        "method_definition" => spans.push((m.start_byte(), m.end_byte())),
+                        "pair" => {
+                            if let Some(val) = m.child_by_field_name("value").map(unwrap)
+                                && matches!(
+                                    val.kind(),
+                                    "function_expression" | "function" | "arrow_function"
+                                )
+                            {
+                                spans.push((m.start_byte(), m.end_byte()));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "function_expression"
+            | "function"
+            | "arrow_function" => spans.push((v.start_byte(), v.end_byte())),
+            _ => {}
+        }
+    }
+    if spans.is_empty() {
+        return;
+    }
+    for (start, end) in spans {
+        // The outermost definition inside the span (the member itself, not
+        // a closure in its body).
+        let best = facts
+            .definitions
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.start_byte as usize >= start && d.end_byte as usize <= end)
+            .min_by_key(|(_, d)| (d.start_byte, std::cmp::Reverse(d.end_byte)))
+            .map(|(i, _)| i);
+        if let Some(i) = best {
+            let attrs = &mut facts.definitions[i].attributes;
+            if !attrs.iter().any(|a| a == cgg_core::DEFAULT_EXPORT_ATTR) {
+                attrs.push(cgg_core::DEFAULT_EXPORT_ATTR.to_string());
+            }
+        }
     }
 }
 

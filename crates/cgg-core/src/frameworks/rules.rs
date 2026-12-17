@@ -19303,7 +19303,10 @@ pub const SPECS: &[RuleSpec] = &[
         detect_paths: NONE,
         detect_calls: NONE,
         attributes: NONE,
-        registrars: &["AddFunc", "AddJob", "Schedule"],
+        // Not `Schedule`: `Cron.Schedule(s, job)` takes a `Job` value,
+        // and the verb is any scheduler's (no corpus use outside robfig's
+        // own `AddJob`).
+        registrars: &["AddFunc", "AddJob"],
         base_types: NONE,
         methods: NONE,
         string_targets: false,
@@ -29460,6 +29463,38 @@ pub fn yields_in_files_importing(id: &str, language: &str) -> &'static [&'static
 /// variable (`router.Handle("GET", "/x", h)`).
 pub fn yields_unless_through_own_import(id: &str, language: &str) -> bool {
     matches!((id, language), ("net-http", "go"))
+}
+
+/// Rules whose name-only `methods` are the runtime's only on the object a
+/// module default-exports (`cgg_core::DEFAULT_EXPORT_ATTR`), or on a class
+/// deriving one of the returned bases: a Cloudflare module worker's or
+/// Deno's `export default { fetch() {…} }`, a Durable Object's `fetch`.
+pub fn methods_need_default_export(
+    id: &str,
+    language: &str,
+) -> Option<&'static [&'static str]> {
+    match (id, language) {
+        ("cloudflare-workers", "javascript" | "typescript") => {
+            Some(&["DurableObject", "WorkerEntrypoint", "WorkflowEntrypoint"])
+        }
+        ("deno-http", "javascript" | "typescript") => Some(&[]),
+        _ => None,
+    }
+}
+
+/// Rules whose name-only `methods` are never a module's default export:
+/// a Lambda handler is exported by name (`export const handler`), and
+/// `export default handler` is a Next.js API route's.
+pub fn methods_refuse_default_export(id: &str, language: &str) -> bool {
+    matches!((id, language), ("aws-lambda", "javascript" | "typescript"))
+}
+
+/// Rules whose registrars are package functions of the framework
+/// (`lambda.Start(h)`, `functions.HTTP("f", h)`): a call counts only
+/// written through an import of a `detect` prefix, never through a
+/// variable of any other type (`server.Start(h)`, `client.HTTP(…)`).
+pub fn registrars_through_own_import_only(id: &str, language: &str) -> bool {
+    matches!((id, language), ("aws-lambda-go" | "gcp-functions", "go"))
 }
 
 /// Registrar verbs whose string arguments are not routes: wsgiref's

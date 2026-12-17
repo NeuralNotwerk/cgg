@@ -205,7 +205,7 @@ pub fn detect_with_templates(
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-methods");
-                match_methods(graph, rule, &evidence, &otp_modules, &mut entries);
+                match_methods(graph, bases, rule, &evidence, &otp_modules, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-registrars");
@@ -3492,6 +3492,7 @@ const ATTR_PATH_QN_LANGS: &[&str] = &["nix"];
 /// base types at all.
 fn match_methods(
     graph: &Graph,
+    idx: &BaseTypeIndex,
     rule: &FrameworkRule,
     evidence: &Detection,
     otp_modules: &HashSet<FileId>,
@@ -3500,6 +3501,9 @@ fn match_methods(
     if rule.methods.is_empty() || !rule.base_types.is_empty() {
         return;
     }
+    let need_default_export: Option<Vec<String>> =
+        rules::methods_need_default_export(&rule.id, &rule.language)
+            .map(|b| b.iter().map(|s| s.to_string()).collect());
     for (id, node) in &graph.callables {
         if node.language != rule.language || node.synthetic {
             continue;
@@ -3547,6 +3551,29 @@ fn match_methods(
             continue;
         }
         if matched_only_with_arguments(rule, node) {
+            continue;
+        }
+        // A module-worker runtime calls the default-exported object's
+        // members (or a Durable Object's), never a same-named method of
+        // any other object or class (`User.tail`, `api.fetch`); a Lambda
+        // handler is a named export, never a module's default
+        // (`export default handler`, a Next.js API route).
+        let default_export = node
+            .attributes
+            .iter()
+            .any(|a| a == cgg_core::DEFAULT_EXPORT_ATTR);
+        if let Some(owner_bases) = &need_default_export
+            && !default_export
+            && !idx
+                .bases
+                .get(&(node.file, node.start_byte))
+                .is_some_and(|b| b.iter().any(|t| base_type_matches(owner_bases, t)))
+        {
+            continue;
+        }
+        if default_export
+            && rules::methods_refuse_default_export(&rule.id, &rule.language)
+        {
             continue;
         }
         // Arduino's core calls the sketch's free `setup()`/`loop()`, never
@@ -4468,6 +4495,13 @@ fn match_registrars(
             } else {
                 evidence.file_carries(&rule.id, &rule.language, f.file)
             })
+        {
+            continue;
+        }
+        // A package-function registrar (`lambda.Start`) is the rule's only
+        // through the rule's own import.
+        if rules::registrars_through_own_import_only(&rule.id, &rule.language)
+            && !import_heads.through_own_import(rule, f, r)
         {
             continue;
         }

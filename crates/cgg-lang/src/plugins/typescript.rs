@@ -83,6 +83,7 @@ impl LanguagePlugin for TypeScriptPlugin {
         let mut out = facts;
         super::javascript::scope_assigned_requires(&mut out, &assigned, tree, source);
         super::javascript::push_package_name(&mut out, own_package, exported_as);
+        super::javascript::mark_default_exports(&mut out, tree.root_node(), source);
         mark_module_augmentations(&mut out, tree.root_node(), source);
         // Same passes the JavaScript plugin runs. They were missing
         // here, which meant TypeScript silently produced none of the

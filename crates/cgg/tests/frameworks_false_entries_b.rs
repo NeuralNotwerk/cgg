@@ -1,0 +1,174 @@
+//! Registrations that are not the framework's must mint no entry, and the
+//! real ones beside them must stay (the 0.19.2 round).
+
+use std::fs;
+use std::path::Path;
+
+use assert_cmd::prelude::*;
+use std::process::Command;
+use tempfile::TempDir;
+
+fn write(dir: &Path, rel: &str, body: &str) {
+    let p = dir.join(rel);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(p, body).unwrap();
+}
+
+/// `family entry-qn -> target-qn` for every framework entry edge.
+fn entries(dir: &Path) -> Vec<String> {
+    let out = dir.join("g.json");
+    Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(dir)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| -> String {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut v: Vec<String> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["via"]["kind"] == "framework_entry")
+        .map(|e| {
+            format!(
+                "{} {} -> {}",
+                e["via"]["family"].as_str().unwrap_or_default(),
+                qn(&e["src"]),
+                qn(&e["dst"])
+            )
+        })
+        .filter(|s| !s.contains("::test::"))
+        .collect();
+    v.sort();
+    v
+}
+
+fn has(v: &[String], needle: &str) -> bool {
+    v.iter().any(|e| e.contains(needle))
+}
+
+#[test]
+fn go_package_registrars_count_only_through_their_import() {
+    let d = TempDir::new().unwrap();
+    write(d.path(), "go.mod", "module demo\ngo 1.21\n");
+    write(
+        d.path(),
+        "main.go",
+        "package main\n\nimport (\n\t\"context\"\n\t\"github.com/aws/aws-lambda-go/lambda\"\n)\n\n\
+         type Server struct{}\n\nfunc (s *Server) Start(f func()) {}\n\n\
+         func work() {}\n\n\
+         func HandleRequest(ctx context.Context, e string) (string, error) { return e, nil }\n\n\
+         func main() {\n\tsrv := &Server{}\n\tsrv.Start(work)\n\tlambda.Start(HandleRequest)\n}\n",
+    );
+    let v = entries(d.path());
+    assert!(has(&v, "-> main.HandleRequest"), "{v:#?}");
+    assert!(!has(&v, "-> main.work"), "{v:#?}");
+}
+
+#[test]
+fn a_dash_apps_flask_server_routes_are_entries() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "app.py",
+        "import dash\n\napp = dash.Dash(__name__)\n\n\
+         @app.server.route(\"/health\")\ndef health():\n    return \"ok\"\n\n\
+         @app.server.errorhandler(Exception)\ndef oops(e):\n    return \"x\"\n",
+    );
+    let v = entries(d.path());
+    assert!(has(&v, "-> app.health"), "{v:#?}");
+    assert!(has(&v, "-> app.oops"), "{v:#?}");
+}
+
+#[test]
+fn a_symfony_handler_is_one_entry_and_a_console_command_a_cli_one() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "src/Handler.php",
+        "<?php\nnamespace App;\n\nuse Symfony\\Component\\Messenger\\Attribute\\AsMessageHandler;\nuse Symfony\\Component\\HttpFoundation\\Response;\n\n\
+         #[AsMessageHandler]\nclass Handler {\n    public function __invoke(Msg $m): void {}\n}\n",
+    );
+    write(
+        d.path(),
+        "src/Cmd.php",
+        "<?php\nnamespace App;\n\nuse Symfony\\Component\\Console\\Command\\Command;\nuse Symfony\\Component\\Console\\Attribute\\AsCommand;\n\n\
+         #[AsCommand(name: 'app:x')]\nclass Cmd extends Command {\n    protected function execute($in, $out): int { return 0; }\n}\n",
+    );
+    let v = entries(d.path());
+    let handler: Vec<&String> = v
+        .iter()
+        .filter(|e| e.contains("Handler::__invoke"))
+        .collect();
+    assert_eq!(handler.len(), 1, "{v:#?}");
+    assert!(handler[0].contains("symfony-messenger"), "{v:#?}");
+    assert!(has(&v, "symfony-console"), "{v:#?}");
+    assert!(has(&v, "-> Cmd::execute"), "{v:#?}");
+    assert!(!v.iter().any(|e| e.contains("::symfony::")), "{v:#?}");
+}
+
+#[test]
+fn a_worker_runtime_enters_only_the_default_export_and_durable_objects() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "worker.ts",
+        "import { DurableObject } from \"cloudflare:workers\";\n\
+         export class Room extends DurableObject {\n  async fetch(req: Request) { return new Response(\"x\"); }\n}\n\
+         class User {\n  tail(n: number) { return n; }\n}\n\
+         const util = { fetch(u: string) { return u; } };\n\
+         const worker = {\n  async fetch(req: Request) { return new Response(\"y\"); },\n  async scheduled(e: any) {},\n};\n\
+         export default worker;\n",
+    );
+    write(
+        d.path(),
+        "api.ts",
+        "export class Api { fetch(u: string) { return u; } queue() {} }\n",
+    );
+    let v = entries(d.path());
+    let cf: Vec<&String> = v
+        .iter()
+        .filter(|e| e.contains("::cloudflare-workers::"))
+        .collect();
+    assert!(cf.iter().any(|e| e.ends_with("-> Room.fetch")), "{v:#?}");
+    assert!(cf.iter().any(|e| e.ends_with("-> scheduled")), "{v:#?}");
+    assert_eq!(
+        cf.iter().filter(|e| e.ends_with("-> fetch")).count(),
+        1,
+        "{v:#?}"
+    );
+    assert!(!has(&v, "-> User.tail"), "{v:#?}");
+    assert!(!has(&v, "-> Api.fetch"), "{v:#?}");
+    assert!(!has(&v, "-> Api.queue"), "{v:#?}");
+}
+
+#[test]
+fn a_default_exported_handler_is_no_lambda() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "lambda.js",
+        "const { S3 } = require(\"aws-lambda\");\nexports.handler = async (event) => event;\n",
+    );
+    write(
+        d.path(),
+        "pages/api/hello.js",
+        "function handler(req, res) { res.status(200).json({}); }\nexport default handler;\n",
+    );
+    let v = entries(d.path());
+    // The named export only: the API route's default export is no Lambda.
+    let lambda = v
+        .iter()
+        .filter(|e| e.contains("aws-lambda::handler -> handler"));
+    assert_eq!(lambda.count(), 1, "{v:#?}");
+}

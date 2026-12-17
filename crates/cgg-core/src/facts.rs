@@ -49,6 +49,13 @@ pub const CLOJURE_REEXPORT_KIND: &str = "reexport";
 /// implements. `dispatch::fanout` links the one to the others.
 pub const CLOJURE_MULTIMETHOD_ATTR: &str = "multimethod:";
 
+/// The attribute of a JS/TS callable that is the module's default export
+/// (`export default function h`, `export default h`) or a member of the
+/// object it default-exports (`export default { fetch() {…} }`, through
+/// `const w = {…}; export default w` or `module.exports = {…}`): the
+/// object a module-worker runtime (Cloudflare Workers, Deno) calls.
+pub const DEFAULT_EXPORT_ATTR: &str = "default-export";
+
 /// The attribute of a Clojure `letfn` spec's callable (WS37): a function
 /// local to its `letfn` form, nested in the definition holding it, reached
 /// by a bare call in the form's scope and never from another file.
