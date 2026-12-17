@@ -337,6 +337,72 @@ fn value_positions(
             cur = parent;
         }
     }
+    /// The `key = f` / `key = a::f` / `key = f(…)` values of an
+    /// attribute's argument token trees, recorded as module-level value
+    /// sites (`VALUE_REF_HINT`). A macro (`include_str!`), a capitalised
+    /// last segment (a constant or variant) and a string are not read.
+    fn attribute_values(
+        node: Node,
+        source: &[u8],
+        keep: &dyn Fn(&str) -> bool,
+        out: &mut Vec<RefRecord>,
+    ) {
+        if !keep("") {
+            return;
+        }
+        let mut trees = vec![node];
+        while let Some(n) = trees.pop() {
+            let mut cur = n.walk();
+            let kids: Vec<Node> = n.children(&mut cur).collect();
+            for k in &kids {
+                if k.named_child_count() > 0 || k.kind() == "token_tree" {
+                    trees.push(*k);
+                }
+            }
+            if n.kind() != "token_tree" {
+                continue;
+            }
+            let text = |k: &Node| k.utf8_text(source).unwrap_or("");
+            let mut i = 0;
+            while i + 2 < kids.len() {
+                if !(kids[i].kind() == "identifier" && text(&kids[i + 1]) == "=") {
+                    i += 1;
+                    continue;
+                }
+                // The path after `=`: identifiers joined by `::`.
+                let mut j = i + 2;
+                let mut last: Option<Node> = None;
+                while j < kids.len() && kids[j].kind() == "identifier" {
+                    last = Some(kids[j]);
+                    if kids.get(j + 1).is_some_and(|c| text(c) == "::") {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        break;
+                    }
+                }
+                let ends = kids.get(j).is_none_or(|nx| {
+                    matches!(text(nx), "," | ")" | "]")
+                        || (nx.kind() == "token_tree" && text(nx).starts_with('('))
+                });
+                if let Some(last) = last.filter(|_| ends) {
+                    let name = text(&last);
+                    if name.starts_with(|c: char| c.is_lowercase() || c == '_')
+                        && !matches!(name, "true" | "false" | "self" | "crate" | "super")
+                    {
+                        out.push(RefRecord {
+                            name: name.to_string(),
+                            receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                            site_line: last.start_position().row as u32 + 1,
+                            site_byte: last.start_byte() as u32,
+                            ..Default::default()
+                        });
+                    }
+                }
+                i = j.max(i + 1);
+            }
+        }
+    }
     let mut found = Vec::new();
     let out_final = out;
     let out = &mut found;
@@ -376,6 +442,13 @@ fn value_positions(
                 {
                     push(recv, source, keep, out);
                 }
+            }
+            // `#[arg(value_parser = parse_x)]`, `#[arg(default_value_t =
+            // default_x())]`: a derive macro calls the function the
+            // attribute names. Module-level values, like any site outside
+            // a function body.
+            "attribute_item" | "inner_attribute_item" => {
+                attribute_values(node, source, keep, out);
             }
             "macro_invocation" => {
                 let is_vec = node
@@ -1160,6 +1233,27 @@ impl<'a> Walker<'a> {
                 if !name.is_empty() {
                     self.scope.push(ScopeSegment::Mod(name));
                 }
+                // `#[rtic::app] mod app { … }`: a module attribute that
+                // decides whose its functions' attributes are.
+                if !self.expanding && node.child_by_field_name("body").is_some() {
+                    let attrs: Vec<String> = collect_attributes(node, self.source)
+                        .into_iter()
+                        .filter(|a| {
+                            cgg_core::frameworks::rules::is_any_module_gate_attribute(
+                                "rust", a,
+                            )
+                        })
+                        .collect();
+                    if !attrs.is_empty() {
+                        self.facts.attributed_containers.push(
+                            cgg_core::AttributedContainer {
+                                start_byte: node.start_byte() as u32,
+                                end_byte: node.end_byte() as u32,
+                                attributes: attrs,
+                            },
+                        );
+                    }
+                }
                 let test_only = is_cfg_test_container(node, self.source);
                 self.cfg_test += u32::from(test_only);
                 self.walk_children(node);
@@ -1224,6 +1318,11 @@ impl<'a> Walker<'a> {
                 let pushed = !name.is_empty();
                 if pushed {
                     self.scope.push(ScopeSegment::Trait(name));
+                    if !self.expanding {
+                        self.facts
+                            .rust_trait_spans
+                            .push((node.start_byte() as u32, node.end_byte() as u32));
+                    }
                 }
                 let test_only = is_cfg_test_container(node, self.source);
                 self.cfg_test += u32::from(test_only);
