@@ -978,9 +978,7 @@ impl<'a> PerlWalker<'a> {
                 continue;
             }
             let value = value.trim_start();
-            let Some(sub) = value.strip_prefix("\\&") else {
-                return None;
-            };
+            let sub = value.strip_prefix("\\&")?;
             let name: String = sub
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
