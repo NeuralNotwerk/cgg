@@ -1354,7 +1354,10 @@ fn jaxrs_methods(body: Node, src: &[u8], out: &mut Vec<ViewRef>) {
 /// (`app.use('/api', router)`, `router.get(…)`); `arg=<name>` for the
 /// router value a mount takes, which may be another file's;
 /// `file=<path>` for a group loading a routes file (Laravel
-/// `->group(base_path('routes/api.php'))`).
+/// `->group(base_path('routes/api.php'))`); `global=1` for a prefix the
+/// application puts before every route of its language (NestJS
+/// `app.setGlobalPrefix('api')`, with `/v<N>` after it when
+/// `enableVersioning` sets a URI `defaultVersion`).
 pub const MOUNT_KIND: &str = "http-mount";
 
 static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
@@ -1379,6 +1382,20 @@ static PHP_GROUP_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
 /// A group handed a routes file (`->group(base_path('routes/api.php'))`).
 static PHP_GROUP_FILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"^\s*(?:base_path\(\s*)?['"]([^'"]+\.php)['"]"#).unwrap()
+});
+/// A router or blueprint built with its own prefix
+/// (`router = APIRouter(prefix="/api/x")`, `bp = Blueprint("x", __name__,
+/// url_prefix="/x")`).
+static PY_PREFIXED_ROUTER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^[ \t]*([A-Za-z_]\w*)\s*(?::\s*[\w.\[\]]+\s*)?=\s*(?:[\w.]*\.)?(?:APIRouter|Blueprint|Router)\s*\(")
+        .unwrap()
+});
+static NEST_GLOBAL_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\.setGlobalPrefix\(\s*['"`]/?([^'"`\s]+?)/?['"`]"#).unwrap()
+});
+static NEST_URI_VERSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\.enableVersioning\(\s*\{[^}]*?defaultVersion\s*:\s*['"`](\w+)['"`]"#)
+        .unwrap()
 });
 static PY_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\.\s*(?:include_router|register_blueprint)\s*\(").unwrap()
@@ -1417,16 +1434,59 @@ fn uses_of(whole: &str, from: usize, name: &str) -> Vec<u32> {
         assign_re.find(rest).map_or(rest.len(), |m| m.start())
     };
     let base_line = line_at(whole, from);
-    use_re
+    let lines: Vec<u32> = use_re
         .find_iter(&rest[..stop])
         .map(|m| {
             base_line
                 + rest[..m.start()].matches('\n').count() as u32
                 + u32::from(rest[m.start()..].starts_with('\n'))
         })
-        .collect()
+        .collect();
+    decorated_lines(whole, lines)
 }
 
+/// `lines`, plus for each that is a decorator (`@router.get("/x")`) the
+/// line of the definition it decorates, where the route is registered.
+fn decorated_lines(whole: &str, lines: Vec<u32>) -> Vec<u32> {
+    let text: Vec<&str> = whole.lines().collect();
+    let mut out = Vec::new();
+    for l in lines {
+        out.push(l);
+        let Some(t) = text.get(l as usize - 1) else {
+            continue;
+        };
+        if !t.trim_start().starts_with('@') {
+            continue;
+        }
+        let mut depth: i32 = 0;
+        for (i, t) in text.iter().enumerate().skip(l as usize - 1) {
+            let line_no = i as u32 + 1;
+            if line_no > l + 50 {
+                break;
+            }
+            let trimmed = t.trim_start();
+            if depth == 0
+                && line_no != l
+                && !trimmed.is_empty()
+                && !trimmed.starts_with('@')
+                && !trimmed.starts_with('#')
+            {
+                out.push(line_no);
+                break;
+            }
+            for c in t.chars() {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
 fn line_at(whole: &str, byte: usize) -> u32 {
     whole[..byte.min(whole.len())].matches('\n').count() as u32 + 1
 }
@@ -1447,6 +1507,7 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
         && !whole.contains("('/")
         && !whole.contains("(`/")
         && !whole.contains("prefix")
+        && !whole.contains("GlobalPrefix")
     {
         return;
     }
@@ -1506,6 +1567,32 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
         let prefix = format!("/{}", &c[1]);
         let open = all.start() + whole[all.start()..].find('(').unwrap_or(0);
         php_group(whole, all.start(), &prefix, open, &mut out);
+    }
+    for m in PY_PREFIXED_ROUTER.captures_iter(whole) {
+        let all = m.get(0).expect("match");
+        let open = all.end() - 1;
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let Some(p) = PY_PREFIX_KW.captures(&whole[open + 1..close]) else {
+            continue;
+        };
+        let var = m[1].to_string();
+        let lines = uses_of(whole, close, &var);
+        let start = m.get(1).expect("name").start();
+        out.push(mount_ref(whole, start, &p[1], None, &lines, None));
+    }
+    if let Some(g) = NEST_GLOBAL_PREFIX.captures(whole) {
+        let all = g.get(0).expect("match");
+        let mut prefix = format!("/{}", &g[1]);
+        if let Some(v) = NEST_URI_VERSION.captures(whole)
+            && whole[v.get(0).expect("match").start()..].contains("VersioningType.URI")
+        {
+            prefix = format!("{prefix}/v{}", &v[1]);
+        }
+        let mut r = mount_ref(whole, all.start(), &prefix, None, &[], None);
+        r.detail = "global=1".into();
+        out.push(r);
     }
     calls.sort_by_key(|c| c.0);
     for (start, recv, path, open) in calls {

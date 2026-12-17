@@ -141,6 +141,7 @@ struct Mount<'a> {
     lines: BTreeSet<u32>,
     arg: Option<&'a str>,
     file: Option<&'a str>,
+    global: bool,
 }
 
 fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
@@ -156,6 +157,7 @@ fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
                 .unwrap_or_default(),
             arg: field(&v.detail, "arg"),
             file: field(&v.detail, "file"),
+            global: field(&v.detail, "global") == Some("1"),
         })
         .collect()
 }
@@ -299,6 +301,18 @@ fn served_routes(
         .flatten()
         .filter_map(|m| Some((m.file?.trim_start_matches("./"), m.prefix)))
         .collect();
+    // Prefixes an application puts before every route of its language.
+    let globals: Vec<(&str, &str)> = facts
+        .iter()
+        .flat_map(|f| {
+            mounts
+                .get(&f.file)
+                .into_iter()
+                .flatten()
+                .filter(|m| m.global)
+                .map(move |m| (f.language.as_str(), m.prefix))
+        })
+        .collect();
     let channel_rules: BTreeSet<&str> = CHANNEL_SERVERS
         .iter()
         .flat_map(|s| s.rules.iter().copied())
@@ -309,6 +323,25 @@ fn served_routes(
         .iter()
         .filter(|e| route_parts(&e.route).is_some())
         .map(|e| e.target)
+        .collect();
+    // Files registering a route whose path is computed (`app.add_api_route(
+    // path, h)`, `router.Handle("GET", bp("/x"), h)`): what such a
+    // registration serves is unknown, so a test or mock server there
+    // (which serves its own file only) answers no client by guess.
+    let computed: BTreeSet<FileId> = entries
+        .iter()
+        .filter(|e| {
+            e.kind == TrustKind::Network
+                && route_parts(&e.route).is_none()
+                && e.evidence
+                    .strip_prefix("registered by `")
+                    .and_then(|r| r.split('`').next())
+                    .is_some_and(|call| {
+                        let verb = call.rsplit(['.', ':']).next().unwrap_or(call);
+                        HTTP_ROUTE_VERBS.contains(&verb.to_ascii_lowercase().as_str())
+                    })
+        })
+        .map(|e| e.file)
         .collect();
     let mut out = Vec::new();
     for e in entries {
@@ -441,22 +474,34 @@ fn served_routes(
                     .filter(|m| m.arg.is_some() && m.lines.contains(&line))
                     .map(|m| join(m.prefix, &full)),
             );
-            v.extend(
-                mounted_from
-                    .get(&e.file)
-                    .into_iter()
-                    .flatten()
-                    .map(|p| join(p, &full)),
-            );
             v
         } else {
             held.iter().map(|p| join(p, &full)).collect()
         };
+        // A router another file mounts (`include_router(r, prefix=…)`)
+        // or an application-wide prefix: served under it too.
+        let lang = files.get(&e.file).map_or("", |(_, _, l)| *l);
+        let outer: Vec<&str> = mounted_from
+            .get(&e.file)
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(globals.iter().filter(|(l, _)| *l == lang).map(|(_, p)| *p))
+            .collect();
+        if !outer.is_empty() {
+            let inner = fulls.clone();
+            for p in outer {
+                fulls.extend(inner.iter().map(|f| join(p, f)));
+            }
+        }
         fulls.sort();
         fulls.dedup();
         let local_dir = files
             .get(&e.file)
             .and_then(|(path, below_root, lang)| test_dir(path, below_root, lang));
+        if local_dir.is_some() && computed.contains(&e.file) {
+            continue;
+        }
         for full in fulls {
             let Some(segs) = server_segments(&full) else {
                 continue;

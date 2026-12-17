@@ -685,3 +685,106 @@ static IResult GetTodo(int id) => Results.Ok();
     let e = http_edges(&[("Program.cs", program), ("web/todos.ts", ts)]);
     assert!(has(&e, "one", "GetTodo"), "{e:?}");
 }
+
+/// A test file registering a route at a computed path
+/// (`app.add_api_route(path, boom)`) serves something the linker cannot
+/// read; its literal routes answer no client there by guess.
+#[test]
+fn a_test_server_with_a_computed_route_answers_nothing_by_guess() {
+    let tests = r#"from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+def _build_app(path="/boom"):
+    app = FastAPI()
+
+    async def boom():
+        return None
+
+    app.add_api_route(path, boom, methods=["GET"])
+    return app
+
+def _get():
+    return TestClient(_build_app()).get("/boom")
+
+def test_literal():
+    app = FastAPI()
+
+    async def boom():
+        return None
+
+    app.add_api_route("/boom", boom, methods=["GET"])
+    TestClient(app).get("/boom")
+"#;
+    let e = http_edges(&[("tests/test_handlers.py", tests)]);
+    assert!(e.is_empty(), "{e:?}");
+}
+
+/// A router built with its own prefix (`APIRouter(prefix="/api/models")`)
+/// and mounted by another file under another (`include_router(r,
+/// prefix="/v2")`), and a NestJS application-wide prefix with URI
+/// versioning, are joined to their routes.
+#[test]
+fn router_prefixes_and_global_prefixes_are_joined() {
+    let models = r#"from fastapi import APIRouter
+
+router = APIRouter(prefix="/api/models", tags=["models"])
+
+@router.get("")
+def list_models():
+    return []
+"#;
+    let app = r#"from fastapi import FastAPI
+from app.routers import models
+
+app = FastAPI()
+app.include_router(models.router, prefix="/v2")
+"#;
+    let client = r#"import httpx
+
+def fetch_models(base):
+    return httpx.get(f"{base}/api/models")
+
+def fetch_v2(base):
+    return httpx.get("http://localhost:8000/v2/api/models")
+"#;
+    let e = http_edges(&[
+        ("app/routers/models.py", models),
+        ("app/main.py", app),
+        ("probe.py", client),
+    ]);
+    assert!(has(&e, "fetch_models", "list_models"), "{e:?}");
+    assert!(has(&e, "fetch_v2", "list_models"), "{e:?}");
+
+    let main = r#"import { NestFactory } from '@nestjs/core';
+import { VersioningType } from '@nestjs/common';
+import { AppModule } from './app.module';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  app.enableVersioning({ defaultVersion: '1', type: VersioningType.URI });
+  app.setGlobalPrefix('api');
+  await app.listen(3000);
+}
+bootstrap();
+"#;
+    let controller = r#"import { Controller, Get } from '@nestjs/common';
+
+@Controller('platform')
+export class PlatformController {
+  @Get()
+  public getPlatforms() {
+    return [];
+  }
+}
+"#;
+    let web = r#"export function platforms(http: any) {
+  return http.get('/api/v1/platform');
+}
+"#;
+    let e = http_edges(&[
+        ("apps/api/src/main.ts", main),
+        ("apps/api/src/platform/platform.controller.ts", controller),
+        ("apps/client/src/data.ts", web),
+    ]);
+    assert!(has(&e, "platforms", "getPlatforms"), "{e:?}");
+}
