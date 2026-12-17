@@ -197,6 +197,14 @@ fn caller_chain<'d>(
 struct MemberReach {
     bases: std::collections::HashMap<String, Vec<String>>,
     import_segments: std::collections::HashSet<String>,
+    /// [`MemberReach::in_scope`] answers, keyed by what they depend on:
+    /// the calling definition, the candidate, and the recorded type
+    /// bodies holding the site. A file's sites share few such keys, and
+    /// the answer allocates owner paths and walks ancestors each time.
+    #[allow(clippy::type_complexity)]
+    memo: std::cell::RefCell<
+        std::collections::HashMap<(Option<usize>, usize, Vec<u32>), bool>,
+    >,
 }
 
 impl MemberReach {
@@ -259,6 +267,7 @@ impl MemberReach {
         MemberReach {
             bases,
             import_segments,
+            memo: Default::default(),
         }
     }
 
@@ -295,6 +304,36 @@ impl MemberReach {
     /// first), can name `d` unqualified. Anything that is not a member of
     /// a type or module (a free function, a constructor, which a
     /// construction names by its class) is not judged here.
+    /// [`MemberReach::in_scope`], memoized per calling definition,
+    /// candidate and the type bodies holding the site (the only inputs
+    /// that vary within a file; `callers` is a function of `enclosing`).
+    #[allow(clippy::too_many_arguments)]
+    fn in_scope_at(
+        &self,
+        scope: MemberScope,
+        facts: &FileFacts,
+        enclosing: Option<usize>,
+        callers: &[&DefRecord],
+        d_index: usize,
+        d: &DefRecord,
+        site: u32,
+    ) -> bool {
+        let spans: Vec<u32> = facts
+            .type_spans
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.start_byte <= site && site < t.end_byte)
+            .map(|(i, _)| i as u32)
+            .collect();
+        let key = (enclosing, d_index, spans);
+        if let Some(&v) = self.memo.borrow().get(&key) {
+            return v;
+        }
+        let v = self.in_scope(scope, facts, callers, d, site);
+        self.memo.borrow_mut().insert(key, v);
+        v
+    }
+
     fn in_scope(
         &self,
         scope: MemberScope,
@@ -961,6 +1000,15 @@ pub fn link_file_with_cap(
     let spans = SpanIndex::build(&facts.definitions);
     // Built on the first `self`/`this` call that needs it.
     let file_classes: std::cell::OnceCell<FileClasses> = std::cell::OnceCell::new();
+    // Names the open-chain test below reads, indexed once per file: it
+    // runs for every `self`/`this` site, and scanning every local and
+    // definition there made a large class file quadratic.
+    type OpenChainNames<'a> = (
+        std::collections::HashMap<&'a str, Vec<(u32, u32)>>,
+        std::collections::HashSet<&'a str>,
+    );
+    let open_chain_names: std::cell::OnceCell<OpenChainNames<'_>> =
+        std::cell::OnceCell::new();
     // The synthetic module-scope definition, when the run injected one
     // (`--module-scope-calls`): the caller of last resort for references
     // outside every real definition. Absent otherwise — every drop
@@ -1272,8 +1320,15 @@ pub fn link_file_with_cap(
                 // constructor spans its class: no function holds members).
                 if nesting.parent[*i as usize].is_some_and(|p| {
                     facts.definitions[p].variant != DefVariant::Constructor
-                }) || reach.in_scope(scope, facts, &callers, d, rref.site_byte)
-                {
+                }) || reach.in_scope_at(
+                    scope,
+                    facts,
+                    enclosing,
+                    &callers,
+                    *i as usize,
+                    d,
+                    rref.site_byte,
+                ) {
                     return true;
                 }
                 if scope == MemberScope::Delegating || typeless || rref.loose_self {
@@ -1292,7 +1347,15 @@ pub fn link_file_with_cap(
                     .filter(|(i, d)| {
                         nesting.parent[*i as usize].is_some_and(|p| {
                             facts.definitions[p].variant != DefVariant::Constructor
-                        }) || reach.in_scope(scope, facts, &callers, d, rref.site_byte)
+                        }) || reach.in_scope_at(
+                            scope,
+                            facts,
+                            enclosing,
+                            &callers,
+                            *i as usize,
+                            d,
+                            rref.site_byte,
+                        )
                     })
                     .copied()
                     .collect();
@@ -1744,16 +1807,29 @@ pub fn link_file_with_cap(
                 // member of the file is ruled out; each is a guess.
                 let at =
                     enclosing.map_or(rref.site_byte, |i| facts.definitions[i].start_byte);
-                let open_chain =
-                    classes.with_ancestors(caller_class).iter().any(|b| {
-                        facts.locals.iter().any(|l| {
-                            l.name == *b && l.start_byte <= at && at < l.end_byte
-                        }) || facts.definitions.iter().any(|d| {
-                            d.simple_name == *b
-                                && d.variant == DefVariant::FreeFunction
-                                && !classes.is_class(b)
-                        })
-                    });
+                let (local_spans, free_fns) = open_chain_names.get_or_init(|| {
+                    let mut spans: std::collections::HashMap<&str, Vec<(u32, u32)>> =
+                        std::collections::HashMap::new();
+                    for l in &facts.locals {
+                        spans
+                            .entry(l.name.as_str())
+                            .or_default()
+                            .push((l.start_byte, l.end_byte));
+                    }
+                    let fns = facts
+                        .definitions
+                        .iter()
+                        .filter(|d| d.variant == DefVariant::FreeFunction)
+                        .map(|d| d.simple_name.as_str())
+                        .collect();
+                    (spans, fns)
+                });
+                let open_chain = classes.with_ancestors(caller_class).iter().any(|b| {
+                    local_spans
+                        .get(b.as_str())
+                        .is_some_and(|v| v.iter().any(|&(s, e)| s <= at && at < e))
+                        || (free_fns.contains(b.as_str()) && !classes.is_class(b))
+                });
                 if open_chain {
                     dispatch_guess = rels.iter().any(|r| *r != ClassRelation::InScope);
                 } else if rels.contains(&ClassRelation::Unrelated) {

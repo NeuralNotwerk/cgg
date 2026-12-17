@@ -20,7 +20,7 @@
 //! `fanout` would emit declaration→override edges for every language
 //! that records bases, including non-virtual C++ methods.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cgg_core::facts::DefVariant;
 use cgg_core::{
@@ -317,6 +317,23 @@ impl ClassHierarchy {
 /// (`object`, `Exception`, …) are skipped: those are not virtual
 /// overrides in the sense dead-code cares about.
 pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
+    inheritance_fanout_named(graph, facts, None)
+}
+
+/// [`inheritance_fanout`] restricted to overrides of the given
+/// `(language, simple name)` pairs. Every edge it returns is one
+/// [`inheritance_fanout`] returns, and every edge of the full pass whose
+/// declaration carries one of those names is returned, because an edge
+/// links a declaration to an override of the same simple name. A caller
+/// that needs the overrides of a few declarations (a framework entry on
+/// an abstract member) pays for those names only, not for an ancestor
+/// walk from every method of the run.
+pub fn inheritance_fanout_named(
+    graph: &Graph,
+    facts: &[FileFacts],
+    names: Option<&HashSet<(&str, &str)>>,
+) -> Vec<CallEdge> {
+    let wanted = |lang: &str, name: &str| names.is_none_or(|n| n.contains(&(lang, name)));
     let resolver = ResolverId::new("dispatch:inheritance");
 
     let mut by_span: HashMap<(cgg_core::ids::FileId, u32), CallableId> = HashMap::new();
@@ -359,7 +376,7 @@ pub fn inheritance_fanout(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
         }
         let lang = f.language.as_str();
         for d in &f.definitions {
-            if !is_override_candidate(lang, d) {
+            if !wanted(lang, &d.simple_name) || !is_override_candidate(lang, d) {
                 continue;
             }
             let Some(&child) = by_span.get(&(f.file, d.start_byte)) else {

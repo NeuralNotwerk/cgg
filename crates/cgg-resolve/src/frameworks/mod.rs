@@ -5786,7 +5786,18 @@ fn redirect_abstract_entries(
         .iter()
         .any(|l| crate::dispatch::INHERITANCE_LANGS.contains(l))
     {
-        edges.extend(crate::dispatch::inheritance_fanout(graph, facts));
+        // Only the overrides of the entry targets' names are read below.
+        let names: HashSet<(&str, &str)> = entries
+            .iter()
+            .filter(|e| is_abstract(&e.target))
+            .filter_map(|e| graph.callables.get(&e.target))
+            .map(|n| (n.language.as_str(), n.simple_name.as_str()))
+            .collect();
+        edges.extend(crate::dispatch::inheritance_fanout_named(
+            graph,
+            facts,
+            Some(&names),
+        ));
     }
     if langs.contains("go") {
         edges.extend(crate::go_iface::go_interface_fanout(graph, facts));
