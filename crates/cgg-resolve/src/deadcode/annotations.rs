@@ -97,6 +97,10 @@ impl<'a> FrameworkAnnotations<'a> {
                 if simple.is_empty()
                     || !simple.starts_with(|c: char| c.is_ascii_uppercase())
                     || cgg_core::stdlib::INERT_ANNOTATIONS.contains(&simple)
+                    || (nd.language == "csharp"
+                        && cgg_core::stdlib::CSHARP_PLATFORM_ATTRIBUTES.contains(
+                            &simple.strip_suffix("Attribute").unwrap_or(simple),
+                        ))
                 {
                     continue;
                 }

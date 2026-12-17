@@ -665,6 +665,57 @@ pub const INERT_ANNOTATIONS: &[&str] = &[
     "Synchronized",
 ];
 
+/// .NET base class library attributes that a file opening an outside
+/// namespace may still write bare: interop, platform and compiler
+/// metadata the runtime or the compiler reads, never a framework's mark
+/// of a method it calls. Compared by simple name, with or without the
+/// `Attribute` suffix; skipped like [`INERT_ANNOTATIONS`].
+pub const CSHARP_PLATFORM_ATTRIBUTES: &[&str] = &[
+    "DllImport",
+    "LibraryImport",
+    "UnmanagedCallersOnly",
+    "UnmanagedFunctionPointer",
+    "PreserveSig",
+    "MarshalAs",
+    "ComImport",
+    "ComVisible",
+    "Guid",
+    "InterfaceType",
+    "DispId",
+    "SuppressUnmanagedCodeSecurity",
+    "SecurityCritical",
+    "SecuritySafeCritical",
+    "MethodImpl",
+    "SupportedOSPlatform",
+    "UnsupportedOSPlatform",
+    "ReliabilityContract",
+    "NotNullIfNotNull",
+    "NotNullWhen",
+    "MaybeNullWhen",
+    "MemberNotNull",
+    "MemberNotNullWhen",
+    "DoesNotReturn",
+    "DoesNotReturnIf",
+    "DynamicallyAccessedMembers",
+    "RequiresUnreferencedCode",
+    "RequiresDynamicCode",
+    "UnconditionalSuppressMessage",
+    "SuppressMessage",
+    "ExcludeFromCodeCoverage",
+    "Pure",
+    "EditorBrowsable",
+    "DebuggerNonUserCode",
+    "SkipLocalsInit",
+    "ModuleInitializer",
+    "AsyncStateMachine",
+    "IteratorStateMachine",
+    "Description",
+    "DisplayName",
+    "Browsable",
+    "Category",
+    "DefaultValue",
+];
+
 /// Keyword markers plugins record as attributes in every language: the
 /// `override` modifier, `abstract` bodiless members, C++ `virtual` and
 /// `friend`.

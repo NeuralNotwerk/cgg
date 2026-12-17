@@ -3649,6 +3649,15 @@ fn an_unrecognised_annotation_of_a_detected_framework_caps_a_finding() {
          \x20 [Route] private static string Routed() => \"\";\n\
          \x20 [DllImport(\"x\")] private static extern int Native();\n}\n}\n",
     );
+    // The one outside namespace is the framework's, but `DllImport` is
+    // the platform's own interop attribute.
+    write(
+        d,
+        "Interop.cs",
+        "using System.Runtime.InteropServices;\nusing ModelContextProtocol.Server;\n\
+         namespace App {\npublic class Interop {\n\
+         \x20 [DllImport(\"x\")] private static extern int Imported();\n}\n}\n",
+    );
     let found = dead_findings_with_evidence(d);
     let get = |qn: &str| {
         found
