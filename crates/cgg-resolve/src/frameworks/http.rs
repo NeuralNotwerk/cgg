@@ -140,6 +140,7 @@ struct Mount<'a> {
     closure_end: Option<u32>,
     lines: BTreeSet<u32>,
     arg: Option<&'a str>,
+    file: Option<&'a str>,
 }
 
 fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
@@ -154,6 +155,7 @@ fn mounts_of(f: &FileFacts) -> Vec<Mount<'_>> {
                 .map(|l| l.split(',').filter_map(|n| n.parse().ok()).collect())
                 .unwrap_or_default(),
             arg: field(&v.detail, "arg"),
+            file: field(&v.detail, "file"),
         })
         .collect()
 }
@@ -291,6 +293,12 @@ fn served_routes(
             }
         }
     }
+    // Routes files a group loads whole (`->group(base_path('routes/api.php'))`).
+    let file_groups: Vec<(&str, &str)> = mounts
+        .values()
+        .flatten()
+        .filter_map(|m| Some((m.file?.trim_start_matches("./"), m.prefix)))
+        .collect();
     let channel_rules: BTreeSet<&str> = CHANNEL_SERVERS
         .iter()
         .flat_map(|s| s.rules.iter().copied())
@@ -408,13 +416,23 @@ fn served_routes(
         // one's router) is served under the mount as well as as written,
         // since a client's own base (`axios.create({ baseURL })`) is not
         // read.
-        let held: Vec<&str> = file_mounts
+        let mut held: Vec<&str> = file_mounts
             .iter()
             .filter(|m| {
                 m.closure_end.is_none() && m.arg.is_none() && m.lines.contains(&line)
             })
             .map(|m| m.prefix)
             .collect();
+        if let Some((_, below_root, _)) = files.get(&e.file) {
+            held.extend(
+                file_groups
+                    .iter()
+                    .filter(|(f, _)| {
+                        below_root == f || below_root.ends_with(&format!("/{f}"))
+                    })
+                    .map(|(_, p)| *p),
+            );
+        }
         let mut fulls: Vec<String> = if held.is_empty() {
             let mut v = vec![full.clone()];
             v.extend(

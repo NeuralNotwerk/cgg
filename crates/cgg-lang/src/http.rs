@@ -1699,14 +1699,33 @@ mod tests {
 /// through the group's variable (`v1 := r.Group("/v1")`, then
 /// `v1.GET(…)`) or through the router a mount names
 /// (`app.use('/api', router)`, `router.get(…)`); `arg=<name>` for the
-/// router value a mount takes, which may be another file's.
+/// router value a mount takes, which may be another file's;
+/// `file=<path>` for a group loading a routes file (Laravel
+/// `->group(base_path('routes/api.php'))`).
 pub const MOUNT_KIND: &str = "http-mount";
 
 static MOUNT_CALL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(?:use|Use|Group|group|Route|route|Mount|mount|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\(\s*["'`](/[^"'`\s$#{}]*)["'`]"#,
+        r#"([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\.\s*(?:use|Use|Group|group|MapGroup|Route|route|Mount|mount|Party|scope|Scope|namespace|Namespace|Prefix|prefix)\s*\(\s*["'`](/[^"'`\s$#{}]*)["'`]"#,
     )
     .unwrap()
+});
+/// Laravel: `Route::prefix('api')->middleware(…)->group(…)` and
+/// `Route::group(['prefix' => 'api'], …)`; the prefix written without its
+/// leading `/`.
+static PHP_PREFIX_GROUP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"prefix\(\s*['"]/?([^'"\s{}$]*)['"]\s*\)(?:\s*->\s*\w+\s*\([^()]*\))*\s*->\s*group\s*\("#,
+    )
+    .unwrap()
+});
+static PHP_GROUP_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"::group\(\s*\[[^\]]*['"]prefix['"]\s*=>\s*['"]/?([^'"\s{}$]*)['"]"#)
+        .unwrap()
+});
+/// A group handed a routes file (`->group(base_path('routes/api.php'))`).
+static PHP_GROUP_FILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^\s*(?:base_path\(\s*)?['"]([^'"]+\.php)['"]"#).unwrap()
 });
 static PY_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\.\s*(?:include_router|register_blueprint)\s*\(").unwrap()
@@ -1823,6 +1842,18 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
             Some(first),
         ));
     }
+    for c in PHP_PREFIX_GROUP.captures_iter(whole) {
+        let all = c.get(0).expect("match");
+        let prefix = format!("/{}", &c[1]);
+        let open = all.end() - 1;
+        php_group(whole, all.start(), &prefix, open, &mut out);
+    }
+    for c in PHP_GROUP_ARRAY.captures_iter(whole) {
+        let all = c.get(0).expect("match");
+        let prefix = format!("/{}", &c[1]);
+        let open = all.start() + whole[all.start()..].find('(').unwrap_or(0);
+        php_group(whole, all.start(), &prefix, open, &mut out);
+    }
     calls.sort_by_key(|c| c.0);
     for (start, recv, path, open) in calls {
         let Some(close) = matching_close(whole, open) else {
@@ -1858,6 +1889,35 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
         }
     }
     facts.view_refs.extend(out);
+}
+
+/// A Laravel prefix group: its closure, or the routes file it loads.
+fn php_group(
+    whole: &str,
+    start: usize,
+    prefix: &str,
+    open: usize,
+    out: &mut Vec<ViewRef>,
+) {
+    let Some(close) = matching_close(whole, open) else {
+        return;
+    };
+    let args = &whole[open + 1..close];
+    let last = split_top(args, ',').last().copied().unwrap_or("");
+    if is_closure_text(last) {
+        out.push(mount_ref(
+            whole,
+            start,
+            prefix,
+            Some(line_at(whole, close)),
+            &[],
+            None,
+        ));
+    } else if let Some(f) = PHP_GROUP_FILE.captures(last) {
+        let mut r = mount_ref(whole, start, prefix, None, &[], None);
+        r.detail = format!("file={}", &f[1]);
+        out.push(r);
+    }
 }
 
 fn mount_ref(

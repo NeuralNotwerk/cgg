@@ -617,3 +617,71 @@ app.use('/api', usersRouter);
     ]);
     assert!(has(&e, "save", "createUser"), "{e:?}");
 }
+
+/// Laravel prefix groups, written around a closure or loading a routes
+/// file, and an ASP.NET Core `MapGroup` held in a variable, serve their
+/// routes under the prefix.
+#[test]
+fn prefix_groups_of_other_frameworks_are_joined() {
+    let provider = r#"<?php
+namespace App\Providers;
+
+use Illuminate\Support\Facades\Route;
+
+class RouteServiceProvider
+{
+    public function boot()
+    {
+        Route::prefix('api')->middleware('api')->group(base_path('routes/api.php'));
+    }
+}
+"#;
+    let api = r#"<?php
+use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\OrderController;
+
+Route::get('orders', [OrderController::class, 'index']);
+Route::prefix('admin')->group(function () {
+    Route::get('stats', [OrderController::class, 'stats']);
+});
+"#;
+    let controller = r#"<?php
+namespace App\Http\Controllers;
+
+class OrderController extends Controller
+{
+    public function index() {}
+    public function stats() {}
+}
+"#;
+    let client = r#"export async function load() {
+  await fetch('/api/orders');
+  await fetch('/api/admin/stats');
+}
+"#;
+    let e = http_edges(&[
+        ("app/Providers/RouteServiceProvider.php", provider),
+        ("routes/api.php", api),
+        ("app/Http/Controllers/OrderController.php", controller),
+        ("resources/js/load.ts", client),
+    ]);
+    assert!(has(&e, "load", "OrderController::index"), "{e:?}");
+    assert!(has(&e, "load", "OrderController::stats"), "{e:?}");
+
+    let program = r#"using Microsoft.AspNetCore.Builder;
+
+var builder = WebApplication.CreateBuilder(args);
+var app = builder.Build();
+var todos = app.MapGroup("/todos");
+todos.MapGet("/{id}", GetTodo);
+app.Run();
+
+static IResult GetTodo(int id) => Results.Ok();
+"#;
+    let ts = r#"export function one(id: string) {
+  return fetch(`/todos/${id}`);
+}
+"#;
+    let e = http_edges(&[("Program.cs", program), ("web/todos.ts", ts)]);
+    assert!(has(&e, "one", "GetTodo"), "{e:?}");
+}
