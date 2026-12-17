@@ -1398,6 +1398,7 @@ mod tests {
         facts
             .view_refs
             .iter()
+            .filter(|v| v.kind != DECL_CLIENT_KIND)
             .map(|v| {
                 if v.kind == PREFIX_KIND {
                     format!("prefix {} {}", v.detail, v.name)
@@ -1406,6 +1407,52 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn declarative_client_methods_are_recorded() {
+        let decl = |lang: &'static str, src: &str| -> Vec<String> {
+            let reg = crate::PluginRegistry::with_v1_plugins();
+            let pool = crate::parser::ParserPool::new(&reg);
+            let out = pool.parse(lang, src.as_bytes()).expect("parse");
+            let mut facts = FileFacts::default();
+            collect(lang, &out.tree, src.as_bytes(), &mut facts);
+            facts
+                .view_refs
+                .iter()
+                .filter(|v| v.kind == DECL_CLIENT_KIND)
+                .map(|v| v.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            decl(
+                "java",
+                "@FeignClient(name = \"x\")\ninterface C {\n  @GetMapping(\"/a\") String a();\n}\n"
+            ),
+            vec!["a"]
+        );
+        assert_eq!(
+            decl(
+                "java",
+                "@RegisterRestClient\n@Path(\"/m\")\ninterface M {\n  @GET String b();\n}\n"
+            ),
+            vec!["b"]
+        );
+        assert_eq!(
+            decl(
+                "kotlin",
+                "@HttpExchange(\"/k\")\ninterface K {\n  @GetExchange(\"/c\") fun c(): String\n}\n"
+            ),
+            vec!["c"]
+        );
+        // A server interface is not a client.
+        assert!(
+            decl(
+                "java",
+                "interface Api {\n  @GetMapping(\"/p\") String p();\n}\n"
+            )
+            .is_empty()
+        );
     }
 
     #[test]

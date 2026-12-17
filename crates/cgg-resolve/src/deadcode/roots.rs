@@ -13,7 +13,7 @@ use cgg_core::audit::{AuditUnresolvedCall, UnresolvedReason};
 use cgg_core::deadcode::{RootKind, RootRecord};
 use cgg_core::frameworks::rules::{RESPONSE_TRAITS, SELF_CONVERTING_WRAPPERS};
 use cgg_core::graph::{CallableKind, CallableNode, Graph};
-use cgg_core::ids::CallableId;
+use cgg_core::ids::{CallableId, FileId};
 use cgg_core::{FileFacts, ImportRecord};
 
 /// Names that are program entry points in every language cgg supports.
@@ -98,58 +98,12 @@ const IMPLICIT_RUST_TRAITS: &[&str] = &[
 
 /// Lifecycle hooks a framework or runtime invokes directly.
 const LIFECYCLE: &[(&str, &[&str])] = &[
-    (
-        "erlang",
-        &[
-            "handle_call",
-            "handle_cast",
-            "handle_info",
-            "terminate",
-            "code_change",
-            "handle_continue",
-        ],
-    ),
-    (
-        "elixir",
-        &[
-            "handle_call",
-            "handle_cast",
-            "handle_info",
-            "terminate",
-            "code_change",
-            "handle_continue",
-        ],
-    ),
     // `<clinit>`/`<instance-init>`: initializer blocks, which the JVM runs
     // when the class loads or with every constructor.
     ("groovy", &["<clinit>", "<instance-init>"]),
-    (
-        "java",
-        &[
-            "<clinit>",
-            "<instance-init>",
-            "main",
-            "run",
-            "call",
-            "onCreate",
-            "onStart",
-            "onResume",
-            "onPause",
-            "onDestroy",
-        ],
-    ),
-    (
-        "kotlin",
-        &[
-            "main",
-            "run",
-            "onCreate",
-            "onStart",
-            "onResume",
-            "onPause",
-            "onDestroy",
-        ],
-    ),
+    ("java", &["<clinit>", "<instance-init>", "main"]),
+    // `run`, `call` and the Android callbacks: `CONTRACT_LIFECYCLE`.
+    ("kotlin", &["main"]),
     (
         "csharp",
         &["Main", "Dispose", "ToString", "Equals", "GetHashCode"],
@@ -224,7 +178,61 @@ const CONVENTIONAL_METHODS: &[&str] = &[
     "equals",
     "hashCode",
     "Dispose",
-    "describe",
+];
+
+/// Lifecycle names of [`LIFECYCLE`] the runtime calls only on a type
+/// that implements its contract: a JVM `run`/`call` (`Runnable`,
+/// `Callable`, `Thread`, `CommandLineRunner`, …), an Android callback,
+/// an OTP behaviour callback. Rooted only on a member of a class that
+/// declares a base (Java, Kotlin, the latter also needing `override`),
+/// of a module declaring a behaviour (Erlang `-behaviour`, Elixir
+/// `use`/`@behaviour`); a class with no base has no contract to fulfil.
+const CONTRACT_LIFECYCLE: &[(&str, &[&str])] = &[
+    (
+        "erlang",
+        &[
+            "handle_call",
+            "handle_cast",
+            "handle_info",
+            "terminate",
+            "code_change",
+            "handle_continue",
+        ],
+    ),
+    (
+        "elixir",
+        &[
+            "handle_call",
+            "handle_cast",
+            "handle_info",
+            "terminate",
+            "code_change",
+            "handle_continue",
+        ],
+    ),
+    (
+        "java",
+        &[
+            "run",
+            "call",
+            "onCreate",
+            "onStart",
+            "onResume",
+            "onPause",
+            "onDestroy",
+        ],
+    ),
+    (
+        "kotlin",
+        &[
+            "run",
+            "onCreate",
+            "onStart",
+            "onResume",
+            "onPause",
+            "onDestroy",
+        ],
+    ),
 ];
 
 /// Attribute markers that mean "called from outside this source tree".
@@ -908,6 +916,25 @@ pub(crate) fn discover(
         }
     }
 
+    // Bases of the definitions a contract lifecycle name could root, and
+    // the Erlang files declaring a behaviour.
+    let mut contract_bases: HashMap<(FileId, u32), bool> = HashMap::new();
+    let mut behaviour_files: HashSet<FileId> = HashSet::new();
+    for f in facts {
+        let Some((_, names)) = CONTRACT_LIFECYCLE.iter().find(|(l, _)| *l == f.language)
+        else {
+            continue;
+        };
+        if f.language == "erlang" && f.imports.iter().any(|i| i.kind == "behaviour") {
+            behaviour_files.insert(f.file);
+        }
+        for d in &f.definitions {
+            if names.contains(&d.simple_name.as_str()) {
+                contract_bases.insert((f.file, d.start_byte), !d.base_types.is_empty());
+            }
+        }
+    }
+
     // --- Remaining per-node rules ---------------------------------------
     for (id, node) in &graph.callables {
         if node.synthetic {
@@ -916,7 +943,7 @@ pub(crate) fn discover(
         let lang = node.language.as_str();
         let test_suffix = (lang == "rust").then_some("_test");
         if (has_path_attr(&node.attributes, TEST_ATTRS, test_suffix).is_some()
-            || is_test_name(lang, &node.simple_name))
+            || (is_test_name(lang, &node.simple_name) && in_go_test_file(graph, node)))
             && let Some(pos) = graph.callables.get_index_of(id)
         {
             set.coverage_test.push(pos as u32);
@@ -1005,7 +1032,7 @@ pub(crate) fn discover(
             );
             continue;
         }
-        if is_test_name(lang, &node.simple_name) {
+        if is_test_name(lang, &node.simple_name) && in_go_test_file(graph, node) {
             set.push(
                 graph,
                 *id,
@@ -1168,7 +1195,13 @@ pub(crate) fn discover(
                 .simple_name
                 .starts_with(cgg_core::JINJA_FUNCTION_PREFIX)
             && node.qualified_name.rsplit('.').next() == Some(node.simple_name.as_str());
+        let contract = CONTRACT_LIFECYCLE
+            .iter()
+            .find(|(l, _)| *l == lang)
+            .is_some_and(|(_, n)| n.contains(&node.simple_name.as_str()))
+            && fulfils_contract(node, &contract_bases, &behaviour_files);
         if lifecycle.contains(&node.simple_name.as_str())
+            || contract
             || jinja_template
             || static_ctor
             || jsp_page
@@ -1267,6 +1300,42 @@ pub(crate) fn discover(
     set
 }
 
+/// Whether a callable carrying a [`CONTRACT_LIFECYCLE`] name sits where
+/// the runtime calls it: a member of a class declaring a base (a Kotlin
+/// one marked `override`), a function of an Erlang module declaring a
+/// `-behaviour` or of an Elixir module that `use`s or declares one.
+fn fulfils_contract(
+    node: &cgg_core::graph::CallableNode,
+    bases: &HashMap<(FileId, u32), bool>,
+    behaviour_files: &HashSet<FileId>,
+) -> bool {
+    match node.language.as_str() {
+        "erlang" => behaviour_files.contains(&node.file),
+        "kotlin" => {
+            node.attributes.iter().any(|a| a == "override")
+                && bases
+                    .get(&(node.file, node.start_byte))
+                    .copied()
+                    .unwrap_or(false)
+        }
+        _ => bases
+            .get(&(node.file, node.start_byte))
+            .copied()
+            .unwrap_or(false),
+    }
+}
+
+/// A Go test function counts only in a `_test.go` file, which is all
+/// `go test` reads.
+fn in_go_test_file(graph: &Graph, node: &cgg_core::graph::CallableNode) -> bool {
+    node.language != "go"
+        || graph.files.get(&node.file).is_some_and(|f| {
+            f.path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with("_test.go"))
+        })
+}
+
 fn is_dunder(name: &str) -> bool {
     name.starts_with("__") && name.ends_with("__") && name.len() > 4
 }
@@ -1287,10 +1356,10 @@ fn is_test_name(lang: &str, name: &str) -> bool {
         // `go test`'s own rule: the suffix must not start with a
         // lowercase letter.
         "go" => {
-            word_after("Test")
+            matches!(name, "Test" | "Benchmark" | "Fuzz" | "Example")
+                || word_after("Test")
                 || word_after("Benchmark")
                 || word_after("Fuzz")
-                || name == "Example"
                 || word_after("Example")
         }
         "python" => name.starts_with("test_") || name == "setUp" || name == "tearDown",
@@ -1955,7 +2024,8 @@ mod tests {
     #[test]
     fn go_test_naming_requires_more_than_the_prefix() {
         assert!(is_test_name("go", "TestFoo"));
-        assert!(!is_test_name("go", "Test"));
+        assert!(is_test_name("go", "Test"));
+        assert!(is_test_name("go", "Benchmark"));
         assert!(!is_test_name("go", "Testing"));
         assert!(is_test_name("go", "Test_foo"));
         assert!(is_test_name("go", "ExampleFoo"));

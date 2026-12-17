@@ -2175,6 +2175,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 e.target,
             )
         })
+        .chain(framework_out.declaration_roots.iter().cloned())
         .collect();
     if !framework_out.entries.is_empty() {
         let _s = cgg_core::profile::span("post::entry-nodes");

@@ -3113,8 +3113,12 @@ pub const HTTP_DECLARATIVE_CLASS_MARKERS: &[&str] =
 /// HTTP client's requests, never a server's routes: the declarative
 /// clients above and MicroProfile's `@RegisterRestClient`, whose JAX-RS
 /// annotations a server rule would otherwise read.
-pub const HTTP_CLIENT_INTERFACE_MARKERS: &[&str] =
-    &["FeignClient", "Client", "HttpExchange", "RegisterRestClient"];
+pub const HTTP_CLIENT_INTERFACE_MARKERS: &[&str] = &[
+    "FeignClient",
+    "Client",
+    "HttpExchange",
+    "RegisterRestClient",
+];
 pub const HTTP_DECLARATIVE_IMPORTS: &[&str] = &["retrofit2", "Refit"];
 
 /// Libraries that turn a web application into a Lambda handler
@@ -24775,8 +24779,9 @@ pub const SPECS: &[RuleSpec] = &[
         attributes: NONE,
         registrars: NONE,
         base_types: &["Table", "AbstractTable"],
-        // Its public members (`public_members_are_entries`).
-        methods: NONE,
+        // Its public members (`public_members_are_entries`), and its
+        // constructor, which `TableQuery[T]` calls.
+        methods: &[CONSTRUCTOR_METHOD],
         string_targets: false,
         node: false,
         gap: "",
@@ -27360,7 +27365,13 @@ pub const SPECS: &[RuleSpec] = &[
         // Its public instance methods are field resolvers
         // (`public_members_are_entries`); these the schema calls on the
         // class or the resolver too.
-        methods: &["authorized?", "ready?", "visible?", "resolve_type", "scope_items"],
+        methods: &[
+            "authorized?",
+            "ready?",
+            "visible?",
+            "resolve_type",
+            "scope_items",
+        ],
         string_targets: false,
         node: true,
         gap: "",
@@ -28020,7 +28031,13 @@ pub const SPECS: &[RuleSpec] = &[
         // annotations and a project's own `@DevicePreviews`-style ones),
         // and the view system composes an `AbstractComposeView`'s
         // `Content()`.
-        attributes: &["Preview", "Preview*", "*Preview", "*Previews", "WearPreview*"],
+        attributes: &[
+            "Preview",
+            "Preview*",
+            "*Preview",
+            "*Previews",
+            "WearPreview*",
+        ],
         registrars: NONE,
         base_types: &["AbstractComposeView"],
         methods: &["Content"],
@@ -29414,6 +29431,14 @@ pub fn methods_take_no_arguments(id: &str, language: &str) -> &'static [&'static
         ("xctest", "objc" | "swift") => &["test*"],
         _ => NONE,
     }
+}
+
+/// Method rows whose names are the framework's only in a file carrying
+/// its evidence: an Erlang `handle_call` is a `gen_server` callback in a
+/// module declaring `-behaviour(gen_server)`, and any module's function
+/// elsewhere.
+pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
+    matches!((id, language), ("erlang-gen-server", "erlang"))
 }
 
 /// A test rule whose harness collects only from files of one name

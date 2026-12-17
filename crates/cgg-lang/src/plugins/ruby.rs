@@ -247,7 +247,10 @@ impl<'a> RubyWalker<'a> {
     /// The visibility of a `def` written as the argument of `private`,
     /// `protected` or `public`.
     fn inline_vis(&self, node: Node) -> Option<cgg_core::Vis> {
-        let call = node.parent().filter(|p| p.kind() == "argument_list")?.parent()?;
+        let call = node
+            .parent()
+            .filter(|p| p.kind() == "argument_list")?
+            .parent()?;
         if call.kind() != "call" || call.child_by_field_name("receiver").is_some() {
             return None;
         }
@@ -367,6 +370,10 @@ impl<'a> RubyWalker<'a> {
             }
             "call" => {
                 self.record_call(node);
+                if let Some(m) = node.child_by_field_name("method") {
+                    let method = self.text(m).to_string();
+                    self.record_vis_call(node, &method);
+                }
                 self.record_undispatched_block(node);
                 self.walk_children(node);
                 return;

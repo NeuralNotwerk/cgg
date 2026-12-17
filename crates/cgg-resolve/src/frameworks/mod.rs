@@ -66,6 +66,11 @@ pub struct FrameworkOutcome {
     /// across runs.
     pub entries: Vec<FrameworkEntry>,
     pub coverage: FrameworkCoverage,
+    /// Bodiless declarations a rule matched, whose entries moved to their
+    /// in-tree implementations (`redirect_abstract_entries`), as (label,
+    /// declaration): the host calls through them, so dead code roots them,
+    /// but no entry node or channel key stands on them.
+    pub declaration_roots: Vec<(String, CallableId)>,
 }
 
 /// Run detection and matching.
@@ -279,11 +284,15 @@ pub fn detect_with_templates(
     // method-call handlers, Wails bound methods).
     entries.extend(channels::serve_entries(graph, facts));
 
-    redirect_abstract_entries(graph, facts, &mut entries);
+    let declaration_roots = redirect_abstract_entries(graph, facts, &mut entries);
     dedup(&mut entries, graph);
     let mut coverage = evidence.into_coverage(&all, &entries, graph);
     deploy::add_coverage(&mut coverage, &entries, &unmatched, graph);
-    FrameworkOutcome { entries, coverage }
+    FrameworkOutcome {
+        entries,
+        coverage,
+        declaration_roots,
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1445,7 +1454,10 @@ fn callable_matches_methods(
 /// only through a pattern [`rules::methods_take_no_arguments`] confines
 /// to a parameterless method: XCTest runs `testAdds`, never
 /// `testHelper:` (`testHelper(x:)`).
-fn matched_only_with_arguments(rule: &FrameworkRule, node: &cgg_core::graph::CallableNode) -> bool {
+fn matched_only_with_arguments(
+    rule: &FrameworkRule,
+    node: &cgg_core::graph::CallableNode,
+) -> bool {
     let no_arg = rules::methods_take_no_arguments(&rule.id, &rule.language);
     if no_arg.is_empty() || !declares_parameters(node) {
         return false;
@@ -2577,7 +2589,8 @@ fn declared_public_instance_member(node: &cgg_core::graph::CallableNode) -> bool
         // IRemindable.ReceiveReminder(…)`) carries no modifier and reads
         // as private, but the host calls it through the interface.
         cgg_core::Vis::Private if is_explicit_interface_member(node) => {}
-        cgg_core::Vis::Unknown if PUBLIC_BY_DEFAULT_LANGS.contains(&node.language.as_str()) => {}
+        cgg_core::Vis::Unknown
+            if PUBLIC_BY_DEFAULT_LANGS.contains(&node.language.as_str()) => {}
         _ => return false,
     }
     // Dart's `_x` is library-private.
@@ -2602,7 +2615,8 @@ fn declared_public_instance_member(node: &cgg_core::graph::CallableNode) -> bool
 /// without a modifier, which there is public: PHP's and Groovy's default,
 /// Ruby's (the plugin records `private`/`protected` only), Scala's and
 /// F#'s members, and Dart's (privacy is the `_` prefix).
-const PUBLIC_BY_DEFAULT_LANGS: &[&str] = &["php", "ruby", "scala", "fsharp", "dart", "groovy"];
+const PUBLIC_BY_DEFAULT_LANGS: &[&str] =
+    &["php", "ruby", "scala", "fsharp", "dart", "groovy"];
 
 /// The declaration in front of a callable's name, as its signature
 /// writes it (`public static`, `member private this.`, `def self.`).
@@ -2802,7 +2816,8 @@ fn match_base_types(
     let bases = &idx.bases;
     let by_owner = &idx.by_owner;
     let public_members = rules::public_members_are_entries(&rule.id, &rule.language);
-    let (skip_attrs, skip_names) = rules::public_member_exclusions(&rule.id, &rule.language);
+    let (skip_attrs, skip_names) =
+        rules::public_member_exclusions(&rule.id, &rule.language);
     // Containers whose members such a host skips (Thor's `no_commands do
     // … end`), by file.
     let mut skipped_spans: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
@@ -2810,7 +2825,8 @@ fn match_base_types(
         for f in facts.iter().filter(|f| f.language == rule.language) {
             for c in &f.attributed_containers {
                 if c.attributes.iter().any(|a| {
-                    skip_attrs.contains(&attribute_key(a)) || skip_attrs.contains(&attribute_verb(a))
+                    skip_attrs.contains(&attribute_key(a))
+                        || skip_attrs.contains(&attribute_verb(a))
                 }) {
                     skipped_spans
                         .entry(f.file)
@@ -3219,6 +3235,13 @@ fn match_methods(
         let harness_file =
             in_test_file || evidence.file_carries(&rule.id, &rule.language, node.file);
         if rule.kind == TrustKind::Test && !harness_file {
+            continue;
+        }
+        // A callback name an OTP behaviour defines is the behaviour's only
+        // in a module declaring it (`-behaviour(gen_server)`).
+        if rules::methods_need_file_evidence(&rule.id, &rule.language)
+            && !evidence.file_carries(&rule.id, &rule.language, node.file)
+        {
             continue;
         }
         // `go test` reads `_test.go` files only, whatever else imports
@@ -5245,13 +5268,14 @@ const ABSTRACT_MARKER: &str = "abstract";
 /// function) names nothing that runs: the host calls the declaration's
 /// in-tree implementations, found through the dispatch passes
 /// (inheritance, Go method sets, Rust traits and Clojure protocols). The
-/// entry moves to each of them, with its route; with none in the tree it
-/// is dropped.
+/// entry moves to each of them, with its route, and the declaration is
+/// returned as a dead-code root; with none in the tree it stays a root
+/// mark (no node).
 fn redirect_abstract_entries(
     graph: &Graph,
     facts: &[FileFacts],
     entries: &mut Vec<FrameworkEntry>,
-) {
+) -> Vec<(String, CallableId)> {
     let is_abstract = |id: &CallableId| {
         graph.callables.get(id).is_some_and(|n| {
             !n.synthetic && n.attributes.iter().any(|a| a == ABSTRACT_MARKER)
@@ -5264,7 +5288,7 @@ fn redirect_abstract_entries(
         .map(|n| n.language.as_str())
         .collect();
     if langs.is_empty() {
-        return;
+        return Vec::new();
     }
     let mut edges = Vec::new();
     if langs
@@ -5281,7 +5305,8 @@ fn redirect_abstract_entries(
     }
     let mut overrides: HashMap<CallableId, Vec<CallableId>> = HashMap::new();
     for e in &edges {
-        if is_abstract(&e.dst) || graph.callables.get(&e.dst).is_none_or(|n| n.synthetic) {
+        if is_abstract(&e.dst) || graph.callables.get(&e.dst).is_none_or(|n| n.synthetic)
+        {
             continue;
         }
         let list = overrides.entry(e.src).or_default();
@@ -5290,14 +5315,28 @@ fn redirect_abstract_entries(
         }
     }
     let mut out = Vec::with_capacity(entries.len());
+    let mut roots: Vec<(String, CallableId)> = Vec::new();
     for e in entries.drain(..) {
         if !is_abstract(&e.target) {
             out.push(e);
             continue;
         }
+        let test = if e.kind == TrustKind::Test {
+            cgg_core::frameworks::TEST_ROOT_LABEL_PREFIX
+        } else {
+            ""
+        };
+        // No implementation in the tree (a proxy the framework generates,
+        // a contract implemented elsewhere): the declaration stays a root
+        // mark, with no entry node standing on a body that is not there.
         let Some(list) = overrides.get(&e.target) else {
+            out.push(FrameworkEntry { node: false, ..e });
             continue;
         };
+        let label = format!("{test}{}:{}", e.framework, e.shape.slug());
+        if !roots.iter().any(|(l, id)| *id == e.target && *l == label) {
+            roots.push((label, e.target));
+        }
         for dst in list {
             let Some(n) = graph.callables.get(dst) else {
                 continue;
@@ -5313,6 +5352,7 @@ fn redirect_abstract_entries(
         }
     }
     *entries = out;
+    roots
 }
 
 fn dedup(entries: &mut Vec<FrameworkEntry>, graph: &Graph) {
@@ -5681,20 +5721,32 @@ mod tests {
         let t = node(0, "x.TestFoo", "TestFoo", "go");
         let mut other = node(1, "y.TestServer", "TestServer", "go");
         other.file = FileId::new(1);
-        let mut g = graph_with(vec![t, other]);
-        g.add_file(cgg_core::graph::FileRecord {
-            id: FileId::new(1),
-            path: PathBuf::from("y.go"),
-            language: "go".into(),
-            ..Default::default()
-        });
+        let mut helper = node(2, "z.TestHelper", "TestHelper", "go");
+        helper.file = FileId::new(2);
+        let mut bare = node(3, "x.Test", "Test", "go");
+        bare.start_byte = 500;
+        let mut g = graph_with(vec![t, other, helper, bare]);
+        if let Some(f) = g.files.get_mut(&FileId::new(0)) {
+            f.path = PathBuf::from("x_test.go");
+        }
+        for (id, path) in [(1, "y_test.go"), (2, "z.go")] {
+            g.add_file(cgg_core::graph::FileRecord {
+                id: FileId::new(id),
+                path: PathBuf::from(path),
+                language: "go".into(),
+                ..Default::default()
+            });
+        }
         // File 0 imports `testing`; file 1 imports nothing, so a
-        // `TestServer` there is a coincidence of naming.
-        let f0 = facts_with_import("go", "x.go", "testing");
-        let f1 = FileFacts::new(FileId::new(1), PathBuf::from("y.go"), "go");
-        let out = detect(&g, &[f0, f1], &[]);
-        let ids: Vec<u32> = out.entries.iter().map(|e| e.target.as_u32()).collect();
-        assert_eq!(ids, vec![0], "{:?}", out.entries);
+        // `TestServer` there is a coincidence of naming; file 2 imports
+        // `testing` but `go test` never reads a file not named `_test.go`.
+        let f0 = facts_with_import("go", "x_test.go", "testing");
+        let f1 = FileFacts::new(FileId::new(1), PathBuf::from("y_test.go"), "go");
+        let mut f2 = facts_with_import("go", "z.go", "testing");
+        f2.file = FileId::new(2);
+        let out = detect(&g, &[f0, f1, f2], &[]);
+        let ids: BTreeSet<u32> = out.entries.iter().map(|e| e.target.as_u32()).collect();
+        assert_eq!(ids, BTreeSet::from([0, 3]), "{:?}", out.entries);
     }
 
     // WS20 gap 21: gtest's TEST bodies (parsed as functions named for
