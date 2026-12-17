@@ -630,6 +630,92 @@ pub const LANGUAGE_MARKERS: &[(&str, &[&str], &[&str])] = &[
     ),
 ];
 
+/// Annotations libraries put on methods that say something about the
+/// method to a reader, a checker or the compiler (nullness, thread
+/// safety, API status, generated code, meta-annotations), never a
+/// framework's mark of a method it calls. Compared by simple name. The
+/// dead-code pass skips these when it looks for a detected framework's
+/// unrecognised annotation (`Evidence::UnrecognisedFrameworkAnnotation`).
+pub const INERT_ANNOTATIONS: &[&str] = &[
+    "Nullable",
+    "NonNull",
+    "Nonnull",
+    "NotNull",
+    "CheckForNull",
+    "ParametersAreNonnullByDefault",
+    "NullMarked",
+    "NullUnmarked",
+    "Generated",
+    "VisibleForTesting",
+    "Beta",
+    "GuardedBy",
+    "ThreadSafe",
+    "NotThreadSafe",
+    "Immutable",
+    "CheckReturnValue",
+    "CanIgnoreReturnValue",
+    "MustBeClosed",
+    "Contract",
+    "Documented",
+    "Inherited",
+    "Retention",
+    "Target",
+    "Repeatable",
+    "SneakyThrows",
+    "Synchronized",
+];
+
+/// .NET base class library attributes that a file opening an outside
+/// namespace may still write bare: interop, platform and compiler
+/// metadata the runtime or the compiler reads, never a framework's mark
+/// of a method it calls. Compared by simple name, with or without the
+/// `Attribute` suffix; skipped like [`INERT_ANNOTATIONS`].
+pub const CSHARP_PLATFORM_ATTRIBUTES: &[&str] = &[
+    "DllImport",
+    "LibraryImport",
+    "UnmanagedCallersOnly",
+    "UnmanagedFunctionPointer",
+    "PreserveSig",
+    "MarshalAs",
+    "ComImport",
+    "ComVisible",
+    "Guid",
+    "InterfaceType",
+    "DispId",
+    "SuppressUnmanagedCodeSecurity",
+    "SecurityCritical",
+    "SecuritySafeCritical",
+    "MethodImpl",
+    "SupportedOSPlatform",
+    "UnsupportedOSPlatform",
+    "ReliabilityContract",
+    "NotNullIfNotNull",
+    "NotNullWhen",
+    "MaybeNullWhen",
+    "MemberNotNull",
+    "MemberNotNullWhen",
+    "DoesNotReturn",
+    "DoesNotReturnIf",
+    "DynamicallyAccessedMembers",
+    "RequiresUnreferencedCode",
+    "RequiresDynamicCode",
+    "UnconditionalSuppressMessage",
+    "SuppressMessage",
+    "ExcludeFromCodeCoverage",
+    "Pure",
+    "EditorBrowsable",
+    "DebuggerNonUserCode",
+    "SkipLocalsInit",
+    "ModuleInitializer",
+    "AsyncStateMachine",
+    "IteratorStateMachine",
+    "Description",
+    "DisplayName",
+    "Browsable",
+    "Category",
+    "DefaultValue",
+];
+
 /// Keyword markers plugins record as attributes in every language: the
 /// `override` modifier, `abstract` bodiless members, C++ `virtual` and
 /// `friend`.
@@ -705,7 +791,8 @@ pub fn is_language_marker(language: &str, attribute: &str) -> bool {
         })
 }
 
-fn split_top_level_commas(s: &str) -> Vec<&str> {
+/// Split `s` on the commas outside any brackets or quotes.
+pub fn split_top_level_commas(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
     let mut in_str = false;

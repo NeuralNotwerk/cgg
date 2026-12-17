@@ -208,7 +208,7 @@ Not available:
 - **Framework roots** — only `mirage` `start` (entry node); the other five rules are detect-only (10).
 - **Value references** — since WS26b, functions passed as arguments or through `|>` are credited under `--dead-code` (the 0.11.0 fixture f2/f7 findings `app2`, `lab`, `opt`, `piped` came from their absence).
 - **Over-extracted nodes** (`_`, plain values, local lets) add findings that are not functions.
-- **Caps**: `implements-external-contract`, `macro-generated`, `reflection` never apply. Withheld category seen: `only-used-by-tests … signal not extracted` (fixture f2).
+- **Caps**: `implements-external-contract`, `macro-generated`, `reflection` never apply. Withheld category seen: `only-used-by-tests … test-only; pass --include-tests` (fixture f2; "signal not extracted" before 0.19.1).
 - Evidence on each finding (0.13.3 o1): `language-lacks-attributes`, `language-lacks-dispatch-model`, `language-lacks-visibility`, plus `no-incoming-edges` / `no-unresolved-site-with-name`.
 
 ## 13. Builtins & stdlib tables

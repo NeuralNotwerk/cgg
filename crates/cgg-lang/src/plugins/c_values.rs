@@ -62,6 +62,7 @@ pub(super) fn collect(
         cands: Vec::new(),
         members: HashSet::new(),
         types: HashSet::new(),
+        template_params: Vec::new(),
         in_field: 0,
         scoped,
         params,
@@ -168,6 +169,8 @@ enum Role {
     MethodParam,
     TypeDef,
     Tag,
+    /// `template <typename T> …`: its type parameters are types over it.
+    Template,
 }
 
 /// The [`Role`] of every kind id of a grammar (C and C++ name these kinds
@@ -190,6 +193,7 @@ impl Kinds {
                 "method_parameter" => Role::MethodParam,
                 "field_declaration" => Role::Field,
                 "type_definition" => Role::TypeDef,
+                "template_declaration" => Role::Template,
                 "struct_specifier" | "union_specifier" | "enum_specifier"
                 | "class_specifier" | "alias_declaration" => Role::Tag,
                 "argument_list" => Role::Args,
@@ -235,6 +239,9 @@ struct Walk<'c, 's> {
     in_field: u32,
     /// Type names the file declares (see [`Collected`]).
     types: HashSet<String>,
+    /// The type parameters of the templates enclosing the node being
+    /// walked (`__is_base_of(T, U)` names types, not functions).
+    template_params: Vec<HashSet<String>>,
     /// Parameters and declarations are the locals table's (C, C++).
     scoped: bool,
     /// With `scoped`: parameters still bind over their whole function
@@ -264,6 +271,26 @@ impl Walk<'_, '_> {
                         self.types.insert(text(t, self.src).to_string());
                     }
                 }
+            }
+            Role::Template => {
+                let mut names = HashSet::new();
+                if let Some(list) = node.child_by_field_name("parameters") {
+                    let mut c = list.walk();
+                    for p in list.named_children(&mut c) {
+                        if !p.kind().contains("type_parameter") {
+                            continue;
+                        }
+                        let mut pc = p.walk();
+                        let name = p.child_by_field_name("name").or_else(|| {
+                            p.named_children(&mut pc)
+                                .find(|n| n.kind() == "type_identifier")
+                        });
+                        if let Some(n) = name {
+                            names.insert(text(n, self.src).to_string());
+                        }
+                    }
+                }
+                self.template_params.push(names);
             }
             Role::Tag => {
                 if let Some(n) = node.child_by_field_name("name")
@@ -344,6 +371,9 @@ impl Walk<'_, '_> {
         if role == Role::Frame {
             self.stack.pop();
         }
+        if role == Role::Template {
+            self.template_params.pop();
+        }
     }
 
     /// The variables a declaration declares bind in every enclosing frame
@@ -410,6 +440,13 @@ impl Walk<'_, '_> {
             "identifier"
                 if continues_as_identifier(v, self.src)
                     || cgg_core::stdlib::C_TYPE_NAMES.contains(&text(v, self.src)) => {}
+            // A template's type parameter, as a type trait's argument
+            // (`__is_base_of(T, U)`, `std::is_same_v<…>` misparsed): a type.
+            "identifier"
+                if self
+                    .template_params
+                    .iter()
+                    .any(|t| t.contains(text(v, self.src))) => {}
             "identifier" => {
                 let frame = self.stack.last().copied();
                 if let Some(r) = record(v, String::new(), false, self.src) {
@@ -780,6 +817,26 @@ mod tests {
         let ctx = crate::ExtractCtx::plain().with_reference_sites(true);
         let types = collect(&ctx, &tree, src.as_bytes(), true, false).types;
         assert_eq!(types, vec!["DWORD", "cb_t", "color", "point"]);
+    }
+
+    /// A template's type parameter handed to a type trait
+    /// (`__is_base_of(T, U)`) is a type, never a function value, inside
+    /// the template only: after it, `T` may name a function again.
+    #[test]
+    fn template_type_parameters_are_not_values() {
+        let src = "template <typename T, class U, typename... Rest>
+                   void check() { static_assert(__is_base_of(T, U), \"x\"); g(Rest); }
+                   void T();
+void h() { pass(T); }
+";
+        let got = refs_at(tree_sitter_cpp::LANGUAGE.into(), src);
+        let line = |b: u32| src[..b as usize].matches('\n').count() as u32 + 1;
+        let names: Vec<(&str, u32)> =
+            got.iter().map(|(_, n, b)| (n.as_str(), line(*b))).collect();
+        for n in ["T", "U", "Rest"] {
+            assert!(!names.contains(&(n, 2)), "{n}: {got:?}");
+        }
+        assert!(names.contains(&("T", 4)), "{got:?}");
     }
 
     /// WS27: C++ keeps parameters bound over their whole function (a

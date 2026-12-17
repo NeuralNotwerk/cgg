@@ -354,7 +354,7 @@ Ranked by how much wrong output they cause, weighted by how common the language 
 
     JS/TS have only module-load screens, so `obj["m"]` and `Reflect.get(o, "m")` give no cap. Since 0.11.1 Go `MethodByName`/`FieldByName` and member enumeration (C#, Java, PHP, Ruby, Python) were added; none of the languages listed above changed (not re-grepped per language at 0.15.1).
 
-12. *Still true at 0.15.1.* **Test tagging (`TestRole`) exists for Rust, Python and Go only** (M). Java, Kotlin, C#, JS/TS, Ruby and PHP have harness rules (matrix 11) but no in-file test role. So `only-used-by-tests` is withheld as "signal not extracted" (erlang.md, ocaml.md §12). A helper used only by tests is reported as production dead code or not reported at all.
+12. *Still true at 0.15.1.* **Test tagging (`TestRole`) exists for Rust, Python and Go only** (M). Java, Kotlin, C#, JS/TS, Ruby and PHP have harness rules (matrix 11) but no in-file test role. So `only-used-by-tests` is withheld unless `--include-tests` (reason `tests-not-requested`, shown "test-only; pass --include-tests"; "signal not extracted" before 0.19.1; erlang.md, ocaml.md §12). A helper used only by tests is reported as production dead code or not reported at all.
 
 13. *Still true at 0.15.1 for Erlang (fixture `m12/c`: `k:f` line 5 is a finding).* **Clause-per-node languages report later clauses dead** (M). In Elixir, Erlang and Haskell multi-equation functions, only the first clause gets the edge. Evidence: elixir.md §12 (`transform` line 32), erlang.md §12 (`k:f@5`), haskell.md §12 (`areaOf@13`).
 

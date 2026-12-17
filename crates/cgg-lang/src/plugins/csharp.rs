@@ -442,13 +442,15 @@ impl<'a> Walker<'a> {
             // (`Select(F)`, `new EventHandler(this.H)`, `nameof(F)`), the
             // right of an assignment (`evt += H`, `f = F`), a variable
             // initializer (`Func<int> f = F`), a `return`, an
-            // expression body, a collection initializer.
+            // expression body, a collection initializer, and a C# 12
+            // collection expression (`Tools = [GetWeather]`).
             "argument"
             | "assignment_expression"
             | "variable_declarator"
             | "return_statement"
             | "arrow_expression_clause"
             | "initializer_expression"
+            | "collection_expression"
                 if self.ctx.reference_sites =>
             {
                 self.record_method_groups(node);
@@ -701,6 +703,26 @@ impl<'a> Walker<'a> {
                 let mut c = node.walk();
                 node.named_children(&mut c)
                     .filter(|n| Some(n.id()) != label)
+                    .collect()
+            }
+            // `[F, G]`: each element wraps its expression
+            // (`expression_element`); a spread (`..xs`) is a collection,
+            // never a method group.
+            "collection_expression" => {
+                let mut c = node.walk();
+                node.named_children(&mut c)
+                    .flat_map(|e| {
+                        let el = if e.kind() == "collection_element" {
+                            e.named_child(0).unwrap_or(e)
+                        } else {
+                            e
+                        };
+                        match el.kind() {
+                            "expression_element" => el.named_child(0),
+                            "spread_element" => None,
+                            _ => Some(el),
+                        }
+                    })
                     .collect()
             }
             _ => {
@@ -1304,6 +1326,40 @@ mod tests {
         assert_eq!(got_sorted, want_sorted, "got {got:?}");
         // The declared names `h`, `f`, `a` are not values.
         assert!(!got.iter().any(|(_, n)| n == "h" || n == "f" || n == "a"));
+    }
+
+    /// A C# 12 collection expression holds method groups as an array
+    /// initializer does (`Tools = [GetWeather]`, `Register([Ping, P.S])`);
+    /// a spread (`..xs`) is a collection, and a call in one is a call.
+    #[test]
+    fn collection_expression_elements_are_value_refs() {
+        let f = extract_refs(
+            "class P { void Run(int[] xs) { Tools = [GetWeather, this.Now]; Register([Ping, P.S, ..xs, Make()]); Use(new[] { Old }); } }",
+        );
+        let mut got: Vec<(&str, &str)> = f
+            .references
+            .iter()
+            .filter(|r| r.value_ref)
+            .map(|r| (r.receiver_hint.as_str(), r.name.as_str()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("", "GetWeather"),
+                ("", "Old"),
+                ("", "Ping"),
+                ("P", "S"),
+                ("this", "Now"),
+            ],
+            "{got:?}"
+        );
+        // `Make()` is a call, not a value; `xs` is spread, not named.
+        assert!(
+            f.references
+                .iter()
+                .any(|r| r.name == "Make" && !r.value_ref)
+        );
     }
 
     /// A member read through a variable is recorded only as a call

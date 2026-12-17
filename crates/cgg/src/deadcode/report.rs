@@ -62,7 +62,8 @@ fn suppression_reason(r: SuppressionReason) -> &'static str {
         SuppressionReason::ScriptDriven => "script-driven language",
         SuppressionReason::NoRootsFound => "no roots found",
         SuppressionReason::LowRootCoverage => "root coverage too low",
-        SuppressionReason::MissingSignal => "signal not extracted",
+        SuppressionReason::TestsNotRequested => "test-only; pass --include-tests",
+        SuppressionReason::AmbientDeclaration => "ambient declaration, no body",
     }
 }
 
@@ -227,6 +228,10 @@ pub fn render_text(
                     cgg_core::deadcode::Evidence::ImplementsExternalContract {
                         contract,
                     } if !contract.is_empty() => format!("{}:{contract}", e.slug()),
+                    cgg_core::deadcode::Evidence::UnrecognisedFrameworkAnnotation {
+                        annotation,
+                        ..
+                    } => format!("{}:{annotation}", e.slug()),
                     // `public-visibility:protected` — the entry also
                     // covers protected members, and the slug alone
                     // would call them public.

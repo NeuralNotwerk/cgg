@@ -1192,6 +1192,11 @@ pub struct AttributedContainer {
     pub start_byte: u32,
     pub end_byte: u32,
     pub attributes: Vec<String>,
+    /// The bare name of the type the container declares, when it is a
+    /// class (a JVM class annotation, `rules::CLASS_ANNOTATION_MARKERS`);
+    /// empty for a Rust `impl` block.
+    #[serde(default)]
+    pub owner: String,
 }
 
 /// A file-scope local bound to a member of another name (see
@@ -1704,6 +1709,36 @@ pub fn last_scope_segment(s: &str) -> &str {
 /// it as a contract member (capped at medium), never as corroborated
 /// dead code.
 pub const PARTIAL_DECLARATION: &str = "partial-declaration";
+
+/// Attribute a plugin puts on a member of an ambient context: a
+/// TypeScript `declare module`/`declare global`/`declare namespace` block
+/// (or another `declare` declaration). It describes something implemented
+/// outside the tree — the runtime's globals, a JavaScript package's types
+/// — and has no body. The dead-code report withholds it
+/// (`SuppressionReason::AmbientDeclaration`), as it withholds every
+/// member of a declaration file ([`is_declaration_file`]).
+pub const AMBIENT_DECLARATION: &str = "ambient-declaration";
+
+/// File-name suffixes of declaration files, per language: files holding
+/// only declarations of code implemented elsewhere (TypeScript's `.d.ts`,
+/// Python's `.pyi` stubs).
+pub const DECLARATION_FILE_SUFFIXES: &[(&str, &[&str])] = &[
+    ("typescript", &[".d.ts", ".d.mts", ".d.cts"]),
+    ("python", &[".pyi"]),
+];
+
+/// Whether `path`, a file of `language`, is a declaration file
+/// ([`DECLARATION_FILE_SUFFIXES`]).
+pub fn is_declaration_file(language: &str, path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    DECLARATION_FILE_SUFFIXES
+        .iter()
+        .filter(|(l, _)| *l == language)
+        .flat_map(|(_, s)| s.iter())
+        .any(|s| name.len() > s.len() && name.ends_with(s))
+}
 
 /// Key suffix under which a C/C++ variable or field declared as a class
 /// template records the type its `operator->` reaches: `p#deref` is the

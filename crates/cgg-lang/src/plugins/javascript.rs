@@ -1099,6 +1099,13 @@ impl<'a> JsWalker<'a> {
         let (mut attributes, decl_start) =
             super::attrs::collect_with_preceding_start(node, self.source);
         attributes.push("abstract".to_string());
+        // A member of a `declare global`/`declare module`/`declare
+        // namespace` block describes a type implemented outside the tree.
+        if std::iter::successors(node.parent(), |n| n.parent())
+            .any(|n| n.kind() == "ambient_declaration")
+        {
+            attributes.push(cgg_core::AMBIENT_DECLARATION.to_string());
+        }
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,

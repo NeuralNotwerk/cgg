@@ -196,6 +196,7 @@ impl<'a> KtWalker<'a, '_> {
                 let class_bases = kotlin_bases(node, self.source);
                 if !name.is_empty() {
                     self.record_class(node, &name, &class_bases);
+                    super::record_class_annotations(self.facts, node, self.source, &name);
                     // Emit the class as a Constructor callable so that
                     // `Foo()` calls resolve to it.
                     let qn = self.qn(&name);

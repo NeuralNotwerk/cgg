@@ -23616,6 +23616,48 @@ pub const SPECS: &[RuleSpec] = &[
         handler_on_enclosing_owner: false,
     },
     RuleSpec {
+        // JAXB (`javax.xml.bind`, `jakarta.xml.bind`): the factory methods
+        // of an `@XmlRegistry` class and the method an `@XmlType`'s
+        // `factoryMethod` names are called reflectively while
+        // unmarshalling (`container_attributes_for`, `member_sources_for`).
+        id: "jaxb",
+        language: "java",
+        kind: TrustKind::Lifecycle,
+        detect: &["javax.xml.bind", "jakarta.xml.bind"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // JAXB (`javax.xml.bind`, `jakarta.xml.bind`): the factory methods
+        // of an `@XmlRegistry` class and the method an `@XmlType`'s
+        // `factoryMethod` names are called reflectively while
+        // unmarshalling (`container_attributes_for`, `member_sources_for`).
+        id: "jaxb",
+        language: "kotlin",
+        kind: TrustKind::Lifecycle,
+        detect: &["javax.xml.bind", "jakarta.xml.bind"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
         // Kotlin: the same JVM annotations and contracts as the Java row.
         id: "fault-tolerance",
         language: "kotlin",
@@ -28264,6 +28306,19 @@ const FALLBACK_METHOD: &[NamedElement] = &[NamedElement {
 /// The member-naming attributes of one built-in rule.
 pub fn member_sources_for(id: &str, language: &str) -> &'static [MemberSource] {
     match (id, language) {
+        // `@XmlType(factoryClass = R.class, factoryMethod = "newX")` on a
+        // class: JAXB builds instances through `R.newX()` (the annotated
+        // class's own `newX` without `factoryClass`). Read off the class
+        // annotation (`FileFacts::attributed_containers`).
+        ("jaxb", "java" | "kotlin") => &[MemberSource {
+            attribute: "XmlType",
+            default_self: false,
+            type_members: NONE,
+            named: &[NamedElement {
+                element: "factoryMethod",
+                class_element: "factoryClass",
+            }],
+        }],
         ("junit-sources", "java" | "kotlin") => &[
             MemberSource {
                 attribute: "MethodSource",
@@ -28389,6 +28444,33 @@ pub fn member_sources_for(id: &str, language: &str) -> &'static [MemberSource] {
     }
 }
 
+/// Class annotations the Java and Kotlin plugins record as
+/// `FileFacts::attributed_containers` (with the class's bare name as the
+/// owner), by language: the class-level attributes of
+/// [`container_attributes_for`] and [`member_sources_for`] rows of those
+/// languages. Only these, so the class annotations of every other
+/// framework stay out of detection's per-file markers.
+pub const CLASS_ANNOTATION_MARKERS: &[(&str, &[&str])] = &[
+    ("java", &["XmlRegistry", "XmlType"]),
+    ("kotlin", &["XmlRegistry", "XmlType"]),
+];
+
+/// Whether `annotation` (as written: `@a.b.XmlType(…)`) is one of
+/// `language`'s [`CLASS_ANNOTATION_MARKERS`], by its last name segment.
+pub fn is_class_annotation_marker(language: &str, annotation: &str) -> bool {
+    let key = annotation
+        .trim()
+        .trim_start_matches('@')
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let verb = key.rsplit('.').next().unwrap_or(key);
+    CLASS_ANNOTATION_MARKERS
+        .iter()
+        .any(|(l, names)| *l == language && names.contains(&verb))
+}
+
 /// Attributes on a *container* that hand every member to the framework.
 ///
 /// `#[pymethods] impl Foo { fn __next__(..) }` exports `__next__` to
@@ -28425,6 +28507,9 @@ pub fn container_attributes_for(id: &str, language: &str) -> &'static [&'static 
         // (and `#[zbus(property)]` accessor) for other processes. Signal
         // members are skipped (`container_member_skipped`).
         ("zbus", "rust") => &["interface", "zbus::interface", "dbus_interface"],
+        // `@XmlRegistry class ObjectFactory`: JAXB calls its factory
+        // methods reflectively while unmarshalling.
+        ("jaxb", "java" | "kotlin") => &["XmlRegistry"],
         _ => NONE,
     }
 }

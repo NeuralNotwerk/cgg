@@ -3545,3 +3545,320 @@ fn koa_route_verbs_are_koa_routes() {
         "{g}"
     );
 }
+
+/// Dead-code findings of a run over `dir`, as `(qualified name,
+/// confidence, evidence kinds)`.
+fn dead_findings_with_evidence(dir: &Path) -> Vec<(String, String, Vec<String>)> {
+    let report = dir.join("dead.json");
+    cgg()
+        .arg(dir)
+        .args(["--dead-code", "--dead-code-confidence", "low"])
+        .args(["--dead-code-format", "json", "--dead-code-report"])
+        .arg(&report)
+        .assert()
+        .success();
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["qualified_name"].as_str().unwrap().to_string(),
+                f["confidence"].as_str().unwrap().to_string(),
+                f["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|e| e["kind"].as_str().map(str::to_string))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// A method carrying an annotation imported from a framework the run
+/// detected, which no rule recognises (`@Hook` beside langchain4j's
+/// recognised `@Tool`), is called reflectively by that framework: its
+/// finding names the annotation and never reads `high`. Java, Kotlin,
+/// Scala, Groovy and C#. Near misses keep their reading: a language
+/// marker (`@Deprecated`, `[Obsolete]`), an inert library annotation
+/// (`@Nullable`), an annotation of a package no detected framework owns,
+/// a wildcard import, and a C# attribute class the tree declares.
+#[test]
+fn an_unrecognised_annotation_of_a_detected_framework_caps_a_finding() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "src/app/Agent.java",
+        "package app;\nimport dev.langchain4j.agent.tool.Tool;\n\
+         import dev.langchain4j.agent.tool.Hook;\nimport jakarta.annotation.Nullable;\n\
+         import com.acme.Marker;\n\
+         public class Agent {\n\
+         \x20 @Tool(\"w\") public String weather() { return \"\"; }\n\
+         \x20 @Hook private void onEvent() {}\n\
+         \x20 @Nullable private String plain() { return null; }\n\
+         \x20 @Deprecated private void old() {}\n\
+         \x20 @Marker private void marked() {}\n}\n",
+    );
+    write(
+        d,
+        "src/app/Wild.java",
+        "package app;\nimport dev.langchain4j.agent.tool.*;\n\
+         public class Wild {\n\x20 @Hook private void wild() {}\n}\n",
+    );
+    write(
+        d,
+        "src/app/K.kt",
+        "package app\nimport dev.langchain4j.agent.tool.Tool\nimport dev.langchain4j.agent.tool.Hook\n\
+         class K {\n  @Tool(\"t\") fun t(): String = \"\"\n  @Hook private fun kHook() {}\n}\n",
+    );
+    write(
+        d,
+        "src/app/S.scala",
+        "package app\nimport dev.langchain4j.agent.tool.Tool\nimport dev.langchain4j.agent.tool.Hook\n\
+         class S {\n  @Tool(\"t\") def st(): String = \"\"\n  @Hook private def sHook(): Unit = {}\n}\n",
+    );
+    write(
+        d,
+        "src/gradle/H.groovy",
+        "package app\nimport org.gradle.api.tasks.Internal\nimport org.gradle.api.tasks.TaskAction\n\
+         class H extends org.gradle.api.DefaultTask {\n  @TaskAction void run() {}\n\
+         \x20 @Internal private String hidden() { \"\" }\n}\n",
+    );
+    write(
+        d,
+        "Tools.cs",
+        "using System;\nusing ModelContextProtocol.Server;\nnamespace App {\n\
+         [McpServerToolType]\npublic class Tools {\n\
+         \x20 [McpServerTool] public static string Weather() => \"\";\n\
+         \x20 [McpServerPromptLike] private static string Prompt() => \"\";\n\
+         \x20 [Obsolete] private static string Old() => \"\";\n\
+         \x20 [Local] private static string Mine() => \"\";\n}\n\
+         public class LocalAttribute : Attribute {}\n}\n",
+    );
+    // Two outside namespaces could each hold `[Route]`, and `System`
+    // (interop's `DllImport`) is the platform's: neither caps.
+    write(
+        d,
+        "Mixed.cs",
+        "using System;\nusing System.Runtime.InteropServices;\nusing ModelContextProtocol.Server;\n\
+         using Other.Lib;\nnamespace App {\npublic class Mixed {\n\
+         \x20 [Route] private static string Routed() => \"\";\n\
+         \x20 [DllImport(\"x\")] private static extern int Native();\n}\n}\n",
+    );
+    // The one outside namespace is the framework's, but `DllImport` is
+    // the platform's own interop attribute.
+    write(
+        d,
+        "Interop.cs",
+        "using System.Runtime.InteropServices;\nusing ModelContextProtocol.Server;\n\
+         namespace App {\npublic class Interop {\n\
+         \x20 [DllImport(\"x\")] private static extern int Imported();\n}\n}\n",
+    );
+    let found = dead_findings_with_evidence(d);
+    let get = |qn: &str| {
+        found
+            .iter()
+            .find(|(q, _, _)| q.ends_with(qn))
+            .unwrap_or_else(|| panic!("no finding {qn}: {found:?}"))
+    };
+    for qn in ["onEvent", "kHook", "sHook", "hidden", "Prompt"] {
+        let (_, conf, ev) = get(qn);
+        assert_ne!(conf, "high", "{qn}: {found:?}");
+        assert!(
+            ev.iter().any(|e| e == "unrecognised-framework-annotation"),
+            "{qn}: {found:?}"
+        );
+    }
+    for qn in [
+        "plain", "old", "marked", "wild", "Old", "Mine", "Routed", "Native",
+    ] {
+        let (_, _, ev) = get(qn);
+        assert!(
+            !ev.iter().any(|e| e == "unrecognised-framework-annotation"),
+            "{qn}: {found:?}"
+        );
+    }
+}
+
+/// JAXB calls the factory methods of an `@XmlRegistry` class, and the
+/// method an `@XmlType`'s `factoryMethod` names (on `factoryClass`, else
+/// on the annotated class), reflectively: none is dead. A method of no
+/// such class, and a member the annotation does not name, still are.
+/// Java and Kotlin.
+#[test]
+fn jaxb_registry_and_xmltype_factories_are_roots() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "src/app/ObjectFactory.java",
+        "package app;\nimport javax.xml.bind.annotation.XmlRegistry;\n@XmlRegistry\n\
+         public class ObjectFactory {\n  public User newUser() { return null; }\n\
+         \x20 public Group createGroup() { return null; }\n}\n",
+    );
+    write(
+        d,
+        "src/app/User.java",
+        "package app;\nimport javax.xml.bind.annotation.XmlType;\n\
+         @XmlType(name = \"user\", factoryClass = ObjectFactory.class, factoryMethod = \"newUser\")\n\
+         public interface User {}\n",
+    );
+    write(
+        d,
+        "src/app/Group.java",
+        "package app;\nimport jakarta.xml.bind.annotation.XmlType;\n\
+         @XmlType(factoryMethod = \"make\")\npublic class Group {\n\
+         \x20 private static Group make() { return new Group(); }\n\
+         \x20 private static Group unused() { return null; }\n}\n",
+    );
+    write(
+        d,
+        "src/app/Plain.java",
+        "package app;\npublic class Plain {\n  private Plain newThing() { return null; }\n}\n",
+    );
+    write(
+        d,
+        "src/app/Kf.kt",
+        "package app\nimport jakarta.xml.bind.annotation.XmlRegistry\n@XmlRegistry\n\
+         class Kf {\n  fun newK(): String = \"\"\n}\n",
+    );
+    let dead = dead_findings(d, &[]);
+    for live in ["newUser", "createGroup", "make", "newK"] {
+        assert!(
+            !dead.iter().any(|q| q.ends_with(&format!(".{live}"))),
+            "{live} is a JAXB factory: {dead:?}"
+        );
+    }
+    for gone in ["app.Group.unused", "app.Plain.newThing"] {
+        assert!(dead.iter().any(|q| q == gone), "{gone}: {dead:?}");
+    }
+}
+
+/// Ambient declarations describe code implemented elsewhere: everything
+/// in a `.d.ts` or `.pyi` file and a signature inside a `declare
+/// module`/`declare global` block of a `.ts` file (a plain interface's
+/// signature is still a finding). None is reported dead; each is counted as withheld under
+/// `ambient-declaration`. Code beside them is still reported.
+#[test]
+fn ambient_declarations_are_withheld_not_reported() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(d, "env.d.ts", "interface Env { get(k: string): string; }\n");
+    write(
+        d,
+        "main.ts",
+        "declare module \"lib\" { interface Lib { libCall(): void; } }\n\
+         declare global { interface Window { hook(): void; } }\n\
+         interface Local { plain(): void; }\nfunction unusedHelper() { return 1; }\n\
+         export function main() { return 2; }\nmain();\n",
+    );
+    write(d, "stub.pyi", "def typed(x: int) -> int: ...\n");
+    write(d, "real.py", "def _orphan():\n    return 1\n");
+    let report = d.join("dead.json");
+    cgg()
+        .arg(d)
+        .args(["--dead-code", "--dead-code-confidence", "low"])
+        .args(["--dead-code-format", "json", "--dead-code-report"])
+        .arg(&report)
+        .assert()
+        .success();
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    let mut found: Vec<&str> = v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["qualified_name"].as_str().unwrap())
+        .collect();
+    found.sort();
+    assert_eq!(found, vec!["Local.plain", "real._orphan", "unusedHelper"]);
+    let withheld: Vec<(String, u64)> = v["summary"]["withheld"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["reason"] == "ambient-declaration")
+        .map(|w| {
+            (
+                w["language"].as_str().unwrap().to_string(),
+                w["would_have_reported"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        withheld,
+        vec![("python".to_string(), 1), ("typescript".to_string(), 3)]
+    );
+}
+
+/// A language's reported `max_confidence` is the cap its findings get
+/// (Kotlin's dispatch-model cap reads `medium`, not `high`); a withheld
+/// only-used-by-tests row says why in its own words; and the run summary
+/// counts calls outside the graph split into unresolved and external.
+#[test]
+fn capability_caps_and_withheld_labels_say_what_applies() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "src/main/kotlin/app/A.kt",
+        "package app\nclass A {\n  private fun unused() {}\n}\nfun main() { println(\"x\") }\n",
+    );
+    write(
+        d,
+        "src/app.py",
+        "import requests\n\ndef helper():\n    return 1\n\ndef main():\n    requests.get('x')\n\n\
+         if __name__ == '__main__':\n    main()\n",
+    );
+    write(
+        d,
+        "tests/test_app.py",
+        "from src.app import helper\n\ndef test_helper():\n    assert helper() == 1\n",
+    );
+    let report = d.join("dead.json");
+    let out = cgg()
+        .arg(d)
+        .args([
+            "--dead-code",
+            "--dead-code-format",
+            "json",
+            "--dead-code-report",
+        ])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    let kotlin = v["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["language"] == "kotlin")
+        .unwrap();
+    assert_eq!(kotlin["max_confidence"], "medium", "{kotlin}");
+    let reasons: Vec<&str> = v["summary"]["withheld"]
+        .as_array()
+        .map(|w| w.iter().filter_map(|r| r["reason"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(reasons.contains(&"tests-not-requested"), "{reasons:?}");
+
+    let text = cgg()
+        .arg(d)
+        .args(["--dead-code", "--no-graph"])
+        .output()
+        .unwrap();
+    let all = String::from_utf8_lossy(&text.stdout).to_string()
+        + &String::from_utf8_lossy(&text.stderr);
+    assert!(all.contains("test-only; pass --include-tests"), "{all}");
+    assert!(!all.contains("signal not extracted"), "{all}");
+    assert!(
+        stderr.contains("call(s) outside the graph (")
+            && stderr.contains(" external) across "),
+        "{stderr}"
+    );
+}
