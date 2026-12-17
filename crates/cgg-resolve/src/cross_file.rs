@@ -5465,7 +5465,7 @@ fn nix_import_targets_only(
             .callables
             .get(c)
             .and_then(|n| graph.files.get(&n.file))
-            .is_some_and(|f| targets.iter().any(|t| *t == f.path))
+            .is_some_and(|f| targets.contains(&f.path))
     };
     if cids.iter().any(in_target) {
         cids.into_iter().filter(in_target).collect()
