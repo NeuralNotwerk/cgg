@@ -11132,35 +11132,40 @@ fn import_binding_certain(
         // closure's declaration was merged into (in C, same-named bodies
         // of other signatures are other programs, which the caller may
         // belong to).
-        // A body reached only because a declaration of the closure was
+        // A body reached only because the caller's OWN prototype was
         // merged into it (`FileModules::declared`) is certain only where
         // that declaration vouches for it (`declared_body_near`: beside
-        // the caller or beside the declaring file). A far body that
-        // matched a libc-style prototype's text alone (`memcpy` declared
-        // by the caller, defined once in a bundled libc elsewhere) is
-        // not structurally the caller's.
+        // the caller). A libc-style prototype the caller writes itself
+        // (`void *memcpy(…);`) matched a far body's text alone — a bundled
+        // libc elsewhere — and says nothing about which program it is.
+        // A header's declaration names the library the caller includes,
+        // and its body anywhere in the tree stays the callee.
         let declaration_vouches = || {
-            let mut listing = file_mods
+            let mut own = file_mods
                 .declared
                 .get(&n.qualified_name)
                 .into_iter()
                 .flatten()
                 .filter(|d| d.bodies.contains(&cid))
                 .peekable();
-            listing.peek().is_none()
-                || listing
-                    .any(|d| declared_body_near(graph, d, &[cid], caller_file).is_some())
+            if own.peek().is_none() {
+                return true;
+            }
+            own.any(|d| {
+                d.file != caller_file
+                    || declared_body_near(graph, d, &[cid], caller_file).is_some()
+            })
         };
         // A bodiless prototype the closure declares stands for a body
-        // some translation unit defines; when bodies of the name exist in
-        // other files of the C family and none was picked, the prototype
-        // is one of several readings, not the callee.
+        // some translation unit defines; when a body of the name in the C
+        // family sits beside the caller (its own `malloc`, `memcpy`) and
+        // was not picked, the prototype is one of several readings.
         let c_family = cgg_core::same_family(&n.language, "c");
         let open_prototype = || {
             c_family
                 && n.signature_hint.trim_end().ends_with(';')
                 && !n.attributes.iter().any(|a| a == "macro")
-                && c_body_elsewhere(graph, n, by_simple)
+                && c_body_beside(graph, n, caller_file, by_simple)
         };
         !file_mods.uncertain_includes.contains(&n.file)
             && ((in_closure && !open_prototype())
@@ -11221,6 +11226,44 @@ fn c_member_in_scope(
     false
 }
 
+/// C family: whether a body of `n`'s qualified name (any C-family
+/// language, never a prototype or macro) sits in a file of the caller's
+/// directory other than `n`'s own.
+fn c_body_beside(
+    graph: &Graph,
+    n: &cgg_core::graph::CallableNode,
+    caller_file: FileId,
+    by_simple: &HashMap<(String, String), Vec<CallableId>>,
+) -> bool {
+    let dir_of = |f: FileId| graph.files.get(&f).and_then(|r| r.path.parent());
+    let Some(caller_dir) = dir_of(caller_file) else {
+        return false;
+    };
+    cgg_core::language_family(&n.language)
+        .iter()
+        .filter_map(|l| by_simple.get(&((*l).to_string(), n.simple_name.clone())))
+        .flatten()
+        .filter_map(|c| graph.callables.get(c))
+        .any(|o| {
+            o.file != n.file
+                && o.qualified_name == n.qualified_name
+                && !o.signature_hint.trim_end().ends_with(';')
+                && !o.attributes.iter().any(|a| a == "macro")
+                && !c_internal_linkage(o)
+                && dir_of(o.file) == Some(caller_dir)
+        })
+}
+
+/// C family: a `static` free function, visible only in its own
+/// translation unit.
+fn c_internal_linkage(n: &cgg_core::graph::CallableNode) -> bool {
+    n.signature_hint
+        .split('(')
+        .next()
+        .is_some_and(|head| head.split_whitespace().any(|w| w == "static"))
+        && !n.qualified_name.contains("::")
+}
+
 /// C family: whether a file other than `n`'s holds a body or macro of
 /// `n`'s qualified name in any language of the C family (a prototype is
 /// not one). C, C++ and Objective-C link into one symbol namespace, so a
@@ -11246,6 +11289,10 @@ fn c_body_elsewhere(
                         && o.qualified_name == n.qualified_name
                         && (!o.signature_hint.trim_end().ends_with(';')
                             || o.attributes.iter().any(|a| a == "macro"))
+                        // Another language of the family links with this
+                        // one only through external names: its `static`
+                        // functions are its own file's.
+                        && (*lang == n.language || !c_internal_linkage(o))
                 })
             })
     })

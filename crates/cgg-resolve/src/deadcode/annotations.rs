@@ -44,7 +44,10 @@ impl<'a> FrameworkAnnotations<'a> {
         let mut m: Vec<(&str, &str, &str)> = markers
             .iter()
             .filter(|(l, p, _)| {
-                LANGS.contains(&l.as_str()) && !p.is_empty() && !p.contains('*')
+                LANGS.contains(&l.as_str())
+                    && !p.is_empty()
+                    && !p.contains('*')
+                    && !is_platform_namespace(l, p)
             })
             .map(|(l, p, f)| (l.as_str(), p.as_str(), f.as_str()))
             .collect();
@@ -169,13 +172,25 @@ impl<'a> FrameworkAnnotations<'a> {
         {
             return None;
         }
-        facts
+        // Every outside namespace the file opens could hold the
+        // attribute: it is the framework's only when each of them (the
+        // platform's own aside, which INERT and language markers cover)
+        // is under that one framework's prefix.
+        let mut owner = None;
+        for ns in facts
             .imports
             .iter()
             .filter(|i| i.kind == "using" && i.alias.is_empty() && i.visible_at(at))
             .map(|i| i.path.trim().trim_start_matches("global::"))
-            .filter(|ns| !self.in_tree(ns))
-            .find_map(|ns| self.framework_of("csharp", &format!("{ns}.{name}")))
+            .filter(|ns| !self.in_tree(ns) && !is_platform_namespace("csharp", ns))
+        {
+            let f = self.framework_of("csharp", &format!("{ns}.{name}"))?;
+            if owner.is_some_and(|o| o != f) {
+                return None;
+            }
+            owner = Some(f);
+        }
+        owner
     }
 
     fn in_tree(&self, package: &str) -> bool {
@@ -194,6 +209,14 @@ impl<'a> FrameworkAnnotations<'a> {
             .then_some(*f)
         })
     }
+}
+
+/// The platform's own namespaces (the .NET base class library under
+/// `System`), whose attributes are interop and compiler metadata, never
+/// a framework's: a rule detected by them attributes no annotation.
+fn is_platform_namespace(lang: &str, ns: &str) -> bool {
+    let ns = ns.trim_end_matches('.');
+    lang == "csharp" && (ns == "System" || ns.starts_with("System."))
 }
 
 /// The annotation names an attribute as stored holds: `@Tool("x")` is

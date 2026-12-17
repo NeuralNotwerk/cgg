@@ -3639,6 +3639,16 @@ fn an_unrecognised_annotation_of_a_detected_framework_caps_a_finding() {
          \x20 [Local] private static string Mine() => \"\";\n}\n\
          public class LocalAttribute : Attribute {}\n}\n",
     );
+    // Two outside namespaces could each hold `[Route]`, and `System`
+    // (interop's `DllImport`) is the platform's: neither caps.
+    write(
+        d,
+        "Mixed.cs",
+        "using System;\nusing System.Runtime.InteropServices;\nusing ModelContextProtocol.Server;\n\
+         using Other.Lib;\nnamespace App {\npublic class Mixed {\n\
+         \x20 [Route] private static string Routed() => \"\";\n\
+         \x20 [DllImport(\"x\")] private static extern int Native();\n}\n}\n",
+    );
     let found = dead_findings_with_evidence(d);
     let get = |qn: &str| {
         found
@@ -3654,7 +3664,9 @@ fn an_unrecognised_annotation_of_a_detected_framework_caps_a_finding() {
             "{qn}: {found:?}"
         );
     }
-    for qn in ["plain", "old", "marked", "wild", "Old", "Mine"] {
+    for qn in [
+        "plain", "old", "marked", "wild", "Old", "Mine", "Routed", "Native",
+    ] {
         let (_, _, ev) = get(qn);
         assert!(
             !ev.iter().any(|e| e == "unrecognised-framework-annotation"),

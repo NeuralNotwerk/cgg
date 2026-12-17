@@ -6646,6 +6646,38 @@ fn a_far_text_identical_body_of_a_callers_prototype_is_not_high() {
         !run.is_empty() && run.iter().all(|(_, _, c, _)| c != "high"),
         "{run:?}"
     );
+
+    // Header-declared C++ function with one body; a `static` C function
+    // of the same name in another file is its own file's and leaves the
+    // binding certain.
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "lib/util.h",
+        b"void copy_text(const char *s, char *d);
+",
+    );
+    write(
+        d,
+        "lib/util.cpp",
+        b"#include \"util.h\"\nvoid copy_text(const char *s, char *d) { *d = *s; }\n",
+    );
+    write(
+        d,
+        "app/use.cpp",
+        b"#include \"../lib/util.h\"\nvoid run() { char d; copy_text(\"x\", &d); }\n",
+    );
+    write(
+        d,
+        "ext/parse.c",
+        b"static void copy_text(const char *s, char *d) { *d = *s; }\nvoid p(void) { char d; copy_text(\"y\", &d); }\n",
+    );
+    let run = edges_from(d, "run");
+    assert!(
+        run.len() == 1 && run[0].0.starts_with("lib/util.") && run[0].2 == "high",
+        "{run:?}"
+    );
 }
 
 /// A bare C++ call names a class's method only from inside the class or
