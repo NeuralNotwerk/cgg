@@ -1337,10 +1337,6 @@ pub fn resolve(
     // names are lexically scoped: visible only inside their enclosing
     // function, so never a by-name candidate from another file (WS33).
     let nested_fns = nested_function_ids(graph);
-    // A Kotlin `actual` is reached through its `expect` declaration, which
-    // carries the same qualified name: by name, the call is the
-    // declaration's (the platforms' bodies hang off it by dispatch).
-    let kotlin_actuals = crate::dispatch::kotlin_actuals_with_declaration(graph);
     for c in graph.callables.values() {
         let key = (c.language.clone(), c.qualified_name.clone());
         match qn_files.get(&key) {
@@ -1371,7 +1367,7 @@ pub fn resolve(
         // A template's view class (JSP, Razor, HAML) is reached through
         // the class or by dispatch, never by name alone.
         let view_member = cgg_core::is_view_member(&c.language, &c.qualified_name);
-        if !macro_generated && !letfn && !view_member && !kotlin_actuals.contains(&c.id) {
+        if !macro_generated && !letfn && !view_member {
             by_simple
                 .entry((c.language.clone(), c.simple_name.clone()))
                 .or_default()
@@ -2026,7 +2022,6 @@ pub fn resolve(
                 .filter_map(|d| {
                     last_in_file
                         .get(&(f.file, d.qualified_name.as_str()))
-                        .filter(|cid| !kotlin_actuals.contains(cid))
                         .map(|cid| (d.simple_name.as_str(), *cid))
                 })
                 .collect();
@@ -9120,8 +9115,17 @@ fn try_resolve_ref(
         if has_imports && !r.paren_less {
             let is_stdlib = cgg_core::stdlib::stdlib_names(lang)
                 .is_some_and(|s| s.contains(r.name.as_str()));
+            // Kotlin Multiplatform: one `expect` declaration and its
+            // platforms' `actual`s, all of one qualified name, are one
+            // callee, the declaration (the actuals hang off it by
+            // dispatch).
+            let collapsed = by_simple
+                .get(&(lang.to_string(), r.name.clone()))
+                .and_then(|cids| crate::dispatch::kotlin_expect_of(graph, lang, cids));
             if !is_stdlib
-                && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+                && let Some(cids) = collapsed
+                    .as_ref()
+                    .or_else(|| by_simple.get(&(lang.to_string(), r.name.clone())))
                 && !cids.is_empty()
                 && cids.len() <= 3
             {

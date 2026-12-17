@@ -327,6 +327,65 @@ fn declarative_http_clients_are_not_routes_and_abstract_routes_move_to_overrides
     assert!(t.contains("PetsController.getPet"), "{t:?}");
 }
 
+/// A JAX-RS interface's class `@Path` still prefixes the route once the
+/// entry moves to the implementation in another file, so an HTTP client
+/// keeps reaching it.
+#[test]
+fn moved_interface_routes_keep_their_class_prefix() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "api/IEngine.java",
+        "package api;
+import jakarta.ws.rs.*;
+         @Path(\"/engine\")
+public interface IEngine {
+         \x20 @POST @Path(\"/start\") String start();
+}
+",
+    );
+    write(
+        tmp.path(),
+        "impl/Engine.java",
+        "package impl;
+import api.IEngine;
+         public class Engine implements IEngine {
+         \x20 @Override public String start() { return \"\"; }
+}
+",
+    );
+    write(
+        tmp.path(),
+        "web/client.js",
+        "export async function go() { return fetch('/engine/start', { method: 'POST' }); }\n",
+    );
+    let out = cgg()
+        .args(["-t", "json", "--jobs", "1"])
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let name = |id: &serde_json::Value| {
+        doc["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let http: Vec<(String, String)> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["resolver"] == "channel")
+        .map(|e| (name(&e["src"]), name(&e["dst"])))
+        .collect();
+    assert_eq!(
+        http,
+        vec![("go".to_string(), "impl.Engine.start".to_string())],
+        "{http:?}"
+    );
+}
+
 #[test]
 fn compose_enters_previews_not_every_composable() {
     let tmp = TempDir::new().unwrap();

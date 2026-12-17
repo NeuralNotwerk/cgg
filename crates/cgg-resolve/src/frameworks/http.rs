@@ -96,6 +96,17 @@ fn owner_last(qn: &str) -> &str {
     segs.next().unwrap_or("")
 }
 
+/// The class prefix of the declaration an entry was moved from (its
+/// evidence ends "(on `Iface.m`)"), when every class of that name agrees.
+fn declared_prefix<'a>(
+    evidence: &str,
+    class_prefixes: &BTreeMap<&str, BTreeSet<&'a str>>,
+) -> Option<&'a str> {
+    let decl = evidence.strip_suffix("`)")?.rsplit_once("(on `")?.1;
+    let set = class_prefixes.get(owner_last(decl))?;
+    (set.len() == 1).then(|| *set.iter().next().expect("one prefix"))
+}
+
 fn join(prefix: &str, path: &str) -> String {
     let p = prefix.trim_end_matches('/');
     let s = path.trim_start_matches('/');
@@ -132,6 +143,12 @@ fn served_routes(
             }
         }
     }
+    // An entry moved from an interface's abstract declaration onto its
+    // in-tree implementation keeps the interface's class prefix.
+    let mut class_prefixes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for ((_, class), prefix) in &prefixes {
+        class_prefixes.entry(class).or_default().insert(prefix);
+    }
     let channel_rules: BTreeSet<&str> = CHANNEL_SERVERS
         .iter()
         .flat_map(|s| s.rules.iter().copied())
@@ -149,7 +166,11 @@ fn served_routes(
             continue;
         }
         let owner = owner_last(&e.target_name);
-        let prefix = prefixes.get(&(e.file, owner)).copied().unwrap_or("");
+        let prefix = prefixes
+            .get(&(e.file, owner))
+            .copied()
+            .or_else(|| declared_prefix(&e.evidence, &class_prefixes))
+            .unwrap_or("");
         let (verb, path) = match route_parts(&e.route) {
             Some((v, p)) => (v.to_string(), p.to_string()),
             None if !prefix.is_empty() && !routed.contains(&e.target) => {

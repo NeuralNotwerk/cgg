@@ -1554,29 +1554,35 @@ pub(crate) fn kotlin_platform_modifier(sig: &str) -> Option<&'static str> {
     found
 }
 
-/// Kotlin `actual` declarations whose qualified name some other Kotlin
-/// declaration (the `expect` one, or a member of an `expect` class) also
-/// carries: what a call of the name reaches through its declaration.
-pub(crate) fn kotlin_actuals_with_declaration(
+/// Kotlin Multiplatform: when `cids` are one `expect` declaration and
+/// the `actual`s of its qualified name, and nothing else, the
+/// declaration alone.
+pub(crate) fn kotlin_expect_of(
     graph: &Graph,
-) -> std::collections::HashSet<CallableId> {
-    let mut by_qn: HashMap<&str, (Vec<CallableId>, bool)> = HashMap::new();
-    for c in graph.callables.values() {
-        if c.language != "kotlin" || c.synthetic {
-            continue;
-        }
-        let slot = by_qn.entry(c.qualified_name.as_str()).or_default();
-        if kotlin_platform_modifier(&c.signature_hint) == Some("actual") {
-            slot.0.push(c.id);
-        } else {
-            slot.1 = true;
-        }
+    lang: &str,
+    cids: &[CallableId],
+) -> Option<Vec<CallableId>> {
+    if lang != "kotlin" || cids.len() < 2 {
+        return None;
     }
-    by_qn
-        .into_values()
-        .filter(|(_, declared)| *declared)
-        .flat_map(|(actuals, _)| actuals)
-        .collect()
+    let nodes: Vec<_> = cids.iter().filter_map(|c| graph.callables.get(c)).collect();
+    if nodes.len() != cids.len()
+        || nodes
+            .iter()
+            .any(|n| n.qualified_name != nodes[0].qualified_name)
+    {
+        return None;
+    }
+    let decls: Vec<CallableId> = nodes
+        .iter()
+        .filter(|n| kotlin_platform_modifier(&n.signature_hint) == Some("expect"))
+        .map(|n| n.id)
+        .collect();
+    let actuals = nodes
+        .iter()
+        .filter(|n| kotlin_platform_modifier(&n.signature_hint) == Some("actual"))
+        .count();
+    (decls.len() == 1 && actuals + 1 == nodes.len()).then_some(decls)
 }
 
 /// Kotlin Multiplatform: each `expect` declaration (or member of an
@@ -1635,7 +1641,32 @@ pub fn kotlin_expect_actual(graph: &Graph) -> Vec<CallEdge> {
 
 #[cfg(test)]
 mod expect_actual_tests {
-    use super::kotlin_platform_modifier;
+    use super::{kotlin_expect_of, kotlin_platform_modifier};
+    use crate::deadcode::testutil::{graph_with, node};
+    use cgg_core::ids::CallableId;
+
+    #[test]
+    fn an_expect_and_its_actuals_are_one_callee() {
+        let mut e = node(0, "a.core", "core", "kotlin");
+        e.signature_hint = "expect fun core(x: Int)".into();
+        let mut a1 = node(1, "a.core", "core", "kotlin");
+        a1.signature_hint = "actual fun core(x: Int)".into();
+        let mut a2 = node(2, "a.core", "core", "kotlin");
+        a2.signature_hint = "actual fun core(x: Int)".into();
+        let mut other = node(3, "b.core", "core", "kotlin");
+        other.signature_hint = "fun core(x: Int)".into();
+        let g = graph_with(vec![e, a1, a2, other]);
+        let ids = |v: &[u32]| v.iter().map(|i| CallableId::new(*i)).collect::<Vec<_>>();
+        assert_eq!(
+            kotlin_expect_of(&g, "kotlin", &ids(&[0, 1, 2])),
+            Some(ids(&[0]))
+        );
+        // Another function of the name: no collapse.
+        assert_eq!(kotlin_expect_of(&g, "kotlin", &ids(&[0, 1, 3])), None);
+        // Actuals with no declaration among the candidates: no collapse.
+        assert_eq!(kotlin_expect_of(&g, "kotlin", &ids(&[1, 2])), None);
+        assert_eq!(kotlin_expect_of(&g, "java", &ids(&[0, 1, 2])), None);
+    }
 
     #[test]
     fn platform_modifiers_are_read_from_the_head() {
