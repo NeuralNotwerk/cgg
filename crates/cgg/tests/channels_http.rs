@@ -400,3 +400,44 @@ def test_other(client):
     assert!(has(&e, "test_stub", "models_get"), "{e:?}");
     assert!(!has(&e, "test_other", "models_get"), "{e:?}");
 }
+
+/// A class-based view's `get` and `post` are both entered by one
+/// registration (`path('login/', LoginView.as_view())`); a `GET`
+/// reaches `get` alone, a `POST` `post` alone.
+#[test]
+fn a_class_based_views_verb_methods_serve_their_own_method() {
+    let views = r#"from django.views import View
+
+class LoginView(View):
+    def get(self, request):
+        return None
+
+    def post(self, request):
+        return None
+"#;
+    let urls = r#"from django.urls import path
+from . import views
+
+urlpatterns = [
+    path('login/', views.LoginView.as_view(), name='login'),
+]
+"#;
+    let client = r#"import requests
+
+def show_login():
+    return requests.get('http://localhost/login/')
+
+def do_login():
+    return requests.post('http://localhost/login/', data={})
+"#;
+    let e = http_edges(&[
+        ("app/views.py", views),
+        ("app/urls.py", urls),
+        ("app/__init__.py", ""),
+        ("client.py", client),
+    ]);
+    assert!(has(&e, "show_login", "LoginView.get"), "{e:?}");
+    assert!(!has(&e, "show_login", "LoginView.post"), "{e:?}");
+    assert!(has(&e, "do_login", "LoginView.post"), "{e:?}");
+    assert!(!has(&e, "do_login", "LoginView.get"), "{e:?}");
+}
