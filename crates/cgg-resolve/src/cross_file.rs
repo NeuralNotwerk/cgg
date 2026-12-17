@@ -857,6 +857,133 @@ fn resolve_via_bases(
     None
 }
 
+/// The class declarations of the languages whose plugins record no
+/// `ClassDecl` but a `class-bases` view ref per class
+/// (`cgg_lang::plugins::CLASS_BASES_KIND`): `(language, simple class
+/// name)` to the bases its declarations name (last segment, type
+/// arguments dropped; `None` for a computed base such as a mixin call).
+#[derive(Default)]
+pub(crate) struct SuperChains {
+    classes: HashMap<(String, String), Vec<Option<String>>>,
+}
+
+/// What [`SuperChains::walk`] found for `super.m()`.
+pub(crate) enum SuperWalk {
+    /// The nearest level of the chain declaring `m`.
+    Found(Vec<CallableId>),
+    /// Every class of the chain is recorded or outside the tree, none
+    /// declares `m`, and the chain ends in plain base names: `m` is
+    /// outside the tree.
+    LeavesTree,
+    /// The calling class is not recorded, or the chain passes a computed
+    /// base: the earlier readings stand.
+    Unknown,
+}
+
+impl SuperChains {
+    pub(crate) fn build(facts: &[FileFacts]) -> Self {
+        let mut out = SuperChains::default();
+        for f in facts {
+            if !matches!(
+                f.language.as_str(),
+                "javascript" | "typescript" | "dart" | "swift" | "objc"
+            ) {
+                continue;
+            }
+            for v in &f.view_refs {
+                if v.kind != cgg_lang::plugins::CLASS_BASES_KIND {
+                    continue;
+                }
+                let slot = out
+                    .classes
+                    .entry((f.language.clone(), v.name.clone()))
+                    .or_default();
+                for b in v.detail.lines() {
+                    let b = b.trim();
+                    if b.is_empty() {
+                        continue;
+                    }
+                    let read = if b.contains('(') {
+                        None
+                    } else {
+                        let b = b.split('<').next().unwrap_or(b).trim();
+                        Some(b.rsplit('.').next().unwrap_or(b).trim().to_string())
+                    };
+                    if !slot.contains(&read) {
+                        slot.push(read);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `super.<method>()` from a member of `own`: the chain's nearest
+    /// declaring level, breadth first, depth 8, through the recorded
+    /// declarations and the bases methods carry.
+    pub(crate) fn walk(
+        &self,
+        lang: &str,
+        own: &str,
+        method: &str,
+        by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+        bases_by_owner: &HashMap<(String, String), Vec<String>>,
+    ) -> SuperWalk {
+        let own = own.rsplit(['.', ':']).next().unwrap_or(own);
+        let key = |t: &str| (lang.to_string(), t.to_string());
+        if !self.classes.contains_key(&key(own)) {
+            return SuperWalk::Unknown;
+        }
+        let mut seen: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        let mut frontier: Vec<String> = vec![own.to_string()];
+        for _ in 0..8 {
+            let mut found: Vec<CallableId> = Vec::new();
+            let mut next: Vec<String> = Vec::new();
+            for t in std::mem::take(&mut frontier) {
+                if !seen.insert(t.clone()) {
+                    continue;
+                }
+                if t != own
+                    && let Some(cids) = by_owner_method.get(&(
+                        lang.to_string(),
+                        t.clone(),
+                        method.to_string(),
+                    ))
+                    && !cids.is_empty()
+                {
+                    for c in cids {
+                        if !found.contains(c) {
+                            found.push(*c);
+                        }
+                    }
+                    continue;
+                }
+                for b in self.classes.get(&key(&t)).into_iter().flatten() {
+                    match b {
+                        Some(b) => next.push(b.clone()),
+                        None => return SuperWalk::Unknown,
+                    }
+                }
+                for b in bases_by_owner.get(&key(&t)).into_iter().flatten() {
+                    if b.contains('(') {
+                        return SuperWalk::Unknown;
+                    }
+                    next.push(b.clone());
+                }
+            }
+            if !found.is_empty() {
+                return SuperWalk::Found(found);
+            }
+            if next.is_empty() {
+                return SuperWalk::LeavesTree;
+            }
+            frontier = next;
+        }
+        SuperWalk::Unknown
+    }
+}
+
 /// [`resolve_via_bases`], keeping every declaring base of the nearest
 /// level rather than the first: QL's unqualified `super.m()` names no
 /// base, so two bases declaring `m` are both candidates. In base order.
@@ -1667,6 +1794,7 @@ pub fn resolve(
     }
     // The bases a method's own record names when they are not its
     // class's: a Java anonymous class body. `super.m()` there names them.
+    let super_chains = SuperChains::build(facts);
     let mut own_bases: HashMap<CallableId, Vec<String>> = HashMap::new();
     let by_span: HashMap<(FileId, u32), CallableId> = if exact_classes.is_empty() {
         HashMap::new()
@@ -3478,6 +3606,7 @@ pub fn resolve(
                     &workspace_owner_names,
                     &class_record_langs,
                     &own_bases,
+                    &super_chains,
                     &kotlin_extensions,
                     &modix,
                     &file_mods,
@@ -3751,6 +3880,7 @@ pub fn resolve(
                                     &workspace_owner_names,
                                     &class_record_langs,
                                     &own_bases,
+                                    &super_chains,
                                     &kotlin_extensions,
                                     &modix,
                                     &file_mods,
@@ -8580,6 +8710,9 @@ fn try_resolve_ref(
     class_record_langs: &std::collections::BTreeSet<String>,
     // A Java anonymous class method's bases, which are not its owner's.
     own_bases: &HashMap<CallableId, Vec<String>>,
+    // Every class of the languages recording no `ClassDecl` (see
+    // `SuperChains`).
+    super_chains: &SuperChains,
     kotlin_extensions: &KotlinExtensions,
     // Module-scoped resolution (FINDINGS A4/A5): the run's import→file
     // index and the calling file's module bindings.
@@ -8835,6 +8968,48 @@ fn try_resolve_ref(
             // root type (`Object`, `object`): nothing in the tree.
             Some(_) if class_record_langs.contains(lang) => return None,
             _ => {}
+        }
+        // JS/TS, Dart, Swift, Objective-C: the chain read off the class
+        // declarations themselves, empty classes included. A chain that
+        // reaches no `m` and leaves the tree only through plain base
+        // names is a call into a base outside the tree
+        // (`super.componentDidMount()`, `super.dispose()`,
+        // `[super setUp]`), refused as `super-base-out-of-graph`.
+        // Not in a minified bundle, whose one-letter class names the
+        // bundler reuses for unrelated classes.
+        let walked = if cert.minified_caller() {
+            SuperWalk::Unknown
+        } else {
+            super_chains.walk(lang, own, &r.name, by_owner_method, bases_by_owner)
+        };
+        match walked {
+            SuperWalk::Found(cids) => {
+                // Same-named bases in several files (copies, minified
+                // bundles naming every class `E`): the caller's own file's,
+                // else the nearest copies; over the cap, refused.
+                let own_file: Vec<CallableId> = cids
+                    .iter()
+                    .copied()
+                    .filter(|c| {
+                        graph
+                            .callables
+                            .get(c)
+                            .is_some_and(|n| n.file == caller_file)
+                    })
+                    .collect();
+                let cids = if !own_file.is_empty() {
+                    own_file
+                } else {
+                    nearest_class_copies(graph, &cids, caller_file).unwrap_or(cids)
+                };
+                if cids.len() > fanout_cap && !one_method(graph, &cids, fanout_cap) {
+                    *capped = cids.len() as u32;
+                    return None;
+                }
+                return Some(cids);
+            }
+            SuperWalk::LeavesTree => return None,
+            SuperWalk::Unknown => {}
         }
     }
     // A base constructor (`super(…)`), Ruby's bare `super` and a C++

@@ -12293,3 +12293,578 @@ fn rust_pattern_binding_types_only_its_own_scope() {
         "high"
     );
 }
+
+/// Objective-C parameters and locals shadow a same-named C function: a
+/// function-pointer parameter, a method's block parameter, a block
+/// literal's parameter and a function-pointer local. A call through one is
+/// `shadowed-by-local`, never a (wrong, `high`) edge to the function; a
+/// method that binds no such name still reaches it.
+#[test]
+fn objc_parameters_and_locals_shadow_functions() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.m",
+        br#"#import <Foundation/Foundation.h>
+void cb(void) { }
+void y(int v) { }
+void run(void (*cb)(void)) { cb(); }
+void shadow_local(void) { void (*cb)(void) = 0; cb(); }
+void blocks(void) { void (^k)(int) = ^(int y) { y(1); }; k(2); }
+@interface Foo : NSObject
+@end
+@implementation Foo
+- (void)go:(void (^)(void))cb { cb(); }
+- (void)plain { cb(); }
+@end
+"#,
+    );
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let edges: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect();
+    for (caller, callee) in [
+        ("run", "cb"),
+        ("shadow_local", "cb"),
+        ("blocks", "y"),
+        ("Foo::go", "cb"),
+    ] {
+        assert!(
+            !edges.iter().any(|(s, d)| s == caller && d == callee),
+            "{caller} -> {callee}: {edges:?}"
+        );
+    }
+    assert!(
+        edges.iter().any(|(s, d)| s == "Foo::plain" && d == "cb"),
+        "{edges:?}"
+    );
+    let shadowed: Vec<String> = g["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|u| u["reason"]["stage"] == "shadowed-by-local")
+        .map(|u| qn(&u["src"]))
+        .collect();
+    for caller in ["run", "shadow_local", "blocks", "Foo::go"] {
+        assert!(
+            shadowed.iter().any(|s| s == caller),
+            "{caller}: {shadowed:?}"
+        );
+    }
+}
+
+/// C# 14 extension blocks: a member is an extension method of the block's
+/// receiver, so a call through a receiver of that type binds it (step 4d),
+/// a static member is reached through the type, and the receiver
+/// parameter types calls in the member's body. Nothing is a constructor
+/// named `extension`, and a same-named method of another class is not the
+/// callee.
+#[test]
+fn csharp_extension_block_members_are_extension_methods() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Ext.cs",
+        br#"namespace N {
+public static class Ext {
+    extension(Widget w) {
+        public void Grow() { w.Resize(2); }
+    }
+    extension(Widget) {
+        public static Widget Make() { return null; }
+    }
+}
+public class Widget { public void Resize(int n) { } }
+public class Other { public void Resize(int n) { } public void Grow() { } }
+public class User {
+    public void Use(Widget w) { w.Grow(); var m = Widget.Make(); }
+}
+}
+"#,
+    );
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(
+        !g["callables"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|c| c["qualified_name"].as_str().unwrap().ends_with("extension")),
+        "{}",
+        g["callables"]
+    );
+    let edges: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (qn(&e["src"]), qn(&e["dst"])))
+        .collect();
+    for (s, d) in [
+        ("N.User.Use", "N.Ext.Grow"),
+        ("N.User.Use", "N.Ext.Make"),
+        ("N.Ext.Grow", "N.Widget.Resize"),
+    ] {
+        assert!(
+            edges.iter().any(|(a, b)| a == s && b == d),
+            "{s} -> {d}: {edges:?}"
+        );
+    }
+    for (s, d) in [
+        ("N.User.Use", "N.Other.Grow"),
+        ("N.Ext.Grow", "N.Other.Resize"),
+    ] {
+        assert!(
+            !edges.iter().any(|(a, b)| a == s && b == d),
+            "{s} -> {d}: {edges:?}"
+        );
+    }
+}
+
+/// `(caller, callee, confidence)` for every edge cgg draws over `files`.
+fn owners_edges(files: &[(&str, &str)]) -> Vec<(String, String, String)> {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in files {
+        write(tmp.path(), name, body.as_bytes());
+    }
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+fn has_edge(edges: &[(String, String, String)], s: &str, d: &str) -> bool {
+    edges.iter().any(|(a, b, _)| a == s && b == d)
+}
+
+// `super.m()` whose class chain leaves the tree through a plain base name
+// is a call into that base, never a same-named member of an unrelated
+// class; a chain through an empty in-tree class still reaches its base.
+#[test]
+fn super_into_an_out_of_tree_base_binds_nothing_per_language() {
+    type Case<'a> = (&'a str, &'a str, [(&'a str, &'a str); 3], &'a str);
+    let cases: &[Case] = &[
+        (
+            "a.ts",
+            "import { Component } from 'react';
+class Unrelated { componentDidMount() {} hello() {} }
+export class Mine extends Component {
+  componentDidMount() { super.componentDidMount(); }
+}
+class Base { hello() {} }
+class Mid extends Base {}
+class Kid extends Mid { hello() { super.hello(); } }
+",
+            [
+                ("Mine.componentDidMount", "Unrelated.componentDidMount"),
+                ("Kid.hello", "Base.hello"),
+                ("Kid.hello", "Unrelated.hello"),
+            ],
+            "ts",
+        ),
+        (
+            "b.js",
+            "const { EventEmitter } = require('events');
+class Unrelated { emit() {} hello() {} }
+class Mine extends EventEmitter { emit(x) { super.emit(x); } }
+class Base { hello() {} }
+class Mid extends Base {}
+class Kid extends Mid { hello() { super.hello(); } }
+",
+            [
+                ("Mine.emit", "Unrelated.emit"),
+                ("Kid.hello", "Base.hello"),
+                ("Kid.hello", "Unrelated.hello"),
+            ],
+            "js",
+        ),
+        (
+            "a.dart",
+            "import 'package:flutter/widgets.dart';
+class Unrelated { void dispose() {} void hello() {} }
+class MyState extends State<MyWidget> {
+  @override
+  void dispose() { super.dispose(); }
+}
+class Base { void hello() {} }
+class Mid extends Base {}
+class Kid extends Mid { void hello() { super.hello(); } }
+",
+            [
+                ("MyState::dispose", "Unrelated::dispose"),
+                ("Kid::hello", "Base::hello"),
+                ("Kid::hello", "Unrelated::hello"),
+            ],
+            "dart",
+        ),
+        (
+            "a.swift",
+            "import UIKit
+class Unrelated { func viewDidLoad() {} func hello() {} }
+class MyVC: UIViewController {
+    override func viewDidLoad() { super.viewDidLoad() }
+}
+class Base { func hello() {} }
+class Mid: Base {}
+class Kid: Mid { override func hello() { super.hello() } }
+",
+            [
+                ("MyVC.viewDidLoad", "Unrelated.viewDidLoad"),
+                ("Kid.hello", "Base.hello"),
+                ("Kid.hello", "Unrelated.hello"),
+            ],
+            "swift",
+        ),
+        (
+            "a.m",
+            "#import <XCTest/XCTest.h>
+@interface Unrelated : NSObject
+@end
+@implementation Unrelated
+- (void)setUp {}
+- (void)hello {}
+@end
+@interface MyTests : XCTestCase
+@end
+@implementation MyTests
+- (void)setUp { [super setUp]; }
+@end
+@interface Base : NSObject
+@end
+@implementation Base
+- (void)hello {}
+@end
+@interface Mid : Base
+@end
+@interface Kid : Mid
+@end
+@implementation Kid
+- (void)hello { [super hello]; }
+@end
+",
+            [
+                ("MyTests::setUp", "Unrelated::setUp"),
+                ("Kid::hello", "Base::hello"),
+                ("Kid::hello", "Unrelated::hello"),
+            ],
+            "objc",
+        ),
+    ];
+    for (file, src, [(s0, d0), (s1, d1), (s2, d2)], lang) in cases {
+        let edges = owners_edges(&[(file, src)]);
+        assert!(!has_edge(&edges, s0, d0), "{lang}: {s0} -> {d0}: {edges:?}");
+        assert!(has_edge(&edges, s1, d1), "{lang}: {s1} -> {d1}: {edges:?}");
+        assert!(!has_edge(&edges, s2, d2), "{lang}: {s2} -> {d2}: {edges:?}");
+    }
+}
+
+// `new Box<>()` and `new Box<String>()` construct `Box`.
+#[test]
+fn java_generic_construction_reaches_the_constructor() {
+    let edges = owners_edges(&[(
+        "A.java",
+        "package p;
+class Box<T> { Box() {} void put(T t) {} }
+class Use {
+    void a() { Box<String> b = new Box<>(); b.put(\"x\"); }
+    void c() { var b = new Box<String>(); b.put(\"x\"); }
+}
+",
+    )]);
+    for (s, d) in [
+        ("p.Use.a", "p.Box.Box"),
+        ("p.Use.c", "p.Box.Box"),
+        ("p.Use.a", "p.Box.put"),
+        ("p.Use.c", "p.Box.put"),
+    ] {
+        assert!(has_edge(&edges, s, d), "{s} -> {d}: {edges:?}");
+    }
+}
+
+// A field (C#: or property) of the calling class types `this.<name>` —
+// and in C# a bare name no local binds — whatever a same-named local of
+// another method holds.
+#[test]
+fn java_and_csharp_this_fields_type_their_receivers() {
+    let edges = owners_edges(&[(
+        "A.java",
+        "package p;
+class Zq { void m() {} }
+class Other { void m() {} }
+class A {
+    private Zq zq;
+    void b() { this.zq.m(); }
+    void c() { Other zq = new Other(); this.zq.m(); }
+}
+",
+    )]);
+    assert!(has_edge(&edges, "p.A.b", "p.Zq.m"), "{edges:?}");
+    assert!(has_edge(&edges, "p.A.c", "p.Zq.m"), "{edges:?}");
+    assert!(!has_edge(&edges, "p.A.b", "p.Other.m"), "{edges:?}");
+    assert!(!has_edge(&edges, "p.A.c", "p.Other.m"), "{edges:?}");
+
+    let edges = owners_edges(&[(
+        "A.cs",
+        "namespace P {
+class Zq { public void M() {} }
+class Other { public void M() {} }
+class A {
+    private Zq zq;
+    public Zq Prop { get; set; }
+    void Fa() { zq.M(); }
+    void Fb() { this.zq.M(); }
+    void Fc() { Prop.M(); }
+    void Fd() { this.Prop.M(); }
+    void Fe() { var zq = new Other(); this.zq.M(); }
+    void Ff() { var zq = new Other(); zq.M(); }
+}
+}
+",
+    )]);
+    for f in ["Fa", "Fb", "Fc", "Fd", "Fe"] {
+        let s = format!("P.A.{f}");
+        assert!(has_edge(&edges, &s, "P.Zq.M"), "{s}: {edges:?}");
+        assert!(!has_edge(&edges, &s, "P.Other.M"), "{s}: {edges:?}");
+    }
+    // A local of the name hides the field.
+    assert!(has_edge(&edges, "P.A.Ff", "P.Other.M"), "{edges:?}");
+    assert!(!has_edge(&edges, "P.A.Ff", "P.Zq.M"), "{edges:?}");
+}
+
+// A field initializer's calls, a lambda's included, belong to the class's
+// `<clinit>` / `<instance-init>` rather than to no caller.
+#[test]
+fn field_initializer_calls_belong_to_the_class_initializer() {
+    let edges = owners_edges(&[(
+        "A.java",
+        "package p;
+import java.util.function.BiConsumer;
+class Reg { static Reg register(String n, BiConsumer<Obj, Integer> f) { return null; } }
+class Obj { Obj() {} void setDebug(int x) {} }
+class Holder {
+    static final Reg R = Reg.register(\"x\", (o, x) -> o.setDebug(x));
+    final Obj o = new Obj();
+    static final int N = 3;
+    void plain() { }
+}
+",
+    )]);
+    assert!(
+        has_edge(&edges, "p.Holder.<clinit>", "p.Reg.register"),
+        "{edges:?}"
+    );
+    assert!(
+        has_edge(&edges, "p.Holder.<clinit>", "p.Obj.setDebug"),
+        "{edges:?}"
+    );
+    assert!(
+        has_edge(&edges, "p.Holder.<instance-init>", "p.Obj.Obj"),
+        "{edges:?}"
+    );
+
+    let edges = owners_edges(&[(
+        "A.cs",
+        "using System;
+namespace P {
+class Reg { public static Reg Register(string n, Action<Obj, int> f) { return null; } }
+class Obj { public Obj() {} public void SetDebug(int x) {} }
+class Holder {
+    static readonly Reg R = Reg.Register(\"x\", (o, x) => o.SetDebug(x));
+    public Obj O { get; } = new Obj();
+    const int N = 3;
+    int Plain => 3;
+}
+}
+",
+    )]);
+    assert!(
+        has_edge(&edges, "P.Holder.<clinit>", "P.Reg.Register"),
+        "{edges:?}"
+    );
+    assert!(
+        has_edge(&edges, "P.Holder.<clinit>", "P.Obj.SetDebug"),
+        "{edges:?}"
+    );
+    assert!(
+        has_edge(&edges, "P.Holder.<instance-init>", "P.Obj.Obj"),
+        "{edges:?}"
+    );
+}
+
+/// Every qualified name of the callables in the `-t json` graph of
+/// `files`, with repeats.
+fn owners_callable_names(files: &[(&str, &str)]) -> Vec<String> {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in files {
+        write(tmp.path(), name, body.as_bytes());
+    }
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| c["qualified_name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_type_has_one_class_initializer_of_each_kind() {
+    let java = "package p;
+class Reg { static Reg r(String n) { return null; } Reg() {} }
+class Holder {
+    static final Reg A = Reg.r(\"a\");
+    final Reg x = new Reg();
+    static { Reg.r(\"block\"); }
+    void plain() { Reg.r(\"m\"); }
+    static final Reg B = Reg.r(\"b\");
+    final Reg y = new Reg();
+    { Reg.r(\"inst\"); }
+    static final Reg C = Reg.r(\"c\");
+}
+";
+    let names = owners_callable_names(&[("A.java", java)]);
+    let count = |q: &str| names.iter().filter(|n| *n == q).count();
+    // Static and instance initializers interleave here. One span per
+    // kind would cross the other's, and a site in the overlap would fall
+    // to the smaller span, the wrong kind. So each kind merges in runs
+    // between the other kind's members: `<clinit>` A | block, B | C, and
+    // `<instance-init>` x | y, {…}. The grouped type below (the usual
+    // layout) merges whole.
+    assert_eq!(count("p.Holder.<clinit>"), 3, "{names:?}");
+    assert_eq!(count("p.Holder.<instance-init>"), 2, "{names:?}");
+    let java_grouped = "package p;
+class Reg { static Reg r(String n) { return null; } Reg() {} }
+class Holder {
+    static final Reg A = Reg.r(\"a\");
+    static { Reg.r(\"block\"); }
+    static final Reg B = Reg.r(\"b\");
+    void plain() { Reg.r(\"m\"); }
+    static final Reg C = Reg.r(\"c\");
+    final Reg x = new Reg();
+    final Reg y = new Reg();
+    { Reg.r(\"inst\"); }
+    final Reg z = new Reg();
+}
+";
+    let names = owners_callable_names(&[("A.java", java_grouped)]);
+    let count = |q: &str| names.iter().filter(|n| *n == q).count();
+    assert_eq!(count("p.Holder.<clinit>"), 1, "{names:?}");
+    assert_eq!(count("p.Holder.<instance-init>"), 1, "{names:?}");
+    let edges = owners_edges(&[("A.java", java_grouped)]);
+    assert!(
+        has_edge(&edges, "p.Holder.<clinit>", "p.Reg.r"),
+        "{edges:?}"
+    );
+    assert!(
+        has_edge(&edges, "p.Holder.<instance-init>", "p.Reg.Reg"),
+        "{edges:?}"
+    );
+    // The method between initializers keeps its own call.
+    assert!(has_edge(&edges, "p.Holder.plain", "p.Reg.r"), "{edges:?}");
+
+    let cs = "namespace P {
+class Reg { public static Reg R(string n) { return null; } public Reg() {} }
+class Holder {
+    static readonly Reg A = Reg.R(\"a\");
+    static readonly Reg B = Reg.R(\"b\");
+    void Plain() { Reg.R(\"m\"); }
+    static readonly Reg C = Reg.R(\"c\");
+    readonly Reg x = new Reg();
+    public Reg Y { get; } = new Reg();
+    readonly Reg z = new Reg();
+}
+}
+";
+    let names = owners_callable_names(&[("A.cs", cs)]);
+    let count = |q: &str| names.iter().filter(|n| *n == q).count();
+    assert_eq!(count("P.Holder.<clinit>"), 1, "{names:?}");
+    assert_eq!(count("P.Holder.<instance-init>"), 1, "{names:?}");
+    let edges = owners_edges(&[("A.cs", cs)]);
+    assert!(
+        has_edge(&edges, "P.Holder.<clinit>", "P.Reg.R"),
+        "{edges:?}"
+    );
+    assert!(
+        has_edge(&edges, "P.Holder.<instance-init>", "P.Reg.Reg"),
+        "{edges:?}"
+    );
+    assert!(has_edge(&edges, "P.Holder.Plain", "P.Reg.R"), "{edges:?}");
+
+    // Negative: an expression-bodied property between two initializers is
+    // no callable, so the span may not cover it and the two stay apart
+    // rather than claim its call.
+    let cs_split = "namespace P {
+class Reg { public static Reg R(string n) { return null; } public static int K() { return 1; } }
+class Holder {
+    static readonly Reg A = Reg.R(\"a\");
+    int Q => Reg.K();
+    static readonly Reg B = Reg.R(\"b\");
+}
+}
+";
+    let edges = owners_edges(&[("A.cs", cs_split)]);
+    assert!(
+        !has_edge(&edges, "P.Holder.<clinit>", "P.Reg.K"),
+        "{edges:?}"
+    );
+}

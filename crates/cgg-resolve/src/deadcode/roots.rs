@@ -174,7 +174,17 @@ const LIFECYCLE: &[(&str, &[&str])] = &[
     ),
     (
         "csharp",
-        &["Main", "Dispose", "ToString", "Equals", "GetHashCode"],
+        &[
+            "Main",
+            "Dispose",
+            "ToString",
+            "Equals",
+            "GetHashCode",
+            // Field and auto-property initializers (`cgg_lang`'s C#
+            // plugin), run on first use or with every constructor.
+            "<clinit>",
+            "<instance-init>",
+        ],
     ),
     (
         "swift",

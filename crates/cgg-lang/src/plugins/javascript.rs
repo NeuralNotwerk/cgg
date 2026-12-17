@@ -445,6 +445,8 @@ impl<'a> JsWalker<'a> {
                 self.bases.push(super::attrs::base_types(node, self.source));
                 if !name.is_empty() {
                     self.record_open_base(node, &name);
+                    let bases = self.bases.last().cloned().unwrap_or_default();
+                    super::record_class_bases(self.facts, node, &name, &bases);
                     self.scope.push(name);
                     let first_def = self.facts.definitions.len();
                     self.walk_children(node);

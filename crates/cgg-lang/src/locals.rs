@@ -717,8 +717,8 @@ fn pattern_names(node: Node<'_>, source: &[u8], out: &mut Vec<String>) {
 }
 
 pub fn collect(lang: &str, tree: &Tree, source: &[u8]) -> Vec<LocalBinding> {
-    if lang == "c" || lang == "cpp" {
-        return collect_c(tree, source, lang == "cpp");
+    if lang == "c" || lang == "cpp" || lang == "objc" {
+        return collect_c(tree, source, lang == "cpp", lang == "objc");
     }
     if lang == "groovy" {
         return collect_groovy(tree, source);
@@ -825,6 +825,12 @@ enum CRole {
     ForRange,
     /// C++ `catch (const E& e)`: a block whose parameter binds over it.
     Catch,
+    /// Objective-C `@catch (NSException *e)`: the same, its declarator
+    /// read from the clause itself.
+    ObjcCatch,
+    /// Objective-C `for (id x in xs)`: a block whose variable binds after
+    /// the collection.
+    ForIn,
 }
 
 /// C (WS27): a function's parameters (a K&R identifier when a K&R
@@ -840,11 +846,24 @@ enum CRole {
 /// C's declarators do not fit the table-driven walk (a
 /// `function_declarator` holds a variable only around a parenthesized
 /// declarator), so this is its own single cursor walk, by kind id.
-fn collect_c(tree: &Tree, src: &[u8], cpp: bool) -> Vec<LocalBinding> {
+///
+/// Objective-C (`objc`) shares it: its C functions and declarations parse
+/// as C's, and a method (`- (void)go:(void (^)(void))cb`) binds its
+/// parameters over its definition as a function does, a block literal
+/// (`^(int y) { … }`) its parameters over the block, `for (id x in xs)`
+/// its variable after the collection, and `@catch (E *e)` its variable
+/// over the clause. A block-pointer variable (`void (^blk)(int) = …`) is
+/// a variable as a function pointer is.
+fn collect_c(tree: &Tree, src: &[u8], cpp: bool, objc: bool) -> Vec<LocalBinding> {
     let lang = tree.language();
     let roles: Vec<CRole> = (0..lang.node_kind_count())
         .map(|id| match lang.node_kind_for_id(id as u16).unwrap_or("") {
             "function_definition" | "lambda_expression" => CRole::Function,
+            "method_definition" | "block_literal" if objc => CRole::Function,
+            // `for (id x in xs)`: no `initializer` field, the variable a
+            // direct child.
+            "for_statement" if objc => CRole::ForIn,
+            "catch_clause" if objc => CRole::ObjcCatch,
             "declaration" | "condition_declaration" => CRole::Declaration,
             "compound_statement" | "for_statement" | "if_statement"
             | "switch_statement" | "while_statement" => CRole::Block,
@@ -918,6 +937,57 @@ impl CWalk<'_> {
                     }
                 }
             }
+            CRole::ForIn if self.in_function > 0 => {
+                let end = node.end_byte() as u32;
+                self.blocks.push(end);
+                // `for (T x in xs)`: the variable is the declarator before
+                // `in`, in scope after the collection. A C `for (;;)` has
+                // no `in` and binds through its `initializer` declaration.
+                let mut c = node.walk();
+                let kids: Vec<Node<'_>> = node.children(&mut c).collect();
+                if let Some(at) = kids.iter().position(|k| k.kind() == "in") {
+                    let from =
+                        kids.get(at + 1).map_or(node.start_byte(), |n| n.end_byte())
+                            as u32;
+                    if let Some(name) = kids[..at]
+                        .iter()
+                        .rev()
+                        .find(|k| k.is_named())
+                        .and_then(|d| c_variable(*d))
+                    {
+                        self.push(name, from, end, node.start_byte() as u32, false);
+                    }
+                }
+            }
+            CRole::ObjcCatch if self.in_function > 0 => {
+                let end = node.end_byte() as u32;
+                self.blocks.push(end);
+                // `@catch (NSException *e)`: the declarator inside the
+                // clause's `type_name`.
+                let mut c = node.walk();
+                let ty = node
+                    .named_children(&mut c)
+                    .find(|n| n.kind() == "type_name");
+                if let Some(ty) = ty {
+                    let mut tc = ty.walk();
+                    let name = ty
+                        .named_children(&mut tc)
+                        .filter(|n| {
+                            n.kind().ends_with("declarator") || n.kind() == "identifier"
+                        })
+                        .last()
+                        .and_then(c_variable);
+                    if let Some(name) = name {
+                        self.push(
+                            name,
+                            ty.start_byte() as u32,
+                            end,
+                            ty.start_byte() as u32,
+                            false,
+                        );
+                    }
+                }
+            }
             CRole::Catch if self.in_function > 0 => {
                 let end = node.end_byte() as u32;
                 self.blocks.push(end);
@@ -951,7 +1021,13 @@ impl CWalk<'_> {
         }
         match role {
             CRole::Function => self.in_function -= 1,
-            CRole::Block | CRole::ForRange | CRole::Catch if self.in_function > 0 => {
+            CRole::Block
+            | CRole::ForRange
+            | CRole::Catch
+            | CRole::ForIn
+            | CRole::ObjcCatch
+                if self.in_function > 0 =>
+            {
                 self.blocks.pop();
             }
             _ => {}
@@ -977,8 +1053,40 @@ impl CWalk<'_> {
     /// in `int *f(int x)`), each `parameter_declaration`'s variable or a
     /// K&R identifier.
     fn parameters(&mut self, def: Node<'_>) {
+        // An Objective-C method: each `method_parameter`'s name, the last
+        // identifier written in it (`:(int)size`), over the definition.
+        if def.kind() == "method_definition" {
+            let (start, end) = (def.start_byte() as u32, def.end_byte() as u32);
+            let mut c = def.walk();
+            for p in def
+                .named_children(&mut c)
+                .filter(|n| n.kind() == "method_parameter")
+            {
+                let name = p
+                    .child_by_field_name("declarator")
+                    .and_then(c_variable)
+                    .or_else(|| {
+                        let mut pc = p.walk();
+                        p.named_children(&mut pc)
+                            .filter(|n| n.kind() == "identifier")
+                            .last()
+                    });
+                if let Some(name) = name {
+                    self.push(name, start, end, start, true);
+                }
+            }
+            return;
+        }
         let mut d = def.child_by_field_name("declarator");
         let mut list = None;
+        // An Objective-C block literal: its own parameter list.
+        if def.kind() == "block_literal" {
+            let mut c = def.walk();
+            list = def
+                .named_children(&mut c)
+                .find(|n| n.kind() == "parameter_list");
+            d = None;
+        }
         // A C++ lambda: its parameters, and its init-captures (`[x =
         // std::move(y)]`), which bind over its body; a plain capture names
         // the enclosing variable.
@@ -1137,14 +1245,16 @@ fn c_variable(mut d: Node<'_>) -> Option<Node<'_>> {
                     .child_by_field_name("declarator")
                     .filter(|inner| inner.kind() == "parenthesized_declarator")?;
                 let mut c = d.walk();
-                if !d
-                    .named_children(&mut c)
-                    .any(|n| n.kind() == "pointer_declarator")
-                {
+                if !d.named_children(&mut c).any(|n| {
+                    matches!(n.kind(), "pointer_declarator" | "block_pointer_declarator")
+                }) {
                     return None;
                 }
             }
+            // Objective-C `(^blk)(int)`: a block pointer is a variable as a
+            // function pointer is.
             "pointer_declarator"
+            | "block_pointer_declarator"
             | "array_declarator"
             | "init_declarator"
             | "parenthesized_declarator"
@@ -4694,6 +4804,57 @@ mod tests {
         assert!(!at("k", "k()", 0), "the for initializer");
         assert!(at("k", "k()", 1));
         assert!(!at("k", "k()", 2), "after the for");
+    }
+
+    fn objc_locals(src: &str) -> Vec<LocalBinding> {
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_objc::LANGUAGE.into()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        collect("objc", &tree, src.as_bytes())
+    }
+
+    /// Objective-C shares the C walk: function and method parameters
+    /// (a function pointer or a block), block literal parameters, block
+    /// pointer and ordinary locals, `for … in` and `@catch` variables bind,
+    /// each over its own span; a method's selector keywords, a block
+    /// pointer's own parameter names and file-scope variables do not.
+    #[test]
+    fn objc_binding_forms() {
+        let src = "int g;\nvoid cb(void) {}\n\
+                   void run(void (*cb)(void)) { cb(); }\n\
+                   void loc(NSArray *arr) { void (*fp)(void) = 0; fp();\n\
+                   void (^blk)(int z) = ^(int y) { y(); }; blk(1);\n\
+                   for (id s in arr) { s(); } s();\n\
+                   @try { } @catch (NSException *e) { e(); } e(); }\n\
+                   @implementation Foo\n\
+                   - (void)go:(void (^)(void))cb with:(int)n { cb(); }\n\
+                   - (void)plain { cb(); }\n\
+                   @end\n";
+        let got = objc_locals(src);
+        let names: Vec<&str> = got.iter().map(|b| b.name.as_str()).collect();
+        for want in ["cb", "arr", "fp", "blk", "y", "s", "e", "n"] {
+            assert!(names.contains(&want), "{want} in {names:?}");
+        }
+        for not in ["g", "z", "go", "with", "plain", "run", "loc"] {
+            assert!(!names.contains(&not), "{not} in {names:?}");
+        }
+        let at = |name: &str, needle: &str, nth: usize| {
+            let site = src.match_indices(needle).nth(nth).expect(needle).0 as u32;
+            got.iter()
+                .any(|b| b.name == name && b.start_byte <= site && site < b.end_byte)
+        };
+        assert!(at("cb", "cb()", 0), "a function-pointer parameter");
+        assert!(at("cb", "cb()", 1), "a block parameter of a method");
+        assert!(!at("cb", "cb()", 2), "another method");
+        assert!(at("fp", "fp()", 0));
+        assert!(at("y", "y()", 0), "a block literal's parameter");
+        assert!(at("s", "s()", 0));
+        assert!(!at("s", "s()", 1), "after the loop");
+        assert!(at("e", "e()", 0));
+        assert!(!at("e", "e()", 1), "after the clause");
+        let param = |n: &str| got.iter().find(|b| b.name == n).unwrap().param;
+        assert!(param("cb") && param("n") && param("y"));
+        assert!(!param("fp") && !param("s"));
     }
 
     fn cpp_locals(src: &str) -> Vec<LocalBinding> {

@@ -845,7 +845,7 @@ pub fn member_owner_index(
 /// and JS/TS (which have their own `self.`/`this.` handling).
 fn member_field_prefix(language: &str) -> Option<&'static str> {
     match language {
-        "dart" | "groovy" | "scala" => Some("this."),
+        "dart" | "groovy" | "scala" | "java" | "csharp" => Some("this."),
         "swift" => Some("self."),
         "php" => Some("$this->"),
         _ => None,
@@ -855,9 +855,14 @@ fn member_field_prefix(language: &str) -> Option<&'static str> {
 /// Whether a bare name in a method reaches a field of its class where no
 /// local or parameter of the name is in scope (`realm.doImport()` for
 /// `this.realm.doImport()`). Not PHP, whose fields are only ever reached
-/// through `$this->`.
+/// through `$this->`, and not Java, whose plugin records no locals table
+/// to tell an untyped `var` or lambda parameter of the name from the
+/// field (its fields keep the file-wide reading of its locals).
 fn bare_name_reaches_field(language: &str) -> bool {
-    matches!(language, "dart" | "groovy" | "scala" | "swift" | "cpp")
+    matches!(
+        language,
+        "dart" | "groovy" | "scala" | "swift" | "cpp" | "csharp"
+    )
 }
 
 /// [`propagate_types_with_returns`] plus class fields, so
@@ -1461,6 +1466,28 @@ pub fn propagate_types_with_fields(
                 rewrites.push((i, ty.clone()));
                 continue;
             }
+        }
+
+        // C#: a bare capitalized name the calling type declares as a
+        // field or property (`Repo.Find()` for `this.Repo.Find()`). C#
+        // looks a simple name up among the enclosing type's members before
+        // any type of that name, so the member's declared type wins, when
+        // it declares the method and no local or parameter binds the name.
+        if facts.language == "csharp"
+            && rh.starts_with(char::is_uppercase)
+            && !rref.path_receiver
+            && rh.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && let Some(enc) = enclosing_def(facts, &spans, rref.site_byte)
+            && let Some(&ty) =
+                self_field_map.get(&(enc.start_byte, format!("this.{rh}").as_str()))
+            && return_types.field_type_known(&facts.language, ty, &rref.name)
+            && !file_locals
+                .get_or_init(|| crate::scope::FileLocals::build(facts))
+                .binding_decl_at(rh, rref.site_byte)
+                .is_some_and(|b| b.start >= enc.start_byte || b.decl >= enc.start_byte)
+        {
+            rewrites.push((i, ty.to_string()));
+            continue;
         }
 
         // A path receiver (`config::load()`) names a module or crate,
