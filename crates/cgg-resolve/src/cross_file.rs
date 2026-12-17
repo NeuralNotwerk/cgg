@@ -802,7 +802,21 @@ fn member_of_calling_class(
     // sibling): the set is the member and those overrides, bounded by the
     // fan-out cap like any other several-bodied call; over the cap it is
     // refused and recorded.
-    let overrides = overrides_below(lang, &[own], name, by_owner_method, derived_by_base);
+    let mut overrides =
+        overrides_below(lang, &[own], name, by_owner_method, derived_by_base);
+    // A C# member that is not `virtual` is hidden by a derived class's
+    // `new` member of its name, never overridden: the call is the
+    // member's alone.
+    if !overrides.is_empty()
+        && !set.iter().any(|c| {
+            graph
+                .callables
+                .get(c)
+                .is_some_and(|n| dispatched_member(graph, n, &overrides))
+        })
+    {
+        overrides.clear();
+    }
     if overrides.is_empty() {
         *certain = if own_class {
             cert.path(&set)
@@ -4239,7 +4253,9 @@ pub fn resolve(
                     _ if by_name
                         && (cgg_core::same_family(lang.as_str(), "c")
                             || lang == "lua"
-                            || lang == "python"
+                            || (lang == "python"
+                                || IMPORT_NAMED_BY_NAME_LANGS.contains(&lang.as_str())
+                                    && direct_imports.contains_key(&r.name))
                                 && !resolved.as_ref().is_some_and(|cids| {
                                     cids.len() == 1
                                         && graph.callables.get(&cids[0]).is_some_and(
@@ -4366,7 +4382,9 @@ pub fn resolve(
                             && by_name
                             && (cgg_core::same_family(&lang, "c")
                                 || lang == "python"
-                                || lang == "lua") =>
+                                || lang == "lua"
+                                || IMPORT_NAMED_BY_NAME_LANGS.contains(&lang.as_str())
+                                    && direct_imports.contains_key(&r.name)) =>
                     {
                         Some(Uncertainty::NameOnly)
                     }
@@ -4742,16 +4760,21 @@ pub fn resolve(
         }
     }
 
-    // A `self.m()`/`this.m()` edge is certain only when no class derived
-    // from the caller's overrides `m` and, for an inherited member,
-    // exactly one ancestor declares it: `self` may be an instance of any
-    // subclass, so the call can dispatch to an override at run time.
+    // A `self.m()`/`this.m()` edge, or a bare `m()` reaching a member of
+    // the calling class (implicit `this`), is certain only when no class
+    // derived from the caller's overrides `m` and, for an inherited
+    // member, exactly one ancestor declares it: `self` may be an instance
+    // of any subclass, so the call can dispatch to an override at run
+    // time. The edge goes to `medium`, and the call also reaches each
+    // override (`medium`, one of several bodies), within `--fanout-cap`.
     {
-        // Every language with a `self`/`this` receiver, not only the
-        // Java/C# classes `derived_by_base` keeps for bare calls.
+        // Every language with a `self`/`this` receiver or a bare call
+        // reaching members, not only the Java/C# classes
+        // `derived_by_base` keeps for bare calls.
         let derived_by_any_base = derived_index_for(&bases_by_owner, |lang| {
             crate::intra_file::self_receiver_reaches_bases(lang, "self")
                 || crate::intra_file::self_receiver_reaches_bases(lang, "this")
+                || BARE_MEMBER_DISPATCH_LANGS.contains(&lang)
         });
         let doubts = self_call_doubts(
             graph,
@@ -4761,8 +4784,25 @@ pub fn resolve(
             &bases_by_owner,
             &derived_by_any_base,
         );
+        let mut doubted: std::collections::HashSet<(CallableId, CallableId, u32)> =
+            doubts.iter().map(|d| d.key).collect();
+        // Haskell: a type class method's body is chosen by the type of
+        // its argument, so one instance (or class default) found by name
+        // is a guess, the only one in the tree included.
+        for e in graph.edges.iter().chain(out.edges.iter()) {
+            if e.confidence == Confidence::High
+                && graph.callables.get(&e.dst).is_some_and(|n| {
+                    n.language == "haskell"
+                        && n.attributes
+                            .iter()
+                            .any(|a| a == cgg_core::HASKELL_TYPECLASS_MEMBER_ATTR)
+                })
+            {
+                doubted.insert((e.src, e.dst, e.site_byte));
+            }
+        }
         for e in out.edges.iter_mut() {
-            if doubts.contains(&(e.src, e.dst, e.site_byte)) {
+            if doubted.contains(&(e.src, e.dst, e.site_byte)) {
                 e.confidence = Confidence::Medium;
                 e.uncertain = Some(cgg_core::graph::Uncertainty::GuessedType);
             }
@@ -4771,11 +4811,48 @@ pub fn resolve(
             .edges
             .iter()
             .map(|e| (e.src, e.dst, e.site_byte))
-            .filter(|k| doubts.contains(k))
+            .filter(|k| doubted.contains(k))
             .collect();
         demoted.sort();
         demoted.dedup();
         out.demoted = demoted;
+        // The overrides the call dispatches to. A site whose bodies are
+        // more than the cap keeps its lowered edge alone.
+        let mut present: std::collections::HashSet<(CallableId, CallableId, u32)> = graph
+            .edges
+            .iter()
+            .chain(out.edges.iter())
+            .map(|e| (e.src, e.dst, e.site_byte))
+            .collect();
+        let resolver = ResolverId::new("cross-file:override");
+        for d in doubts {
+            if d.overrides.is_empty() || d.overrides.len() + 1 > fanout_cap {
+                continue;
+            }
+            let (src, _, site) = d.key;
+            // C++ override fan-out is `Via::Dynamic` and opt-in
+            // (`cpp_virtual_dispatch`), through `this` as through any
+            // receiver.
+            if graph.callables.get(&src).is_some_and(|n| n.language == "cpp") {
+                continue;
+            }
+            for o in d.overrides {
+                if o == src || !present.insert((src, o, site)) {
+                    continue;
+                }
+                out.edges.push(CallEdge {
+                    src,
+                    dst: o,
+                    site_line: d.site_line,
+                    site_byte: site,
+                    confidence: Confidence::Medium,
+                    via: Via::Direct,
+                    resolver: resolver.clone(),
+                    weight: 1,
+                    uncertain: Some(cgg_core::graph::Uncertainty::Candidates),
+                });
+            }
+        }
     }
 
     // C++ virtual and member-pointer fan-out is `Via::Dynamic`, and every
@@ -4788,11 +4865,62 @@ pub fn resolve(
     out
 }
 
+/// Languages whose bare call reaches a member of the calling class
+/// (implicit `this`), and so dispatches like `this.m()`.
+const BARE_MEMBER_DISPATCH_LANGS: &[&str] = &[
+    "java", "apex", "csharp", "kotlin", "groovy", "scala", "swift", "dart", "ruby",
+    "cpp",
+];
+
+/// One `high` edge [`self_call_doubts`] lowers: its key, its site's line,
+/// and the overrides below the caller's class the call can dispatch to.
+struct SelfCallDoubt {
+    key: (CallableId, CallableId, u32),
+    site_line: u32,
+    overrides: Vec<CallableId>,
+}
+
+/// Whether a member is dispatched on the run-time type, read from its
+/// declaration: never a `private` or `static` one (a subclass's
+/// same-named member hides it), in C# only a `virtual`, `abstract` or
+/// `override` one (or an interface member), in C++ only a `virtual` one
+/// (or one an override below names with `override`).
+fn dispatched_member(graph: &Graph, dst: &cgg_core::graph::CallableNode, overrides: &[CallableId]) -> bool {
+    let words = |sig: &str, name: &str| -> Vec<String> {
+        sig.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .take_while(|w| *w != name)
+            .map(str::to_string)
+            .collect()
+    };
+    let w = words(&dst.signature_hint, &dst.simple_name);
+    if w.iter().any(|w| w == "private" || w == "static") {
+        return false;
+    }
+    match dst.language.as_str() {
+        "csharp" => {
+            w.iter().any(|w| matches!(w.as_str(), "virtual" | "abstract" | "override"))
+                || dst.attributes.iter().any(|a| a == "abstract")
+        }
+        "cpp" => {
+            dst.attributes.iter().any(|a| a == "virtual" || a == "override")
+                || overrides.iter().any(|o| {
+                    graph
+                        .callables
+                        .get(o)
+                        .is_some_and(|n| n.attributes.iter().any(|a| a == "override"))
+                })
+        }
+        _ => true,
+    }
+}
+
 /// The `high` direct edges among `edges` at a `self`/`this` call site
-/// ([`crate::intra_file::self_receiver_reaches_bases`]) that dispatch can
-/// take elsewhere: a class derived from the caller's class overrides the
-/// member, or the member is inherited and more than one ancestor of the
-/// caller's class declares it.
+/// ([`crate::intra_file::self_receiver_reaches_bases`]), or at a bare
+/// call to a member of the calling class in
+/// [`BARE_MEMBER_DISPATCH_LANGS`], that dispatch can take elsewhere: a
+/// class derived from the caller's class overrides the member, or the
+/// member is inherited and more than one ancestor of the caller's class
+/// declares it. In edge order.
 fn self_call_doubts<'e>(
     graph: &Graph,
     facts: &[FileFacts],
@@ -4800,26 +4928,45 @@ fn self_call_doubts<'e>(
     by_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
     bases_by_owner: &HashMap<(String, String), Vec<String>>,
     derived_by_base: &HashMap<(String, String), Vec<String>>,
-) -> std::collections::HashSet<(CallableId, CallableId, u32)> {
-    let mut sites: std::collections::HashSet<(FileId, u32, &str)> =
-        std::collections::HashSet::new();
+) -> Vec<SelfCallDoubt> {
+    // `true` for a bare site, whose callee must be a member the calling
+    // class declares or inherits.
+    let mut sites: HashMap<(FileId, u32, &str), bool> = HashMap::new();
     for f in facts {
+        let bare_lang = BARE_MEMBER_DISPATCH_LANGS.contains(&f.language.as_str());
         for r in &f.references {
             if crate::intra_file::self_receiver_reaches_bases(
                 &f.language,
                 &r.receiver_hint,
-            ) {
-                sites.insert((f.file, r.site_byte, r.name.as_str()));
+            ) || matches!(f.language.as_str(), "scala" | "cpp" | "apex")
+                && r.receiver_hint == "this"
+            {
+                sites.insert((f.file, r.site_byte, r.name.as_str()), false);
+            } else if bare_lang
+                && r.receiver_hint.is_empty()
+                && !r.dot_call
+                && !r.value_ref
+                && !r.path_receiver
+            {
+                sites
+                    .entry((f.file, r.site_byte, r.name.as_str()))
+                    .or_insert(true);
             }
         }
     }
-    let mut out = std::collections::HashSet::new();
+    let mut out = Vec::new();
     if sites.is_empty() {
         return out;
     }
+    let mut seen: std::collections::HashSet<(CallableId, CallableId, u32)> =
+        std::collections::HashSet::new();
+    // Functions a method may be nested in. Not a constructor: Kotlin and
+    // Scala name a class's (primary) constructor by the class, which
+    // would make every method look nested in it.
     let callable_qns: std::collections::HashSet<(FileId, &str)> = graph
         .callables
         .values()
+        .filter(|c| c.kind != CallableKind::Constructor)
         .map(|c| (c.file, c.qualified_name.as_str()))
         .collect();
     for e in edges {
@@ -4832,9 +4979,9 @@ fn self_call_doubts<'e>(
             continue;
         };
         let name = dst.simple_name.as_str();
-        if !sites.contains(&(src.file, e.site_byte, name)) {
+        let Some(&bare) = sites.get(&(src.file, e.site_byte, name)) else {
             continue;
-        }
+        };
         let lang = src.language.as_str();
         // The caller's class: for a function nested in a method (whose
         // `self` is the method's), the class of the outermost enclosing
@@ -4850,25 +4997,37 @@ fn self_call_doubts<'e>(
         let Some(own) = own else {
             continue;
         };
-        // A private or static member is not dispatched: a subclass's
-        // same-named member hides it rather than overriding it.
-        let sig = dst.signature_hint.as_str();
-        if sig
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .take_while(|w| *w != dst.simple_name)
-            .any(|w| w == "private" || w == "static")
+        let inherited = dst_owner != Some(own);
+        // A bare call is a member call only when it landed on a method
+        // the calling class declares or inherits (not a free function,
+        // a nested function or another class's member).
+        if bare
+            && (dst.kind != CallableKind::Method
+                // The Scala plugin records class members as owned free
+                // functions.
+                && !(lang == "scala" && dst_owner.is_some())
+                || inherited
+                    && !resolve_via_bases(lang, own, name, by_owner_method, bases_by_owner)
+                        .is_some_and(|v| v.contains(&e.dst)))
         {
             continue;
         }
-        let overridden =
+        let overrides: Vec<CallableId> =
             overrides_below(lang, &[own], name, by_owner_method, derived_by_base)
-                .iter()
-                .any(|c| *c != e.dst);
-        let inherited = dst_owner != Some(own);
+                .into_iter()
+                .filter(|c| *c != e.dst)
+                .collect();
+        if !dispatched_member(graph, dst, &overrides) {
+            continue;
+        }
         let ambiguous = inherited
             && !one_declaring_ancestor(lang, own, name, by_owner_method, bases_by_owner);
-        if overridden || ambiguous {
-            out.insert((e.src, e.dst, e.site_byte));
+        if (!overrides.is_empty() || ambiguous) && seen.insert((e.src, e.dst, e.site_byte)) {
+            out.push(SelfCallDoubt {
+                key: (e.src, e.dst, e.site_byte),
+                site_line: e.site_line,
+                overrides,
+            });
         }
     }
     out
@@ -7083,6 +7242,26 @@ struct BareScope<'s> {
     /// (computed once per file).
     scala_wild: &'s std::collections::BTreeSet<String>,
 }
+
+/// Languages besides Python whose definition found by name alone (step
+/// 1d) is `high` only when an import of the name names its qualified
+/// path ([`import_names_callee`]): an import that names something else
+/// (`use ext::helper`, `import static lib.Util.helper`) vouches for
+/// nothing found under the name elsewhere.
+const IMPORT_NAMED_BY_NAME_LANGS: &[&str] = &[
+    "typescript",
+    "javascript",
+    "rust",
+    "kotlin",
+    "groovy",
+    "java",
+    "scala",
+    "dart",
+    "swift",
+    "csharp",
+    "go",
+    "php",
+];
 
 /// Whether an import the file writes for `name` names `qn`: read with
 /// `.`, `::`, `/` and `\\` as one separator, without relative heads

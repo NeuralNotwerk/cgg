@@ -55,7 +55,7 @@ pub use externals::{
 };
 pub use facts::{
     AMBIENT_DECLARATION, ARG_VAR_PREFIX, AssocCallLocal, AttributedContainer,
-    CLOJURE_LETFN_ATTR, CLOJURE_MULTIMETHOD_ATTR, CLOJURE_PROTOCOL_ATTR,
+    CLOJURE_LETFN_ATTR, CLOJURE_MULTIMETHOD_ATTR, HASKELL_TYPECLASS_MEMBER_ATTR, CLOJURE_PROTOCOL_ATTR,
     CLOJURE_REEXPORT_KIND, CallAssign, ClassDecl, ClassFieldDecl, ClosureArg,
     DEREF_SUFFIX, DYN_MEMBERS_OF, DYN_MODULE_LOADERS, DefRecord, DefVariant, DynUse,
     ExportRecord, FRIEND_ATTR, FieldType, FileFacts, FnMacro, FunctionReturn,
