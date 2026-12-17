@@ -289,7 +289,7 @@ fn rust_by_name_binding_through_an_import_of_another_path_is_not_high() {
     let es = edges(&[
         (
             "Cargo.toml",
-            "[package]\nname = \"rs2\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            "[package]\nname = \"rs2\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\next = \"1\"\n",
         ),
         (
             "src/main.rs",
@@ -299,7 +299,8 @@ fn rust_by_name_binding_through_an_import_of_another_path_is_not_high() {
         ("src/b.rs", "pub fn other() {}\npub fn third() {}\n"),
         ("src/c.rs", "pub mod inner {\n    pub fn fourth() {}\n}\n"),
     ]);
-    // `use ext::helper` names an outside crate's `helper`, not this one.
+    // `use ext::helper`, `ext` a dependency the manifest declares, names
+    // an outside crate's `helper`, not this one.
     assert_ne!(
         conf(&es, "rs2::main", "rs2::a::helper").as_deref(),
         Some("high"),

@@ -4249,6 +4249,7 @@ pub fn resolve(
                                 && rust_imports_only_outside(
                                     direct_imports.get(&r.name),
                                     &rust_path_heads,
+                                    facts.manifest_deps.as_ref(),
                                 )
                             || matches!(lang.as_str(), "python" | "kotlin")
                                 && !resolved.as_ref().is_some_and(|cids| {
@@ -7184,21 +7185,40 @@ struct BareScope<'s> {
 /// name (`from pkg import config`, `config` a module, and some other
 /// file's `config`; `from flask import redirect` and a test's `redirect`)
 /// is a guess.
-/// Whether every import of a name is a Rust path headed outside the
-/// tree: not `crate`/`self`/`super`, no crate root the tree declares and
-/// no module of it (`use utils::command::bat` under `mod utils;`).
-/// No import at all is not such a path.
-fn rust_imports_only_outside(paths: Option<&Vec<String>>, vocab: &RustPathVocab) -> bool {
+/// Whether every import of a name is a Rust path headed by a crate
+/// outside the tree: `std`/`core`/`alloc`, or a dependency the caller's
+/// manifest declares, and never `crate`/`self`/`super`, a crate root or a
+/// module of the tree. Positive evidence only: a head that is none of
+/// these (a module the index names differently, `mod utils;` in a test
+/// target) keeps its reading. No import at all is not such a path.
+fn rust_imports_only_outside(
+    paths: Option<&Vec<String>>,
+    vocab: &RustPathVocab,
+    deps: Option<&cgg_core::ManifestDeps>,
+) -> bool {
     let Some(paths) = paths.filter(|p| !p.is_empty()) else {
         return false;
     };
+    let declared = |head: &str| {
+        deps.is_some_and(|d| {
+            d.normal
+                .iter()
+                .chain(&d.dev)
+                .chain(&d.build)
+                .any(|n| n.replace('-', "_") == head)
+        })
+    };
     paths.iter().all(|p| {
-        let head = p.trim_start_matches("::").split("::").next().unwrap_or("");
+        let head = p
+            .trim_start_matches("::")
+            .split("::")
+            .next()
+            .unwrap_or("")
+            .replace('-', "_");
         !head.is_empty()
-            && !matches!(head, "crate" | "self" | "super" | "Self")
-            && !vocab.crate_roots.contains(head)
-            && !vocab.crate_roots.contains(&head.replace('-', "_"))
-            && !vocab.module_names.contains(head)
+            && !vocab.crate_roots.contains(&head)
+            && !vocab.module_names.contains(&head)
+            && (matches!(head.as_str(), "std" | "core" | "alloc") || declared(&head))
     })
 }
 
