@@ -147,7 +147,7 @@ impl FileLocals {
     pub(crate) fn build(facts: &FileFacts) -> Self {
         // An import the declaration itself makes (`const m =
         // require('./m')` inside a function) is that import's binding,
-        // which the module resolver follows: not a shadow of it.
+        // which the module resolver follows: not a shadow of it,
         // So is one scoped to exactly the local's binding span: a
         // `let m; … m = require('./m')` assignment, which writes the
         // local (`cgg_lang` scopes it so).
@@ -168,10 +168,17 @@ impl FileLocals {
                 }
             }
         }
+        // Nix binds a `let`'s names over the whole `let`, so an `inherit
+        // (helpers) x;` the plugin records as an import of `x` sits inside
+        // the binding's span rather than before it.
+        let whole_scope_bindings = facts.language == "nix";
         let mut raw: HashMap<String, Vec<(u32, u32, u32, bool)>> = HashMap::new();
         for l in &facts.locals {
             let is_the_import = import_sites.get(l.name.as_str()).is_some_and(|sites| {
-                sites.iter().any(|b| l.decl_byte <= *b && *b < l.start_byte)
+                sites.iter().any(|b| {
+                    (l.decl_byte <= *b && *b < l.start_byte)
+                        || (whole_scope_bindings && l.start_byte <= *b && *b < l.end_byte)
+                })
             }) || import_scopes
                 .get(l.name.as_str())
                 .is_some_and(|v| v.contains(&(l.start_byte, l.end_byte)));
