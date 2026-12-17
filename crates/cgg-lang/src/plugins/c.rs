@@ -419,6 +419,10 @@ impl<'a> CWalker<'a> {
 
     fn record_call(&mut self, node: Node) {
         if let Some(r) = call_ref(node, self.source) {
+            let nesting = super::c_macro::arg_nesting(node, self.source);
+            if !nesting.is_empty() && r.receiver_hint.is_empty() {
+                self.facts.c_macro_arg_nesting.push((r.site_byte, nesting));
+            }
             self.facts.references.push(r);
         }
     }

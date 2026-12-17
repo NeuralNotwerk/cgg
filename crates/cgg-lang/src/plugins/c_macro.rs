@@ -31,7 +31,7 @@ use cgg_core::{DefRecord, FileFacts, FnMacro, MacroInvocation, NameMention, RefR
 use tree_sitter::Node;
 
 mod body_calls;
-pub(super) use body_calls::{conditional, non_function_directive};
+pub(super) use body_calls::{arg_nesting, conditional, non_function_directive};
 
 /// An expansion larger than this is not parsed.
 const MAX_EXPANSION_BYTES: usize = 64 * 1024;
@@ -42,6 +42,8 @@ const INCLUDE_DEPTH: u8 = 8;
 /// A `preproc_function_def` as an [`FnMacro`]. C retains replacement
 /// text for call-site resolution as well as item-position expansion.
 pub(super) fn record_fn_macro(node: Node, src: &[u8], c: bool) -> Option<FnMacro> {
+    // `c`: keep every replacement list (the C and C++ plugins), for the
+    // macro-body call pass as well as item-position expansion.
     let name = node
         .child_by_field_name("name")?
         .utf8_text(src)
@@ -80,7 +82,7 @@ pub(super) fn record_fn_macro(node: Node, src: &[u8], c: bool) -> Option<FnMacro
         .child_by_field_name("value")
         .and_then(|v| v.utf8_text(src).ok())
         .unwrap_or("");
-    let body = if body.contains('{') || (c && body.contains('(')) {
+    let body = if body.contains('{') || c {
         body.to_string()
     } else {
         String::new()

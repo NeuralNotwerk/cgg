@@ -144,6 +144,7 @@ fn guarded_header_calls_bind_in_each_translation_unit() {
     assert_eq!(
         targets,
         [
+            ("cpp_caller", "cpp_only", "other.cpp"),
             ("left", "pick", "left.c"),
             ("left", "published", "published.c"),
             ("right", "pick", "right.c"),
@@ -218,4 +219,98 @@ int negative(struct callback *p) {
         .collect();
     targets.sort_unstable();
     assert_eq!(targets, [("first", "hit"), ("redefined", "helper")]);
+}
+
+/// Inferred `(caller, callee)` pairs of a one-file tree.
+fn inferred_pairs(file: &str, body: &str) -> Vec<(String, String)> {
+    let src = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    std::fs::write(src.path().join(file), body).unwrap();
+    let g = graph(src.path(), &out.path().join("g.json"), &[]);
+    let mut pairs: Vec<_> = inferred(&g)
+        .map(|e| {
+            assert_eq!(e["confidence"], "medium");
+            assert_eq!(e["uncertain"], "preprocessor");
+            (
+                node(&g, e, "src")["qualified_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                node(&g, e, "dst")["qualified_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            )
+        })
+        .collect();
+    pairs.sort_unstable();
+    pairs
+}
+
+/// A macro invocation handed to a macro that drops, stringizes or pastes
+/// that argument is never expanded; one handed to a macro that uses it,
+/// or to a function, is.
+#[test]
+fn invocations_in_discarded_macro_arguments_call_nothing() {
+    let c = r#"static int hit(void) { return 1; }
+static int take(int x) { return x; }
+#define INNER() hit()
+#define DISCARD(x) 0
+#define NAME(x) #x
+#define KEEP(x) (x)
+#define SECOND(a, b) (b)
+int discarded(void) { return DISCARD(INNER()); }
+int stringized(void) { return sizeof NAME(INNER()); }
+int dropped_slot(void) { return SECOND(INNER(), 0); }
+int kept(void) { return KEEP(INNER()); }
+int kept_slot(void) { return SECOND(0, INNER()); }
+int through_function(void) { return take(INNER()); }
+int control(void) { return INNER(); }
+"#;
+    let pairs = inferred_pairs("main.c", c);
+    let callers: Vec<&str> = pairs.iter().map(|(s, _)| s.as_str()).collect();
+    assert_eq!(
+        callers,
+        ["control", "kept", "kept_slot", "through_function"],
+        "{pairs:?}"
+    );
+    assert!(pairs.iter().all(|(_, d)| d == "hit"));
+}
+
+/// `__VA_OPT__(…)` vanishes when the invocation has no variadic
+/// arguments, so nothing inside it is an unconditional call. A call that
+/// computes the callee (`factory()()`) runs; the call through its result
+/// is not a direct one.
+#[test]
+fn va_opt_contents_and_computed_callees() {
+    let c = r#"typedef void (*fn)(void);
+static void hit(void) {}
+static fn factory(void) { return hit; }
+#define OPT(...) __VA_OPT__(hit())
+#define CALL_RESULT() factory()()
+void opt_empty(void) { OPT(); }
+void computed(void) { CALL_RESULT(); }
+"#;
+    assert_eq!(
+        inferred_pairs("main.c", c),
+        [("computed".to_string(), "factory".to_string())]
+    );
+}
+
+/// C++ reads its own macros the same way; a scope-qualified callee in a
+/// replacement list is not a bare call and binds nothing here.
+#[test]
+fn cpp_macro_body_calls() {
+    let cpp = r#"namespace ns { int qualified() { return 1; } }
+static int helper() { return 2; }
+#define BOTH() (helper() + ns::qualified())
+#define DISCARD(x) 0
+#define INNER() helper()
+int caller() { return BOTH(); }
+int discarded() { return DISCARD(INNER()); }
+"#;
+    assert_eq!(
+        inferred_pairs("main.cpp", cpp),
+        [("caller".to_string(), "helper".to_string())]
+    );
 }

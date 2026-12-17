@@ -263,8 +263,14 @@ impl<'a> CppWalker<'a> {
                 self.record_function_macro(node);
                 return;
             }
-            "preproc_def" => {
-                self.record_object_macro(node);
+            "preproc_def" | "preproc_call" => {
+                if node.kind() == "preproc_def" {
+                    self.record_object_macro(node);
+                }
+                if let Some(d) = super::c_macro::non_function_directive(node, self.source)
+                {
+                    self.facts.c_macro_directives.push(d);
+                }
                 return;
             }
             "namespace_alias_definition" => {
@@ -1015,7 +1021,7 @@ impl<'a> CppWalker<'a> {
             attributes: vec!["macro".to_string()],
             ..Default::default()
         });
-        if let Some(m) = super::c_macro::record_fn_macro(node, self.source, false) {
+        if let Some(m) = super::c_macro::record_fn_macro(node, self.source, true) {
             self.facts.fn_macros.push(m);
         }
     }
@@ -1055,6 +1061,13 @@ impl<'a> CppWalker<'a> {
             let raw = self.text(path_node);
             let path = raw.trim_matches('"').to_string();
             if !path.is_empty() {
+                if super::c_macro::conditional(node, self.source) {
+                    self.facts.c_macro_directives.push(
+                        cgg_core::facts::CMacroDirective::ConditionalInclude(
+                            node.start_byte() as u32,
+                        ),
+                    );
+                }
                 self.facts.imports.push(ImportRecord {
                     scope: None,
                     kind: "include".into(),
@@ -1240,6 +1253,14 @@ impl<'a> CppWalker<'a> {
         // a variable: a one-segment receiver carries no `::` of its own,
         // and this is what tells `boost::split` from `obj.split`.
         let path_receiver = func.kind() == "qualified_identifier" && !recv.is_empty();
+        if func.kind() == "identifier" {
+            let nesting = super::c_macro::arg_nesting(node, self.source);
+            if !nesting.is_empty() {
+                self.facts
+                    .c_macro_arg_nesting
+                    .push((node.start_byte() as u32, nesting));
+            }
+        }
         self.facts.references.push(RefRecord {
             name,
             receiver_hint: recv,

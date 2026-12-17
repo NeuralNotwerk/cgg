@@ -982,6 +982,13 @@ pub struct FileFacts {
     /// separate so other passes do not treat them as ordinary source sites.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub c_macro_body_refs: Vec<RefRecord>,
+    /// C and C++: for a call held in another call's arguments, its first
+    /// byte and the enclosing identifier callees with the argument index
+    /// (innermost first). Read and cleared by the macro-body pass: a
+    /// macro invocation handed to a macro that drops that argument is
+    /// never expanded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub c_macro_arg_nesting: Vec<(u32, Vec<(String, u32)>)>,
 }
 
 /// A call written as a registrar's handler argument (see
@@ -1610,6 +1617,7 @@ impl FileFacts {
             rust_pattern_locals: Vec::new(),
             c_macro_directives: Vec::new(),
             c_macro_body_refs: Vec::new(),
+            c_macro_arg_nesting: Vec::new(),
         }
     }
 

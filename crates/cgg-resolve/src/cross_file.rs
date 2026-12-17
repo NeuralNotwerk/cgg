@@ -3284,9 +3284,12 @@ pub fn resolve(
                         }
                         continue;
                     }
-                    if by_simple
-                        .get(&(lang.clone(), r.name.clone()))
-                        .is_some_and(|c| !c.is_empty())
+                    // A replacement-list call is not a source site: it
+                    // leaves no audit record of its own.
+                    if !macro_body
+                        && by_simple
+                            .get(&(lang.clone(), r.name.clone()))
+                            .is_some_and(|c| !c.is_empty())
                     {
                         out.unresolved.push(AuditUnresolvedCall::new(
                             enclosing,

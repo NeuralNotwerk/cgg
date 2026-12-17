@@ -9,6 +9,10 @@ use tree_sitter::{Node, Parser};
 
 use super::{INCLUDE_DEPTH, MAX_EXPANSION_BYTES, Tok, lex, normalize};
 
+/// C23's `__VA_OPT__(…)`: its contents vanish when the invocation has no
+/// variadic arguments, so a call inside it is not unconditional.
+const VA_OPT: &str = "__VA_OPT__";
+
 pub(in crate::plugins) fn non_function_directive(
     node: Node,
     src: &[u8],
@@ -32,6 +36,69 @@ pub(in crate::plugins) fn non_function_directive(
         name: name.into(),
         byte,
         conditional: conditional(node, src),
+    })
+}
+
+/// The calls whose argument lists hold `call`, innermost first: each
+/// identifier callee with the index of the argument the call sits in.
+/// Empty for a call no other call's arguments hold. Read by [`expand`]: a
+/// macro invocation passed to a macro that drops or stringizes that
+/// argument (`DISCARD(INNER())`) is never expanded, so its replacement
+/// list calls nothing.
+pub(in crate::plugins) fn arg_nesting(call: Node, src: &[u8]) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    let mut child = call;
+    let mut cur = call.parent();
+    while let Some(n) = cur {
+        match n.kind() {
+            "compound_statement" | "function_definition" | "translation_unit" => break,
+            "argument_list" => {
+                if let Some(outer) = n.parent().filter(|p| p.kind() == "call_expression")
+                    && let Some(f) = outer
+                        .child_by_field_name("function")
+                        .filter(|f| f.kind() == "identifier")
+                    && let Ok(name) = f.utf8_text(src)
+                {
+                    let mut c = n.walk();
+                    let index = n
+                        .named_children(&mut c)
+                        .filter(|a| a.kind() != "comment")
+                        .take_while(|a| a.end_byte() <= child.start_byte())
+                        .count();
+                    out.push((name.to_string(), index as u32));
+                }
+            }
+            _ => {}
+        }
+        child = n;
+        cur = n.parent();
+    }
+    out
+}
+
+/// Whether an invocation of `m` evaluates its argument `index`: the
+/// parameter appears in the replacement list as a plain token, not only
+/// stringized (`#x`) or pasted (`a ## x`). An argument past the named
+/// parameters belongs to the variadic one.
+fn evaluates_argument(m: &FnMacro, index: u32) -> bool {
+    let Some(param) = m
+        .params
+        .get(index as usize)
+        .or_else(|| m.variadic.then(|| m.params.last()).flatten())
+    else {
+        return false;
+    };
+    let Some(toks) = lex(&m.body) else {
+        return false;
+    };
+    let toks: Vec<&Tok> = toks.iter().filter(|t| **t != Tok::Ws).collect();
+    toks.iter().enumerate().any(|(i, t)| {
+        **t == Tok::Ident(param)
+            && !matches!(
+                i.checked_sub(1).map(|j| toks[j]),
+                Some(Tok::Other("#" | "##"))
+            )
+            && !matches!(toks.get(i + 1), Some(Tok::Other("##")))
     })
 }
 
@@ -177,19 +244,29 @@ impl Index<'_> {
     }
 }
 
+/// The languages whose files share one preprocessor model here.
+fn is_c_or_cpp(language: &str) -> bool {
+    matches!(language, "c" | "cpp")
+}
+
 pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
     let directives: Vec<_> = files
         .iter_mut()
         .map(|f| std::mem::take(&mut f.c_macro_directives))
         .collect();
+    let mut nestings: Vec<_> = files
+        .iter_mut()
+        .map(|f| std::mem::take(&mut f.c_macro_arg_nesting))
+        .collect();
     if !files.iter().zip(macros).any(|(f, ms)| {
-        f.language == "c" && ms.iter().any(|m| !m.conditional && m.body.contains('('))
+        is_c_or_cpp(&f.language)
+            && ms.iter().any(|m| !m.conditional && m.body.contains('('))
     }) {
         return;
     }
     let mut names: HashMap<&str, Vec<Definition>> = HashMap::new();
     for (file, (facts, ms)) in files.iter().zip(macros).enumerate() {
-        if facts.language != "c" {
+        if !is_c_or_cpp(&facts.language) {
             continue;
         }
         for (i, m) in ms.iter().enumerate() {
@@ -232,7 +309,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
     let paths: HashMap<_, _> = files
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.language == "c")
+        .filter(|(_, f)| is_c_or_cpp(&f.language))
         .map(|(i, f)| (normalize(&f.path), i))
         .collect();
     let includes = files
@@ -258,16 +335,25 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
         .collect();
     let index = Index { names, includes };
     let mut cache = HashMap::new();
-    let mut parser = Parser::new();
-    parser
+    // A replacement list is read in the language of the file defining
+    // the macro (a C header's macros as C, even from a C++ file).
+    let mut c_parser = Parser::new();
+    c_parser
         .set_language(&tree_sitter_c::LANGUAGE.into())
         .expect("bundled C grammar");
+    let mut cpp_parser = Parser::new();
+    cpp_parser
+        .set_language(&tree_sitter_cpp::LANGUAGE.into())
+        .expect("bundled C++ grammar");
+    let cpp_files: Vec<bool> = files.iter().map(|f| f.language == "cpp").collect();
     for (file, f) in files
         .iter_mut()
         .enumerate()
-        .filter(|(_, f)| f.language == "c")
+        .filter(|(_, f)| is_c_or_cpp(&f.language))
     {
         let mut refs: Vec<RefRecord> = Vec::new();
+        let nesting: HashMap<u32, Vec<(String, u32)>> =
+            std::mem::take(&mut nestings[file]).into_iter().collect();
         for site in &f.references {
             if !site.receiver_hint.is_empty() || site.dot_call || site.value_ref {
                 continue;
@@ -277,9 +363,29 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
             else {
                 continue;
             };
-            let calls = cache
-                .entry(id)
-                .or_insert_with(|| calls(&macros[id.0][id.1], &mut parser));
+            // An invocation handed to a macro is expanded only if that
+            // macro evaluates the argument; an unknown macro may not.
+            let discarded = nesting.get(&site.site_byte).is_some_and(|outer| {
+                outer.iter().any(|(name, arg)| {
+                    match index.lookup(file, site.site_byte, name) {
+                        Some(Binding::Function(o)) => {
+                            !evaluates_argument(&macros[o.0][o.1], *arg)
+                        }
+                        Some(Binding::Blocked) => true,
+                        Some(Binding::Undef) | None => false,
+                    }
+                })
+            });
+            if discarded {
+                continue;
+            }
+            let calls = cache.entry(id).or_insert_with(|| {
+                if cpp_files[id.0] {
+                    calls(&macros[id.0][id.1], &mut cpp_parser, "cpp")
+                } else {
+                    calls(&macros[id.0][id.1], &mut c_parser, "c")
+                }
+            });
             let is_macro = |name| {
                 matches!(
                     index.lookup(file, site.site_byte, name),
@@ -308,7 +414,7 @@ pub(super) fn expand(files: &mut [&mut FileFacts], macros: &[Vec<FnMacro>]) {
 
 /// The outer call names matter: a macro may discard its arguments, so
 /// `MACRO(helper())` does not by itself make `helper` an executable call.
-fn calls(m: &FnMacro, parser: &mut Parser) -> Vec<(String, Vec<String>)> {
+fn calls(m: &FnMacro, parser: &mut Parser, lang: &str) -> Vec<(String, Vec<String>)> {
     if m.body.len() > MAX_EXPANSION_BYTES || !m.body.contains('(') {
         return Vec::new();
     }
@@ -349,7 +455,7 @@ fn calls(m: &FnMacro, parser: &mut Parser) -> Vec<(String, Vec<String>)> {
     else {
         return Vec::new();
     };
-    let locals = crate::locals::collect("c", &tree, text.as_bytes());
+    let locals = crate::locals::collect(lang, &tree, text.as_bytes());
     let mut out = Vec::new();
     let mut pending = vec![body];
     while let Some(n) = pending.pop() {
@@ -364,30 +470,48 @@ fn calls(m: &FnMacro, parser: &mut Parser) -> Vec<(String, Vec<String>)> {
             continue;
         }
         if n.kind() == "call_expression" {
+            // The callee's own name, then the names of the calls whose
+            // arguments hold it, innermost first: a macro among those may
+            // discard the argument. A call that computes a callee
+            // (`factory()()`) runs whatever the outer call is; a call
+            // through a pointer (`(*fp)(x)`) evaluates its arguments.
             let mut outer = Vec::new();
-            let mut cur = Some(n);
             let mut shadowed = false;
+            let mut child = n;
+            let mut cur = Some(n);
             while let Some(call) = cur {
                 if call.kind() == "call_expression" {
-                    let Some(f) = call
-                        .child_by_field_name("function")
-                        .filter(|f| f.kind() == "identifier")
-                    else {
-                        shadowed = true;
-                        break;
-                    };
-                    let name = &text[f.byte_range()];
-                    let byte = f.start_byte() as u32;
-                    if m.params.iter().any(|p| p == name)
-                        || locals.iter().any(|b| {
-                            b.name == name && b.start_byte <= byte && byte < b.end_byte
-                        })
-                    {
-                        shadowed = true;
-                        break;
+                    let f = call.child_by_field_name("function");
+                    let through_args = call == n || f.is_none_or(|f| f != child);
+                    if through_args {
+                        match f.filter(|f| f.kind() == "identifier") {
+                            Some(f) => {
+                                let name = &text[f.byte_range()];
+                                let byte = f.start_byte() as u32;
+                                if name == VA_OPT
+                                    || m.params.iter().any(|p| p == name)
+                                    || locals.iter().any(|b| {
+                                        b.name == name
+                                            && b.start_byte <= byte
+                                            && byte < b.end_byte
+                                    })
+                                {
+                                    shadowed = true;
+                                    break;
+                                }
+                                outer.push(name);
+                            }
+                            // An indirect callee: this call is not a
+                            // direct one, its arguments still run.
+                            None if call == n => {
+                                shadowed = true;
+                                break;
+                            }
+                            None => {}
+                        }
                     }
-                    outer.push(name);
                 }
+                child = call;
                 cur = call.parent().filter(|p| *p != body);
             }
             if !shadowed && let Some((name, outer)) = outer.split_first() {

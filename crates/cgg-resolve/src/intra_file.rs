@@ -1294,6 +1294,7 @@ pub fn link_file_with_cap(
             [(cand_idx, _)] => {
                 let src_id = match src.or(module_src) {
                     Some(id) => id,
+                    None if macro_body => continue,
                     None => {
                         // No enclosing callable and no module scope
                         // (a ref at module top level without
@@ -1328,16 +1329,15 @@ pub fn link_file_with_cap(
                 // One candidate is certain only through a receiver whose
                 // type is known rather than guessed (`weak_receiver_type`,
                 // as cross-file requires) and a name that is in scope.
-                let confidence =
-                    if macro_body
-                        || rref.weak_receiver_type
-                        || lexically_hidden
-                        || member_doubt
-                    {
-                        Confidence::Medium
-                    } else {
-                        Confidence::High
-                    };
+                let confidence = if macro_body
+                    || rref.weak_receiver_type
+                    || lexically_hidden
+                    || member_doubt
+                {
+                    Confidence::Medium
+                } else {
+                    Confidence::High
+                };
                 out.edges.push(CallEdge {
                     src: src_id,
                     dst: dst_id,
