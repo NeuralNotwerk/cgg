@@ -1423,6 +1423,27 @@ pub const CYPRESS_COMMAND_RECEIVER: &str = "cy";
 pub const CYPRESS_COMMANDS_OBJECT: (&str, &str) = ("Cypress", "Commands");
 pub const CYPRESS_COMMAND_REGISTRARS: &[&str] = &["add", "addQuery"];
 
+/// The methods of [`CYPRESS_COMMANDS_OBJECT`] that replace an existing
+/// command with a wrapper (handed the original): `cy.visit()` runs the
+/// wrapper an `overwrite("visit", fn)` registers.
+pub const CYPRESS_COMMAND_WRAPPERS: &[&str] = &["overwrite", "overwriteQuery"];
+
+/// The command verb a call written as `callee` registers with
+/// (`Cypress.Commands.add` -> `add`), if it is one: a registrar of
+/// [`CYPRESS_COMMAND_REGISTRARS`] or a wrapper of
+/// [`CYPRESS_COMMAND_WRAPPERS`].
+pub fn cypress_command_verb(callee: &str) -> Option<&str> {
+    let (object, member) = CYPRESS_COMMANDS_OBJECT;
+    let verb = callee
+        .strip_prefix(object)?
+        .strip_prefix('.')?
+        .strip_prefix(member)?
+        .strip_prefix('.')?;
+    (CYPRESS_COMMAND_REGISTRARS.contains(&verb)
+        || CYPRESS_COMMAND_WRAPPERS.contains(&verb))
+    .then_some(verb)
+}
+
 /// Python's mocking modules. A decorator reached through a name a file
 /// binds to one of them (`@patch(...)`, `@mock.patch(...)`,
 /// `@patch.object(...)`) replaces an object for a test; it is never a

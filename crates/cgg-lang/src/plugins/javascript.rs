@@ -255,6 +255,10 @@ pub(crate) fn mark_default_exports(facts: &mut FileFacts, root: Node, source: &[
     }
 }
 
+/// `ViewRef::kind` of a Cypress custom command registration (see
+/// `JsWalker::record_cypress_command`).
+pub const CYPRESS_COMMAND_KIND: &str = "cypress-command";
+
 /// The local name a `local-export` record gives an export cgg cannot
 /// name (`export default createX()`): not an identifier, so it never
 /// matches a definition, and the resolver reads it as "unknown".
@@ -2336,6 +2340,56 @@ impl<'a> JsWalker<'a> {
     ///
     /// Gated on the registration shape so ordinary callbacks — `.map(x
     /// => …)`, promise chains, `setTimeout` — mint nothing.
+    /// A Cypress command registration (`Cypress.Commands.add("login", f)`,
+    /// `overwrite("visit", (orig, url) => …)`), recorded as a
+    /// [`CYPRESS_COMMAND_KIND`] view ref named by the command, its detail
+    /// the handler: `handler=<name>` for a function named in place (a
+    /// named function expression or an identifier), `closure=<byte>` for
+    /// an anonymous one, which `extract_inline_handler` mints as
+    /// `handler_at_<line>`. Only a literal command name is read.
+    fn record_cypress_command(&mut self, call: Node) {
+        let Some(args) = call.child_by_field_name("arguments") else {
+            return;
+        };
+        let mut c = args.walk();
+        let named: Vec<Node> = args.named_children(&mut c).collect();
+        let Some(command) = named
+            .first()
+            .and_then(|n| super::registrar::string_within(*n, self.source))
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        // The handler is the last argument (`add(name, options, fn)`).
+        let Some(handler) = named.iter().skip(1).last().copied() else {
+            return;
+        };
+        let detail = match handler.kind() {
+            "identifier" => format!("handler={}", self.text(handler)),
+            "function_expression" | "function" | "generator_function" => {
+                match handler.child_by_field_name("name") {
+                    Some(n) => format!("handler={}", self.text(n)),
+                    None => format!("closure={}", handler.start_byte()),
+                }
+            }
+            "arrow_function" => format!("closure={}", handler.start_byte()),
+            _ => return,
+        };
+        let verb = self
+            .text(call.child_by_field_name("function").unwrap_or(call))
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        self.facts.view_refs.push(cgg_core::ViewRef {
+            kind: CYPRESS_COMMAND_KIND.to_string(),
+            name: command,
+            site_line: (call.start_position().row as u32) + 1,
+            site_byte: call.start_byte() as u32,
+            detail: format!("verb={verb}\n{detail}"),
+        });
+    }
+
     fn extract_inline_handler(&mut self, node: Node) {
         let Some(func) = node
             .child_by_field_name("function")
@@ -2344,17 +2398,25 @@ impl<'a> JsWalker<'a> {
             return;
         };
         let context = self.registrar_context(self.text(func).to_string());
+        // `Cypress.Commands.add("login", fn)`: the command `cy.login()`
+        // runs, named for the exact link `cgg_resolve::frameworks::cypress`
+        // makes, its inline function minted like a handler's.
+        let cypress = cgg_core::stdlib::cypress_command_verb(&context).is_some();
+        if cypress {
+            self.record_cypress_command(node);
+        }
         // `describe('...', () => {})` has exactly the shape of a route
         // registration. Gating on the verb is what keeps a test suite
         // from minting a synthesized handler per block — four thousand
         // of them on TypeORM, none of which any rule could use.
-        if !super::registrar::admits(&self.ctx, &context)
-            || !super::registrar::named_registration_ok(
-                self.ctx.language,
-                &context,
-                node,
-                self.source,
-            )
+        if !cypress
+            && (!super::registrar::admits(&self.ctx, &context)
+                || !super::registrar::named_registration_ok(
+                    self.ctx.language,
+                    &context,
+                    node,
+                    self.source,
+                ))
         {
             return;
         }
@@ -2362,6 +2424,9 @@ impl<'a> JsWalker<'a> {
         else {
             return;
         };
+        if cypress && route.is_empty() {
+            return;
+        }
         // The shared helper, not a local re-scan: it also finds a
         // closure sitting in an options object, which is how Azure
         // Functions' v4 model writes every handler

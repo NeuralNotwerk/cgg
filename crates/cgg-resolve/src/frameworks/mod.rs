@@ -30,6 +30,7 @@ pub mod angularjs;
 pub mod aspnet;
 pub mod channels;
 pub mod csharp_di;
+pub mod cypress;
 pub mod deploy;
 pub mod graphql;
 pub mod haml;

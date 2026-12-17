@@ -172,3 +172,70 @@ fn a_default_exported_handler_is_no_lambda() {
         .filter(|e| e.contains("aws-lambda::handler -> handler"));
     assert_eq!(lambda.count(), 1, "{v:#?}");
 }
+
+/// `(from qn, to qn, via kind)` for every edge.
+fn edges(dir: &Path) -> Vec<(String, String, String)> {
+    let out = dir.join("e.json");
+    Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(dir)
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    let qn = |id: &serde_json::Value| -> String {
+        g["callables"][id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["via"]["kind"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_cypress_command_call_reaches_its_registration_not_a_same_named_method() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "cypress/support/commands.js",
+        "Cypress.Commands.add('login', (email) => {\n  cy.visit('/login');\n});\n\
+         function seed() { return 1; }\nCypress.Commands.add('seed', seed);\n\
+         Cypress.Commands.overwrite('visit', (orig, url) => orig(url));\n",
+    );
+    write(
+        d.path(),
+        "src/pages/LoginPage.js",
+        "export class LoginPage {\n  login(email) { return email; }\n  seed() { return 2; }\n}\n",
+    );
+    write(
+        d.path(),
+        "cypress/e2e/login.cy.js",
+        "describe('login', () => {\n  it('works', () => {\n    cy.login('a@b');\n    cy.seed();\n    cy.visit('/');\n  });\n});\n",
+    );
+    let e = edges(d.path());
+    assert!(
+        !e.iter()
+            .any(|(_, t, _)| t == "LoginPage.login" || t == "LoginPage.seed"),
+        "{e:#?}"
+    );
+    let reached = |to: &str| {
+        e.iter()
+            .any(|(_, t, v)| t.starts_with(to) && v == "dispatch")
+    };
+    assert!(reached("handler_at_1"), "{e:#?}");
+    assert!(reached("seed"), "{e:#?}");
+    assert!(reached("handler_at_6"), "{e:#?}");
+}
