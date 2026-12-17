@@ -28897,8 +28897,9 @@ pub fn attributes_need_file_evidence(id: &str, language: &str) -> bool {
 
 /// Imports that hand a file to another framework: a rule sharing verbs
 /// with it (`router.post("x", fn)`) does not match there unless the file
-/// carries the rule's own evidence too. Express, restify and polka, which
-/// take a `router`/`route` receiver's verbs, yield to Koa; the Python
+/// carries the rule's own evidence too. The JS/TS routers sharing
+/// `router.get(...)` (Express, Koa, restify, polka, Hono, Elysia) yield to
+/// each other; the Python
 /// frameworks sharing `add_route` (aiohttp, Falcon, FastAPI/Starlette,
 /// Robyn) yield to each other; `net/http`'s `Handle`/`HandleFunc` yield to the
 /// Go routers and task muxes spelling the same verbs (asynq's
