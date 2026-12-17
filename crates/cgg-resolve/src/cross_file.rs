@@ -3031,7 +3031,14 @@ pub fn resolve(
                                     path
                                 };
                                 unqualified_prefixes.push(path.to_string());
-                                if let Some(last) = path.rsplit('.').next() {
+                                // A Haskell module imported without `as` is
+                                // named only by its full name (`A.B.f`), so
+                                // its last segment is no alias: it would
+                                // compete with a real `as B` of another
+                                // module.
+                                if lang != "haskell"
+                                    && let Some(last) = path.rsplit('.').next()
+                                {
                                     module_aliases
                                         .insert(last.to_string(), path.to_string());
                                 }
@@ -4546,9 +4553,24 @@ pub fn resolve(
                         // A self-edge intra-file did not emit is a
                         // recursive call it could not see (`parent.m()`
                         // inside `m`, `parent` a subclass inheriting it):
-                        // kept when certain, never a by-name guess.
+                        // kept when certain, never a by-name guess, and
+                        // never when the caller's own parameter list cannot
+                        // take the call's arguments (`m(23)` inside `m()`
+                        // calls an inherited overload).
                         if let Some(src) = enclosing {
-                            if src == cid && confidence != Confidence::High {
+                            if src == cid
+                                && (confidence != Confidence::High
+                                    || r.arity.is_some_and(|n| {
+                                        graph.callables.get(&cid).is_none_or(|node| {
+                                            let sig = signatures
+                                                .get(&cid)
+                                                .copied()
+                                                .unwrap_or(node.signature_hint.as_str());
+                                            crate::type_hints::accepts_arity(sig, n)
+                                                != Some(true)
+                                        })
+                                    }))
+                            {
                                 continue;
                             }
                             // Avoid duplicating intra-file-emitted edges.

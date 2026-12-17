@@ -163,6 +163,31 @@ fn a_haskell_alias_names_every_module_imported_under_it() {
     assert!(find(&e, "A.main", "D.f").is_empty(), "{e:?}");
 }
 
+// `import X.T (k)` names its module `X.T` only: its last segment is no
+// alias competing with a later `import qualified Y.T as T`.
+#[test]
+fn an_unaliased_haskell_import_is_no_alias() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "A.hs",
+        "module A where\nimport X.T (k)\nimport qualified Y.T as T\nmain = T.append 1\n",
+    );
+    write(
+        tmp.path(),
+        "X/T.hs",
+        "module X.T where\nk = 1\nappend x = x\n",
+    );
+    write(tmp.path(), "Y/T.hs", "module Y.T where\nappend x = x\n");
+    let e = edges(tmp.path(), &[]);
+    let y: Vec<&str> = find(&e, "A.main", "Y.T.append")
+        .iter()
+        .map(|e| e.confidence.as_str())
+        .collect();
+    assert_eq!(y, vec!["high"], "{e:?}");
+    assert!(find(&e, "A.main", "X.T.append").is_empty(), "{e:?}");
+}
+
 // `-import(b, [g/1])`: a bare `g(…)` is `b:g`, certainly, and never a
 // same-named function of another module.
 #[test]
@@ -216,10 +241,17 @@ class Imported(r: Double) {
   import Circle._
   def area(): Double = unit() * r
 }
+trait Reflect { def cleanUp(): Unit = () }
+object Reflect extends Reflect { def run(): Unit = cleanUp() }
 ",
     );
     let e = edges(tmp.path(), &[]);
     assert_eq!(find(&e, "Service::run", "Logging::log").len(), 1, "{e:?}");
+    assert_eq!(
+        find(&e, "Reflect::run", "Reflect::cleanUp").len(),
+        1,
+        "{e:?}"
+    );
     assert!(find(&e, "Circle::area", "Circle::unit").is_empty(), "{e:?}");
     assert!(
         !find(&e, "Imported::area", "Circle::unit").is_empty(),
@@ -380,4 +412,29 @@ public class Gizmo {
         .map(|e| e.confidence.as_str())
         .collect();
     assert_eq!(got, vec!["high"], "{e:?}");
+}
+
+// `m(23)` inside `Sub.m()` calls the inherited `m(int)`, never `Sub.m`
+// itself: a self-edge whose parameter list cannot take the arguments is
+// no recursive call.
+#[test]
+fn a_call_the_callers_own_parameters_cannot_take_is_no_recursion() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "Test.java",
+        "class Sup {
+    public int m() { return 42; }
+    public int m(int x) { return x + 19; }
+}
+class Mid extends Sup {
+    public int m() { return super.m(); }
+}
+class Sub extends Mid {
+    public int m() { return m(23); }
+}
+",
+    );
+    let e = edges(tmp.path(), &[]);
+    assert!(find(&e, "Sub.m", "Sub.m").is_empty(), "{e:?}");
 }

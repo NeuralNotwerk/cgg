@@ -1094,6 +1094,17 @@ impl<'a> LibIndex<'a> {
             return false;
         }
         let last = a.path.rsplit('.').next().unwrap_or(a.path);
+        // `object R extends R` (a companion inheriting its trait): the
+        // trait's members are the object's own.
+        let extends_other = |t: &ScalaType<'_>| {
+            t.bases.iter().any(|base| {
+                let base = base.split('[').next().unwrap_or(base).trim();
+                base.rsplit('.').next() == Some(last)
+            })
+        };
+        if extends_other(a) || extends_other(b) {
+            return false;
+        }
         let imported = self.scala_imports.get(&file).is_some_and(|im| {
             let im = im.at(site);
             let names = |p: &str| p.split('.').any(|s| s == last);
