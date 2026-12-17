@@ -18,6 +18,9 @@
 use cgg_core::FileFacts;
 use cgg_core::facts::{ImportRecord, ViewRef};
 use cgg_core::frameworks::rules::{CHANNEL_CLIENTS, ChannelClient, ChannelKeyArg};
+use regex::bytes::RegexSet;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use tree_sitter::Node;
 
 use crate::plugins::registrar;
@@ -37,6 +40,32 @@ pub const CALL_KIND: &str = "channel-call";
 /// names its handler differently.
 pub const BRIDGE_SERVE_KIND: &str = "channel-bridge-serve";
 
+/// Per language, the receivers written in the calls of the client tables
+/// that need no import evidence (`ipcRenderer.invoke`), as one set of
+/// literal searches: `clients_for` asks which of them a file mentions in
+/// one pass rather than a byte-window scan per receiver.
+static RECEIVER_SETS: LazyLock<HashMap<&'static str, (RegexSet, Vec<&'static str>)>> =
+    LazyLock::new(|| {
+        let mut by_lang: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
+        for c in CHANNEL_CLIENTS.iter().filter(|c| c.detect.is_empty()) {
+            for (v, _) in c.calls {
+                if let Some((recv, _)) = v.rsplit_once('.') {
+                    let recvs = by_lang.entry(c.language).or_default();
+                    if !recvs.contains(&recv) {
+                        recvs.push(recv);
+                    }
+                }
+            }
+        }
+        by_lang
+            .into_iter()
+            .map(|(lang, recvs)| {
+                let set = RegexSet::new(recvs.iter().map(|r| regex::escape(r))).unwrap();
+                (lang, (set, recvs))
+            })
+            .collect()
+    });
+
 /// The protocols' client tables that apply to a file of `language`
 /// carrying `imports`, with source `src`: one of the table's import
 /// prefixes, or — for a table with none, whose every call names its
@@ -46,6 +75,12 @@ pub fn clients_for(
     imports: &[ImportRecord],
     src: &[u8],
 ) -> Vec<&'static ChannelClient> {
+    // The receivers of `language`'s evidence-free tables the file
+    // mentions, found in one pass over the file.
+    let mentioned: Vec<&str> = RECEIVER_SETS
+        .get(language)
+        .map(|(set, recvs)| set.matches(src).into_iter().map(|i| recvs[i]).collect())
+        .unwrap_or_default();
     let matched = CHANNEL_CLIENTS
         .iter()
         .filter(|c| c.language == language)
@@ -54,10 +89,7 @@ pub fn clients_for(
                 // Bare verbs with no evidence (Celery `delay`): the key
                 // itself must name a handler the tree declares.
                 c.calls.iter().any(|(v, _)| match v.rsplit_once('.') {
-                    Some((recv, _)) => {
-                        let r = recv.as_bytes();
-                        src.windows(r.len()).any(|w| w == r)
-                    }
+                    Some((recv, _)) => mentioned.contains(&recv),
                     None => true,
                 })
             } else {
@@ -196,9 +228,7 @@ pub fn collect(
                 }
             }
         }
-        cursor.reset(node);
-        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
     facts.view_refs.extend(out);
 }
@@ -263,9 +293,7 @@ pub fn collect_realtime(tree: &tree_sitter::Tree, src: &[u8], facts: &mut FileFa
         if is_call(node) {
             calls.push(node);
         }
-        cursor.reset(node);
-        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
     let mut cables = Vec::new();
     let mut topics = Vec::new();
@@ -1220,6 +1248,18 @@ fn keyed_in_text(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_free_tables_need_their_receiver_written() {
+        let electron = |src: &[u8]| {
+            clients_for("javascript", &[], src)
+                .iter()
+                .any(|c| c.protocol == "electron-ipc")
+        };
+        assert!(electron(b"window.electron.ipcRenderer.invoke('x')"));
+        assert!(!electron(b"window.electron.invoke('x')"));
+        assert!(!electron(b"window.electron.IPCRENDERER.invoke('x')"));
+    }
 
     #[test]
     fn import_prefix_is_segment_wise() {

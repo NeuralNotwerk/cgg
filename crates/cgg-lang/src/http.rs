@@ -87,11 +87,35 @@ fn clients_for(language: &str, imports: &[ImportRecord]) -> Vec<&'static HttpCli
         .collect()
 }
 
+/// The names of the class annotations `class_prefix_and_clients` reads.
+static CLASS_ANNOTATION_WORDS: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    let words: Vec<String> = HTTP_PREFIX_ANNOTATIONS
+        .iter()
+        .chain(HTTP_CLIENT_INTERFACE_MARKERS)
+        .map(|w| regex::escape(w))
+        .collect();
+    regex::bytes::Regex::new(&words.join("|")).unwrap()
+});
+
+/// The JAX-RS method annotations `jaxrs_methods` reads.
+static METHOD_WORDS: LazyLock<regex::bytes::Regex> =
+    LazyLock::new(|| regex::bytes::Regex::new(&METHODS.join("|")).unwrap());
+
 /// Whether a file of `language` may hold HTTP client calls or route
 /// prefixes.
 pub fn applies(language: &str, imports: &[ImportRecord], src: &[u8]) -> bool {
     if ANNOTATED_LANGS.contains(&language) {
-        return true;
+        // With no client table, only a class annotation records anything
+        // (a route prefix, a declarative client, a JAX-RS method), and its
+        // name is written in the file: a file naming none of them holds
+        // nothing to collect.
+        return !clients_for(language, imports).is_empty()
+            || HTTP_DECLARATIVE_IMPORTS
+                .iter()
+                .any(|p| imports.iter().any(|i| import_has_prefix(&i.path, p)))
+            || CLASS_ANNOTATION_WORDS.is_match(src)
+            || matches!(language, "java" | "kotlin" | "scala")
+                && METHOD_WORDS.is_match(src);
     }
     if language == "swift" && contains(src, b"URLSession") {
         return true;
@@ -158,9 +182,7 @@ pub fn collect(
         {
             sites.push(site);
         }
-        cursor.reset(node);
-        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
     let whole = std::str::from_utf8(src).unwrap_or("");
     for site in &sites {
@@ -1345,6 +1367,32 @@ fn jaxrs_methods(body: Node, src: &[u8], out: &mut Vec<ViewRef>) {
 
 #[cfg(test)]
 mod tests {
+    use super::applies;
+
+    #[test]
+    fn annotated_files_apply_only_when_an_annotation_name_is_written() {
+        // No client table, no declarative import: only a class annotation
+        // can record anything, so a file naming none is not read.
+        assert!(!applies("java", &[], b"class A { int m() { return 1; } }"));
+        assert!(!applies("kotlin", &[], b"class A { fun m() = 1 }"));
+        assert!(applies(
+            "typescript",
+            &[],
+            b"@Controller('/cats')\nexport class CatsController {}"
+        ));
+        assert!(applies("csharp", &[], b"[Route(\"api/x\")] class X {}"));
+        // JAX-RS methods: `@GET` in a JVM file.
+        assert!(applies(
+            "java",
+            &[],
+            b"class R { @GET String f() { return \"\"; } }"
+        ));
+        // `fetch` and `HttpClient` need no import, so every TypeScript and
+        // C# file applies.
+        assert!(applies("typescript", &[], b"export class A {}"));
+        assert!(applies("csharp", &[], b"class A {}"));
+    }
+
     #[test]
     fn evidence_method_reads_lists_and_one_element_tuples() {
         assert_eq!(

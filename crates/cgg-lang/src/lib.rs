@@ -605,6 +605,19 @@ pub use parser::{ParseOutcome, ParserPool, exceeds_depth};
 /// scope evidence its reused short names cannot be told from functions.
 pub const MINIFIED_LINE_BYTES: usize = 2000;
 
+/// Push `node`'s named children onto `stack` so that popping visits them
+/// first to last: the pre-order walk the side-channel collectors make,
+/// without a `Vec` per node. `named_children` resets `cursor` to `node`.
+pub(crate) fn push_named_children<'t>(
+    stack: &mut Vec<tree_sitter::Node<'t>>,
+    node: tree_sitter::Node<'t>,
+    cursor: &mut tree_sitter::TreeCursor<'t>,
+) {
+    let at = stack.len();
+    stack.extend(node.named_children(cursor));
+    stack[at..].reverse();
+}
+
 /// Byte length of the longest line in `source`.
 ///
 /// A "line" is the span between consecutive `\n` bytes (or start/end of
