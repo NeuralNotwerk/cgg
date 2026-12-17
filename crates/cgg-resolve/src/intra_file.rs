@@ -58,28 +58,49 @@ fn bare_call_is_never_a_method(language: &str) -> bool {
 }
 
 /// How far a bare call (no receiver) reaches into the members of the types
-/// declared in its own file.
+/// or modules declared in its own file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MemberScope {
-    /// The calling type, the types and namespaces enclosing it, the types
-    /// they inherit, and (by dispatch) the overrides below them: C# and
-    /// Swift.
+    /// The calling type, the types and modules enclosing it, the types
+    /// they inherit, and (by dispatch) the overrides below them: Java,
+    /// Apex, C#, Scala, Swift, Dart, Solidity, QL and Fortran (a module
+    /// procedure, its host module or a `use`d one).
     Lexical,
-    /// As `Lexical`, but a member outside that scope is kept, at
-    /// `medium`: C++, where namespace functions are recorded like members,
-    /// an out-of-line definition's name may lose the namespace block it
-    /// sits in, and argument-dependent lookup reaches functions no
-    /// enclosing scope names, so the qualified names cannot rule a
-    /// candidate out.
+    /// The calling type or module itself and what it inherits or mixes
+    /// in; nesting gives no access (Ruby: method lookup is not lexical;
+    /// Elixir: a nested module does not see its parent's functions).
+    Own,
+    /// As `Lexical`, but a lambda with receiver (Kotlin's `with(x) { … }`,
+    /// any `T.() -> R` parameter) or a closure delegate (Groovy) can
+    /// supply another receiver: a member outside that scope is kept, at
+    /// `medium`.
     Delegating,
+    /// Never a member: PowerShell members need `$this` or their type
+    /// (`$this.M()`, `[T]::M()`), Objective-C methods a message.
+    Never,
+    /// Zig: qualified names carry no container, so the container is read
+    /// from `FileFacts::type_spans`. A declaration of a container is in
+    /// scope by bare name only inside it.
+    Span,
 }
 
-/// The languages whose bare calls are judged against the calling scope.
-/// Other class-scope languages keep the by-name reading for now.
 fn member_scope(language: &str) -> Option<MemberScope> {
     Some(match language {
-        "csharp" | "swift" => MemberScope::Lexical,
-        "cpp" => MemberScope::Delegating,
+        "java" | "apex" | "csharp" | "scala" | "swift" | "dart" | "solidity" | "ql"
+        | "fortran" => MemberScope::Lexical,
+        // F#: a class `let` and a `member` are recorded alike, and the
+        // first is in scope by bare name in its own type.
+        "ruby" | "elixir" | "fsharp" => MemberScope::Own,
+        // C++: namespace functions are recorded like members, an
+        // out-of-line definition's name may lose the namespace block it
+        // sits in, and argument-dependent lookup reaches functions no
+        // enclosing scope names, so the qualified names cannot rule a
+        // candidate out; one outside the calling scope stays a guess.
+        "kotlin" | "groovy" | "cpp" => MemberScope::Delegating,
+        // Objective-C: a bare call is a C function's; a method is reached
+        // only by a message (`[self m]`).
+        "powershell" | "objc" => MemberScope::Never,
+        "zig" => MemberScope::Span,
         _ => return None,
     })
 }
@@ -114,6 +135,36 @@ const DECLARATION_RECORD_KINDS: &[&str] = &[
 fn bare_type_name(t: &str) -> &str {
     let t = t.split(['<', '[', '(']).next().unwrap_or(t).trim();
     t.rsplit(['.', ':', '\\']).next().unwrap_or(t).trim()
+}
+
+/// The receiver type a Kotlin extension declares, from its signature:
+/// `Preference` in `operator fun <T> Preference<Set<T>>.plusAssign(item: T)`.
+fn kotlin_extension_receiver<'s>(sig: &'s str, name: &str) -> Option<&'s str> {
+    let at = sig.find("fun ")? + 4;
+    let mut rest = sig[at..].trim_start();
+    if rest.starts_with('<') {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (i, ch) in rest.char_indices() {
+            match ch {
+                '<' => depth += 1,
+                '>' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = Some(i + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = rest[end?..].trim_start();
+    }
+    let recv = &rest[..rest.find(&format!(".{name}("))?];
+    let recv = recv.split('<').next()?.trim().trim_end_matches('?');
+    let recv = recv.rsplit('.').next()?;
+    (!recv.is_empty() && recv.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .then_some(recv)
 }
 
 /// The callers a bare call is written in: the enclosing definition and
@@ -183,7 +234,11 @@ impl MemberReach {
         for imp in &facts.imports {
             // Records of what the file itself declares or exports, not
             // of names it brings into scope.
-            if DECLARATION_RECORD_KINDS.contains(&imp.kind.as_str()) {
+            // Solidity `using L for T` attaches `L`'s functions to values
+            // of `T` (`x.f()`); a bare `f()` still names no library member.
+            if DECLARATION_RECORD_KINDS.contains(&imp.kind.as_str())
+                || imp.kind == "using-for"
+            {
                 continue;
             }
             for seg in imp
@@ -240,7 +295,14 @@ impl MemberReach {
     /// first), can name `d` unqualified. Anything that is not a member of
     /// a type or module (a free function, a constructor, which a
     /// construction names by its class) is not judged here.
-    fn in_scope(&self, facts: &FileFacts, callers: &[&DefRecord], d: &DefRecord) -> bool {
+    fn in_scope(
+        &self,
+        scope: MemberScope,
+        facts: &FileFacts,
+        callers: &[&DefRecord],
+        d: &DefRecord,
+        site: u32,
+    ) -> bool {
         if d.variant == DefVariant::Constructor {
             return true;
         }
@@ -257,6 +319,16 @@ impl MemberReach {
         {
             return true;
         }
+        if scope == MemberScope::Span {
+            // The innermost container holding the declaration must hold
+            // the call too.
+            let container = facts
+                .type_spans
+                .iter()
+                .filter(|t| t.start_byte <= d.start_byte && d.end_byte <= t.end_byte)
+                .min_by_key(|t| t.end_byte - t.start_byte);
+            return container.is_none_or(|t| t.start_byte <= site && site < t.end_byte);
+        }
         // A definition nested in the calling one is in its lexical scope,
         // whatever its qualified name says.
         if callers
@@ -265,12 +337,21 @@ impl MemberReach {
         {
             return true;
         }
-        // A C++ `friend` function defined in its class body is a free
-        // function of the enclosing namespace.
-        let member = (is_method_variant(d.variant) || is_async_method(d))
-            && !d.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR);
+        // Scala, Elixir and Fortran record a member as a function with an
+        // owner in its qualified name; elsewhere the variant says.
+        let owner_named =
+            matches!(facts.language.as_str(), "scala" | "elixir" | "fortran");
+        let member = if owner_named {
+            crate::names::split_last_segment(&d.qualified_name).is_some()
+        } else {
+            (is_method_variant(d.variant) || is_async_method(d))
+                && !d.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR)
+        };
         if !member {
             return true;
+        }
+        if scope == MemberScope::Never {
+            return false;
         }
         // Outside every definition (a module or class body under
         // `--module-scope-calls`): which type or module the call is
@@ -286,11 +367,25 @@ impl MemberReach {
         let Some((owner_path, simple)) = crate::names::split_last_segment(&d_qn) else {
             return true;
         };
-        // A member named like its type is its constructor, which a
-        // construction names by class.
-        if bare_type_name(owner_path) == simple {
+        // A member named like its type is its constructor (`Node(…)`
+        // constructs a Dart `Node`), which a construction names by class.
+        // An owner that is a reserved word is no type (a Dart top-level
+        // function the grammar read after a `const` declaration).
+        if bare_type_name(owner_path) == simple
+            || facts.language == "dart"
+                && matches!(
+                    bare_type_name(owner_path),
+                    "const" | "final" | "var" | "late" | "static" | "external"
+                )
+        {
             return true;
         }
+        // A Kotlin companion object's members are its class's.
+        let owner_path = if facts.language == "kotlin" {
+            owner_path.strip_suffix(".Companion").unwrap_or(owner_path)
+        } else {
+            owner_path
+        };
         let strip_anon = |s: &str| -> String {
             if facts.language == "cpp" {
                 without_anonymous(s)
@@ -320,13 +415,50 @@ impl MemberReach {
                 }
                 cut = prefix;
             }
-            // The bases a definition's own record names.
+            // A Kotlin extension's body sees its receiver's members.
+            if facts.language == "kotlin"
+                && let Some(recv) =
+                    kotlin_extension_receiver(&c.signature_hint, &c.simple_name)
+                && !receivers.iter().any(|e| e == recv)
+            {
+                receivers.push(recv.to_string());
+            }
+            // The bases a definition's own record names: a Java anonymous
+            // class body's base, an extension's conformances.
             for b in &c.base_types {
                 let b = bare_type_name(b);
                 if !b.is_empty() && !receivers.iter().any(|e| e == b) {
                     receivers.push(b.to_string());
                 }
             }
+        }
+        // The types whose bodies hold the call, where the plugin records
+        // them (Scala, Zig): a definition local to a block may carry no
+        // owner in its name. With them, the bases they record (an
+        // anonymous class `new T { … }` names no type of its own) and the
+        // types a Scala self-type names, whose members the body sees.
+        let mut span_types: Vec<&str> = Vec::new();
+        for t in facts
+            .type_spans
+            .iter()
+            .filter(|t| t.start_byte <= site && site < t.end_byte)
+        {
+            // An anonymous class's bases are written as one compound type
+            // (`Publisher[T] with Probe`).
+            for n in std::iter::once(t.name.as_str())
+                .chain(t.bases.iter().flat_map(|b| b.split(" with ")))
+                .chain(t.self_types.iter().map(String::as_str))
+                .map(|n| bare_type_name(n.split(['[', '(']).next().unwrap_or(n)))
+            {
+                if !n.is_empty() && !span_types.contains(&n) {
+                    span_types.push(n);
+                }
+            }
+        }
+        if span_types.contains(&owner.as_str())
+            || self.ancestors(&span_types).contains(&owner)
+        {
+            return true;
         }
         {
             let recv: Vec<&str> = receivers.iter().map(String::as_str).collect();
@@ -339,19 +471,30 @@ impl MemberReach {
                 }
             }
         }
-        let reached = own_paths.iter().any(|p| {
-            *p == owner_path
-                || p.strip_prefix(owner_path.as_str())
-                    .is_some_and(|r| r.starts_with('.') || r.starts_with(':'))
-        }) || {
-            let enc: Vec<&str> = enclosing.iter().map(String::as_str).collect();
-            // Inherited by the calling type or one enclosing it, or (by
-            // dispatch) an override below it.
-            self.ancestors(&enc).contains(&owner)
-                || self
-                    .ancestors(&[owner.as_str()])
-                    .iter()
-                    .any(|a| enclosing.contains(a))
+        let reached = match scope {
+            MemberScope::Own => {
+                own_paths.contains(&owner_path) || {
+                    let own: Vec<&str> =
+                        own_paths.iter().map(|p| bare_type_name(p)).collect();
+                    self.ancestors(&own).contains(&owner)
+                }
+            }
+            _ => {
+                own_paths.iter().any(|p| {
+                    *p == owner_path
+                        || p.strip_prefix(owner_path.as_str())
+                            .is_some_and(|r| r.starts_with('.') || r.starts_with(':'))
+                }) || {
+                    let enc: Vec<&str> = enclosing.iter().map(String::as_str).collect();
+                    // Inherited by the calling type or one enclosing it,
+                    // or (by dispatch) an override below it.
+                    self.ancestors(&enc).contains(&owner)
+                        || self
+                            .ancestors(&[owner.as_str()])
+                            .iter()
+                            .any(|a| enclosing.contains(a))
+                }
+            }
         };
         if reached {
             return true;
@@ -359,7 +502,12 @@ impl MemberReach {
         // Brought into scope by an import the file writes (`using static
         // A.Other;`, `import static p.Other.helper;`, `import Other`,
         // `use other`, `import Obj._`).
-        self.import_segments.contains(&owner)
+        let key = if facts.language == "fortran" {
+            owner.to_ascii_lowercase()
+        } else {
+            owner.clone()
+        };
+        self.import_segments.contains(&key)
     }
 }
 
@@ -815,24 +963,35 @@ pub fn link_file_with_cap(
             // holds the call: a top-level function, or a method whose type
             // the grammar lost (a parse error). Which it is cannot be
             // told, so a candidate outside its reach stays a guess.
-            let typeless = callers.iter().all(|c| {
-                crate::names::split_last_segment(&without_anonymous(&c.qualified_name))
+            // Dart and Solidity record a member whose type the name lost
+            // (a Dart extension's) as a method; a chain of free functions
+            // is top-level code, which names no member bare.
+            let top_level_code = matches!(facts.language.as_str(), "dart" | "solidity")
+                && callers
+                    .iter()
+                    .all(|c| c.variant == DefVariant::FreeFunction);
+            let typeless = !matches!(scope, MemberScope::Span | MemberScope::Never)
+                && !top_level_code
+                && callers.iter().all(|c| {
+                    crate::names::split_last_segment(&without_anonymous(
+                        &c.qualified_name,
+                    ))
                     .is_none()
-            }) && !facts
-                .type_spans
-                .iter()
-                .any(|t| t.start_byte <= rref.site_byte && rref.site_byte < t.end_byte);
+                })
+                && !facts.type_spans.iter().any(|t| {
+                    t.start_byte <= rref.site_byte && rref.site_byte < t.end_byte
+                });
             candidates.retain(|(i, d)| {
                 // A definition nested in another is a local function, which
                 // the lexical scoping below judges (a Kotlin primary
                 // constructor spans its class: no function holds members).
                 if nesting.parent[*i as usize].is_some_and(|p| {
                     facts.definitions[p].variant != DefVariant::Constructor
-                }) || reach.in_scope(facts, &callers, d)
+                }) || reach.in_scope(scope, facts, &callers, d, rref.site_byte)
                 {
                     return true;
                 }
-                if scope == MemberScope::Delegating || typeless {
+                if scope == MemberScope::Delegating || typeless || rref.loose_self {
                     doubt = true;
                     return true;
                 }
@@ -848,7 +1007,7 @@ pub fn link_file_with_cap(
                     .filter(|(i, d)| {
                         nesting.parent[*i as usize].is_some_and(|p| {
                             facts.definitions[p].variant != DefVariant::Constructor
-                        }) || reach.in_scope(facts, &callers, d)
+                        }) || reach.in_scope(scope, facts, &callers, d, rref.site_byte)
                     })
                     .copied()
                     .collect();
@@ -857,8 +1016,13 @@ pub fn link_file_with_cap(
                     // C++ stops name lookup at the first scope declaring
                     // the name (a class member hides namespace functions
                     // and argument-dependent lookup): what the calling
-                    // scope reaches is the callee.
-                    if facts.language == "cpp" && !typeless {
+                    // scope reaches is the callee. A Ruby block or
+                    // reopened class (`loose_self`) keeps the other only
+                    // when the calling scope reaches nothing of the name.
+                    if (facts.language == "cpp"
+                        || rref.loose_self && scope != MemberScope::Delegating)
+                        && !typeless
+                    {
                         doubt = false;
                     }
                 }
@@ -2770,10 +2934,18 @@ mod tests {
     #[test]
     fn a_bare_call_reaches_only_members_in_scope() {
         for (lang, sep, want) in [
+            ("java", ".", None),
             ("csharp", ".", None),
             ("swift", ".", None),
+            ("dart", "::", None),
             ("cpp", "::", Some(Confidence::Medium)),
-            ("java", ".", Some(Confidence::High)),
+            ("ruby", "::", None),
+            ("solidity", ".", None),
+            ("ql", "::", None),
+            ("fsharp", ".", None),
+            ("powershell", ".", None),
+            ("kotlin", ".", Some(Confidence::Medium)),
+            ("groovy", ".", Some(Confidence::Medium)),
         ] {
             let q = |o: &str, n: &str| format!("{o}{sep}{n}");
             let defs = vec![
@@ -2803,6 +2975,9 @@ mod tests {
             }
             // Near miss: the caller's own type, an enclosing type and a
             // base stay `high` (F# and PowerShell need `this`/`$this`).
+            if matches!(lang, "fsharp" | "powershell") {
+                continue;
+            }
             let mut run = mk_def(
                 "run",
                 &q("Svc", "run"),
@@ -2832,13 +3007,66 @@ mod tests {
                 .collect();
             // Ruby method lookup is not lexical: `Svc::Inner#go` does not
             // see `Svc#own`.
-            let expect = vec![
-                (40, 0, Confidence::High),
-                (45, 1, Confidence::High),
-                (80, 0, Confidence::High),
-            ];
+            let mut expect = vec![(40, 0, Confidence::High), (45, 1, Confidence::High)];
+            if lang != "ruby" {
+                expect.push((80, 0, Confidence::High));
+            }
             assert_eq!(got, expect, "{lang}");
         }
+    }
+
+    /// A Kotlin extension's body sees its receiver's members; one of
+    /// another type is kept beside it as a guess (a lambda with receiver),
+    /// which makes the in-scope one a guess too.
+    #[test]
+    fn a_kotlin_extension_reaches_its_receiver_type() {
+        assert_eq!(
+            kotlin_extension_receiver(
+                "operator fun <T> Preference<Set<T>>.plusAssign(item: T)",
+                "plusAssign"
+            ),
+            Some("Preference")
+        );
+        assert_eq!(
+            kotlin_extension_receiver("fun plain(x: Int)", "plain"),
+            None
+        );
+        let mut ext = mk_def(
+            "plusAssign",
+            "p.plusAssign",
+            DefVariant::InherentMethod,
+            (100, 140),
+        );
+        ext.signature_hint =
+            "operator fun <T> Preference<Set<T>>.plusAssign(item: T)".into();
+        let defs = vec![
+            mk_def(
+                "set",
+                "p.Preference.set",
+                DefVariant::InherentMethod,
+                (0, 10),
+            ),
+            mk_def(
+                "get",
+                "p.Preference.get",
+                DefVariant::InherentMethod,
+                (10, 20),
+            ),
+            mk_def("set", "p.Other.set", DefVariant::InherentMethod, (30, 40)),
+            ext,
+        ];
+        let facts =
+            facts_with_lang("kotlin", defs, vec![mk_ref("set", 110), mk_ref("get", 120)]);
+        let out = link_file(&facts, &mk_map(&facts));
+        let got: Vec<(u32, u32, Confidence)> = out
+            .edges
+            .iter()
+            .map(|e| (e.site_byte, e.dst.as_u32(), e.confidence))
+            .collect();
+        assert_eq!(
+            got,
+            vec![(110, 0, Confidence::Medium), (120, 1, Confidence::High)]
+        );
     }
 
     /// C++: an anonymous namespace is transparent, and a body a macro
@@ -2907,6 +3135,35 @@ mod tests {
         // cross-file.
         assert_eq!(got, vec![(40, 0, Confidence::High)]);
         assert!(out.unresolved.iter().any(|u| u.site_byte == 70));
+    }
+
+    /// Zig: a container's declaration is in scope by bare name only inside
+    /// that container.
+    #[test]
+    fn a_zig_bare_call_stays_in_its_container() {
+        let defs = vec![
+            mk_def("helper", "helper", DefVariant::FreeFunction, (10, 20)),
+            mk_def("run", "run", DefVariant::FreeFunction, (40, 60)),
+            mk_def("own", "own", DefVariant::FreeFunction, (65, 70)),
+        ];
+        let mut facts =
+            facts_with_lang("zig", defs, vec![mk_ref("helper", 50), mk_ref("own", 55)]);
+        let span = |name: &str, start: u32, end: u32| cgg_core::TypeSpan {
+            name: name.into(),
+            start_byte: start,
+            end_byte: end,
+            kind: String::new(),
+            bases: Vec::new(),
+            ..Default::default()
+        };
+        facts.type_spans = vec![span("Other", 0, 30), span("Svc", 35, 80)];
+        let out = link_file(&facts, &mk_map(&facts));
+        let got: Vec<(u32, u32)> = out
+            .edges
+            .iter()
+            .map(|e| (e.site_byte, e.dst.as_u32()))
+            .collect();
+        assert_eq!(got, vec![(55, 2)]);
     }
 
     #[test]

@@ -3811,13 +3811,16 @@ pub fn resolve(
                     _ if untyped_fallback || crate_narrowed => Confidence::Medium,
                     // A definition found by name alone (step 1d), with
                     // nothing anchoring it: in the C family no declaration
-                    // in the include closure; in Python, when the name is
+                    // in the include closure; in Lua, a function of a
+                    // `require`d module's file named like the local the
+                    // module is bound to; in Python, when the name is
                     // one the file imports, the import named something
                     // the lookup did not find (`from pkg import config`
                     // with no `config` in `pkg`), so it vouches for
                     // nothing found under the name elsewhere.
                     _ if by_name
                         && (cgg_core::same_family(lang.as_str(), "c")
+                            || lang == "lua"
                             || lang == "python"
                                 && !resolved.as_ref().is_some_and(|cids| {
                                     cids.len() == 1
@@ -3919,7 +3922,8 @@ pub fn resolve(
                         if cids.len() == 1
                             && by_name
                             && (cgg_core::same_family(&lang, "c")
-                                || lang == "python") =>
+                                || lang == "python"
+                                || lang == "lua") =>
                     {
                         Some(Uncertainty::NameOnly)
                     }
@@ -6701,9 +6705,34 @@ fn bare_call_reaches(
         CallableKind::Method | CallableKind::Destructor | CallableKind::Property
     ) || (lang == "rust" && rust_type_owned(&c.qualified_name));
     match lang {
-        "python" | "rust" | "javascript" | "typescript" | "php" | "fsharp" | "lua" => {
-            !member
-        }
+        "python" | "rust" | "javascript" | "typescript" | "php" | "fsharp" | "lua"
+        | "powershell" | "objc" => !member,
+        // Zig: the calling file's own declarations are `intra_file`'s to
+        // weigh (it judges by container span; a qualified name carries
+        // no container); another file's function keeps the by-name
+        // reading (a `const f = @import("x.zig").f;` alias).
+        "zig" => via_import || caller_file != c.file,
+        // Fortran: a module procedure is named bare inside its module
+        // (and the procedures it contains), or where the module is
+        // `use`d.
+        // A module procedure of the calling file is `intra_file`'s to
+        // weigh; another file's keeps the by-name reading, since a `use`d
+        // module may re-export what other modules declare.
+        "fortran" if caller_file != c.file => true,
+        "fortran" => match crate::names::split_last_segment(&c.qualified_name) {
+            None => true,
+            Some((owner, _)) => {
+                via_import
+                    || caller_qn.is_some_and(|q| {
+                        q.len() > owner.len()
+                            && q[..owner.len()].eq_ignore_ascii_case(owner)
+                            && q[owner.len()..].starts_with("::")
+                    })
+                    || unqualified_prefixes
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(owner))
+            }
+        },
         // Dart: a bare call is a library-level function, or (implicit
         // `this`) a member of the calling class or a type it inherits —
         // never a method of an unrelated class. Ruby the same: a bare
@@ -6739,13 +6768,13 @@ fn bare_call_reaches(
             caller_qn.and_then(module).as_deref() == Some(target.as_str())
                 || unqualified_prefixes.contains(&target)
         }
-        "java" | "csharp" | "scala" | "swift" => {
+        "java" | "csharp" | "scala" | "apex" | "swift" | "solidity" | "ql" => {
             // Scala records every `def` as a function; a member is one
             // with an owner in its qualified name (`Owner::m`).
             let member = if lang == "scala" {
                 c.qualified_name.contains("::")
             } else {
-                member
+                member && !c.attributes.iter().any(|a| a == cgg_core::FRIEND_ATTR)
             };
             if !member {
                 // Scala 2 has no top-level `def`: one with no owner is a
@@ -6810,8 +6839,8 @@ fn bare_call_reaches(
             };
             // A caller whose name carries no type: a top-level function,
             // or a method whose type the grammar lost. Java, C# and Scala
-            // have no top-level methods; Swift cannot tell the two apart,
-            // so the by-name reading (never `high`) stands.
+            // have no top-level methods; the others cannot tell the two
+            // apart, so the by-name reading (never `high`) stands.
             if !matches!(lang, "java" | "csharp" | "scala")
                 && crate::names::split_last_segment(caller).is_none()
             {
@@ -8297,6 +8326,12 @@ fn try_resolve_ref(
         match scoped {
             crate::modules::Scoped::Bound { cids, certain } => {
                 *module_certain = certain;
+                // Lua `local log = require("log")` then `log()`: a function
+                // of the module's file found by name (the table's
+                // `__call` may delegate to it), not one the import names.
+                if lang == "lua" && r.receiver_hint.is_empty() && !certain {
+                    *by_name = true;
+                }
                 return Some(cids);
             }
             crate::modules::Scoped::Refused(module) => {
@@ -8800,6 +8835,21 @@ fn try_resolve_ref(
         // Kotlin/Java `import com.example.Foo` + `Foo()` constructor
         // and `import com.example.helper` + `helper()` top-level fn.
         if let Some(target) = module_aliases.get(&r.name) {
+            // Zig `const config = @import("config.zig");` then `config()`:
+            // the name is the file's container type, which is not
+            // callable. No function of another file is what it calls; a
+            // file outside the tree is a dependency's.
+            if lang == "zig"
+                && let Some(stem) = target.strip_suffix(".zig")
+            {
+                let base = stem.rsplit('/').next().unwrap_or(stem);
+                if zig_packages.contains(base) {
+                    *refused_module = Some(target.clone());
+                } else {
+                    *external_out = Some(target.clone());
+                }
+                return None;
+            }
             // Try target.name (the full path IS the callable)
             if let Some(cid) = lookup_with_reexports(lang, target, by_qn, reexports) {
                 // The import names the callable's full path; copies of it
@@ -18856,7 +18906,7 @@ mod tests {
                 kind: kind.into(),
                 bases: bases.iter().map(|b| b.to_string()).collect(),
                 package: pkg.into(),
-                decls: vec![],
+                ..Default::default()
             }
         };
         let files = vec![
