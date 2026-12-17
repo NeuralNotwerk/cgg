@@ -341,6 +341,7 @@ import jakarta.ws.rs.*;
 @Path("/engine")
 public interface IEngine {
     @POST @Path("/start") String start();
+    @POST String create(String body);
     @GET @Path("/{id}") String read(@PathParam("id") String id);
     @DELETE @Path("/{id}") void drop(@PathParam("id") String id);
     @GET @Path("/list") String list(@QueryParam("q") String q, @QueryParam("s") @DefaultValue("") String s);
@@ -355,6 +356,7 @@ public interface IEngine {
 import api.IEngine;
 public class Engine implements IEngine {
     @Override public String start() { return ""; }
+    @Override public String create(String body) { return body; }
     @Override public String read(String id) { return id; }
     @Override public void drop(String id) { }
     @Override public String list(String q, String s) { return q; }
@@ -367,7 +369,8 @@ public class Engine implements IEngine {
         "web/client.js",
         "export async function go() { return fetch('/engine/start', { method: 'POST' }); }\n\
          export async function get(id) { return fetch(`/engine/${id}`); }\n\
-         export async function all() { return fetch('/engine/list'); }\n",
+         export async function all() { return fetch('/engine/list'); }\n\
+         export async function make() { return fetch('/engine', { method: 'POST' }); }\n",
     );
     let out = cgg()
         .args(["-t", "json", "--jobs", "1"])
@@ -393,6 +396,7 @@ public class Engine implements IEngine {
         ("all", "impl.Engine.list"),
         ("get", "impl.Engine.read"),
         ("go", "impl.Engine.start"),
+        ("make", "impl.Engine.create"),
     ]
     .into_iter()
     .map(|(a, b)| (a.to_string(), b.to_string()))

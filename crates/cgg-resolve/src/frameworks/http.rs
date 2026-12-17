@@ -189,8 +189,12 @@ fn served_routes(
             Some((v, p)) => (v.to_string(), p.to_string()),
             None if !prefix.is_empty() && !routed.contains(&e.target) => {
                 // `@GetMapping` with no path: the class's prefix.
-                let head = e
-                    .evidence
+                // A moved entry's evidence ends "(on `Iface.m`)".
+                let evidence = match e.evidence.rsplit_once(" (on `") {
+                    Some((head, _)) if moved_from(&e.evidence).is_some() => head,
+                    _ => e.evidence.as_str(),
+                };
+                let head = evidence
                     .trim()
                     .trim_start_matches(['@', '['])
                     .split(['(', ']'])
