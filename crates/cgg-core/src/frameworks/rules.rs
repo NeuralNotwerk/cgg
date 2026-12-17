@@ -5869,7 +5869,8 @@ pub const SPECS: &[RuleSpec] = &[
             "head",
             "options",
             "route",
-            "main",
+            // `#[actix_web::main]` starts the runtime: `main` is the
+            // program's entry already, never a network handler.
             "utoipa::path",
         ],
         registrars: &["route", "service", "to", "default_service"],
@@ -28706,8 +28707,68 @@ pub fn container_member_skipped(id: &str, language: &str, attribute: &str) -> bo
         ("zbus", "rust") => {
             a.contains("zbus(signal") || a.contains("dbus_interface(signal")
         }
+        // `#[graphql(skip)]` (async-graphql) / `#[graphql(ignore)]`
+        // (juniper): a helper the schema does not expose.
+        ("async-graphql" | "juniper", "rust") => {
+            let a = a.trim_start_matches("#[").trim_end_matches(']');
+            a.strip_prefix("graphql(")
+                .and_then(|r| r.strip_suffix(')'))
+                .is_some_and(|args| {
+                    args.split(',').any(|t| matches!(t, "skip" | "ignore"))
+                })
+        }
         _ => false,
     }
+}
+
+/// Rules whose attributes count only on a function inside a module that
+/// carries one of the rule's module attributes ([`module_gate_attribute`]):
+/// RTIC's `#[task]`/`#[init]`/`#[idle]` are RTIC's only within its
+/// `#[rtic::app] mod app { … }`; elsewhere (`#[embassy_executor::task]`,
+/// another crate's `#[task]`) they are someone else's.
+pub fn attributes_need_module_container(id: &str, language: &str) -> bool {
+    matches!((id, language), ("rtic", "rust"))
+}
+
+/// Whether `attr` (as written, `#[…]` included) is a module attribute
+/// that gates rule `id` ([`attributes_need_module_container`]). RTIC's
+/// app attribute is written qualified (`#[rtic::app(device = …)]`) or,
+/// after `use rtic::app;`, bare with its required `device` argument.
+pub fn module_gate_attribute(id: &str, language: &str, attr: &str) -> bool {
+    let a: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
+    let a = a.trim_start_matches("#[").trim_end_matches(']');
+    let (key, args) = a.split_once('(').unwrap_or((a, ""));
+    match (id, language) {
+        ("rtic", "rust") => {
+            // `rtic_macros::mock_app` is the macro crate's own test
+            // harness for the same attribute.
+            const KEYS: &[&str] = &[
+                "rtic::app",
+                "cortex_m_rtic::app",
+                "rtfm::app",
+                "rtic_macros::mock_app",
+            ];
+            KEYS.contains(&key)
+                || (key == "app" && args.contains("device"))
+                // `#[cfg_attr(feature = "x", rtic::app(device = d))]`
+                || (key == "cfg_attr"
+                    && KEYS.iter().any(|k| {
+                        args.match_indices(&format!("{k}(")).any(|(i, _)| {
+                            i == 0 || matches!(args.as_bytes()[i - 1], b',' | b'(')
+                        })
+                    }))
+        }
+        _ => false,
+    }
+}
+
+/// Whether some rule of `language` is gated by module attribute `attr`
+/// ([`module_gate_attribute`]): the Rust plugin records such a module as
+/// an attributed container.
+pub fn is_any_module_gate_attribute(language: &str, attr: &str) -> bool {
+    ["rtic"]
+        .iter()
+        .any(|id| module_gate_attribute(id, language, attr))
 }
 
 /// Rules whose `methods` name free functions only: Arduino's core calls

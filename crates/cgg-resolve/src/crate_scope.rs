@@ -185,8 +185,9 @@ impl RustCrateScope {
 /// methods, as `(file, start byte)`. The graph node carries no marker for
 /// a default method, and an `async fn` is recorded `AsyncFunction`
 /// wherever it sits, so one counts when another member of its file names
-/// the same owner as a trait (a trait of async default methods only is
-/// not seen).
+/// the same owner as a trait, or when it sits in a trait body
+/// ([`FileFacts::rust_trait_spans`]: a trait of async default methods
+/// only).
 pub(crate) fn rust_trait_members(facts: &[FileFacts]) -> HashSet<(FileId, u32)> {
     let owner = |qn: &str| qn.rsplit_once("::").map(|(o, _)| o.to_string());
     let mut out = HashSet::new();
@@ -200,14 +201,28 @@ pub(crate) fn rust_trait_members(facts: &[FileFacts]) -> HashSet<(FileId, u32)> 
             })
             .filter_map(|d| owner(&d.qualified_name))
             .collect();
-        if traits.is_empty() {
+        if traits.is_empty() && f.rust_trait_spans.is_empty() {
             continue;
         }
+        // A function written directly in a trait body (not in a function
+        // nested there): any function a trait span holds whose owner path
+        // is that of a definition-free trait member.
+        let in_trait_body = |d: &cgg_core::DefRecord| {
+            f.rust_trait_spans
+                .iter()
+                .any(|(s, e)| *s <= d.start_byte && d.end_byte <= *e)
+                && !f.definitions.iter().any(|o| {
+                    o.start_byte < d.start_byte
+                        && d.end_byte <= o.end_byte
+                        && o.start_byte != d.start_byte
+                })
+        };
         for d in &f.definitions {
             let member = d.variant == DefVariant::TraitDefaultMethod
                 || d.attributes.iter().any(|a| a == "abstract")
                 || (d.variant == DefVariant::AsyncFunction
-                    && owner(&d.qualified_name).is_some_and(|o| traits.contains(&o)));
+                    && (owner(&d.qualified_name).is_some_and(|o| traits.contains(&o))
+                        || in_trait_body(d)));
             if member {
                 out.insert((f.file, d.start_byte));
             }
@@ -304,6 +319,32 @@ mod tests {
             patched: Vec::new(),
             target,
         })
+    }
+
+    #[test]
+    fn async_default_methods_in_a_trait_body_are_members() {
+        // `trait Hooks { async fn a(&self) {} async fn b(&self) {} }`:
+        // both members are `AsyncFunction`s, and no other member names
+        // the trait. The trait body's span says they are its members; a
+        // function nested in one of them is not.
+        let mut f = FileFacts::new(FileId(1), "f.rs".into(), "rust");
+        f.rust_trait_spans.push((0, 100));
+        let def = |qn: &str, start: u32, end: u32| DefRecord {
+            simple_name: qn.rsplit("::").next().unwrap().into(),
+            qualified_name: qn.into(),
+            variant: DefVariant::AsyncFunction,
+            start_byte: start,
+            end_byte: end,
+            ..Default::default()
+        };
+        f.definitions.push(def("crate::Hooks::a", 10, 60));
+        f.definitions.push(def("crate::Hooks::a::inner", 20, 40));
+        f.definitions.push(def("crate::Hooks::b", 61, 90));
+        f.definitions.push(def("crate::free", 120, 140));
+        let m = rust_trait_members(&[f]);
+        assert!(m.contains(&(FileId(1), 10)) && m.contains(&(FileId(1), 61)));
+        assert!(!m.contains(&(FileId(1), 20)), "nested function");
+        assert!(!m.contains(&(FileId(1), 120)), "outside the trait");
     }
 
     #[test]

@@ -85,6 +85,85 @@ pub const FIELD_WRAPPERS: &[&str] = &["Arc", "Rc", "Box", "RefCell", "Mutex", "R
 /// the contents.
 pub const LOCK_WRAPPERS: &[&str] = &["Mutex", "RwLock", "RefCell"];
 
+/// Pointers whose contents every method call reaches through `Deref`
+/// without a guard: a value returned as one of these is, for the next
+/// call in a chain, the type inside.
+pub const POINTER_WRAPPERS: &[&str] = &["Arc", "Rc", "Box", "Pin", "Cow"];
+
+/// Methods of [`LOCK_WRAPPERS`] (std, `parking_lot`, `tokio`) that hand
+/// back a guard of the contents, perhaps inside a `LockResult` or a
+/// future (`lock().unwrap()`, `lock().await`).
+pub const GUARD_METHODS: &[&str] = &[
+    "lock",
+    "read",
+    "write",
+    "borrow",
+    "borrow_mut",
+    "try_lock",
+    "try_read",
+    "try_write",
+    "blocking_lock",
+    "blocking_read",
+    "blocking_write",
+];
+
+/// Methods that return a value of their receiver's own type whatever the
+/// type (`Clone::clone`, `ToOwned::to_owned` of a sized type).
+pub const CLONING_METHODS: &[&str] = &["clone", "to_owned"];
+
+/// Attributes that generate client types from the trait they sit on:
+/// zbus's `#[proxy]` (`#[dbus_proxy]` before zbus 4) makes `{Trait}Proxy`
+/// (async) and `{Trait}ProxyBlocking`, renamed by `async_name = "…"` /
+/// `blocking_name = "…"` and dropped by `gen_async = false` /
+/// `gen_blocking = false`. A bare key counts only in a file that names
+/// the crate (the second field). Read by [`proxy_owner_names`].
+pub const PROXY_TRAIT_ATTRIBUTES: &[(&str, &str)] = &[
+    ("zbus::proxy", ""),
+    ("zbus::dbus_proxy", ""),
+    ("proxy", "zbus"),
+    ("dbus_proxy", "zbus"),
+];
+
+/// The generated type names of a trait carrying a
+/// [`PROXY_TRAIT_ATTRIBUTES`] attribute (`attr` as written, `#[…]`
+/// included), or none. `file_mentions` says whether the file names a
+/// crate the table requires for a bare key.
+pub fn proxy_owner_names(
+    trait_name: &str,
+    attr: &str,
+    file_mentions: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let a: String = attr.chars().filter(|c| !c.is_whitespace()).collect();
+    let a = a.trim_start_matches("#[").trim_end_matches(']');
+    let (key, args) = match a.split_once('(') {
+        Some((k, r)) => (k, r.strip_suffix(')').unwrap_or(r)),
+        None => (a, ""),
+    };
+    let Some((_, needs)) = PROXY_TRAIT_ATTRIBUTES.iter().find(|(k, _)| *k == key) else {
+        return Vec::new();
+    };
+    if !needs.is_empty() && !file_mentions(needs) {
+        return Vec::new();
+    }
+    let arg = |name: &str| {
+        args.split(',').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            (k == name).then(|| v.trim_matches('"').to_string())
+        })
+    };
+    let mut out = Vec::new();
+    if arg("gen_async").as_deref() != Some("false") {
+        out.push(arg("async_name").unwrap_or_else(|| format!("{trait_name}Proxy")));
+    }
+    if arg("gen_blocking").as_deref() != Some("false") {
+        out.push(
+            arg("blocking_name").unwrap_or_else(|| format!("{trait_name}ProxyBlocking")),
+        );
+    }
+    out.retain(|n| !n.is_empty());
+    out
+}
+
 /// Single-argument wrappers a function's declared return type is seen
 /// through when asking which type the call produces: `Option<T>`,
 /// pointers and locks around `T`. Any type named `…Result` (`Result`,

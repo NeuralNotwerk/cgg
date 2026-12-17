@@ -1411,6 +1411,21 @@ pub fn resolve(
                 .or_default()
                 .push(c.id);
         }
+        // A method of a trait that generates client types (`#[zbus::proxy]
+        // trait Notifications` makes `NotificationsProxy`) is that type's
+        // method to every caller.
+        if c.language == "rust" {
+            for owner in c
+                .attributes
+                .iter()
+                .filter_map(|a| a.strip_prefix(cgg_core::GENERATED_OWNER_ATTR))
+            {
+                by_owner_method
+                    .entry((c.language.clone(), owner.to_string(), c.simple_name.clone()))
+                    .or_default()
+                    .push(c.id);
+            }
+        }
         if let Some(owner) = crate::names::full_owner_from_qn(&c.qualified_name) {
             by_full_owner_method
                 .entry((c.language.clone(), owner.to_string(), c.simple_name.clone()))
@@ -4228,6 +4243,7 @@ pub fn resolve(
                 targets.entry(e.src).or_default().insert(e.dst);
             }
         }
+        let holds = MemberFieldTypes::build(facts);
         let mut drop: std::collections::HashSet<(CallableId, CallableId, u32)> =
             std::collections::HashSet::new();
         // What each site actually emitted: later filters may have
@@ -4265,6 +4281,12 @@ pub fn resolve(
                         *a != *b
                             && *a != *src
                             && targets.get(a).is_some_and(|ts| ts.contains(b))
+                            // Rust: a wrapper holding the delegatee's type as
+                            // a field (`struct Store { inner: Core }`,
+                            // `Store::start` calling `self.inner.start()`)
+                            // forwards; a receiver may hold either type,
+                            // so the delegatee keeps its edge.
+                            && !holds.wraps(graph, *a, *b)
                     })
                 })
                 .collect();
@@ -6161,7 +6183,7 @@ fn without_own_class(
 /// `self: Box<Self>` — first: `Some(true)`, `Some(false)` for any other
 /// parameter list, `None` when the signature cannot be read (no `fn`, no
 /// parameter list), which no caller may read as either.
-fn rust_takes_self(sig: &str) -> Option<bool> {
+pub(crate) fn rust_takes_self(sig: &str) -> Option<bool> {
     // `fn` as a word, then the name, then generics, then `(`.
     let at = sig.match_indices("fn").find(|(i, _)| {
         let before = sig[..*i].chars().next_back();
@@ -6950,6 +6972,34 @@ fn narrow_rust_crate_head(
     if same.is_empty() { cids.to_vec() } else { same }
 }
 
+/// Rust: a type written bare (`Writer`, `BrotliEncoder<Writer>`'s
+/// argument) is the one in scope where it is written; when the calling
+/// file itself has candidates of that type, another crate's same-named
+/// type is not it. A path-written type is left to
+/// [`narrow_rust_crate_head`].
+fn narrow_rust_own_file(
+    graph: &Graph,
+    cids: &[CallableId],
+    written: &str,
+    caller_file: FileId,
+) -> Vec<CallableId> {
+    let bare = written.split('<').next().unwrap_or(written).trim();
+    if cids.len() < 2 || bare.contains("::") {
+        return cids.to_vec();
+    }
+    let own: Vec<CallableId> = cids
+        .iter()
+        .copied()
+        .filter(|c| {
+            graph
+                .callables
+                .get(c)
+                .is_some_and(|n| n.file == caller_file)
+        })
+        .collect();
+    if own.is_empty() { cids.to_vec() } else { own }
+}
+
 /// Owner names (by language, as [`owner_from_qn`] reduces them) that one
 /// declaration site owns in the whole tree, so a lookup by that bare name
 /// cannot have meant another type. What counts as one site depends on
@@ -7616,6 +7666,89 @@ fn narrow_owner_paths(
         .filter(|(_, o)| o.as_ref().is_some_and(|o| score(o) == best))
         .map(|(c, _)| *c)
         .collect()
+}
+
+/// The field types of each Rust struct, by bare owner name, for the
+/// facade/delegatee narrowing: from [`FileFacts::field_types`] and the
+/// `self.<field>` local types the plugin records for each method (read
+/// with the method's owner). Rust only: in the other receiver-method
+/// languages the exemption added as many wrong candidates as right ones
+/// (a test gesture holding a pointer), so they keep the narrowing.
+struct MemberFieldTypes {
+    by_owner: HashMap<(String, String), std::collections::HashSet<String>>,
+}
+
+impl MemberFieldTypes {
+    fn bare(t: &str) -> String {
+        let t = t.trim().trim_start_matches(['&', '*', '?']);
+        let t = t.strip_prefix("mut ").unwrap_or(t);
+        let t = t.split('<').next().unwrap_or(t);
+        let t = t.split('[').next().unwrap_or(t);
+        t.rsplit(['.', ':', '\\'])
+            .next()
+            .unwrap_or(t)
+            .trim()
+            .to_string()
+    }
+
+    fn build(facts: &[FileFacts]) -> Self {
+        let mut by_owner: HashMap<(String, String), std::collections::HashSet<String>> =
+            HashMap::new();
+        let mut add = |lang: &str, owner: &str, ty: &str| {
+            let (o, t) = (Self::bare(owner), Self::bare(ty));
+            if !o.is_empty() && !t.is_empty() && o != t {
+                by_owner.entry((lang.to_string(), o)).or_default().insert(t);
+            }
+        };
+        for f in facts {
+            if f.language != "rust" {
+                continue;
+            }
+            for ft in &f.field_types {
+                add(&f.language, &ft.owner, &ft.type_name);
+            }
+            for lt in &f.local_types {
+                let Some(field) = lt.var_name.strip_prefix("self.") else {
+                    continue;
+                };
+                if field.contains(['.', '#', '>'])
+                    || lt.type_name.is_empty()
+                    || lt.type_name.starts_with(cgg_core::ARG_VAR_PREFIX)
+                {
+                    continue;
+                }
+                // The innermost definition holding the entry's scope.
+                let owner = f
+                    .definitions
+                    .iter()
+                    .filter(|d| {
+                        d.start_byte <= lt.scope_byte && lt.scope_byte < d.end_byte
+                    })
+                    .min_by_key(|d| d.end_byte - d.start_byte)
+                    .and_then(|d| owner_from_qn(&d.qualified_name));
+                if let Some(o) = owner {
+                    add(&f.language, o, &lt.type_name);
+                }
+            }
+        }
+        Self { by_owner }
+    }
+
+    /// Whether `facade`'s owner holds a field of `delegatee`'s owner type.
+    fn wraps(&self, graph: &Graph, facade: CallableId, delegatee: CallableId) -> bool {
+        let owner = |id: CallableId| {
+            graph.callables.get(&id).and_then(|n| {
+                owner_from_qn(&n.qualified_name)
+                    .map(|o| (n.language.clone(), Self::bare(o)))
+            })
+        };
+        let (Some((lang, a)), Some((_, b))) = (owner(facade), owner(delegatee)) else {
+            return false;
+        };
+        self.by_owner
+            .get(&(lang, a))
+            .is_some_and(|ts| ts.contains(&b))
+    }
 }
 
 /// Languages where a call through a value (`obj.m()`, `$o->m()`,
@@ -9822,6 +9955,8 @@ fn try_resolve_ref(
                         }
                         if lang == "rust" {
                             let cids = narrow_rust_crate_head(graph, cids, rh);
+                            let cids =
+                                narrow_rust_own_file(graph, &cids, rh, caller_file);
                             let found = narrow_trait_overloads(
                                 graph,
                                 &cids,
@@ -10056,6 +10191,9 @@ fn try_resolve_ref(
                 ))
                 && !cids.is_empty()
             {
+                if lang == "rust" {
+                    return Some(narrow_rust_own_file(graph, cids, inner, caller_file));
+                }
                 return Some(cids.clone());
             }
         }

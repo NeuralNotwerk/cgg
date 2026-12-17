@@ -116,6 +116,8 @@ impl LanguagePlugin for RustPlugin {
             expanding: false,
             parser: None,
             cfg_test: 0,
+            impl_generics: Vec::new(),
+            trait_owners: Vec::new(),
         };
         walker.walk(tree.root_node());
         // Post-pass: emit synthetic LocalTypes of the form
@@ -336,6 +338,72 @@ fn value_positions(
             cur = parent;
         }
     }
+    /// The `key = f` / `key = a::f` / `key = f(…)` values of an
+    /// attribute's argument token trees, recorded as module-level value
+    /// sites (`VALUE_REF_HINT`). A macro (`include_str!`), a capitalised
+    /// last segment (a constant or variant) and a string are not read.
+    fn attribute_values(
+        node: Node,
+        source: &[u8],
+        keep: &dyn Fn(&str) -> bool,
+        out: &mut Vec<RefRecord>,
+    ) {
+        if !keep("") {
+            return;
+        }
+        let mut trees = vec![node];
+        while let Some(n) = trees.pop() {
+            let mut cur = n.walk();
+            let kids: Vec<Node> = n.children(&mut cur).collect();
+            for k in &kids {
+                if k.named_child_count() > 0 || k.kind() == "token_tree" {
+                    trees.push(*k);
+                }
+            }
+            if n.kind() != "token_tree" {
+                continue;
+            }
+            let text = |k: &Node| k.utf8_text(source).unwrap_or("");
+            let mut i = 0;
+            while i + 2 < kids.len() {
+                if !(kids[i].kind() == "identifier" && text(&kids[i + 1]) == "=") {
+                    i += 1;
+                    continue;
+                }
+                // The path after `=`: identifiers joined by `::`.
+                let mut j = i + 2;
+                let mut last: Option<Node> = None;
+                while j < kids.len() && kids[j].kind() == "identifier" {
+                    last = Some(kids[j]);
+                    if kids.get(j + 1).is_some_and(|c| text(c) == "::") {
+                        j += 2;
+                    } else {
+                        j += 1;
+                        break;
+                    }
+                }
+                let ends = kids.get(j).is_none_or(|nx| {
+                    matches!(text(nx), "," | ")" | "]")
+                        || (nx.kind() == "token_tree" && text(nx).starts_with('('))
+                });
+                if let Some(last) = last.filter(|_| ends) {
+                    let name = text(&last);
+                    if name.starts_with(|c: char| c.is_lowercase() || c == '_')
+                        && !matches!(name, "true" | "false" | "self" | "crate" | "super")
+                    {
+                        out.push(RefRecord {
+                            name: name.to_string(),
+                            receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                            site_line: last.start_position().row as u32 + 1,
+                            site_byte: last.start_byte() as u32,
+                            ..Default::default()
+                        });
+                    }
+                }
+                i = j.max(i + 1);
+            }
+        }
+    }
     let mut found = Vec::new();
     let out_final = out;
     let out = &mut found;
@@ -375,6 +443,13 @@ fn value_positions(
                 {
                     push(recv, source, keep, out);
                 }
+            }
+            // `#[arg(value_parser = parse_x)]`, `#[arg(default_value_t =
+            // default_x())]`: a derive macro calls the function the
+            // attribute names. Module-level values, like any site outside
+            // a function body.
+            "attribute_item" | "inner_attribute_item" => {
+                attribute_values(node, source, keep, out);
             }
             "macro_invocation" => {
                 let is_vec = node
@@ -1107,6 +1182,13 @@ struct Walker<'a> {
     /// `trait`, or a file-level `#![cfg(test)]`): everything inside is
     /// compiled only for tests.
     cfg_test: u32,
+    /// The generic parameters (with bounds and `where` clause) of each
+    /// enclosing `impl`, innermost last, parallel to `bases`
+    /// ([`cgg_core::DefRecord::impl_generics`]).
+    impl_generics: Vec<String>,
+    /// The client types each enclosing trait's attribute generates
+    /// (`#[zbus::proxy]`: `{Trait}Proxy`), innermost last.
+    trait_owners: Vec<Vec<String>>,
 }
 
 impl<'a> Walker<'a> {
@@ -1155,6 +1237,27 @@ impl<'a> Walker<'a> {
                 if !name.is_empty() {
                     self.scope.push(ScopeSegment::Mod(name));
                 }
+                // `#[rtic::app] mod app { … }`: a module attribute that
+                // decides whose its functions' attributes are.
+                if !self.expanding && node.child_by_field_name("body").is_some() {
+                    let attrs: Vec<String> = collect_attributes(node, self.source)
+                        .into_iter()
+                        .filter(|a| {
+                            cgg_core::frameworks::rules::is_any_module_gate_attribute(
+                                "rust", a,
+                            )
+                        })
+                        .collect();
+                    if !attrs.is_empty() {
+                        self.facts.attributed_containers.push(
+                            cgg_core::AttributedContainer {
+                                start_byte: node.start_byte() as u32,
+                                end_byte: node.end_byte() as u32,
+                                attributes: attrs,
+                            },
+                        );
+                    }
+                }
                 let test_only = is_cfg_test_container(node, self.source);
                 self.cfg_test += u32::from(test_only);
                 self.walk_children(node);
@@ -1199,10 +1302,12 @@ impl<'a> Walker<'a> {
                 // strips `<…>` itself, and the full form is what a
                 // reader of the audit log needs to see.
                 self.bases.push(trait_name.clone().into_iter().collect());
+                self.impl_generics.push(self.generic_source(node));
                 let test_only = is_cfg_test_container(node, self.source);
                 self.cfg_test += u32::from(test_only);
                 self.walk_children(node);
                 self.cfg_test -= u32::from(test_only);
+                self.impl_generics.pop();
                 self.bases.pop();
                 self.scope.pop();
                 return;
@@ -1215,8 +1320,27 @@ impl<'a> Walker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 let pushed = !name.is_empty();
+                let owners: Vec<String> = if pushed {
+                    let mentions = |c: &str| {
+                        std::str::from_utf8(self.source).is_ok_and(|t| t.contains(c))
+                    };
+                    collect_attributes(node, self.source)
+                        .iter()
+                        .flat_map(|a| {
+                            cgg_core::rust_types::proxy_owner_names(&name, a, &mentions)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                self.trait_owners.push(owners);
                 if pushed {
                     self.scope.push(ScopeSegment::Trait(name));
+                    if !self.expanding {
+                        self.facts
+                            .rust_trait_spans
+                            .push((node.start_byte() as u32, node.end_byte() as u32));
+                    }
                 }
                 let test_only = is_cfg_test_container(node, self.source);
                 self.cfg_test += u32::from(test_only);
@@ -1225,6 +1349,7 @@ impl<'a> Walker<'a> {
                 if pushed {
                     self.scope.pop();
                 }
+                self.trait_owners.pop();
                 return;
             }
 
@@ -1321,6 +1446,13 @@ impl<'a> Walker<'a> {
                         // the `let` was typed some other way.
                         if self.facts.local_types.len() == typed_before {
                             self.bind_unwrap_call(p, v);
+                        }
+                        // `let inner = self.as_inner();`, `let c =
+                        // conn.session()?.cursor();`: what the methods
+                        // are declared to return, settled once every
+                        // file's definitions are known.
+                        if self.facts.local_types.len() == typed_before {
+                            self.bind_method_call(node, p, v);
                         }
                     }
                 }
@@ -1512,6 +1644,15 @@ impl<'a> Walker<'a> {
         if self.text(node).contains("extern \"C\"") {
             attributes.push("extern:C".to_string());
         }
+        if matches!(self.scope.last(), Some(ScopeSegment::Trait(_)))
+            && let Some(owners) = self.trait_owners.last()
+        {
+            attributes.extend(
+                owners
+                    .iter()
+                    .map(|o| format!("{}{o}", cgg_core::GENERATED_OWNER_ATTR)),
+            );
+        }
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,
@@ -1530,8 +1671,40 @@ impl<'a> Walker<'a> {
             attributes,
             decl_start,
             base_types: self.bases.last().cloned().unwrap_or_default(),
+            // Only a method of the block: an item nested in a method body
+            // cannot name the block's generic parameters.
+            impl_generics: match self.scope.last() {
+                Some(ScopeSegment::InherentImpl(_) | ScopeSegment::TraitImpl(_)) => {
+                    self.impl_generics.last().cloned().unwrap_or_default()
+                }
+                _ => String::new(),
+            },
             ..Default::default()
         });
+    }
+
+    /// An item's generic parameter list and `where` clause as one
+    /// comma-separated source (`B: Backend, T, T: Store`), for
+    /// [`rust_generic_bounds`]. Empty when it has neither.
+    fn generic_source(&self, node: Node) -> String {
+        let mut src = String::new();
+        if let Some(tp) = node.child_by_field_name("type_parameters") {
+            let t = self.text(tp);
+            src.push_str(
+                t.strip_prefix('<')
+                    .and_then(|t| t.strip_suffix('>'))
+                    .unwrap_or(t),
+            );
+        }
+        for child in node.named_children(&mut node.walk()) {
+            if child.kind() == "where_clause" {
+                if !src.is_empty() {
+                    src.push(',');
+                }
+                src.push_str(self.text(child).trim_start_matches("where"));
+            }
+        }
+        src.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     /// Detect `let NAME = |..| {..};` and treat the binding as a
@@ -2020,6 +2193,132 @@ impl<'a> Walker<'a> {
             var_name: self.text(bound).to_string(),
             type_name: format!("{}Unwrap:{src}", cgg_core::ARG_VAR_PREFIX),
             scope_byte: bound.start_byte() as u32,
+            type_module: String::new(),
+        });
+    }
+
+    /// `let inner = self.as_inner();`, `let c = conn.session()?.cursor();`:
+    /// a method chain over `self`, `self.<field>` or a plain variable,
+    /// recorded as [`cgg_core::ARG_VAR_PREFIX`]`Call:<value byte>:<base>|<step>|…` for
+    /// `type_hints::settle_rust_method_call_locals` to type from what each
+    /// method is declared to return. A step is a method name, `?` (a try),
+    /// `!` (`unwrap`, `expect`, `unwrap_or_default`) or `.await`. Anything
+    /// else in the chain (a field read past `self.<field>`, an index, a
+    /// free call) leaves the local unrecorded, as before.
+    fn bind_method_call(&mut self, decl: Node, pattern: Node, value: Node) {
+        let mut bound = pattern;
+        if bound.kind() == "mut_pattern"
+            && let Some(n) = bound.named_child(0)
+        {
+            bound = n;
+        }
+        if bound.kind() != "identifier" {
+            return;
+        }
+        let mut steps: Vec<String> = Vec::new();
+        let mut cur = value;
+        let base = loop {
+            match cur.kind() {
+                "parenthesized_expression" | "reference_expression" => {
+                    let Some(inner) = (if cur.kind() == "reference_expression" {
+                        cur.child_by_field_name("value")
+                    } else {
+                        cur.named_child(0)
+                    }) else {
+                        return;
+                    };
+                    cur = inner;
+                }
+                "try_expression" => {
+                    steps.push("?".into());
+                    let Some(inner) = cur.named_child(0) else {
+                        return;
+                    };
+                    cur = inner;
+                }
+                "await_expression" => {
+                    steps.push(".await".into());
+                    let Some(inner) = cur.named_child(0) else {
+                        return;
+                    };
+                    cur = inner;
+                }
+                "call_expression" => {
+                    let Some(mut f) = cur.child_by_field_name("function") else {
+                        return;
+                    };
+                    // `x.m::<T>()`
+                    if f.kind() == "generic_function"
+                        && let Some(inner) = f.child_by_field_name("function")
+                    {
+                        f = inner;
+                    }
+                    if f.kind() != "field_expression" {
+                        return;
+                    }
+                    let (Some(field), Some(recv)) = (
+                        f.child_by_field_name("field"),
+                        f.child_by_field_name("value"),
+                    ) else {
+                        return;
+                    };
+                    let method = self.text(field).to_string();
+                    let nargs = cur
+                        .child_by_field_name("arguments")
+                        .map_or(0, |a| a.named_child_count());
+                    let unwraps = match method.as_str() {
+                        "unwrap" | "unwrap_or_default" => nargs == 0,
+                        "expect" => nargs == 1,
+                        _ => false,
+                    };
+                    if unwraps {
+                        steps.push("!".into());
+                    } else if method
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        steps.push(method);
+                    } else {
+                        return;
+                    }
+                    cur = recv;
+                }
+                "self" => break "self".to_string(),
+                "identifier" => break self.text(cur).to_string(),
+                "field_expression"
+                    if cur
+                        .child_by_field_name("value")
+                        .is_some_and(|b| b.kind() == "self")
+                        && cur
+                            .child_by_field_name("field")
+                            .is_some_and(|f| f.kind() == "field_identifier") =>
+                {
+                    break self.text(cur).split_whitespace().collect();
+                }
+                _ => return,
+            }
+        };
+        steps.reverse();
+        // Only a chain holding a method call: `let c = x.unwrap();` is
+        // [`Self::bind_unwrap_call`]'s, `let y = x;` names no call.
+        if !steps
+            .iter()
+            .any(|s| !matches!(s.as_str(), "?" | "!" | ".await"))
+        {
+            return;
+        }
+        self.facts.local_types.push(cgg_core::LocalType {
+            var_name: self.text(bound).to_string(),
+            // The binding is in scope after the declaration; the chain is
+            // read where its value starts (`let r = r.finish();` reads the
+            // earlier `r`).
+            type_name: format!(
+                "{}Call:{}:{base}|{}",
+                cgg_core::ARG_VAR_PREFIX,
+                value.start_byte(),
+                steps.join("|")
+            ),
+            scope_byte: decl.end_byte() as u32,
             type_module: String::new(),
         });
     }
@@ -2845,6 +3144,8 @@ impl<'a> Walker<'a> {
                 expanding: true,
                 parser: None,
                 cfg_test: self.cfg_test,
+                impl_generics: self.impl_generics.clone(),
+                trait_owners: self.trait_owners.clone(),
             };
             w.walk(tree.root_node());
             std::mem::swap(&mut sub_fields, &mut w.struct_fields);
@@ -3108,6 +3409,31 @@ impl<'a> Walker<'a> {
                 *slot = bound;
             }
         }
+        // Every parameter in order, lifetimes included, as an impl's
+        // type arguments name them positionally (`impl<'a, B: Backend>
+        // S<'a, B>`).
+        let params_in_order: Vec<String> = node
+            .child_by_field_name("type_parameters")
+            .map(|tp| {
+                let t = self.text(tp);
+                let inner = t
+                    .strip_prefix('<')
+                    .and_then(|t| t.strip_suffix('>'))
+                    .unwrap_or(t);
+                split_type_args(inner)
+                    .into_iter()
+                    .map(|p| {
+                        p.split([':', '='])
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_start_matches("const ")
+                            .trim()
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut fields: Vec<(String, String)> = Vec::new();
         for child in body.named_children(&mut body.walk()) {
             if child.kind() != "field_declaration" {
@@ -3128,7 +3454,25 @@ impl<'a> Walker<'a> {
             let raw = self.text(ftype);
             let mut ftype_s = simplify_rust_type(raw);
             if let Some(bound) = generics.get(&ftype_s) {
-                let Some(bound) = bound else { continue };
+                let Some(bound) = bound else {
+                    // `struct S<B> { backend: B }`: no bound here, but
+                    // an `impl<B: Backend> S<B>` may give one; the
+                    // emitter reads it per method.
+                    if let Some(i) = params_in_order.iter().position(|p| *p == ftype_s)
+                        && !fname_s.is_empty()
+                    {
+                        let mark = format!("{STRUCT_PARAM_MARK}{i}");
+                        if ["Mutex<", "RwLock<", "RefCell<"]
+                            .iter()
+                            .any(|w| raw.contains(w))
+                        {
+                            fields
+                                .push((format!("{fname_s}{GUARD_SUFFIX}"), mark.clone()));
+                        }
+                        fields.push((fname_s, mark));
+                    }
+                    continue;
+                };
                 ftype_s = bound.clone();
             }
             // `Backend::Ticks`: an associated type of a type parameter names
@@ -3566,7 +3910,7 @@ fn emit_self_field_local_types(
 
     // Snapshot the defs we care about; iterating refs while mutating
     // facts.local_types is fine because the two collections are disjoint.
-    let methods: Vec<(u32, String)> = facts
+    let methods: Vec<(u32, String, String)> = facts
         .definitions
         .iter()
         .filter(|d| {
@@ -3582,10 +3926,16 @@ fn emit_self_field_local_types(
                     | cgg_core::DefVariant::AsyncFunction
             )
         })
-        .map(|d| (d.start_byte, d.qualified_name.clone()))
+        .map(|d| {
+            (
+                d.start_byte,
+                d.qualified_name.clone(),
+                d.impl_generics.clone(),
+            )
+        })
         .collect();
 
-    for (start_byte, qn) in methods {
+    for (start_byte, qn, impl_generics) in methods {
         let Some(owner) = self_type_from_qualified_name(&qn) else {
             continue;
         };
@@ -3593,12 +3943,118 @@ fn emit_self_field_local_types(
             continue;
         };
         for (fname, ftype) in fields {
+            let type_name = match ftype.strip_prefix(STRUCT_PARAM_MARK) {
+                None => ftype.clone(),
+                Some(i) => {
+                    let Some(ty) = i
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| impl_type_argument(&qn, &impl_generics, i))
+                    else {
+                        continue;
+                    };
+                    ty
+                }
+            };
             facts.local_types.push(LocalType {
                 var_name: format!("self.{fname}"),
-                type_name: ftype.clone(),
+                type_name,
                 scope_byte: start_byte,
                 type_module: String::new(),
             });
+        }
+    }
+}
+
+/// [`Walker::record_struct_fields`]' stand-in for a field typed by the
+/// struct's own unbounded type parameter, followed by its position.
+const STRUCT_PARAM_MARK: &str = "\u{1}param:";
+
+/// Split a generic argument or parameter list on its top-level commas.
+fn split_type_args(src: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    let bytes = src.as_bytes();
+    for (i, c) in src.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if i > 0 && bytes[i - 1] == b'-' => {}
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(src[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = src[start..].trim();
+    if !last.is_empty() {
+        parts.push(last);
+    }
+    parts
+}
+
+/// The type a method's `impl` block gives its type's `index`-th generic
+/// parameter: the argument written there (`impl<B: Backend> S<B>` writes
+/// `B`), read as the block parameter's one real bound (`Backend`), or as
+/// the argument itself when it is a plain type name (`impl S<Postgres>`).
+/// `None` for anything else: an unbounded or multiply bounded parameter,
+/// a lifetime, a composite type.
+fn impl_type_argument(qn: &str, impl_generics: &str, index: usize) -> Option<String> {
+    // The impl's type as written: the segment before the method's, or the
+    // `Type` of a `<Type as Trait>` wrapper.
+    let mut segs: Vec<&str> = Vec::new();
+    let (mut depth, mut start) = (0i32, 0usize);
+    let b = qn.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'<' => depth += 1,
+            b'>' => depth -= 1,
+            b':' if depth == 0 && b.get(i + 1) == Some(&b':') => {
+                segs.push(&qn[start..i]);
+                start = i + 2;
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    segs.push(&qn[start..]);
+    let owner = *segs.get(segs.len().checked_sub(2)?)?;
+    let owner = match owner
+        .strip_prefix('<')
+        .and_then(|o| o.find(" as ").map(|p| &o[..p]))
+    {
+        Some(ty) => ty.trim(),
+        None => owner.trim(),
+    };
+    let open = owner.find('<')?;
+    let args = owner[open + 1..].strip_suffix('>')?;
+    let arg = split_type_args(args).get(index).copied()?.trim();
+    if arg.is_empty() || arg.starts_with('\'') {
+        return None;
+    }
+    let mut bound: Option<Option<String>> = None;
+    for (p, bnd) in rust_generic_bounds(impl_generics) {
+        if p == arg {
+            bound = Some(match (bound.flatten(), bnd) {
+                (Some(a), Some(c)) if a != c => None,
+                (a, c) => a.or(c),
+            });
+        }
+    }
+    match bound {
+        Some(b) => b,
+        // A plain type name the block fills the parameter with.
+        None => {
+            let plain = arg
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == ':');
+            let last = arg.rsplit("::").next().unwrap_or(arg);
+            (plain && last.starts_with(char::is_uppercase) && last.len() > 1)
+                .then(|| last.to_string())
         }
     }
 }

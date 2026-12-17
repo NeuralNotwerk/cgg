@@ -178,6 +178,9 @@ pub fn detect_with_templates(
                     &mock_names,
                     &mut entries,
                 );
+                if rules::attributes_need_module_container(&rule.id, &rule.language) {
+                    keep_in_gating_modules(graph, facts, rule, &mut entries);
+                }
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-base-types");
@@ -1805,6 +1808,39 @@ fn is_mock_decorator(bound: &[String], key: &str) -> bool {
                 .strip_prefix(b.as_str())
                 .is_some_and(|rest| rest.starts_with('.'))
     })
+}
+
+/// Drop a rule's attribute entries whose function is not inside a module
+/// carrying the rule's module attribute ([`rules::module_gate_attribute`]).
+fn keep_in_gating_modules(
+    graph: &Graph,
+    facts: &[FileFacts],
+    rule: &FrameworkRule,
+    entries: &mut Vec<FrameworkEntry>,
+) {
+    let mut spans: HashMap<FileId, Vec<(u32, u32)>> = HashMap::new();
+    for f in facts.iter().filter(|f| f.language == rule.language) {
+        for c in &f.attributed_containers {
+            if c.attributes
+                .iter()
+                .any(|a| rules::module_gate_attribute(&rule.id, &rule.language, a))
+            {
+                spans
+                    .entry(f.file)
+                    .or_default()
+                    .push((c.start_byte, c.end_byte));
+            }
+        }
+    }
+    entries.retain(|e| {
+        e.framework != rule.id
+            || graph.callables.get(&e.target).is_some_and(|n| {
+                spans.get(&n.file).is_some_and(|v| {
+                    v.iter()
+                        .any(|(s, end)| *s <= n.start_byte && n.end_byte <= *end)
+                })
+            })
+    });
 }
 
 /// **Shape A, on the container** — `#[pymethods] impl Foo { … }` exposes

@@ -53,6 +53,12 @@ pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 /// bare name, not a member of the class.
 pub const FRIEND_ATTR: &str = "friend";
 
+/// Attribute prefix on a Rust trait method whose trait generates client
+/// types (`#[zbus::proxy] trait Notifications` makes
+/// `NotificationsProxy`): `generated-owner:NotificationsProxy`. The
+/// resolver indexes the method under each such owner too.
+pub const GENERATED_OWNER_ATTR: &str = "generated-owner:";
+
 /// Attribute on the synthetic module-scope definition injected by
 /// [`FileFacts::inject_module_scope_def`] (`--module-scope-calls`): the
 /// caller of last resort for references outside every real definition.
@@ -380,6 +386,15 @@ pub struct DefRecord {
     /// other language. Not copied onto the graph.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub class_member: bool,
+
+    /// Rust: the generic parameters of the `impl` block the method is
+    /// written in, with their bounds and the block's `where` clause
+    /// (`B: Backend, T` for `impl<B: Backend, T> S<B, T>`), so a parameter
+    /// or return typed `B` reads as its bound as a function's own `<B:
+    /// Backend>` does. Empty outside an `impl` and in every other
+    /// language. Not copied onto the graph.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub impl_generics: String,
 }
 
 impl DefRecord {
@@ -974,6 +989,11 @@ pub struct FileFacts {
     /// with no `let` of its own falls back to, never takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_pattern_locals: Vec<(String, u32)>,
+    /// Rust: the byte spans of the file's `trait` bodies, so a member is
+    /// known to be declared by a trait whatever variant it was recorded
+    /// as (an `async fn` default method is `AsyncFunction`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rust_trait_spans: Vec<(u32, u32)>,
 }
 
 /// A call written as a registrar's handler argument (see
@@ -1583,6 +1603,7 @@ impl FileFacts {
             manifest_deps: None,
             module_path: None,
             rust_pattern_locals: Vec::new(),
+            rust_trait_spans: Vec::new(),
         }
     }
 
