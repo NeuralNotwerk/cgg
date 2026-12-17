@@ -172,15 +172,19 @@ pub fn collect(
     }
     let mut out = Vec::new();
     let whole = std::str::from_utf8(src).ok();
+    let calls = crate::KindTable::new(&tree.language(), is_call_kind);
+    let constructions = crate::KindTable::new(&tree.language(), is_construction_kind);
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         let constructed;
-        let verb = if is_call(node) {
+        let verb = if calls.has(node) {
             verb_in(node, src, whole)
-        } else {
+        } else if constructions.has(node) {
             constructed = construction_verb(node, src);
             constructed.as_deref()
+        } else {
+            None
         };
         if let Some(verb) = verb {
             for c in clients {
@@ -315,10 +319,11 @@ struct Subscription {
 ///   is key `#inc`.
 pub fn collect_realtime(tree: &tree_sitter::Tree, src: &[u8], facts: &mut FileFacts) {
     let mut calls = Vec::new();
+    let call_kinds = crate::KindTable::new(&tree.language(), is_call_kind);
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        if is_call(node) {
+        if call_kinds.has(node) {
             calls.push(node);
         }
         crate::push_named_children(&mut stack, node, &mut cursor);
@@ -642,10 +647,19 @@ pub fn collect_phoenix_topics(src: &[u8], facts: &mut FileFacts) {
 }
 
 pub(crate) fn is_call(node: Node) -> bool {
-    let k = node.kind();
+    is_call_kind(node.kind())
+}
+
+/// [`is_call`] by kind name, for a [`crate::KindTable`].
+pub(crate) fn is_call_kind(k: &str) -> bool {
     (k.contains("call") && k != "call_suffix")
         || k == "method_invocation"
         || k == "invocation_expression"
+}
+
+/// The kinds [`construction_verb`] reads.
+fn is_construction_kind(k: &str) -> bool {
+    k == "new_expression" || k == "object_creation_expression"
 }
 
 /// The called method or function's own name: the trailing identifier of

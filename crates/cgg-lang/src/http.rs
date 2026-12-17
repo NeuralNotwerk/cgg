@@ -205,15 +205,19 @@ pub fn collect(
     let mut out = Vec::new();
     let mut sites = Vec::new();
     let valid = std::str::from_utf8(src).ok();
+    let annotated = ANNOTATED_LANGS.contains(&language);
+    let class_like = crate::KindTable::new(&tree.language(), is_class_like);
+    let call_or_creation = crate::KindTable::new(&tree.language(), |k| {
+        crate::channels::is_call_kind(k) || is_creation(k)
+    });
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        let k = node.kind();
-        if ANNOTATED_LANGS.contains(&language) && is_class_like(k) {
+        if annotated && class_like.has(node) {
             class_prefix_and_clients(language, node, src, declarative_import, &mut out);
         }
         if (!clients.is_empty() || swift_session)
-            && (is_call(node) || is_creation(k))
+            && call_or_creation.has(node)
             && let Some(site) = tree_site(node, src, valid, &|v| {
                 (swift_session && v == "URL")
                     || clients.iter().any(|c| c.calls.iter().any(|h| h.verb == v))

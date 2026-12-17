@@ -204,11 +204,13 @@ fn text<'s>(n: Node, src: &'s [u8]) -> &'s str {
 
 /// A construction's callee, `.`-separated, without `new`, generics or
 /// whitespace; whether it was a `new` expression.
+/// The kinds [`ctor_text`] reads as constructions.
+fn is_new_kind(k: &str) -> bool {
+    k.contains("creation") || k == "new_expression" || k == "instance_creation_expression"
+}
+
 fn ctor_text(node: Node, src: &[u8]) -> Option<(String, bool)> {
-    let k = node.kind();
-    let is_new = k.contains("creation")
-        || k == "new_expression"
-        || k == "instance_creation_expression";
+    let is_new = is_new_kind(node.kind());
     if !is_new && !is_call(node) {
         return None;
     }
@@ -295,10 +297,15 @@ pub fn collect(
 ) {
     let mut stubs: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut nodes = Vec::new();
+    let calls = crate::KindTable::new(&tree.language(), crate::channels::is_call_kind);
+    let news = crate::KindTable::new(&tree.language(), is_new_kind);
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        if let Some((ctor, is_new)) = ctor_text(node, src) {
+        let is_call_node = calls.has(node);
+        if (is_call_node || news.has(node))
+            && let Some((ctor, is_new)) = ctor_text(node, src)
+        {
             let svc = if ctor.ends_with("createClient")
                 || ctor.ends_with("createPromiseClient")
             {
@@ -316,7 +323,7 @@ pub fn collect(
                 stubs.insert(var, (svc, qualifier(&ctor)));
             }
         }
-        if is_call(node) {
+        if is_call_node {
             nodes.push(node);
         }
         crate::push_named_children(&mut stack, node, &mut cursor);
