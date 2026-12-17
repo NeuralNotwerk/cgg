@@ -18,6 +18,9 @@
 use cgg_core::FileFacts;
 use cgg_core::facts::{ImportRecord, ViewRef};
 use cgg_core::frameworks::rules::{CHANNEL_CLIENTS, ChannelClient, ChannelKeyArg};
+use regex::bytes::RegexSet;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use tree_sitter::Node;
 
 use crate::plugins::registrar;
@@ -37,6 +40,32 @@ pub const CALL_KIND: &str = "channel-call";
 /// names its handler differently.
 pub const BRIDGE_SERVE_KIND: &str = "channel-bridge-serve";
 
+/// Per language, the receivers written in the calls of the client tables
+/// that need no import evidence (`ipcRenderer.invoke`), as one set of
+/// literal searches: `clients_for` asks which of them a file mentions in
+/// one pass rather than a byte-window scan per receiver.
+static RECEIVER_SETS: LazyLock<HashMap<&'static str, (RegexSet, Vec<&'static str>)>> =
+    LazyLock::new(|| {
+        let mut by_lang: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
+        for c in CHANNEL_CLIENTS.iter().filter(|c| c.detect.is_empty()) {
+            for (v, _) in c.calls {
+                if let Some((recv, _)) = v.rsplit_once('.') {
+                    let recvs = by_lang.entry(c.language).or_default();
+                    if !recvs.contains(&recv) {
+                        recvs.push(recv);
+                    }
+                }
+            }
+        }
+        by_lang
+            .into_iter()
+            .map(|(lang, recvs)| {
+                let set = RegexSet::new(recvs.iter().map(|r| regex::escape(r))).unwrap();
+                (lang, (set, recvs))
+            })
+            .collect()
+    });
+
 /// The protocols' client tables that apply to a file of `language`
 /// carrying `imports`, with source `src`: one of the table's import
 /// prefixes, or — for a table with none, whose every call names its
@@ -46,42 +75,70 @@ pub fn clients_for(
     imports: &[ImportRecord],
     src: &[u8],
 ) -> Vec<&'static ChannelClient> {
+    // The receivers of `language`'s evidence-free tables the file
+    // mentions, found in one pass over the file.
+    let mentioned: Vec<&str> = RECEIVER_SETS
+        .get(language)
+        .map(|(set, recvs)| set.matches(src).into_iter().map(|i| recvs[i]).collect())
+        .unwrap_or_default();
     let matched = CHANNEL_CLIENTS
         .iter()
-        .filter(|c| c.language == language)
-        .filter(|c| {
+        .enumerate()
+        .filter(|(_, c)| c.language == language)
+        .filter(|(_, c)| {
             if c.detect.is_empty() {
                 // Bare verbs with no evidence (Celery `delay`): the key
                 // itself must name a handler the tree declares.
                 c.calls.iter().any(|(v, _)| match v.rsplit_once('.') {
-                    Some((recv, _)) => {
-                        let r = recv.as_bytes();
-                        src.windows(r.len()).any(|w| w == r)
-                    }
+                    Some((recv, _)) => mentioned.contains(&recv),
                     None => true,
                 })
             } else {
                 matched_prefix(c, imports) > 0
             }
         })
-        .collect::<Vec<_>>();
+        .collect::<Vec<(usize, &'static ChannelClient)>>();
     // Of one protocol's tables, only the most specific import applies: a
     // `Microsoft.AspNetCore.SignalR.Client` file is a client, not a hub,
     // though it also carries the hub's prefix.
     let best = |protocol: &str| {
         matched
             .iter()
-            .filter(|c| c.protocol == protocol)
-            .map(|c| matched_prefix(c, imports))
+            .filter(|(_, c)| c.protocol == protocol)
+            .map(|(_, c)| matched_prefix(c, imports))
             .max()
             .unwrap_or(0)
     };
+    // Last, after the most specific tables are chosen: a table none of
+    // whose verbs the file writes matches no call of it.
     matched
         .iter()
-        .filter(|c| matched_prefix(c, imports) == best(c.protocol))
-        .copied()
+        .filter(|(_, c)| matched_prefix(c, imports) == best(c.protocol))
+        .filter(|(i, _)| VERB_NAMES[*i].as_ref().is_some_and(|v| v.is_match(src)))
+        .map(|(_, c)| *c)
         .collect()
 }
+
+/// Per client table (in `CHANNEL_CLIENTS` order), the names its verbs
+/// end in (`invoke` of `ipcRenderer.invoke`, `X` of `new X`): a call
+/// matches the table only through a verb read from the file's text.
+static VERB_NAMES: LazyLock<Vec<Option<regex::bytes::Regex>>> = LazyLock::new(|| {
+    CHANNEL_CLIENTS
+        .iter()
+        .map(|c| {
+            let names: Vec<String> = c
+                .calls
+                .iter()
+                .map(|(v, _)| {
+                    let v = v.strip_prefix("new ").unwrap_or(v);
+                    regex::escape(v.rsplit('.').next().unwrap_or(v))
+                })
+                .collect();
+            (!names.is_empty())
+                .then(|| regex::bytes::Regex::new(&names.join("|")).unwrap())
+        })
+        .collect()
+});
 
 /// The length of the longest import prefix of `c` the file carries.
 fn matched_prefix(c: &ChannelClient, imports: &[ImportRecord]) -> usize {
@@ -114,15 +171,22 @@ pub fn collect(
         return;
     }
     let mut out = Vec::new();
+    let whole = std::str::from_utf8(src).ok();
+    let calls = crate::KindTable::new(&tree.language(), is_call_kind);
+    let constructions = crate::KindTable::new(&tree.language(), is_construction_kind);
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        let verb = if is_call(node) {
-            verb_of(node, src).map(str::to_string)
+        let constructed;
+        let verb = if calls.has(node) {
+            verb_in(node, src, whole)
+        } else if constructions.has(node) {
+            constructed = construction_verb(node, src);
+            constructed.as_deref()
         } else {
-            construction_verb(node, src)
+            None
         };
-        if let Some(verb) = verb.as_deref() {
+        if let Some(verb) = verb {
             for c in clients {
                 if let Some((_, space)) = c.calls.iter().find(|(v, _)| {
                     match v.rsplit_once('.') {
@@ -196,9 +260,7 @@ pub fn collect(
                 }
             }
         }
-        cursor.reset(node);
-        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
     facts.view_refs.extend(out);
 }
@@ -257,15 +319,14 @@ struct Subscription {
 ///   is key `#inc`.
 pub fn collect_realtime(tree: &tree_sitter::Tree, src: &[u8], facts: &mut FileFacts) {
     let mut calls = Vec::new();
+    let call_kinds = crate::KindTable::new(&tree.language(), is_call_kind);
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        if is_call(node) {
+        if call_kinds.has(node) {
             calls.push(node);
         }
-        cursor.reset(node);
-        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
     let mut cables = Vec::new();
     let mut topics = Vec::new();
@@ -586,19 +647,51 @@ pub fn collect_phoenix_topics(src: &[u8], facts: &mut FileFacts) {
 }
 
 pub(crate) fn is_call(node: Node) -> bool {
-    let k = node.kind();
+    is_call_kind(node.kind())
+}
+
+/// [`is_call`] by kind name, for a [`crate::KindTable`].
+pub(crate) fn is_call_kind(k: &str) -> bool {
     (k.contains("call") && k != "call_suffix")
         || k == "method_invocation"
         || k == "invocation_expression"
 }
 
+/// The kinds [`construction_verb`] reads.
+fn is_construction_kind(k: &str) -> bool {
+    k == "new_expression" || k == "object_creation_expression"
+}
+
 /// The called method or function's own name: the trailing identifier of
 /// the callee as written (`client.call_tool` → `call_tool`).
 pub(crate) fn verb_of<'s>(call: Node, src: &'s [u8]) -> Option<&'s str> {
+    verb_in(call, src, None)
+}
+
+/// `src[range]` as text. `whole` is the file already validated as UTF-8
+/// (once, by the caller): a range not on character boundaries is `None`,
+/// exactly as validating the slice itself would be, without revisiting
+/// its bytes. A call chain's callee holds every inner call's arguments,
+/// so validating each callee alone is quadratic in the chain.
+pub(crate) fn slice_text<'s>(
+    src: &'s [u8],
+    whole: Option<&'s str>,
+    range: std::ops::Range<usize>,
+) -> Option<&'s str> {
+    match whole {
+        Some(w) => w.get(range),
+        None => std::str::from_utf8(&src[range]).ok(),
+    }
+}
+
+/// [`verb_of`] reading the callee through [`slice_text`].
+pub(crate) fn verb_in<'s>(
+    call: Node,
+    src: &'s [u8],
+    whole: Option<&'s str>,
+) -> Option<&'s str> {
     let callee = registrar::callee_of(call)?;
-    let text = std::str::from_utf8(&src[callee.byte_range()])
-        .ok()?
-        .trim_end();
+    let text = slice_text(src, whole, callee.byte_range())?.trim_end();
     let text = text.split('<').next().unwrap_or(text).trim_end();
     let start = text
         .char_indices()
@@ -1220,6 +1313,31 @@ fn keyed_in_text(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_free_tables_need_their_receiver_written() {
+        let electron = |src: &[u8]| {
+            clients_for("javascript", &[], src)
+                .iter()
+                .any(|c| c.protocol == "electron-ipc")
+        };
+        assert!(electron(b"window.electron.ipcRenderer.invoke('x')"));
+        assert!(!electron(b"window.electron.invoke('x')"));
+        assert!(!electron(b"window.electron.IPCRENDERER.invoke('x')"));
+        // The receiver alone is not enough: no verb of the table written.
+        assert!(!electron(b"const r = window.electron.ipcRenderer;"));
+    }
+
+    #[test]
+    fn tables_apply_only_where_a_verb_is_written() {
+        let emitter = |src: &[u8]| {
+            clients_for("typescript", &[], src)
+                .iter()
+                .any(|c| c.protocol == "event-emitter")
+        };
+        assert!(emitter(b"bus.emit('x')"));
+        assert!(!emitter(b"bus.on('x', f)"));
+    }
 
     #[test]
     fn import_prefix_is_segment_wise() {

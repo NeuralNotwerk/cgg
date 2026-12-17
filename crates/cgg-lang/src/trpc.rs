@@ -446,6 +446,7 @@ pub fn collect<'a>(tree: &'a tree_sitter::Tree, src: &'a [u8], facts: &mut FileF
         done: Default::default(),
     };
     let mut stack = vec![root];
+    let mut cursor = root.walk();
     while let Some(node) = stack.pop() {
         if node.kind() == "call_expression" && !w.done.contains(&node.start_byte()) {
             if is_router_call(node, src) || is_merge_call(node, src) {
@@ -468,9 +469,7 @@ pub fn collect<'a>(tree: &'a tree_sitter::Tree, src: &'a [u8], facts: &mut FileF
                 w.out.push(r);
             }
         }
-        let mut c = node.walk();
-        let kids: Vec<Node> = node.named_children(&mut c).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
     let Walker { out, closures, .. } = w;
     for c in closures {

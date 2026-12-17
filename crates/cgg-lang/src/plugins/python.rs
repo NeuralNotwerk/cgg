@@ -211,7 +211,8 @@ impl<'a> Walker<'a> {
     }
 
     fn walk(&mut self, node: Node) {
-        if node.kind() == "module" && node.parent().is_none() {
+        let kind = node.kind();
+        if kind == "module" && node.parent().is_none() {
             self.registrar_aliases =
                 super::registrar::file_aliases(&self.ctx, node, self.source);
         }
@@ -221,7 +222,7 @@ impl<'a> Walker<'a> {
         if self.ctx.property_sites {
             self.capture_property_reads(node);
         }
-        match node.kind() {
+        match kind {
             "class_definition" => {
                 let name = node
                     .child_by_field_name("name")

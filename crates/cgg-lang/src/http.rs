@@ -45,7 +45,7 @@ use cgg_core::frameworks::rules::{
 use regex::Regex;
 use tree_sitter::Node;
 
-use crate::channels::{CALL_KIND, callee_path, import_has_prefix, is_call, verb_of};
+use crate::channels::{CALL_KIND, callee_path, import_has_prefix, verb_in};
 use crate::plugins::registrar;
 
 /// The protocol HTTP requests are recorded under.
@@ -79,24 +79,86 @@ fn detect_matches(detect: &[&str], imports: &[ImportRecord]) -> bool {
         })
 }
 
-/// The client tables of `language` whose import evidence the file carries.
-fn clients_for(language: &str, imports: &[ImportRecord]) -> Vec<&'static HttpClient> {
+/// Per client table (in `HTTP_CLIENTS` order), what its sites need
+/// written in the file: one of its verbs, and, when it names its
+/// receivers (and takes neither a bare call nor any receiver), one of
+/// them. A site's verb and receiver are read from the file's text, so a
+/// table naming none of them matches no site of the file.
+static TABLE_WORDS: LazyLock<
+    Vec<(Option<regex::bytes::Regex>, Option<regex::bytes::Regex>)>,
+> = LazyLock::new(|| {
+    let any_of = |words: &mut dyn Iterator<Item = &str>| {
+        let alts: Vec<String> = words.map(regex::escape).collect();
+        regex::bytes::Regex::new(&alts.join("|")).unwrap()
+    };
     HTTP_CLIENTS
         .iter()
-        .filter(|c| c.language == language && detect_matches(c.detect, imports))
+        .map(|c| {
+            // A table with no verb matches no site.
+            let verbs = (!c.calls.is_empty())
+                .then(|| any_of(&mut c.calls.iter().map(|h| h.verb)));
+            let receivers = (!c.receivers.is_empty()
+                && !c.receivers.iter().any(|r| r.is_empty() || *r == "*"))
+            .then(|| any_of(&mut c.receivers.iter().copied()));
+            (verbs, receivers)
+        })
+        .collect()
+});
+
+/// The client tables of `language` whose import evidence the file
+/// carries and whose verbs (and named receivers) it writes.
+fn clients_for(
+    language: &str,
+    imports: &[ImportRecord],
+    src: &[u8],
+) -> Vec<&'static HttpClient> {
+    HTTP_CLIENTS
+        .iter()
+        .zip(TABLE_WORDS.iter())
+        .filter(|(c, (verbs, receivers))| {
+            c.language == language
+                && detect_matches(c.detect, imports)
+                && verbs.as_ref().is_some_and(|v| v.is_match(src))
+                && receivers.as_ref().is_none_or(|r| r.is_match(src))
+        })
+        .map(|(c, _)| c)
         .collect()
 }
+
+/// The names of the class annotations `class_prefix_and_clients` reads.
+static CLASS_ANNOTATION_WORDS: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    let words: Vec<String> = HTTP_PREFIX_ANNOTATIONS
+        .iter()
+        .chain(HTTP_CLIENT_INTERFACE_MARKERS)
+        .map(|w| regex::escape(w))
+        .collect();
+    regex::bytes::Regex::new(&words.join("|")).unwrap()
+});
+
+/// The JAX-RS method annotations `jaxrs_methods` reads.
+static METHOD_WORDS: LazyLock<regex::bytes::Regex> =
+    LazyLock::new(|| regex::bytes::Regex::new(&METHODS.join("|")).unwrap());
 
 /// Whether a file of `language` may hold HTTP client calls or route
 /// prefixes.
 pub fn applies(language: &str, imports: &[ImportRecord], src: &[u8]) -> bool {
     if ANNOTATED_LANGS.contains(&language) {
-        return true;
+        // With no client table, only a class annotation records anything
+        // (a route prefix, a declarative client, a JAX-RS method), and its
+        // name is written in the file: a file naming none of them holds
+        // nothing to collect.
+        return !clients_for(language, imports, src).is_empty()
+            || HTTP_DECLARATIVE_IMPORTS
+                .iter()
+                .any(|p| imports.iter().any(|i| import_has_prefix(&i.path, p)))
+            || CLASS_ANNOTATION_WORDS.is_match(src)
+            || matches!(language, "java" | "kotlin" | "scala")
+                && METHOD_WORDS.is_match(src);
     }
     if language == "swift" && contains(src, b"URLSession") {
         return true;
     }
-    !clients_for(language, imports).is_empty()
+    !clients_for(language, imports, src).is_empty()
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -135,34 +197,37 @@ pub fn collect(
     src: &[u8],
     facts: &mut FileFacts,
 ) {
-    let clients = clients_for(language, &facts.imports);
+    let clients = clients_for(language, &facts.imports, src);
     let declarative_import = HTTP_DECLARATIVE_IMPORTS
         .iter()
         .any(|p| facts.imports.iter().any(|i| import_has_prefix(&i.path, p)));
     let swift_session = language == "swift" && contains(src, b"URLSession");
     let mut out = Vec::new();
     let mut sites = Vec::new();
+    let valid = std::str::from_utf8(src).ok();
+    let annotated = ANNOTATED_LANGS.contains(&language);
+    let class_like = crate::KindTable::new(&tree.language(), is_class_like);
+    let call_or_creation = crate::KindTable::new(&tree.language(), |k| {
+        crate::channels::is_call_kind(k) || is_creation(k)
+    });
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
-        let k = node.kind();
-        if ANNOTATED_LANGS.contains(&language) && is_class_like(k) {
+        if annotated && class_like.has(node) {
             class_prefix_and_clients(language, node, src, declarative_import, &mut out);
         }
         if (!clients.is_empty() || swift_session)
-            && (is_call(node) || is_creation(k))
-            && let Some(site) = tree_site(node, src, &|v| {
+            && call_or_creation.has(node)
+            && let Some(site) = tree_site(node, src, valid, &|v| {
                 (swift_session && v == "URL")
                     || clients.iter().any(|c| c.calls.iter().any(|h| h.verb == v))
             })
         {
             sites.push(site);
         }
-        cursor.reset(node);
-        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
-    let whole = std::str::from_utf8(src).unwrap_or("");
+    let whole = valid.unwrap_or("");
     for site in &sites {
         if swift_session && site.verb == "URL" && site.receiver.is_none() {
             if let Some(path) = url_of_args(site, whole) {
@@ -304,7 +369,12 @@ const CHAIN_KINDS: &[&str] = &[
     "call",
 ];
 
-fn tree_site(node: Node, src: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Site> {
+fn tree_site(
+    node: Node,
+    src: &[u8],
+    whole: Option<&str>,
+    wanted: &dyn Fn(&str) -> bool,
+) -> Option<Site> {
     let (verb, receiver) = if is_creation(node.kind()) {
         let ty = node
             .child_by_field_name("type")
@@ -322,7 +392,7 @@ fn tree_site(node: Node, src: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Si
         }
         (verb.to_string(), None)
     } else {
-        let verb = verb_of(node, src)?;
+        let verb = verb_in(node, src, whole)?;
         if !wanted(verb) {
             return None;
         }
@@ -1345,6 +1415,63 @@ fn jaxrs_methods(body: Node, src: &[u8], out: &mut Vec<ViewRef>) {
 
 #[cfg(test)]
 mod tests {
+    use super::applies;
+
+    #[test]
+    fn annotated_files_apply_only_when_an_annotation_name_is_written() {
+        // No client table, no declarative import: only a class annotation
+        // can record anything, so a file naming none is not read.
+        assert!(!applies("java", &[], b"class A { int m() { return 1; } }"));
+        assert!(!applies("kotlin", &[], b"class A { fun m() = 1 }"));
+        assert!(applies(
+            "typescript",
+            &[],
+            b"@Controller('/cats')\nexport class CatsController {}"
+        ));
+        assert!(applies("csharp", &[], b"[Route(\"api/x\")] class X {}"));
+        // JAX-RS methods: `@GET` in a JVM file.
+        assert!(applies(
+            "java",
+            &[],
+            b"class R { @GET String f() { return \"\"; } }"
+        ));
+        // `fetch` and `HttpClient` need no import, but a file must write a
+        // table's verb (and a receiver it names) for the table to apply.
+        assert!(!applies("typescript", &[], b"export class A {}"));
+        assert!(applies(
+            "typescript",
+            &[],
+            b"export const f = () => fetch('/x');"
+        ));
+        assert!(applies(
+            "typescript",
+            &[],
+            b"export const f = () => api.get('/x');"
+        ));
+        // `get` with no receiver the wrapper table names: not a request.
+        assert!(!applies(
+            "typescript",
+            &[],
+            b"export const f = (m) => m.get('k');"
+        ));
+        assert!(!applies("csharp", &[], b"class A {}"));
+        assert!(applies(
+            "csharp",
+            &[],
+            b"class A { void M() { c.GetAsync(u); } }"
+        ));
+        assert!(!applies(
+            "python",
+            &[],
+            b"def f(d):\n    return d.get('k')\n"
+        ));
+        assert!(applies(
+            "python",
+            &[],
+            b"def f(client):\n    return client.get('/x')\n"
+        ));
+    }
+
     #[test]
     fn evidence_method_reads_lists_and_one_element_tuples() {
         assert_eq!(

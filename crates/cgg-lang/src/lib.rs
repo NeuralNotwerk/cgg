@@ -605,6 +605,47 @@ pub use parser::{ParseOutcome, ParserPool, exceeds_depth};
 /// scope evidence its reused short names cannot be told from functions.
 pub const MINIFIED_LINE_BYTES: usize = 2000;
 
+/// A test of a node's kind, answered by kind id.
+///
+/// `Node::kind` measures and UTF-8-validates the name's C string on every
+/// call, and a walk that asks it of every node of a file pays that per
+/// node. A public kind id names exactly the kind `Node::kind` returns, so
+/// a table of `test` over the grammar's ids answers what the name test
+/// did; an id past the table (`ERROR` and its repeat) asks `test` itself.
+pub(crate) struct KindTable {
+    table: Vec<bool>,
+    test: fn(&str) -> bool,
+}
+
+impl KindTable {
+    pub(crate) fn new(language: &tree_sitter::Language, test: fn(&str) -> bool) -> Self {
+        let table = (0..language.node_kind_count())
+            .map(|id| test(language.node_kind_for_id(id as u16).unwrap_or("")))
+            .collect();
+        KindTable { table, test }
+    }
+
+    pub(crate) fn has(&self, node: tree_sitter::Node<'_>) -> bool {
+        match self.table.get(node.kind_id() as usize) {
+            Some(&b) => b,
+            None => (self.test)(node.kind()),
+        }
+    }
+}
+
+/// Push `node`'s named children onto `stack` so that popping visits them
+/// first to last: the pre-order walk the side-channel collectors make,
+/// without a `Vec` per node. `named_children` resets `cursor` to `node`.
+pub(crate) fn push_named_children<'t>(
+    stack: &mut Vec<tree_sitter::Node<'t>>,
+    node: tree_sitter::Node<'t>,
+    cursor: &mut tree_sitter::TreeCursor<'t>,
+) {
+    let at = stack.len();
+    stack.extend(node.named_children(cursor));
+    stack[at..].reverse();
+}
+
 /// Byte length of the longest line in `source`.
 ///
 /// A "line" is the span between consecutive `\n` bytes (or start/end of
@@ -762,6 +803,48 @@ impl PluginRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kind table answers its test for every node, error nodes
+    /// included, whichever grammar parsed the file.
+    #[test]
+    fn kind_table_agrees_with_the_kind_name() {
+        let cases: [(tree_sitter::Language, &str); 3] = [
+            (
+                tree_sitter_python::LANGUAGE.into(),
+                "def f(x):\n    g(x).h()\n    return (\n",
+            ),
+            (
+                tree_sitter_javascript::LANGUAGE.into(),
+                "new A(b).c(); f(); x = {",
+            ),
+            (
+                tree_sitter_typescript::LANGUAGE_TSX.into(),
+                "const a = <T>(x: T) => g<T>(x); class C { m() { this.n?.() } } ))",
+            ),
+        ];
+        for (language, src) in cases {
+            let mut p = tree_sitter::Parser::new();
+            p.set_language(&language).unwrap();
+            let tree = p.parse(src, None).unwrap();
+            let calls = KindTable::new(&language, channels::is_call_kind);
+            let errors = KindTable::new(&language, |k| k == "ERROR");
+            let mut stack = vec![tree.root_node()];
+            let mut seen_error = false;
+            while let Some(n) = stack.pop() {
+                assert_eq!(
+                    calls.has(n),
+                    channels::is_call_kind(n.kind()),
+                    "{}",
+                    n.kind()
+                );
+                assert_eq!(errors.has(n), n.kind() == "ERROR");
+                seen_error |= n.is_error();
+                let mut c = n.walk();
+                stack.extend(n.children(&mut c));
+            }
+            assert!(seen_error, "{src}");
+        }
+    }
 
     #[test]
     fn v1_registry_has_all_languages() {

@@ -624,13 +624,19 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         f.root_path = stable_ids::root_relative(&cand.path, &id_roots)
                             .to_string_lossy()
                             .into_owned();
+                        // Whether the file is a minified bundle, which the
+                        // side channels below skip: measured once.
+                        let not_minified =
+                            cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES;
+                        let side_channels =
+                            cgg_core::profile::span("parse::side-channels");
                         // AngularJS registrations, routes and injections
                         // (`cgg_lang::angularjs`), a side channel.
                         // Not in a minified bundle: its closures are all
                         // `handler_at_1`, so names would link noise.
                         if matches!(lang, "javascript" | "typescript")
                             && cgg_lang::angularjs::applies(&bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            && not_minified
                         {
                             cgg_lang::angularjs::collect(&out.tree, &bytes, &mut f);
                         }
@@ -638,7 +644,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // (`cgg_lang::serverless_plugins`), a side channel.
                         if matches!(lang, "javascript" | "typescript")
                             && cgg_lang::serverless_plugins::applies(&bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            && not_minified
                         {
                             cgg_lang::serverless_plugins::collect(
                                 &out.tree, &bytes, &mut f,
@@ -648,7 +654,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // (`cgg_lang::inversify`), a side channel.
                         if matches!(lang, "javascript" | "typescript")
                             && cgg_lang::inversify::applies(&bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            && not_minified
                         {
                             cgg_lang::inversify::collect(&out.tree, &bytes, &mut f);
                         }
@@ -656,12 +662,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // (`cgg_lang::channels`), a side channel the
                         // channel linker joins to server entries.
                         {
+                            let _s = cgg_core::profile::span("side::channels");
                             let clients =
                                 cgg_lang::channels::clients_for(lang, &f.imports, &bytes);
-                            if !clients.is_empty()
-                                && cgg_lang::longest_line_bytes(&bytes)
-                                    <= MINIFIED_LINE_BYTES
-                            {
+                            if !clients.is_empty() && not_minified {
                                 cgg_lang::channels::collect(
                                     &out.tree, &bytes, &clients, &mut f,
                                 );
@@ -673,7 +677,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // and Phoenix socket topic routes.
                         if matches!(lang, "javascript" | "typescript")
                             && cgg_lang::channels::realtime_applies(&bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            && not_minified
                         {
                             cgg_lang::channels::collect_realtime(
                                 &out.tree, &bytes, &mut f,
@@ -696,11 +700,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // Message-queue producers and consumers
                         // (`cgg_lang::queues`), joined by the same linker.
                         {
+                            let _s = cgg_core::profile::span("side::queues");
                             let apis = cgg_lang::queues::apis_for(lang, &f.imports);
-                            if !apis.is_empty()
-                                && cgg_lang::longest_line_bytes(&bytes)
-                                    <= MINIFIED_LINE_BYTES
-                            {
+                            if !apis.is_empty() && not_minified {
                                 cgg_lang::queues::collect(
                                     &out.tree, &bytes, &apis, &mut f,
                                 );
@@ -710,34 +712,35 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // Native, Flutter channels, GWT RPC, Wails, Workers
                         // RPC, typed SignalR hubs, CUDA/HIP kernel launches;
                         // `cgg_lang::bridges`).
-                        if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES {
+                        if not_minified {
+                            let _s = cgg_core::profile::span("side::bridges");
                             cgg_lang::bridges::collect(lang, &bytes, &mut f);
                         }
                         // gRPC stub calls (`cgg_lang::grpc`), joined to the
                         // tree's `.proto` rpcs by the same linker.
                         if cgg_lang::grpc::applies(lang, &f.imports, &bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            && not_minified
                         {
+                            let _s = cgg_core::profile::span("side::grpc");
                             cgg_lang::grpc::collect(lang, &out.tree, &bytes, &mut f);
                         }
                         // HTTP requests and route prefixes (`cgg_lang::http`),
                         // joined to route entries by `frameworks::http`.
                         if cgg_lang::http::applies(lang, &f.imports, &bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            && not_minified
                         {
+                            let _s = cgg_core::profile::span("side::http");
                             cgg_lang::http::collect(lang, &out.tree, &bytes, &mut f);
                         }
                         // tRPC routers and proxy calls (`cgg_lang::trpc`).
-                        if cgg_lang::trpc::applies(lang, &bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
-                        {
+                        if cgg_lang::trpc::applies(lang, &bytes) && not_minified {
+                            let _s = cgg_core::profile::span("side::trpc");
                             cgg_lang::trpc::collect(&out.tree, &bytes, &mut f);
                         }
                         // GraphQL operation documents and resolver maps
                         // (`cgg_lang::graphql_ops`).
-                        if cgg_lang::graphql_ops::applies(lang, &bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
-                        {
+                        if cgg_lang::graphql_ops::applies(lang, &bytes) && not_minified {
+                            let _s = cgg_core::profile::span("side::graphql");
                             cgg_lang::graphql_ops::collect(
                                 lang, &out.tree, &bytes, &mut f,
                             );
@@ -746,14 +749,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         if opts.shared_state_edges
                             && matches!(lang, "javascript" | "typescript")
                             && cgg_lang::shared_state::applies(&bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            && not_minified
                         {
                             cgg_lang::shared_state::collect(&out.tree, &bytes, &mut f);
                         }
                         // Unencoded HTML writes (`cgg_lang::html_sinks`).
                         if matches!(lang, "javascript" | "typescript")
                             && cgg_lang::html_sinks::applies(&bytes)
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
+                            && not_minified
                         {
                             cgg_lang::html_sinks::mark(&out.tree, &bytes, &mut f);
                         }
@@ -761,6 +764,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         if lang == "csharp" && cgg_lang::csharp_di::applies(&bytes) {
                             cgg_lang::csharp_di::collect(&out.tree, &bytes, &mut f);
                         }
+                        drop(side_channels);
                         f.view_refs.extend(jsp_tags);
                         // Partials a HAML or ERB view renders by name.
                         if lang == "ruby"
@@ -809,9 +813,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             // No hand-offs in a minified file: every name
                             // is a letter or two, so they would name
                             // anything (value references skip them too).
-                            let names = if cgg_lang::longest_line_bytes(&bytes)
-                                <= MINIFIED_LINE_BYTES
-                            {
+                            let names = if not_minified {
                                 cgg_lang::externals::HandoffNames {
                                     callables: f
                                         .definitions
@@ -836,8 +838,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             // call's receiver back to the library call or
                             // type bound to it. Not in a minified bundle,
                             // whose reused short names bind everything.
-                            if cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
-                            {
+                            if not_minified {
                                 f.receiver_bindings =
                                     cgg_lang::receiver_bindings::collect(
                                         &f.language,
@@ -873,9 +874,7 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // (`c_macro::expand`), which the file's own join.
                         // Clojure's plugin records its own (WS37): the
                         // same table its value filter reads, built once.
-                        if f.language != "clojure"
-                            && cgg_lang::longest_line_bytes(&bytes) <= MINIFIED_LINE_BYTES
-                        {
+                        if f.language != "clojure" && not_minified {
                             if matches!(f.language.as_str(), "javascript" | "typescript")
                             {
                                 f.harness_globals = cgg_lang::locals::js_harness_globals(
@@ -1566,8 +1565,10 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             std::mem::take(&mut intra_top_level),
             cf_out.top_level,
         );
-        let bound =
-            cgg_resolve::factories::bound_factories(&graph, &all_facts, &top_level);
+        let bound = {
+            let _s = cgg_core::profile::span("factories::bound");
+            cgg_resolve::factories::bound_factories(&graph, &all_facts, &top_level)
+        };
         let returning = factories_returning_functions(&graph, &pool, &bound);
         cgg_resolve::factories::factory_targets(&bound, &returning)
     };
@@ -4007,7 +4008,11 @@ fn factories_returning_functions(
         if pending.is_empty() {
             break;
         }
-        read_factory_bodies(graph, pool, &pending, &mut read);
+        {
+            let _s = cgg_core::profile::span("factories::read-bodies");
+            read_factory_bodies(graph, pool, &pending, &mut read);
+        }
+        let _s = cgg_core::profile::span("factories::delegates");
         // The calls those bodies return, bound as the resolvers bound
         // them: one direct `high` edge from the factory at the call to a
         // callable of the name written.
@@ -4175,6 +4180,8 @@ fn read_factory_bodies(
     // they are sorted anyway, so the work split is the same every run.
     let mut by_file: Vec<(FileId, Vec<CallableId>)> = by_file.into_iter().collect();
     by_file.sort_unstable_by_key(|(file, _)| *file);
+    cgg_core::profile::count("factories::files-read", by_file.len() as u64);
+    cgg_core::profile::count("factories::bodies-read", ids.len() as u64);
     let bodies: Vec<Bodies> = by_file
         .par_iter()
         .map(|(file, ids)| {

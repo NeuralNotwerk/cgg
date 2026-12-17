@@ -161,9 +161,7 @@ pub fn collect(
                 }
             }
         }
-        cursor.reset(node);
-        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
     facts.view_refs.extend(out);
 }
@@ -718,9 +716,7 @@ fn receiver_queues(
                 }
             }
         }
-        cursor.reset(node);
-        let kids: Vec<Node> = node.named_children(&mut cursor).collect();
-        stack.extend(kids.into_iter().rev());
+        crate::push_named_children(&mut stack, node, &mut cursor);
     }
     out
 }

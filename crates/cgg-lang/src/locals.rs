@@ -772,10 +772,31 @@ pub fn collect(lang: &str, tree: &Tree, source: &[u8]) -> Vec<LocalBinding> {
     // minified bundle has nodes with tens of thousands of children.
     let mut chain: Vec<(Node<'_>, &'static str)> = Vec::new();
     let mut functions = 0usize;
+    // The spec's kinds by kind id: `Node::kind` measures and validates
+    // the name's C string on every call, and this walk asks it of every
+    // node of the file. A public kind id names exactly the kind `kind`
+    // returns, so the tables answer what the name comparisons did.
+    let language = tree.language();
+    let (ident_ids, function_ids): (Vec<bool>, Vec<bool>) = (0..language
+        .node_kind_count())
+        .map(|id| {
+            let name = language.node_kind_for_id(id as u16).unwrap_or("");
+            (spec.idents.contains(&name), spec.functions.contains(&name))
+        })
+        .unzip();
+    // `ERROR` and its repeat lie past the grammar's ids: asked by name.
+    let in_table = |table: &[bool], names: &[&str], node: Node<'_>| match table
+        .get(node.kind_id() as usize)
+    {
+        Some(&b) => b,
+        None => names.contains(&node.kind()),
+    };
+    let is_ident_node = |node: Node<'_>| in_table(&ident_ids, spec.idents, node);
+    let is_function_node = |node: Node<'_>| in_table(&function_ids, spec.functions, node);
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
-        let is_ident = spec.idents.contains(&node.kind());
+        let is_ident = is_ident_node(node);
         // Only an identifier and a node the walk descends into use their
         // field. `TreeCursor::field_name` is slow on the children of a
         // node with a huge child count, and asking it of every leaf of a
@@ -795,7 +816,7 @@ pub fn collect(lang: &str, tree: &Tree, source: &[u8]) -> Vec<LocalBinding> {
         // Descend (not into an identifier: OCaml's `value_pattern` has a
         // child of its own).
         if !is_ident && cursor.goto_first_child() {
-            if spec.functions.contains(&node.kind()) {
+            if is_function_node(node) {
                 functions += 1;
             }
             chain.push((node, field));
@@ -815,7 +836,7 @@ pub fn collect(lang: &str, tree: &Tree, source: &[u8]) -> Vec<LocalBinding> {
                 return out;
             }
             if let Some((n, _)) = chain.pop()
-                && spec.functions.contains(&n.kind())
+                && is_function_node(n)
             {
                 functions -= 1;
             }

@@ -40,7 +40,7 @@ use cgg_core::facts::ViewRef;
 use regex::Regex;
 use tree_sitter::Node;
 
-use crate::channels::{CALL_KIND, is_call, verb_of};
+use crate::channels::{CALL_KIND, is_call, verb_in};
 use crate::plugins::registrar;
 
 pub const PROTOCOL: &str = "graphql";
@@ -85,34 +85,49 @@ fn js(lang: &str) -> bool {
     matches!(lang, "javascript" | "typescript")
 }
 
-fn contains_ci(src: &[u8], word: &str) -> bool {
-    let w = word.as_bytes();
-    src.windows(w.len()).any(|x| x.eq_ignore_ascii_case(w))
+/// One ASCII-case-insensitive search for any of `words`, compiled once:
+/// a single pass over the file instead of a byte-window scan per word.
+fn any_word_ci(words: &[&str]) -> regex::bytes::Regex {
+    let alts: Vec<String> = words.iter().map(|w| regex::escape(w)).collect();
+    regex::bytes::Regex::new(&format!("(?i-u){}", alts.join("|"))).unwrap()
 }
+
+/// Words that name a GraphQL client or the language.
+const MINDED_WORDS: &[&str] = &["gql", "graphql", "apollo", "urql", "relay"];
+
+static MINDED: LazyLock<regex::bytes::Regex> =
+    LazyLock::new(|| any_word_ci(MINDED_WORDS));
+
+/// A module of documents may name no library (`export const Q = `query
+/// { … }``), so operation keywords count too.
+static SCRIPT_APPLIES: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    let mut words = MINDED_WORDS.to_vec();
+    words.extend(["query", "mutation", "subscription", "graphene"]);
+    any_word_ci(&words)
+});
+
+static RUBY_APPLIES: LazyLock<regex::bytes::Regex> =
+    LazyLock::new(|| any_word_ci(&["graphql", "mutation:"]));
+
+static CSHARP_APPLIES: LazyLock<regex::bytes::Regex> =
+    LazyLock::new(|| any_word_ci(&["hotchocolate", "objecttype"]));
+
+static APOLLO: LazyLock<regex::bytes::Regex> = LazyLock::new(|| any_word_ci(&["apollo"]));
 
 /// Whether a file names a GraphQL client or the language: only such a
 /// file's calls are read as uses of a document.
 fn graphql_minded(src: &[u8]) -> bool {
-    ["gql", "graphql", "apollo", "urql", "relay"]
-        .iter()
-        .any(|w| contains_ci(src, w))
+    MINDED.is_match(src)
 }
 
 /// Whether a file of `language` may hold documents, uses or resolvers.
 pub fn applies(language: &str, src: &[u8]) -> bool {
     match language {
         "graphql" => true,
-        // A module of documents may name no library (`export const Q =
-        // `query { … }``), so operation keywords count too.
-        "javascript" | "typescript" | "python" => {
-            graphql_minded(src)
-                || ["query", "mutation", "subscription", "graphene"]
-                    .iter()
-                    .any(|w| contains_ci(src, w))
-        }
-        "ruby" => contains_ci(src, "graphql") || contains_ci(src, "mutation:"),
-        "csharp" => contains_ci(src, "hotchocolate") || contains_ci(src, "objecttype"),
-        "kotlin" | "java" | "swift" => contains_ci(src, "apollo"),
+        "javascript" | "typescript" | "python" => SCRIPT_APPLIES.is_match(src),
+        "ruby" => RUBY_APPLIES.is_match(src),
+        "csharp" => CSHARP_APPLIES.is_match(src),
+        "kotlin" | "java" | "swift" => APOLLO.is_match(src),
         _ => false,
     }
 }
@@ -168,6 +183,7 @@ fn operations_in(root: Node, src: &[u8]) -> Vec<Operation> {
     let mut ops = Vec::new();
     let mut frags: HashMap<String, Node> = HashMap::new();
     let mut stack = vec![root];
+    let mut cursor = root.walk();
     let mut defs = Vec::new();
     while let Some(n) = stack.pop() {
         match n.kind() {
@@ -182,9 +198,7 @@ fn operations_in(root: Node, src: &[u8]) -> Vec<Operation> {
                 }
             }
             _ => {
-                let mut c = n.walk();
-                let kids: Vec<Node> = n.named_children(&mut c).collect();
-                stack.extend(kids.into_iter().rev());
+                crate::push_named_children(&mut stack, n, &mut cursor);
             }
         }
     }
@@ -412,8 +426,8 @@ fn first_arg(call: Node) -> Option<Node> {
     args.named_children(&mut c).find(|n| n.kind() != "comment")
 }
 
-fn callee_last<'s>(call: Node, src: &'s [u8]) -> Option<&'s str> {
-    verb_of(call, src)
+fn callee_last<'s>(call: Node, src: &'s [u8], whole: Option<&'s str>) -> Option<&'s str> {
+    verb_in(call, src, whole)
 }
 
 /// Record the file's documents, uses and resolvers.
@@ -470,12 +484,12 @@ fn walk<'t>(
     out: &mut Vec<ViewRef>,
     closures: &mut Vec<Node<'t>>,
 ) {
+    let whole = std::str::from_utf8(src).ok();
     let mut stack = vec![root];
+    let mut cursor = root.walk();
     while let Some(n) = stack.pop() {
-        visit(language, n, src, uses, out, closures);
-        let mut c = n.walk();
-        let kids: Vec<Node> = n.named_children(&mut c).collect();
-        stack.extend(kids.into_iter().rev());
+        visit(language, n, src, whole, uses, out, closures);
+        crate::push_named_children(&mut stack, n, &mut cursor);
     }
 }
 
@@ -483,6 +497,7 @@ fn visit<'t>(
     language: &str,
     n: Node<'t>,
     src: &[u8],
+    whole: Option<&str>,
     uses: bool,
     out: &mut Vec<ViewRef>,
     closures: &mut Vec<Node<'t>>,
@@ -561,7 +576,7 @@ fn visit<'t>(
     if !is_call(n) {
         return;
     }
-    let Some(verb) = callee_last(n, src) else {
+    let Some(verb) = callee_last(n, src, whole) else {
         return;
     };
     // `gql`/`graphql` documents.
@@ -1008,6 +1023,20 @@ fn operation_of(name: &str) -> Option<(&str, Option<&'static str>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applies_matches_words_ignoring_ascii_case() {
+        assert!(applies("typescript", b"const Q = `QUERY { a }`"));
+        assert!(applies("python", b"import Graphene"));
+        assert!(!applies("python", b"def f(): return 1"));
+        assert!(applies("ruby", b"field :f, Mutation: M"));
+        assert!(!applies("ruby", b"def mutation; end"));
+        assert!(applies("csharp", b"using HotChocolate;"));
+        assert!(applies("kotlin", b"import com.APOLLOgraphql"));
+        assert!(!applies("go", b"graphql"));
+        assert!(graphql_minded(b"import { useQuery } from '@Urql/core'"));
+        assert!(!graphql_minded(b"query { a }"));
+    }
 
     #[test]
     fn root_fields_of_documents() {

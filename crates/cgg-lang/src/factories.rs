@@ -222,13 +222,12 @@ impl<'s> Reader<'s> {
             return Some(n);
         }
         let mut stack = vec![n];
+        let mut cursor = n.walk();
         while let Some(x) = stack.pop() {
             if self.is_function(x) && x.start_byte() >= start && x.end_byte() <= end {
                 return Some(x);
             }
-            let mut c = x.walk();
-            let kids: Vec<Node> = x.named_children(&mut c).collect();
-            stack.extend(kids.into_iter().rev());
+            crate::push_named_children(&mut stack, x, &mut cursor);
         }
         None
     }
@@ -402,6 +401,7 @@ impl<'s> Reader<'s> {
     /// function or a type.
     fn walk<'t>(&self, body: Node<'t>, found: &mut Found<'t>) {
         let mut stack = vec![body];
+        let mut cursor = body.walk();
         while let Some(n) = stack.pop() {
             if n.id() != body.id() && self.opaque_node(n) {
                 if let Some(name) = self.defined_name(n) {
@@ -433,9 +433,7 @@ impl<'s> Reader<'s> {
                 };
                 found.functions.insert(name, served);
             }
-            let mut c = n.walk();
-            let kids: Vec<Node> = n.named_children(&mut c).collect();
-            stack.extend(kids.into_iter().rev());
+            crate::push_named_children(&mut stack, n, &mut cursor);
         }
     }
 
