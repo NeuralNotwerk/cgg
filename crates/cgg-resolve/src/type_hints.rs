@@ -2863,6 +2863,17 @@ pub(crate) fn param_list(sig: &str) -> Option<&str> {
     param_list_span(sig).map(|(open, end)| &sig[open + 1..end])
 }
 
+/// How many parameters a signature declares, read off [`param_list`].
+pub(crate) fn declared_param_count(sig: &str) -> Option<usize> {
+    let list = param_list(sig)?;
+    Some(
+        split_top_level(list, |c| c == ',', false)
+            .iter()
+            .filter(|p| !p.trim().is_empty())
+            .count(),
+    )
+}
+
 /// The byte positions of [`param_list`]'s opening parenthesis and of its
 /// end (the closing parenthesis).
 fn param_list_span(sig: &str) -> Option<(usize, usize)> {

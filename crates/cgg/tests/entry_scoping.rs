@@ -343,6 +343,8 @@ public interface IEngine {
     @POST @Path("/start") String start();
     @GET @Path("/{id}") String read(@PathParam("id") String id);
     @DELETE @Path("/{id}") void drop(@PathParam("id") String id);
+    @GET @Path("/list") String list(@QueryParam("q") String q);
+    @POST @Path("/list") String list(@QueryParam("q") String q, String body);
 }
 "#,
     );
@@ -355,6 +357,8 @@ public class Engine implements IEngine {
     @Override public String start() { return ""; }
     @Override public String read(String id) { return id; }
     @Override public void drop(String id) { }
+    @Override public String list(String q) { return q; }
+    @Override public String list(String q, String body) { return q; }
 }
 "#,
     );
@@ -362,7 +366,8 @@ public class Engine implements IEngine {
         tmp.path(),
         "web/client.js",
         "export async function go() { return fetch('/engine/start', { method: 'POST' }); }\n\
-         export async function get(id) { return fetch(`/engine/${id}`); }\n",
+         export async function get(id) { return fetch(`/engine/${id}`); }\n\
+         export async function all() { return fetch('/engine/list'); }\n",
     );
     let out = cgg()
         .args(["-t", "json", "--jobs", "1"])
@@ -384,11 +389,14 @@ public class Engine implements IEngine {
         .filter(|e| e["resolver"] == "channel")
         .map(|e| (name(&e["src"]), name(&e["dst"])))
         .collect();
-    let want: BTreeSet<(String, String)> =
-        [("get", "impl.Engine.read"), ("go", "impl.Engine.start")]
-            .into_iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-            .collect();
+    let want: BTreeSet<(String, String)> = [
+        ("all", "impl.Engine.list"),
+        ("get", "impl.Engine.read"),
+        ("go", "impl.Engine.start"),
+    ]
+    .into_iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
     assert_eq!(http, want);
 }
 

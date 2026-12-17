@@ -5378,6 +5378,25 @@ fn redirect_abstract_entries(
         if !roots.iter().any(|(l, id)| *id == e.target && *l == label) {
             roots.push((label, e.target));
         }
+        // Overrides are found by name, so an overload set sends each
+        // declaration's entry to every overload: keep the overrides that
+        // take as many parameters as the declaration, when any does.
+        let count = |id: &CallableId| {
+            graph
+                .callables
+                .get(id)
+                .and_then(|n| crate::type_hints::declared_param_count(&n.signature_hint))
+        };
+        let want = count(&e.target);
+        let same: Vec<&CallableId> = list
+            .iter()
+            .filter(|d| want.is_some() && count(d) == want)
+            .collect();
+        let list: Vec<&CallableId> = if same.is_empty() {
+            list.iter().collect()
+        } else {
+            same
+        };
         for dst in list {
             let Some(n) = graph.callables.get(dst) else {
                 continue;

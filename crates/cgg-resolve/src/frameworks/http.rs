@@ -34,6 +34,8 @@ use cgg_core::frameworks::rules::{CHANNEL_SERVERS, HTTP_ROUTE_VERBS};
 use cgg_core::frameworks::{FrameworkEntry, TrustKind};
 use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
+
+use crate::type_hints::declared_param_count;
 use cgg_lang::angularjs::field;
 use cgg_lang::channels::CALL_KIND;
 use cgg_lang::http::{
@@ -96,6 +98,10 @@ fn owner_last(qn: &str) -> &str {
     segs.next().unwrap_or("")
 }
 
+/// The HTTP methods written on declarations, by qualified name and
+/// parameter count (overloads of one name serve different methods).
+type DeclaredMethods<'a> = BTreeMap<(&'a str, Option<usize>), BTreeSet<&'static str>>;
+
 /// The declaration an entry was moved from onto an in-tree
 /// implementation: its evidence ends "(on `Iface.m`)".
 fn moved_from(evidence: &str) -> Option<&str> {
@@ -126,7 +132,8 @@ fn served_routes(
     facts: &[FileFacts],
     entries: &[FrameworkEntry],
     declared: &BTreeMap<CallableId, &'static str>,
-    declared_by_name: &BTreeMap<&str, BTreeSet<&'static str>>,
+    declared_by_name: &DeclaredMethods<'_>,
+    graph: &Graph,
 ) -> Vec<Route> {
     let files: BTreeMap<FileId, (String, String, &str)> = facts
         .iter()
@@ -219,7 +226,11 @@ fn served_routes(
                 .or_else(|| {
                     // The HTTP method annotation stays on the
                     // declaration the entry moved from.
-                    let set = declared_by_name.get(moved_from(&e.evidence)?)?;
+                    let arity = graph
+                        .callables
+                        .get(&e.target)
+                        .and_then(|n| declared_param_count(&n.signature_hint));
+                    let set = declared_by_name.get(&(moved_from(&e.evidence)?, arity))?;
                     (set.len() == 1).then(|| *set.iter().next().expect("one method"))
                 });
         }
@@ -350,16 +361,19 @@ pub fn edges(
             }
         }
     }
-    let mut declared_by_name: BTreeMap<&str, BTreeSet<&'static str>> = BTreeMap::new();
+    let mut declared_by_name: DeclaredMethods<'_> = BTreeMap::new();
     for (id, m) in &declared {
         if let Some(n) = graph.callables.get(id) {
             declared_by_name
-                .entry(n.qualified_name.as_str())
+                .entry((
+                    n.qualified_name.as_str(),
+                    declared_param_count(&n.signature_hint),
+                ))
                 .or_default()
                 .insert(m);
         }
     }
-    let mut routes = served_routes(facts, entries, &declared, &declared_by_name);
+    let mut routes = served_routes(facts, entries, &declared, &declared_by_name, graph);
     if routes.is_empty() {
         return Vec::new();
     }
