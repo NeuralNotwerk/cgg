@@ -355,6 +355,13 @@ impl TreeNames {
                 }
                 d.remove("");
             }
+            // A view template read as code (Jinja `.html` under
+            // `templates/`, JSP, Razor, HAML/ERB, EEx) is no module: its
+            // path names nothing an import reaches (`templates/django/`
+            // does not make `from django import template` the tree's).
+            if crate::heads::is_view_template(f) {
+                continue;
+            }
             if let Some(stem) = f.path.file_stem().and_then(|s| s.to_str()) {
                 add(stem);
                 // OCaml, F#, Haskell, Elixir: `util.ml` is module `Util`.

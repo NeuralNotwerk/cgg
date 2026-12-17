@@ -1749,3 +1749,32 @@ fn java_package_wildcard_binds_no_name() {
         "{sites:?}"
     );
 }
+
+/// Python: a Jinja template read as Python (`templates/django/forms/x.html`)
+/// is no module, so it does not make `from django import template` the
+/// tree's (a library caller found `@register.filter()` unattributed).
+#[test]
+fn a_template_directory_does_not_make_a_library_the_trees() {
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(d, "app/__init__.py", "");
+    write(d, "app/templatetags/__init__.py", "");
+    write(
+        d,
+        "app/templatetags/perms.py",
+        "from django import template\n\nregister = template.Library()\n\n\n\
+         @register.filter()\ndef can_view(user, x):\n    return user.has_perm(x)\n",
+    );
+    write(
+        d,
+        "templates/django/forms/attrs.html",
+        "{% for name, value in widget.attrs.items %}{{ name }}=\"{{ value }}\"{% endfor %}\n",
+    );
+    let sites = sites_of(&report(d));
+    assert!(
+        sites
+            .iter()
+            .any(|(_, l, s)| l == "django" && s == "template.Library.filter"),
+        "{sites:?}"
+    );
+}
