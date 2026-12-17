@@ -90,6 +90,8 @@ impl LanguagePlugin for PythonPlugin {
             bases: Vec::new(),
             class_field_types: Vec::new(),
             class_field_annotated: Vec::new(),
+            class_field_rebound: Vec::new(),
+            class_callable_fields: Vec::new(),
             function_local_classes: BTreeSet::new(),
             registrar_aliases: std::collections::HashMap::new(),
         };
@@ -199,6 +201,16 @@ struct Walker<'a> {
     /// Fields of the enclosing `class` whose type came from a class-level
     /// annotation. The declared type wins over any assignment.
     class_field_annotated: Vec<BTreeSet<String>>,
+    /// Fields of the enclosing `class` some `self.<field> = …` assigns a
+    /// value that is neither a construction nor a builtin container (nor
+    /// `None`): a container type recorded for such a field is dropped at
+    /// class exit, since the field may hold something else.
+    class_field_rebound: Vec<BTreeSet<String>>,
+    /// Fields of the enclosing `class` bound to a function value: a
+    /// class-level `f = helper` (`("", "helper")`) or `self.check =
+    /// self._check` (`("self", "_check")`). `None` when two bindings
+    /// disagree. Emitted at class exit as `self.<field>` member aliases.
+    class_callable_fields: Vec<BTreeMap<String, Option<(String, String)>>>,
     /// Names of classes defined inside a function body anywhere in the
     /// file. Their names are not unique across the file, so they are
     /// never used as a receiver type.
@@ -259,10 +271,17 @@ impl<'a> Walker<'a> {
                         .map(|m| m.keys().cloned().collect())
                         .unwrap_or_default(),
                 );
+                self.class_field_rebound.push(BTreeSet::new());
+                self.class_callable_fields.push(BTreeMap::new());
+                self.scan_class_callable_fields(node);
                 self.walk_children(node);
+                self.drop_rebound_container_fields();
                 self.emit_instance_field_types();
+                self.emit_callable_field_aliases();
+                self.class_callable_fields.pop();
                 self.class_field_types.pop();
                 self.class_field_annotated.pop();
+                self.class_field_rebound.pop();
                 self.bases.pop();
                 if node.child_by_field_name("name").is_some() {
                     self.scope.pop();
@@ -796,36 +815,9 @@ impl<'a> Walker<'a> {
         if left.kind() != "identifier" {
             return;
         }
-        let ty = match right.kind() {
-            "dictionary" | "dictionary_comprehension" => "dict",
-            "list" | "list_comprehension" => "list",
-            "set" | "set_comprehension" => "set",
-            "string" | "concatenated_string" => "str",
-            "call" => {
-                let Some(func) = right.child_by_field_name("function") else {
-                    return;
-                };
-                if func.kind() != "identifier" {
-                    return;
-                }
-                match self.text(func) {
-                    "dict" => "dict",
-                    "list" => "list",
-                    "set" => "set",
-                    "str" => "str",
-                    "frozenset" => "frozenset",
-                    "bytearray" => "bytearray",
-                    _ => return,
-                }
-            }
-            _ => return,
-        };
-        // A file defining a function or class of that name rebinds it.
-        if right.kind() == "call"
-            && self.facts.definitions.iter().any(|d| d.simple_name == ty)
-        {
+        let Some(ty) = self.container_literal_type(right) else {
             return;
-        }
+        };
         let name = self.text(left).to_string();
         if name.is_empty() {
             return;
@@ -852,6 +844,279 @@ impl<'a> Walker<'a> {
         });
     }
 
+    /// The builtin container a value expression builds: a literal or
+    /// comprehension (`{}`, `[]`, `"…"`), or a call of the builtin
+    /// constructor (`dict(a=1)`) in a file that defines no function or
+    /// class of that name.
+    fn container_literal_type(&self, right: Node) -> Option<&'static str> {
+        let ty = match right.kind() {
+            "dictionary" | "dictionary_comprehension" => "dict",
+            "list" | "list_comprehension" => "list",
+            "set" | "set_comprehension" => "set",
+            "string" | "concatenated_string" => "str",
+            "call" => {
+                let func = right.child_by_field_name("function")?;
+                if func.kind() != "identifier" {
+                    return None;
+                }
+                match self.text(func) {
+                    "dict" => "dict",
+                    "list" => "list",
+                    "set" => "set",
+                    "str" => "str",
+                    "frozenset" => "frozenset",
+                    "bytearray" => "bytearray",
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        // A file defining a function or class of that name rebinds it.
+        if right.kind() == "call"
+            && self.facts.definitions.iter().any(|d| d.simple_name == ty)
+        {
+            return None;
+        }
+        Some(ty)
+    }
+
+    /// `self.params = {}` in a method: the field holds a builtin
+    /// container (recorded as its type, conflict rules as for a
+    /// construction), and any other value but `None` marks the field
+    /// rebound (`class_field_rebound`).
+    fn record_self_container_field(&mut self, left: Node, right: Node) {
+        // `self.a, self.b = f()`: each field is rebound.
+        if matches!(
+            left.kind(),
+            "pattern_list" | "tuple_pattern" | "list_pattern"
+        ) {
+            let mut c = left.walk();
+            for el in left.named_children(&mut c) {
+                if el.kind() == "attribute"
+                    && el
+                        .child_by_field_name("object")
+                        .is_some_and(|o| self.text(o) == "self")
+                    && let Some(attr) = el.child_by_field_name("attribute")
+                {
+                    let field = self.text(attr).to_string();
+                    if let Some(fields) = self.class_callable_fields.last_mut() {
+                        fields.insert(field.clone(), None);
+                    }
+                    if let Some(rebound) = self.class_field_rebound.last_mut() {
+                        rebound.insert(field);
+                    }
+                }
+            }
+            return;
+        }
+        if left.kind() != "attribute" {
+            return;
+        }
+        let (Some(obj), Some(attr)) = (
+            left.child_by_field_name("object"),
+            left.child_by_field_name("attribute"),
+        ) else {
+            return;
+        };
+        if self.text(obj) != "self" {
+            return;
+        }
+        let field = self.text(attr).to_string();
+        if field.is_empty() {
+            return;
+        }
+        match right.kind() {
+            // A name the assigning function binds (a parameter, a local)
+            // is a value cgg cannot follow, never the module's function
+            // of that name.
+            "identifier" => {
+                let target = self.text(right).to_string();
+                let bound_here = std::iter::successors(left.parent(), |n| n.parent())
+                    .find(|n| matches!(n.kind(), "function_definition" | "lambda"))
+                    .is_none_or(|f| python_binding_count(f, &target, self.source) > 0);
+                if bound_here {
+                    if let Some(fields) = self.class_callable_fields.last_mut() {
+                        fields.insert(field.clone(), None);
+                    }
+                } else {
+                    self.note_callable_field(field.clone(), String::new(), target);
+                }
+            }
+            "attribute"
+                if right
+                    .child_by_field_name("object")
+                    .is_some_and(|o| self.text(o) == "self") =>
+            {
+                if let Some(attr) = right.child_by_field_name("attribute") {
+                    let target = self.text(attr).to_string();
+                    self.note_callable_field(field.clone(), "self".to_string(), target);
+                }
+            }
+            "none" => {}
+            // Any other value: the field holds no one function.
+            _ => {
+                if let Some(fields) = self.class_callable_fields.last_mut() {
+                    fields.insert(field.clone(), None);
+                }
+            }
+        }
+        if let Some(ty) = self.container_literal_type(right) {
+            let annotated = self
+                .class_field_annotated
+                .last()
+                .is_some_and(|a| a.contains(&field));
+            if let Some(fields) = self.class_field_types.last_mut()
+                && !annotated
+            {
+                match fields.get(&field) {
+                    None => {
+                        fields.insert(field, ty.to_string());
+                    }
+                    Some(t) if t == ty => {}
+                    Some(_) => {
+                        fields.insert(field, String::new());
+                    }
+                }
+            }
+            return;
+        }
+        let constructed = right.kind() == "call"
+            && right
+                .child_by_field_name("function")
+                .and_then(|f| constructor_type(f, self.source))
+                .is_some();
+        if !constructed
+            && right.kind() != "none"
+            && let Some(rebound) = self.class_field_rebound.last_mut()
+        {
+            rebound.insert(field);
+        }
+    }
+
+    /// Record that the enclosing class's `field` is bound to `head.target`
+    /// (`head` empty for a bare name); a second, different binding leaves
+    /// the field with none.
+    fn note_callable_field(&mut self, field: String, head: String, target: String) {
+        if field.is_empty() || target.is_empty() || field == target && head.is_empty() {
+            return;
+        }
+        let Some(fields) = self.class_callable_fields.last_mut() else {
+            return;
+        };
+        let value = Some((head, target));
+        match fields.get(&field) {
+            None => {
+                fields.insert(field, value);
+            }
+            Some(v) if *v == value => {}
+            Some(_) => {
+                fields.insert(field, None);
+            }
+        }
+    }
+
+    /// Class-level `f = helper` / `f = other_method` in the class body.
+    fn scan_class_callable_fields(&mut self, class: Node) {
+        let Some(body) = class.child_by_field_name("body") else {
+            return;
+        };
+        let mut c = body.walk();
+        let stmts: Vec<Node> = body.named_children(&mut c).collect();
+        for child in stmts {
+            if child.kind() != "expression_statement" {
+                continue;
+            }
+            let Some(stmt) = child.named_child(0).filter(|s| s.kind() == "assignment")
+            else {
+                continue;
+            };
+            let (Some(left), Some(right)) = (
+                stmt.child_by_field_name("left"),
+                stmt.child_by_field_name("right"),
+            ) else {
+                continue;
+            };
+            if left.kind() != "identifier"
+                || right.kind() != "identifier"
+                || stmt.child_by_field_name("type").is_some()
+            {
+                continue;
+            }
+            let field = self.text(left).to_string();
+            let target = self.text(right).to_string();
+            self.note_callable_field(field, String::new(), target);
+        }
+    }
+
+    /// At class exit: each field bound to a function value
+    /// (`class_callable_fields`) becomes a `self.<field>` member alias on
+    /// every method of the class (`decl_byte` the method's start), so
+    /// `self.f()` is read as the call of what the field holds. A field the
+    /// class also defines a method of that name for is skipped.
+    fn emit_callable_field_aliases(&mut self) {
+        let Some(fields) = self.class_callable_fields.last() else {
+            return;
+        };
+        if fields.is_empty() {
+            return;
+        }
+        let class_qn = self.scope.join(".");
+        if class_qn.is_empty() {
+            return;
+        }
+        let methods: Vec<(&str, u32)> = self
+            .facts
+            .definitions
+            .iter()
+            .filter(|d| {
+                d.qualified_name
+                    .rsplit_once('.')
+                    .is_some_and(|(owner, _)| owner == class_qn)
+            })
+            .map(|d| (d.simple_name.as_str(), d.start_byte))
+            .collect();
+        let mut out = Vec::new();
+        for (field, v) in fields {
+            let Some((head, target)) = v else {
+                continue;
+            };
+            if methods.iter().any(|(m, _)| m == field) {
+                continue;
+            }
+            // `self.check = self._check` needs `_check` to be the class's.
+            if head == "self" && !methods.iter().any(|(m, _)| m == target) {
+                continue;
+            }
+            for (_, start) in &methods {
+                out.push(MemberAlias {
+                    name: format!("self.{field}"),
+                    head: head.clone(),
+                    member: target.clone(),
+                    decl_byte: *start,
+                });
+            }
+        }
+        self.facts.member_aliases.extend(out);
+    }
+
+    /// At class exit: a field recorded as a builtin container that some
+    /// assignment also binds to another value holds no one type.
+    fn drop_rebound_container_fields(&mut self) {
+        let (Some(fields), Some(rebound)) = (
+            self.class_field_types.last_mut(),
+            self.class_field_rebound.last(),
+        ) else {
+            return;
+        };
+        for (name, ty) in fields.iter_mut() {
+            if rebound.contains(name)
+                && cgg_core::stdlib::is_builtin_container_type("python", ty)
+            {
+                ty.clear();
+            }
+        }
+    }
+
     fn infer_assignment_type(&mut self, node: Node) {
         // `x = Foo(...)` where Foo starts with uppercase -> x has type Foo
         let assign = node.named_child(0);
@@ -871,6 +1136,7 @@ impl<'a> Walker<'a> {
             return;
         };
         self.record_container_local(node, left, right);
+        self.record_self_container_field(left, right);
         // `x = a.b.c` — the local is another name for the member read;
         // a bare call through it is that member's call (fork.5). The
         // same-named read (`x = obj.x`) is no alias: the locals walk

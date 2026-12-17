@@ -79,9 +79,7 @@ pub use cgg_core::graph::{
 };
 use cgg_core::ids::ResolverId;
 pub use cgg_core::ids::{CallableId, FileId};
-use cgg_core::{
-    DefVariant, FileAliases, FileFacts, build_known_names, classify_external,
-};
+use cgg_core::{DefVariant, FileAliases, FileFacts, build_known_names};
 use cgg_lang::{
     PluginRegistry,
     detect::{DetectVerdict, LanguageDetector},
@@ -1434,11 +1432,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                 let known = known_refs_by_file
                     .get(&facts.file)
                     .unwrap_or_else(|| known_refs_for(&facts.language));
-                let classified = classify_external(
+                let local_heads =
+                    cgg_resolve::local_receiver_heads(facts, &outcome.unresolved);
+                let classified = cgg_core::classify_external_with_locals(
                     outcome.unresolved,
                     known,
                     &facts.language,
                     Some(&per_file_aliases),
+                    &local_heads,
                 );
                 (
                     facts.file,

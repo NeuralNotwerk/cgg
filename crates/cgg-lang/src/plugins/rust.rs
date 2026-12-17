@@ -1773,8 +1773,14 @@ impl<'a> Walker<'a> {
         let call = if val.kind() == "call_expression" {
             Some(val)
         } else if val.kind() == "try_expression" || val.kind() == "await_expression" {
-            // `Foo::new()?` or `Foo::new().await`
-            val.child(0).filter(|c| c.kind() == "call_expression")
+            // `Foo::new()?`, `Foo::new().await` or `Foo::new(..).await?`
+            let mut cur = val;
+            while matches!(cur.kind(), "try_expression" | "await_expression")
+                && let Some(inner) = cur.child(0)
+            {
+                cur = inner;
+            }
+            Some(cur).filter(|c| c.kind() == "call_expression")
         } else {
             None
         };

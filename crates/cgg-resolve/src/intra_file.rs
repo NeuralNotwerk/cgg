@@ -1711,6 +1711,21 @@ pub fn link_file_with_cap(
         // about the run-time type: `medium`.
         let mut dispatch_guess = false;
         let lang = facts.language.as_str();
+        // Python attribute lookup on `self`/`cls` reads the instance and
+        // its class chain, never the module's globals: a module function
+        // is reached through `self.f` only when a field holds it, and
+        // `settle_python_member_refs` has already rewritten those sites
+        // to the call the field holds. What is left is no candidate.
+        if lang == "python" && (rh == "self" || rh == "cls") && !candidates.is_empty() {
+            let classes = file_classes.get_or_init(|| FileClasses::build(facts));
+            candidates.retain(|(_, d)| {
+                is_class_member(lang, d)
+                    || d.variant == DefVariant::Property
+                    || owner_from_qn(&d.qualified_name)
+                        .map(class_simple_name)
+                        .is_some_and(|o| classes.is_class(o))
+            });
+        }
         if (is_self || rh == "$this")
             && SELF_SCOPED_LANGS.contains(&lang)
             && !candidates.is_empty()

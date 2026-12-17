@@ -196,10 +196,28 @@ pub fn classify_external(
     language: &str,
     aliases: Option<&HashMap<FileId, FileAliases>>,
 ) -> ClassifyResult {
+    classify_external_with_locals(unresolved, known_names, language, aliases, &[])
+}
+
+/// [`classify_external`] knowing which calls go through a receiver
+/// headed by a parameter or local in scope at the site
+/// (`local_head[i]` for `unresolved[i]`; missing entries are false). Such
+/// a receiver is a value, never the module or import it is named like
+/// (`func g(url *Q) { url.Parse() }`, `def f(json): json.dumps()`): the
+/// module-name screens (the receiver is a stdlib module, or an import
+/// alias of one) do not apply to it.
+pub fn classify_external_with_locals(
+    unresolved: Vec<AuditUnresolvedCall>,
+    known_names: &HashSet<&str>,
+    language: &str,
+    aliases: Option<&HashMap<FileId, FileAliases>>,
+    local_head: &[bool],
+) -> ClassifyResult {
     let stdlib = stdlib::stdlib_names(language);
     let modules = stdlib::stdlib_modules(language);
     let mut result = ClassifyResult::default();
-    for mut call in unresolved {
+    for (i, mut call) in unresolved.into_iter().enumerate() {
+        let local = local_head.get(i).copied().unwrap_or(false);
         let file_aliases =
             aliases
                 .and_then(|m| m.get(&call.file))
@@ -207,7 +225,8 @@ pub fn classify_external(
                     file,
                     site: call.site_byte,
                 });
-        match classify_one(&call, known_names, stdlib, modules, file_aliases) {
+        match classify_one_with(&call, known_names, stdlib, modules, file_aliases, local)
+        {
             Verdict::Unresolved => result.unresolved.push(call),
             Verdict::Stdlib => {
                 // Record which name-screen fired (Issue 9 evidence).
@@ -307,12 +326,27 @@ pub fn split_qualified_name(name: &str) -> (&str, &str, Option<char>) {
     }
 }
 
+#[cfg(test)]
 fn classify_one(
     call: &AuditUnresolvedCall,
     known_names: &HashSet<&str>,
     stdlib: Option<&HashSet<&str>>,
     modules: &[&str],
     aliases: Option<AliasView<'_>>,
+) -> Verdict {
+    classify_one_with(call, known_names, stdlib, modules, aliases, false)
+}
+
+/// `local_head`: the receiver's head is a parameter or local in scope at
+/// the site, so it names no module: neither the standard-library module
+/// screen nor the file's import aliases apply to it.
+fn classify_one_with(
+    call: &AuditUnresolvedCall,
+    known_names: &HashSet<&str>,
+    stdlib: Option<&HashSet<&str>>,
+    modules: &[&str],
+    aliases: Option<AliasView<'_>>,
+    local_head: bool,
 ) -> Verdict {
     if !call.receiver_hint.is_empty() {
         return classify_parts(
@@ -323,6 +357,7 @@ fn classify_one(
             stdlib,
             modules,
             aliases,
+            local_head,
         );
     }
     // Some language plugins emit qualified callable names like Lua
@@ -352,6 +387,7 @@ fn classify_one(
             stdlib,
             modules,
             aliases,
+            false,
         );
         if v == Verdict::Stdlib {
             return v;
@@ -368,14 +404,25 @@ fn classify_one(
     } else {
         modules
     };
-    classify_parts(rh, name, false, known_names, stdlib, modules, aliases)
+    classify_parts(
+        rh,
+        name,
+        false,
+        known_names,
+        stdlib,
+        modules,
+        aliases,
+        false,
+    )
 }
 
 /// [`classify_one`] for a call already split into receiver `rh` and
 /// `name`. `global_function`: the name was written qualified with the
 /// global namespace alone (PHP `\strlen()`), which only a global function
 /// can be — so a workspace method of the same name is no reason to doubt
-/// a stdlib reading.
+/// a stdlib reading. `local_head`: `rh` is headed by a parameter or local
+/// in scope, so it names no module.
+#[allow(clippy::too_many_arguments)]
 fn classify_parts(
     rh: &str,
     name: &str,
@@ -384,7 +431,10 @@ fn classify_parts(
     stdlib: Option<&HashSet<&str>>,
     modules: &[&str],
     aliases: Option<AliasView<'_>>,
+    local_head: bool,
 ) -> Verdict {
+    // A local's name says nothing of a module or an import alias.
+    let aliases = if local_head { None } else { aliases };
     let is_self_receiver = rh == "self" || rh == "Self" || rh == "cls" || rh == "this";
 
     // Owner-aware screen (Issue 6): when the project defines BOTH a
@@ -408,7 +458,10 @@ fn classify_parts(
             // (a) Receiver hint matches stdlib directly, or its first
             //     dotted segment does (`os.path` → check `os`). Skipped
             //     when the project owns the (receiver type, method) pair.
-            if !project_owns_pair && module_is_stdlib(rh, std, modules, true) {
+            if !project_owns_pair
+                && !local_head
+                && module_is_stdlib(rh, std, modules, true)
+            {
                 return Verdict::Stdlib;
             }
             // (b) Receiver hint is a local alias for a stdlib module

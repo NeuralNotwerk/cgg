@@ -4235,11 +4235,13 @@ pub fn resolve(
                     // one the file imports, the import named something
                     // the lookup did not find (`from pkg import config`
                     // with no `config` in `pkg`), so it vouches for
-                    // nothing found under the name elsewhere.
+                    // nothing found under the name elsewhere (Rust and
+                    // Kotlin alike: `use ext::helper` vouches for no
+                    // in-tree `helper` of another path).
                     _ if by_name
                         && (cgg_core::same_family(lang.as_str(), "c")
                             || lang == "lua"
-                            || lang == "python"
+                            || matches!(lang.as_str(), "python" | "rust" | "kotlin")
                                 && !resolved.as_ref().is_some_and(|cids| {
                                     cids.len() == 1
                                         && graph.callables.get(&cids[0]).is_some_and(
@@ -6376,6 +6378,83 @@ impl KotlinExtensions {
     }
 }
 
+impl KotlinExtensions {
+    /// The package a top-level Kotlin function or extension `cid` is
+    /// declared in; `None` for anything else (a member, a local).
+    fn top_level_package<'a>(
+        &'a self,
+        graph: &'a Graph,
+        cid: CallableId,
+    ) -> Option<&'a str> {
+        if let Some(p) = self.top_level_pkg.get(&cid) {
+            return Some(p.as_str());
+        }
+        if !self.top_level_fns.contains(&cid) {
+            return None;
+        }
+        let c = graph.callables.get(&cid)?;
+        Some(self.file_scope.get(&c.file).map_or("", |(p, _)| p.as_str()))
+    }
+
+    /// Whether `cid` is a top-level function (not an extension, which
+    /// needs a receiver) of the package `caller_file` declares, in another
+    /// file: what a bare call reaches with no import.
+    fn same_package_top_level(
+        &self,
+        graph: &Graph,
+        cid: CallableId,
+        caller_file: FileId,
+    ) -> bool {
+        if !self.top_level_fns.contains(&cid) {
+            return false;
+        }
+        let Some(c) = graph.callables.get(&cid) else {
+            return false;
+        };
+        if c.file == caller_file {
+            return false;
+        }
+        let (Some((own, _)), Some((theirs, _))) = (
+            self.file_scope.get(&caller_file),
+            self.file_scope.get(&c.file),
+        ) else {
+            return false;
+        };
+        own == theirs
+    }
+
+    /// Whether a bare call in `caller_file` can reach `cid`: anything but
+    /// a top-level function or extension can (a member is judged
+    /// elsewhere); one of those only when it is declared in the calling
+    /// file or its package, imported by name, or its package imported
+    /// whole.
+    fn top_level_in_scope(
+        &self,
+        graph: &Graph,
+        cid: CallableId,
+        caller_file: FileId,
+        direct_imports: &HashMap<String, Vec<String>>,
+    ) -> bool {
+        let Some(pkg) = self.top_level_package(graph, cid) else {
+            return true;
+        };
+        let Some(c) = graph.callables.get(&cid) else {
+            return true;
+        };
+        if c.file == caller_file
+            || direct_imports.get(&c.simple_name).is_some_and(|qns| {
+                qns.iter()
+                    .any(|q| kotlin_import_path(q) == c.qualified_name)
+            })
+        {
+            return true;
+        }
+        self.file_scope
+            .get(&caller_file)
+            .is_none_or(|(own, imports)| own == pkg || imports.contains(pkg))
+    }
+}
+
 /// Whether a Kotlin declaration's signature declares an extension:
 /// `fun Foo.ext(`, `private fun <T> List<T>.ext(`, `suspend fun
 /// CoroutineScope.ext(` — a receiver type and a `.` in front of the name.
@@ -7136,6 +7215,9 @@ fn import_names_callee(paths: Option<&Vec<String>>, name: &str, qn: &str) -> boo
         // the import names its class (a constructor).
         agree(&q, &with_name) && (q.len() >= 2 || p.len() <= 1 || p.last() == Some(&name))
             || !owner.is_empty() && p.last() == owner.last() && agree(owner, &p)
+            // A renamed import (`use a::f as g`, `from a import f as g`,
+            // Kotlin `import a.f as g`): the path names the callee itself.
+            || p.len() >= 2 && p.last() == q.last() && p.last() != Some(&name) && agree(&q, &p)
     })
 }
 
@@ -10318,6 +10400,26 @@ fn try_resolve_ref(
                 );
             }
         }
+        // Step 1c-kotlin: a bare call to a top-level function of the
+        // caller's own package, which Kotlin reaches with no import (the
+        // file may import nothing at all). Same-file definitions were
+        // `intra_file`'s to weigh.
+        if lang == "kotlin"
+            && !r.dot_call
+            && !r.paren_less
+            && let Some(cids) = by_simple.get(&(lang.to_string(), r.name.clone()))
+        {
+            let same: Vec<CallableId> = cids
+                .iter()
+                .copied()
+                .filter(|c| {
+                    kotlin_extensions.same_package_top_level(graph, *c, caller_file)
+                })
+                .collect();
+            if !same.is_empty() && same.len() <= fanout_cap.max(1) {
+                return Some(same);
+            }
+        }
         // Step 1d: global by-simple fallback. Last resort — only when
         // the file has at least one import and the simple name is
         // unique-ish (≤3 candidates). Skip stdlib-ish names.
@@ -10364,6 +10466,17 @@ fn try_resolve_ref(
                 let cids: Vec<CallableId> = cids
                     .into_iter()
                     .filter(|c| bare_call_reaches(graph, lang, &bare_scope, *c, false))
+                    // Kotlin: a top-level function of another package is
+                    // reached only through an import of it or its package.
+                    .filter(|c| {
+                        lang != "kotlin"
+                            || kotlin_extensions.top_level_in_scope(
+                                graph,
+                                *c,
+                                caller_file,
+                                direct_imports,
+                            )
+                    })
                     .collect();
                 let cids = if cgg_core::same_family(lang, "c") {
                     let cids = c_declared_bodies_only(
