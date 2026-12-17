@@ -598,3 +598,22 @@ fn a_factory_qualifier_is_never_a_handler_by_name() {
     assert!(!targets.contains("auth"), "{got:#?}");
     assert!(!targets.contains("misc.views"), "{got:#?}");
 }
+
+/// `this.m.bind(this)` handed to a registrar hands over `m`: the bound
+/// method is the handler, as before the qualifier rule above.
+#[test]
+fn a_bound_method_handed_to_a_registrar_is_the_handler() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "server.js",
+        "const express = require(\"express\");\n\
+         const app = express();\n\
+         class Api {\n  mount() {\n    app.get(\"/x\", this.list.bind(this));\n  }\n\
+         \x20 list(req, res) {\n    res.send(\"x\");\n  }\n}\n\
+         module.exports = Api;\n",
+    );
+    let got = entries(tmp.path());
+    let targets = all_targets(tmp.path());
+    assert!(targets.contains("Api.list"), "{got:#?}");
+}

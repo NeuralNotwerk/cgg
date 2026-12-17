@@ -40,7 +40,23 @@ pub(crate) struct FileLocals {
     /// The language's names are case-insensitive (Fortran, WS27): the
     /// plugin records bindings lowercased, and a name is looked up so.
     fold_case: bool,
+    /// Names the file's imports bind, kept only in a language whose
+    /// calls look functions up apart from values
+    /// ([`SEPARATE_CALL_NAMESPACE_LANGS`]): there a local named like an
+    /// import leaves a bare call to the import.
+    imported: std::collections::HashSet<String>,
 }
+
+/// Languages in which a bare call `f(…)` names a function even where a
+/// local value `f` is in scope (Kotlin and Groovy unless the value is
+/// invocable, Ruby's parenthesized call, Elixir/Erlang function names,
+/// PHP and Perl sigils, Java's method namespace): a local named like an
+/// import does not take the call from the import. A parameter does
+/// (`fun f(readFile: Decoder.() -> File)` calls the parameter): one
+/// named like a function is the callback it is called as.
+const SEPARATE_CALL_NAMESPACE_LANGS: &[&str] = &[
+    "kotlin", "groovy", "ruby", "elixir", "erlang", "php", "perl", "java",
+];
 
 /// Languages whose names are case-insensitive: their locals are recorded
 /// lowercased (`cgg_lang::locals`), and a call site's name is folded to
@@ -112,9 +128,16 @@ impl FileLocals {
             }
             spans.insert(name, out);
         }
+        let imported = if SEPARATE_CALL_NAMESPACE_LANGS.contains(&facts.language.as_str())
+        {
+            import_sites.keys().map(|k| (*k).to_string()).collect()
+        } else {
+            Default::default()
+        };
         FileLocals {
             spans,
             fold_case: CASE_INSENSITIVE_LANGS.contains(&facts.language.as_str()),
+            imported,
         }
     }
 
@@ -168,7 +191,9 @@ impl FileLocals {
         r.receiver_hint.is_empty()
             && !r.dot_call
             && !r.macro_call
-            && self.binds(&r.name, r.site_byte)
+            && self
+                .binding_decl_at(&r.name, r.site_byte)
+                .is_some_and(|b| b.param || !self.imported.contains(r.name.as_str()))
     }
 
     /// [`Self::shadows_bare_call`] for a value handed over: a parameter

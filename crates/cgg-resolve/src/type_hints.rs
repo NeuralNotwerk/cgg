@@ -4440,6 +4440,34 @@ fn drop_go_calls_through_locals(
         return;
     }
     let locals = crate::scope::FileLocals::build(facts);
+    // `x := newHandler()` where this file declares `newHandler` with a
+    // result type whose methods this file also declares: the local has
+    // that type here, read as the plain type so the same-file link binds
+    // it (a registrar argument, `r.Post("/", x.Create())`, is linked
+    // there and nowhere else).
+    let own_result = |f: &str| -> Option<String> {
+        let def = facts.definitions.iter().find(|d| {
+            d.simple_name == f
+                && d.variant == cgg_core::DefVariant::FreeFunction
+                && d.qualified_name.matches('.').count() <= 1
+        })?;
+        let ty = crate::modules::go_result_type(&def.signature_hint)?;
+        let owner = format!(".{ty}.");
+        (!ty.contains('.')
+            && facts
+                .definitions
+                .iter()
+                .any(|d| d.qualified_name.contains(&owner)))
+        .then_some(ty)
+    };
+    for lt in facts.local_types.iter_mut() {
+        if let Some(f) = bare_callee(&lt.type_name)
+            && !locals.binds(&f, lt.scope_byte)
+            && let Some(ty) = own_result(&f)
+        {
+            lt.type_name = ty;
+        }
+    }
     // `n := NewServer()` reads `NewServer`'s declared result; with none
     // declared, the constructor's name still says what it makes
     // (`NewServer` → `Server`), as it did before the result was read.

@@ -1409,16 +1409,36 @@ pub fn link_file_with_cap(
                 };
                 let rels: Vec<ClassRelation> =
                     candidates.iter().map(|(_, d)| relation(d)).collect();
-                if rels.contains(&ClassRelation::Unrelated) {
+                // A base that is a value, not a class (a mixin's
+                // `extends superClass` parameter, `extends M(B)` naming a
+                // function): the chain is decided at run time, so no
+                // member of the file is ruled out; each is a guess.
+                let at =
+                    enclosing.map_or(rref.site_byte, |i| facts.definitions[i].start_byte);
+                let open_chain =
+                    classes.with_ancestors(caller_class).iter().any(|b| {
+                        facts.locals.iter().any(|l| {
+                            l.name == *b && l.start_byte <= at && at < l.end_byte
+                        }) || facts.definitions.iter().any(|d| {
+                            d.simple_name == *b
+                                && d.variant == DefVariant::FreeFunction
+                                && !classes.is_class(b)
+                        })
+                    });
+                if open_chain {
+                    dispatch_guess = rels.iter().any(|r| *r != ClassRelation::InScope);
+                } else if rels.contains(&ClassRelation::Unrelated) {
                     let mut i = 0;
                     candidates.retain(|_| {
                         i += 1;
                         rels[i - 1] != ClassRelation::Unrelated
                     });
                 }
-                dispatch_guess = !candidates.is_empty()
-                    && rels.contains(&ClassRelation::Derived)
-                    && !rels.contains(&ClassRelation::InScope);
+                if !open_chain {
+                    dispatch_guess = !candidates.is_empty()
+                        && rels.contains(&ClassRelation::Derived)
+                        && !rels.contains(&ClassRelation::InScope);
+                }
             }
         }
 

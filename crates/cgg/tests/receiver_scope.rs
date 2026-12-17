@@ -402,3 +402,54 @@ fn typescript_module_augmentation_member_is_reached_through_the_dependency_type(
     // Every other member of the dependency's type stays the dependency's.
     assert!(!has(&es, "Svc.start", "Router.use"), "{es:?}");
 }
+
+/// Kotlin looks a call up among functions apart from values: a `val`
+/// named like an imported function leaves `message(…)` to the import,
+/// while a parameter of that name is the callback it is called as.
+#[test]
+fn kotlin_local_value_keeps_the_import_and_a_parameter_shadows_it() {
+    let es = edges(&[
+        (
+            "a/Msg.kt",
+            "package a\n\nfun message(k: String): String = k\n",
+        ),
+        (
+            "b/Use.kt",
+            "package b\n\nimport a.message\n\nfun g(): String {\n    val message = message(\"k\")\n    return message + message(\"j\")\n}\n\nfun h(message: (String) -> String): String {\n    return message(\"x\")\n}\n",
+        ),
+    ]);
+    assert!(has(&es, "b.g", "a.message"), "{es:?}");
+    assert!(!has(&es, "b.h", "a.message"), "{es:?}");
+}
+
+/// A same-file `newHandler()` with a declared result types its local for
+/// the same-file link, so a handler factory handed to a registrar
+/// (`r.Post("/", h.Create())`) keeps its edge.
+#[test]
+fn go_same_file_constructor_result_types_a_registrar_argument() {
+    let es = edges(&[
+        ("go.mod", "module m\n\ngo 1.21\n"),
+        (
+            "h.go",
+            "package m\n\ntype Handler struct{}\n\nfunc NewHandler() *Handler { return &Handler{} }\n\nfunc (h *Handler) Create() func() { return func() {} }\n\ntype Party interface{ Post(p string, f func()) }\n\nfunc Install(sp Party) {\n\thandler := NewHandler()\n\tsp.Post(\"/\", handler.Create())\n}\n",
+        ),
+    ]);
+    assert!(has(&es, "m.Install", "m.Handler.Create"), "{es:?}");
+}
+
+/// A mixin's class extends a parameter: its base chain is decided at run
+/// time, so `this.m()` keeps the file's `m` as a guess, never `high`.
+#[test]
+fn a_mixin_with_a_value_base_keeps_its_self_calls_as_guesses() {
+    let es = edges(&[(
+        "p.js",
+        "class Tokenizer {\n  match(t) { return t; }\n}\n\
+         const flow = (superClass) => class FlowMixin extends superClass {\n  parse() { return this.match(1); }\n};\n\
+         class Parser extends flow(Tokenizer) {}\nmodule.exports = Parser;\n",
+    )]);
+    assert_eq!(
+        conf(&es, "FlowMixin.parse", "Tokenizer.match").as_deref(),
+        Some("medium"),
+        "{es:?}"
+    );
+}
