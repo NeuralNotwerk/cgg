@@ -195,3 +195,18 @@ fn laravel_lone_strings_are_routes_not_handlers() {
     assert!(has(&v, "-> HomeController::index"), "{v:#?}");
     assert!(!has(&v, "Tier::config"), "{v:#?}");
 }
+
+#[test]
+fn a_wrapper_forwarding_to_the_framework_still_registers() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "api.py",
+        "from fastapi import FastAPI\n\nclass Api:\n    def __init__(self, app: FastAPI):\n        self.app = app\n        self.add_api_route(\"/v1/run\", self.run)\n    def add_api_route(self, path, endpoint, **kw):\n        return self.app.add_api_route(path, endpoint, **kw)\n    def run(self):\n        pass\n",
+    );
+    let v = entries(d.path());
+    assert!(
+        has(&v, "add_api_route(\"/v1/run\") -> api.Api.run"),
+        "{v:#?}"
+    );
+}

@@ -2335,6 +2335,20 @@ impl OwnMembers {
                 else {
                     continue;
                 };
+                // A wrapper that forwards to the framework's verb of its
+                // own name (`def add_api_route(self, p, f, **kw):
+                // self.app.add_api_route(p, f, **kw)`) registers for real:
+                // calls through it stay the framework's.
+                let forwards = f.references.iter().any(|r| {
+                    r.site_byte >= d.start_byte
+                        && r.site_byte < d.end_byte
+                        && r.name.eq_ignore_ascii_case(name)
+                        && !r.receiver_hint.is_empty()
+                        && !OWN_RECEIVERS.contains(&r.receiver_hint.as_str())
+                });
+                if forwards {
+                    continue;
+                }
                 members
                     .entry(owner.to_string())
                     .or_default()
@@ -4438,9 +4452,17 @@ fn match_registrars(
                 // :reports`, `as: :x`) is a resource or route name, never a
                 // handler; and a container verb's block (`namespace :api
                 // do`) only groups routes.
+                // A symbol naming a controller action (`member do post
+                // :approve end`) still binds that action.
+                let names_action =
+                    id.and_then(|t| graph.callables.get(&t)).is_some_and(|n| {
+                        n.qualified_name
+                            .rsplit_once("::")
+                            .is_some_and(|(owner, _)| owner.ends_with("Controller"))
+                    });
                 if rules::string_targets_qualified(&rule.id, &rule.language)
                     && rule.language == "ruby"
-                    && (shape == EntryShape::Registrar
+                    && ((shape == EntryShape::Registrar && !names_action)
                         || eq_any_ci(
                             rules::container_verbs(&rule.id, &rule.language),
                             verb,
