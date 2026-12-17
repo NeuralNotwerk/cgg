@@ -1583,6 +1583,14 @@ impl Pass {
             let (q, n, _) = split_qualified_name(&c.name);
             (q.trim_end_matches(':').to_string(), n.to_string())
         };
+        // C# `global::System.Console`: the alias qualifier names the root
+        // namespace, so the path is written whole, and is `System.Console`.
+        let global_path = lang == "csharp" && qual.starts_with("global::");
+        let qual = if global_path {
+            qual["global::".len()..].to_string()
+        } else {
+            qual
+        };
         let sep = separator(lang);
         let mk = |kind,
                   library: String,
@@ -1801,7 +1809,8 @@ impl Pass {
                     && crate_shaped
                     && (names_module
                         || r.is_some_and(|r| r.path_receiver)
-                        || qual.contains("::"));
+                        || qual.contains("::")
+                        || global_path);
                 if path_written {
                     let class = self.classify(lang, "import", &qual);
                     if class != Class::Internal {

@@ -1695,3 +1695,29 @@ fn java_static_wildcards_supply_members_not_types() {
         "{sites:?}"
     );
 }
+
+/// C#: `global::System.Console.WriteLine` is `System.Console`'s, the
+/// alias qualifier dropped from the library's name.
+#[test]
+fn csharp_global_alias_is_not_part_of_the_library_name() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "A.cs",
+        "class A {\n    void Run() {\n        global::System.Console.WriteLine(\"x\");\n    }\n}\n",
+    );
+    let doc = report(tmp.path());
+    let libs = libs(&doc);
+    assert!(
+        libs.contains(&("stdlib".into(), "System.Console".into())),
+        "{libs:?}"
+    );
+    assert!(
+        !libs.iter().any(|(_, l)| l.contains("global::")),
+        "{libs:?}"
+    );
+    assert_eq!(
+        symbols_of(&doc, "System.Console"),
+        vec!["WriteLine".to_string()]
+    );
+}
