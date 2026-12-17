@@ -520,6 +520,13 @@ fn separator(lang: &str) -> &'static str {
 /// Map a module as written to its distribution unit.
 fn library_of(lang: &str, module: &str, class: Class) -> String {
     let m = module.trim().trim_matches(['"', '\'']);
+    // C# `global::System.Console`: the alias qualifier names the root
+    // namespace and is no part of the library's name.
+    let m = if lang == "csharp" {
+        m.strip_prefix("global::").unwrap_or(m)
+    } else {
+        m
+    };
     let segs = |sep: &[char]| -> Vec<&str> {
         m.split(sep).filter(|s| !s.is_empty()).collect::<Vec<_>>()
     };
@@ -1583,14 +1590,6 @@ impl Pass {
             let (q, n, _) = split_qualified_name(&c.name);
             (q.trim_end_matches(':').to_string(), n.to_string())
         };
-        // C# `global::System.Console`: the alias qualifier names the root
-        // namespace, so the path is written whole, and is `System.Console`.
-        let global_path = lang == "csharp" && qual.starts_with("global::");
-        let qual = if global_path {
-            qual["global::".len()..].to_string()
-        } else {
-            qual
-        };
         let sep = separator(lang);
         let mk = |kind,
                   library: String,
@@ -1809,8 +1808,7 @@ impl Pass {
                     && crate_shaped
                     && (names_module
                         || r.is_some_and(|r| r.path_receiver)
-                        || qual.contains("::")
-                        || global_path);
+                        || qual.contains("::"));
                 if path_written {
                     let class = self.classify(lang, "import", &qual);
                     if class != Class::Internal {
@@ -2252,6 +2250,8 @@ fn symbol_for(
 ) -> String {
     let rel = |path: &str| -> String {
         let p = path.trim_start_matches("::");
+        // C#'s `global::` alias qualifier, as `library_of` reads it.
+        let p = p.strip_prefix("global::").unwrap_or(p);
         let rest = p.strip_prefix(library).unwrap_or(p);
         rest.trim_start_matches(['.', ':', '/', '\\']).to_string()
     };
