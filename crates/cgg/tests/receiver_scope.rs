@@ -420,6 +420,18 @@ fn kotlin_local_value_keeps_the_import_and_a_parameter_shadows_it() {
     ]);
     assert!(has(&es, "b.g", "a.message"), "{es:?}");
     assert!(!has(&es, "b.h", "a.message"), "{es:?}");
+    // A parameter of another type is no callable: the import stands.
+    let es = edges(&[
+        (
+            "a/Msg.kt",
+            "package a\n\nfun message(k: String): String = k\n",
+        ),
+        (
+            "b/Use.kt",
+            "package b\n\nimport a.message\n\nfun k(message: String): String {\n    return message(message)\n}\n",
+        ),
+    ]);
+    assert!(has(&es, "b.k", "a.message"), "{es:?}");
 }
 
 /// A same-file `newHandler()` with a declared result types its local for
