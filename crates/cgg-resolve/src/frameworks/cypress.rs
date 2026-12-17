@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cgg_core::FileFacts;
-use cgg_core::graph::{CallEdge, Confidence, Graph, Via};
+use cgg_core::graph::{CallEdge, CallableKind, Confidence, Graph, Via};
 use cgg_core::ids::{CallableId, FileId, ResolverId};
 use cgg_lang::angularjs::field;
 use cgg_lang::plugins::javascript::CYPRESS_COMMAND_KIND;
@@ -35,6 +35,20 @@ fn receiver_head(receiver: &str) -> &str {
         .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
         .map_or(receiver.len(), |(i, _)| i);
     &receiver[..end]
+}
+
+/// Whether `f` imports `name` from a package rather than a file of the
+/// tree (`import { mount } from "cypress/react"`): the handler is then the
+/// library's, whatever the tree defines under that name.
+fn imports_from_a_package(f: &FileFacts, name: &str) -> bool {
+    f.imports.iter().any(|i| {
+        let spec = i.path.trim().trim_matches(|c| c == '"' || c == '\'');
+        !spec.starts_with(['.', '/'])
+            && i.alias.split(',').any(|item| {
+                let item = item.trim();
+                item.rsplit(" as ").next().unwrap_or(item).trim() == name
+            })
+    })
 }
 
 pub fn command_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
@@ -60,10 +74,17 @@ pub fn command_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
             .entry(c.file)
             .or_default()
             .push((c.start_byte, c.end_byte, c.id));
-        by_name
-            .entry(c.simple_name.as_str())
-            .or_default()
-            .push(c.id);
+        // A handler handed over by name is a function or a closure bound
+        // to one, never a member (the `Chainable.mount` a typing
+        // declaration writes for the command) or a bodiless declaration.
+        if matches!(c.kind, CallableKind::Function | CallableKind::Closure)
+            && !c.attributes.iter().any(|a| a == "abstract")
+        {
+            by_name
+                .entry(c.simple_name.as_str())
+                .or_default()
+                .push(c.id);
+        }
     }
     for v in by_file.values_mut() {
         v.sort();
@@ -90,7 +111,9 @@ pub fn command_edges(graph: &Graph, facts: &[FileFacts]) -> Vec<CallEdge> {
                 .get(&f.file)
                 .and_then(|cs| cs.iter().find(|(s, _, _)| *s == byte))
                 .map(|(_, _, id)| *id)
-        } else if let Some(name) = field(&v.detail, "handler") {
+        } else if let Some(name) = field(&v.detail, "handler")
+            && !imports_from_a_package(f, name)
+        {
             // The registering file's own function of the name, else the
             // run's only one.
             let all = by_name.get(name).map_or(&[][..], |v| v.as_slice());

@@ -2400,12 +2400,77 @@ fn is_minted_name(name: &str) -> bool {
 /// same for every rule, so they run once here rather than once per rule.
 struct RegistrarIndex<'a> {
     by_verb: HashMap<String, Vec<(&'a FileFacts, &'a cgg_core::RefRecord)>>,
+    /// Handler values a typed parameter or local of the registering
+    /// function holds, keyed `(file, site byte)`, with the type: such a
+    /// value names that type's handler method, never a same-named
+    /// function. (An untyped one is dropped from the index.)
+    held_by_locals: HashMap<(FileId, u32), String>,
+}
+
+/// Whether the local holding handler value `r` was set from a call of
+/// the function a same-named nested definition sits in (`func =
+/// make_func(…)` beside `def make_func(): def func(): …`): the local is
+/// then that definition, as `intra_file` reads such a local (WS33).
+fn initializer_returns_nested(
+    f: &FileFacts,
+    locals: &crate::scope::FileLocals,
+    r: &cgg_core::RefRecord,
+) -> bool {
+    let Some(b) = locals.binding_decl_at(&r.name, r.site_byte) else {
+        return false;
+    };
+    if b.param {
+        return false;
+    }
+    let defs = &f.definitions;
+    defs.iter().any(|d| {
+        if d.simple_name != r.name {
+            return false;
+        }
+        // The innermost definition holding `d`.
+        let parent = defs
+            .iter()
+            .filter(|p| {
+                p.start_byte <= d.start_byte
+                    && d.end_byte <= p.end_byte
+                    && (p.start_byte, p.end_byte) != (d.start_byte, d.end_byte)
+            })
+            .min_by_key(|p| p.end_byte - p.start_byte);
+        parent.is_some_and(|p| {
+            f.references.iter().any(|c| {
+                !c.value_ref
+                    && !c.paren_less
+                    && !c.property_read
+                    && c.name == p.simple_name
+                    && b.decl <= c.site_byte
+                    && c.site_byte < b.start.max(b.decl + 1)
+            })
+        })
+    })
+}
+
+/// The type a local or parameter `name` of `f` in scope at `at` was
+/// declared or built with (`x := &pkg.T{}` is `pkg.T`), when the file
+/// records one.
+fn local_type_at(f: &FileFacts, name: &str, at: u32) -> Option<String> {
+    f.local_types
+        .iter()
+        .filter(|t| t.var_name == name && t.scope_byte <= at)
+        .max_by_key(|t| t.scope_byte)
+        .map(|t| {
+            t.type_name
+                .trim_start_matches(['*', '&'])
+                .trim()
+                .to_string()
+        })
+        .filter(|t| !t.is_empty())
 }
 
 impl<'a> RegistrarIndex<'a> {
     fn build(facts: &'a [FileFacts], language: &str) -> Self {
         let mut by_verb: HashMap<String, Vec<(&'a FileFacts, &'a cgg_core::RefRecord)>> =
             HashMap::new();
+        let mut held_by_locals: HashMap<(FileId, u32), String> = HashMap::new();
         // Built on first need: only a registrar call through `self`/`this`
         // (or, where a bare call reaches the class's members, a bare one)
         // asks whether the class declares the verb itself.
@@ -2448,9 +2513,18 @@ impl<'a> RegistrarIndex<'a> {
                                 r,
                                 local_defs,
                             )
+                            && !initializer_returns_nested(f, l, r)
                     }
                 {
-                    continue;
+                    // Only the type the local was declared or built with
+                    // can name its handler (`listener := &ipn.Listener{…}`
+                    // handed to `mux.Handle` is `Listener.ServeHTTP`).
+                    match local_type_at(f, &r.name, r.site_byte) {
+                        Some(ty) => {
+                            held_by_locals.insert((f.file, r.site_byte), ty);
+                        }
+                        None => continue,
+                    }
                 }
                 let verb = r
                     .context
@@ -2489,7 +2563,18 @@ impl<'a> RegistrarIndex<'a> {
                 }
             }
         }
-        Self { by_verb }
+        Self {
+            by_verb,
+            held_by_locals,
+        }
+    }
+
+    /// The type of the parameter or local holding handler value `r` of
+    /// `f`, when one does.
+    fn held_by_local(&self, f: &FileFacts, r: &cgg_core::RefRecord) -> Option<&str> {
+        self.held_by_locals
+            .get(&(f.file, r.site_byte))
+            .map(String::as_str)
     }
 
     /// Every (file, reference) this rule's registrars could match, each
@@ -4990,7 +5075,10 @@ fn match_registrars(
             // `as: :day`) names no class at all.
             let rails_symbols = rules::string_targets_qualified(&rule.id, &rule.language)
                 && rule.language == "ruby";
-            let type_owner = if !rails_symbols {
+            let held = regs.held_by_local(f, r).filter(|_| is_value);
+            let type_owner = if let Some(ty) = held {
+                Some(ty.to_string())
+            } else if !rails_symbols {
                 Some(r.name.clone())
             } else if r.slot.is_empty()
                 && eq_any_ci(rules::container_verbs(&rule.id, &rule.language), verb)
@@ -5042,6 +5130,11 @@ fn match_registrars(
                     continue;
                 }
             }
+            // A typed local's value names its type's handler method or
+            // nothing.
+            if held.is_some() {
+                continue;
+            }
 
             // A wrapped handler's qualifier is read as an owner above,
             // never as a callable of its name.
@@ -5058,10 +5151,21 @@ fn match_registrars(
                 // A handler written through a module (`user.SignIn`) is
                 // that module's, before any same-named local or by-name
                 // reading (issue #16).
+                // A method value through a typed local (`wrapper.CreateAddon`,
+                // `wrapper := ServerInterfaceWrapper{…}`) is that type's
+                // method, not every same-named method by name.
                 let qualified = r
                     .receiver_module
                     .as_deref()
-                    .and_then(|q| index.by_qualifier(graph, f, q, &r.name));
+                    .and_then(|q| {
+                        local_type_at(f, q, r.site_byte)
+                            .and_then(|ty| index.by_owner_method(Some(&ty), &r.name, f.file))
+                    })
+                    .or_else(|| {
+                        r.receiver_module
+                            .as_deref()
+                            .and_then(|q| index.by_qualifier(graph, f, q, &r.name))
+                    });
                 // Rails `action: :help` beside `controller: :pages` is
                 // `PagesController#help`, and nothing else.
                 let rails_action = (rails_symbols && r.slot == "action")

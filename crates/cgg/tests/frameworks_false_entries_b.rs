@@ -217,18 +217,31 @@ fn a_cypress_command_call_reaches_its_registration_not_a_same_named_method() {
     );
     write(
         d.path(),
+        "cypress/support/component.js",
+        "import { mount } from 'cypress/react';\nCypress.Commands.add('mount', mount);\n",
+    );
+    write(
+        d.path(),
+        "src/chainable.ts",
+        "export class Chainable {\n  mount(c: unknown) { return c; }\n}\n",
+    );
+    write(
+        d.path(),
         "src/pages/LoginPage.js",
         "export class LoginPage {\n  login(email) { return email; }\n  seed() { return 2; }\n}\n",
     );
     write(
         d.path(),
         "cypress/e2e/login.cy.js",
-        "describe('login', () => {\n  it('works', () => {\n    cy.login('a@b');\n    cy.seed();\n    cy.visit('/');\n  });\n});\n",
+        "describe('login', () => {\n  it('works', () => {\n    cy.login('a@b');\n    cy.seed();\n    cy.visit('/');\n    cy.mount(1);\n  });\n});\n",
     );
     let e = edges(d.path());
+    // A handler imported from a package is the library's: no method of
+    // that name stands in for it.
     assert!(
-        !e.iter()
-            .any(|(_, t, _)| t == "LoginPage.login" || t == "LoginPage.seed"),
+        !e.iter().any(|(_, t, _)| t == "LoginPage.login"
+            || t == "LoginPage.seed"
+            || t == "Chainable.mount"),
         "{e:#?}"
     );
     let reached = |to: &str| {
@@ -433,9 +446,19 @@ fn a_registrar_value_a_parameter_holds_names_no_function() {
         "src/handler.js",
         "function handler(req, res) { res.end(); }\nfunction cb() {}\nmodule.exports = { handler, cb };\n",
     );
+    write(
+        d.path(),
+        "app.py",
+        "from flask import Flask\napp = Flask(__name__)\n\n\
+         def make_view(name):\n    def view():\n        return name\n    return view\n\n\
+         def setup():\n    view = make_view('x')\n    app.add_url_rule('/v', 'v', view)\n",
+    );
     let v = entries(d.path());
     assert!(!has(&v, "get(\"/h\") -> handler"), "{v:#?}");
     assert!(has(&v, "get(\"/cb\") -> cb"), "{v:#?}");
+    // A local set from the call of the function a same-named nested
+    // definition sits in is that definition.
+    assert!(has(&v, "-> app.make_view.view"), "{v:#?}");
 }
 
 #[test]
@@ -482,4 +505,29 @@ fn a_closure_taking_a_router_sets_routes_up_and_serves_none() {
     let v = entries(d.path());
     assert!(has(&v, "-> main.list"), "{v:#?}");
     assert!(!has(&v, "handler_at_"), "{v:#?}");
+}
+
+#[test]
+fn a_typed_local_handed_to_a_router_names_its_types_handler() {
+    let d = TempDir::new().unwrap();
+    write(d.path(), "go.mod", "module example.com/w\ngo 1.21\n");
+    write(
+        d.path(),
+        "srv/srv.go",
+        "package srv\n\nimport (\n\t\"net/http\"\n\t\"github.com/go-chi/chi/v5\"\n)\n\n\
+         type Iface interface {\n\tCreate(w http.ResponseWriter, r *http.Request)\n}\n\n\
+         type Unimplemented struct{}\n\n\
+         func (Unimplemented) Create(w http.ResponseWriter, r *http.Request) {}\n\n\
+         type Wrapper struct{ H Iface }\n\n\
+         func (w *Wrapper) Create(rw http.ResponseWriter, r *http.Request) { w.H.Create(rw, r) }\n\n\
+         type Listener struct{}\n\n\
+         func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {}\n\n\
+         func Mount(si Iface, base string) http.Handler {\n\tr := chi.NewRouter()\n\
+         \twrapper := Wrapper{H: si}\n\tr.Post(\"/create\", wrapper.Create)\n\
+         \tlistener := &Listener{}\n\tr.Handle(\"/ipn\", listener)\n\treturn r\n}\n",
+    );
+    let v = entries(d.path());
+    assert!(has(&v, "post(\"/create\") -> srv.Wrapper.Create"), "{v:#?}");
+    assert!(!has(&v, "-> srv.Unimplemented.Create"), "{v:#?}");
+    assert!(has(&v, "handle(\"/ipn\") -> srv.Listener.ServeHTTP"), "{v:#?}");
 }
