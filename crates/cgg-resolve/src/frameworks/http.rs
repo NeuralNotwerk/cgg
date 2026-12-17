@@ -193,7 +193,10 @@ fn router_files(
             .rsplit(['/', '.', ':'])
             .find(|s| !s.is_empty())
             .unwrap_or(path);
-        if i.alias != head && last != head {
+        // `from m import router as users_router` is recorded with the
+        // alias `router as users_router`: the local name is the last.
+        let local = i.alias.rsplit(" as ").next().unwrap_or(&i.alias).trim();
+        if local != head && last != head {
             continue;
         }
         let mut wanted = Vec::new();

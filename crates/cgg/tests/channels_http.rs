@@ -871,3 +871,60 @@ func handleSettings(s Store) gin.HandlerFunc { return nil }
         "{entry_targets:?}"
     );
 }
+
+/// A prefix named by a module constant (`APIRouter(prefix=SCIM_PREFIX)`)
+/// and a router of a prefixed router (`router.include_router(users_router)`
+/// under `APIRouter(prefix="/admin")`) are joined, so two `…/users/{}`
+/// routes are told apart by the client's full path; a regex match's
+/// `.group(1)` is no route group.
+#[test]
+fn constant_prefixes_and_nested_routers_are_joined() {
+    let scim = r#"import re
+from fastapi import APIRouter
+
+SCIM_PREFIX = "/scim/v2"
+
+router = APIRouter(prefix=SCIM_PREFIX, tags=["scim"])
+
+def parse(value):
+    m = re.match(r"(\d+)", value)
+    n = m.group(1)
+    return n
+
+@router.get("/Users/{resource_id}")
+def get_scim_user(resource_id: str):
+    return {}
+"#;
+    let users = r#"from fastapi import APIRouter
+
+router = APIRouter(prefix="/users")
+
+@router.get("/{user_id}")
+def get_admin_user(user_id: str):
+    return {}
+"#;
+    let admin = r#"from fastapi import APIRouter
+from app.admin.users import router as users_router
+
+router = APIRouter(prefix="/admin")
+router.include_router(users_router)
+"#;
+    let client = r#"import httpx
+
+def fetch_scim(base, rid):
+    return httpx.get(f"{base}/scim/v2/Users/{rid}")
+
+def fetch_admin(base, uid):
+    return httpx.get(f"{base}/api/admin/users/{uid}")
+"#;
+    let e = http_edges(&[
+        ("app/scim.py", scim),
+        ("app/admin/users.py", users),
+        ("app/admin/__init__.py", admin),
+        ("probe.py", client),
+    ]);
+    assert!(has(&e, "fetch_scim", "get_scim_user"), "{e:?}");
+    assert!(!has(&e, "fetch_scim", "get_admin_user"), "{e:?}");
+    assert!(has(&e, "fetch_admin", "get_admin_user"), "{e:?}");
+    assert!(!has(&e, "fetch_admin", "get_scim_user"), "{e:?}");
+}

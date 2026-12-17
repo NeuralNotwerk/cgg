@@ -1397,6 +1397,30 @@ static NEST_URI_VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\.enableVersioning\(\s*\{[^}]*?defaultVersion\s*:\s*['"`](\w+)['"`]"#)
         .unwrap()
 });
+/// A module-level string constant: `NAME = "/x"` or `NAME: str = "/x"`.
+static PY_STR_CONST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?m)^([A-Za-z_]\w*)\s*(?::\s*\w+\s*)?=\s*["'](/[^"'\s{}]*)["']\s*$"#)
+        .unwrap()
+});
+static PY_PREFIX_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:url_)?prefix\s*=\s*([A-Za-z_]\w*)\s*(?:[,)]|$)").unwrap()
+});
+
+/// The `prefix=`/`url_prefix=` an argument list writes: a literal path,
+/// or the name of a string constant the file assigns once at module level.
+fn py_prefix(whole: &str, args: &str) -> Option<String> {
+    if let Some(p) = PY_PREFIX_KW.captures(args) {
+        return Some(p[1].to_string());
+    }
+    let name = PY_PREFIX_NAME.captures(args)?;
+    let mut values = PY_STR_CONST
+        .captures_iter(whole)
+        .filter(|c| c[1] == name[1])
+        .map(|c| c[2].to_string());
+    let v = values.next()?;
+    values.next().is_none().then_some(v)
+}
+
 static PY_INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\.\s*(?:include_router|register_blueprint)\s*\(").unwrap()
 });
@@ -1526,30 +1550,6 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
             all.end() - 1,
         ));
     }
-    for m in PY_INCLUDE.find_iter(whole) {
-        let open = m.end() - 1;
-        let Some(close) = matching_close(whole, open) else {
-            continue;
-        };
-        let args = &whole[open + 1..close];
-        let Some(p) = PY_PREFIX_KW.captures(args) else {
-            continue;
-        };
-        let first = split_top(args, ',').first().map(|s| s.trim()).unwrap_or("");
-        if !IDENT.is_match(first) {
-            continue;
-        }
-        let head = first.split('.').next().unwrap_or(first);
-        let lines = uses_of(whole, 0, head);
-        out.push(mount_ref(
-            whole,
-            m.start(),
-            &p[1],
-            None,
-            &lines,
-            Some(first),
-        ));
-    }
     for c in PHP_PREFIX_GROUP.captures_iter(whole) {
         let all = c.get(0).expect("match");
         let prefix = format!("/{}", &c[1]);
@@ -1562,19 +1562,56 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
         let open = all.start() + whole[all.start()..].find('(').unwrap_or(0);
         php_group(whole, all.start(), &prefix, open, &mut out);
     }
+    let mut py_routers: std::collections::BTreeMap<String, String> = Default::default();
     for m in PY_PREFIXED_ROUTER.captures_iter(whole) {
         let all = m.get(0).expect("match");
         let open = all.end() - 1;
         let Some(close) = matching_close(whole, open) else {
             continue;
         };
-        let Some(p) = PY_PREFIX_KW.captures(&whole[open + 1..close]) else {
+        let Some(prefix) = py_prefix(whole, &whole[open + 1..close]) else {
             continue;
         };
         let var = m[1].to_string();
         let lines = uses_of(whole, close, &var);
         let start = m.get(1).expect("name").start();
-        out.push(mount_ref(whole, start, &p[1], None, &lines, None));
+        out.push(mount_ref(whole, start, &prefix, None, &lines, None));
+        py_routers.insert(var, prefix);
+    }
+    // `app.include_router(r, prefix="/x")`, and `outer.include_router(r)`
+    // where `outer` is a router of this file built with its own prefix.
+    for m in PY_INCLUDE.find_iter(whole) {
+        let open = m.end() - 1;
+        let Some(close) = matching_close(whole, open) else {
+            continue;
+        };
+        let args = &whole[open + 1..close];
+        let receiver = whole[..m.start()]
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        let own = py_prefix(whole, args).unwrap_or_default();
+        let prefix = match py_routers.get(receiver) {
+            Some(outer) => join_paths(outer, &own),
+            None => own,
+        };
+        if prefix.is_empty() {
+            continue;
+        }
+        let first = split_top(args, ',').first().map(|s| s.trim()).unwrap_or("");
+        if !IDENT.is_match(first) {
+            continue;
+        }
+        let head = first.split('.').next().unwrap_or(first);
+        let lines = uses_of(whole, 0, head);
+        out.push(mount_ref(
+            whole,
+            m.start(),
+            &prefix,
+            None,
+            &lines,
+            Some(first),
+        ));
     }
     if let Some(g) = NEST_GLOBAL_PREFIX.captures(whole) {
         let all = g.get(0).expect("match");
@@ -1604,14 +1641,28 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
         // The first argument a literal path, or (for a group verb) a
         // computed one, whose routes then have no path the linker knows.
         let Some(path) = literal_path(parts.first().copied().unwrap_or("")) else {
-            if GROUP_VERBS.contains(&verb.as_str()) && !parts.is_empty() {
+            let first = parts.first().map_or("", |a| a.trim());
+            // A computed path: a name or call, never a number or other
+            // literal (`m.group(1)`, `m.group("name")` read a regex match).
+            let computed_arg = first
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
+            if GROUP_VERBS.contains(&verb.as_str()) && computed_arg {
                 if closure {
                     let end = line_at(whole, close);
                     let mut r = mount_ref(whole, start, "", Some(end), &[], None);
                     r.detail.push_str("\ncomputed=1");
                     out.push(r);
                 } else if let Some(var) = var {
-                    let lines = uses_of(whole, close, &var);
+                    // Only the lines registering a route through it.
+                    let lines: Vec<u32> = uses_of(whole, close, &var)
+                        .into_iter()
+                        .filter(|l| registers_route(whole, *l, &var))
+                        .collect();
+                    if lines.is_empty() {
+                        continue;
+                    }
                     let mut r = mount_ref(whole, start, "", None, &lines, None);
                     r.detail.push_str("\ncomputed=1");
                     out.push(r);
@@ -1649,6 +1700,30 @@ pub fn collect_mounts(src: &[u8], facts: &mut FileFacts) {
 const GROUP_VERBS: &[&str] = &[
     "Group", "group", "MapGroup", "Party", "Route", "Prefix", "prefix",
 ];
+
+/// Whether line `line` (1-based) calls an HTTP route verb through `var`
+/// (`api.GET(`, `v1.post(`).
+fn registers_route(whole: &str, line: u32, var: &str) -> bool {
+    let Some(text) = whole.lines().nth(line as usize - 1) else {
+        return false;
+    };
+    let pat = format!("{var}.");
+    text.match_indices(&pat).any(|(i, _)| {
+        let before_ok = text[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        let rest = &text[i + pat.len()..];
+        let verb: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        before_ok
+            && rest[verb.len()..].trim_start().starts_with('(')
+            && cgg_core::frameworks::rules::HTTP_ROUTE_VERBS
+                .contains(&verb.to_ascii_lowercase().as_str())
+    })
+}
 
 /// A first argument that is one literal path (`"/api"`, `'/{node}/x'`),
 /// nothing interpolated.
