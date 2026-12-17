@@ -12608,3 +12608,129 @@ class Holder {
         "{edges:?}"
     );
 }
+
+/// Every qualified name of the callables in the `-t json` graph of
+/// `files`, with repeats.
+fn owners_callable_names(files: &[(&str, &str)]) -> Vec<String> {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in files {
+        write(tmp.path(), name, body.as_bytes());
+    }
+    let out = tmp.path().join("g.json");
+    cgg()
+        .args(["-t", "json", "-o"])
+        .arg(&out)
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let g: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out).unwrap()).unwrap();
+    g["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| c["qualified_name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_type_has_one_class_initializer_of_each_kind() {
+    let java = "package p;
+class Reg { static Reg r(String n) { return null; } Reg() {} }
+class Holder {
+    static final Reg A = Reg.r(\"a\");
+    final Reg x = new Reg();
+    static { Reg.r(\"block\"); }
+    void plain() { Reg.r(\"m\"); }
+    static final Reg B = Reg.r(\"b\");
+    final Reg y = new Reg();
+    { Reg.r(\"inst\"); }
+    static final Reg C = Reg.r(\"c\");
+}
+";
+    let names = owners_callable_names(&[("A.java", java)]);
+    let count = |q: &str| names.iter().filter(|n| *n == q).count();
+    // Static and instance initializers interleave here. One span per
+    // kind would cross the other's, and a site in the overlap would fall
+    // to the smaller span, the wrong kind. So each kind merges in runs
+    // between the other kind's members: `<clinit>` A | block, B | C, and
+    // `<instance-init>` x | y, {…}. The grouped type below (the usual
+    // layout) merges whole.
+    assert_eq!(count("p.Holder.<clinit>"), 3, "{names:?}");
+    assert_eq!(count("p.Holder.<instance-init>"), 2, "{names:?}");
+    let java_grouped = "package p;
+class Reg { static Reg r(String n) { return null; } Reg() {} }
+class Holder {
+    static final Reg A = Reg.r(\"a\");
+    static { Reg.r(\"block\"); }
+    static final Reg B = Reg.r(\"b\");
+    void plain() { Reg.r(\"m\"); }
+    static final Reg C = Reg.r(\"c\");
+    final Reg x = new Reg();
+    final Reg y = new Reg();
+    { Reg.r(\"inst\"); }
+    final Reg z = new Reg();
+}
+";
+    let names = owners_callable_names(&[("A.java", java_grouped)]);
+    let count = |q: &str| names.iter().filter(|n| *n == q).count();
+    assert_eq!(count("p.Holder.<clinit>"), 1, "{names:?}");
+    assert_eq!(count("p.Holder.<instance-init>"), 1, "{names:?}");
+    let edges = owners_edges(&[("A.java", java_grouped)]);
+    assert!(
+        has_edge(&edges, "p.Holder.<clinit>", "p.Reg.r"),
+        "{edges:?}"
+    );
+    assert!(
+        has_edge(&edges, "p.Holder.<instance-init>", "p.Reg.Reg"),
+        "{edges:?}"
+    );
+    // The method between initializers keeps its own call.
+    assert!(has_edge(&edges, "p.Holder.plain", "p.Reg.r"), "{edges:?}");
+
+    let cs = "namespace P {
+class Reg { public static Reg R(string n) { return null; } public Reg() {} }
+class Holder {
+    static readonly Reg A = Reg.R(\"a\");
+    static readonly Reg B = Reg.R(\"b\");
+    void Plain() { Reg.R(\"m\"); }
+    static readonly Reg C = Reg.R(\"c\");
+    readonly Reg x = new Reg();
+    public Reg Y { get; } = new Reg();
+    readonly Reg z = new Reg();
+}
+}
+";
+    let names = owners_callable_names(&[("A.cs", cs)]);
+    let count = |q: &str| names.iter().filter(|n| *n == q).count();
+    assert_eq!(count("P.Holder.<clinit>"), 1, "{names:?}");
+    assert_eq!(count("P.Holder.<instance-init>"), 1, "{names:?}");
+    let edges = owners_edges(&[("A.cs", cs)]);
+    assert!(
+        has_edge(&edges, "P.Holder.<clinit>", "P.Reg.R"),
+        "{edges:?}"
+    );
+    assert!(
+        has_edge(&edges, "P.Holder.<instance-init>", "P.Reg.Reg"),
+        "{edges:?}"
+    );
+    assert!(has_edge(&edges, "P.Holder.Plain", "P.Reg.R"), "{edges:?}");
+
+    // Negative: an expression-bodied property between two initializers is
+    // no callable, so the span may not cover it and the two stay apart
+    // rather than claim its call.
+    let cs_split = "namespace P {
+class Reg { public static Reg R(string n) { return null; } public static int K() { return 1; } }
+class Holder {
+    static readonly Reg A = Reg.R(\"a\");
+    int Q => Reg.K();
+    static readonly Reg B = Reg.R(\"b\");
+}
+}
+";
+    let edges = owners_edges(&[("A.cs", cs_split)]);
+    assert!(
+        !has_edge(&edges, "P.Holder.<clinit>", "P.Reg.K"),
+        "{edges:?}"
+    );
+}

@@ -181,6 +181,35 @@ impl<'a> JavaWalker<'a> {
                         .push(string_constants(node, self.source));
                     let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    if self.facts.language == "java"
+                        && let Some(body) = node.child_by_field_name("body")
+                    {
+                        let breakers = super::initializer_breakers(
+                            body,
+                            &[
+                                "field_declaration",
+                                "constant_declaration",
+                                "method_declaration",
+                                "constructor_declaration",
+                                "compact_constructor_declaration",
+                                "static_initializer",
+                                "block",
+                                "enum_constant",
+                            ],
+                            &["enum_body_declarations"],
+                            |_| false,
+                        );
+                        let (s, i) = (
+                            self.qn(cgg_core::STATIC_INITIALIZER_NAME),
+                            self.qn(cgg_core::INSTANCE_INITIALIZER_NAME),
+                        );
+                        super::merge_class_initializers(
+                            self.facts,
+                            first_def,
+                            [&s, &i],
+                            &breakers,
+                        );
+                    }
                     self.record_member_fields(node, first_def);
                     self.string_constants.pop();
                     self.controllers.pop();

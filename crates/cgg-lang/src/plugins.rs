@@ -210,6 +210,121 @@ pub(crate) fn record_class_bases(
 /// `$this->realm`) and, in languages where a bare name reaches a field,
 /// for a bare `realm` no local or parameter of the method binds. `sep` is
 /// the separator between the class and the member in a qualified name.
+/// Merges a type's class-initializer callables into one of each kind.
+/// The kinds are `<clinit>` (`cgg_core::STATIC_INITIALIZER_NAME`) and
+/// `<instance-init>`. Java records one per `static {}` block, instance
+/// block or call-bearing field initializer. C# records one per
+/// call-bearing field or auto-property initializer. Those are the code
+/// the runtime runs as one, but a type with fifty constants showed fifty
+/// same-named nodes.
+///
+/// Callers are found by span (the innermost definition holding a site),
+/// so the merged callable spans the first through the last initializer
+/// of its run. Methods and constructors in between hold their own sites,
+/// being smaller. A run breaks where something the merged span would
+/// wrongly claim lies between two initializers: the other kind's
+/// initializer, or a nested type declaration (`breakers`, start bytes).
+/// In that case the type keeps one callable per run.
+///
+/// `qns` holds the type's own two qualified names; a nested type's
+/// initializers are not merged here. Only `definitions[first_def..]` is
+/// read.
+pub(crate) fn merge_class_initializers(
+    facts: &mut cgg_core::FileFacts,
+    first_def: usize,
+    qns: [&str; 2],
+    breakers: &[u32],
+) {
+    let start = first_def.min(facts.definitions.len());
+    let own = |d: &cgg_core::DefRecord| -> Option<usize> {
+        qns.iter().position(|q| d.qualified_name == *q).filter(|_| {
+            d.simple_name == cgg_core::STATIC_INITIALIZER_NAME
+                || d.simple_name == cgg_core::INSTANCE_INITIALIZER_NAME
+        })
+    };
+    let mut by_kind: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for (i, d) in facts.definitions.iter().enumerate().skip(start) {
+        if let Some(k) = own(d) {
+            by_kind[k].push(i);
+        }
+    }
+    if by_kind.iter().all(|v| v.len() < 2) {
+        return;
+    }
+    let mut remove: Vec<usize> = Vec::new();
+    for k in 0..2 {
+        let mut idx = by_kind[k].clone();
+        idx.sort_by_key(|&i| facts.definitions[i].start_byte);
+        let other: Vec<u32> = by_kind[1 - k]
+            .iter()
+            .map(|&i| facts.definitions[i].start_byte)
+            .chain(breakers.iter().copied())
+            .collect();
+        let mut head: Option<usize> = None;
+        for i in idx {
+            let Some(h) = head else {
+                head = Some(i);
+                continue;
+            };
+            let (h_end, i_start) = (
+                facts.definitions[h].end_byte,
+                facts.definitions[i].start_byte,
+            );
+            if other.iter().any(|&b| h_end <= b && b < i_start) {
+                head = Some(i);
+                continue;
+            }
+            let (end_byte, end_line) =
+                (facts.definitions[i].end_byte, facts.definitions[i].end_line);
+            let d = &mut facts.definitions[h];
+            d.end_byte = d.end_byte.max(end_byte);
+            d.end_line = d.end_line.max(end_line);
+            remove.push(i);
+        }
+    }
+    if remove.is_empty() {
+        return;
+    }
+    remove.sort_unstable();
+    let mut n = 0usize;
+    facts.definitions.retain(|_| {
+        let keep = remove.binary_search(&n).is_err();
+        n += 1;
+        keep
+    });
+}
+
+/// The start bytes of a type body's members that may hold call sites
+/// without a definition of their own: anything whose kind is not in
+/// `safe`. A merged initializer span must not cover these (see
+/// [`merge_class_initializers`]). `descend` names wrapper kinds whose own
+/// children are the members (Java's `enum_body_declarations`).
+pub(crate) fn initializer_breakers(
+    body: tree_sitter::Node,
+    safe: &[&str],
+    descend: &[&str],
+    unsafe_property: impl Fn(tree_sitter::Node) -> bool,
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut stack = vec![body];
+    while let Some(b) = stack.pop() {
+        let mut c = b.walk();
+        for m in b.named_children(&mut c) {
+            if descend.contains(&m.kind()) {
+                stack.push(m);
+            } else if m.kind() == "comment"
+                || m.kind().ends_with("_comment")
+                || (safe.contains(&m.kind()) && !unsafe_property(m))
+            {
+                continue;
+            } else {
+                out.push(m.start_byte() as u32);
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn record_member_fields(
     facts: &mut cgg_core::FileFacts,
     first_def: usize,

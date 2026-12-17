@@ -321,6 +321,45 @@ impl<'a> Walker<'a> {
                     self.scope.push(Scope::Type(name));
                     let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    if let Some(body) = node.child_by_field_name("body") {
+                        // An expression-bodied property (`int X => F();`)
+                        // is no callable unless `--property-edges`: its
+                        // calls have no definition to fall to.
+                        let breakers = super::initializer_breakers(
+                            body,
+                            &[
+                                "field_declaration",
+                                "method_declaration",
+                                "constructor_declaration",
+                                "destructor_declaration",
+                                "operator_declaration",
+                                "conversion_operator_declaration",
+                                "property_declaration",
+                            ],
+                            &[],
+                            |m| {
+                                m.kind() == "property_declaration"
+                                    && m.children(&mut m.walk())
+                                        .any(|c| c.kind() == "arrow_expression_clause")
+                            },
+                        );
+                        let own = |simple: &str| {
+                            let mut parts: Vec<&str> =
+                                self.scope.iter().map(|s| s.name()).collect();
+                            parts.push(simple);
+                            parts.join(".")
+                        };
+                        let (s, i) = (
+                            own(cgg_core::STATIC_INITIALIZER_NAME),
+                            own(cgg_core::INSTANCE_INITIALIZER_NAME),
+                        );
+                        super::merge_class_initializers(
+                            self.facts,
+                            first_def,
+                            [&s, &i],
+                            &breakers,
+                        );
+                    }
                     self.record_member_fields(node, first_def);
                     self.scope.pop();
                 } else {
