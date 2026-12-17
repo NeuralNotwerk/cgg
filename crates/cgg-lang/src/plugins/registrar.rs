@@ -591,6 +591,16 @@ const LEADING_METHOD_TOKENS: &[&str] = &[
 /// is a URL path: the path is the route, not the method.
 fn route_string_of(call: Node, source: &[u8]) -> Option<String> {
     let args = arguments_of(call)?;
+    // Ruby's `get "/hidden" => "home#hidden"`: the first argument is a
+    // pair whose string key is the path and whose value the target.
+    if let Some(first) = args.named_child(0)
+        && first.kind() == "pair"
+        && let Some(key) = first.child_by_field_name("key")
+        && is_kind(key, STRING_KINDS)
+        && let Some(path) = string_within(key, source)
+    {
+        return Some(path);
+    }
     let mut cursor = args.walk();
     let mut strings = args
         .named_children(&mut cursor)

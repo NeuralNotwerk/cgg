@@ -308,6 +308,10 @@ impl Detection {
         let mut hits: BTreeMap<(String, String), u32> = BTreeMap::new();
         let mut files_by_language: BTreeMap<String, u32> = BTreeMap::new();
         let mut file_hits: HashSet<(String, String, FileId)> = HashSet::new();
+        // Rules some file imports: a rule whose paths are shared with
+        // another framework (`config/routes.rb` is Hanami's too) counts its
+        // path hits only where the tree imports it somewhere.
+        let mut imported_rules: HashSet<(String, String)> = HashSet::new();
 
         let own_vocabulary = OwnVocabulary::build(graph);
 
@@ -475,6 +479,9 @@ impl Detection {
 
             for (ri, rule) in candidates {
                 let mut hit = import_hits.contains(ri);
+                if hit {
+                    imported_rules.insert((rule.id.clone(), rule.language.clone()));
+                }
                 if !hit {
                     hit = rule.detect_paths.iter().any(|p| path_matches(&path, p));
                 }
@@ -494,6 +501,14 @@ impl Detection {
                 // requires it.
                 if !hit {
                     hit = declares_qualified_base(f, &rule.base_types);
+                }
+                if !hit {
+                    let bases = rules::detect_bases(&rule.id, &rule.language);
+                    if !bases.is_empty() {
+                        let bases: Vec<String> =
+                            bases.iter().map(|b| b.to_string()).collect();
+                        hit = declares_qualified_base(f, &bases);
+                    }
                 }
                 // A marker-only rule (CUDA's `__global__`) has no import
                 // to gate on — the marker on the definition IS the
@@ -577,6 +592,25 @@ impl Detection {
                         .entry((rule.id.clone(), rule.language.clone()))
                         .or_default() += 1;
                     file_hits.insert((rule.id.clone(), rule.language.clone(), f.file));
+                }
+            }
+        }
+
+        let path_only: Vec<(String, String, FileId)> = file_hits
+            .iter()
+            .filter(|(id, lang, _)| {
+                rules::detect_paths_need_import(id, lang)
+                    && !imported_rules.contains(&(id.clone(), lang.clone()))
+            })
+            .cloned()
+            .collect();
+        for key in path_only {
+            file_hits.remove(&key);
+            let rk = (key.0, key.1);
+            if let Some(n) = hits.get_mut(&rk) {
+                *n -= 1;
+                if *n == 0 {
+                    hits.remove(&rk);
                 }
             }
         }
@@ -2191,6 +2225,10 @@ impl<'a> RegistrarIndex<'a> {
     fn build(facts: &'a [FileFacts], language: &str) -> Self {
         let mut by_verb: HashMap<String, Vec<(&'a FileFacts, &'a cgg_core::RefRecord)>> =
             HashMap::new();
+        // Built on first need: only a registrar call through `self`/`this`
+        // (or, where a bare call reaches the class's members, a bare one)
+        // asks whether the class declares the verb itself.
+        let mut own: Option<OwnMembers> = None;
         for f in facts {
             if f.language != language {
                 continue;
@@ -2215,6 +2253,16 @@ impl<'a> RegistrarIndex<'a> {
                     .rsplit(['.', ':', '-', '>'])
                     .next()
                     .unwrap_or(&r.context);
+                // `self.add_route("/p", self.h)` in a class that declares
+                // `add_route` itself (or inherits it from an in-tree base)
+                // calls the class's own method, not a framework's.
+                if own_receiver_call(language, &r.context, verb)
+                    && own
+                        .get_or_insert_with(|| OwnMembers::build(facts, language))
+                        .declares_at(f, r.site_byte, verb)
+                {
+                    continue;
+                }
                 by_verb
                     .entry(verb.to_ascii_lowercase())
                     .or_default()
@@ -2271,6 +2319,162 @@ impl<'a> RegistrarIndex<'a> {
         }
         out
     }
+}
+
+/// Receivers that name the calling object (or its base) itself:
+/// `self.add_route(…)`, `this.get(…)`, `$this->get(…)`, `super.on(…)`.
+const OWN_RECEIVERS: &[&str] = &[
+    "self", "this", "cls", "$this", "$self", "Self", "static", "super", "parent",
+];
+
+/// Languages whose bare call reaches the calling class's own members
+/// first (an implicit `this`): a bare `get("/x", h)` in a class declaring
+/// `get` is that class's call. Not Kotlin, Groovy or Ruby, where a block
+/// can rebind the receiver of its bare calls (a lambda with receiver,
+/// a closure delegate, `instance_eval`): Ktor's `route("x") { handle {…} }`
+/// in a class declaring `handle` still calls `Route.handle`.
+const BARE_CALL_REACHES_MEMBERS: &[&str] =
+    &["java", "csharp", "scala", "swift", "dart", "cpp"];
+
+/// Whether a registrar call written as `context` is made on the calling
+/// object itself: through `self`/`this`/… or, in a language whose bare
+/// calls reach the class's members, bare.
+fn own_receiver_call(language: &str, context: &str, verb: &str) -> bool {
+    let receiver = context
+        .strip_suffix(verb)
+        .unwrap_or("")
+        .trim_end_matches(['.', ':', '-', '>'])
+        .trim();
+    if receiver.is_empty() {
+        return context == verb && BARE_CALL_REACHES_MEMBERS.contains(&language);
+    }
+    OWN_RECEIVERS.contains(&receiver)
+}
+
+/// Every in-tree type's members and declared bases, for one language:
+/// whether the class a registrar call is written in declares the verb.
+struct OwnMembers {
+    /// Full owner path -> lowercased simple names of its members.
+    members: HashMap<String, HashSet<String>>,
+    /// Full owner path -> declared bases as written.
+    bases: HashMap<String, Vec<String>>,
+    /// Owner's last segment -> every full owner path of that name.
+    by_last: HashMap<String, Vec<String>>,
+}
+
+impl OwnMembers {
+    fn build(facts: &[FileFacts], language: &str) -> Self {
+        let mut members: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+        let mut add_bases = |owner: &str, declared: &[String]| {
+            let list = bases.entry(owner.to_string()).or_default();
+            for b in declared {
+                if !list.contains(b) {
+                    list.push(b.clone());
+                }
+            }
+        };
+        for f in facts.iter().filter(|f| f.language == language) {
+            for d in &f.definitions {
+                let Some((owner, name)) =
+                    crate::names::split_last_segment(&d.qualified_name)
+                else {
+                    continue;
+                };
+                // A wrapper that forwards to the framework's verb of its
+                // own name (`def add_api_route(self, p, f, **kw):
+                // self.app.add_api_route(p, f, **kw)`) registers for real:
+                // calls through it stay the framework's.
+                let forwards = f.references.iter().any(|r| {
+                    r.site_byte >= d.start_byte
+                        && r.site_byte < d.end_byte
+                        && r.name.eq_ignore_ascii_case(name)
+                        && !r.receiver_hint.is_empty()
+                        && !OWN_RECEIVERS.contains(&r.receiver_hint.as_str())
+                });
+                if forwards {
+                    continue;
+                }
+                members
+                    .entry(owner.to_string())
+                    .or_default()
+                    .insert(name.to_ascii_lowercase());
+                if !d.base_types.is_empty() {
+                    add_bases(owner, &d.base_types);
+                }
+            }
+            for c in &f.classes {
+                add_bases(&c.class_qn, &c.base_types);
+            }
+        }
+        let mut by_last: HashMap<String, Vec<String>> = HashMap::new();
+        for owner in members.keys().chain(bases.keys()) {
+            let last = own_last_segment(owner).to_string();
+            let list = by_last.entry(last).or_default();
+            if !list.contains(owner) {
+                list.push(owner.clone());
+            }
+        }
+        for list in by_last.values_mut() {
+            list.sort();
+        }
+        Self {
+            members,
+            bases,
+            by_last,
+        }
+    }
+
+    /// Whether a class enclosing byte `at` of `f` declares or inherits,
+    /// from an in-tree base, a member named `verb`.
+    fn declares_at(&self, f: &FileFacts, at: u32, verb: &str) -> bool {
+        let verb = verb.to_ascii_lowercase();
+        f.definitions
+            .iter()
+            .filter(|d| d.start_byte <= at && at < d.end_byte)
+            .filter_map(|d| crate::names::split_last_segment(&d.qualified_name))
+            .any(|(owner, _)| {
+                let mut seen = HashSet::new();
+                self.declares(owner, &verb, 0, &mut seen)
+            })
+    }
+
+    fn declares(
+        &self,
+        owner: &str,
+        verb: &str,
+        depth: u8,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        if !seen.insert(owner.to_string()) {
+            return false;
+        }
+        if self.members.get(owner).is_some_and(|m| m.contains(verb)) {
+            return true;
+        }
+        if depth >= 8 {
+            return false;
+        }
+        let Some(declared) = self.bases.get(owner) else {
+            return false;
+        };
+        declared.iter().any(|b| {
+            let last = own_last_segment(b);
+            self.by_last.get(last).is_some_and(|cands| {
+                cands
+                    .iter()
+                    .any(|c| self.declares(c, verb, depth + 1, seen))
+            })
+        })
+    }
+}
+
+/// A type name's last segment, generic arguments and constructor
+/// arguments dropped: `pkg.Base[T]` -> `Base`, `ns::Base<T>` -> `Base`.
+fn own_last_segment(name: &str) -> &str {
+    let n = name.trim().trim_start_matches('\\');
+    let n = n.split(['<', '[', '(']).next().unwrap_or(n).trim();
+    n.rsplit(['.', ':', '\\']).next().unwrap_or(n)
 }
 
 /// An in-tree type's (full owner path, declared bases, declaring file).
@@ -3833,6 +4037,20 @@ fn receiver_is_a_call_result(context: &str) -> bool {
     receiver.contains('(')
 }
 
+/// The head of a JS/TS registrar call's receiver: `process` of
+/// `process.on`, `$` of `$(document).on`, `window` of
+/// `window.addEventListener`; empty for a bare call.
+fn js_receiver_head(context: &str) -> &str {
+    let end = context
+        .char_indices()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
+        .map_or(context.len(), |(i, _)| i);
+    if end == context.len() {
+        return "";
+    }
+    &context[..end]
+}
+
 /// The leading identifier of a registrar call written through a receiver
 /// (`atexit` of `atexit.register`, `admin` of `admin.site.register`);
 /// empty for a receiver-less call and for `self`/`this`-like heads, which
@@ -3904,6 +4122,17 @@ fn match_registrars(
         // A test file's `it(…)` belongs to one harness, not to every
         // harness that shares the verb.
         if is_harness && !harness.allows(rule, f) {
+            continue;
+        }
+        // A rule that registers only in fixed files (Rails'
+        // `config/routes.rb`) takes nothing anywhere else.
+        let reg_paths = rules::registrar_paths_for(&rule.id, &rule.language);
+        if !reg_paths.is_empty()
+            && !graph.files.get(&f.file).is_some_and(|fr| {
+                let path = normalize_path(&fr.path_below_root());
+                reg_paths.iter().any(|g| path_matches(&path, g))
+            })
+        {
             continue;
         }
         // A file another framework owns (Koa's `router.post`) is not this
@@ -3996,6 +4225,40 @@ fn match_registrars(
             if !receiverless && import_heads.foreign(rule, f, r) {
                 continue;
             }
+            // A server or queue takes no route a client names with a
+            // scheme (`$ua->get("https://…")`), and no POSIX signal
+            // (`x.on("SIGTERM", h)`): those are requests and the
+            // process's own lifecycle.
+            if matches!(rule.kind, TrustKind::Network | TrustKind::Queue)
+                && rules::route_is_not_served(&r.route)
+            {
+                continue;
+            }
+            // Nor a registration through Node's `process` or the DOM
+            // (`process.on("exit", h)`, `$(document).on("click", h)`).
+            if matches!(rule.kind, TrustKind::Network | TrustKind::Queue)
+                && matches!(rule.language.as_str(), "javascript" | "typescript")
+                && !receiverless
+                && !names_receiver(rule, &r.context)
+                && rules::HOST_EVENT_RECEIVERS.contains(&js_receiver_head(&r.context))
+            {
+                continue;
+            }
+            // A verb that registers an HTTP route only with a path (Hono's
+            // `on`), and one corroborated only by the file's own imports
+            // (Bull's `process`).
+            if eq_any_ci(rules::verbs_need_path_route(&rule.id, &rule.language), verb)
+                && !r.route.starts_with('/')
+            {
+                continue;
+            }
+            if eq_any_ci(
+                rules::verbs_need_file_evidence(&rule.id, &rule.language),
+                verb,
+            ) && !evidence.file_carries(&rule.id, &rule.language, f.file)
+            {
+                continue;
+            }
             // A route group's own closure (`m.Group("/x", func() { … },
             // mw)`) runs once at setup to register the routes inside it;
             // only the group's other arguments serve requests.
@@ -4056,6 +4319,13 @@ fn match_registrars(
             {
                 continue;
             }
+            // `before_action :login, only: [:show]`: `show` is an action the
+            // callback guards, not a callback.
+            if !r.slot.is_empty()
+                && rules::scope_slots(&rule.id, &rule.language).contains(&r.slot.as_str())
+            {
+                continue;
+            }
             // Outside the framework's own files, a verb every HTTP client
             // shares counts only through a router-like receiver.
             let tokens = rules::router_receiver_tokens(&rule.id, &rule.language);
@@ -4081,8 +4351,9 @@ fn match_registrars(
             // supertest or a test-server helper), not a route: there it
             // counts only where the file carries the rule's own evidence
             // (a test building `express()` imports Express).
-            if !receiverless
-                && rules::test_files_need_evidence(&rule.id, &rule.language)
+            // Bare DSL verbs too: a Rails request spec's `get "/x"` and a
+            // Rack::Test `get "/"` are requests.
+            if rules::test_files_need_evidence(&rule.id, &rule.language)
                 && graph
                     .files
                     .get(&f.file)
@@ -4278,6 +4549,29 @@ fn match_registrars(
                 } else {
                     EntryShape::Registrar
                 };
+                // Where handlers are only ever named by a qualified string
+                // (`to: "c#a"`), a symbol or name argument (`resources
+                // :reports`, `as: :x`) is a resource or route name, never a
+                // handler; and a container verb's block (`namespace :api
+                // do`) only groups routes.
+                // A symbol naming a controller action (`member do post
+                // :approve end`) still binds that action.
+                let names_action =
+                    id.and_then(|t| graph.callables.get(&t)).is_some_and(|n| {
+                        n.qualified_name
+                            .rsplit_once("::")
+                            .is_some_and(|(owner, _)| owner.ends_with("Controller"))
+                    });
+                if rules::string_targets_qualified(&rule.id, &rule.language)
+                    && rule.language == "ruby"
+                    && ((shape == EntryShape::Registrar && !names_action)
+                        || eq_any_ci(
+                            rules::container_verbs(&rule.id, &rule.language),
+                            verb,
+                        ))
+                {
+                    continue;
+                }
                 (id, shape)
             } else {
                 // Shape E is opt-in per rule: decoding a string into a
@@ -4287,12 +4581,58 @@ fn match_registrars(
                 if !rule.string_targets {
                     continue;
                 }
-                match decode_string_target(&r.name, &rule.language) {
-                    Some((owner, method)) => (
-                        index.by_owner_method(owner.as_deref(), &method, f.file),
-                        EntryShape::StringTarget,
-                    ),
-                    None => continue,
+                // A lone string is the call's route (`$this->get('name')`),
+                // not its handler, where handlers are always qualified.
+                let qualified = rules::string_targets_qualified(&rule.id, &rule.language);
+                // Rails: `root "home#index"` names its target in its only
+                // string, and `get 'recovery'` in a `resource` block an
+                // action of that resource's controller.
+                if qualified
+                    && rule.language == "ruby"
+                    && !r.name.contains(['#', '/', '.', ':'])
+                {
+                    if r.name.is_empty()
+                        || !r
+                            .name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        || !matches!(r.slot.as_str(), "" | "to" | "action")
+                        || eq_any_ci(
+                            rules::container_verbs(&rule.id, &rule.language),
+                            verb,
+                        )
+                    {
+                        continue;
+                    }
+                    match index.controller_action(&r.name) {
+                        Some(id) => (Some(id), EntryShape::StringTarget),
+                        None => continue,
+                    }
+                } else {
+                    if qualified
+                        && r.name == r.route
+                        && !(rule.language == "ruby" && r.name.contains('#'))
+                    {
+                        continue;
+                    }
+                    let decoded = decode_string_target(&r.name, &rule.language).filter(
+                        |(owner, _)| {
+                            if qualified {
+                                return owner.is_some() && !r.name.contains('.');
+                            }
+                            // `module.function` only for rules naming handlers so.
+                            owner.is_none()
+                                || r.name.contains(['#', '@', ':'])
+                                || rules::string_targets_dotted(&rule.id, &rule.language)
+                        },
+                    );
+                    match decoded {
+                        Some((owner, method)) => (
+                            index.by_owner_method(owner.as_deref(), &method, f.file),
+                            EntryShape::StringTarget,
+                        ),
+                        None => continue,
+                    }
                 }
             };
             // A registrar reference that names nothing cgg can see is
@@ -4983,6 +5323,25 @@ impl NameIndex {
         match ids.as_slice() {
             [one] => vec![*one],
             _ => Vec::new(),
+        }
+    }
+
+    /// The one controller action of this name: Rails' `get 'recovery'`
+    /// inside a `resource` block names an action of the controller the
+    /// block routes to, which only a unique `…Controller` method settles.
+    fn controller_action(&self, method: &str) -> Option<CallableId> {
+        let ids: Vec<CallableId> = self
+            .owners_by_method
+            .get(method)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.ends_with("Controller"))
+            .filter_map(|o| self.by_owner_method.get(&(o.clone(), method.to_string())))
+            .flat_map(|ids| ids.iter().copied())
+            .collect();
+        match ids.as_slice() {
+            [id] => Some(*id),
+            _ => None,
         }
     }
 
