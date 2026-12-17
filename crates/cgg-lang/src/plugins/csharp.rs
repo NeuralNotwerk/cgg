@@ -285,10 +285,7 @@ impl<'a> Walker<'a> {
             // are members of the enclosing static class, each an extension
             // method of the receiver (see `record_named`).
             "class_declaration"
-                if self
-                    .extensions
-                    .iter()
-                    .any(|b| b.at == node.start_byte()) =>
+                if self.extensions.iter().any(|b| b.at == node.start_byte()) =>
             {
                 self.walk_children(node);
                 return;
@@ -322,7 +319,9 @@ impl<'a> Walker<'a> {
                 self.bases.push(bases);
                 if !name.is_empty() {
                     self.scope.push(Scope::Type(name));
+                    let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    self.record_member_fields(node, first_def);
                     self.scope.pop();
                 } else {
                     self.walk_children(node);
@@ -479,6 +478,19 @@ impl<'a> Walker<'a> {
             // the name is declared in the calling function.
             "local_declaration_statement" | "field_declaration" => {
                 self.record_local_type(node);
+                self.record_field_initializer(node);
+                self.walk_children(node);
+                return;
+            }
+            // `public Svc S { get; } = Make();`: an auto-property's
+            // initializer runs like a field's (an expression body `=> …`
+            // is a getter, recorded elsewhere).
+            "property_declaration"
+                if node
+                    .child_by_field_name("value")
+                    .is_some_and(|v| v.kind() != "arrow_expression_clause") =>
+            {
+                self.record_field_initializer(node);
                 self.walk_children(node);
                 return;
             }
@@ -607,6 +619,161 @@ impl<'a> Walker<'a> {
             base_types: self.bases.last().cloned().unwrap_or_default(),
             ..Default::default()
         });
+    }
+
+    /// `static readonly Reg R = Reg.Register("x", (o, x) => o.M(x));`:
+    /// a field or auto-property initializer that calls anything runs when
+    /// the type is first used (a static member's) or with every
+    /// constructor (an instance member's). Its calls, a lambda's
+    /// included, belong to a callable named as the JVM names the two,
+    /// `<clinit>` / `<instance-init>` (`cgg_core::STATIC_INITIALIZER_NAME`),
+    /// spanning the declaration: a dead-code root, as a static
+    /// constructor is.
+    fn record_field_initializer(&mut self, node: Node) {
+        if node.kind() == "local_declaration_statement"
+            || !node.parent().is_some_and(|p| {
+                p.kind() == "declaration_list"
+                    && p.parent().is_some_and(|t| {
+                        matches!(
+                            t.kind(),
+                            "class_declaration"
+                                | "struct_declaration"
+                                | "record_declaration"
+                                | "record_struct_declaration"
+                                | "interface_declaration"
+                        ) && !self.extensions.iter().any(|b| b.at == t.start_byte())
+                    })
+            })
+        {
+            return;
+        }
+        let values: Vec<Node> = if node.kind() == "property_declaration" {
+            node.child_by_field_name("value").into_iter().collect()
+        } else {
+            let mut c = node.walk();
+            node.named_children(&mut c)
+                .filter(|n| n.kind() == "variable_declaration")
+                .flat_map(|v| {
+                    let mut vc = v.walk();
+                    v.named_children(&mut vc)
+                        .filter(|d| d.kind() == "variable_declarator")
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let calls = values.iter().any(|v| {
+            let mut stack = vec![*v];
+            while let Some(n) = stack.pop() {
+                if matches!(
+                    n.kind(),
+                    "invocation_expression"
+                        | "object_creation_expression"
+                        | "implicit_object_creation_expression"
+                        | "lambda_expression"
+                        | "anonymous_method_expression"
+                ) {
+                    return true;
+                }
+                let mut k = n.walk();
+                stack.extend(n.named_children(&mut k));
+            }
+            false
+        });
+        if !calls {
+            return;
+        }
+        let static_member = has_modifier(node, "static") || has_modifier(node, "const");
+        let name = if static_member {
+            cgg_core::STATIC_INITIALIZER_NAME
+        } else {
+            cgg_core::INSTANCE_INITIALIZER_NAME
+        };
+        let at = self.facts.definitions.len();
+        self.record_named(
+            node,
+            name,
+            if static_member {
+                DefVariant::StaticMethod
+            } else {
+                DefVariant::InherentMethod
+            },
+        );
+        if let Some(d) = self.facts.definitions.get_mut(at) {
+            d.signature_hint = format!("{name} at line {}", d.start_line);
+            // The member's attributes (`[Inject]`) are the member's.
+            d.attributes.clear();
+        }
+    }
+
+    /// `private Repo _repo;` and `public Repo Repo { get; }` in the body
+    /// of the type `node`: each typed field and property, as a
+    /// `this.<name>` local type of each of the type's own members (see
+    /// `super::record_member_fields`), so `this._repo.Find()`,
+    /// `this.Repo.Find()` and a bare `_repo.Find()` or `Repo.Find()` no
+    /// local or parameter binds are typed by the member of the calling
+    /// type.
+    fn record_member_fields(&mut self, node: Node, first_def: usize) {
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let header =
+            std::str::from_utf8(&self.source[node.start_byte()..body.start_byte()])
+                .unwrap_or("");
+        let params = super::header_type_params(header);
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut c = body.walk();
+        for decl in body.named_children(&mut c) {
+            match decl.kind() {
+                "field_declaration" => {
+                    let mut dc = decl.walk();
+                    let Some(var) = decl
+                        .named_children(&mut dc)
+                        .find(|n| n.kind() == "variable_declaration")
+                    else {
+                        continue;
+                    };
+                    let Some(ty) = var
+                        .child_by_field_name("type")
+                        .and_then(|t| super::field_type("csharp", self.text(t), &params))
+                    else {
+                        continue;
+                    };
+                    let mut vc = var.walk();
+                    for d in var
+                        .named_children(&mut vc)
+                        .filter(|n| n.kind() == "variable_declarator")
+                    {
+                        if let Some(n) = d.child_by_field_name("name") {
+                            fields.push((self.text(n).to_string(), ty.clone()));
+                        }
+                    }
+                }
+                // An explicit interface implementation (`Repo I.Repo`) is
+                // reached only through the interface.
+                "property_declaration"
+                    if !decl
+                        .children(&mut decl.walk())
+                        .any(|k| k.kind() == "explicit_interface_specifier") =>
+                {
+                    if let (Some(n), Some(ty)) = (
+                        decl.child_by_field_name("name"),
+                        decl.child_by_field_name("type").and_then(|t| {
+                            super::field_type("csharp", self.text(t), &params)
+                        }),
+                    ) {
+                        fields.push((self.text(n).to_string(), ty));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let owner = self
+            .scope
+            .iter()
+            .map(|s| s.name())
+            .collect::<Vec<_>>()
+            .join(".");
+        super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
     }
 
     fn record_local_type(&mut self, node: Node) {
@@ -1506,7 +1673,13 @@ mod tests {
             f.definitions
                 .iter()
                 .find(|d| d.simple_name == n)
-                .map(|d| (d.qualified_name.clone(), d.signature_hint.clone(), d.variant))
+                .map(|d| {
+                    (
+                        d.qualified_name.clone(),
+                        d.signature_hint.clone(),
+                        d.variant,
+                    )
+                })
                 .unwrap_or_else(|| panic!("{n}: {:?}", f.definitions))
         };
         assert!(
@@ -1517,15 +1690,26 @@ mod tests {
         assert_eq!(sig("Grow").0, "Ext.Grow");
         assert_eq!(sig("Grow").1, "public void Grow(this Widget w)");
         assert_eq!(sig("Grow").2, DefVariant::InherentMethod);
-        assert!(sig("Twice").1.starts_with("public int Twice(this Widget w, int n) =>"));
+        assert!(
+            sig("Twice")
+                .1
+                .starts_with("public int Twice(this Widget w, int n) =>")
+        );
         assert_eq!(sig("Make").1, "public static Widget Make(this Widget)");
-        assert!(sig("First").1.starts_with("public T First<T>(this IList<T> items) =>"));
+        assert!(
+            sig("First")
+                .1
+                .starts_with("public T First<T>(this IList<T> items) =>")
+        );
         assert!(
             sig("Map")
                 .1
                 .starts_with("public U Map<U, T>(this IList<T> items, U u) =>")
         );
-        assert_eq!(sig("Classic").1, "public static void Classic(this Widget w)");
+        assert_eq!(
+            sig("Classic").1,
+            "public static void Classic(this Widget w)"
+        );
         assert_eq!(sig("Body").0, "Ext.Body");
         assert!(
             !f.classes.iter().any(|c| c.class_qn.contains("Ext.")),

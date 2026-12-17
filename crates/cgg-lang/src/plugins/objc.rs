@@ -97,6 +97,19 @@ impl<'a> ObjcWalker<'a> {
                     .filter(|c| c.kind() == "identifier")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
+                // A category or class extension (`@interface C (Cat)`,
+                // `@interface C ()`) adds to a class declared elsewhere.
+                let category = node.child_by_field_name("category").is_some() || {
+                    let mut c = node.walk();
+                    node.children(&mut c).any(|k| k.kind() == "(")
+                };
+                if !category {
+                    let bases: Vec<String> = node
+                        .child_by_field_name("superclass")
+                        .map(|s| vec![self.text(s).to_string()])
+                        .unwrap_or_default();
+                    super::record_class_bases(self.facts, node, &name, &bases);
+                }
                 if !name.is_empty() {
                     self.scope.push(name);
                     self.walk_children(node);

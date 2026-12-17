@@ -115,7 +115,9 @@ impl<'a> SwiftWalker<'a> {
                     .child_by_field_name("name")
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
-                self.bases.push(swift_bases(node, self.source));
+                let bases = swift_bases(node, self.source);
+                super::record_class_bases(self.facts, node, &name, &bases);
+                self.bases.push(bases);
                 if !name.is_empty() {
                     self.scope.push(name);
                     let first_def = self.facts.definitions.len();

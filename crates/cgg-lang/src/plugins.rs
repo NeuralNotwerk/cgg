@@ -171,6 +171,36 @@ pub(crate) fn header_type_params(header: &str) -> Vec<String> {
         .collect()
 }
 
+/// View-ref kind recording one class declaration and the bases it names
+/// (`name`: the class's simple name; `detail`: its bases as written, one
+/// per line), for the languages whose plugins record no `ClassDecl`
+/// (JS/TS, Dart, Swift, Objective-C). A class declaring no method carries
+/// its bases nowhere else, and only with every class of a chain recorded
+/// can `super.m()` that finds no `m` up the chain be read as a call into
+/// a base outside the tree (`cgg_resolve::cross_file`, the super step).
+/// Read by nothing else.
+pub const CLASS_BASES_KIND: &str = "class-bases";
+
+/// Records a [`CLASS_BASES_KIND`] view ref for the class `name` declared
+/// at `node`.
+pub(crate) fn record_class_bases(
+    facts: &mut cgg_core::FileFacts,
+    node: tree_sitter::Node,
+    name: &str,
+    bases: &[String],
+) {
+    if name.is_empty() {
+        return;
+    }
+    facts.view_refs.push(cgg_core::ViewRef {
+        kind: CLASS_BASES_KIND.into(),
+        name: name.to_string(),
+        site_line: node.start_position().row as u32 + 1,
+        site_byte: node.start_byte() as u32,
+        detail: bases.join("\n"),
+    });
+}
+
 /// The typed fields of the class `owner` (`(name, type)`, types already
 /// read by [`field_type`]), recorded as local types `<prefix><name>` of
 /// each method of the class from `first_def` on: one per method, keyed by

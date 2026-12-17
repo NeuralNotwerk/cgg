@@ -179,7 +179,9 @@ impl<'a> JavaWalker<'a> {
                     self.controllers.push((controller.0, controller.1));
                     self.string_constants
                         .push(string_constants(node, self.source));
+                    let first_def = self.facts.definitions.len();
                     self.walk_children(node);
+                    self.record_member_fields(node, first_def);
                     self.string_constants.pop();
                     self.controllers.pop();
                     self.sharing.pop();
@@ -332,6 +334,36 @@ impl<'a> JavaWalker<'a> {
             // Svc svc;` makes `svc.run()` a call of `Svc.run` (issue #18).
             "local_variable_declaration" | "field_declaration" => {
                 self.record_local_type(node);
+                // `static final Reg R = Reg.register("x", (o, x) -> o.m(x));`
+                // runs when the class loads (an instance field's initializer
+                // with every constructor): its calls, the lambda's
+                // included, belong to the class's `<clinit>` /
+                // `<instance-init>`, as a `static { … }` block's do. Not an
+                // anonymous class's field, whose initializer runs inside
+                // the method creating it.
+                if node.kind() == "field_declaration"
+                    && self.facts.language == "java"
+                    && field_initializer_calls(node)
+                    && node.parent().is_some_and(|p| {
+                        matches!(
+                            p.kind(),
+                            "class_body" | "interface_body" | "enum_body_declarations"
+                        ) && p
+                            .parent()
+                            .is_some_and(|c| c.kind() != "object_creation_expression")
+                    })
+                {
+                    let static_field = has_modifier(node, "static")
+                        || node.parent().is_some_and(|p| p.kind() == "interface_body");
+                    self.record_initializer(
+                        node,
+                        if static_field {
+                            cgg_core::STATIC_INITIALIZER_NAME
+                        } else {
+                            cgg_core::INSTANCE_INITIALIZER_NAME
+                        },
+                    );
+                }
                 self.walk_children(node);
                 return;
             }
@@ -346,7 +378,7 @@ impl<'a> JavaWalker<'a> {
                 }
                 // new Foo(...)
                 if let Some(t) = node.child_by_field_name("type") {
-                    let name = self.text(t).to_string();
+                    let name = self.type_without_args(t);
                     if !name.is_empty() {
                         self.facts.references.push(RefRecord {
                             name,
@@ -370,7 +402,7 @@ impl<'a> JavaWalker<'a> {
                     .any(|c| c.kind() == "class_body")
                     .then(|| node.child_by_field_name("type"))
                     .flatten()
-                    .map(|t| self.text(t).to_string())
+                    .map(|t| self.type_without_args(t))
                     .filter(|t| !t.is_empty());
                 match anon_base {
                     Some(b) => {
@@ -481,6 +513,11 @@ impl<'a> JavaWalker<'a> {
         self.record_def(node, name, variant);
         if let Some(d) = self.facts.definitions.get_mut(at) {
             d.signature_hint = format!("{name} at line {}", d.start_line);
+            // A field's annotations (`@Inject`) are the field's, never
+            // the initializer's.
+            if node.kind() == "field_declaration" {
+                d.attributes.clear();
+            }
         }
     }
 
@@ -690,6 +727,57 @@ impl<'a> JavaWalker<'a> {
         });
     }
 
+    /// `private Repo repo;` in the body of the class `node`: each typed
+    /// field, as a `this.<name>` local type of each of the class's own
+    /// methods (see `super::record_member_fields`), so `this.repo.find()`
+    /// and a bare `repo.find()` no local or parameter of the method binds
+    /// are typed by the field of the calling class, not by a same-named
+    /// local of another method. Java only: Apex is case-insensitive.
+    fn record_member_fields(&mut self, node: Node, first_def: usize) {
+        if self.facts.language != "java" {
+            return;
+        }
+        let Some(body) = node.child_by_field_name("body") else {
+            return;
+        };
+        let header =
+            std::str::from_utf8(&self.source[node.start_byte()..body.start_byte()])
+                .unwrap_or("");
+        let params = super::header_type_params(header);
+        let mut fields: Vec<(String, String)> = Vec::new();
+        let mut c = body.walk();
+        for decl in body
+            .named_children(&mut c)
+            .filter(|n| n.kind() == "field_declaration")
+        {
+            let Some(ty) = decl
+                .child_by_field_name("type")
+                .and_then(|t| super::field_type("java", self.text(t), &params))
+            else {
+                continue;
+            };
+            let mut dc = decl.walk();
+            for d in decl.children_by_field_name("declarator", &mut dc) {
+                if let Some(n) = d.child_by_field_name("name") {
+                    fields.push((self.text(n).to_string(), ty.clone()));
+                }
+            }
+        }
+        let owner = self.scope.join(".");
+        super::record_member_fields(self.facts, first_def, &owner, ".", "this.", &fields);
+    }
+
+    /// A type as written without its type arguments: `new Box<>()` and
+    /// `new Box<String>()` construct `Box`, the class's own name.
+    fn type_without_args(&self, t: Node) -> String {
+        let t = if t.kind() == "generic_type" {
+            t.named_child(0).unwrap_or(t)
+        } else {
+            t
+        };
+        self.text(t).to_string()
+    }
+
     fn record_local_type(&mut self, node: Node) {
         // local_variable_declaration -> type_identifier + variable_declarator
         let type_node = node
@@ -734,7 +822,7 @@ impl<'a> JavaWalker<'a> {
             && value.kind() == "object_creation_expression"
             && let Some(t) = value.child_by_field_name("type")
         {
-            let type_name = self.text(t).to_string();
+            let type_name = self.type_without_args(t);
             if !type_name.is_empty() && type_name.starts_with(char::is_uppercase) {
                 self.facts.local_types.push(cgg_core::LocalType {
                     var_name,
@@ -760,6 +848,31 @@ impl<'a> JavaWalker<'a> {
             });
         }
     }
+}
+
+/// Whether a field declaration's initializers call anything: a method,
+/// a constructor, a lambda or method reference handed on.
+fn field_initializer_calls(node: Node) -> bool {
+    let mut c = node.walk();
+    node.children_by_field_name("declarator", &mut c)
+        .filter_map(|d| d.child_by_field_name("value"))
+        .any(|v| {
+            let mut stack = vec![v];
+            while let Some(n) = stack.pop() {
+                if matches!(
+                    n.kind(),
+                    "method_invocation"
+                        | "object_creation_expression"
+                        | "lambda_expression"
+                        | "method_reference"
+                ) {
+                    return true;
+                }
+                let mut k = n.walk();
+                stack.extend(n.named_children(&mut k));
+            }
+            false
+        })
 }
 
 /// Does this declaration's `modifiers` node carry the keyword token

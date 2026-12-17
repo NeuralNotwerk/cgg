@@ -114,6 +114,7 @@ impl<'a> DartWalker<'a> {
                         }
                     }
                 }
+                super::record_class_bases(self.facts, node, &name, &bases);
                 self.bases.push(bases);
                 if !name.is_empty() {
                     self.scope.push(name);
