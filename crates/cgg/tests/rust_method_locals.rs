@@ -334,3 +334,133 @@ fn work() {
         "{got:?}"
     );
 }
+
+/// `if let Some(h) = &self.hid { let h = h.lock().await; h.write() }`
+/// with `hid: Option<Arc<Mutex<HidRaw>>>`: the guard derefs to `HidRaw`.
+#[test]
+fn a_guard_over_a_lock_held_pattern_keeps_its_type() {
+    let e = edges(
+        r#"
+use std::sync::Arc;
+use tokio::sync::Mutex;
+pub struct HidRaw;
+impl HidRaw { pub fn write_bytes(&self, b: &[u8]) {} }
+pub struct Other;
+impl Other { pub fn write_bytes(&self, b: &[u8]) {} }
+pub struct Aura { pub hid: Option<Arc<Mutex<HidRaw>>> }
+impl Aura {
+    pub async fn go(&self) {
+        if let Some(hid_raw) = &self.hid {
+            let hid_raw = hid_raw.lock().await;
+            hid_raw.write_bytes(&[]);
+        }
+    }
+}
+"#,
+    );
+    let got: Vec<(String, String)> = e
+        .iter()
+        .filter(|(s, _, _)| s == "crate::Aura::go")
+        .map(|(_, d, c)| (d.clone(), c.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![("crate::HidRaw::write_bytes".to_string(), "high".to_string())]
+    );
+}
+
+/// `where Self: Tr` bounds the implementing type: `a: &Self` stays it.
+#[test]
+fn a_self_bound_is_not_a_type_parameter() {
+    let e = edges(
+        r#"
+pub trait CtSelect { fn ct_select(&self, o: &Self) -> Self; }
+pub trait Cond { fn cond(a: &Self, b: &Self) -> Self; }
+pub struct Checked<T>(T);
+impl<T> CtSelect for Checked<T> { fn ct_select(&self, o: &Self) -> Self { todo!() } }
+impl<T> Cond for Checked<T> where T: Copy, Self: CtSelect {
+    fn cond(a: &Self, b: &Self) -> Self { a.ct_select(b) }
+}
+"#,
+    );
+    let got: Vec<(String, String)> = e
+        .iter()
+        .filter(|(s, _, _)| s.ends_with("as Cond>::cond"))
+        .map(|(_, d, c)| (d.clone(), c.clone()))
+        .collect();
+    assert!(
+        got.contains(&(
+            "crate::<Checked<T> as CtSelect>::ct_select".to_string(),
+            "high".to_string()
+        )),
+        "{got:?}"
+    );
+}
+
+/// A chain over a value whose type is written through a crate of the
+/// tree (`Option<&core_crate::Cache>`) is typed; one through an outside
+/// crate is not.
+#[test]
+fn a_workspace_crate_path_is_read_through() {
+    let tmp = TempDir::new().unwrap();
+    let w = |p: &str, b: &str| {
+        let p = tmp.path().join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b).unwrap();
+    };
+    w(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"app\", \"core_crate\"]\n",
+    );
+    w(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\n[dependencies]\ncore_crate = { path = \"../core_crate\" }\n",
+    );
+    w(
+        "core_crate/Cargo.toml",
+        "[package]\nname = \"core_crate\"\n",
+    );
+    w(
+        "core_crate/src/lib.rs",
+        "pub struct Cache;\nimpl Cache { pub fn put(&self, k: &str) {} }\npub struct Other;\nimpl Other { pub fn put(&self, k: &str) {} }\n",
+    );
+    w(
+        "app/src/lib.rs",
+        r#"
+pub fn run(cache: Option<&core_crate::Cache>) {
+    if let Some(cache) = cache {
+        let cache = cache.clone();
+        cache.put("k");
+    }
+}
+"#,
+    );
+    let out = Command::cargo_bin("cgg")
+        .unwrap()
+        .args(["-t", "json", "--no-entry-nodes"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let g: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let c = &g["callables"];
+    let got: Vec<(String, String)> = g["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| c[e["src"].as_str().unwrap()]["qualified_name"] == "app::run")
+        .map(|e| {
+            (
+                c[e["dst"].as_str().unwrap()]["qualified_name"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                e["confidence"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![("core_crate::Cache::put".to_string(), "high".to_string())]
+    );
+}

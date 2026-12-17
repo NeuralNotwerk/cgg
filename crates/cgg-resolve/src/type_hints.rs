@@ -3638,7 +3638,9 @@ fn rust_def_generic_bounds(def: &DefRecord) -> Vec<(String, Option<String>)> {
         out.iter().map(|(n, _)| n.clone()).collect();
     let mut block: Vec<(String, Option<String>)> = Vec::new();
     for (n, b) in cgg_lang::plugins::rust::rust_generic_bounds(&def.impl_generics) {
-        if own.contains(&n) {
+        // `where Self: Trait` bounds the implementing type, which is no
+        // parameter: `a: &Self` stays the impl's own type.
+        if own.contains(&n) || n == "Self" {
             continue;
         }
         match block.iter_mut().find(|(p, _)| *p == n) {
@@ -3785,6 +3787,9 @@ struct RustMethodRet {
 #[derive(Debug, Default)]
 pub struct RustMethodIndex {
     by_owner_method: HashMap<(String, String), Vec<RustMethodRet>>,
+    /// The crate roots the tree's definitions sit in (`codegraph_core`):
+    /// a type path headed by one names a type of the tree.
+    crates: std::collections::HashSet<String>,
 }
 
 /// Index every Rust method of the run for [`settle_rust_method_call_locals`];
@@ -3802,6 +3807,11 @@ pub fn rust_method_index(all_facts: &[FileFacts]) -> RustMethodIndex {
     }
     for f in all_facts.iter().filter(|f| f.language == "rust") {
         for d in &f.definitions {
+            if let Some(root) = d.qualified_name.split("::").next()
+                && !idx.crates.contains(root)
+            {
+                idx.crates.insert(root.to_string());
+            }
             if crate::cross_file::rust_takes_self(&d.signature_hint) != Some(true) {
                 continue;
             }
@@ -4126,16 +4136,26 @@ fn rust_chain_type(
                         absorb = true;
                         continue;
                     }
+                    // A type read through its lock already (a field or
+                    // pattern of `Arc<Mutex<T>>` is recorded as `T`), with
+                    // no lock method of its own: the guard derefs to it.
+                    if !methods
+                        .by_owner_method
+                        .contains_key(&(key.to_string(), m.to_string()))
+                    {
+                        absorb = true;
+                        continue;
+                    }
                 }
                 guard_of = None;
                 // A path whose head is no part of the tree's own module
                 // tree names an outside type, whatever methods a same-named
                 // type of the tree has.
                 if peeled.contains("::")
-                    && !matches!(
-                        peeled.split("::").next(),
-                        Some("crate" | "self" | "super" | "Self")
-                    )
+                    && !peeled.split("::").next().is_some_and(|h| {
+                        matches!(h, "crate" | "self" | "super" | "Self")
+                            || methods.crates.contains(h)
+                    })
                 {
                     return None;
                 }
