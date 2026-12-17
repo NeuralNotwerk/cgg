@@ -435,8 +435,8 @@ fn build() void {
         absent: &[],
         present: &[("f", "other", "high")],
     },
-    // Another file's function reached through a file-level alias the
-    // resolver does not follow keeps its by-name reading.
+    // Another file's function reached through a file-level alias of an
+    // `@import` member is that file's declaration, certainly.
     Case {
         lang: "zig",
         files: &[
@@ -447,7 +447,7 @@ fn build() void {
             ),
         ],
         absent: &[],
-        present: &[("f", "intFrom", "medium")],
+        present: &[("f", "intFrom", "high")],
     },
     Case {
         lang: "fsharp",

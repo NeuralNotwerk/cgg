@@ -372,7 +372,7 @@ public class Gizmo {
     write(
         tmp.path(),
         "p/Group.java",
-        "package p;\npublic class Group extends Gizmo {}\n",
+        "package p;\npublic class Group extends Gizmo {\n    public void add(Gizmo g) {}\n}\n",
     );
     let e = edges(tmp.path(), &[]);
     let got: Vec<&str> = find(&e, "p.Gizmo.isVisible", "p.Gizmo.isVisible")
