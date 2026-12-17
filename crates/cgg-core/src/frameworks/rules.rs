@@ -5927,19 +5927,33 @@ pub const SPECS: &[RuleSpec] = &[
         ],
         detect_paths: NONE,
         detect_calls: NONE,
-        attributes: &[
-            "Route",
-            "Get",
-            "Post",
-            "Put",
-            "Delete",
-            "Patch",
-            "AsCommand",
-            "AsMessageHandler",
-        ],
+        attributes: &["Route", "Get", "Post", "Put", "Delete", "Patch"],
         registrars: NONE,
-        base_types: &["AbstractController", "Command"],
-        methods: &["execute", "__invoke"],
+        // Message handlers are `symfony-messenger`'s and console commands
+        // `symfony-console`'s: one handler, one entry.
+        base_types: &["AbstractController"],
+        methods: &["__invoke"],
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    RuleSpec {
+        // Symfony Console commands, in a full-stack app or a standalone
+        // `symfony/console` tool: `#[AsCommand]` (an invokable command's
+        // `__invoke`) and a `Command` subclass's lifecycle, which
+        // `Command::run` calls in this order.
+        id: "symfony-console",
+        language: "php",
+        kind: TrustKind::Cli,
+        detect: &["Symfony\\Component\\Console"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: &["AsCommand"],
+        registrars: NONE,
+        base_types: &["Command"],
+        methods: &["configure", "initialize", "interact", "execute", "__invoke"],
         string_targets: false,
         node: true,
         gap: "",
@@ -18008,6 +18022,14 @@ pub const SPECS: &[RuleSpec] = &[
             "clientside_callback",
             "long_callback",
             "celery_callback",
+            // The Flask app a Dash app wraps, written through it
+            // (`@app.server.route("/x")`) in a file that imports only
+            // `dash`, where the `flask` row's import evidence is absent.
+            "*.server.route",
+            "*.server.errorhandler",
+            "*.server.before_request",
+            "*.server.after_request",
+            "*.server.teardown_request",
         ],
         registrars: NONE,
         base_types: NONE,
