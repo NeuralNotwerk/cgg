@@ -29177,6 +29177,16 @@ pub const POSIX_SIGNALS: &[&str] = &[
     "SIGXFSZ",
 ];
 
+/// Option keys of a rule's registrars that name the members a
+/// registration applies to rather than the handler it registers: Rails'
+/// `before_action :login, only: [:show], except: :index`.
+pub fn scope_slots(rule_id: &str, language: &str) -> &'static [&'static str] {
+    match (rule_id, language) {
+        ("rails-callbacks", "ruby") => &["only", "except"],
+        _ => &[],
+    }
+}
+
 /// String-target rules whose handler strings are always qualified: a
 /// Rails `"c#a"`, a Laravel/CodeIgniter `'C@m'`/`'C::m'`. A bare
 /// identifier string (`Cache::get('users')`, `$this->get('name')`) or a

@@ -4224,6 +4224,13 @@ fn match_registrars(
             {
                 continue;
             }
+            // `before_action :login, only: [:show]`: `show` is an action the
+            // callback guards, not a callback.
+            if !r.slot.is_empty()
+                && rules::scope_slots(&rule.id, &rule.language).contains(&r.slot.as_str())
+            {
+                continue;
+            }
             // Outside the framework's own files, a verb every HTTP client
             // shares counts only through a router-like receiver.
             let tokens = rules::router_receiver_tokens(&rule.id, &rule.language);

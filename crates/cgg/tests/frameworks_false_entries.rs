@@ -210,3 +210,25 @@ fn a_wrapper_forwarding_to_the_framework_still_registers() {
         "{v:#?}"
     );
 }
+
+#[test]
+fn rails_hash_rocket_route_names_its_action() {
+    let d = TempDir::new().unwrap();
+    write(d.path(), "config/application.rb", "require \"rails/all\"\n");
+    write(
+        d.path(),
+        "config/routes.rb",
+        "Rails.application.routes.draw do\n  get \"/hidden\" => \"home#hidden\"\n  get \"/top\" => \"home#top\", :as => \"top\"\nend\n",
+    );
+    write(
+        d.path(),
+        "app/controllers/home_controller.rb",
+        "class HomeController < ApplicationController\n  before_action :login, only: [:hidden, :top]\n  def hidden\n  end\n  def top\n  end\n  private\n  def login\n  end\nend\n",
+    );
+    let v = entries(d.path());
+    assert!(
+        has(&v, "get(\"/hidden\") -> HomeController::hidden"),
+        "{v:#?}"
+    );
+    assert!(has(&v, "get(\"/top\") -> HomeController::top"), "{v:#?}");
+}
