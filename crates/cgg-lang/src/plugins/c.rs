@@ -10,7 +10,10 @@
 
 use std::path::Path;
 
-use cgg_core::{DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, ids::FileId};
+use cgg_core::{
+    DefRecord, DefVariant, FileFacts, ImportRecord, RefRecord, facts::CMacroDirective,
+    ids::FileId,
+};
 use tree_sitter::{Node, Tree};
 
 use crate::LanguagePlugin;
@@ -64,6 +67,7 @@ impl LanguagePlugin for CPlugin {
             facts: &mut facts,
             ctx: *ctx,
             skip_call: None,
+            call_frames: Vec::new(),
         };
         w.walk(tree.root_node());
         let mut out = facts;
@@ -102,6 +106,7 @@ pub(super) fn extract_fragment(
         facts: &mut facts,
         ctx: *ctx,
         skip_call: None,
+        call_frames: Vec::new(),
     };
     w.walk(tree.root_node());
     facts
@@ -117,6 +122,9 @@ struct CWalker<'a> {
     /// The swallowed function header inside the definition being walked
     /// (see [`swallowed_header`]): not a call.
     skip_call: Option<usize>,
+    /// The calls whose subtrees are being walked, outermost first (see
+    /// [`super::c_macro::arg_nesting`]).
+    call_frames: Vec<super::c_macro::ArgFrame>,
 }
 
 impl<'a> CWalker<'a> {
@@ -163,6 +171,13 @@ impl<'a> CWalker<'a> {
                 self.record_macro_def(node);
                 return;
             }
+            "preproc_def" | "preproc_call" => {
+                if let Some(d) = super::c_macro::non_function_directive(node, self.source)
+                {
+                    self.facts.c_macro_directives.push(d);
+                }
+                return;
+            }
             "preproc_include" => {
                 self.record_include(node);
                 return;
@@ -179,7 +194,10 @@ impl<'a> CWalker<'a> {
                         super::registrar::capture(&self.ctx, node, self.source, &context);
                     extra.into_facts(self.facts);
                 }
+                self.call_frames
+                    .push(super::c_macro::ArgFrame::of(node, self.source));
                 self.walk_children(node);
+                self.call_frames.pop();
                 return;
             }
             _ => {}
@@ -355,7 +373,7 @@ impl<'a> CWalker<'a> {
             attributes: vec!["macro".to_string()],
             ..Default::default()
         });
-        if let Some(m) = super::c_macro::record_fn_macro(node, self.source) {
+        if let Some(m) = super::c_macro::record_fn_macro(node, self.source, true) {
             self.facts.fn_macros.push(m);
         }
     }
@@ -370,6 +388,11 @@ impl<'a> CWalker<'a> {
             let raw = self.text(path_node);
             let path = raw.trim_matches('"').to_string();
             if !path.is_empty() {
+                if super::c_macro::conditional(node, self.source) {
+                    self.facts.c_macro_directives.push(
+                        CMacroDirective::ConditionalInclude(node.start_byte() as u32),
+                    );
+                }
                 self.facts.imports.push(ImportRecord {
                     scope: None,
                     kind: "include".into(),
@@ -404,6 +427,12 @@ impl<'a> CWalker<'a> {
 
     fn record_call(&mut self, node: Node) {
         if let Some(r) = call_ref(node, self.source) {
+            if !self.call_frames.is_empty() && r.receiver_hint.is_empty() {
+                let nesting = super::c_macro::arg_nesting(&self.call_frames, r.site_byte);
+                if !nesting.is_empty() {
+                    self.facts.c_macro_arg_nesting.push((r.site_byte, nesting));
+                }
+            }
             self.facts.references.push(r);
         }
     }

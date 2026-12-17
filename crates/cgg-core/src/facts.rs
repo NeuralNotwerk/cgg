@@ -1020,6 +1020,21 @@ pub struct FileFacts {
     /// as (an `async fn` default method is `AsyncFunction`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rust_trait_spans: Vec<(u32, u32)>,
+    /// Directives that limit C macro-body call extraction. Cleared before
+    /// resolution together with the function-like macro definitions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub c_macro_directives: Vec<CMacroDirective>,
+    /// Literal replacement calls, resolved in the invocation's scope. Kept
+    /// separate so other passes do not treat them as ordinary source sites.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub c_macro_body_refs: Vec<RefRecord>,
+    /// C and C++: for a call held in another call's arguments, its first
+    /// byte and the enclosing identifier callees with the argument index
+    /// (innermost first). Read and cleared by the macro-body pass: a
+    /// macro invocation handed to a macro that drops that argument is
+    /// never expanded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub c_macro_arg_nesting: Vec<(u32, Vec<(String, u32)>)>,
 }
 
 /// A call written as a registrar's handler argument (see
@@ -1118,10 +1133,27 @@ pub struct FnMacro {
     /// GNU named variadic `args...` is `args`.
     pub params: Vec<String>,
     pub variadic: bool,
-    /// The replacement text, line continuations removed. Kept only when it
-    /// contains a `{` (it could define a function); empty otherwise.
+    /// The replacement text. C retains expression bodies too; item-position
+    /// expansion still requires a `{`.
     pub body: String,
     pub start_byte: u32,
+    /// Under a configuration branch other than a conventional include guard.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub conditional: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CMacroDirective {
+    Object {
+        name: String,
+        byte: u32,
+    },
+    Undef {
+        name: String,
+        byte: u32,
+        conditional: bool,
+    },
+    ConditionalInclude(u32),
 }
 
 /// A call-shaped invocation at item position (see
@@ -1669,6 +1701,9 @@ impl FileFacts {
             module_path: None,
             rust_pattern_locals: Vec::new(),
             rust_trait_spans: Vec::new(),
+            c_macro_directives: Vec::new(),
+            c_macro_body_refs: Vec::new(),
+            c_macro_arg_nesting: Vec::new(),
         }
     }
 
