@@ -919,15 +919,12 @@ pub(crate) fn discover(
     // Bases of the definitions a contract lifecycle name could root, and
     // the Erlang files declaring a behaviour.
     let mut contract_bases: HashMap<(FileId, u32), bool> = HashMap::new();
-    let mut behaviour_files: HashSet<FileId> = HashSet::new();
+    let behaviour_files: HashSet<FileId> = crate::frameworks::otp_callback_modules(facts);
     for f in facts {
         let Some((_, names)) = CONTRACT_LIFECYCLE.iter().find(|(l, _)| *l == f.language)
         else {
             continue;
         };
-        if f.language == "erlang" && f.imports.iter().any(|i| i.kind == "behaviour") {
-            behaviour_files.insert(f.file);
-        }
         for d in &f.definitions {
             if names.contains(&d.simple_name.as_str()) {
                 contract_bases.insert((f.file, d.start_byte), !d.base_types.is_empty());

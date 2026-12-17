@@ -165,6 +165,7 @@ pub fn detect_with_templates(
         .filter(|r| evidence.is_active(&r.id, &r.language))
         .collect();
     let harness = HarnessChoice::build(facts, &active, &evidence);
+    let otp_modules = otp_callback_modules(facts);
     let mut entries: Vec<FrameworkEntry> = active
         .par_iter()
         .flat_map_iter(|rule| {
@@ -201,7 +202,7 @@ pub fn detect_with_templates(
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-methods");
-                match_methods(graph, rule, &evidence, &mut entries);
+                match_methods(graph, rule, &evidence, &otp_modules, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-registrars");
@@ -2675,6 +2676,32 @@ fn declared_private_helper(node: &cgg_core::graph::CallableNode) -> bool {
     }
 }
 
+/// Erlang modules whose functions an OTP behaviour calls back: those
+/// declaring `-behaviour(…)`, and those starting a process of one with
+/// themselves as the callback module (`gen_server:start_link(…)`, written
+/// in the module itself; [`rules::OTP_BEHAVIOUR_STARTERS`]).
+pub(crate) fn otp_callback_modules(facts: &[FileFacts]) -> HashSet<FileId> {
+    facts
+        .iter()
+        .filter(|f| f.language == "erlang")
+        .filter(|f| {
+            f.imports.iter().any(|i| i.kind == "behaviour")
+                || f.references.iter().any(|r| {
+                    !r.value_ref
+                        && rules::OTP_BEHAVIOUR_STARTERS.iter().any(|(m, fns)| {
+                            // The plugin names a remote call `m:f`.
+                            r.receiver_hint == *m
+                                && r.name
+                                    .rsplit(':')
+                                    .next()
+                                    .is_some_and(|f| fns.contains(&f))
+                        })
+                })
+        })
+        .map(|f| f.file)
+        .collect()
+}
+
 /// A JS/TS class extends the name its file imports, which need not be the
 /// name the base class was declared under: `import BaseCommand from
 /// './base'` (whose default export is `class BaseDataCommand`) or `import
@@ -2902,9 +2929,16 @@ fn match_base_types(
         // A host that calls every public member (a Livewire action, a
         // Nextcloud controller endpoint) takes the public ones on top of
         // the named hooks; with no names listed, the public ones only.
+        // The host constructs the class it calls every public member of
+        // (dependency injection, a container): its public constructor is
+        // live, a root mark rather than an entry of its own.
+        let host_constructs = public_members
+            && node.kind == CallableKind::Constructor
+            && declared_public_instance_member(node);
         let named = if public_members {
             // A constructor is the host's to call, never a dispatched
-            // member: only `<init>` in `methods` names it.
+            // member (an action, an endpoint): only `<init>` in `methods`
+            // enters it; a public one is a root mark below.
             let dispatched = node.kind != CallableKind::Constructor
                 && !skip_names.contains(&node.simple_name.as_str())
                 && !node.attributes.iter().any(|a| {
@@ -2919,6 +2953,7 @@ fn match_base_types(
             (!rule.methods.is_empty() && callable_matches_methods(rule, node))
                 || dispatched
                 || constructor
+                || host_constructs
         } else {
             rule.methods.is_empty() || callable_matches_methods(rule, node) || constructor
         };
@@ -2927,7 +2962,9 @@ fn match_base_types(
         // parameterless-only pattern does not take a method declaring
         // parameters.
         let named = named
-            && (constructor || !declared_private_helper(node))
+            && (constructor
+                || rules::private_members_are_host_called(&rule.id, &rule.language)
+                || !declared_private_helper(node))
             && !matched_only_with_arguments(rule, node);
         // In the languages of `TEST_CLASS_MEMBERS_ARE_ROOTS`, a test
         // class's other members (helpers, fixtures by another name) are
@@ -2940,6 +2977,7 @@ fn match_base_types(
         {
             continue;
         }
+        let constructed_only = host_constructs && !constructor;
         out.push(FrameworkEntry {
             framework: rule.id.clone(),
             kind: rule.kind,
@@ -2951,14 +2989,16 @@ fn match_base_types(
             },
             target: *id,
             target_name: node.qualified_name.clone(),
-            evidence: if named {
+            evidence: if constructed_only {
+                format!("constructs a `{hit}`")
+            } else if named {
                 format!("declares `{hit}`")
             } else {
                 format!("member of a `{hit}` test class")
             },
             file: node.file,
             site_line: node.start_line,
-            node: rule.node && named,
+            node: rule.node && named && !constructed_only,
         });
     }
 }
@@ -3214,6 +3254,7 @@ fn match_methods(
     graph: &Graph,
     rule: &FrameworkRule,
     evidence: &Detection,
+    otp_modules: &HashSet<FileId>,
     out: &mut Vec<FrameworkEntry>,
 ) {
     if rule.methods.is_empty() || !rule.base_types.is_empty() {
@@ -3239,8 +3280,8 @@ fn match_methods(
         }
         // A callback name an OTP behaviour defines is the behaviour's only
         // in a module declaring it (`-behaviour(gen_server)`).
-        if rules::methods_need_file_evidence(&rule.id, &rule.language)
-            && !evidence.file_carries(&rule.id, &rule.language, node.file)
+        if rules::methods_need_behaviour_module(&rule.id, &rule.language)
+            && !otp_modules.contains(&node.file)
         {
             continue;
         }

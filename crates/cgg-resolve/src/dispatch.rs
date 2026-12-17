@@ -1512,3 +1512,150 @@ mod tests {
         assert!(inheritance_fanout(&g, &[f]).is_empty());
     }
 }
+
+/// A Kotlin Multiplatform modifier, `expect` or `actual`, read from a
+/// declaration's head (`@Composable actual fun F()`): the words before
+/// `fun`/`val`/`var`/`class`/`object`/`constructor`, annotation arguments
+/// left out.
+pub(crate) fn kotlin_platform_modifier(sig: &str) -> Option<&'static str> {
+    let mut depth = 0usize;
+    let mut word = String::new();
+    let mut found = None;
+    let mut flush = |w: &mut String| -> bool {
+        let stop = matches!(
+            w.as_str(),
+            "fun" | "val" | "var" | "class" | "object" | "interface" | "constructor"
+        );
+        match w.as_str() {
+            "expect" => found = Some("expect"),
+            "actual" => found = Some("actual"),
+            _ => {}
+        }
+        w.clear();
+        stop
+    };
+    for ch in sig.chars() {
+        match ch {
+            '(' | '<' => depth += 1,
+            ')' | '>' => depth = depth.saturating_sub(1),
+            c if depth == 0 && (c.is_alphanumeric() || c == '_' || c == '@') => {
+                word.push(c);
+                continue;
+            }
+            _ => {}
+        }
+        if !word.is_empty() && flush(&mut word) {
+            return found;
+        }
+    }
+    if !word.is_empty() {
+        flush(&mut word);
+    }
+    found
+}
+
+/// Kotlin `actual` declarations whose qualified name some other Kotlin
+/// declaration (the `expect` one, or a member of an `expect` class) also
+/// carries: what a call of the name reaches through its declaration.
+pub(crate) fn kotlin_actuals_with_declaration(
+    graph: &Graph,
+) -> std::collections::HashSet<CallableId> {
+    let mut by_qn: HashMap<&str, (Vec<CallableId>, bool)> = HashMap::new();
+    for c in graph.callables.values() {
+        if c.language != "kotlin" || c.synthetic {
+            continue;
+        }
+        let slot = by_qn.entry(c.qualified_name.as_str()).or_default();
+        if kotlin_platform_modifier(&c.signature_hint) == Some("actual") {
+            slot.0.push(c.id);
+        } else {
+            slot.1 = true;
+        }
+    }
+    by_qn
+        .into_values()
+        .filter(|(_, declared)| *declared)
+        .flat_map(|(actuals, _)| actuals)
+        .collect()
+}
+
+/// Kotlin Multiplatform: each `expect` declaration (or member of an
+/// `expect` class) → the `actual` declarations of the same qualified name,
+/// one per platform source set. The compiler links them by name; a call
+/// is written against the declaration and runs the platform's actual.
+pub fn kotlin_expect_actual(graph: &Graph) -> Vec<CallEdge> {
+    let resolver = ResolverId::new("dispatch:expect-actual");
+    let mut by_qn: HashMap<&str, (Vec<CallableId>, Vec<CallableId>)> = HashMap::new();
+    for c in graph.callables.values() {
+        if c.language != "kotlin" || c.synthetic {
+            continue;
+        }
+        let slot = by_qn.entry(c.qualified_name.as_str()).or_default();
+        if kotlin_platform_modifier(&c.signature_hint) == Some("actual") {
+            slot.1.push(c.id);
+        } else {
+            slot.0.push(c.id);
+        }
+    }
+    let mut keys: Vec<&str> = by_qn.keys().copied().collect();
+    keys.sort_unstable();
+    let mut edges = Vec::new();
+    for qn in keys {
+        let (decls, actuals) = &by_qn[qn];
+        if decls.is_empty() || actuals.is_empty() {
+            continue;
+        }
+        let mut decls = decls.clone();
+        decls.sort_unstable();
+        let mut actuals = actuals.clone();
+        actuals.sort_unstable();
+        for &d in &decls {
+            let (site_line, site_byte) = graph
+                .callables
+                .get(&d)
+                .map(|n| (n.start_line, n.start_byte))
+                .unwrap_or((0, 0));
+            for &a in &actuals {
+                edges.push(CallEdge {
+                    src: d,
+                    dst: a,
+                    site_line,
+                    site_byte,
+                    confidence: Confidence::Low,
+                    via: Via::Dynamic,
+                    resolver: resolver.clone(),
+                    weight: 1,
+                    uncertain: None,
+                });
+            }
+        }
+    }
+    edges
+}
+
+#[cfg(test)]
+mod expect_actual_tests {
+    use super::kotlin_platform_modifier;
+
+    #[test]
+    fn platform_modifiers_are_read_from_the_head() {
+        assert_eq!(
+            kotlin_platform_modifier("@OptIn(X::class) @Composable actual fun F(a: Int)"),
+            Some("actual")
+        );
+        assert_eq!(
+            kotlin_platform_modifier("@Composable expect fun F()"),
+            Some("expect")
+        );
+        assert_eq!(kotlin_platform_modifier("fun actual(x: Int)"), None);
+        assert_eq!(kotlin_platform_modifier("fun f(actual: Boolean)"), None);
+        assert_eq!(
+            kotlin_platform_modifier("@Suppress(\"actual\") fun f()"),
+            None
+        );
+        assert_eq!(
+            kotlin_platform_modifier("internal actual fun f()"),
+            Some("actual")
+        );
+    }
+}

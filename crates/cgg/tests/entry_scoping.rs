@@ -436,6 +436,14 @@ fn otp_callbacks_root_only_in_behaviour_modules() {
         "plain.erl",
         "-module(plain).\nhandle_call(_, _, S) -> S.\n",
     );
+    // An older module states no behaviour and starts itself instead.
+    write(
+        tmp.path(),
+        "old.erl",
+        "-module(old).\n-export([start_link/0]).\n\
+         start_link() -> gen_server:start_link({local, old}, old, [], []).\n\
+         handle_call(_, _, S) -> {reply, ok, S}.\nterminate(_, _) -> ok.\n",
+    );
     write(
         tmp.path(),
         "w.ex",
@@ -445,6 +453,8 @@ fn otp_callbacks_root_only_in_behaviour_modules() {
     let (dead, roots) = dead_code(tmp.path());
     assert!(rooted(&roots, "srv:handle_call"), "{roots:?}");
     assert!(rooted(&roots, "W::handle_cast"), "{roots:?}");
+    assert!(rooted(&roots, "old:handle_call"), "{roots:?}");
+    assert!(rooted(&roots, "old:terminate"), "{roots:?}");
     assert!(dead.contains("plain:handle_call"), "{dead:?}");
     assert!(dead.contains("Q::handle_cast"), "{dead:?}");
 }
@@ -578,4 +588,115 @@ fn active_job_is_its_own_row_beside_sidekiq() {
             .any(|(s, d)| s.contains("::sidekiq::") && d == "MailJob::perform"),
         "{edges:?}"
     );
+}
+
+// ---------------------------------------------------------------------
+// Corpus follow-ups: Unity messages, DI constructors, Kotlin
+// Multiplatform
+// ---------------------------------------------------------------------
+
+/// Unity sends its messages by name, to private methods too: the
+/// private-helper skip of base-type rows does not apply there.
+#[test]
+fn unity_private_messages_stay_roots() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "B.cs",
+        "using UnityEngine;\npublic class B : MonoBehaviour {\n\
+         \x20 private void Update() {}\n  void Awake() {}\n  private void Helper() {}\n}\n",
+    );
+    let (dead, roots) = dead_code(tmp.path());
+    assert!(rooted(&roots, "B.Update"), "{roots:?}");
+    assert!(rooted(&roots, "B.Awake"), "{roots:?}");
+    assert!(dead.contains("B.Helper"), "{dead:?}");
+}
+
+/// A host that calls every public member of a class constructs it too.
+#[test]
+fn public_member_hosts_construct_their_classes() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "G.cs",
+        "using Grpc.Core;\nnamespace D {\n\
+         public class GreeterService : Greeter.GreeterBase {\n\
+         \x20 public GreeterService(ILogger l) {}\n\
+         \x20 public override Task<R> SayHello(Q q, ServerCallContext c) { return null; }\n\
+         \x20 private void Tidy() {}\n}\n}\n",
+    );
+    let (edges, err) = entry_edges(tmp.path());
+    let t = targets(&edges);
+    assert!(t.contains("D.GreeterService.SayHello"), "{t:?}\n{err}");
+    // The constructor is no RPC: a root mark, not an entry.
+    assert!(!t.contains("D.GreeterService.GreeterService"), "{t:?}");
+    assert!(!t.contains("D.GreeterService.Tidy"), "{t:?}");
+    let (dead, roots) = dead_code(tmp.path());
+    assert!(
+        rooted(&roots, "D.GreeterService.GreeterService"),
+        "{roots:?}"
+    );
+    assert!(dead.contains("D.GreeterService.Tidy"), "{dead:?}");
+}
+
+/// Kotlin Multiplatform: a call names the `expect` declaration, and each
+/// platform's `actual` runs. The actuals are live through it, and a call
+/// with one declaration and several actuals binds the declaration.
+#[test]
+fn kotlin_actuals_live_through_their_expect_declaration() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/commonMain/kotlin/a/Core.kt",
+        "package a\nimport b.Other\n\nexpect fun core(x: Int)\n\nfun host() {\n    core(1)\n}\n",
+    );
+    for (dir, helper) in [
+        ("androidMain", "helperA"),
+        ("iosMain", "helperI"),
+        ("jvmMain", "helperJ"),
+    ] {
+        write(
+            tmp.path(),
+            &format!("src/{dir}/kotlin/a/Core.{dir}.kt"),
+            &format!(
+                "package a\n\nactual fun core(x: Int) {{\n    {helper}()\n}}\n\nfun {helper}() {{}}\n"
+            ),
+        );
+    }
+    write(
+        tmp.path(),
+        "src/jvmMain/kotlin/a/Main.kt",
+        "package a\nimport b.Other\n\nfun main() {\n    host()\n}\n",
+    );
+    let out = cgg()
+        .args(["-t", "json", "--jobs", "1"])
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.get_output().stdout).expect("json graph");
+    let qn = |id: &serde_json::Value| -> String {
+        doc["callables"][id.as_str().unwrap_or_default()]["qualified_name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let from_host: Vec<String> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| qn(&e["src"]) == "a.host")
+        .map(|e| {
+            let dst = e["dst"].as_str().unwrap_or_default();
+            doc["callables"][dst]["signature_hint"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(from_host, vec!["expect fun core(x: Int)".to_string()]);
+    let (dead, _) = dead_code(tmp.path());
+    for live in ["a.core", "a.helperA", "a.helperI", "a.helperJ", "a.host"] {
+        assert!(!dead.contains(live), "{live}: {dead:?}");
+    }
 }

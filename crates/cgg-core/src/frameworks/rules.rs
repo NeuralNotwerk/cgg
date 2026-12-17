@@ -29433,13 +29433,35 @@ pub fn methods_take_no_arguments(id: &str, language: &str) -> &'static [&'static
     }
 }
 
-/// Method rows whose names are the framework's only in a file carrying
-/// its evidence: an Erlang `handle_call` is a `gen_server` callback in a
-/// module declaring `-behaviour(gen_server)`, and any module's function
+/// Base-type rows whose host calls the named members whatever their
+/// access, by name through reflection: Unity sends `Update`, `Awake`,
+/// `OnEnable`, … to a `MonoBehaviour`'s private methods, which is how
+/// they are written.
+pub fn private_members_are_host_called(id: &str, language: &str) -> bool {
+    matches!((id, language), ("unity", "csharp"))
+}
+
+/// Method rows whose names are the framework's only in an OTP callback
+/// module: an Erlang `handle_call` is a `gen_server` callback in a module
+/// declaring `-behaviour(gen_server)` or starting itself through one
+/// (`gen_server:start_link({local, ?SERVER}, ?MODULE, [], [])`, the form
+/// older modules use without the attribute), and any module's function
 /// elsewhere.
-pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
+pub fn methods_need_behaviour_module(id: &str, language: &str) -> bool {
     matches!((id, language), ("erlang-gen-server", "erlang"))
 }
+
+/// OTP behaviour modules and the functions of theirs that start a
+/// process running the calling module's callbacks.
+pub const OTP_BEHAVIOUR_STARTERS: &[(&str, &[&str])] = &[
+    ("gen_server", &["start", "start_link", "start_monitor"]),
+    ("gen_statem", &["start", "start_link", "start_monitor"]),
+    ("gen_fsm", &["start", "start_link"]),
+    ("gen_event", &["start", "start_link", "start_monitor"]),
+    ("supervisor", &["start_link"]),
+    ("supervisor_bridge", &["start_link"]),
+    ("wx_object", &["start", "start_link"]),
+];
 
 /// A test rule whose harness collects only from files of one name
 /// convention, whatever else imports it: `go test` reads `_test.go`
