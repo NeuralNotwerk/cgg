@@ -21,6 +21,15 @@ use cgg::{RunOptions, analyze};
 
 type Edge = (String, String, String);
 
+/// `(language, files, caller, base member, unrelated member)`.
+type SelfRow = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
 fn edges(files: &[(&str, &str)]) -> BTreeSet<Edge> {
     let td = tempfile::TempDir::new().unwrap();
     for (name, body) in files {
@@ -105,7 +114,7 @@ fn python_loop_and_comprehension_targets_shadow_module_functions() {
 /// member. `self.inh()`/`this.inh()` is `Base`'s.
 #[test]
 fn self_calls_reach_the_calling_class_and_its_bases() {
-    let rows: &[(&str, &[(&str, &str)], &str, &str, &str)] = &[
+    let rows: &[SelfRow] = &[
         (
             "python",
             &[

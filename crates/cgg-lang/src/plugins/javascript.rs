@@ -2405,6 +2405,20 @@ mod tests {
     /// FINDINGS A4: what a module re-exports from another, so a call
     /// through a barrel file can be followed to the module defining it.
     /// The plain `import` record of the same statement stays.
+    /// An array or string literal types its local as the builtin.
+    #[test]
+    fn array_and_string_literals_type_their_local() {
+        let f = extract(
+            "function f() {\n  const a = [];\n  const s = 'x';\n  const o = {};\n}\n",
+        );
+        let got: Vec<(&str, &str)> = f
+            .local_types
+            .iter()
+            .map(|t| (t.var_name.as_str(), t.type_name.as_str()))
+            .collect();
+        assert_eq!(got, vec![("a", "Array"), ("s", "String")]);
+    }
+
     #[test]
     fn es_reexports_are_recorded() {
         let f = extract(

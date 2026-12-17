@@ -163,6 +163,28 @@ mod tests {
     use std::path::PathBuf;
     use tree_sitter::Parser;
 
+    /// Members declared in `declare module 'x' { … }` carry
+    /// `ts-augments:x`; others, and a `declare global` block, do not.
+    #[test]
+    fn module_augmentation_members_are_marked() {
+        let f = extract(
+            "import { Router } from 'lib';\ndeclare module 'lib' {\n  interface Router {\n    mountAll(p: string): void;\n  }\n}\ndeclare global {\n  interface Window {\n    boot(): void;\n  }\n}\nexport class Own {\n  run() {}\n}\n",
+        );
+        let marked = |n: &str| {
+            f.definitions
+                .iter()
+                .find(|d| d.simple_name == n)
+                .unwrap_or_else(|| panic!("{n} not extracted: {:?}", f.definitions))
+                .attributes
+                .iter()
+                .any(|a| a == "ts-augments:lib")
+        };
+        assert!(marked("mountAll"));
+        assert!(!marked("run"));
+        assert!(f.definitions.iter().all(|d| d.simple_name == "mountAll"
+            || !d.attributes.iter().any(|a| a.starts_with(TS_AUGMENTS_ATTR))));
+    }
+
     // WS20 gap 5: the `override` marker is recorded so dead-code can
     // cap an override of an out-of-tree base at medium.
     #[test]

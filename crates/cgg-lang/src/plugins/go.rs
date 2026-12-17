@@ -1686,14 +1686,15 @@ mod tests {
                 ("q", "jobs.Open()"),
                 ("w", "jobs.Runner"),
                 ("z", "jobs.Runner"),
-                ("v", "Thing"),
+                ("v", "NewThing()"),
             ]
         );
     }
 
     /// WS27: a value made by a bare call is typed as the call (`f()`), for
-    /// the resolver to read the calling package's function; a predeclared
-    /// function, a parameter called as a function and a `NewFoo()` are not.
+    /// the resolver to read the calling package's function (a `NewFoo()`
+    /// too: its declared result, else `Foo`); a predeclared function and a
+    /// parameter called as a function are not.
     #[test]
     fn values_made_by_a_bare_call_are_typed_as_the_call() {
         let f = extract(
@@ -1712,7 +1713,30 @@ mod tests {
             .filter(|t| !t.type_name.is_empty())
             .map(|t| (t.var_name.as_str(), t.type_name.as_str()))
             .collect();
-        assert_eq!(got, vec![("c", "getCronMap()"), ("t", "Thing")]);
+        assert_eq!(got, vec![("c", "getCronMap()"), ("t", "NewThing()")]);
+    }
+
+    /// `x := &T{}` / `y := T{}` of the calling package: a scoped type
+    /// over the declaring block; slice and map literals name no type.
+    #[test]
+    fn own_package_composite_literals_are_scoped_types() {
+        let f = extract(
+            "package main\n\n\
+             func use() {\n\
+             \tx := &T{}\n\
+             \ty := T{A: 1}\n\
+             \ts := []int{1}\n\
+             \tm := map[string]int{}\n\
+             \t_, _, _, _ = x, y, s, m\n\
+             }\n",
+        );
+        let got: Vec<(&str, &str)> = f
+            .scoped_types
+            .iter()
+            .map(|t| (t.name.as_str(), t.type_name.as_str()))
+            .collect();
+        assert_eq!(got, vec![("x", "T"), ("y", "T")]);
+        assert!(f.scoped_types.iter().all(|t| t.end_byte as usize <= 150));
     }
 
     #[test]

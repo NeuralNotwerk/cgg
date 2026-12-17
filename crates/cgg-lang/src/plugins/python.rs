@@ -1939,6 +1939,26 @@ mod tests {
     /// keyword values, an assignment's right-hand side, a subscript's
     /// object. Only typeable objects — a plain identifier or a
     /// `self.`/`cls.` path — are recorded.
+    /// A builtin container bound once in a function types its local
+    /// there; a name bound twice, a parameter and a module-level
+    /// binding do not.
+    #[test]
+    fn container_literals_bound_once_are_scoped_types() {
+        let f = extract(
+            "def h(p):\n    d = {}\n    xs = [1]\n    s = 'a'\n    e = dict(a=1)\n    p = []\n    r = {}\n    r = make()\n    for q in xs:\n        pass\n    q = []\n\nm = {}\n",
+        );
+        let mut got: Vec<(&str, &str)> = f
+            .scoped_types
+            .iter()
+            .map(|t| (t.name.as_str(), t.type_name.as_str()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![("d", "dict"), ("e", "dict"), ("s", "str"), ("xs", "list")]
+        );
+    }
+
     #[test]
     fn property_reads_captured_from_typeable_objects() {
         let src = "\
