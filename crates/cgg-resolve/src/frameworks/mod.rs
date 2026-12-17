@@ -2450,6 +2450,34 @@ fn initializer_returns_nested(
     })
 }
 
+/// The class a non-parameter local holding `r` was initialized from
+/// through a class-view adapter (`myview = MyView.as_view("v")`:
+/// `rules::CLASS_VIEW_ADAPTERS`).
+fn adapted_class_of(
+    f: &FileFacts,
+    locals: &crate::scope::FileLocals,
+    r: &cgg_core::RefRecord,
+) -> Option<String> {
+    let b = locals.binding_decl_at(&r.name, r.site_byte)?;
+    if b.param {
+        return None;
+    }
+    f.references
+        .iter()
+        .filter(|c| {
+            !c.value_ref
+                && rules::CLASS_VIEW_ADAPTERS.contains(&c.name.as_str())
+                && b.decl <= c.site_byte
+                && c.site_byte < b.start.max(b.decl + 1)
+        })
+        .find_map(|c| {
+            let class = c.receiver_hint.rsplit('.').next()?;
+            class
+                .starts_with(|ch: char| ch.is_ascii_uppercase())
+                .then(|| class.to_string())
+        })
+}
+
 /// The type a local or parameter `name` of `f` in scope at `at` was
 /// declared or built with (`x := &pkg.T{}` is `pkg.T`), when the file
 /// records one.
@@ -2537,7 +2565,11 @@ impl<'a> RegistrarIndex<'a> {
                     // Only the type the local was declared or built with
                     // can name its handler (`listener := &ipn.Listener{…}`
                     // handed to `mux.Handle` is `Listener.ServeHTTP`).
-                    match local_type_at(f, &r.name, r.site_byte) {
+                    let l =
+                        locals.get_or_insert_with(|| crate::scope::FileLocals::build(f));
+                    match local_type_at(f, &r.name, r.site_byte)
+                        .or_else(|| adapted_class_of(f, l, r))
+                    {
                         Some(ty) => {
                             held_by_locals.insert((f.file, r.site_byte), ty);
                         }
@@ -4579,7 +4611,15 @@ impl ImportHeads {
             return !head.is_empty()
                 && !head.starts_with('$')
                 && uses.get(head).is_some_and(|(module, external)| {
-                    *external && !module_relates_to_detect(module, rule)
+                    // A Rust path re-exporting the framework under another
+                    // crate (`shuttle_axum::axum::routing::get`) is the
+                    // framework's: any `::` tail of it may relate.
+                    let relates = module_relates_to_detect(module, rule)
+                        || (f.language == "rust"
+                            && module.match_indices("::").any(|(i, _)| {
+                                module_relates_to_detect(&module[i + 2..], rule)
+                            }));
+                    *external && !relates
                 });
         }
         let Some(heads) = self.by_file.get(&f.file) else {
@@ -4612,6 +4652,22 @@ fn call_qualifier<'a>(context: &'a str, verb: &str) -> &'a str {
     let head = context.strip_suffix(verb).unwrap_or(context);
     head.trim_end_matches(['.', ':', '>', '-'])
         .trim_start_matches(':')
+}
+
+/// Whether a route-less ambiguous verb is written through a receiver
+/// [`rules::routeless_receiver_tokens`] admits for `rule`.
+fn routeless_receiver_admits(rule: &FrameworkRule, context: &str, verb: &str) -> bool {
+    let tokens = rules::routeless_receiver_tokens(&rule.id, &rule.language);
+    if tokens.is_empty() {
+        return true;
+    }
+    let qualifier = call_qualifier(context, verb);
+    let last = qualifier.rsplit('.').next().unwrap_or(qualifier);
+    if last.contains(['(', ')', '<', '>']) {
+        return false;
+    }
+    let last = last.to_ascii_lowercase();
+    tokens.iter().any(|t| last.contains(t))
 }
 
 fn receiver_is_a_call_result(context: &str) -> bool {
@@ -4980,7 +5036,8 @@ fn match_registrars(
                 && !receiverless
                 && !names_receiver(rule, &r.context)
                 && !(rules::routeless_in_framework_files(&rule.id, &rule.language)
-                    && evidence.file_carries(&rule.id, &rule.language, f.file))
+                    && evidence.file_carries(&rule.id, &rule.language, f.file)
+                    && routeless_receiver_admits(rule, &r.context, verb))
             {
                 continue;
             }
@@ -5188,13 +5245,22 @@ fn match_registrars(
                 // A method value through a typed local (`wrapper.CreateAddon`,
                 // `wrapper := ServerInterfaceWrapper{…}`) is that type's
                 // method, not every same-named method by name.
-                let qualified = r
+                // Copies of the type in several packages (`api` and
+                // `api/v3` both generate `ServerInterfaceWrapper`) narrow
+                // to the one beside the caller, or the package path the
+                // type writes; a typed local that names none of them
+                // binds nothing by name.
+                let held_type = r
                     .receiver_module
                     .as_deref()
-                    .and_then(|q| {
-                        local_type_at(f, q, r.site_byte).and_then(|ty| {
-                            index.by_owner_method(Some(&ty), &r.name, f.file)
-                        })
+                    .and_then(|q| local_type_at(f, q, r.site_byte));
+                let qualified = held_type
+                    .as_deref()
+                    .and_then(|ty| {
+                        index
+                            .by_owner_method(Some(ty), &r.name, f.file)
+                            .or_else(|| index.by_owner_path_method(graph, ty, &r.name))
+                            .or_else(|| index.by_owner_beside(graph, f, ty, &r.name))
                     })
                     .or_else(|| {
                         r.receiver_module
@@ -5216,8 +5282,7 @@ fn match_registrars(
                     None
                 }
                 .or_else(|| {
-                    rails_action
-                        .is_none()
+                    (rails_action.is_none() && held_type.is_none())
                         .then(|| index.by_simple(&r.name, f.file))
                         .flatten()
                 });
@@ -6105,6 +6170,37 @@ impl NameIndex {
 
     /// The one `method` of an owner declared as `path` or under it
     /// (`ipn.Listener` is the Go type `Listener` of package `ipn`).
+    /// The `method` of the type named `ty` (last segment) declared in the
+    /// caller's own directory, when exactly one is.
+    fn by_owner_beside(
+        &self,
+        graph: &Graph,
+        f: &FileFacts,
+        ty: &str,
+        method: &str,
+    ) -> Option<CallableId> {
+        let last = ty.rsplit(['.', ':']).next().unwrap_or(ty);
+        let dir = f.path.parent()?;
+        let matches: Vec<CallableId> = self
+            .by_owner_method
+            .get(&(last.to_string(), method.to_string()))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| {
+                graph
+                    .callables
+                    .get(id)
+                    .and_then(|c| graph.files.get(&c.file))
+                    .is_some_and(|rec| rec.path.parent() == Some(dir))
+            })
+            .collect();
+        match matches.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        }
+    }
+
     fn by_owner_path_method(
         &self,
         graph: &Graph,

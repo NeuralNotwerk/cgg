@@ -393,7 +393,22 @@ fn routeless_middleware_counts_in_a_file_importing_the_router() {
         "other.js",
         "function plugin() {}\nexport function setup(store) { store.use(plugin); }\n",
     );
+    // A tRPC procedure's or an HTTP client's verb in a Hono file is
+    // not middleware.
+    write(
+        d.path(),
+        "trpc.ts",
+        "import { Hono } from 'hono';\nimport { t } from './t';\n\
+         async function guard(opts: unknown) {}\nasync function body() {}\n\
+         export const publicProcedure = t.procedure;\npublicProcedure.use(guard);\n\
+         export function send(client: any) { client.api('/me').post(body); }\n\
+         function auth(c: unknown, next: () => void) { next(); }\n\
+         const app = new Hono();\napp.use(auth);\n",
+    );
     let v = entries(d.path());
+    assert!(has(&v, "hono::auth -> auth"), "{v:#?}");
+    assert!(!has(&v, "-> guard"), "{v:#?}");
+    assert!(!has(&v, "-> body"), "{v:#?}");
     assert!(has(&v, "polka::logger -> logger"), "{v:#?}");
     assert!(has(&v, "gin::main.mw -> main.mw"), "{v:#?}");
     assert!(!has(&v, "-> plugin"), "{v:#?}");
@@ -453,12 +468,25 @@ fn a_registrar_value_a_parameter_holds_names_no_function() {
          def make_view(name):\n    def view():\n        return name\n    return view\n\n\
          def setup():\n    view = make_view('x')\n    app.add_url_rule('/v', 'v', view)\n",
     );
+    write(
+        d.path(),
+        "views.py",
+        "from flask import Flask\nfrom flask.views import MethodView\napp = Flask(__name__)\n\n\
+         class ItemView(MethodView):\n    def get(self):\n        return 'x'\n\n\
+         def register():\n    item_view = ItemView.as_view('items')\n\
+         \x20   app.add_url_rule('/items/', view_func=item_view)\n",
+    );
     let v = entries(d.path());
     assert!(!has(&v, "get(\"/h\") -> handler"), "{v:#?}");
     assert!(has(&v, "get(\"/cb\") -> cb"), "{v:#?}");
     // A local set from the call of the function a same-named nested
     // definition sits in is that definition.
     assert!(has(&v, "-> app.make_view.view"), "{v:#?}");
+    // A local holding `Cls.as_view(…)` is that view class.
+    assert!(
+        has(&v, "add_url_rule(\"/items/\") -> views.ItemView.get"),
+        "{v:#?}"
+    );
 }
 
 #[test]
@@ -523,6 +551,20 @@ fn a_typed_local_handed_to_a_router_names_its_types_handler() {
          func Mount(si Iface, base string) http.Handler {\n\tr := chi.NewRouter()\n\
          \twrapper := Wrapper{H: si}\n\tr.Post(\"/create\", wrapper.Create)\n\treturn r\n}\n",
     );
+    // The same generated types in a second package: each router names
+    // the copy beside it.
+    write(
+        d.path(),
+        "srv/v3/srv.go",
+        "package v3\n\nimport (\n\t\"net/http\"\n\t\"github.com/go-chi/chi/v5\"\n)\n\n\
+         type Iface interface {\n\tCreate(w http.ResponseWriter, r *http.Request)\n}\n\n\
+         type Unimplemented struct{}\n\n\
+         func (Unimplemented) Create(w http.ResponseWriter, r *http.Request) {}\n\n\
+         type Wrapper struct{ H Iface }\n\n\
+         func (w *Wrapper) Create(rw http.ResponseWriter, r *http.Request) { w.H.Create(rw, r) }\n\n\
+         func Mount(si Iface, base string) http.Handler {\n\tr := chi.NewRouter()\n\
+         \twrapper := Wrapper{H: si}\n\tr.Post(\"/v3/create\", wrapper.Create)\n\treturn r\n}\n",
+    );
     write(
         d.path(),
         "ipn/listener.go",
@@ -539,7 +581,12 @@ fn a_typed_local_handed_to_a_router_names_its_types_handler() {
     );
     let v = entries(d.path());
     assert!(has(&v, "post(\"/create\") -> srv.Wrapper.Create"), "{v:#?}");
-    assert!(!has(&v, "-> srv.Unimplemented.Create"), "{v:#?}");
+    assert!(
+        has(&v, "post(\"/v3/create\") -> v3.Wrapper.Create"),
+        "{v:#?}"
+    );
+    assert!(!has(&v, "Unimplemented"), "{v:#?}");
+    assert!(!has(&v, "Iface"), "{v:#?}");
     assert!(
         has(&v, "handle(\"/ipn\") -> ipn.Listener.ServeHTTP"),
         "{v:#?}"
@@ -579,4 +626,33 @@ fn a_nestjs_queue_processor_is_an_entry_routed_by_its_queue() {
     assert!(has(&v, "-> ReportProcessor.process"), "{v:#?}");
     assert!(!has(&v, "-> ReportProcessor.build"), "{v:#?}");
     assert!(!has(&v, "-> Other.process"), "{v:#?}");
+}
+
+#[test]
+fn a_chained_axum_method_router_through_a_reexporting_crate_keeps_its_routes() {
+    let d = TempDir::new().unwrap();
+    write(
+        d.path(),
+        "Cargo.toml",
+        "[package]\nname = \"snip\"\nversion = \"0.1.0\"\n[dependencies]\nshuttle-axum = \"0.1\"\n",
+    );
+    write(
+        d.path(),
+        "src/main.rs",
+        "use shuttle_axum::axum::{\n    routing::{get, post},\n    Router,\n};\n\n\
+         async fn create_snippet() {}\nasync fn list_snippets() {}\n\
+         async fn get_snippet_full() {}\nasync fn delete_snippet() {}\n\n\
+         fn main() {\n    let _r = Router::new()\n\
+         \x20       .route(\"/snippets\", post(create_snippet).get(list_snippets))\n\
+         \x20       .route(\"/snippets/{id}\", get(get_snippet_full).delete(delete_snippet));\n}\n",
+    );
+    let v = entries(d.path());
+    assert!(
+        has(&v, "get(\"/snippets\") -> snip::list_snippets"),
+        "{v:#?}"
+    );
+    assert!(
+        has(&v, "delete(\"/snippets/{id}\") -> snip::delete_snippet"),
+        "{v:#?}"
+    );
 }

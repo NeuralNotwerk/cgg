@@ -29616,6 +29616,26 @@ pub fn routeless_in_framework_files(id: &str, language: &str) -> bool {
     )
 }
 
+/// Class-based-view adapters: `MyView.as_view("v")` stands for the view
+/// class, so a local holding what one returned (`view = MyView.as_view(…)`
+/// handed to `add_url_rule`) names that class's handler methods.
+pub const CLASS_VIEW_ADAPTERS: &[&str] = &["as_view"];
+
+/// Receivers a route-less ambiguous verb of a JS/TS router admitted by
+/// [`routeless_in_framework_files`] must be written through: a plain name
+/// (never what a call returned) holding one of these tokens, ignoring
+/// case (`app.use(mw)`, `router.use(mw)`), so a tRPC `procedure.use(fn)`
+/// or an HTTP client's `client.api(p).post(body)` in the same file is
+/// not middleware. Empty: no receiver condition.
+pub fn routeless_receiver_tokens(id: &str, language: &str) -> &'static [&'static str] {
+    match (id, language) {
+        ("polka" | "hono", "javascript" | "typescript") => {
+            &["app", "router", "route", "server", "api", "hono"]
+        }
+        _ => &[],
+    }
+}
+
 /// Router and route-group types a Go router hands a setup closure
 /// (`func(r chi.Router)`, `func(r martini.Router)`, `*gin.RouterGroup`,
 /// `*echo.Group`, `fiber.Router`): a closure taking one registers routes
