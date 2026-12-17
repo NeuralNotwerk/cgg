@@ -650,6 +650,42 @@ impl CopyScope<'_> {
 /// lookup's own answer stands. Copies — one package, or none declared —
 /// narrow to the group nearest the caller (`nearest_class_copies`); a
 /// tie, or a nearest group over the fan-out cap, is ambiguous (`None`).
+/// A Rust callable and its `#[cfg]` twins: every callable of the same
+/// file and qualified name (`by_qn` keeps one of them). Bound together,
+/// as an overload set, never one picked by indexing order.
+fn rust_cfg_twins(
+    graph: &Graph,
+    cid: CallableId,
+    by_full_owner_method: &HashMap<(String, String, String), Vec<CallableId>>,
+) -> Vec<CallableId> {
+    let Some(n) = graph.callables.get(&cid) else {
+        return vec![cid];
+    };
+    if n.language != "rust" {
+        return vec![cid];
+    }
+    let Some(owner) = crate::names::full_owner_from_qn(&n.qualified_name) else {
+        return vec![cid];
+    };
+    let twins: Vec<CallableId> = by_full_owner_method
+        .get(&(n.language.clone(), owner.to_string(), n.simple_name.clone()))
+        .map(|v| {
+            v.iter()
+                .copied()
+                .filter(|c| {
+                    graph.callables.get(c).is_some_and(|m| {
+                        m.file == n.file && m.qualified_name == n.qualified_name
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if twins.len() < 2 || !twins.contains(&cid) {
+        return vec![cid];
+    }
+    twins
+}
+
 fn qn_copies_near(
     graph: &Graph,
     cid: CallableId,
@@ -10660,13 +10696,16 @@ fn try_resolve_ref(
                         .get(&(lang.to_string(), rh.to_string(), r.name.clone()))
                         .is_some_and(|v| v.len() > 1);
                 if !several {
-                    let near = qn_copies_near(
+                    let mut near = qn_copies_near(
                         graph,
                         cid,
                         multi_file_qns,
                         by_full_owner_method,
                         &copy_scope,
                     )?;
+                    if let [one] = near[..] {
+                        near = rust_cfg_twins(graph, one, by_full_owner_method);
+                    }
                     *module_certain = near.len() == 1 && written_path(near[0]);
                     return Some(near);
                 }
@@ -10696,10 +10735,12 @@ fn try_resolve_ref(
                         // caller holds the same relative path: the
                         // shortest prefix is tried first, not because it
                         // is the one `rustc` would pick.
-                        *module_certain = cert.path(&[cid])
+                        let twins = rust_cfg_twins(graph, cid, by_full_owner_method);
+                        *module_certain = twins.len() == 1
+                            && cert.path(&[cid])
                             && (i + 1..segs.len())
                                 .all(|j| found_at(j).is_none_or(|c| c == cid));
-                        return Some(vec![cid]);
+                        return Some(twins);
                     }
                 }
             }
@@ -10729,14 +10770,18 @@ fn try_resolve_ref(
                     {
                         // Copies of the imported path in several files
                         // narrow to the nearest, a tie refused.
-                        let near = qn_copies_near(
+                        let mut near = qn_copies_near(
                             graph,
                             cid,
                             multi_file_qns,
                             by_full_owner_method,
                             &copy_scope,
                         )?;
-                        *module_certain = one_import && cert.path(&near);
+                        if let [one] = near[..] {
+                            near = rust_cfg_twins(graph, one, by_full_owner_method);
+                        }
+                        *module_certain =
+                            one_import && near.len() == 1 && cert.path(&near);
                         return Some(near);
                     }
                 }
@@ -10792,8 +10837,9 @@ fn try_resolve_ref(
                     lookup_with_reexports(lang, &candidate, by_qn, reexports)
                 {
                     // `crate::`/`self::`/`super::` anchor the path.
-                    *module_certain = cert.path(&[cid]);
-                    return Some(vec![cid]);
+                    let twins = rust_cfg_twins(graph, cid, by_full_owner_method);
+                    *module_certain = twins.len() == 1 && cert.path(&[cid]);
+                    return Some(twins);
                 }
                 rh_buf = rewritten;
             }

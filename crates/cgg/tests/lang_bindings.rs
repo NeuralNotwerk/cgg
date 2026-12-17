@@ -338,3 +338,48 @@ fn python_class_field_a_subclass_reassigns_is_not_certain() {
         "{es:?}"
     );
 }
+
+/// A typed call reaches every `#[cfg]` twin of the method (one file, one
+/// qualified name), as an overload set, never the one indexed last.
+#[test]
+fn rust_typed_call_reaches_every_cfg_twin() {
+    let td = tempfile::TempDir::new().unwrap();
+    for (name, body) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"rs3\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "src/main.rs",
+            "mod output;\nuse crate::output::OutputType;\nfn run(o: Option<OutputType>, t: &OutputType) {\n    if let Some(ot) = &o {\n        ot.is_pager();\n    }\n    t.is_pager();\n}\nfn main() {}\n",
+        ),
+        (
+            "src/output.rs",
+            "pub enum OutputType { Stdout }\nimpl OutputType {\n    #[cfg(feature = \"paging\")]\n    pub(crate) fn is_pager(&self) -> bool { true }\n    #[cfg(not(feature = \"paging\"))]\n    pub(crate) fn is_pager(&self) -> bool { false }\n}\n",
+        ),
+    ] {
+        let p = td.path().join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, body).unwrap();
+    }
+    let o = analyze(&RunOptions::new(vec![td.path().to_path_buf()])).expect("analyze");
+    let g = &o.graph;
+    for line in [5, 7] {
+        let mut lines: Vec<(u32, String)> = g
+            .edges
+            .iter()
+            .filter(|e| e.site_line == line)
+            .filter_map(|e| {
+                let d = g.callables.get(&e.dst)?;
+                (d.simple_name == "is_pager")
+                    .then(|| (d.start_line, format!("{:?}", e.confidence).to_lowercase()))
+            })
+            .collect();
+        lines.sort();
+        assert_eq!(
+            lines,
+            vec![(4, "medium".to_string()), (6, "medium".to_string())],
+            "line {line}"
+        );
+    }
+}
