@@ -3929,8 +3929,9 @@ fn factories_returning_functions(
     // A returned call: the one in-tree function it binds to, if any.
     let mut delegates: HashMap<(CallableId, u32), Option<CallableId>> = HashMap::new();
     let mut pending: Vec<CallableId> = Vec::new();
+    let mut queued: HashSet<CallableId> = HashSet::new();
     for b in bound {
-        if !pending.contains(&b.target) {
+        if queued.insert(b.target) {
             pending.push(b.target);
         }
     }
@@ -3980,6 +3981,7 @@ fn factories_returning_functions(
             }
         }
         let mut next: Vec<CallableId> = Vec::new();
+        let mut next_set: HashSet<CallableId> = HashSet::new();
         for (id, calls) in &wanted {
             for (_, start, _) in calls {
                 let hits = found.get(&(*id, *start)).map(Vec::as_slice).unwrap_or(&[]);
@@ -4002,7 +4004,7 @@ fn factories_returning_functions(
                 };
                 if let Some(t) = target
                     && !read.contains_key(&t)
-                    && !next.contains(&t)
+                    && next_set.insert(t)
                 {
                     next.push(t);
                 }
@@ -4078,14 +4080,19 @@ fn factory_returns_function(
 }
 
 /// Read what each of `ids` returns into `read` (`None` for a body this
-/// cannot read), parsing each file once.
+/// cannot read), parsing each file once, the files in parallel.
+///
+/// A minified or bundled file (a line over [`MINIFIED_LINE_BYTES`]) is
+/// not read: its factories stay undecided and keep their by-name
+/// reading, as every other side channel skips such a file, and
+/// re-parsing a multi-megabyte bundle cost more than the rest of a run.
 fn read_factory_bodies(
     graph: &Graph,
     pool: &ParserPool<'_>,
     ids: &[CallableId],
     read: &mut HashMap<CallableId, Option<Vec<cgg_lang::factories::Served>>>,
 ) {
-    // The answer is a map: the order files are read in does not show.
+    type Bodies = Vec<(CallableId, Option<Vec<cgg_lang::factories::Served>>)>;
     let mut by_file: HashMap<FileId, Vec<CallableId>> = HashMap::new();
     for &id in ids {
         read.insert(id, None);
@@ -4096,48 +4103,59 @@ fn read_factory_bodies(
             by_file.entry(node.file).or_default().push(id);
         }
     }
-    for (file, ids) in by_file {
-        let Some(rec) = graph.files.get(&file) else {
-            continue;
-        };
-        let Ok(bytes) = std::fs::read(&rec.path) else {
-            continue;
-        };
-        // A rewritten source (a template, a notebook) hashes otherwise:
-        // its spans are not the file's bytes.
-        if blake3::hash(&bytes).to_hex().as_str() != rec.blake3 {
-            continue;
-        }
-        let Some(plugin) = pool.plugin(&rec.language) else {
-            continue;
-        };
-        let rewritten = plugin.parse_source(&rec.path, &bytes);
-        let Ok(parsed) = pool.parse_file(
-            plugin.id(),
-            Some(&rec.path),
-            rewritten.as_deref().unwrap_or(&bytes),
-        ) else {
-            continue;
-        };
-        if cgg_lang::exceeds_depth(&parsed.tree, MAX_TREE_DEPTH) {
-            continue;
-        }
-        for id in ids {
-            let Some(node) = graph.callables.get(&id) else {
-                continue;
+    // The answer is a map, so the order files are read in does not show;
+    // they are sorted anyway, so the work split is the same every run.
+    let mut by_file: Vec<(FileId, Vec<CallableId>)> = by_file.into_iter().collect();
+    by_file.sort_unstable_by_key(|(file, _)| *file);
+    let bodies: Vec<Bodies> = by_file
+        .par_iter()
+        .map(|(file, ids)| {
+            let Some(rec) = graph.files.get(file) else {
+                return Vec::new();
             };
-            read.insert(
-                id,
-                cgg_lang::factories::returned_functions(
-                    &node.language,
-                    parsed.tree.root_node(),
-                    &bytes,
-                    node.start_byte,
-                    node.end_byte,
-                ),
-            );
-        }
-    }
+            let Ok(bytes) = std::fs::read(&rec.path) else {
+                return Vec::new();
+            };
+            if cgg_lang::longest_line_bytes(&bytes) > MINIFIED_LINE_BYTES {
+                return Vec::new();
+            }
+            // A rewritten source (a template, a notebook) hashes otherwise:
+            // its spans are not the file's bytes.
+            if blake3::hash(&bytes).to_hex().as_str() != rec.blake3 {
+                return Vec::new();
+            }
+            let Some(plugin) = pool.plugin(&rec.language) else {
+                return Vec::new();
+            };
+            let rewritten = plugin.parse_source(&rec.path, &bytes);
+            let Ok(parsed) = pool.parse_file(
+                plugin.id(),
+                Some(&rec.path),
+                rewritten.as_deref().unwrap_or(&bytes),
+            ) else {
+                return Vec::new();
+            };
+            if cgg_lang::exceeds_depth(&parsed.tree, MAX_TREE_DEPTH) {
+                return Vec::new();
+            }
+            ids.iter()
+                .filter_map(|id| {
+                    let node = graph.callables.get(id)?;
+                    Some((
+                        *id,
+                        cgg_lang::factories::returned_functions(
+                            &node.language,
+                            parsed.tree.root_node(),
+                            &bytes,
+                            node.start_byte,
+                            node.end_byte,
+                        ),
+                    ))
+                })
+                .collect()
+        })
+        .collect();
+    read.extend(bodies.into_iter().flatten());
 }
 
 /// The one callable named `name` written inside `outer` and inside no
