@@ -537,3 +537,18 @@ fn an_inherited_self_call_declared_by_two_ancestors_is_not_certain() {
     let c = conf(&es, "b.C.n", "b.B.m");
     assert!(c.as_deref() != Some("high"), "{es:?}");
 }
+
+/// `self` in a function nested in a method is the method's: the call is
+/// judged against the enclosing class, which nothing derives from here.
+#[test]
+fn a_self_call_in_a_nested_function_is_judged_by_the_enclosing_class() {
+    let es = edges(&[(
+        "b.py",
+        "class Base:\n    pass\n\n\nclass B(Base):\n    def m(self):\n        return 1\n\n    def n(self):\n        def go():\n            return self.m()\n        return go()\n",
+    )]);
+    assert_eq!(
+        conf(&es, "b.B.n.go", "b.B.m").as_deref(),
+        Some("high"),
+        "{es:?}"
+    );
+}

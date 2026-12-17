@@ -4377,6 +4377,11 @@ fn self_call_doubts<'e>(
     if sites.is_empty() {
         return out;
     }
+    let callable_qns: std::collections::HashSet<(FileId, &str)> = graph
+        .callables
+        .values()
+        .map(|c| (c.file, c.qualified_name.as_str()))
+        .collect();
     for e in edges {
         if e.confidence != Confidence::High || !matches!(e.via, Via::Direct) {
             continue;
@@ -4391,7 +4396,18 @@ fn self_call_doubts<'e>(
             continue;
         }
         let lang = src.language.as_str();
-        let Some(own) = owner_from_qn(&src.qualified_name) else {
+        // The caller's class: for a function nested in a method (whose
+        // `self` is the method's), the class of the outermost enclosing
+        // callable.
+        let dst_owner = owner_from_qn(&dst.qualified_name);
+        let mut cur = src.qualified_name.as_str();
+        while let Some((p, _)) = crate::names::split_last_segment(cur)
+            && callable_qns.contains(&(src.file, p))
+        {
+            cur = p;
+        }
+        let own = owner_from_qn(cur);
+        let Some(own) = own else {
             continue;
         };
         // A private or static member is not dispatched: a subclass's
@@ -4408,7 +4424,7 @@ fn self_call_doubts<'e>(
             overrides_below(lang, &[own], name, by_owner_method, derived_by_base)
                 .iter()
                 .any(|c| *c != e.dst);
-        let inherited = owner_from_qn(&dst.qualified_name) != Some(own);
+        let inherited = dst_owner != Some(own);
         let ambiguous = inherited
             && !one_declaring_ancestor(lang, own, name, by_owner_method, bases_by_owner);
         if overridden || ambiguous {
