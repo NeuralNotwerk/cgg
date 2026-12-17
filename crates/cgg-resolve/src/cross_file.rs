@@ -4267,6 +4267,7 @@ pub fn resolve(
                                                     direct_imports.get(&r.name),
                                                     &r.name,
                                                     caller_qn,
+                                                    &rust_path_heads,
                                                 )
                                             },
                                         )
@@ -4315,6 +4316,7 @@ pub fn resolve(
                                             direct_imports.get(&r.name),
                                             &r.name,
                                             caller_qn,
+                                            &rust_path_heads,
                                         )
                                     }))
                                 || !r.receiver_hint.is_empty()
@@ -7313,6 +7315,7 @@ fn import_vouches(
     paths: Option<&Vec<String>>,
     name: &str,
     caller_qn: Option<&str>,
+    rust_heads: &RustPathVocab,
 ) -> bool {
     if import_names_callee(paths, name, &callee.qualified_name) {
         return true;
@@ -7333,17 +7336,20 @@ fn import_vouches(
                 if segs.last() != Some(&name) || segs.len() < 2 {
                     return false;
                 }
-                // A path the caller's own crate or the callee's crate
-                // heads (`crate::`, `self::`, `super::`, or the crate's
-                // name) names a definition of the workspace: the
-                // compiler found the name there, and the lookup found
-                // exactly one callable of it, through a `pub use` or a
-                // module path it did not follow. Only an import of
-                // another crate (`use ext::helper`) vouches for nothing.
+                // A path a crate of the workspace or a module in the
+                // caller's scope heads (`crate::`, `self::`, `super::`, a
+                // workspace crate's name, `mod m;` then `m::f`) names a
+                // definition of the workspace: the compiler found the
+                // name there, and the lookup found exactly one callable
+                // of it, through a `pub use` or a module path it did not
+                // follow. Only an import of a crate outside the tree
+                // (`use ext::helper`) vouches for nothing.
                 let head = segs[0];
                 if matches!(head, "crate" | "self" | "super")
                     || Some(head) == caller_crate
                     || head == q[0]
+                    || rust_heads.crate_roots.contains(head)
+                    || rust_module_head_path(head, caller_qn, rust_heads).is_some()
                 {
                     return true;
                 }
