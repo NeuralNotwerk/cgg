@@ -161,6 +161,69 @@ fn an_ambiguous_factory_is_not_entered() {
     assert!(factory_targets(tmp.path()).is_empty(), "{got:#?}");
 }
 
+/// A factory defined in a minified or bundled file (a line over
+/// `cgg_lang::MINIFIED_LINE_BYTES`) is not read: the factory stays
+/// undecided, as every other side channel skips such a file, and the
+/// same factory in an ordinary file is still entered.
+#[test]
+fn a_factory_in_a_minified_file_is_not_read() {
+    let long = format!("var pad = \"{}\";\n", "x".repeat(2100));
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "server.js",
+        "const express = require(\"express\");\n\
+         const { makeHandler } = require(\"./bundle.min\");\n\
+         const { makeOther } = require(\"./plain\");\n\
+         const app = express();\n\
+         app.get(\"/bundled\", makeHandler(\"db\"));\n\
+         app.get(\"/plain\", makeOther(\"db\"));\n",
+    );
+    write(
+        tmp.path(),
+        "bundle.min.js",
+        &format!(
+            "function makeHandler(db) {{\n  return (req, res) => res.send(db);\n}}\n\
+             {long}module.exports = {{ makeHandler }};\n"
+        ),
+    );
+    write(
+        tmp.path(),
+        "plain.js",
+        "function makeOther(db) {\n  return (req, res) => res.send(db);\n}\n\
+         module.exports = { makeOther };\n",
+    );
+    let got = entries(tmp.path());
+    assert_eq!(factory_targets(tmp.path()), set(&["makeOther"]), "{got:#?}");
+    assert!(!all_targets(tmp.path()).contains("makeHandler"), "{got:#?}");
+}
+
+/// The minified gate is the file's, whatever its language.
+#[test]
+fn a_python_factory_in_a_long_line_file_is_not_read() {
+    let long = format!("PAD = \"{}\"\n", "x".repeat(2100));
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "app.py",
+        "from flask import Flask\nfrom views import make_view\nfrom other import make_other\n\n\
+         app = Flask(__name__)\n\n\
+         app.add_url_rule(\"/made\", view_func=make_view(\"x\"))\n\
+         app.add_url_rule(\"/other\", view_func=make_other(\"x\"))\n",
+    );
+    write(
+        tmp.path(),
+        "views.py",
+        &format!("{long}def make_view(name):\n    return lambda: name\n"),
+    );
+    write(
+        tmp.path(),
+        "other.py",
+        "def make_other(name):\n    return lambda: name\n",
+    );
+    assert_eq!(factory_targets(tmp.path()), set(&["other.make_other"]));
+}
+
 #[test]
 fn typescript_imported_factory() {
     let tmp = TempDir::new().unwrap();
