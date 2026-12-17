@@ -739,8 +739,8 @@ impl FileHeads {
                     if imp.kind != "using" {
                         continue;
                     }
-                    let path = imp.path.trim();
-                    let path = cs_global_using(imp).unwrap_or(path);
+                    let path =
+                        cs_global_using(imp).unwrap_or(cs_namespace_path(&imp.path));
                     if let Some(root) = path.split('.').next() {
                         h.cs_using_roots.insert(root.to_string());
                     }
@@ -1144,7 +1144,14 @@ fn cs_global_using(imp: &cgg_core::ImportRecord) -> Option<&str> {
     if rest.starts_with("static ") || rest.is_empty() {
         return None;
     }
-    Some(rest)
+    Some(cs_namespace_path(rest))
+}
+
+/// A C# `using` path without the `global::` alias qualifier, which names
+/// the root namespace: `using global::A.B;` is `using A.B;`.
+fn cs_namespace_path(path: &str) -> &str {
+    let path = path.trim();
+    path.strip_prefix("global::").unwrap_or(path)
 }
 
 /// A receiver written as a name path — `requests`, `np.linalg`,

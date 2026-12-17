@@ -552,3 +552,46 @@ fn a_self_call_in_a_nested_function_is_judged_by_the_enclosing_class() {
         "{es:?}"
     );
 }
+
+/// C#: `global using global::N;` makes `N`'s types visible everywhere,
+/// exactly like `global using N;` (and `using global::N;` like
+/// `using N;`). A property typed by such a type binds its member; the
+/// `global::` alias qualifier never makes the type look external.
+#[test]
+fn a_csharp_using_through_the_global_alias_makes_a_type_visible() {
+    let model = (
+        "Data/Models/Manager.cs",
+        "namespace App.Data.Models {\n  public class Manager {\n    internal async Task InsertAsync(string[] p) { }\n  }\n}\n",
+    );
+    let view = (
+        "ViewModels/Vm.cs",
+        "namespace App.ViewModels {\n  public class Vm {\n    public Manager Model => null;\n    void Go(string[] p) {\n      Model.InsertAsync(p);\n    }\n  }\n}\n",
+    );
+    for usings in [
+        "global using global::App.Data.Models;\n",
+        "global using App.Data.Models;\n",
+    ] {
+        let es = edges(&[model, view, ("GlobalUsings.cs", usings)]);
+        assert!(
+            has(
+                &es,
+                "App.ViewModels.Vm.Go",
+                "App.Data.Models.Manager.InsertAsync"
+            ),
+            "{usings}: {es:#?}"
+        );
+    }
+    let local = (
+        "ViewModels/Vm.cs",
+        "using global::App.Data.Models;\nnamespace App.ViewModels {\n  public class Vm {\n    public Manager Model => null;\n    void Go(string[] p) {\n      Model.InsertAsync(p);\n    }\n  }\n}\n",
+    );
+    let es = edges(&[model, local]);
+    assert!(
+        has(
+            &es,
+            "App.ViewModels.Vm.Go",
+            "App.Data.Models.Manager.InsertAsync"
+        ),
+        "{es:#?}"
+    );
+}
