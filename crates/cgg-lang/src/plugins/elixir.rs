@@ -83,12 +83,26 @@ impl LanguagePlugin for ElixirPlugin {
             facts: &mut facts,
             scope: Vec::new(),
             suppress_call_at: None,
+            pending_impl: false,
+            impl_name: None,
             module_bases: Vec::new(),
         };
         w.walk(tree.root_node());
         facts
     }
 }
+
+/// Module attributes that hold types (typespecs, behaviour callback
+/// heads): every call-shaped node in them is a type, never a call.
+const ELIXIR_TYPE_ATTRIBUTES: &[&str] = &[
+    "spec",
+    "callback",
+    "macrocallback",
+    "optional_callbacks",
+    "type",
+    "typep",
+    "opaque",
+];
 
 struct ElixirWalker<'a> {
     source: &'a [u8],
@@ -107,6 +121,12 @@ struct ElixirWalker<'a> {
     /// any. A `call` node beginning exactly there is the definition's
     /// own head re-read as a call, not a call site.
     suppress_call_at: Option<usize>,
+    /// An `@impl` was written since the last definition: the next one
+    /// implements a callback of a behaviour the module adopts.
+    pending_impl: bool,
+    /// The name of the last definition `@impl` marked: its later clauses
+    /// are the same callback.
+    impl_name: Option<String>,
 }
 
 impl<'a> ElixirWalker<'a> {
@@ -258,6 +278,33 @@ impl<'a> ElixirWalker<'a> {
             }
             return;
         }
+        // A module attribute (`@doc "…"`, `@timeout 5_000`,
+        // `@spec run(t) :: t`) is a declaration: its name is not a call.
+        // Typespecs and callback heads (`@spec`, `@callback`, `@type`, …)
+        // are types throughout, so nothing in them is a call either;
+        // other attributes' values (`@timeout compute()`) are walked.
+        if node.kind() == "unary_operator"
+            && node.child(0).is_some_and(|op| self.text(op) == "@")
+            && let Some(operand) = node
+                .child_by_field_name("operand")
+                .or_else(|| node.named_child(0))
+            && operand.kind() == "call"
+        {
+            let head = operand.child(0).map(|c| self.text(c)).unwrap_or("");
+            if ELIXIR_TYPE_ATTRIBUTES.contains(&head) {
+                return;
+            }
+            if head == "impl" {
+                self.pending_impl = true;
+                return;
+            }
+            if head != "behaviour" && head != "behavior" {
+                if let Some(args) = operand.child(1) {
+                    self.walk(args);
+                }
+                return;
+            }
+        }
         if node.kind() == "call" {
             // Get the first child which should be the function name
             let func_name = node
@@ -407,6 +454,15 @@ impl<'a> ElixirWalker<'a> {
                 return;
             }
 
+            let impl_marked = if std::mem::take(&mut self.pending_impl) {
+                self.impl_name = Some(name.clone());
+                true
+            } else if self.impl_name.as_deref() == Some(name.as_str()) {
+                true
+            } else {
+                self.impl_name = None;
+                false
+            };
             let qn = self.qn(&name);
             let (sl, el) = (
                 (node.start_position().row as u32) + 1,
@@ -425,7 +481,13 @@ impl<'a> ElixirWalker<'a> {
                 end_byte: node.end_byte() as u32,
                 signature_hint: super::extract_signature(self.text(node)),
                 visibility: String::new(),
-                attributes: Vec::new(),
+                // `@impl true` / `@impl Mod`: the override marker, so the
+                // dead-code pass reads it as implementing a contract.
+                attributes: if impl_marked {
+                    vec!["override".to_string()]
+                } else {
+                    Vec::new()
+                },
                 ..Default::default()
             });
         }
@@ -539,6 +601,13 @@ impl<'a> ElixirWalker<'a> {
         // slot. Measured on plausible, accepting a string anywhere in
         // the call turned that second form into two "routes" bound to a
         // function named `url`.
+        // A call right of `|>` takes the piped value as its first
+        // argument, so its leading string is its second: `params |>
+        // Map.put("url", u)` and a test's `conn |> get("/x")` are no route
+        // declarations, which are never piped.
+        if is_piped_call(node) {
+            return;
+        }
         let Some(args) = super::registrar::arguments_of(node) else {
             return;
         };
@@ -600,6 +669,9 @@ impl<'a> ElixirWalker<'a> {
                     route,
                 );
             }
+            // `live "/x", DashLive, :edit`: the atom is the LiveView's
+            // `live_action` assign, which names no function.
+            "atom" if super::registrar::last_segment(context) == "live" => {}
             // `:home` — the action on the module named just before it.
             "atom" => {
                 let action = self.text(arg).trim_start_matches(':').to_string();
@@ -671,10 +743,33 @@ impl<'a> ElixirWalker<'a> {
                     route,
                 );
             }
-            // Containers the target hides in: `to: MyApp.Router`,
-            // `&Mod.fun/2`, a list of plugs.
-            "keywords" | "pair" | "unary_operator" | "binary_operator" | "list"
-            | "tuple" => {
+            // Route options: only `to:` names a handler (`forward "/api",
+            // to: MyApp.Router`); `as: :site`, `private:`, `assigns:`,
+            // `metadata:` and the rest are data, whose atoms name no
+            // function.
+            "keywords" => {
+                let mut c = arg.walk();
+                let pairs: Vec<Node> = arg.named_children(&mut c).collect();
+                for pair in pairs {
+                    let key = pair
+                        .child_by_field_name("key")
+                        .or_else(|| pair.named_child(0))
+                        .map(|k| self.text(k).trim().trim_end_matches(':').trim())
+                        .unwrap_or("");
+                    if key != "to" {
+                        continue;
+                    }
+                    if let Some(value) = pair
+                        .child_by_field_name("value")
+                        .or_else(|| pair.named_child(1))
+                    {
+                        self.registrar_arg(value, context, route, owner, depth + 1);
+                    }
+                }
+            }
+            // Containers the target hides in: `&Mod.fun/2`, a list of
+            // plugs.
+            "pair" | "unary_operator" | "binary_operator" | "list" | "tuple" => {
                 let mut c = arg.walk();
                 let children: Vec<Node> = arg.named_children(&mut c).collect();
                 for child in children {
@@ -861,6 +956,17 @@ fn call_arity(call: Node) -> u32 {
     n + u32::from(piped)
 }
 
+/// A call written right of `|>`, which receives the piped value as its
+/// first argument.
+fn is_piped_call(call: Node) -> bool {
+    call.parent().is_some_and(|p| {
+        p.kind() == "binary_operator"
+            && p.child_by_field_name("operator")
+                .is_some_and(|o| o.kind() == "|>")
+            && p.child_by_field_name("right").map(|r| r.id()) == Some(call.id())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -880,6 +986,35 @@ mod tests {
             &tree,
             src.as_bytes(),
         )
+    }
+
+    /// Typespecs and callback heads are types, not calls, and a module
+    /// attribute's name is never a call; its value still is. `@impl`
+    /// marks the callback clauses that follow it.
+    #[test]
+    fn module_attributes_are_declarations_not_calls() {
+        let src = "defmodule A do\n  @callback run(term) :: :ok\n  \
+                   @spec change(t) :: t\n  @type t :: String.t()\n  \
+                   @doc \"x\"\n  @timeout compute()\n  \
+                   @impl true\n  def init(a), do: a\n  def init(b, c), do: b\n  \
+                   def other(x), do: x\nend\n";
+        let f = extract(src);
+        let names: Vec<&str> = f.references.iter().map(|r| r.name.as_str()).collect();
+        for absent in ["run", "change", "t", "doc", "timeout", "impl"] {
+            assert!(!names.contains(&absent), "`{absent}` recorded: {names:?}");
+        }
+        assert!(names.contains(&"compute"), "{names:?}");
+        let marked: Vec<(&str, bool)> = f
+            .definitions
+            .iter()
+            .map(|d| {
+                (
+                    d.simple_name.as_str(),
+                    d.attributes.iter().any(|a| a == "override"),
+                )
+            })
+            .collect();
+        assert_eq!(marked, [("init", true), ("init", true), ("other", false)]);
     }
 
     #[test]
@@ -1130,6 +1265,38 @@ mod tests {
             reg.contains(&("home", "get", "/")),
             "action not captured: {reg:?}"
         );
+    }
+
+    /// A LiveView's action atom and a route's options name no function,
+    /// and a piped call is no route declaration; `to:` still names one.
+    #[test]
+    fn live_actions_route_options_and_piped_verbs_name_no_handler() {
+        let src = "defmodule MyAppWeb.Router do\n  use Phoenix.Router\n  \
+                   scope \"/\", MyAppWeb do\n    \
+                   live \"/sites\", Sites, :index, as: :site\n    \
+                   get \"/x\", PageController, :home, as: :page, private: %{a: :b}\n    \
+                   forward \"/api\", to: Api.Router\n  end\n  \
+                   def f(params, u), do: params |> Map.put(\"url\", u)\nend\n";
+        let f = extract(src);
+        let reg: Vec<(&str, &str)> = f
+            .references
+            .iter()
+            .filter(|r| {
+                r.receiver_hint == cgg_core::VALUE_REF_HINT
+                    || r.receiver_hint == cgg_core::STRING_REF_HINT
+            })
+            .map(|r| (r.name.as_str(), r.context.as_str()))
+            .collect();
+        for absent in ["index", "Sites::index", "site", "page", "b", "u"] {
+            assert!(
+                !reg.iter().any(|(n, _)| *n == absent),
+                "`{absent}`: {reg:?}"
+            );
+        }
+        assert!(reg.contains(&("Sites", "live")), "{reg:?}");
+        assert!(reg.contains(&("PageController::home", "get")), "{reg:?}");
+        assert!(reg.contains(&("Router", "forward")), "{reg:?}");
+        assert!(!reg.iter().any(|(_, c)| c.ends_with("put")), "{reg:?}");
     }
 
     #[test]
