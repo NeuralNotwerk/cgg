@@ -53,6 +53,12 @@ pub const CLOJURE_LETFN_ATTR: &str = "letfn";
 /// bare name, not a member of the class.
 pub const FRIEND_ATTR: &str = "friend";
 
+/// Attribute prefix on a Rust trait method whose trait generates client
+/// types (`#[zbus::proxy] trait Notifications` makes
+/// `NotificationsProxy`): `generated-owner:NotificationsProxy`. The
+/// resolver indexes the method under each such owner too.
+pub const GENERATED_OWNER_ATTR: &str = "generated-owner:";
+
 /// Attribute on the synthetic module-scope definition injected by
 /// [`FileFacts::inject_module_scope_def`] (`--module-scope-calls`): the
 /// caller of last resort for references outside every real definition.

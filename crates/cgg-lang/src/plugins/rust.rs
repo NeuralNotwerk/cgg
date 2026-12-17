@@ -117,6 +117,7 @@ impl LanguagePlugin for RustPlugin {
             parser: None,
             cfg_test: 0,
             impl_generics: Vec::new(),
+            trait_owners: Vec::new(),
         };
         walker.walk(tree.root_node());
         // Post-pass: emit synthetic LocalTypes of the form
@@ -1185,6 +1186,9 @@ struct Walker<'a> {
     /// enclosing `impl`, innermost last, parallel to `bases`
     /// ([`cgg_core::DefRecord::impl_generics`]).
     impl_generics: Vec<String>,
+    /// The client types each enclosing trait's attribute generates
+    /// (`#[zbus::proxy]`: `{Trait}Proxy`), innermost last.
+    trait_owners: Vec<Vec<String>>,
 }
 
 impl<'a> Walker<'a> {
@@ -1316,6 +1320,20 @@ impl<'a> Walker<'a> {
                     .map(|n| self.text(n).to_string())
                     .unwrap_or_default();
                 let pushed = !name.is_empty();
+                let owners: Vec<String> = if pushed {
+                    let mentions = |c: &str| {
+                        std::str::from_utf8(self.source).is_ok_and(|t| t.contains(c))
+                    };
+                    collect_attributes(node, self.source)
+                        .iter()
+                        .flat_map(|a| {
+                            cgg_core::rust_types::proxy_owner_names(&name, a, &mentions)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                self.trait_owners.push(owners);
                 if pushed {
                     self.scope.push(ScopeSegment::Trait(name));
                     if !self.expanding {
@@ -1331,6 +1349,7 @@ impl<'a> Walker<'a> {
                 if pushed {
                     self.scope.pop();
                 }
+                self.trait_owners.pop();
                 return;
             }
 
@@ -1624,6 +1643,15 @@ impl<'a> Walker<'a> {
         let mut attributes = attributes;
         if self.text(node).contains("extern \"C\"") {
             attributes.push("extern:C".to_string());
+        }
+        if matches!(self.scope.last(), Some(ScopeSegment::Trait(_)))
+            && let Some(owners) = self.trait_owners.last()
+        {
+            attributes.extend(
+                owners
+                    .iter()
+                    .map(|o| format!("{}{o}", cgg_core::GENERATED_OWNER_ATTR)),
+            );
         }
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
@@ -3105,6 +3133,7 @@ impl<'a> Walker<'a> {
                 parser: None,
                 cfg_test: self.cfg_test,
                 impl_generics: self.impl_generics.clone(),
+                trait_owners: self.trait_owners.clone(),
             };
             w.walk(tree.root_node());
             std::mem::swap(&mut sub_fields, &mut w.struct_fields);

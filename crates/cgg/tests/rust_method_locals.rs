@@ -226,3 +226,47 @@ impl std::io::Write for Writer {
         .collect();
     assert!(dsts.iter().all(|d| d.starts_with("a::")), "{dsts:?}");
 }
+
+/// `#[zbus::proxy] trait T` generates `TProxy` / `TProxyBlocking` (or
+/// the names its arguments give); a call through one reaches the trait's
+/// declaration. A `#[proxy]` in a file that never names zbus is not it.
+#[test]
+fn proxy_traits_own_their_generated_types() {
+    let e = edges(
+        r#"
+use zbus::proxy;
+#[proxy(default_service = "org.x.N")]
+trait Notifications {
+    fn notify(&self, app: &str) -> zbus::Result<u32>;
+}
+#[zbus::proxy(interface = "org.x.Y", blocking_name = "YSync", gen_async = false)]
+trait Y {
+    fn ping(&self) -> zbus::Result<()>;
+}
+fn typed(p: &NotificationsProxyBlocking<'_>) { p.notify("x").unwrap(); }
+fn renamed(p: &YSync) { p.ping().unwrap(); }
+fn not_generated(p: &YProxy) { p.ping().unwrap(); }
+"#,
+    );
+    let to = |src: &str| -> Vec<(String, String)> {
+        e.iter()
+            .filter(|(s, _, _)| s.ends_with(src))
+            .map(|(_, d, c)| (d.clone(), c.clone()))
+            .collect()
+    };
+    assert_eq!(
+        to("::typed"),
+        vec![("crate::Notifications::notify".to_string(), "high".to_string())]
+    );
+    assert_eq!(to("::renamed"), vec![("crate::Y::ping".to_string(), "high".to_string())]);
+    assert!(to("::not_generated").iter().all(|(_, c)| c != "high"), "{e:#?}");
+
+    let e = edges(
+        r#"
+#[proxy]
+trait Other { fn go(&self); }
+fn f(p: &OtherProxy) { p.go(); }
+"#,
+    );
+    assert!(e.iter().all(|(_, _, c)| c != "high"), "{e:#?}");
+}

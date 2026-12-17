@@ -1411,6 +1411,21 @@ pub fn resolve(
                 .or_default()
                 .push(c.id);
         }
+        // A method of a trait that generates client types (`#[zbus::proxy]
+        // trait Notifications` makes `NotificationsProxy`) is that type's
+        // method to every caller.
+        if c.language == "rust" {
+            for owner in c
+                .attributes
+                .iter()
+                .filter_map(|a| a.strip_prefix(cgg_core::GENERATED_OWNER_ATTR))
+            {
+                by_owner_method
+                    .entry((c.language.clone(), owner.to_string(), c.simple_name.clone()))
+                    .or_default()
+                    .push(c.id);
+            }
+        }
         if let Some(owner) = crate::names::full_owner_from_qn(&c.qualified_name) {
             by_full_owner_method
                 .entry((c.language.clone(), owner.to_string(), c.simple_name.clone()))
