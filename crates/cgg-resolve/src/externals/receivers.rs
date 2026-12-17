@@ -628,7 +628,21 @@ impl Follow<'_, '_> {
         }
         // The import's own declaration (`const m = require("m")`, Lua's
         // `local m = require("m")`) binds the name to the import.
-        let records = rv.by_target.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        // A binding of the name elsewhere in the file shadows it here too
+        // (conservatively), but never the binding whose own initializer is
+        // being read (`let interval = interval(d)`: the import), nor one in
+        // a definition that does not enclose `at`.
+        let levels = rv.levels(at);
+        let records: Vec<&ReceiverBinding> = rv
+            .by_target
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+            .iter()
+            .copied()
+            .filter(|b| !(b.byte <= at && at < b.end_byte))
+            .filter(|b| rv.innermost_def(b.byte).is_none_or(|d| levels.contains(&d)))
+            .collect();
         if !records.is_empty() {
             return !records.iter().all(|b| is_import_call(&b.value));
         }

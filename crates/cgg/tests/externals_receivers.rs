@@ -650,3 +650,35 @@ fn a_self_reassigned_receiver_keeps_its_library() {
     // `q = make()` is another write: `q.limit` names no library.
     assert!(unattributed(&doc).iter().any(|u| u == "limit"), "{got:?}");
 }
+
+#[test]
+fn a_local_named_like_the_import_it_calls_holds_the_libraries_value() {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in [
+        // Python is absent: a name assigned in a function is local to all
+        // of it, so `client = client(3)` there reads an unbound local.
+        (
+            "r/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "r/src/lib.rs",
+            "use fancyrt::time::interval;\n\npub fn f() {\n    let mut interval = interval(10);\n    interval.tick();\n}\n",
+        ),
+        (
+            "d.go",
+            "package main\n\nimport \"github.com/fancy/sql\"\n\nfunc other() {\n\tsql := 3\n\t_ = sql\n}\n\nfunc list() {\n\tq := sql.Select(1)\n\tq.OrderBy(3)\n}\n",
+        ),
+    ] {
+        write(tmp.path(), name, body);
+    }
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    for symbol in ["time::interval(…)::tick", "Select(…).OrderBy"] {
+        assert!(
+            got.iter()
+                .any(|(s, e, _)| s == symbol && e == "call-result-receiver"),
+            "missing {symbol} in {got:?}"
+        );
+    }
+}
