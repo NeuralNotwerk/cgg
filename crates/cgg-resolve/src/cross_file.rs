@@ -4281,8 +4281,8 @@ pub fn resolve(
                         *a != *b
                             && *a != *src
                             && targets.get(a).is_some_and(|ts| ts.contains(b))
-                            // A wrapper holding the delegatee's type as a
-                            // field (`struct Store { inner: Core }`,
+                            // Rust: a wrapper holding the delegatee's type as
+                            // a field (`struct Store { inner: Core }`,
                             // `Store::start` calling `self.inner.start()`)
                             // forwards; a receiver may hold either type,
                             // so the delegatee keeps its edge.
@@ -7668,11 +7668,12 @@ fn narrow_owner_paths(
         .collect()
 }
 
-/// The field types of each class, by language and bare owner name, for
-/// the facade/delegatee narrowing: from [`FileFacts::field_types`], the
-/// member-field local types plugins record for each method (`self.x`,
-/// `this.x`, `$this->x`, read with the method's owner), and Go embedded
-/// fields (class records' bases).
+/// The field types of each Rust struct, by bare owner name, for the
+/// facade/delegatee narrowing: from [`FileFacts::field_types`] and the
+/// `self.<field>` local types the plugin records for each method (read
+/// with the method's owner). Rust only: in the other receiver-method
+/// languages the exemption added as many wrong candidates as right ones
+/// (a test gesture holding a pointer), so they keep the narrowing.
 struct MemberFieldTypes {
     by_owner: HashMap<(String, String), std::collections::HashSet<String>>,
 }
@@ -7700,24 +7701,14 @@ impl MemberFieldTypes {
             }
         };
         for f in facts {
-            if !RECEIVER_METHOD_LANGS.contains(&f.language.as_str()) {
+            if f.language != "rust" {
                 continue;
             }
             for ft in &f.field_types {
                 add(&f.language, &ft.owner, &ft.type_name);
             }
-            if f.language == "go" {
-                for c in &f.classes {
-                    for b in &c.base_types {
-                        add(&f.language, &c.class_qn, b);
-                    }
-                }
-            }
             for lt in &f.local_types {
-                let Some(field) = ["self.", "this.", "$this->"]
-                    .iter()
-                    .find_map(|p| lt.var_name.strip_prefix(p))
-                else {
+                let Some(field) = lt.var_name.strip_prefix("self.") else {
                     continue;
                 };
                 if field.contains(['.', '#', '>'])

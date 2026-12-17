@@ -1,8 +1,10 @@
-//! The facade/delegatee narrowing keeps a delegatee whose type the
-//! facade's class holds as a field: `Store::start` forwarding to
+//! Rust: the facade/delegatee narrowing keeps a delegatee whose type the
+//! facade's struct holds as a field: `Store::start` forwarding to
 //! `self.inner.start()` is a newtype wrapper, and a receiver cgg cannot
 //! type may hold either. A facade that only constructs the delegatee
-//! locally still takes the delegatee's edge off.
+//! locally still takes the delegatee's edge off, and so does every
+//! other language's facade, field or not (deferred: there the exemption
+//! added as many wrong candidates as right ones).
 
 use assert_cmd::Command;
 use std::fs;
@@ -72,7 +74,7 @@ pub fn check(h: Holder) { let x = h.get(); x.go(); }
 }
 
 #[test]
-fn typescript_field_wrapper_keeps_the_delegatee() {
+fn typescript_field_wrapper_still_drops_the_delegatee() {
     let got = callees(
         "m.ts",
         r#"
@@ -85,5 +87,5 @@ function check2(store: any) { store.start(); }
 "#,
         "check2",
     );
-    assert_eq!(got, vec!["Core2.start", "Store2.start"]);
+    assert_eq!(got, vec!["Store2.start"]);
 }
