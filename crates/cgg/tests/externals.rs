@@ -1638,3 +1638,35 @@ fn csharp_top_level_local_function_is_a_handoff() {
         assert_eq!(handed, vec!["OnTick".to_string()], "{name}: {doc}");
     }
 }
+
+/// PHP: a namespaced callable string at a callback position hands over
+/// the function it names only in its own namespace (`'App\f'` in
+/// `namespace App;`), never a same-named function of another
+/// (`'Other\f'`); `'Util::fmt'` names the method through its class.
+#[test]
+fn php_namespaced_callable_strings_are_handoffs() {
+    let handed = |body: &str| -> Vec<(String, u64)> {
+        let tmp = TempDir::new().unwrap();
+        write(tmp.path(), "a.php", body);
+        let doc = report(tmp.path());
+        doc["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|l| l["handoffs"].as_array().cloned().unwrap_or_default())
+            .filter_map(|h| {
+                Some((
+                    h["qualified_name"].as_str()?.to_string(),
+                    h["line"].as_u64()?,
+                ))
+            })
+            .collect()
+    };
+    let head = "<?php\nnamespace App;\n\nclass Util {\n    public static function fmt($x) { return $x; }\n}\n\nfunction helper($x) { return $x; }\n\n";
+    let got = handed(&format!(
+        "{head}function run($xs) {{\n    array_map('App\\helper', $xs);\n    usort($xs, 'Util::fmt');\n    array_map('Other\\helper', $xs);\n}}\n"
+    ));
+    assert!(got.contains(&("helper".to_string(), 11)), "{got:?}");
+    assert!(got.contains(&("Util::fmt".to_string(), 12)), "{got:?}");
+    assert!(!got.iter().any(|(_, l)| *l == 13), "{got:?}");
+}

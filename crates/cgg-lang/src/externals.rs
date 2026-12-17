@@ -1349,7 +1349,26 @@ fn passed_name<'s>(a: Node, src: &'s [u8], language: &str) -> Option<Passed<'s>>
             })
         }
         // PHP `'f'`: a function named by a string.
-        "string" | "encapsed_string" if language == "php" => php_string(a, src).map(bare),
+        // A namespaced `'App\f'` names `f`, and `'App\C::m'` `m` through
+        // `App\C`, as the plugin's own value reference reads them.
+        "string" | "encapsed_string" if language == "php" => {
+            let t = php_string(a, src)?;
+            match t.rsplit_once("::") {
+                Some((class, m)) => {
+                    let class = class.trim_start_matches('\\');
+                    (!class.is_empty() && !m.is_empty()).then(|| path(class, m, true))
+                }
+                // `'App\f'` only in the namespace it names: anywhere else
+                // the bare reading would be another namespace's `f`.
+                None => match t.trim_start_matches('\\').rsplit_once('\\') {
+                    Some((ns, name)) => (!name.is_empty()
+                        && php_file_namespace(a, src)
+                            .is_some_and(|f| f.eq_ignore_ascii_case(ns)))
+                    .then(|| bare(name)),
+                    None => (!t.is_empty()).then(|| bare(t)),
+                },
+            }
+        }
         // PHP `[$this, 'm']`, `[self::class, 'm']`, `[static::class, 'm']`,
         // `[X::class, 'm']`.
         "array_creation_expression" if language == "php" => {
@@ -1443,6 +1462,31 @@ fn qualified<'s>(q: Node, src: &'s [u8]) -> Option<Passed<'s>> {
 }
 
 /// The text of a PHP string literal with no interpolation.
+/// The namespace a PHP file's `namespace X;` (or the `namespace X { … }`
+/// holding `n`) declares.
+fn php_file_namespace<'s>(n: Node, src: &'s [u8]) -> Option<&'s str> {
+    let mut root = n;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    let mut c = root.walk();
+    let mut found = None;
+    for d in root.named_children(&mut c) {
+        if d.kind() != "namespace_definition" || d.start_byte() > n.start_byte() {
+            continue;
+        }
+        // A braced namespace counts only around `n`.
+        if d.child_by_field_name("body").is_some() && d.end_byte() < n.end_byte() {
+            continue;
+        }
+        found = d
+            .child_by_field_name("name")
+            .and_then(|x| std::str::from_utf8(&src[x.byte_range()]).ok())
+            .map(|x| x.trim_start_matches('\\'));
+    }
+    found
+}
+
 fn php_string<'s>(n: Node, src: &'s [u8]) -> Option<&'s str> {
     if !matches!(n.kind(), "string" | "encapsed_string") {
         return None;
