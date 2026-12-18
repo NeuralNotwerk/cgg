@@ -44,9 +44,8 @@ fn is_ident(c: char) -> bool {
 /// character (so `MyDllImport` is not `DllImport`).
 fn word_hits<'a>(text: &'a str, pat: &'a str) -> impl Iterator<Item = usize> + 'a {
     text.match_indices(pat).map(|(i, _)| i).filter(move |&i| {
-        let lead_ok = !pat.starts_with(is_ident)
-            || text[..i].chars().next_back().is_none_or(|c| !is_ident(c));
-        lead_ok
+        !pat.starts_with(is_ident)
+            || text[..i].chars().next_back().is_none_or(|c| !is_ident(c))
     })
 }
 
