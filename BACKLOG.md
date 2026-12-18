@@ -465,6 +465,39 @@ many known vulnerabilities each one hides from the tracer.
   `x.Run()` over two `Run` methods is `candidates-in-other-files`, and a
   handler factory reached that way stays undecided.
 
+### Requests from a library caller (2026-12-18, against 0.19.2; minor release)
+
+- **User `[[framework]]` rules lack the built-in false-positive guards.**
+  A `cgg-deadcode.toml` rule with a generic verb, e.g.
+  `{detect = ["kafkajs"], kind = "queue", registrars = ["on"]}`, makes
+  every `.on(…)` in an importing file an entry: HTTPS responses'
+  `on("data")`, child processes' `on("close")`, `process.on("exit")`
+  (~121 entries on louislam/uptime-kuma, nearly all wrong). Built-in rules
+  are protected by `rules::foreign_routes`, `rules::foreign_receivers`,
+  `rules::HOST_EVENT_RECEIVERS` and `ImportHeads::foreign`, but those are
+  keyed by built-in rule id, so a user rule never gets them. Apply them to
+  user rules (a receiver bound to an outside import no `detect` prefix
+  relates to is not the rule's; host objects' events are not served), and
+  add an optional first-argument string filter
+  (`registrar_args`: `on("message")` yes, `on("error")` no). Do not gate on
+  the `--externals` pass: it is opt-in and runs after the graph, and must
+  never change it. Every language with registrar capture.
+- **cgg-taint-trace: selectors constrained by a literal argument.**
+  `^os\.getenv$@return` selects every `getenv`, so `getenv("QUERY_STRING")`
+  (CGI request data, RFC 3875 §4.1) and `getenv("HOME")` cannot be told
+  apart; `os.environ.get("X")` and JS `process.env.X` (a member read,
+  outside the Python-only `global:` form) neither. The subscript form
+  `global:^os\.environ\["QUERY_STRING"\]$` already works. Proposed:
+  `…@return?#0=^(QUERY_STRING|HTTP_.*)$`, a regex over positional or
+  keyword argument N when it is a string literal, no match otherwise.
+  Repro: two Python functions, `open(os.getenv("QUERY_STRING"))` and
+  `open(os.getenv("HOME"))`; only the first is a flow. Python and JS/TS.
+- **cgg-taint-trace: a machine-readable list of the languages it
+  supports**, so a caller need not guess which files a trace covered.
+- **cgg-taint-trace: a typed step kind on each hop** (`cgg.taint.v1`,
+  additive), so a consumer finds the sink step without reading its English
+  text.
+
 ### Rust: left after the 0.19.0 crate-scope work
 
 - **Analogues in other languages.** Crate scope: Go multi-module
