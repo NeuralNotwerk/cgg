@@ -187,6 +187,16 @@ example `sites` (`path`, `line`, `byte`) naming where. Both lists are
 omitted when empty, and the text report says `callable: unknown` when the
 cap fired outside any callable.
 
+The report is deterministic: the same graph, sources and selectors give a
+byte-identical report on every run, whatever worker count built the graph
+(`tests/determinism.rs`). Where several graph callables settle on one
+function body (a bodiless interface method declared inside a function, a
+Python function holding a nested function of its own name), the callable
+whose own span fits the body best, then the first in graph order, stands
+for it; before 0.19.4 a hash map's iteration order chose, so
+`stats.sliced_callables`, `stats.iterations` and, through the slice,
+findings could vary between runs.
+
 Each trace step carries `operation`, in words, and `kind`, read off the
 engine's own operation (`cgg_taint_trace::STEP_KINDS`):
 

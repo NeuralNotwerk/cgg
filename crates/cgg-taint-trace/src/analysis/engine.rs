@@ -3006,7 +3006,7 @@ fn build_module(
     let name = functions
         .values()
         .filter_map(|id| graph.callables.get(id))
-        .min_by_key(|callable| callable.start_byte)
+        .min_by_key(|callable| (callable.start_byte, callable.id))
         .and_then(|callable| {
             callable
                 .qualified_name
@@ -3328,10 +3328,9 @@ impl<'a> Engine<'a> {
         edges: &'a HashMap<CallableId, Vec<EdgeEntry>>,
         rules: &'a RuleSet,
     ) -> Self {
-        let by_start: HashMap<(FileId, usize), CallableId> = functions
-            .values()
-            .map(|function| ((function.file, function.start), function.id))
-            .collect();
+        let by_start = super::span_owners(graph, functions, |function| {
+            (function.file, function.start)
+        });
         let modules = files
             .iter()
             .map(|(id, file)| (*id, build_module(graph, *id, file, &by_start)))
