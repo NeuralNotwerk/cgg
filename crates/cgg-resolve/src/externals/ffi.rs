@@ -345,14 +345,27 @@ pub(super) fn jni_library(f: &FileFacts) -> String {
 }
 
 /// A JVM method implemented natively: Java `native`, Scala `@native`,
-/// Kotlin `external` (which the Kotlin plugin keeps in the signature).
-pub(super) fn is_jvm_native(lang: &str, attributes: &[String], signature: &str) -> bool {
+/// Kotlin `external fun` (which the Kotlin plugin keeps in the
+/// signature). Kotlin/JS and Kotlin/Wasm write `external` too, for
+/// JavaScript declarations, so a Kotlin one counts only in a file that
+/// loads a native library itself (`jni` is the file's [`jni_library`]).
+pub(super) fn is_jvm_native(
+    lang: &str,
+    attributes: &[String],
+    signature: &str,
+    jni: &str,
+) -> bool {
+    if lang == "kotlin" {
+        let words: Vec<&str> = signature
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let Some(fun) = words.iter().position(|w| *w == "fun") else {
+            return false;
+        };
+        return jni != "<jni>" && words[..fun].contains(&"external");
+    }
     attributes
         .iter()
         .any(|a| a == "native" || a == "external" || a == "@native")
-        || (lang == "kotlin"
-            && signature
-                .split(|c: char| !c.is_alphanumeric())
-                .take_while(|w| *w != "fun")
-                .any(|w| w == "external"))
 }

@@ -2756,7 +2756,7 @@ pub fn inventory(
         if matches!(lang.as_str(), "java" | "kotlin" | "scala" | "groovy") {
             let jni = ffi::jni_library(f);
             for d in &f.definitions {
-                if ffi::is_jvm_native(&lang, &d.attributes, &d.signature_hint) {
+                if ffi::is_jvm_native(&lang, &d.attributes, &d.signature_hint, &jni) {
                     let caller = enclosing(file_spans, d.start_byte);
                     let a = Attributed {
                         kind: ExternalKind::Native,

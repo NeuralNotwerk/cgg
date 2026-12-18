@@ -184,6 +184,17 @@ fn const_string(text: &str, name: &str) -> Option<String> {
 
 /// A library argument: a literal, or a name the file binds to one.
 fn library_arg(text: &str, arg: &str) -> Option<String> {
+    // C# `nameof(Kernel32)` is the string `"Kernel32"`.
+    if let Some(n) = arg
+        .trim()
+        .strip_prefix("nameof(")
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        let n = n.rsplit('.').next().unwrap_or(n).trim();
+        if !n.is_empty() && n.chars().all(is_ident) {
+            return Some(n.to_string());
+        }
+    }
     str_lit(arg)
         .or_else(|| const_string(text, arg))
         .filter(|s| !s.trim().is_empty())
@@ -970,6 +981,10 @@ fn ocaml(o: &mut Out) {
         else {
             continue;
         };
+        // `"%compare"`: a compiler primitive, not a C stub.
+        if sym.starts_with('%') {
+            continue;
+        }
         o.push(i, "<c-stubs>", sym, name, "external");
     }
 }
@@ -1018,7 +1033,12 @@ fn zig(o: &mut Out) {
         let Some(f) = rest.trim_start().strip_prefix("fn ") else {
             continue;
         };
-        let Some(name) = name_before_paren(f) else {
+        // `fn @"fstat$INODE64"(…)`: a quoted identifier.
+        let quoted_name = f
+            .trim_start()
+            .strip_prefix("@\"")
+            .and_then(|r| r.split('"').next());
+        let Some(name) = quoted_name.or_else(|| name_before_paren(f)) else {
             continue;
         };
         let at = if before == "pub" {
@@ -1036,6 +1056,7 @@ fn zig(o: &mut Out) {
 fn fortran(o: &mut Out) {
     let text = o.text;
     let mut in_interface = false;
+    let mut last_proc = String::new();
     let mut at = 0usize;
     for raw in text.split_inclusive('\n') {
         let line_at = at;
@@ -1057,15 +1078,27 @@ fn fortran(o: &mut Out) {
         if !in_interface {
             continue;
         }
-        let Some(b) = l.find("bind(c") else { continue };
         let kw = l
             .split(['(', ' '])
             .position(|w| w == "function" || w == "subroutine");
-        let Some(kw) = kw else { continue };
-        let name = l.split(['(', ' ']).nth(kw + 1).unwrap_or("").trim();
+        if let Some(kw) = kw {
+            last_proc = l
+                .split(['(', ' '])
+                .nth(kw + 1)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+        } else if l.starts_with("end") {
+            last_proc.clear();
+        }
+        let Some(b) = l.find("bind(c") else { continue };
+        // `bind(c)` may sit on a continuation line of the header (or in
+        // one `#if` branch of it): the procedure is the last header.
+        let name = last_proc.clone();
         if name.is_empty() {
             continue;
         }
+        let name = name.as_str();
         let orig = raw.split('!').next().unwrap_or("");
         let lower_b = orig.to_ascii_lowercase().find("bind(c").unwrap_or(b);
         let sym = orig[lower_b..]
@@ -1540,7 +1573,12 @@ fn dllimport(o: &mut Out) {
     };
     for i in word_hits(text, "__declspec(dllimport)") {
         let line_start = text[..i].rfind('\n').map_or(0, |j| j + 1);
-        if text[line_start..i].trim_start().starts_with('#') {
+        // Inside a `#define` (its own line or a `\` continuation).
+        if text[line_start..i].trim_start().starts_with('#')
+            || text[..line_start]
+                .trim_end_matches(['\n', '\r'])
+                .ends_with('\\')
+        {
             continue;
         }
         let tail = &text[i..(i + 1024).min(text.len())];
@@ -1623,6 +1661,36 @@ mod tests {
         assert_eq!(
             decls("fortran", src),
             vec![t("<c-abi>", "abs", "c_abs", "bind(c)")]
+        );
+    }
+
+    #[test]
+    fn fortran_bind_c_on_a_continuation_line() {
+        let src = "interface\n  function chdir_(path) result(stat) &\n#ifndef _WIN32\n      bind(C, name=\"chdir\")\n#else\n      bind(C, name=\"_chdir\")\n#endif\n  end function\nend interface\n";
+        assert_eq!(
+            decls("fortran", src),
+            vec![
+                t("<c-abi>", "chdir", "chdir_", "bind(c)"),
+                t("<c-abi>", "_chdir", "chdir_", "bind(c)"),
+            ]
+        );
+    }
+
+    #[test]
+    fn ocaml_primitives_are_not_c_stubs() {
+        let src = "external compare : 'a -> 'a -> int = \"%compare\"\nexternal getpid : unit -> int = \"unix_getpid\"\n";
+        assert_eq!(
+            decls("ocaml", src),
+            vec![t("<c-stubs>", "unix_getpid", "getpid", "external")]
+        );
+    }
+
+    #[test]
+    fn zig_quoted_names_and_no_strings_or_comments() {
+        let src = "pub extern \"c\" fn @\"fstat$INODE64\"(fd: c_int) c_int;\n/// `extern \"c\" fn write(...)` in a comment\nconst s = \\\\extern \"c\" fn foo() void;\n;\n";
+        assert_eq!(
+            decls("zig", src),
+            vec![t("c", "fstat$INODE64", "fstat$INODE64", "extern")]
         );
     }
 
