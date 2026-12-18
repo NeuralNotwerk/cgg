@@ -259,6 +259,12 @@ pub enum ExternalEvidence {
     /// `high`: the value is the declaring file's one module-level
     /// binding of the name, read without control flow.
     ImportedReceiver,
+    /// The receiver is a local holding the result of an operator its
+    /// library type defines to return that type
+    /// (`cgg_core::stdlib::RECEIVER_TYPE_PRESERVING_OPERATORS`:
+    /// `d = Path.cwd() / name`, then `d.mkdir()`), the left operand a value
+    /// of that type followed like the other receivers. Never `high`.
+    OperatorResultReceiver,
     /// The receiver is a handle on a library loaded at run time from a
     /// literal name (`lib = ctypes.CDLL("libfoo.so")`, then
     /// `lib.foo_init()`), or a symbol looked up by a literal name in one
@@ -302,6 +308,7 @@ impl ExternalEvidence {
             | ExternalEvidence::ConstructedReceiver
             | ExternalEvidence::CallResultReceiver
             | ExternalEvidence::ImportedReceiver
+            | ExternalEvidence::OperatorResultReceiver
             | ExternalEvidence::LoadedLibraryReceiver
             | ExternalEvidence::ChainHead
             | ExternalEvidence::NamePrefix
@@ -325,6 +332,7 @@ impl ExternalEvidence {
             ExternalEvidence::ConstructedReceiver => "constructed-receiver",
             ExternalEvidence::CallResultReceiver => "call-result-receiver",
             ExternalEvidence::ImportedReceiver => "imported-receiver",
+            ExternalEvidence::OperatorResultReceiver => "operator-result-receiver",
             ExternalEvidence::LoadedLibraryReceiver => "loaded-library-receiver",
             ExternalEvidence::ChainHead => "chain-head",
             ExternalEvidence::NamePrefix => "name-prefix",

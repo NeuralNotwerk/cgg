@@ -390,25 +390,16 @@ unchanged.
     (a Dart construction resolves to nothing cross-file), so neither is
     listed.
 
-- **A receiver bound to an operator result on a library value is not
-  followed.** Python `target_dir = Path.cwd() / names["name"]` then
-  `target_dir.mkdir()` leaves `mkdir` unattributed, though pathlib's `/`
-  returns a `Path` (apache/superset
-  `superset-extensions-cli/src/superset_extensions_cli/cli.py`, lines 849
-  and 866). `receivers.rs` follows constructions and call results but not
-  a binary operator whose left operand is a library value; reading the
-  operand's library as the result's is the narrow, factual form (only
-  where the operator is known to return the operand's type: `/` on
-  `Path`, `+` on strings). Check the analogous forms in every
-  `BINDING_LANGS` language.
-- **DB connection and cursor locals still go unattributed in places.**
-  `conn.execute`/`cursor.execute` remain the second most common shape a
-  downstream caller binds itself after 0.19.2 (810 sites in 68 corpus
-  repositories across both shapes). The `connect()` → `cursor()` →
-  `execute()` chain is followed, so these are other bindings (a parameter,
-  a context manager `with … as conn`, a pool's `getconn()`, a session
-  attribute): collect concrete sites before changing anything.
-  (2026-12-18)
+- **DB connection and cursor locals left unattributed after 0.19.4.**
+  `with E as conn`, library factories taken out by name
+  (`from sqlalchemy import create_engine`) and operator results are
+  followed since 0.19.4. What remains (DB-API names on conn/cursor-like
+  receivers over the 64 corpus repositories calling them, by binding
+  shape): untyped parameters (pytest fixtures, mostly; a deliberate
+  stop), Java `Connection`/`Statement` locals whose types come through a
+  wildcard `import java.sql.*` (no name binds them), connections made by
+  an in-tree wrapper (`from app import db; db.connect()`: the program's
+  value), and engines bound twice in one scope. (2026-12-18)
 - **Native and process exit gaps left after 0.19.3.** A Haskell or OCaml
   foreign declaration used from another file, and a Kotlin JVM `external`
   in a file with no `loadLibrary` call, keep the placeholder library;

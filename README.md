@@ -1714,10 +1714,16 @@ with a library type (`typed-receiver`, `app: web.Application`), one
 constructed through an import (`constructed-receiver`, `hub =
 fancyfw.Hub()`), or one holding a library call's result
 (`call-result-receiver`: `conn = psycopg2.connect(…); cur = conn.cursor();
-cur.execute()`), or one another in-tree module binds (`imported-receiver`:
-`from core import hub; hub.on(…)` with `hub = fancyfw.Hub()` in `core.py`;
-Python, JS/TS, Go, Lua, Rust statics, JVM static members and Kotlin
-top-level properties). Receivers are followed through bindings only in Python,
+cur.execute()`; also `with sqlite3.connect(p) as conn:` for a context
+manager known to enter as its library's object, and a library factory
+taken out by name such as `from sqlalchemy import create_engine`), or one
+another in-tree module binds (`imported-receiver`: `from core import hub;
+hub.on(…)` with `hub = fancyfw.Hub()` in `core.py`; Python, JS/TS, Go,
+Lua, Rust statics, JVM static members and Kotlin top-level properties), or
+one holding an operator result its library type defines to return that
+type (`operator-result-receiver`: `d = Path.cwd() / name; d.mkdir()`, Rust
+`Instant::now() + d`, Kotlin `p / "x"` under `kotlin.io.path.div`).
+Receivers are followed through bindings only in Python,
 JS/TS, Go, Java, Groovy, C#, Kotlin, Scala, Swift, Dart, PHP, Ruby, Rust
 and Lua. Also: the head of a call chain (medium), a JS/TS test-harness
 global the file does not bind (`harness-global`: `cy`, `jest`, `vi`, …,

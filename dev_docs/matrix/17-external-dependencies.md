@@ -70,6 +70,7 @@ Strongest evidence first; the first rung that applies wins.
 | 6 | `chain-head`: a chain headed by an imported module or type, up to the first call that returns plain data (`RECEIVER_PLAIN_DATA_METHODS`: `digest`, `toString`, `decode`, `to_dict`; a module's own first call by `RECEIVER_DATA_FUNCTIONS`: `json.loads(s).get(k)`) or a method the language gives every value (`RECEIVER_UNIVERSAL_METHODS`, per language); never at an element accessor, which a fluent API uses as its own verb (`request(app).get(u).expect(200)` stays supertest's, `crypto.createHash(…).digest("hex").padStart(8)` is no library's: 0.18.2) | medium |
 | 6b | `constructed-receiver`: the receiver is a local or field constructed through an import (`hub = fancyfw.Hub()`, then `hub.expose`; `self._c = httpx.AsyncClient()`, then `self._c.post`), read from the receiver module type propagation records or followed back through the file's bindings | medium |
 | 6c | `call-result-receiver`: the receiver holds what a call through an imported module, type or default export returned (`conn = psycopg2.connect(…)`, `cur = conn.cursor()`, then `cur.execute`: symbol `connect(…).cursor(…).execute`) | medium |
+| 6c′ | `operator-result-receiver`: the receiver holds a binary operator's result that its library type defines to return that type (`cgg_core::stdlib::RECEIVER_TYPE_PRESERVING_OPERATORS`: pathlib `/` on a `Path`, Rust std `Instant + d`, `SystemTime ± d`, `Duration ± d`, Kotlin `Path / s` only in a file importing `kotlin.io.path.div`), its left operand a value of that type followed like the other receivers (a construction, a declaration, a call through the row's `same_type_members`: `Path.cwd()`, `Path(p).parent`) and every top-level operator one the row lists; a parenthesized receiver (`(d / "a").write_text()`) too. Symbol `Path.mkdir`. `a + b` on values of unknown type, a conditional, `//` or `Instant - Instant` is never read | medium |
 | 6e | `imported-receiver`: the receiver is a module-level value another in-tree file binds to a library value (`core.py: hub = fancyfw.Hub()`, then `from core import hub; hub.on(…)`: symbol `Hub.on`). The importing file's own binding of the name is followed first; the value is read off the one module-level binding of that name in the file the import names, through the resolver's own module lookups (`ModuleIndex`/`FileModules`): Python from-imports, packages and `import a.b as m`; JS/TS named, namespace and `require` imports with `export`, `module.exports.x`/`exports.x` and one re-export hop; Go package `var`s (exported through a qualified import, any through a sibling file of the package); Lua `require` of a module returning a table (`M.x = …`); Rust `use crate::m::X` of a `static`, a `Lazy`/`LazyLock`/`LazyCell` read as what its closure makes (`cgg_core::rust_types::LAZY_DEREF_WRAPPERS`); Java/Groovy/Scala/Kotlin/C#/Swift/Dart `Type.member` of a static or object member (one file declaring that member), Kotlin top-level properties by `import pkg.x` or the same package. Refused when the name is bound twice there, inside a function there (`global`), shadowed by a local or parameter at the site, or reached through a proxy (`stdlib::PROXY_CONSTRUCTORS`); re-exports followed at most 4 hops with a cycle guard. Composes with local chains (`h = hub; h.on()`). Code: `crates/cgg-resolve/src/externals/imported.rs` | medium |
 | 6d | `loaded-library-receiver`: kind `native`, ahead of every other rung. The call goes through a handle on a library loaded at run time from a literal name (`lib = ctypes.CDLL("libfoo.so")`, then `lib.foo_init()`: `<native>::libfoo.so::foo_init`), looks a symbol up by a literal name (`dlsym(h, "cos")`, `GetProcAddress`, `lib.get(b"f")`, `dll.NewProc("f")`, `lib.lookupFunction("f")`), or calls the function pointer such a lookup returned (`cosine(2.0)`, `proc.Call()`, `syscall.SyscallN(proc.Addr())`). `<self>` names the running process's own symbols (`ffi.C`, `RTLD_DEFAULT`, `DynamicLibrary.process()`, `ctypes.CDLL(None)`); a handle whose load names no literal is `<dynamic>` at `low` (evidence `none`), and a lookup naming both library and symbol literally (`package.loadlib("lib", "f")`, JNA `Function.getFunction("c", "puts")`) is `literal-argument`. Code: `crates/cgg-lang/src/externals/library_handles.rs`, tables `LIBRARY_HANDLE_MEMBER_SYMBOLS`, `LIBRARY_SYMBOL_LOOKUPS`, `LIBRARY_SYMBOL_INVOKERS`, `LIBRARY_SYMBOL_ADAPTERS`, `LIBRARY_SYMBOL_CALLERS`, `PROCESS_SYMBOL_HANDLES` in `cgg_core::stdlib` | medium |
 | 7 | `name-prefix`, `undefined-instance`, `stdlib-screen`, `harness-global` (JS/TS: a test harness's global object heads the receiver, `cy`/`Cypress` → `cypress`, `jest`, `vi` → `vitest`, `chai`, `sinon`, `jasmine`; `cgg_core::stdlib::JS_HARNESS_GLOBALS`, never where the file declares the name or a local binds it) | medium |
@@ -88,13 +89,26 @@ Swift, Dart and Ruby record bindings too, but a wildcard import or a
 `crates/cgg-resolve/src/externals/receivers.rs`. A name is followed only
 through the one binding its innermost scope makes: two bindings (a
 reassignment, an `if`/`else`), a parameter with no declared type, a loop
-or pattern variable, or a binding written after the use stops it. A field
+or pattern variable, or a binding written after the use stops it. A
+Python `with E as x:` (`async with`) is a binding whose value is written
+`E.__enter__(…)` (`__aenter__`): `x` holds `E`'s library value only when
+`E`'s last call or construction is one of `RECEIVER_CONTEXT_MANAGERS`
+(`connect`, `cursor`, `begin`, `begin_nested`, `connection`, `acquire`,
+`Session`, `AsyncSession`: objects that enter as an object of their own
+library), never another context manager (`tempfile.TemporaryDirectory()`
+enters as a `str`). Where parameters are written name first (Python,
+JS/TS, Kotlin, Scala, Swift, Rust) only the name binds: a module or type
+named in an annotation or default (`def f(e: asyncio.Event)`) no longer
+reads as a parameter shadowing its import. A field
 (`self.x`, `this.x`, `@x`, `$this->x`, a Go or Rust struct field, an
 implicit-`this` field in Java, Groovy, Kotlin, Scala, Swift, Dart and C#)
 is followed through its declared type, else the one value every
 assignment of it agrees on. Each call on the way must have left the tree
 (be in the file's external or stdlib bucket); a call through a function
-taken out of a module (`from m import f; f().x()`) is never followed, nor
+taken out of a module (`from m import f; f().x()`) is never followed
+unless it is one of the library's `RECEIVER_FACTORY_FUNCTIONS` (PEP 249
+`connect`, SQLAlchemy's `create_engine`/`create_async_engine`, asyncpg's
+`create_pool`), nor
 one whose result is data: `RECEIVER_ELEMENT_ACCESSORS` (`get`, `next`,
 `first`, `json`…), getters of `RECEIVER_PAYLOAD_MEMBERS` (`getBody`), and
 a module's own `RECEIVER_DATA_FUNCTIONS` (`json.loads`); a payload member

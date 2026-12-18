@@ -1126,6 +1126,192 @@ pub const RECEIVER_PAYLOAD_MEMBERS: &[&str] = &[
     "asScala", "asJava",
 ];
 
+/// Functions a library exports that return one of its own objects, by
+/// `(language, library, names)`: a function taken out of a library by name
+/// (`from sqlalchemy import create_engine`) is otherwise not followed by
+/// the `--externals` pass, since such a function may return the
+/// program's own value (`verify(mock)`, `deepcopy(x)`). PEP 249 makes a
+/// DB-API module's `connect()` return its `Connection`; SQLAlchemy's
+/// engine factories return an `Engine`/`AsyncEngine`; asyncpg's
+/// `create_pool()` a `Pool`.
+pub const RECEIVER_FACTORY_FUNCTIONS: &[(&str, &str, &[&str])] = &[
+    (
+        "python",
+        "sqlalchemy",
+        &[
+            "create_engine",
+            "create_async_engine",
+            "engine_from_config",
+            "async_engine_from_config",
+        ],
+    ),
+    ("python", "sqlite3", &["connect"]),
+    ("python", "psycopg2", &["connect"]),
+    ("python", "psycopg", &["connect"]),
+    ("python", "pymysql", &["connect"]),
+    ("python", "MySQLdb", &["connect"]),
+    ("python", "duckdb", &["connect"]),
+    ("python", "aiosqlite", &["connect"]),
+    ("python", "asyncpg", &["connect", "create_pool"]),
+];
+
+/// Context managers whose `__enter__` (`__aenter__`) hands back an object
+/// of the library that made them: a DB-API connection or cursor (PEP 249
+/// objects enter as themselves), SQLAlchemy's `engine.begin()` and
+/// `connect()` (a `Connection`), a session, an asyncpg or psycopg pool's
+/// `acquire()`/`connection()`. The `--externals` pass reads `with E as x`
+/// as `x` holding `E`'s library value only when `E`'s last call or
+/// construction is one of these; any other context manager may enter as
+/// something else entirely (`tempfile.TemporaryDirectory()` enters as a
+/// `str`), so its target is left unread.
+pub const RECEIVER_CONTEXT_MANAGERS: &[(&str, &[&str])] = &[(
+    "python",
+    &[
+        "connect",
+        "cursor",
+        "begin",
+        "begin_nested",
+        "connection",
+        "acquire",
+        "Session",
+        "AsyncSession",
+    ],
+)];
+
+/// Whether `name` is one of `RECEIVER_CONTEXT_MANAGERS` in `lang`.
+pub fn is_receiver_context_manager(lang: &str, name: &str) -> bool {
+    RECEIVER_CONTEXT_MANAGERS
+        .iter()
+        .any(|(l, names)| *l == lang && names.contains(&name))
+}
+
+/// A binary operator a library type defines to return a value of that
+/// same type (`Path.cwd() / "x"` is a `Path`; `Instant::now() + d` an
+/// `Instant`). The `--externals` pass reads `x = a OP b` as holding the
+/// library value `a` holds only through one of these, and only when `a`
+/// is known to be such a value: a construction or declaration of one of
+/// `types`, or one followed only through `same_type_members` (calls and
+/// members of the type that return the type: `Path(p).parent`). An
+/// operator on anything else, or one the table does not list for the
+/// type, is never read: `a + b` on unknown values says nothing.
+#[derive(Debug)]
+pub struct TypePreservingOperator {
+    pub lang: &'static str,
+    /// The library the operand's value must come from, as the externals
+    /// pass names it (`pathlib`, `std`, `java.nio`).
+    pub library: &'static str,
+    pub types: &'static [&'static str],
+    /// Operators of one precedence level; every top-level operator of
+    /// the expression must be one of them.
+    pub operators: &'static [&'static str],
+    pub same_type_members: &'static [&'static str],
+    /// A name the file must import from a module starting with the
+    /// second string, when the operator is an extension function rather
+    /// than the type's own (Kotlin's `kotlin.io.path.div`).
+    pub needs_import: Option<(&'static str, &'static str)>,
+}
+
+/// `TypePreservingOperator` rows. Other `--externals` binding languages
+/// have no such operator on a library value the pass follows: JavaScript,
+/// TypeScript, Go, Java, PHP and Lua cannot overload one for a library
+/// type (Lua metatables are the library's own, unknown statically); C#,
+/// Swift, Dart and Groovy define them only on platform types (`DateTime`,
+/// `Date`, `Duration`) that no import binds, so the pass never holds
+/// their values; Ruby's `Pathname#/` and `#+` apply to a `Pathname`,
+/// which `require` binds to no name either; Scala's os-lib `os.Path / x`
+/// occurs nowhere in the corpus.
+pub const RECEIVER_TYPE_PRESERVING_OPERATORS: &[TypePreservingOperator] = &[
+    // `PurePath.__truediv__` returns the same flavour of path.
+    TypePreservingOperator {
+        lang: "python",
+        library: "pathlib",
+        types: &[
+            "Path",
+            "PurePath",
+            "PosixPath",
+            "WindowsPath",
+            "PurePosixPath",
+            "PureWindowsPath",
+        ],
+        operators: &["/"],
+        same_type_members: &[
+            "cwd",
+            "home",
+            "parent",
+            "resolve",
+            "absolute",
+            "expanduser",
+            "with_name",
+            "with_stem",
+            "with_suffix",
+            "with_segments",
+            "joinpath",
+            "relative_to",
+            "readlink",
+        ],
+        needs_import: None,
+    },
+    // `impl Add<Duration> for Instant` (an `Instant - Instant` is a
+    // `Duration`, so only `+`).
+    TypePreservingOperator {
+        lang: "rust",
+        library: "std",
+        types: &["Instant"],
+        operators: &["+"],
+        same_type_members: &["now"],
+        needs_import: None,
+    },
+    // `SystemTime ± Duration`; two `SystemTime`s do not subtract.
+    TypePreservingOperator {
+        lang: "rust",
+        library: "std",
+        types: &["SystemTime"],
+        operators: &["+", "-"],
+        same_type_members: &["now"],
+        needs_import: None,
+    },
+    TypePreservingOperator {
+        lang: "rust",
+        library: "std",
+        types: &["Duration"],
+        operators: &["+", "-"],
+        same_type_members: &[
+            "new",
+            "from_secs",
+            "from_millis",
+            "from_micros",
+            "from_nanos",
+            "from_secs_f32",
+            "from_secs_f64",
+        ],
+        needs_import: None,
+    },
+    // `operator fun Path.div(other: String): Path`, an extension the file
+    // must import.
+    TypePreservingOperator {
+        lang: "kotlin",
+        library: "java.nio",
+        types: &["Path"],
+        operators: &["/"],
+        same_type_members: &[
+            "of",
+            "resolve",
+            "resolveSibling",
+            "normalize",
+            "toAbsolutePath",
+            "toRealPath",
+            "relativize",
+            "getParent",
+            "parent",
+            "getRoot",
+            "root",
+            "getFileName",
+            "fileName",
+        ],
+        needs_import: Some(("div", "kotlin.io.path")),
+    },
+];
+
 /// Objective-C functions that make a selector from a string
 /// (`NSSelectorFromString(@"tap:")`): a literal argument names a method.
 pub const OBJC_SELECTOR_FROM_STRING: &[&str] = &["NSSelectorFromString"];
