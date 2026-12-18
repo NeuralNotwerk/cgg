@@ -372,13 +372,13 @@ const ROWS: &[Row] = &[
         )],
         expect: &[
             ("<dynamic>", "child_process.exec", "dyn"),
-            ("<dynamic>", "cross-spawn.crossSpawn", "lib"),
             ("deno", "Deno.Command", "deno"),
             ("deno", "Deno.run", "deno"),
             ("du", "child_process.execSync", "lam"),
             ("git", "cp.exec", "lit"),
             ("ls", "child_process.spawn", "lit"),
             ("make", "child_process.execSync", "lit"),
+            ("node", "cross-spawn.crossSpawn", "lib"),
             ("npm", "execa", "lib"),
             ("rm", "shell.exec", "lib"),
             ("worker.js", "cp.fork", "dyn"),
@@ -504,6 +504,7 @@ const ROWS: &[Row] = &[
         expect: &[
             ("<fork>", "pcntl_fork", "forks"),
             ("curl", "proc_open", "lit"),
+            ("git", "Symfony\\Component\\Process\\Process", "sym"),
             ("git", "shell_exec", "lit"),
             ("ls", "exec", "lit"),
             ("make", "system", "lit"),
@@ -629,8 +630,9 @@ const ROWS: &[Row] = &[
             "import scala.sys.process._\nobject A {\n  def lit(): Unit = { \"ls -l\".!; Seq(\"git\", \"status\").!!; Process(\"make\").run(); Runtime.getRuntime().exec(\"pwd\") }\n}\n",
         )],
         expect: &[
+            ("git", "!!", "A::lit"),
             ("ls", "!", "A::lit"),
-            ("make", "Process.run", "A::lit"),
+            ("make", "Process", "A::lit"),
             ("pwd", "Runtime.getRuntime().exec", "A::lit"),
         ],
         forbid: &[],
@@ -758,7 +760,7 @@ fn a_dynamic_spawn_keeps_its_module() {
     write(
         tmp.path(),
         "a.js",
-        "const exec = require('child_process').exec;\nfunction run(cmd) { exec(cmd); }\n",
+        "const exec = require('child_process').exec;\nconst cp = require('child_process');\nconst util = require('util');\nconst pexec = util.promisify(cp.execFile);\nfunction run(cmd) { exec(cmd); }\nasync function later() {\n  const { spawnSync } = await import('node:child_process');\n  spawnSync('git', ['log']);\n  await pexec('make');\n}\nfunction other() {\n  const sh = require('child_process').execSync;\n  sh('ls');\n}\n",
     );
     write(
         tmp.path(),
@@ -778,4 +780,16 @@ fn a_dynamic_spawn_keeps_its_module() {
         got.contains(&("<dynamic>".into(), "os.system".into(), "b.run".into())),
         "{got:?}"
     );
+    // Bindings the import table does not record: a destructured dynamic
+    // import, `util.promisify(cp.execFile)`, a renamed member.
+    for (p, sym, caller) in [
+        ("git", "node:child_process.spawnSync", "later"),
+        ("make", "child_process.execFile", "later"),
+        ("ls", "child_process.execSync", "other"),
+    ] {
+        assert!(
+            got.contains(&(p.into(), sym.into(), caller.into())),
+            "{p} {sym} {caller}: {got:?}"
+        );
+    }
 }

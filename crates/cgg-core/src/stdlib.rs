@@ -2553,7 +2553,12 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
     ),
     (
         "scala",
-        &["Runtime.exec", "getRuntime().exec", "ProcessBuilder"],
+        &[
+            "Runtime.exec",
+            "getRuntime().exec",
+            "ProcessBuilder",
+            "Process",
+        ],
     ),
     (
         "groovy",
@@ -2849,14 +2854,14 @@ const JS_SPAWNS: &[&str] = &[
     "Bun.spawnSync",
 ];
 
-/// The modules a bare JavaScript/TypeScript process API name must be
-/// bound to (`const { exec } = require('child_process')`): the same
-/// names are everyday method and function names elsewhere.
 /// JavaScript process modules whose default export is itself the spawn
 /// function, so a call of whatever name binds it spawns a process.
 pub const JS_CALLABLE_SPAWN_MODULES: &[&str] =
     &["execa", "cross-spawn", "child-process-promise"];
 
+/// The modules a bare JavaScript/TypeScript process API name must be
+/// bound to (`const { exec } = require('child_process')`): the same
+/// names are everyday method and function names elsewhere.
 pub const JS_SPAWN_MODULES: &[&str] = &[
     "child_process",
     "node:child_process",

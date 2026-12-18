@@ -353,8 +353,17 @@ pub fn extract(
         || special
         || handoffs
         || language == "haskell";
+    // A cram test (`  $ cmd` transcripts in prose) the detector took
+    // for Perl: its backticks are markup.
+    let cram = language == "perl" && spawn::is_cram(src);
     let mut spawn_u: Vec<(String, &str)> = spawn.iter().map(|e| (unify(e), *e)).collect();
     // `from os import system as run`: `run(…)` is `os.system`.
+    if matches!(language, "javascript" | "typescript") {
+        for (alias, entry) in spawn::js_spawn_bindings_and_names(language, src, spawn).1 {
+            tails.insert(alias.clone());
+            spawn_u.push((alias, entry));
+        }
+    }
     if language == "python" {
         for (alias, entry) in spawn::python_renamed_apis(src, spawn) {
             tails.insert(alias.clone());
@@ -386,7 +395,7 @@ pub fn extract(
         if special {
             spawn::special_forms(language, n, src, &mut out);
         }
-        if shell_out && SHELL_LITERALS.contains(&k) {
+        if shell_out && SHELL_LITERALS.contains(&k) && !spawn::in_error(n) && !cram {
             let lit = literal_text(text(n).trim_start_matches("%x"));
             out.push(ExternalUse {
                 kind: ExternalUseKind::ProcessSpawn,
@@ -588,6 +597,7 @@ pub fn extract(
     }
     out.extend(scan_lines(language, src));
     out.extend(spawn::scan_process_lines(language, src));
+    out.extend(spawn::js_spawn_bindings(language, src));
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }
@@ -2048,20 +2058,6 @@ fn scan_lines(language: &str, src: &[u8]) -> Vec<ExternalUse> {
                             "bind(c)",
                         );
                     }
-                }
-            }
-            "javascript" | "typescript" => {
-                if let Some((alias, module)) = spawn::require_member_binding(line) {
-                    let mut u = use_at(
-                        ExternalUseKind::Import,
-                        &module,
-                        "",
-                        "require-member",
-                        line_no,
-                        at,
-                    );
-                    u.alias = alias;
-                    out.push(u);
                 }
             }
             "csharp" | "fsharp" | "powershell" => {

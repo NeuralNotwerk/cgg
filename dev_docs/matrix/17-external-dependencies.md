@@ -222,7 +222,20 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
   (`psi.FileName = "dotnet"`, `p.executableURL = …`, `t.launchPath =
   @"…"`) names a later `Process.Start(psi)`/`p.run()`/`[t launch]` in the
   same callable. Calls inside closures and lambdas attach to the
-  enclosing function.
+  enclosing function. JavaScript bindings the import table does not
+  record are read for process modules only (`require-member` records,
+  `spawn::js_spawn_bindings`): `const x = require('child_process').m`,
+  a destructured `await import('node:child_process')` inside a function,
+  and `util.promisify(cp.execFile)`; a bare name (`exec`, `spawn`) is a
+  process API only through such a binding. Python `from os import system
+  as run` is read the same way. Shell scripts handed whole (`runCommand`,
+  heredocs) are named by their first program, setup builtins (`set`,
+  `export`, `cd`) skipped; `exec 2>&1` and `eval x=$y` run nothing.
+  Backticks in a cram transcript (indented `$ cmd` prompt lines, no `use`/`sub`) or
+  inside a parse error are markup, not commands. HCL `provisioner
+  "local-exec"` `command` and `data "external"` `program`, and
+  SystemVerilog `$system("…")`, are line-scanned
+  (`spawn::scan_process_lines`).
 - Haskell qualified calls (`T.pack`) are not call sites in the plugin,
   so the externals walk records them in the side channel
   (`qualified-apply`). They count here but are still not edges.

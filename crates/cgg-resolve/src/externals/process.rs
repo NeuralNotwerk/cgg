@@ -20,7 +20,8 @@ use cgg_core::FileFacts;
 use cgg_core::externals::{ExternalEvidence, ExternalKind, ExternalUse, ExternalUseKind};
 use cgg_core::stdlib::{
     COMMAND_WRAPPERS, FORK_LIBRARY, PROCESS_APIS_NEEDING_COMMAND_LITERAL,
-    PROCESS_FORK_APIS, PROCESS_SPAWN_APIS, SHELL_COMMAND_FLAGS, externals_table,
+    PROCESS_FORK_APIS, PROCESS_SPAWN_APIS, SHELL_BUILTINS, SHELL_COMMAND_FLAGS,
+    externals_table,
 };
 use cgg_lang::externals::spawn::{
     CONFIRMED_FORMS, FORM_LAUNCH_OBJECT, FORM_PROGRAM_ASSIGN,
@@ -89,7 +90,36 @@ fn base(w: &str) -> &str {
 
 /// The program a shell command line runs.
 pub(crate) fn program_of(cmd: &str) -> String {
+    if cmd.contains('\n') {
+        return script_program(cmd);
+    }
     program_in(&shell_words(cmd), 0)
+}
+
+/// The first program a multi-line script runs (a Nix `runCommand` or
+/// `writeShellScript` body, a heredoc): lines that only set the shell up
+/// (`set -euo pipefail`, `export X=1`, `cd dir`, comments) are skipped.
+fn script_program(script: &str) -> String {
+    for line in script.lines().take(64) {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let words = shell_words(line);
+        let p = program_in(&words, 0);
+        let first = words.first().map(String::as_str).unwrap_or("");
+        if p != DYNAMIC
+            && SHELL_BUILTINS.contains(&p.as_str())
+            && !COMMAND_WRAPPERS.contains(&first)
+        {
+            continue;
+        }
+        if p == DYNAMIC && words.iter().all(|w| env_assignment(w)) {
+            continue;
+        }
+        return p;
+    }
+    DYNAMIC.to_string()
 }
 
 fn program_in(words: &[String], depth: usize) -> String {
@@ -149,6 +179,22 @@ fn program_in(words: &[String], depth: usize) -> String {
         return program_in(&words, depth + 1);
     }
     prog.to_string()
+}
+
+/// A wrapper or `eval` whose words after it are only redirections and
+/// assignments (`exec 2>&1`, `exec 3>&-`, `eval x=\$y`): it runs no
+/// program.
+pub(crate) fn runs_nothing(cmd: &str) -> bool {
+    let words = shell_words(cmd);
+    let rest: Vec<String> = match words.split_first() {
+        Some((w, r)) if base(w) == "eval" && r.len() == 1 => shell_words(&r[0]),
+        Some((_, r)) => r.to_vec(),
+        None => return true,
+    };
+    rest.iter().all(|w| {
+        let r = w.trim_start_matches(|c: char| c.is_ascii_digit());
+        env_assignment(w) || r.starts_with(['<', '>']) || r.starts_with("&>")
+    })
 }
 
 /// The last identifier of a callee or qualified name.
@@ -306,6 +352,26 @@ impl Pass {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_script_is_named_by_its_first_program() {
+        assert_eq!(
+            super::program_of(
+                "\n  set -euo pipefail\n  export A=1\n  # x\n  mkdir -p $out\n"
+            ),
+            "mkdir"
+        );
+    }
+
+    #[test]
+    fn redirections_and_assignments_run_nothing() {
+        assert!(super::runs_nothing("exec 2>&1"));
+        assert!(super::runs_nothing("exec 3>&-"));
+        assert!(super::runs_nothing("exec <\"$f\""));
+        assert!(super::runs_nothing("eval ac_res=\\$$3"));
+        assert!(!super::runs_nothing("exec nginx -g x"));
+        assert!(!super::runs_nothing("eval \"make all\""));
+    }
+
     use super::*;
 
     #[test]

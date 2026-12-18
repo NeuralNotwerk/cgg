@@ -1027,6 +1027,15 @@ impl Pass {
             ctx.uses_at.entry(u.site_byte).or_default().push(u);
             ctx.uses_by_line.entry(u.site_line).or_default().push(u);
         }
+        // `const run = require('child_process').execSync`: `run(…)` is
+        // `execSync`.
+        for u in facts.external_uses.iter().filter(|u| {
+            u.kind == ExternalUseKind::Import
+                && u.form == "require-member"
+                && u.symbol != u.alias
+        }) {
+            ctx.renames.insert(u.alias.clone(), u.symbol.clone());
+        }
         let bind = |ctx: &mut FileCtx,
                     scoped_names: &mut HashMap<String, usize>,
                     scoped: Option<usize>,
@@ -1712,7 +1721,11 @@ impl Pass {
             {
                 let prog = program_of(&u.module);
                 let base = n.rsplit('/').next().unwrap_or(n);
-                if prog != base || !SHELL_BUILTINS.contains(&base) {
+                // `exec 2>&1`, `eval echo …`, `builtin printf`: the shell
+                // itself, no program.
+                let runs = !process::runs_nothing(&u.module)
+                    && (prog == base || !SHELL_BUILTINS.contains(&prog.as_str()));
+                if runs && (prog != base || !SHELL_BUILTINS.contains(&base)) {
                     let ev = if prog == DYNAMIC {
                         ExternalEvidence::None
                     } else {
@@ -1722,9 +1735,11 @@ impl Pass {
                 }
             }
             let builtin = lang == "bash" && SHELL_BUILTINS.contains(&n);
+            // `%`/`?` are the `ForEach-Object`/`Where-Object` aliases.
             let cmdlet = lang == "powershell"
-                && n.contains('-')
-                && n.chars().next().is_some_and(char::is_uppercase);
+                && (matches!(n, "%" | "?")
+                    || (n.contains('-')
+                        && n.chars().next().is_some_and(char::is_uppercase)));
             // A cmdlet that runs a program (`Start-Process git`): the
             // program is the call's, as a Python `subprocess.run` is.
             if cmdlet
@@ -2883,12 +2898,10 @@ pub fn inventory(
             && (!rec.external_calls.is_empty() || !rec.stdlib_calls.is_empty()))
         .then(|| Receivers::build(f, rec));
         let mut bucket_bytes: HashSet<(u32, &str)> = HashSet::new();
-        let mut bucket_sites: HashSet<u32> = HashSet::new();
         let mut bucket_lines: HashSet<(u32, String)> = HashSet::new();
         for (calls, is_std) in [(&rec.stdlib_calls, true), (&rec.external_calls, false)] {
             for c in calls {
                 bucket_bytes.insert((c.site_byte, c.name.as_str()));
-                bucket_sites.insert(c.site_byte);
                 bucket_lines.insert((
                     c.site_line,
                     process::name_tail(&c.name).to_ascii_lowercase(),
@@ -3122,11 +3135,10 @@ pub fn inventory(
                 ExternalUseKind::ProcessSpawn => {
                     // A spawn no audit site carried (backticks, a call the
                     // plugin records under another name or not at all).
-                    let consumed = bucket_sites.contains(&u.site_byte)
-                        || bucket_lines.contains(&(
-                            u.site_line,
-                            process::name_tail(&u.symbol).to_ascii_lowercase(),
-                        ));
+                    let consumed = bucket_lines.contains(&(
+                        u.site_line,
+                        process::name_tail(&u.symbol).to_ascii_lowercase(),
+                    ));
                     let Some(a) = (!consumed)
                         .then(|| {
                             pass.process_use(&lang, u, |line, name| {

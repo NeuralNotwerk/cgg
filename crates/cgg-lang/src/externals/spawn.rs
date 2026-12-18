@@ -458,7 +458,11 @@ pub(super) fn special_forms(
 ) {
     let k = n.kind();
     match language {
-        "perl" if matches!(k, "backtick_quoted" | "command_qx_quoted") => {
+        "perl"
+            if matches!(k, "backtick_quoted" | "command_qx_quoted")
+                && !in_error(n)
+                && !is_cram(src) =>
+        {
             out.push(use_at(
                 n,
                 literal_text(text(n, src)),
@@ -591,6 +595,10 @@ fn scala_operator(n: Node, src: &[u8], out: &mut Vec<ExternalUse>) {
         && let Some(f) = super::callee(recv)
         && matches!(text(f, src).trim(), "Seq" | "List" | "Process")
     {
+        // `Process(…)` is a table call of its own, read at the same site.
+        if text(f, src).trim() == "Process" {
+            return;
+        }
         joined(&arg_nodes(recv, f), src).unwrap_or_default()
     } else {
         return;
@@ -784,47 +792,177 @@ fn program_assign(language: &str, n: Node, src: &[u8], out: &mut Vec<ExternalUse
     }
 }
 
-/// `const exec = require('child_process').exec;` (also `let`/`var`, and
-/// the member under its own name only): the local name and the module
-/// the member comes from, for a binding the import table does not record.
-/// Only process modules: this exists so a bare spawn call names its
-/// module.
-pub(super) fn require_member_binding(line: &str) -> Option<(String, String)> {
-    let rest = ["const ", "let ", "var "]
+/// Bindings of a JavaScript process module's functions the import table
+/// does not record, as `require-member` import records (alias = the local
+/// name, module = the process module, symbol = the member):
+/// `const exec = require('child_process').execSync;`, a destructuring of
+/// `require('m')` or `await import('m')` written inside a function, and
+/// `const run = util.promisify(cp.exec)` through a name the file binds to
+/// a process module. Only process modules, so a bare spawn call names its
+/// module and API.
+pub(super) fn js_spawn_bindings(language: &str, src: &[u8]) -> Vec<ExternalUse> {
+    js_spawn_bindings_and_names(language, src, &[]).0
+}
+
+/// [`js_spawn_bindings`], plus each local name bound to a process API
+/// with the `table` entry it calls (`sh` → `execSync`, `crossSpawn` →
+/// `cross-spawn`), so the extractor reads the program a call of it is
+/// handed.
+pub(super) fn js_spawn_bindings_and_names(
+    language: &str,
+    src: &[u8],
+    table: &'static [&'static str],
+) -> (Vec<ExternalUse>, Vec<(String, &'static str)>) {
+    let mut out = Vec::new();
+    let mut names: Vec<(String, &'static str)> = Vec::new();
+    if !matches!(language, "javascript" | "typescript") {
+        return (out, names);
+    }
+    if !cgg_core::stdlib::JS_SPAWN_MODULES
         .iter()
-        .find_map(|k| line.strip_prefix(k))?;
-    let (name, rhs) = rest.split_once('=')?;
-    let name = name.trim();
-    if name.is_empty()
-        || !name
-            .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        .any(|m| super::memmem(src, m.as_bytes()))
     {
-        return None;
+        return (out, names);
     }
-    let rhs = rhs.trim().strip_prefix("require(")?;
-    let q = rhs
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '\'' | '"' | '`'))?;
-    let end = rhs[1..].find(q)? + 1;
-    let module = &rhs[1..end];
-    let after = rhs[end + 1..].trim_start().strip_prefix(')')?;
-    let member = after.trim_start().strip_prefix('.')?;
-    let member: String = member
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    if member.is_empty() {
-        return None;
+    let Ok(text) = std::str::from_utf8(src) else {
+        return (out, names);
+    };
+    let is_spawn_module = |m: &str| {
+        cgg_core::stdlib::JS_SPAWN_MODULES.contains(&m.trim_start_matches("node:"))
+    };
+    // `(require|await import)('m')` at the start of `rhs`: the module and
+    // what follows the call.
+    let module_call = |rhs: &str| -> Option<(String, String)> {
+        let rhs = rhs.trim().trim_start_matches('(');
+        let rest = rhs
+            .strip_prefix("require(")
+            .or_else(|| rhs.strip_prefix("await import("))
+            .or_else(|| rhs.strip_prefix("import("))?;
+        let q = rest
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '\'' | '"' | '`'))?;
+        let end = rest[1..].find(q)? + 1;
+        let module = rest[1..end].to_string();
+        let after = rest[end + 1..].trim_start().strip_prefix(')')?;
+        Some((
+            module,
+            after.trim_start().trim_start_matches(')').to_string(),
+        ))
+    };
+    let ident = |s: &str| -> String {
+        s.chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+            .collect()
+    };
+    let mut modules: Vec<(String, String)> = Vec::new(); // (local, module)
+    let mut byte = 0u32;
+    let mut lines = Vec::new();
+    for (i, raw) in text.split_inclusive('\n').enumerate() {
+        lines.push((i as u32 + 1, byte, raw.trim()));
+        byte += raw.len() as u32;
     }
-    let base = module.trim_start_matches("node:");
-    if !cgg_core::stdlib::JS_SPAWN_MODULES.contains(&base) {
-        return None;
+    let record = |out: &mut Vec<ExternalUse>,
+                  line: u32,
+                  at: u32,
+                  alias: &str,
+                  module: &str,
+                  member: &str| {
+        out.push(ExternalUse {
+            kind: ExternalUseKind::Import,
+            module: module.to_string(),
+            symbol: member.to_string(),
+            alias: alias.to_string(),
+            form: "require-member".to_string(),
+            site_line: line,
+            site_byte: at,
+        });
+    };
+    for &(line, at, l) in &lines {
+        let Some(rest) = ["const ", "let ", "var "]
+            .iter()
+            .find_map(|k| l.strip_prefix(k))
+        else {
+            // `import * as cp from 'child_process'`, `import cp from …`.
+            if let Some(r) = l.strip_prefix("import ")
+                && let Some((names, m)) = r.split_once(" from ")
+            {
+                let m = m.trim().trim_end_matches(';').trim_matches(['\'', '"']);
+                let local = names.trim().trim_start_matches("* as ").trim();
+                if is_spawn_module(m) && !local.is_empty() && !local.starts_with('{') {
+                    modules.push((ident(local), m.to_string()));
+                }
+            }
+            continue;
+        };
+        let Some((lhs, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        let lhs = lhs.trim();
+        if let Some((module, after)) = module_call(rhs) {
+            if !is_spawn_module(&module) {
+                continue;
+            }
+            if let Some(list) = lhs.strip_prefix('{').and_then(|x| x.strip_suffix('}')) {
+                for item in list.split(',') {
+                    let (member, local) = match item.split_once(':') {
+                        Some((a, b)) => (a.trim(), b.trim()),
+                        None => (item.trim(), item.trim()),
+                    };
+                    let (member, local) = (ident(member), ident(local));
+                    if !member.is_empty() && !local.is_empty() {
+                        record(&mut out, line, at, &local, &module, &member);
+                    }
+                }
+            } else if let Some(member) = after.strip_prefix('.') {
+                let (member, local) = (ident(member), ident(lhs));
+                if !member.is_empty() && !local.is_empty() {
+                    record(&mut out, line, at, &local, &module, &member);
+                }
+            } else if after.is_empty() || after.starts_with(';') {
+                let local = ident(lhs);
+                if !local.is_empty() {
+                    modules.push((local, module));
+                }
+            }
+            continue;
+        }
+        // `const run = util.promisify(cp.exec)`.
+        let r = rhs.trim();
+        let Some(arg) = r
+            .strip_prefix("util.promisify(")
+            .or_else(|| r.strip_prefix("promisify("))
+        else {
+            continue;
+        };
+        let Some((head, member)) = arg.split_once('.') else {
+            continue;
+        };
+        let (head, member, local) = (ident(head.trim()), ident(member), ident(lhs));
+        if let Some((_, m)) = modules.iter().find(|(n, _)| *n == head)
+            && !member.is_empty()
+            && !local.is_empty()
+        {
+            let m = m.clone();
+            record(&mut out, line, at, &local, &m, &member);
+        }
     }
-    // Under another name the member is lost to the binding; the module
-    // alone would make `run(…)` read as `child_process.run`.
-    (member == name).then(|| (name.to_string(), module.to_string()))
+    for u in &out {
+        let base = u.module.trim_start_matches("node:");
+        let full = format!("{base}.{}", u.symbol);
+        if let Some(e) = table.iter().find(|e| **e == full || **e == u.symbol) {
+            names.push((u.alias.clone(), *e));
+        }
+    }
+    for (local, m) in &modules {
+        let base = m.trim_start_matches("node:");
+        if cgg_core::stdlib::JS_CALLABLE_SPAWN_MODULES.contains(&base)
+            && let Some(e) = table.iter().find(|e| **e == base)
+        {
+            names.push((local.clone(), *e));
+        }
+    }
+    (out, names)
 }
 
 /// Python `from m import f as g` lines whose `m.f` is a process API:
@@ -960,4 +1098,38 @@ pub(super) fn scan_process_lines(language: &str, src: &[u8]) -> Vec<ExternalUse>
         }
     }
     out
+}
+
+/// Inside a parse error: text the grammar could not read as code (prose
+/// in a file the detector took for Perl, a cram test's transcript), where
+/// a backtick is markup, not a command.
+pub(super) fn in_error(n: Node) -> bool {
+    let mut p = n.parent();
+    let mut depth = 0;
+    while let Some(x) = p {
+        if x.is_error() {
+            return true;
+        }
+        depth += 1;
+        if depth > 64 {
+            break;
+        }
+        p = x.parent();
+    }
+    false
+}
+
+/// A cram test transcript (`  $ dune build` command lines between prose)
+/// rather than Perl: it has prompt lines and no `use`/`sub` line.
+pub(super) fn is_cram(src: &[u8]) -> bool {
+    if !super::memmem(src, b"\n  $ ") && !src.starts_with(b"  $ ") {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(src) else {
+        return false;
+    };
+    !text.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("use ") || l.starts_with("sub ") || l.starts_with("package ")
+    })
 }
