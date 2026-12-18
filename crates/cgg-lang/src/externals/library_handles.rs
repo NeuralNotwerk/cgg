@@ -1129,7 +1129,7 @@ pub(super) fn extract(
         };
         // A field of a type is also reachable as `Type.FIELD`.
         let owner = (func.is_none() && !member)
-            .then(|| class.and_then(|c| c.child_by_field_name("name")))
+            .then(|| class.and_then(type_name))
             .flatten()
             .and_then(|nm| std::str::from_utf8(&src[nm.byte_range()]).ok());
         let mk = |scope| Binding {
@@ -1247,6 +1247,30 @@ fn handle_call<'t>(
             None
         }
     }
+}
+
+/// The name of the type holding a field: its own, or for a Kotlin
+/// `companion object` (no name of its own) the class around it.
+fn type_name(c: Node) -> Option<Node> {
+    let mut cur = Some(c);
+    while let Some(x) = cur {
+        if is_class_like(x.kind()) {
+            let named = x.child_by_field_name("name").or_else(|| {
+                let mut w = x.walk();
+                x.named_children(&mut w).find(|k| {
+                    matches!(k.kind(), "type_identifier" | "identifier" | "simple_identifier")
+                })
+            });
+            if named.is_some() {
+                return named;
+            }
+            if x.kind() != "companion_object" {
+                return None;
+            }
+        }
+        cur = x.parent();
+    }
+    None
 }
 
 /// A member expression's object and member.

@@ -135,9 +135,9 @@ const CASES: &[Case] = &[
         lang: "kotlin",
         files: &[(
             "A.kt",
-            "import com.sun.jna.Native\nimport com.sun.jna.Library\ninterface CLib : Library { fun puts(s: String): Int }\nfun go() {\n    val lib = Native.load(\"c\", CLib::class.java)\n    lib.puts(\"x\")\n}\n",
+            "import com.sun.jna.Native\nimport com.sun.jna.Library\ninterface CLib : Library { fun puts(s: String): Int }\nfun go() {\n    val lib = Native.load(\"c\", CLib::class.java)\n    lib.puts(\"x\")\n}\ninterface CredApi : Library {\n    fun CredFree(p: Long)\n    companion object {\n        val INSTANCE: CredApi = Native.load(\"Advapi32\", CredApi::class.java)\n    }\n}\nfun free() {\n    CredApi.INSTANCE.CredFree(0)\n}\n",
         )],
-        expect: &[("c", "puts")],
+        expect: &[("c", "puts"), ("Advapi32", "CredFree")],
     },
     Case {
         lang: "csharp",
