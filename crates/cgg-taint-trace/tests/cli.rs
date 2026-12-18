@@ -268,3 +268,50 @@ fn cap_scope_matches_between_the_cli_and_the_library() {
     assert!(text.contains("callable: app.main"), "{text}");
     assert!(text.contains("lossy: facts dropped"), "{text}");
 }
+
+#[test]
+fn list_languages_prints_text_and_json() {
+    let out = Command::cargo_bin("cgg-taint-trace")
+        .unwrap()
+        .arg("--list-languages")
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&out.get_output().stdout),
+        "python\njavascript\ntypescript\n"
+    );
+    let out = Command::cargo_bin("cgg-taint-trace")
+        .unwrap()
+        .args(["--list-languages", "-t", "json"])
+        .assert()
+        .success();
+    let list: Vec<String> = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(list, cgg_taint_trace::SUPPORTED_LANGUAGES);
+}
+
+#[test]
+fn report_sanitized_adds_flows_and_keeps_findings() {
+    let (dir, text) = fixture(OutputFormat::Json, false);
+    let graph = dir.path().join("graph.json");
+    fs::write(&graph, text).unwrap();
+    let run = |extra: &[&str]| {
+        let out = tracer(dir.path())
+            .arg(&graph)
+            .args(["-t", "json", "--sanitizer", r"^run_query$@#1"])
+            .args(extra)
+            .assert()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice::<serde_json::Value>(&out).unwrap()
+    };
+    let default = run(&[]);
+    assert!(default.get("sanitized").is_none());
+    let mut asked = run(&["--report-sanitized"]);
+    let sanitized = asked.as_object_mut().unwrap().remove("sanitized").unwrap();
+    assert_eq!(asked, default);
+    let flows = sanitized.as_array().unwrap();
+    assert!(!flows.is_empty(), "{sanitized}");
+    assert_eq!(flows[0]["sanitizer"], r"^run_query$@#1");
+    assert!(flows[0]["sanitizer_site"]["line"].is_u64(), "{sanitized}");
+}

@@ -705,4 +705,5 @@ module.exports.analyze = nativeBinding.analyze
 module.exports.analyzeSync = nativeBinding.analyzeSync
 module.exports.languages = nativeBinding.languages
 module.exports.taintTraceJson = nativeBinding.taintTraceJson
+module.exports.taintTraceLanguages = nativeBinding.taintTraceLanguages
 module.exports.version = nativeBinding.version

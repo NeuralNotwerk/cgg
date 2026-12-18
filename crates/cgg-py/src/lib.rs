@@ -678,6 +678,7 @@ impl Graph {
         rules_json = None,
         languages = None,
         include_minified = false,
+        report_sanitized = false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn taint_trace<'py>(
@@ -691,6 +692,7 @@ impl Graph {
         rules_json: Option<String>,
         languages: Option<Vec<String>>,
         include_minified: bool,
+        report_sanitized: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let graph = cgg_taint_trace::GraphSource::Graph(Box::new((*self.inner).clone()));
         run_taint_trace(
@@ -706,6 +708,7 @@ impl Graph {
             TaintScope {
                 languages: languages.unwrap_or_default(),
                 include_minified,
+                report_sanitized,
             },
         )
     }
@@ -1110,10 +1113,12 @@ fn analyze(
 /// `cgg_taint_trace::trace` without the GIL and hand back the outcome as a
 /// dict `{"report": <cgg.taint.v1>, "format": str, "notes": [str]}`.
 /// Which of the graph's files a trace reads (`languages=`,
-/// `include_minified=`).
+/// `include_minified=`), and whether it also reports sanitized flows
+/// (`report_sanitized=`).
 struct TaintScope {
     languages: Vec<String>,
     include_minified: bool,
+    report_sanitized: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1146,6 +1151,7 @@ fn run_taint_trace<'py>(
         jobs,
         languages: scope.languages,
         include_minified: scope.include_minified,
+        report_sanitized: scope.report_sanitized,
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = py
@@ -1162,8 +1168,10 @@ fn run_taint_trace<'py>(
 }
 
 /// Trace Python, JavaScript and TypeScript taint over a graph cgg saved
-/// (`-t json` or mermaid). `languages` keeps only the languages named;
-/// minified JavaScript is skipped unless `include_minified`.
+/// (`-t json` or mermaid). `languages` keeps only the languages named
+/// (`taint_trace_languages()` lists them); minified JavaScript is skipped
+/// unless `include_minified`. `report_sanitized` adds the flows a
+/// sanitizer stopped as `report["sanitized"]`.
 ///
 /// `graph` is the file's path; pass `graph_text` instead for its text.
 /// `root` is the directory the graph's paths are relative to (the
@@ -1184,6 +1192,7 @@ fn run_taint_trace<'py>(
     jobs = 0,
     languages = None,
     include_minified = false,
+    report_sanitized = false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn taint_trace<'py>(
@@ -1199,6 +1208,7 @@ fn taint_trace<'py>(
     jobs: usize,
     languages: Option<Vec<String>>,
     include_minified: bool,
+    report_sanitized: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let source = match (graph, graph_text) {
         (Some(p), None) => cgg_taint_trace::GraphSource::Path(p),
@@ -1222,6 +1232,7 @@ fn taint_trace<'py>(
         TaintScope {
             languages: languages.unwrap_or_default(),
             include_minified,
+            report_sanitized,
         },
     )
 }
@@ -1232,6 +1243,12 @@ fn languages() -> Vec<&'static str> {
     let mut ids = cgg::plugin_ids();
     ids.sort_unstable();
     ids
+}
+
+/// The language ids `taint_trace` traces (`cgg_taint_trace::SUPPORTED_LANGUAGES`).
+#[pyfunction]
+fn taint_trace_languages() -> Vec<&'static str> {
+    cgg_taint_trace::SUPPORTED_LANGUAGES.to_vec()
 }
 
 #[pymodule]
@@ -1247,5 +1264,6 @@ fn _cgg(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(analyze, m)?)?;
     m.add_function(wrap_pyfunction!(languages, m)?)?;
     m.add_function(wrap_pyfunction!(taint_trace, m)?)?;
+    m.add_function(wrap_pyfunction!(taint_trace_languages, m)?)?;
     Ok(())
 }

@@ -175,6 +175,7 @@ class Graph:
         rules_json: str | None = None,
         languages: list[str] | None = None,
         include_minified: bool = False,
+        report_sanitized: bool = False,
     ) -> dict[str, Any]:
         """Trace Python, JavaScript and TypeScript taint over this graph. Returns ``{"report": <cgg.taint.v1>,
         "format": "in-memory", "notes": [...]}``."""
@@ -234,6 +235,9 @@ def analyze(
     """Raises CggError if the analysis fails, ValueError on a bad argument."""
 
 def languages() -> list[str]: ...
+def taint_trace_languages() -> list[str]:
+    """The languages ``taint_trace`` traces: ``["python", "javascript",
+    "typescript"]``."""
 def taint_trace(
     graph: str | os.PathLike[str] | None = None,
     *,
@@ -247,10 +251,12 @@ def taint_trace(
     jobs: int = 0,
     languages: list[str] | None = None,
     include_minified: bool = False,
+    report_sanitized: bool = False,
 ) -> dict[str, Any]:
     """Trace Python, JavaScript and TypeScript taint over a graph cgg saved
     (``-t json`` or mermaid). ``languages`` keeps only the languages named
     (``"python"``, ``"javascript"``, ``"typescript"``); minified JavaScript
-    is skipped unless ``include_minified``.
+    is skipped unless ``include_minified``; ``report_sanitized`` adds the
+    flows a sanitizer stopped as ``report["sanitized"]``.
     Returns ``{"report": <cgg.taint.v1>, "format": "json" | "mermaid",
     "notes": [...]}``. The engine of the ``cgg-taint-trace`` binary."""
