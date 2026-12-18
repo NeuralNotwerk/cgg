@@ -8,6 +8,171 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.19.2] - 2026-12-18
+
+### Fixed
+
+#### Certainty
+
+- **A bare call to the caller's own member is not `high` when a subclass
+  overrides it.** Java, Apex, C#, Kotlin, Groovy, Scala, Swift, Dart, Ruby
+  and C++ bare (implicit-`this`) calls, and Scala, C++ and Apex
+  `this.m()`, join the `self`/`this` rule of 0.19.1: a call to a
+  dispatched member that a class derived from the caller's overrides is
+  `medium` (`guessed-type`). Only dispatched members count: never
+  `private` or `static`; in C# only `virtual`/`abstract`/`override` (a
+  member hidden with `new` stays certain); in C++ only
+  `virtual`/`override`. A Kotlin class's constructor callable no longer
+  hides its methods from this test.
+- **A doubted `self`/`this` or bare call reaches the overrides.** Each
+  such site also gets a `medium` edge (resolver `cross-file:override`,
+  uncertainty `candidates`) to every override below the caller, up to
+  `--fanout-cap`. C++ is excluded; its override edges stay behind
+  `--dynamic-dispatch`.
+- **A definition found by name alone is not `high` through an import
+  that names something else.** TypeScript, JavaScript, Rust, Kotlin,
+  Groovy, Java, Scala, Dart, Swift, C#, Go and PHP join Python: when the
+  file imports the name and the import does not name the callee's path
+  (in Rust: a `crate`/`self`/`super` path, a workspace crate, a module in
+  scope, or the callee's module or module file; in JS/TS: the callee's
+  file), the edge is `medium` (`name-only`). A Rust name imported only
+  from `std`/`core`/`alloc` or a declared dependency is never `high` to
+  an in-tree function of that name (`pin!`, `block_on`,
+  `spawn_blocking`).
+- **Haskell type-class and instance methods are never a `high` callee**:
+  the instance is chosen by type (`typeclass-member`).
+- **Haskell aliases.** Several modules imported under one `as` alias are
+  all searched; a name one of them declares is `high`, several bind each
+  at `medium`. An import without `as` is no alias.
+
+#### Resolution
+
+- **Go.** A parameter named like an imported package takes its declared
+  type (`suite *KnowledgeTestSuite` beside testify's `suite`). A local or
+  parameter named like a standard-library package is not classified as
+  that package (Python too).
+- **Python.** `self.x = {}`/`[]`/`set()` types the field as that
+  container unless the class rebinds it. A class attribute holding a
+  class or function (`response_class = TextResponse`) makes
+  `self.response_class(…)` reach what it holds, at `medium`. A local
+  alias of a `self` field types through it. `self.x()` never reaches a
+  module-level function.
+- **Kotlin.** A bare call in a file with no imports binds its own
+  package's top-level functions, at `medium`. Lambda parameters shadow
+  imports. The by-name fallback no longer reaches top-level functions
+  the file cannot see (mockito `verify` bound to an in-tree `verify`).
+- **Rust.** `let x = T::new(..).await?` types `x`; `if let Some(y)`/`Ok(y)`
+  over a method-chain or annotated `Option<T>` `let` types `y`. A typed or
+  path call reaches every `#[cfg]` twin as an overload set, so a live
+  twin is no longer reported dead at `high`.
+- **Java.** Calls in interface constant initializers belong to the
+  interface's `<clinit>`.
+- **C and C++.** A redefined function-like macro binds the definition in
+  effect at the call, at `high`; macros in `#if` branches are unchanged.
+  A C++ `ns::f()` in a macro body is recorded and bound in scope `ns`.
+  A field read (`obj->cb`, `menu.f`) handed to a registrar is no longer a
+  function value (C, C++, Objective-C).
+- **Zig.** A bare call through a file-level member alias
+  (`const f = mod.x.f;`) binds that declaration at `high`.
+- **Erlang.** `-import(m, [f/N])` binds a bare `f()` to `m:f`.
+- **Scala.** Self-types declared in another file are walked. A companion
+  object's members are not in its class's bare scope, nor the reverse,
+  unless an import in scope names the companion or one extends the other
+  (`object R extends R`); a case class's synthesized `apply`/`unapply`
+  belong to the companion.
+- **Elixir.** Calls inside `quote` keep a `medium` guess instead of being
+  refused by the defining module's scope. Typespecs (`@spec`,
+  `@callback`, …) and module attributes are not calls; `@impl` marks a
+  callback.
+- **CMake** functions are callable from any file of the tree (`medium`).
+- **Nix** path imports name exactly the file, or `dir/default.nix`.
+- **A certain recursive call found across files** (`parent.m()` inside
+  `m`) is kept, unless the caller's own parameters cannot take the
+  arguments.
+- **JS/TS packages.** A workspace package's sub-path the package does not
+  hold (`@pkg/dist/x`) is no longer resolved into another package's file
+  of the same suffix.
+
+#### Framework entries and channels
+
+- **HTTP links need a written path.** The one-segment guesses are gone
+  (a router's `/X` answering `/api/X`, and the base-only match). A route
+  is joined to the mounts and groups the tree writes: Go groups (closures
+  and groups held in variables; Macaron, chi, gin, iris), Express-style
+  `use`/`route` mounts (same file and through imports), FastAPI/Flask/
+  Quart router prefixes, `include_router`/`register_blueprint`, module
+  string constants as prefixes, Laravel prefix groups, ASP.NET Core
+  `MapGroup` and NestJS `setGlobalPrefix`. Routes under a computed group
+  link nothing. A suffix match counts registrations, not the targets one
+  registration enters, and a class-based view's verb-named member
+  (`get`, `post`, Falcon `on_get`) answers only its own method. A test's
+  client prefers the routes its own test registers.
+- **A registered handler name binds the definition visible at the
+  registration**, never a function sharing the name of a parameter or
+  local that holds the value. A typed local names its type's handler
+  (`mux.Handle("/x", listener)` → `Listener.ServeHTTP`), narrowed to the
+  caller's package or the package path written; a local holding
+  `View.as_view()` names the view class.
+- **Handler factories returning their own method** (`return this.handle`,
+  `return s.serve`, `return self.handle`, Java `this::m`, PHP
+  `[$this, 'm']`, Ruby `method(:m)`, Elixir `&m/N`, …) are decided; the
+  route enters that method.
+- **Cypress.** `cy.x()` reaches the command registered with
+  `Cypress.Commands.add`/`addQuery`/`overwrite` (`dispatch`, `medium`),
+  never a same-named method found by name.
+- **Route-less middleware and group routes** (`r.Use(mw)`,
+  `group.GET("", h)`, Vapor `get(use:)`, Bull `queue.process(fn)`,
+  polka/Hono `app.use(fn)`) count in files importing the router; JS
+  needs a router-named receiver.
+- **Worker runtimes** (Cloudflare) enter only the default export; Lambda
+  never does. Go package registrars (robfig cron) count only through
+  their own import. PHP and Rust registrars through another library's
+  `use` are refused; a Rust re-export of a framework
+  (`shuttle_axum::axum`) still counts.
+- **One entry per handler.** Symfony console commands are their own
+  `symfony-console` cli row and message handlers belong to
+  `symfony-messenger`; CodeIgniter enters only public controller actions
+  (`codeigniter-lifecycle`, `codeigniter-cli` rows).
+- **Rails** `controller:`/`action:` and `resources` symbols name
+  `<X>Controller` only; new `devise-omniauth` row. **Phoenix** route
+  options and atoms name no handler. **Compojure** verbs count only
+  through compojure's namespace. **Perl** scalar handlers name only their
+  assigned sub; callbacks on foreign objects are not minted.
+- **New rows.** Dash `@app.server.route` (`dash`); NestJS
+  `@Processor("q")` consumers (`@nestjs/bullmq`, `@nestjs/bull`) are
+  `bullmq` queue entries routed by their queue; Neo `[ContractMethod]`
+  native contract methods (`neo-native-contract`). A C# file's own
+  namespace counts as framework evidence, as a Java/Kotlin package does.
+
+#### `--externals`
+
+- A Jinja/Django template read as Python names no package of the tree.
+- `x = x.m()` follows the receiver through the reassignment (Python,
+  TypeScript, JavaScript, Go, Java, Kotlin, Groovy, Scala, PHP, Rust,
+  Lua).
+- A local or parameter named like an import or standard-library module
+  is the value; a binding's own initializer, or another function's
+  local, does not shadow the import.
+- Rust prelude types, PowerShell `Start-Process`, JVM package roots,
+  Java/Groovy wildcard imports, OCaml module aliases and qualified module
+  uses, C# `global::`, namespaced PHP callable strings and PHP name case
+  are attributed correctly.
+
+#### cgg-taint-trace
+
+- An untyped method call fans out by name to no more than 5 candidates,
+  cgg's default `--fanout-cap` (it was 64). Over the Python corpus,
+  findings go from 506 to 224, none added; every removed finding ran
+  through untyped same-name hops across unrelated classes.
+
+### Performance
+
+PLACEHOLDER: compare-release against v0.19.1.
+
+### Corpus
+
+PLACEHOLDER: full-corpus A/B against 0.19.1.
+
 ## [0.19.1] - 2026-12-17
 
 ### Fixed
