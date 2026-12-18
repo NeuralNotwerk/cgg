@@ -1692,8 +1692,8 @@ never changes an in-tree edge
 | `third-party` | A package, crate, module or namespace imported from outside the tree |
 | `stdlib` | The language's standard library, runtime and builtins |
 | `system` | The OS interface: syscall instructions, POSIX/Win32 APIs, OS-binding modules (`libc`, `golang.org/x/sys`) |
-| `native` | FFI and dynamic loading: `DllImport`, `#[link]` blocks, `foreign import`, OCaml `external`, cgo, `dlopen`, `ctypes.CDLL`, `System.loadLibrary` |
-| `process` | Programs the code runs: shell commands, `subprocess`, `exec.Command`, `Runtime.exec`, `Process.Start`, `system()`, backticks, `execute_process` |
+| `native` | FFI and dynamic loading: `DllImport`, `#[link]` blocks, `foreign import`, OCaml `external`, cgo, `dlopen`, `ctypes.CDLL`, `System.loadLibrary`, and calls through a loaded handle (`dlsym`, `GetProcAddress`, `lib.f()`), each hung off the declaring or calling function |
+| `process` | Programs the code runs: shell commands, `subprocess`, `exec.Command`, `Runtime.exec`, `Process.Start`, `system()`, backticks, `execute_process`, `fork`; named by the program run (`<dynamic>` when computed, `<fork>` for a bare fork) |
 | `unattributed` | Calls that leave the tree with no evidence naming the library |
 
 Bare `--externals` shows `third-party,system,native,process`;
