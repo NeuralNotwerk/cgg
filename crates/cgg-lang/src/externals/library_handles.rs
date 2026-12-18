@@ -262,7 +262,21 @@ fn literal(n: Node, src: &[u8]) -> Option<String> {
         n
     };
     let k = n.kind();
+    // C/C++ `"a" "b"` across lines: the pieces joined.
+    if k == "concatenated_string" {
+        let mut c = n.walk();
+        let mut out = String::new();
+        for p in n.named_children(&mut c) {
+            out.push_str(&literal(p, src)?);
+        }
+        return (!out.is_empty()).then_some(out);
+    }
     let t = std::str::from_utf8(&src[n.byte_range()]).ok()?;
+    // C/C++ encoding prefixes: `L"…"`, `u"…"`, `U"…"`, `u8"…"`.
+    let t = ["u8", "L", "u", "U"]
+        .iter()
+        .find_map(|p| t.strip_prefix(p).filter(|r| r.starts_with('"')))
+        .unwrap_or(t);
     if k == "quote_expression"
         || k == "simple_symbol"
         || (k == "symbol" && t.starts_with(':'))
@@ -679,10 +693,10 @@ impl<'t> Ctx<'t, '_> {
             // `FFI::load("x.h")` names a header, `FFI::scope("s")` a
             // preloaded scope: neither is the library.
             String::new()
-        } else if !u.module.is_empty() {
-            u.module.clone()
         } else if let Some(l) = args.first().and_then(|a| literal(*a, self.src)) {
             l
+        } else if !u.module.is_empty() {
+            u.module.clone()
         } else if args.first().is_some_and(|a| {
             matches!(
                 self.text(*a).trim(),
@@ -1025,8 +1039,9 @@ pub(super) fn extract(
         .collect();
     // Free-function lookups (`dlsym`) and process handles need no load in
     // the file; everything else does.
+    // `getattr(h, "f")` needs a load of its own file to mean anything.
     let free_lookup = lookups.iter().any(|(e, h, _)| {
-        *h != 0 && {
+        *h != 0 && *e != "getattr" && {
             let tail = unify(e);
             let tail = tail.rsplit('.').next().unwrap_or("");
             memmem(src, tail.as_bytes())
@@ -1041,11 +1056,11 @@ pub(super) fn extract(
             || memmem(src, b"require('ffi')")
             || memmem(src, b"require \"ffi\"")
             || memmem(src, b"require 'ffi'"));
-    let self_handle = process.iter().any(|p| {
-        let t = unify(p);
-        let t = t.rsplit('.').next().unwrap_or("");
-        t.len() > 4 && memmem(src, t.as_bytes())
-    });
+    // The whole form as written (`DynamicLibrary.process`), never its last
+    // word alone (`process` is everywhere).
+    let self_handle = process
+        .iter()
+        .any(|p| p.len() > 4 && memmem(src, p.as_bytes()));
     if loads.is_empty() && !free_lookup && !windll && !luajit && !self_handle {
         return Vec::new();
     }
@@ -1258,7 +1273,10 @@ fn type_name(c: Node) -> Option<Node> {
             let named = x.child_by_field_name("name").or_else(|| {
                 let mut w = x.walk();
                 x.named_children(&mut w).find(|k| {
-                    matches!(k.kind(), "type_identifier" | "identifier" | "simple_identifier")
+                    matches!(
+                        k.kind(),
+                        "type_identifier" | "identifier" | "simple_identifier"
+                    )
                 })
             });
             if named.is_some() {

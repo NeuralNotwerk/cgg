@@ -97,6 +97,11 @@ const SHELL_LITERALS: &[&str] = &[
 /// Strip quotes and string prefixes, and stop at an interpolation.
 fn literal_text(raw: &str) -> String {
     let s = raw.trim();
+    // C/C++ `L"…"` and `u8"…"`: the prefix only before a quote.
+    let s = ["u8\"", "L\""]
+        .iter()
+        .find(|p| s.starts_with(**p))
+        .map_or(s, |p| &s[p.len() - 1..]);
     let s = s.trim_start_matches(['r', 'b', 'f', 'u', 'R', 'B', 'F', 'U', '@', '$', '#']);
     let s = s.trim_start_matches(['"', '\'', '`', '[', '(']);
     let s = s.trim_end_matches(['"', '\'', '`', ']', ')', '#']);
@@ -2720,5 +2725,7 @@ mod tests {
         assert_eq!(literal_text("r\"libz.so\""), "libz.so");
         assert_eq!(literal_text("`ls ${dir}`"), "ls");
         assert_eq!(literal_text("@\"user32.dll\""), "user32.dll");
+        assert_eq!(literal_text("L\"ntdll.dll\""), "ntdll.dll");
+        assert_eq!(literal_text("Lua"), "Lua");
     }
 }
