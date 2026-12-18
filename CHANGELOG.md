@@ -167,11 +167,29 @@ says what changed under *Compatibility*.
 
 ### Performance
 
-PLACEHOLDER: compare-release against v0.19.1.
+Paired corpus comparison against v0.19.1 (`scripts/compare-release.py`,
+`--jobs 1`, all 500 repositories measured): total 588.3 s → 583.0 s
+(−0.9%), median per repository +0.3%, 234 faster; no repository over the
+per-repository runway (max(10%, 1 s)).
 
 ### Corpus
 
-PLACEHOLDER: full-corpus A/B against 0.19.1.
+Against 0.19.1 over all 500 repositories (`scripts/compare-release.py`
+and `scripts/graph-ab.py`): edges 13,754,274 → 13,813,890 (+0.4%),
+unresolved sites 11,593,468 → 11,551,002 (−0.4%), entries 959,710 →
+960,800, callables +1,347; 323 repositories' graphs changed.
+
+Edge by edge (`graph-ab.py`, before the Scala companion fix, which adds
+two edges in one repository): 69,033 edges added (15,115 `high`, 50,319
+`medium`, 3,599 `low`; 28,746 of the `medium` ones are the new
+`cross-file:override` edges) and 9,442 dropped (193 `high`). 24,280
+edges went from `high` to `medium` (Java 9,158, Haskell 4,760, Scala
+3,672, Groovy 1,641, C++ 1,516, Dart 1,351, C# 811, Kotlin 549, the rest
+under 500 each) and 8,380 from `medium` to `high`. The dropped `high`
+edges that were spot-checked rebind to a minted closure or an inherited
+member, or named a constructor parameter. 81 `high` dead-code findings
+changed, most of them cleared (64 in one Neo smart-contract repository,
+10 in PySpark, Rust `#[cfg]` twins in three).
 
 ## [0.19.1] - 2026-12-17
 

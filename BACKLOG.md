@@ -390,6 +390,15 @@ unchanged.
     (a Dart construction resolves to nothing cross-file), so neither is
     listed.
 
+- **A process-spawn call loses its library (`<dynamic>`).** JS
+  `const exec = require('child_process').exec; exec(cmd)` reports library
+  `<dynamic>`, symbol `exec`, kind `process`; Python `import os` …
+  `os.system(cmd)` reports `<dynamic>`, symbol `os.system`. Both should
+  name the module (`child_process` / `exec`, `os` / `system`), since a
+  caller needs to tell a shell-running API from `spawn`. Public repro:
+  appsecco/dvna `core/appHandler.js` (binding on line 3, call near
+  line 39). Check every `PROCESS_SPAWN_APIS` language. (2026-12-18)
+
 ### Entry rules and taint-trace gaps (2026-12-16, against 0.18.1)
 
 Found by tracing source-to-sink flows over intentionally vulnerable apps
