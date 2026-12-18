@@ -10,6 +10,8 @@ mod javascript;
 mod python;
 mod receivers;
 
+pub(crate) use engine::STEP_KINDS;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
@@ -43,6 +45,10 @@ pub(crate) enum AnalysisLanguage {
 }
 
 impl AnalysisLanguage {
+    /// Every language the engine traces, in [`crate::SUPPORTED_LANGUAGES`]
+    /// order.
+    pub(crate) const ALL: [Self; 3] = [Self::Python, Self::JavaScript, Self::TypeScript];
+
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         match id {
             "python" => Some(Self::Python),
@@ -60,7 +66,7 @@ impl AnalysisLanguage {
         }
     }
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Python => "python",
             Self::JavaScript => "javascript",
@@ -139,7 +145,16 @@ fn is_zero(value: &usize) -> bool {
 pub struct TaintReport {
     pub schema: &'static str,
     pub language: &'static str,
+    /// The languages the run traced: every one of
+    /// [`crate::SUPPORTED_LANGUAGES`] with at least one parsed file, in
+    /// that order.
+    pub languages: Vec<&'static str>,
     pub findings: Vec<TaintFinding>,
+    /// Flows a sanitizer stopped (`report_sanitized` /
+    /// `--report-sanitized`); absent unless asked for. Never changes
+    /// `findings`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sanitized: Option<Vec<TaintSanitizedFlow>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<TaintModel>,
     pub stats: TaintStats,
@@ -236,12 +251,55 @@ pub struct TaintFinding {
     pub trace: Vec<TaintStep>,
 }
 
+/// A flow from a source to a sink that a sanitizer stopped: what a finding
+/// would have been without the sanitizer.
+#[derive(Clone, Debug, Serialize)]
+pub struct TaintSanitizedFlow {
+    pub rule: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
+    pub source: String,
+    pub sink: String,
+    /// The sanitizer selector that stopped the flow (the first one, when
+    /// several lie on it).
+    pub sanitizer: String,
+    /// Where it applied; absent when the trace was cut short before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sanitizer_site: Option<TaintStepSite>,
+    pub callable: String,
+    pub path: String,
+    pub line: u32,
+    /// The flow, its `sanitizer` step included.
+    pub trace: Vec<TaintStep>,
+}
+
+/// One place in a trace.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct TaintStepSite {
+    pub callable: String,
+    pub path: String,
+    pub line: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct TaintStep {
     pub callable: String,
     pub path: String,
     pub line: u32,
+    /// What the step did, in words.
     pub operation: String,
+    /// What the step did, as one of [`crate::STEP_KINDS`]: `source`,
+    /// `argument`, `return`, `call-return`, `response`, `mutation`,
+    /// `model`, `template`, `constructor-store`, `sanitizer` or `sink`.
+    pub kind: &'static str,
+    /// On a call hop (`argument`, `call-return`, `mutation`): how the
+    /// tracer found the callee. `graph` is an edge of cgg's graph at the
+    /// call; `name` is the tracer's by-name method fan-out and `registry`
+    /// its callable-mapping inference, neither in cgg's graph; `tracer` is
+    /// its own resolution of a function value, import or class with no
+    /// edge at the call. Absent on other steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<&'static str>,
 }
 
 /// Render the human-readable report the CLI writes for `--taint-format text`.
@@ -284,6 +342,29 @@ pub fn render_text(report: &TaintReport, out: &mut dyn Write) -> io::Result<()> 
     }
     if report.findings.is_empty() {
         writeln!(out, "  (no selected source reaches a selected sink)")?;
+    }
+    if let Some(sanitized) = &report.sanitized {
+        writeln!(out, "\nFlows a sanitizer stopped: {}", sanitized.len())?;
+        for flow in sanitized {
+            writeln!(
+                out,
+                "\n{}:{}: [{}] {} -> {} [{}] stopped by {}",
+                flow.path,
+                flow.line,
+                flow.rule,
+                flow.source,
+                flow.sink,
+                flow.callable,
+                flow.sanitizer
+            )?;
+            for step in &flow.trace {
+                writeln!(
+                    out,
+                    "  {}:{}  {}  ({})",
+                    step.path, step.line, step.operation, step.callable
+                )?;
+            }
+        }
     }
     if !report.stats.truncations.is_empty() {
         writeln!(out, "\nBounded abstractions that gave way:")?;
@@ -370,6 +451,9 @@ struct Selector {
     /// framework puts on a handler method's receiver. Sources only; it
     /// matches no call name.
     receiver: Option<std::rc::Rc<receivers::ReceiverSpec>>,
+    /// `?#N=REGEX` / `?NAME=REGEX`: the call matches only when that
+    /// argument is a string literal the regex matches.
+    args: Option<ArgFilter>,
 }
 
 impl Selector {
@@ -407,11 +491,23 @@ impl Selector {
                 (false, false, rest)
             };
         let default = if source { Port::Return } else { Port::Any };
+        let (selector, args) = if global || literal {
+            (selector, None)
+        } else {
+            split_arg_filter(selector, raw)?
+        };
         let (pattern, port) = if global || literal {
             (selector, default)
         } else {
             split_port(selector, default)?
         };
+        if args.is_some() && (public || (source && port != Port::Return)) {
+            bail!(
+                "invalid taint selector {raw:?}: an argument filter (`?#N=` or \
+                 `?NAME=`) constrains a call, so a source taking one selects the \
+                 call's result (@return) and takes no `public:` prefix"
+            );
+        }
         if pattern.is_empty() {
             bail!("empty taint selector in {raw:?}");
         }
@@ -431,6 +527,7 @@ impl Selector {
             literal,
             public,
             receiver: None,
+            args,
         })
     }
 
@@ -444,7 +541,21 @@ impl Selector {
             literal: false,
             public: false,
             receiver: Some(std::rc::Rc::new(spec)),
+            args: None,
         }
+    }
+
+    /// Whether the call's written arguments pass the selector's argument
+    /// filter; `literals` is `None` only when no selector of the run has one.
+    #[inline]
+    fn admits(&self, literals: Option<&CallLiterals>) -> bool {
+        admits(&self.args, literals)
+    }
+
+    /// Whether the selector can match a definition rather than only a call:
+    /// one with an argument filter names calls with a given literal.
+    fn matches_definition(&self, name: &str) -> bool {
+        self.args.is_none() && self.matches_callable(name)
     }
 
     fn matches<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
@@ -469,25 +580,189 @@ impl Selector {
 
 #[derive(Debug)]
 struct SanitizerSelector {
+    raw: String,
     pattern: NamePattern,
     port: Port,
+    args: Option<ArgFilter>,
 }
 
 impl SanitizerSelector {
     fn parse(raw: &str) -> Result<Self> {
-        let (pattern, port) = split_port(raw, Port::Return)?;
+        let (selector, args) = split_arg_filter(raw, raw)?;
+        let (pattern, port) = split_port(selector, Port::Return)?;
         if pattern.is_empty() {
             bail!("empty taint sanitizer selector in {raw:?}");
         }
         Ok(Self {
+            raw: raw.to_string(),
             pattern: NamePattern::new(pattern)
                 .with_context(|| format!("invalid taint sanitizer regex {pattern:?}"))?,
             port,
+            args,
         })
     }
 
     fn matches<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
         names.into_iter().any(|name| self.pattern.is_match(name))
+    }
+
+    #[inline]
+    fn admits(&self, literals: Option<&CallLiterals>) -> bool {
+        admits(&self.args, literals)
+    }
+}
+
+/// Which written argument an argument filter reads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ArgSlot {
+    /// The Nth positional argument as written, counted from 0; a method's
+    /// receiver is not an argument.
+    Index(usize),
+    /// A keyword argument (`f(name="…")`, Python only).
+    Name(String),
+}
+
+/// `?#N=REGEX` or `?NAME=REGEX` after a call selector: the call matches
+/// only when that argument is a string literal (no interpolation) the
+/// regex matches. Any other argument, or a missing one, never matches.
+#[derive(Debug)]
+struct ArgFilter {
+    slot: ArgSlot,
+    pattern: Regex,
+}
+
+impl ArgFilter {
+    fn admits(&self, literals: &CallLiterals) -> bool {
+        let text = match &self.slot {
+            ArgSlot::Index(index) => literals.positional.get(*index),
+            ArgSlot::Name(name) => literals
+                .named
+                .iter()
+                .find(|(written, _)| written == name)
+                .map(|(_, text)| text),
+        };
+        text.and_then(Option::as_deref)
+            .is_some_and(|text| self.pattern.is_match(text))
+    }
+}
+
+fn admits(filter: &Option<ArgFilter>, literals: Option<&CallLiterals>) -> bool {
+    match filter {
+        None => true,
+        Some(filter) => literals.is_some_and(|literals| filter.admits(literals)),
+    }
+}
+
+/// Splits `SELECTOR?#N=REGEX` / `SELECTOR?NAME=REGEX` at the first `?`
+/// followed by `#digits=` or an identifier and `=`. A `?` that is a regex
+/// quantifier stays part of the selector; everything after the `=` is the
+/// argument regex, `?` included.
+fn split_arg_filter<'r>(
+    selector: &'r str,
+    raw: &str,
+) -> Result<(&'r str, Option<ArgFilter>)> {
+    for (at, _) in selector.match_indices('?') {
+        let rest = &selector[at + 1..];
+        let Some((slot, pattern)) = rest.split_once('=') else {
+            continue;
+        };
+        let slot = if let Some(digits) = slot.strip_prefix('#') {
+            match digits.parse::<usize>() {
+                Ok(index) if digits.bytes().all(|b| b.is_ascii_digit()) => {
+                    ArgSlot::Index(index)
+                }
+                _ => continue,
+            }
+        } else if !slot.is_empty()
+            && !slot.starts_with(|c: char| c.is_ascii_digit())
+            && slot.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        {
+            ArgSlot::Name(slot.to_string())
+        } else {
+            continue;
+        };
+        let pattern = Regex::new(pattern).with_context(|| {
+            format!("invalid argument regex {pattern:?} in taint selector {raw:?}")
+        })?;
+        return Ok((&selector[..at], Some(ArgFilter { slot, pattern })));
+    }
+    Ok((selector, None))
+}
+
+/// The string literals a call writes as arguments, by position and by
+/// keyword; `None` where the argument is anything else. Positions after a
+/// `*args`/`...spread` are unknown and left out.
+#[derive(Debug, Default)]
+pub(crate) struct CallLiterals {
+    positional: Vec<Option<String>>,
+    named: Vec<(String, Option<String>)>,
+}
+
+impl CallLiterals {
+    pub(crate) fn of(call: Node<'_>, source: &[u8]) -> Self {
+        let mut literals = Self::default();
+        let Some(arguments) = call.child_by_field_name("arguments") else {
+            return literals;
+        };
+        if !matches!(arguments.kind(), "argument_list" | "arguments") {
+            return literals;
+        }
+        let mut open = true;
+        let mut cursor = arguments.walk();
+        for argument in arguments.named_children(&mut cursor) {
+            match argument.kind() {
+                "comment" => {}
+                "keyword_argument" => {
+                    let name = argument
+                        .child_by_field_name("name")
+                        .and_then(|name| name.utf8_text(source).ok());
+                    if let Some(name) = name {
+                        let text = argument
+                            .child_by_field_name("value")
+                            .and_then(|value| string_literal_text(value, source));
+                        literals.named.push((name.to_string(), text));
+                    }
+                }
+                "list_splat" | "dictionary_splat" | "spread_element" => open = false,
+                _ if open => literals
+                    .positional
+                    .push(string_literal_text(argument, source)),
+                _ => {}
+            }
+        }
+        literals
+    }
+}
+
+/// The text of a plain string literal (Python `"…"`, implicitly
+/// concatenated `"a" "b"`; JavaScript/TypeScript `"…"`, `'…'`, a template
+/// with no substitution), escape sequences as written; `None` for any
+/// other expression, an f-string with a field or a template with `${}`.
+fn string_literal_text(node: Node<'_>, source: &[u8]) -> Option<String> {
+    match node.kind() {
+        "string" | "template_string" => {
+            let mut text = String::new();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                match child.kind() {
+                    "string_content" | "string_fragment" | "escape_sequence" => {
+                        text.push_str(child.utf8_text(source).ok()?);
+                    }
+                    "string_start" | "string_end" => {}
+                    _ => return None,
+                }
+            }
+            Some(text)
+        }
+        "concatenated_string" => {
+            let mut text = String::new();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                text.push_str(&string_literal_text(child, source)?);
+            }
+            Some(text)
+        }
+        _ => None,
     }
 }
 
@@ -635,10 +910,12 @@ pub(crate) fn analyze(
     sanitizer_specs: &[String],
     rules: Option<(&str, &str)>,
     scope: &FileScope,
+    report_sanitized: bool,
 ) -> Result<TaintReport> {
     // Counts from an earlier run on this thread must not leak into this one.
     engine::take_cap_events();
-    let rules = engine::RuleSet::load(source_specs, sink_specs, sanitizer_specs, rules)?;
+    let mut rules =
+        engine::RuleSet::load(source_specs, sink_specs, sanitizer_specs, rules)?;
 
     let registry = PluginRegistry::with_v1_plugins();
     let pool = ParserPool::new(&registry);
@@ -786,6 +1063,10 @@ pub(crate) fn analyze(
     }
 
     let mut edges_by_caller = edge_index(graph);
+    let graph_edge_counts: HashMap<CallableId, usize> = edges_by_caller
+        .iter()
+        .map(|(caller, edges)| (*caller, edges.len()))
+        .collect();
     let dynamic_stats = augment_dynamic_edges(
         graph,
         &files,
@@ -793,7 +1074,25 @@ pub(crate) fn analyze(
         &|name| rules.is_sink_callable(name),
         &mut edges_by_caller,
     );
-    let outcome = engine::run(graph, &files, &functions, &edges_by_caller, &rules);
+    // The edges the tracer added after cgg's own (it only appends), so a
+    // hop through one is told apart from a graph edge.
+    let inferred: HashSet<engine::InferredEdge> = edges_by_caller
+        .iter()
+        .flat_map(|(caller, edges)| {
+            let from = graph_edge_counts.get(caller).copied().unwrap_or(0);
+            edges[from.min(edges.len())..]
+                .iter()
+                .map(move |edge| (*caller, edge.site, edge.dst))
+        })
+        .collect();
+    let outcome = engine::run(
+        graph,
+        &files,
+        &functions,
+        &edges_by_caller,
+        &rules,
+        &inferred,
+    );
     let models = rules.model_catalog();
 
     let truncations: Vec<TaintTruncation> = engine::take_cap_events()
@@ -819,6 +1118,27 @@ pub(crate) fn analyze(
         )
         .collect();
     let lossy = truncations.iter().any(|truncation| truncation.lossy);
+    // The sanitized-flow pass is a second run whose sanitizers mark what
+    // they stop instead of dropping it. The findings and every count
+    // above come from the first run alone, so asking for it changes none.
+    let sanitized = if !report_sanitized {
+        None
+    } else if !rules.has_sanitizers() {
+        Some(Vec::new())
+    } else {
+        rules.mark_sanitized = true;
+        let marked = engine::run(
+            graph,
+            &files,
+            &functions,
+            &edges_by_caller,
+            &rules,
+            &inferred,
+        );
+        rules.mark_sanitized = false;
+        engine::take_cap_events();
+        Some(marked.sanitized)
+    };
     let python_callables = functions
         .keys()
         .filter(|id| graph.callables[*id].language == "python")
@@ -840,6 +1160,11 @@ pub(crate) fn analyze(
     let has_typescript = files
         .values()
         .any(|file| file.language == AnalysisLanguage::TypeScript);
+    let languages = AnalysisLanguage::ALL
+        .into_iter()
+        .filter(|language| files.values().any(|file| file.language == *language))
+        .map(AnalysisLanguage::id)
+        .collect();
     let language_count = usize::from(has_python)
         + usize::from(has_javascript)
         + usize::from(has_typescript);
@@ -893,7 +1218,9 @@ pub(crate) fn analyze(
     Ok(TaintReport {
         schema: "cgg.taint.v1",
         language: report_language,
+        languages,
         findings: outcome.findings,
+        sanitized,
         models,
         stats: TaintStats {
             python_callables,

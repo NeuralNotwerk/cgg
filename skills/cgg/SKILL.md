@@ -414,7 +414,10 @@ input through prompt injection).
    JavaScript and TypeScript, the separate `cgg-taint-trace` binary
    traces sources to sinks over a saved graph (`cgg . -t json -o g.json
    && cgg-taint-trace g.json --source … --sink …`, or `--rules FILE` for
-   a JSON rule and model catalog); its report lists its own limits.
+   a JSON rule and model catalog); its report lists its own limits. A
+   selector can require a literal argument (`'^os\.getenv$?#0=^QUERY_STRING$'`),
+   each trace step has a typed `kind` (`source` … `sink`), and
+   `--report-sanitized` lists the flows a sanitizer stopped.
 2. **Coverage is partial.** Every run prints a coverage table on stderr
    naming which frameworks were recognised and which were *seen and not
    enumerated*. Read it before reporting a count. "3 network entries" on

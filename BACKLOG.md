@@ -484,16 +484,6 @@ many known vulnerabilities each one hides from the tracer.
   (`registrar_args`: `on("message")` yes, `on("error")` no). Do not gate on
   the `--externals` pass: it is opt-in and runs after the graph, and must
   never change it. Every language with registrar capture.
-- **cgg-taint-trace: selectors constrained by a literal argument.**
-  `^os\.getenv$@return` selects every `getenv`, so `getenv("QUERY_STRING")`
-  (CGI request data, RFC 3875 §4.1) and `getenv("HOME")` cannot be told
-  apart; `os.environ.get("X")` and JS `process.env.X` (a member read,
-  outside the Python-only `global:` form) neither. The subscript form
-  `global:^os\.environ\["QUERY_STRING"\]$` already works. Proposed:
-  `…@return?#0=^(QUERY_STRING|HTTP_.*)$`, a regex over positional or
-  keyword argument N when it is a string literal, no match otherwise.
-  Repro: two Python functions, `open(os.getenv("QUERY_STRING"))` and
-  `open(os.getenv("HOME"))`; only the first is a flow. Python and JS/TS.
 - **`--externals`: a library object imported from another in-tree
   module is not followed.** `core.py: hub = fancyfw.Hub()` then
   `handlers.py: from core import hub; hub.on(…)` leaves `hub.on`
@@ -502,13 +492,6 @@ many known vulnerabilities each one hides from the tracer.
   sites in 45 Python corpus repos (`logging.getLogger`, Flask, Dash,
   Celery, blinker, pluggy, rich). Proposed evidence `imported-receiver`;
   every language whose modules export bindings.
-- **cgg-taint-trace: opt-in report of flows a sanitizer stopped**, naming
-  the sanitizer, so a caller can audit sanitizer models.
-- **cgg-taint-trace: a machine-readable list of the languages it
-  supports**, so a caller need not guess which files a trace covered.
-- **cgg-taint-trace: a typed step kind on each hop** (`cgg.taint.v1`,
-  additive), so a consumer finds the sink step without reading its English
-  text.
 
 ### Rust: left after the 0.19.0 crate-scope work
 

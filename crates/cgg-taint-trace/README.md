@@ -85,11 +85,40 @@ qualified call names, then an optional port.
 | `@name` | the keyword argument or parameter `name` |
 | `@self` | a method's receiver |
 
+A call selector may end in an argument filter: `?#N=REGEX` matches only
+calls whose positional argument N (from 0; a method's receiver is not an
+argument) is a string literal the regex matches, and `?NAME=REGEX` the
+same for a keyword argument `NAME=` (Python; JavaScript has no keyword
+arguments). Any other argument (a variable, an f-string with a field, a
+template with `${…}`, a position after `*args` or `...spread`) or a
+missing one never matches. A plain string, Python's implicit
+concatenation `'a' 'b'` and a template without substitutions are
+literals; escape sequences are read as written. It works on sources
+(the call's result: a source taking one has no parameter port and no
+`public:` prefix), sinks, sanitizers and rules-file `models`/`tito`
+selectors, on the command line and in a rules file:
+
+```bash
+cgg-taint-trace graph.json \
+  --source '^os\.getenv$@return?#0=^(QUERY_STRING|HTTP_.*)$' \
+  --source '^os\.environ\.get$?#0=^(QUERY_STRING|HTTP_.*)$' \
+  --sink '^open$'
+```
+
+selects `os.getenv("QUERY_STRING")` and never `os.getenv("HOME")`. The
+filter starts at the first `?` followed by `#digits=` or a name and `=`;
+any other `?` is regex text, and everything after the `=` is the
+argument's regex.
+
 `global:REGEX` selects reads (sources) or writes (sinks) of matching
-Python access paths, and `literal:REGEX` selects string literals (sources)
-or string-building expressions whose literal text matches (sinks).
-JavaScript and TypeScript calls are matched by the same call-name
-selectors; the two path selectors stay Python-only.
+access paths, written as the source spells them up to three segments:
+Python `os.environ["QUERY_STRING"]`, JavaScript and TypeScript
+`process.env.QUERY_STRING` (a member read) and `process.env["X"]` (an
+index read), so `global:^process\.env(\.|\[")(QUERY_STRING|HTTP_[A-Z_]*)"?\]?$`
+selects both forms. `literal:REGEX` selects Python string literals
+(sources) or string-building expressions whose literal text matches
+(sinks). JavaScript and TypeScript calls are matched by the same
+call-name selectors.
 `public:REGEX@PORT` selects parameters (sources only) of the public API
 alone: top-level functions and methods with no `_`-private segment in
 their qualified name, outside test code. `--source 'public:^yaml\.@*'`
@@ -147,8 +176,9 @@ Neutral rows also cancel matching legacy `tito` rows. Every catalog row is
 copied to the JSON report's `models` array so its provenance and language
 scope stay auditable, and a modeled flow step names its provenance.
 
-The report (`-t json`) is a `cgg.taint.v1` document: findings with their
-step-by-step trace, and `stats` saying whether the fixed point converged
+The report (`-t json`) is a `cgg.taint.v1` document: `languages` (the
+languages the run traced, in `python`, `javascript`, `typescript` order),
+findings with their step-by-step trace, and `stats` saying whether the fixed point converged
 (`converged`), whether any bounded abstraction dropped facts (`complete`,
 `truncations`), and `limitations` that lead with `INCOMPLETE:` or
 `IMPRECISE:` when they apply. Each truncation keeps its authoritative
@@ -156,6 +186,46 @@ event count and, when a limit gave way, up to three `callables` and
 example `sites` (`path`, `line`, `byte`) naming where. Both lists are
 omitted when empty, and the text report says `callable: unknown` when the
 cap fired outside any callable.
+
+Each trace step carries `operation`, in words, and `kind`, read off the
+engine's own operation (`cgg_taint_trace::STEP_KINDS`):
+
+| `kind` | The step |
+| --- | --- |
+| `source` | a selected source produced the value (call result, parameter, global, literal, receiver member, constructed object) |
+| `argument` | the value was passed to a callee's parameter |
+| `return` | the callee returned or yielded it |
+| `call-return` | the caller received the callee's return |
+| `response` | a request/response channel handed back the handler's reply |
+| `mutation` | a callee wrote it into an argument or the receiver |
+| `model` | a declared TITO model carried it |
+| `template` | a template built elsewhere was interpolated |
+| `constructor-store` | an out-of-tree base constructor stored it on the object |
+| `sanitizer` | a sanitizer stopped it (sanitized flows only) |
+| `sink` | it reached a selected sink |
+
+A call hop (`argument`, `call-return`, `mutation`) also carries `binding`,
+how the tracer found the callee: `graph` is an edge of cgg's graph at the
+call; `name` is the tracer's own by-name method fan-out (an unresolved
+method call bound to the in-tree methods of its name, see *Limits*) and
+`registry` its callable-mapping inference (a local loaded from a dict of
+functions), neither of which is in cgg's graph; `tracer` is its own
+resolution of a function value, import or class with no edge at the call.
+Other steps have no `binding`. A finding whose trace holds a `name` hop
+rests on a guess cgg itself declined to make.
+
+`--list-languages` prints the languages cgg-taint-trace traces, one per
+line, or a JSON array with `-t json` (`cgg_taint_trace::SUPPORTED_LANGUAGES`
+in the library).
+
+`--report-sanitized` adds `sanitized`: the flows a sanitizer stopped, each
+with its rule, source, sink, the `sanitizer` selector that stopped it (the
+first, when several lie on the path), `sanitizer_site` (`callable`,
+`path`, `line`) and the trace, its `sanitizer` step included. It runs the
+engine a second time with sanitizers marking what they stop instead of
+dropping it; findings, stats and everything else come from the first run,
+so they are byte-identical to a run without it. Without the flag the key
+is absent. Use it to audit sanitizer models.
 
 ## Library
 
@@ -174,10 +244,13 @@ let outcome = trace(&TraceOptions {
 println!("{} finding(s)", outcome.report.findings.len());
 ```
 
+`TraceOptions::report_sanitized` is `--report-sanitized`.
+
 `GraphSource::Graph` takes a graph straight from `cgg::analyze` without a
 file in between. The same engine is in cgg's Python module
-(`cgg.taint_trace(...)`, `Graph.taint_trace(...)`) and Node module
-(`taintTraceJson(...)`, `Graph.taintTraceJson(...)`).
+(`cgg.taint_trace(...)`, `Graph.taint_trace(...)`, `report_sanitized=`,
+`cgg.taint_trace_languages()`) and Node module (`taintTraceJson(...)`,
+`Graph.taintTraceJson(...)`, `reportSanitized`, `taintTraceLanguages()`).
 
 ## Limits
 

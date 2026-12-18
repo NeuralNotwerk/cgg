@@ -13,7 +13,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 
-use cgg_taint_trace::{GraphSource, RulesSource, TraceOptions, render_text, trace};
+use cgg_taint_trace::{
+    GraphSource, RulesSource, SUPPORTED_LANGUAGES, TraceOptions, render_text, trace,
+};
 
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -34,7 +36,8 @@ enum Format {
 struct Cli {
     /// The graph: a cgg `-t json` document or a cgg mermaid diagram
     /// (`-` reads stdin).
-    graph: PathBuf,
+    #[arg(required_unless_present = "list_languages")]
+    graph: Option<PathBuf>,
 
     /// Directory the graph's file paths are relative to (where cgg ran);
     /// for a mermaid graph, the tree to reanalyze for call sites.
@@ -46,16 +49,20 @@ struct Cli {
     /// `global:` and `literal:` prefixes, `public:REGEX@*` for every
     /// parameter of the library's public functions, and
     /// `receiver:http.server`/`socketserver`/`tornado`/`aiohttp` for
-    /// request data on a handler's `self`. Repeatable.
+    /// request data on a handler's `self`. A call selector may end in
+    /// `?#N=REGEX` (or `?NAME=REGEX` for a keyword argument): only calls
+    /// whose argument N is a string literal the regex matches. Repeatable.
     #[arg(long = "source", value_name = "SELECTOR")]
     sources: Vec<String>,
 
     /// Sink selector: a regex, `@#N`, `@name` or `@*` for the argument
-    /// that must not be tainted. Repeatable.
+    /// that must not be tainted, optionally `?#N=REGEX`/`?NAME=REGEX`.
+    /// Repeatable.
     #[arg(long = "sink", value_name = "SELECTOR")]
     sinks: Vec<String>,
 
-    /// Sanitizer selector: a call whose result is clean. Repeatable.
+    /// Sanitizer selector: a call whose result is clean, optionally
+    /// `?#N=REGEX`/`?NAME=REGEX`. Repeatable.
     #[arg(long = "sanitizer", value_name = "SELECTOR")]
     sanitizers: Vec<String>,
 
@@ -72,6 +79,16 @@ struct Cli {
     /// over 2,000 bytes), which is skipped by default.
     #[arg(long)]
     include_minified: bool,
+
+    /// Also report the flows a sanitizer stopped, naming the sanitizer
+    /// and where it applied. Never changes the findings.
+    #[arg(long)]
+    report_sanitized: bool,
+
+    /// Print the languages cgg-taint-trace traces (one per line, or a
+    /// JSON array with `-t json`) and exit.
+    #[arg(long)]
+    list_languages: bool,
 
     /// Report format.
     #[arg(short = 't', long, value_enum, default_value = "text")]
@@ -113,12 +130,34 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
-    let graph = if cli.graph.as_os_str() == "-" {
+    if cli.list_languages {
+        let mut body = Vec::new();
+        match cli.format {
+            Format::Text => {
+                for language in SUPPORTED_LANGUAGES {
+                    writeln!(body, "{language}")?;
+                }
+            }
+            Format::Json => {
+                serde_json::to_writer(&mut body, SUPPORTED_LANGUAGES)?;
+                body.push(b'\n');
+            }
+        }
+        match &cli.output {
+            Some(path) => fs::write(path, &body)?,
+            None => io::stdout().write_all(&body)?,
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(graph) = &cli.graph else {
+        anyhow::bail!("no graph given");
+    };
+    let graph = if graph.as_os_str() == "-" {
         let mut text = String::new();
         io::Read::read_to_string(&mut io::stdin(), &mut text)?;
         GraphSource::Text(text)
     } else {
-        GraphSource::Path(cli.graph.clone())
+        GraphSource::Path(graph.clone())
     };
     let outcome = trace(&TraceOptions {
         root: cli.root.clone(),
@@ -129,6 +168,7 @@ fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
         jobs: cli.jobs,
         languages: cli.languages.clone(),
         include_minified: cli.include_minified,
+        report_sanitized: cli.report_sanitized,
         ..TraceOptions::new(graph)
     })?;
     if !cli.quiet {

@@ -2336,7 +2336,16 @@ base is read through imports and in-tree re-exports. Python only and
 opt-in, and it can be slow on trees with many socketserver or
 nested-callback handlers (see the 0.19.0 CHANGELOG, *Performance*). A rules file
 (`--rules`) can carry a `models` catalog of library flow models; each row
-keeps its provenance and is copied to the JSON report. Selectors, rules
+keeps its provenance and is copied to the JSON report. A call selector
+may require a string-literal argument (`^os\.getenv$?#0=^QUERY_STRING$`
+selects `os.getenv("QUERY_STRING")`, never `os.getenv("HOME")`;
+`?NAME=REGEX` reads a keyword argument), and `global:` selects
+JavaScript/TypeScript `process.env.X` reads as it does Python
+`os.environ["X"]`. Each trace step carries a typed `kind` (`source`,
+`argument`, `call-return`, `sink`, …) beside its text, the report lists
+the `languages` it traced (`--list-languages` prints the ones supported),
+and `--report-sanitized` adds the flows a sanitizer stopped, naming the
+sanitizer and its site, without changing the findings. Selectors, rules
 files, the report and the analysis's limits are in
 [`crates/cgg-taint-trace/README.md`](crates/cgg-taint-trace/README.md).
 It is path-insensitive and bounded, and every report lists its limits: a

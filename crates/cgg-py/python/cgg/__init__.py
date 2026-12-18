@@ -36,12 +36,14 @@ from ._cgg import (
     analyze,
     languages,
     taint_trace,
+    taint_trace_languages,
 )
 
 __all__ = [
     "analyze",
     "languages",
     "taint_trace",
+    "taint_trace_languages",
     "Graph",
     "Callable",
     "Edge",
