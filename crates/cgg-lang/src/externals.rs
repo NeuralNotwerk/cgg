@@ -12,8 +12,14 @@
 //! reads.
 
 use cgg_core::externals::{ExternalUse, ExternalUseKind};
-use cgg_core::stdlib::{LIBRARY_LOAD_APIS, PROCESS_SPAWN_APIS, externals_table};
+use cgg_core::stdlib::{
+    LIBRARY_LOAD_APIS, PROCESS_FORK_APIS, PROCESS_SPAWN_APIS, externals_table,
+};
 use tree_sitter::{Node, Tree};
+
+pub mod ffi;
+mod library_handles;
+pub mod spawn;
 
 /// Whether `needle` occurs in `hay`.
 fn memmem(hay: &[u8], needle: &[u8]) -> bool {
@@ -76,6 +82,8 @@ fn is_call(kind: &str) -> bool {
                 | "command"
                 | "normal_command"
                 | "apply"
+                | "apply_expression"
+                | "list_lit"
                 | "application"
                 | "application_expression"
                 | "macro_invocation"
@@ -92,16 +100,13 @@ const SHELL_LITERALS: &[&str] = &[
     "shell_command",
 ];
 
+/// Languages whose backtick literals run as they are evaluated (Julia's
+/// build a `Cmd` that runs only when handed to `run`).
+const RUNNING_BACKTICKS: &[&str] = &["ruby", "perl", "php"];
+
 /// Strip quotes and string prefixes, and stop at an interpolation.
 fn literal_text(raw: &str) -> String {
-    let s = raw.trim();
-    let s = s.trim_start_matches(['r', 'b', 'f', 'u', 'R', 'B', 'F', 'U', '@', '$', '#']);
-    let s = s.trim_start_matches(['"', '\'', '`', '[', '(']);
-    let s = s.trim_end_matches(['"', '\'', '`', ']', ')', '#']);
-    let s = s.split("${").next().unwrap_or(s);
-    let s = s.split("#{").next().unwrap_or(s);
-    let s = s.split("\\(").next().unwrap_or(s);
-    s.trim().to_string()
+    spawn::literal_text(raw)
 }
 
 /// The literal a call's first argument is: a string, or the first
@@ -118,6 +123,7 @@ fn first_arg_literal(args: Node, src: &[u8]) -> Option<String> {
             k,
             "argument"
                 | "value_argument"
+                | "value_arguments"
                 | "arguments"
                 | "argument_list"
                 | "expression_statement"
@@ -304,8 +310,18 @@ pub fn extract(
     names: &HandoffNames<'_>,
 ) -> Vec<ExternalUse> {
     let spawn = externals_table(PROCESS_SPAWN_APIS, language);
+    let fork = externals_table(PROCESS_FORK_APIS, language);
     let load = externals_table(LIBRARY_LOAD_APIS, language);
-    let shell_out = matches!(language, "ruby" | "perl" | "php" | "julia");
+    let shell_out = RUNNING_BACKTICKS.contains(&language);
+    // Spawn forms that are not a table entry's call (`spawn::special_forms`).
+    let special = match language {
+        "bash" | "scala" | "groovy" | "perl" | "objc" | "powershell" => true,
+        "sql" => memmem(src, b"cmdshell") || memmem(src, b"CMDSHELL"),
+        "csharp" | "fsharp" => memmem(src, b"FileName"),
+        "swift" => memmem(src, b"aunchPath") || memmem(src, b"executableURL"),
+        "go" => memmem(src, b"exec.Cmd"),
+        _ => false,
+    };
     // The last segment of every entry: a call whose callee does not end in
     // one is rejected on one set probe, before any string is built.
     let last_seg = |e: &str| -> String {
@@ -316,8 +332,9 @@ pub fn extract(
             .trim_end_matches(')')
             .to_string()
     };
-    let tails: std::collections::HashSet<String> = spawn
+    let mut tails: std::collections::HashSet<String> = spawn
         .iter()
+        .chain(fork.iter())
         .chain(load.iter())
         .map(|e| last_seg(e))
         .collect();
@@ -333,9 +350,30 @@ pub fn extract(
         .iter()
         .any(|t| !t.is_empty() && memmem(src, t.as_bytes()));
     let handoffs = !names.callables.is_empty() || !names.imported.is_empty();
-    let walk =
-        want_declares || mentions_api || shell_out || handoffs || language == "haskell";
-    let spawn_u: Vec<(String, &str)> = spawn.iter().map(|e| (unify(e), *e)).collect();
+    let walk = want_declares
+        || mentions_api
+        || shell_out
+        || special
+        || handoffs
+        || language == "haskell";
+    // A cram test (`  $ cmd` transcripts in prose) the detector took
+    // for Perl: its backticks are markup.
+    let cram = language == "perl" && spawn::is_cram(src);
+    let mut spawn_u: Vec<(String, &str)> = spawn.iter().map(|e| (unify(e), *e)).collect();
+    // `from os import system as run`: `run(…)` is `os.system`.
+    if matches!(language, "javascript" | "typescript") {
+        for (alias, entry) in spawn::js_spawn_bindings_and_names(language, src, spawn).1 {
+            tails.insert(alias.clone());
+            spawn_u.push((alias, entry));
+        }
+    }
+    if language == "python" {
+        for (alias, entry) in spawn::python_renamed_apis(src, spawn) {
+            tails.insert(alias.clone());
+            spawn_u.push((alias, entry));
+        }
+    }
+    let fork_u: Vec<(String, &str)> = fork.iter().map(|e| (unify(e), *e)).collect();
     let load_u: Vec<(String, &str)> = load.iter().map(|e| (unify(e), *e)).collect();
     let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
     let mut out = Vec::new();
@@ -357,14 +395,17 @@ pub fn extract(
             }
         }
         let k = n.kind();
-        if shell_out && SHELL_LITERALS.contains(&k) {
+        if special {
+            spawn::special_forms(language, n, src, &mut out);
+        }
+        if shell_out && SHELL_LITERALS.contains(&k) && !spawn::in_error(n) && !cram {
             let lit = literal_text(text(n).trim_start_matches("%x"));
             out.push(ExternalUse {
                 kind: ExternalUseKind::ProcessSpawn,
                 module: lit,
                 symbol: String::new(),
                 alias: String::new(),
-                form: "backticks".to_string(),
+                form: spawn::FORM_BACKTICKS.to_string(),
                 site_line: n.start_position().row as u32 + 1,
                 site_byte: n.start_byte() as u32,
             });
@@ -466,12 +507,46 @@ pub fn extract(
         if ftext.len() > 200 {
             continue;
         }
+        // A construction is named by its type: `new ProcessBuilder(…)`.
+        let ftext = ftext
+            .trim_start()
+            .strip_prefix("new ")
+            .map_or(ftext, str::trim_start);
         let c = unify(ftext);
         let hit = |(e, _): &&(String, &str)| {
             c == *e || (c.ends_with(e.as_str()) && c[..c.len() - e.len()].ends_with('.'))
         };
-        let (kind, entry) = if let Some((_, e)) = spawn_u.iter().find(hit) {
+        // Clojure `p/process` through `(:require [babashka.process :as
+        // p])`: the alias is the resolver's to judge; the literal is
+        // recorded under the entry whose function name it carries, and
+        // counts only where the pass binds the alias to that namespace.
+        let alias_hit = |(e, _): &&(String, &str)| {
+            language == "clojure"
+                && c.split_once('.').is_some_and(|(q, name)| {
+                    !q.is_empty()
+                        && !name.contains('.')
+                        && e.rsplit('.').next() == Some(name)
+                        && e.contains('.')
+                })
+        };
+        let (kind, entry) = if let Some((_, e)) = spawn_u
+            .iter()
+            .find(hit)
+            .or_else(|| spawn_u.iter().find(alias_hit))
+        {
             (ExternalUseKind::ProcessSpawn, *e)
+        } else if let Some((_, e)) = fork_u.iter().find(hit) {
+            // A fork runs no other program: no literal to read.
+            out.push(ExternalUse {
+                kind: ExternalUseKind::ProcessSpawn,
+                module: String::new(),
+                symbol: ftext.split_whitespace().collect::<String>(),
+                alias: String::new(),
+                form: (*e).to_string(),
+                site_line: n.start_position().row as u32 + 1,
+                site_byte: n.start_byte() as u32,
+            });
+            continue;
         } else if let Some((_, e)) = load_u.iter().find(hit) {
             (ExternalUseKind::LibraryLoad, *e)
         } else {
@@ -482,8 +557,13 @@ pub fn extract(
             .or_else(|| n.child_by_field_name("args"))
             .or_else(|| n.child_by_field_name("argument"))
             .unwrap_or(n);
+        let mut alias = String::new();
         let lit = if language == "cmake" {
             cmake_command(n, src)
+        } else if kind == ExternalUseKind::ProcessSpawn {
+            let (lit, a) = spawn::program_of_call(language, entry, n, f, ftext, src);
+            alias = a;
+            lit
         } else if args == n {
             // No arguments field (command-style calls): the first
             // argument is the first named child past the callee.
@@ -494,7 +574,7 @@ pub fn extract(
                 .collect();
             rest.first().and_then(|a| {
                 let k = a.kind();
-                if k == "arguments" || k == "argument_list" {
+                if matches!(k, "arguments" | "argument_list" | "call_suffix") {
                     return first_arg_literal(*a, src);
                 }
                 ((k.contains("string") || k.contains("word")) && !k.contains("content"))
@@ -509,7 +589,7 @@ pub fn extract(
             kind,
             module: lit.unwrap_or_default(),
             symbol: ftext.split_whitespace().collect::<String>(),
-            alias: String::new(),
+            alias,
             form: entry.to_string(),
             site_line: n.start_position().row as u32 + 1,
             site_byte: n.start_byte() as u32,
@@ -519,6 +599,12 @@ pub fn extract(
         rust_foreign_blocks(tree, src, &mut out);
     }
     out.extend(scan_lines(language, src));
+    out.extend(ffi::foreign_decls(language, src));
+    ffi::settle_loads(&mut out);
+    let handles = library_handles::extract(language, tree, src, &out);
+    out.extend(handles);
+    out.extend(spawn::scan_process_lines(language, src));
+    out.extend(spawn::js_spawn_bindings(language, src));
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }
@@ -1576,14 +1662,28 @@ fn rust_foreign_blocks(tree: &Tree, src: &[u8], out: &mut Vec<ExternalUse>) {
             if item.kind() == "function_signature_item"
                 && let Some(name) = item.child_by_field_name("name")
             {
-                out.push(use_at(
+                // `#[link_name = "sym"]` renames the native symbol.
+                let mut sym = text(name).to_string();
+                let mut prev = item.prev_named_sibling();
+                while let Some(p) = prev.filter(|p| p.kind() == "attribute_item") {
+                    let t = text(p);
+                    if let Some(rest) = t.split("link_name").nth(1)
+                        && let Some(q) = quoted(rest)
+                    {
+                        sym = q.to_string();
+                    }
+                    prev = p.prev_named_sibling();
+                }
+                let mut u = use_at(
                     ExternalUseKind::ForeignDecl,
                     &lib,
-                    text(name),
+                    &sym,
                     "extern-block",
                     item.start_position().row as u32 + 1,
                     item.start_byte() as u32,
-                ));
+                );
+                u.alias = text(name).to_string();
+                out.push(u);
             }
         }
     }
@@ -1601,9 +1701,8 @@ fn quoted(line: &str) -> Option<&str> {
 /// expose or expose only as comments: Kivy `#:import`, Verilog
 /// `` `include ``, assembly `syscall`/`.extern`, Smithy `use`, Protobuf
 /// `import`, OpenAPI/AsyncAPI external `$ref`, HCL `module` sources and
-/// providers, Nix fetchers, and foreign declarations written as one line
-/// (`foreign import`, OCaml `external`, Zig `extern "lib"`, Lean
-/// `@[extern]`, Fortran `bind(c)`, C#/F# `DllImport`).
+/// providers, Nix fetchers and Verilog DPI imports. Foreign-function
+/// declarations of the other languages are read by [`ffi`].
 fn scan_lines(language: &str, src: &[u8]) -> Vec<ExternalUse> {
     let Ok(text) = std::str::from_utf8(src) else {
         return Vec::new();
@@ -1880,159 +1979,14 @@ fn scan_lines(language: &str, src: &[u8]) -> Vec<ExternalUse> {
                     }
                 }
             }
-            "haskell" => {
-                if let Some(rest) = line.strip_prefix("foreign import") {
-                    let lib = quoted(rest)
-                        .map(|q| q.split_whitespace().next().unwrap_or(q).to_string())
-                        .unwrap_or_else(|| "<ccall>".into());
-                    let name = rest
-                        .split("::")
-                        .next()
-                        .unwrap_or("")
-                        .split_whitespace()
-                        .last()
-                        .unwrap_or("");
-                    push(
-                        &mut out,
-                        ExternalUseKind::ForeignDecl,
-                        &lib,
-                        name,
-                        "foreign-import",
-                    );
-                }
-            }
-            "ocaml" => {
-                if let Some(rest) = line.strip_prefix("external ") {
-                    let name = rest.split(':').next().unwrap_or("").trim();
-                    let sym = rest.rsplit('=').next().and_then(quoted).unwrap_or(name);
-                    push(
-                        &mut out,
-                        ExternalUseKind::ForeignDecl,
-                        "<c-stubs>",
-                        sym,
-                        "external",
-                    );
-                }
-            }
             "zig" => {
-                if let Some(i) = line.find("extern \"") {
-                    let rest = &line[i + 7..];
-                    if let Some(lib) = quoted(rest) {
-                        let name = rest
-                            .split("fn ")
-                            .nth(1)
-                            .and_then(|r| r.split('(').next())
-                            .unwrap_or("")
-                            .trim();
-                        if !name.is_empty() {
-                            push(
-                                &mut out,
-                                ExternalUseKind::ForeignDecl,
-                                lib,
-                                name,
-                                "extern",
-                            );
-                        }
-                    }
-                } else if line.contains("@cImport") || line.contains("@cInclude") {
-                    if let Some(q) = line.split("@cInclude").nth(1).and_then(quoted) {
-                        push(&mut out, ExternalUseKind::Import, q, "", "cInclude");
-                    }
-                }
-            }
-            "lean" => {
-                if let Some(i) = line.find("@[extern") {
-                    if let Some(q) = quoted(&line[i..]) {
-                        let name = line
-                            .split("def ")
-                            .nth(1)
-                            .or_else(|| line.split("opaque ").nth(1))
-                            .and_then(|r| r.split_whitespace().next())
-                            .unwrap_or("");
-                        push(
-                            &mut out,
-                            ExternalUseKind::ForeignDecl,
-                            "<c-ffi>",
-                            if name.is_empty() { q } else { name },
-                            "extern",
-                        );
-                    }
-                }
-            }
-            "fortran" => {
-                let l = line.to_ascii_lowercase();
-                if let Some(i) = l.find("bind(c") {
-                    let name =
-                        quoted(&line[i..]).map(str::to_string).unwrap_or_else(|| {
-                            l.split(['(', ' '])
-                                .skip_while(|w| *w != "function" && *w != "subroutine")
-                                .nth(1)
-                                .unwrap_or("")
-                                .to_string()
-                        });
-                    if !name.is_empty() && !name.starts_with("bind") {
-                        push(
-                            &mut out,
-                            ExternalUseKind::ForeignDecl,
-                            "<c-abi>",
-                            &name,
-                            "bind(c)",
-                        );
-                    }
-                }
-            }
-            "csharp" | "fsharp" | "powershell" => {
-                for attr in ["DllImport(", "LibraryImport("] {
-                    if let Some(i) = line.find(attr)
-                        && let Some(q) = quoted(&line[i..])
-                    {
-                        let sym = line
-                            .split("static extern")
-                            .nth(1)
-                            .or_else(|| line.split("extern ").nth(1))
-                            .and_then(|r| r.split('(').next())
-                            .and_then(|r| r.split_whitespace().last())
-                            .unwrap_or("");
-                        let mut u = use_at(
-                            ExternalUseKind::ForeignDecl,
-                            q,
-                            sym,
-                            attr.trim_end_matches('('),
-                            line_no,
-                            at,
-                        );
-                        if sym.is_empty() {
-                            // The declaration is on a following line.
-                            u.symbol = String::new();
-                        }
-                        out.push(u);
-                    }
+                if (line.contains("@cImport") || line.contains("@cInclude"))
+                    && let Some(q) = line.split("@cInclude").nth(1).and_then(quoted)
+                {
+                    push(&mut out, ExternalUseKind::Import, q, "", "cInclude");
                 }
             }
             _ => {}
-        }
-    }
-    // C#/F#: `[DllImport]` on its own line names the next `extern` method.
-    if matches!(language, "csharp" | "fsharp" | "powershell") {
-        let lines: Vec<&str> = text.lines().collect();
-        for u in out
-            .iter_mut()
-            .filter(|u| u.kind == ExternalUseKind::ForeignDecl && u.symbol.is_empty())
-        {
-            let start = u.site_line as usize;
-            if let Some(decl) = lines
-                .iter()
-                .skip(start)
-                .take(4)
-                .find(|l| l.contains("extern "))
-            {
-                u.symbol = decl
-                    .split('(')
-                    .next()
-                    .and_then(|r| r.split_whitespace().last())
-                    .unwrap_or("")
-                    .to_string();
-            }
         }
     }
     out
@@ -2708,5 +2662,7 @@ mod tests {
         assert_eq!(literal_text("r\"libz.so\""), "libz.so");
         assert_eq!(literal_text("`ls ${dir}`"), "ls");
         assert_eq!(literal_text("@\"user32.dll\""), "user32.dll");
+        assert_eq!(literal_text("L\"ntdll.dll\""), "ntdll.dll");
+        assert_eq!(literal_text("Lua"), "Lua");
     }
 }

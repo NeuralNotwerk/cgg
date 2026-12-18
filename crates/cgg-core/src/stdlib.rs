@@ -2444,9 +2444,41 @@ pub const STDLIB_LIBRARY_NAMES: &[(&str, &str)] = &[
 
 /// Calls that run an external program, per language: a qualified callee
 /// suffix (`subprocess.run`, `exec.Command`) or a bare name. The program
-/// is the call's first string literal argument (its first word).
+/// is a string literal argument (its first word): the first argument
+/// unless `PROCESS_PROGRAM_ARGS` names another one. A program that hands
+/// a command line to a shell (`sh -c "make all"`, `cmd /c dir`) is read
+/// as the program that line runs (`SHELL_COMMAND_FLAGS`), and a command
+/// that runs the one after it (`sudo make`) as that one
+/// (`COMMAND_WRAPPERS`).
+///
+/// Calls that only fork the running program, starting no other, are in
+/// `PROCESS_FORK_APIS`. Starting the same program's own code in a worker
+/// (Python `multiprocessing`, Node `worker_threads`, R `mcparallel`) is
+/// neither: the code it runs is the tree's.
 pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
-    ("rust", &["Command::new"]),
+    (
+        "rust",
+        &[
+            "Command::new",
+            "duct::cmd",
+            "nix::unistd::execv",
+            "nix::unistd::execve",
+            "nix::unistd::execvp",
+            "nix::unistd::execvpe",
+            "nix::unistd::fexecve",
+            "libc::system",
+            "libc::popen",
+            "libc::execl",
+            "libc::execle",
+            "libc::execlp",
+            "libc::execv",
+            "libc::execve",
+            "libc::execvp",
+            "libc::execvpe",
+            "libc::posix_spawn",
+            "libc::posix_spawnp",
+        ],
+    ),
     (
         "python",
         &[
@@ -2455,77 +2487,65 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "subprocess.check_call",
             "subprocess.check_output",
             "subprocess.Popen",
+            "subprocess.getoutput",
+            "subprocess.getstatusoutput",
+            "commands.getoutput",
+            "commands.getstatusoutput",
             "os.system",
             "os.popen",
+            "os.popen2",
+            "os.popen3",
+            "os.popen4",
             "os.execv",
             "os.execvp",
             "os.execve",
+            "os.execvpe",
             "os.execl",
+            "os.execle",
             "os.execlp",
+            "os.execlpe",
             "os.spawnv",
+            "os.spawnve",
+            "os.spawnvp",
+            "os.spawnvpe",
             "os.spawnl",
+            "os.spawnle",
+            "os.spawnlp",
+            "os.spawnlpe",
             "os.posix_spawn",
+            "os.posix_spawnp",
+            "os.startfile",
             "asyncio.create_subprocess_exec",
             "asyncio.create_subprocess_shell",
             "pty.spawn",
+            "pexpect.spawn",
+            "pexpect.run",
         ],
     ),
-    (
-        "javascript",
-        &[
-            "child_process.exec",
-            "child_process.execSync",
-            "child_process.execFile",
-            "child_process.execFileSync",
-            "child_process.spawn",
-            "child_process.spawnSync",
-            "child_process.fork",
-            "execa",
-            "execSync",
-            "execFileSync",
-            "spawnSync",
-            "execFile",
-            "spawn",
-            "exec",
-            "Deno.Command",
-            "Bun.spawn",
-            "Bun.spawnSync",
-        ],
-    ),
-    (
-        "typescript",
-        &[
-            "child_process.exec",
-            "child_process.execSync",
-            "child_process.execFile",
-            "child_process.execFileSync",
-            "child_process.spawn",
-            "child_process.spawnSync",
-            "child_process.fork",
-            "execa",
-            "execSync",
-            "execFileSync",
-            "spawnSync",
-            "execFile",
-            "spawn",
-            "exec",
-            "Deno.Command",
-            "Bun.spawn",
-            "Bun.spawnSync",
-        ],
-    ),
+    ("javascript", JS_SPAWNS),
+    ("typescript", JS_SPAWNS),
     (
         "go",
         &[
             "exec.Command",
             "exec.CommandContext",
+            "exec.Cmd",
             "syscall.Exec",
+            "syscall.ForkExec",
+            "syscall.StartProcess",
+            "unix.Exec",
             "os.StartProcess",
         ],
     ),
     (
         "java",
-        &["Runtime.exec", "getRuntime().exec", "ProcessBuilder"],
+        &[
+            "Runtime.exec",
+            "getRuntime().exec",
+            "ProcessBuilder",
+            "commons.exec.CommandLine.parse",
+            "commons.exec.CommandLine",
+        ],
     ),
     (
         "kotlin",
@@ -2542,89 +2562,52 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
     ),
     (
         "groovy",
-        &[
-            "Runtime.exec",
-            "getRuntime().exec",
-            "ProcessBuilder",
-            "execute",
-        ],
+        &["Runtime.exec", "getRuntime().exec", "ProcessBuilder"],
     ),
     (
         "clojure",
-        &["sh", "clojure.java.shell/sh", "ProcessBuilder."],
+        &[
+            "sh",
+            "clojure.java.shell/sh",
+            "ProcessBuilder.",
+            "babashka.process/process",
+            "babashka.process/shell",
+            "babashka.process/sh",
+            "babashka.process/exec",
+        ],
     ),
-    ("csharp", &["Process.Start", "ProcessStartInfo"]),
+    (
+        "csharp",
+        &[
+            "Process.Start",
+            "ProcessStartInfo",
+            "CliWrap.Cli.Wrap",
+            "Cli.Wrap",
+        ],
+    ),
     ("fsharp", &["Process.Start", "ProcessStartInfo"]),
-    ("powershell", &["Start-Process", "Invoke-Expression", "&"]),
     (
-        "c",
-        &[
-            "system",
-            "popen",
-            "execl",
-            "execlp",
-            "execle",
-            "execv",
-            "execvp",
-            "execvpe",
-            "execve",
-            "posix_spawn",
-            "posix_spawnp",
-            "CreateProcessA",
-            "CreateProcessW",
-            "ShellExecuteA",
-            "ShellExecuteW",
-            "ShellExecuteExW",
-            "WinExec",
-            "_popen",
-            "_wpopen",
-            "_spawnl",
-            "_spawnv",
-        ],
+        "powershell",
+        &["Start-Process", "Invoke-Expression", "Invoke-Item", "&"],
     ),
-    (
-        "cpp",
-        &[
-            "system",
-            "popen",
-            "execl",
-            "execlp",
-            "execle",
-            "execv",
-            "execvp",
-            "execvpe",
-            "execve",
-            "posix_spawn",
-            "posix_spawnp",
-            "CreateProcessA",
-            "CreateProcessW",
-            "ShellExecuteA",
-            "ShellExecuteW",
-            "ShellExecuteExW",
-            "WinExec",
-            "_popen",
-            "_wpopen",
-            "boost::process::system",
-            "boost::process::child",
-            "QProcess::start",
-            "QProcess::execute",
-        ],
-    ),
-    (
-        "objc",
-        &[
-            "system",
-            "popen",
-            "execv",
-            "execvp",
-            "posix_spawn",
-            "NSTask.launchedTaskWithLaunchPath",
-            "launchedTaskWithLaunchPath",
-        ],
-    ),
+    ("c", C_SPAWNS),
+    ("cpp", CPP_SPAWNS),
+    ("objc", OBJC_SPAWNS),
     (
         "swift",
-        &["Process.run", "Process", "NSTask", "posix_spawn", "system"],
+        &[
+            "Process.run",
+            "Process.launch",
+            "Process.launchedProcess",
+            "posix_spawn",
+            "posix_spawnp",
+            "system",
+            "execv",
+            "execvp",
+            "execve",
+            "NSWorkspace.launchApplication",
+            "NSWorkspace.openApplication",
+        ],
     ),
     (
         "ruby",
@@ -2637,11 +2620,20 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "Open3.capture3",
             "Open3.popen3",
             "Open3.popen2",
+            "Open3.popen2e",
+            "Open3.pipeline",
+            "Open3.pipeline_r",
+            "Open3.pipeline_w",
+            "Open3.pipeline_rw",
+            "Open3.pipeline_start",
             "IO.popen",
             "Process.spawn",
+            "Process.exec",
             "PTY.spawn",
             "Kernel.system",
             "Kernel.spawn",
+            "Kernel.exec",
+            "Kernel.`",
         ],
     ),
     (
@@ -2654,6 +2646,8 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "proc_open",
             "popen",
             "pcntl_exec",
+            "Component.Process.Process",
+            "Component.Process.Process.fromShellCommandline",
         ],
     ),
     (
@@ -2667,20 +2661,56 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "IPC::Open2::open2",
             "open3",
             "open2",
+            "IPC::Run::run",
+            "IPC::Run::start",
+            "IPC::Run3::run3",
+            "run3",
+            "IPC::Cmd::run",
+            "IPC::Cmd::run_forked",
+            "IPC::System::Simple::system",
+            "IPC::System::Simple::capture",
+            "IPC::System::Simple::run",
+            "capturex",
+            "systemx",
         ],
     ),
-    ("lua", &["os.execute", "io.popen"]),
+    (
+        "lua",
+        &[
+            "os.execute",
+            "io.popen",
+            "posix.exec",
+            "posix.execp",
+            "unistd.exec",
+            "unistd.execp",
+        ],
+    ),
     (
         "r",
         &[
             "system",
             "system2",
             "shell",
+            "pipe",
             "processx::run",
             "processx::process",
+            "sys::exec_wait",
+            "sys::exec_background",
+            "sys::exec_internal",
         ],
     ),
-    ("julia", &["run", "pipeline", "open", "read"]),
+    (
+        "julia",
+        &[
+            "run",
+            "pipeline",
+            "open",
+            "read",
+            "readchomp",
+            "readlines",
+            "success",
+        ],
+    ),
     ("dart", &["Process.run", "Process.start", "Process.runSync"]),
     (
         "zig",
@@ -2691,6 +2721,11 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "Child.run",
             "std.process.execv",
             "std.process.execve",
+            "process.Child.init",
+            "process.Child.run",
+            "process.execv",
+            "std.posix.execvpeZ",
+            "std.os.execvpeZ",
         ],
     ),
     (
@@ -2706,6 +2741,8 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "callProcess",
             "readProcess",
             "readProcessWithExitCode",
+            "readCreateProcess",
+            "readCreateProcessWithExitCode",
             "createProcess",
             "spawnProcess",
             "spawnCommand",
@@ -2713,6 +2750,10 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "rawSystem",
             "proc",
             "shell",
+            "executeFile",
+            "System.Posix.Process.executeFile",
+            "runProcess",
+            "readProcess_",
         ],
     ),
     (
@@ -2720,10 +2761,19 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
         &[
             "Unix.system",
             "Unix.create_process",
+            "Unix.create_process_env",
             "Unix.open_process_in",
+            "Unix.open_process_out",
             "Unix.open_process",
+            "Unix.open_process_full",
+            "Unix.open_process_args_in",
+            "Unix.open_process_args_out",
+            "Unix.open_process_args",
+            "Unix.open_process_args_full",
             "Unix.execv",
+            "Unix.execve",
             "Unix.execvp",
+            "Unix.execvpe",
             "Sys.command",
         ],
     ),
@@ -2738,8 +2788,16 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "runCommand",
             "pkgs.runCommand",
             "runCommandLocal",
+            "runCommandCC",
+            "runCommandNoCC",
             "writeShellScript",
             "writeShellScriptBin",
+            "writeShellApplication",
+            "pkgs.runCommandLocal",
+            "pkgs.runCommandCC",
+            "pkgs.writeShellScript",
+            "pkgs.writeShellScriptBin",
+            "pkgs.writeShellApplication",
         ],
     ),
     (
@@ -2750,12 +2808,454 @@ pub const PROCESS_SPAWN_APIS: &[(&str, &[&str])] = &[
             "ctx.actions.run_shell",
             "repository_ctx.execute",
             "rctx.execute",
+            "module_ctx.execute",
         ],
     ),
     (
         "lean",
         &["IO.Process.spawn", "IO.Process.output", "IO.Process.run"],
     ),
+    ("sql", &["xp_cmdshell"]),
+];
+
+/// The JavaScript and TypeScript process APIs. A bare name counts only
+/// when one of `JS_SPAWN_MODULES` binds it.
+const JS_SPAWNS: &[&str] = &[
+    "child_process.exec",
+    "child_process.execSync",
+    "child_process.execFile",
+    "child_process.execFileSync",
+    "child_process.spawn",
+    "child_process.spawnSync",
+    "child_process.fork",
+    "execa",
+    "execaSync",
+    "execaCommand",
+    "execaCommandSync",
+    "execaNode",
+    "execa.command",
+    "execa.commandSync",
+    "execa.sync",
+    "execa.node",
+    "execSync",
+    "execFileSync",
+    "spawnSync",
+    "execFile",
+    "spawn",
+    "exec",
+    "fork",
+    "$",
+    "shelljs.exec",
+    "cross-spawn",
+    "cross-spawn.sync",
+    "Deno.run",
+    "Deno.Command",
+    "Bun.spawn",
+    "Bun.spawnSync",
+];
+
+/// JavaScript process modules whose default export is itself the spawn
+/// function, so a call of whatever name binds it spawns a process.
+pub const JS_CALLABLE_SPAWN_MODULES: &[&str] =
+    &["execa", "cross-spawn", "child-process-promise"];
+
+/// The modules a bare JavaScript/TypeScript process API name must be
+/// bound to (`const { exec } = require('child_process')`): the same
+/// names are everyday method and function names elsewhere.
+pub const JS_SPAWN_MODULES: &[&str] = &[
+    "child_process",
+    "node:child_process",
+    "child-process-promise",
+    "execa",
+    "cross-spawn",
+    "shelljs",
+    "@actions/exec",
+    "zx",
+    "bun",
+];
+
+const C_SPAWNS: &[&str] = &[
+    "system",
+    "_wsystem",
+    "popen",
+    "execl",
+    "execlp",
+    "execle",
+    "execv",
+    "execvp",
+    "execvpe",
+    "execve",
+    "execvP",
+    "fexecve",
+    "posix_spawn",
+    "posix_spawnp",
+    "CreateProcessA",
+    "CreateProcessW",
+    "CreateProcessAsUserA",
+    "CreateProcessAsUserW",
+    "CreateProcessWithLogonW",
+    "CreateProcessWithTokenW",
+    "ShellExecuteA",
+    "ShellExecuteW",
+    "ShellExecuteExA",
+    "ShellExecuteExW",
+    "WinExec",
+    "_popen",
+    "_wpopen",
+    "_execl",
+    "_execle",
+    "_execlp",
+    "_execlpe",
+    "_execv",
+    "_execve",
+    "_execvp",
+    "_execvpe",
+    "_spawnl",
+    "_spawnle",
+    "_spawnlp",
+    "_spawnlpe",
+    "_spawnv",
+    "_spawnve",
+    "_spawnvp",
+    "_spawnvpe",
+    "g_spawn_async",
+    "g_spawn_sync",
+    "g_spawn_command_line_async",
+    "g_spawn_command_line_sync",
+];
+
+const CPP_SPAWNS: &[&str] = &[
+    "system",
+    "_wsystem",
+    "popen",
+    "execl",
+    "execlp",
+    "execle",
+    "execv",
+    "execvp",
+    "execvpe",
+    "execve",
+    "fexecve",
+    "posix_spawn",
+    "posix_spawnp",
+    "CreateProcessA",
+    "CreateProcessW",
+    "CreateProcessAsUserA",
+    "CreateProcessAsUserW",
+    "CreateProcessWithLogonW",
+    "CreateProcessWithTokenW",
+    "ShellExecuteA",
+    "ShellExecuteW",
+    "ShellExecuteExA",
+    "ShellExecuteExW",
+    "WinExec",
+    "_popen",
+    "_wpopen",
+    "_execl",
+    "_execlp",
+    "_execv",
+    "_execvp",
+    "_spawnl",
+    "_spawnlp",
+    "_spawnv",
+    "_spawnvp",
+    "boost::process::system",
+    "boost::process::child",
+    "boost::process::spawn",
+    "bp::system",
+    "bp::child",
+    "bp::spawn",
+    "QProcess::start",
+    "QProcess::execute",
+    "QProcess::startDetached",
+    "g_spawn_async",
+    "g_spawn_sync",
+    "g_spawn_command_line_async",
+    "g_spawn_command_line_sync",
+];
+
+const OBJC_SPAWNS: &[&str] = &[
+    "system",
+    "popen",
+    "execl",
+    "execlp",
+    "execv",
+    "execvp",
+    "execve",
+    "posix_spawn",
+    "posix_spawnp",
+    "NSTask.launchedTaskWithLaunchPath",
+    "launchedTaskWithLaunchPath",
+    "launchedTaskWithExecutableURL",
+    "launchApplication",
+    "openApplicationAtURL",
+    "NSTask.launch",
+    "NSTask.launchAndReturnError",
+];
+
+/// Calls that fork the running program without starting another one: a
+/// `process` exit whose library is `FORK_LIBRARY`, named by the API.
+/// Matched like `PROCESS_SPAWN_APIS`.
+pub const PROCESS_FORK_APIS: &[(&str, &[&str])] = &[
+    ("c", C_FORKS),
+    ("cpp", C_FORKS),
+    ("objc", &["fork", "vfork", "daemon", "forkpty"]),
+    ("swift", &["fork", "vfork", "daemon"]),
+    (
+        "rust",
+        &[
+            "nix::unistd::fork",
+            "nix::unistd::daemon",
+            "libc::fork",
+            "libc::vfork",
+            "libc::daemon",
+        ],
+    ),
+    ("python", &["os.fork", "os.forkpty", "pty.fork"]),
+    (
+        "ruby",
+        &["fork", "Process.fork", "Kernel.fork", "Process.daemon"],
+    ),
+    ("perl", &["fork"]),
+    ("php", &["pcntl_fork"]),
+    (
+        "haskell",
+        &["forkProcess", "System.Posix.Process.forkProcess"],
+    ),
+    ("ocaml", &["Unix.fork"]),
+    ("lua", &["posix.fork", "unistd.fork"]),
+    ("r", &["parallel::mcfork"]),
+    ("zig", &["std.posix.fork", "std.os.fork", "posix.fork"]),
+];
+
+const C_FORKS: &[&str] = &[
+    "fork", "vfork", "_Fork", "daemon", "forkpty", "clone", "clone3",
+];
+
+/// The library of a fork exit (`PROCESS_FORK_APIS`).
+pub const FORK_LIBRARY: &str = "<fork>";
+
+/// Where a process API's program is when it is not the first argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramArg {
+    /// The first of these positional arguments that is a literal
+    /// (`CreateProcessA(NULL, "cmd …")` reads 0, then 1).
+    Positions(&'static [usize]),
+    /// A keyword argument or a field of the first argument
+    /// (`ctx.actions.run(executable = "gcc")`, `Deno.run({ cmd: [...] })`,
+    /// Lean `{ cmd := "git" }`).
+    Key(&'static [&'static str]),
+}
+
+/// `(language, API entry, where its program is)`, for the APIs of
+/// `PROCESS_SPAWN_APIS` whose program is not their first argument.
+pub const PROCESS_PROGRAM_ARGS: &[(&str, &str, ProgramArg)] = &[
+    ("c", "CreateProcessA", ProgramArg::Positions(&[0, 1])),
+    ("c", "CreateProcessW", ProgramArg::Positions(&[0, 1])),
+    ("c", "CreateProcessAsUserA", ProgramArg::Positions(&[1, 2])),
+    ("c", "CreateProcessAsUserW", ProgramArg::Positions(&[1, 2])),
+    (
+        "c",
+        "CreateProcessWithLogonW",
+        ProgramArg::Positions(&[4, 5]),
+    ),
+    (
+        "c",
+        "CreateProcessWithTokenW",
+        ProgramArg::Positions(&[2, 3]),
+    ),
+    ("c", "ShellExecuteA", ProgramArg::Positions(&[2])),
+    ("c", "ShellExecuteW", ProgramArg::Positions(&[2])),
+    ("c", "posix_spawn", ProgramArg::Positions(&[1])),
+    ("c", "posix_spawnp", ProgramArg::Positions(&[1])),
+    ("c", "_spawnl", ProgramArg::Positions(&[1])),
+    ("c", "_spawnle", ProgramArg::Positions(&[1])),
+    ("c", "_spawnlp", ProgramArg::Positions(&[1])),
+    ("c", "_spawnlpe", ProgramArg::Positions(&[1])),
+    ("c", "_spawnv", ProgramArg::Positions(&[1])),
+    ("c", "_spawnve", ProgramArg::Positions(&[1])),
+    ("c", "_spawnvp", ProgramArg::Positions(&[1])),
+    ("c", "_spawnvpe", ProgramArg::Positions(&[1])),
+    ("c", "g_spawn_async", ProgramArg::Positions(&[1])),
+    ("c", "g_spawn_sync", ProgramArg::Positions(&[1])),
+    ("cpp", "CreateProcessA", ProgramArg::Positions(&[0, 1])),
+    ("cpp", "CreateProcessW", ProgramArg::Positions(&[0, 1])),
+    (
+        "cpp",
+        "CreateProcessAsUserA",
+        ProgramArg::Positions(&[1, 2]),
+    ),
+    (
+        "cpp",
+        "CreateProcessAsUserW",
+        ProgramArg::Positions(&[1, 2]),
+    ),
+    (
+        "cpp",
+        "CreateProcessWithLogonW",
+        ProgramArg::Positions(&[4, 5]),
+    ),
+    (
+        "cpp",
+        "CreateProcessWithTokenW",
+        ProgramArg::Positions(&[2, 3]),
+    ),
+    ("cpp", "ShellExecuteA", ProgramArg::Positions(&[2])),
+    ("cpp", "ShellExecuteW", ProgramArg::Positions(&[2])),
+    ("cpp", "posix_spawn", ProgramArg::Positions(&[1])),
+    ("cpp", "posix_spawnp", ProgramArg::Positions(&[1])),
+    ("cpp", "_spawnl", ProgramArg::Positions(&[1])),
+    ("cpp", "_spawnlp", ProgramArg::Positions(&[1])),
+    ("cpp", "_spawnv", ProgramArg::Positions(&[1])),
+    ("cpp", "_spawnvp", ProgramArg::Positions(&[1])),
+    ("cpp", "g_spawn_async", ProgramArg::Positions(&[1])),
+    ("cpp", "g_spawn_sync", ProgramArg::Positions(&[1])),
+    ("objc", "posix_spawn", ProgramArg::Positions(&[1])),
+    ("objc", "posix_spawnp", ProgramArg::Positions(&[1])),
+    ("swift", "posix_spawn", ProgramArg::Positions(&[1])),
+    ("swift", "posix_spawnp", ProgramArg::Positions(&[1])),
+    ("rust", "libc::posix_spawn", ProgramArg::Positions(&[1])),
+    ("rust", "libc::posix_spawnp", ProgramArg::Positions(&[1])),
+    ("python", "os.spawnv", ProgramArg::Positions(&[1])),
+    ("python", "os.spawnve", ProgramArg::Positions(&[1])),
+    ("python", "os.spawnvp", ProgramArg::Positions(&[1])),
+    ("python", "os.spawnvpe", ProgramArg::Positions(&[1])),
+    ("python", "os.spawnl", ProgramArg::Positions(&[1])),
+    ("python", "os.spawnle", ProgramArg::Positions(&[1])),
+    ("python", "os.spawnlp", ProgramArg::Positions(&[1])),
+    ("python", "os.spawnlpe", ProgramArg::Positions(&[1])),
+    ("javascript", "Deno.run", ProgramArg::Key(&["cmd"])),
+    ("typescript", "Deno.run", ProgramArg::Key(&["cmd"])),
+    ("go", "exec.CommandContext", ProgramArg::Positions(&[1])),
+    ("go", "exec.Cmd", ProgramArg::Key(&["Path"])),
+    ("elixir", "Port.open", ProgramArg::Positions(&[0])),
+    ("erlang", "open_port", ProgramArg::Positions(&[0])),
+    ("erlang", "erlang:open_port", ProgramArg::Positions(&[0])),
+    ("starlark", "genrule", ProgramArg::Key(&["cmd", "cmd_bash"])),
+    (
+        "starlark",
+        "ctx.actions.run",
+        ProgramArg::Key(&["executable"]),
+    ),
+    (
+        "starlark",
+        "ctx.actions.run_shell",
+        ProgramArg::Key(&["command"]),
+    ),
+    ("lean", "IO.Process.spawn", ProgramArg::Key(&["cmd"])),
+    ("lean", "IO.Process.output", ProgramArg::Key(&["cmd"])),
+    ("lean", "IO.Process.run", ProgramArg::Key(&["cmd"])),
+    ("nix", "runCommand", ProgramArg::Positions(&[2])),
+    ("nix", "pkgs.runCommand", ProgramArg::Positions(&[2])),
+    ("nix", "runCommandLocal", ProgramArg::Positions(&[2])),
+    ("nix", "runCommandCC", ProgramArg::Positions(&[2])),
+    ("nix", "runCommandNoCC", ProgramArg::Positions(&[2])),
+    ("nix", "writeShellScript", ProgramArg::Positions(&[1])),
+    ("nix", "writeShellScriptBin", ProgramArg::Positions(&[1])),
+    ("nix", "pkgs.runCommandLocal", ProgramArg::Positions(&[2])),
+    ("nix", "pkgs.runCommandCC", ProgramArg::Positions(&[2])),
+    ("nix", "pkgs.writeShellScript", ProgramArg::Positions(&[1])),
+    (
+        "nix",
+        "pkgs.writeShellScriptBin",
+        ProgramArg::Positions(&[1]),
+    ),
+    ("zig", "std.process.Child.run", ProgramArg::Key(&["argv"])),
+    ("zig", "Child.run", ProgramArg::Key(&["argv"])),
+    ("zig", "process.Child.run", ProgramArg::Key(&["argv"])),
+    ("zig", "std.process.execv", ProgramArg::Positions(&[1])),
+    ("zig", "std.process.execve", ProgramArg::Positions(&[1])),
+    ("zig", "process.execv", ProgramArg::Positions(&[1])),
+];
+
+/// The program position of a process API entry (first argument unless
+/// `PROCESS_PROGRAM_ARGS` says otherwise).
+pub fn program_arg(lang: &str, entry: &str) -> ProgramArg {
+    let lang = if lang == "kivy" { "python" } else { lang };
+    PROCESS_PROGRAM_ARGS
+        .iter()
+        .find(|(l, e, _)| *l == lang && *e == entry)
+        .map_or(ProgramArg::Positions(&[0]), |(_, _, a)| *a)
+}
+
+/// Process APIs that run a program only when handed a command literal:
+/// Julia's `open`/`read`/… take a file as often as a `` `cmd` ``, so
+/// only a call whose argument is a backtick command is a process exit.
+pub const PROCESS_APIS_NEEDING_COMMAND_LITERAL: &[(&str, &[&str])] = &[(
+    "julia",
+    &[
+        "pipeline",
+        "open",
+        "read",
+        "readchomp",
+        "readlines",
+        "success",
+    ],
+)];
+
+/// Programs that run a command line handed to them, with the flag that
+/// introduces it: `sh -c "make all"` runs `make`.
+pub const SHELL_COMMAND_FLAGS: &[(&str, &str)] = &[
+    ("sh", "-c"),
+    ("bash", "-c"),
+    ("zsh", "-c"),
+    ("dash", "-c"),
+    ("ksh", "-c"),
+    ("ash", "-c"),
+    ("fish", "-c"),
+    ("cmd", "/c"),
+    ("cmd", "/k"),
+    ("cmd.exe", "/c"),
+    ("cmd.exe", "/k"),
+    ("powershell", "-Command"),
+    ("powershell", "-c"),
+    ("powershell.exe", "-Command"),
+    ("powershell.exe", "-c"),
+    ("pwsh", "-Command"),
+    ("pwsh", "-c"),
+];
+
+/// Commands that run the program written after them (`sudo make`,
+/// `env FOO=1 python3 x.py`, `xargs rm`): read as that program when it
+/// follows directly (no option in between).
+pub const COMMAND_WRAPPERS: &[&str] = &[
+    "sudo",
+    "doas",
+    "env",
+    "nohup",
+    "command",
+    "exec",
+    "nice",
+    "time",
+    "xargs",
+    "setsid",
+    "eval",
+    "builtin",
+    "stdbuf",
+    "chroot",
+    "ionice",
+    "caffeinate",
+];
+
+/// Calls that build a process's argv or description from their own
+/// arguments: a process API handed one reads its program from inside it
+/// (`Process.Start(new ProcessStartInfo("git"))`, `createProcess (proc
+/// "ls" [])`, `exec(arrayOf("du"))`, `run(shlex.split("ls -l"))`).
+pub const PROCESS_ARGV_BUILDERS: &[&str] = &[
+    "ProcessStartInfo",
+    "proc",
+    "shell",
+    "arrayOf",
+    "listOf",
+    "mutableListOf",
+    "List.of",
+    "Arrays.asList",
+    "shlex.split",
+    "Seq",
+    "List",
+    "Array",
+    "vec!",
+    "CommandLine",
 ];
 
 /// Calls that load a native library at run time, per language. The
@@ -2809,6 +3309,9 @@ pub const LIBRARY_LOAD_APIS: &[(&str, &[&str])] = &[
             "syscall.LoadLibrary",
             "syscall.LoadDLL",
             "syscall.NewLazyDLL",
+            "syscall.MustLoadDLL",
+            "windows.LoadDLL",
+            "windows.MustLoadDLL",
             "windows.LoadLibrary",
             "windows.NewLazySystemDLL",
             "windows.NewLazyDLL",
@@ -2952,6 +3455,353 @@ pub const LIBRARY_LOAD_APIS: &[(&str, &[&str])] = &[
             "[System.Runtime.InteropServices.NativeLibrary]::Load",
         ],
     ),
+];
+
+/// Library loads whose result is a handle whose members are the loaded
+/// library's own functions (`lib = ctypes.CDLL("x"); lib.f()`, a JNA
+/// interface from `Native.load`, a PHP `FFI` object, LuaJIT
+/// `ffi.load`), per language. Read only by `cgg_lang::library_handles`
+/// under `--externals`. Deno's handle holds them under `.symbols`.
+pub const LIBRARY_HANDLE_MEMBER_SYMBOLS: &[(&str, &[&str])] = &[
+    (
+        "python",
+        &[
+            "ctypes.CDLL",
+            "ctypes.cdll.LoadLibrary",
+            "ctypes.WinDLL",
+            "ctypes.windll.LoadLibrary",
+            "ctypes.OleDLL",
+            "ctypes.PyDLL",
+            "CDLL",
+            "WinDLL",
+            "cdll.LoadLibrary",
+            "windll.LoadLibrary",
+            "ffi.dlopen",
+        ],
+    ),
+    ("javascript", &["ffi.Library", "Deno.dlopen"]),
+    ("typescript", &["ffi.Library", "Deno.dlopen"]),
+    ("java", &["Native.load", "Native.loadLibrary"]),
+    ("kotlin", &["Native.load", "Native.loadLibrary"]),
+    ("scala", &["Native.load"]),
+    ("groovy", &["Native.load"]),
+    ("php", &["FFI::cdef", "FFI::load", "FFI::scope"]),
+    ("lua", &["ffi.load"]),
+];
+
+/// Members of such a handle that are the handle object's own methods,
+/// never a library function: PHP's `FFI` instance API, and every Python
+/// name starting with `_` (checked apart).
+pub const LIBRARY_HANDLE_OWN_MEMBERS: &[(&str, &[&str])] = &[
+    (
+        "php",
+        &[
+            "new",
+            "cast",
+            "type",
+            "typeof",
+            "addr",
+            "sizeof",
+            "alignof",
+            "arrayType",
+            "memcpy",
+            "memcmp",
+            "memset",
+            "string",
+            "isNull",
+            "free",
+        ],
+    ),
+    (
+        "java",
+        &["getFunction", "getGlobalVariableAddress", "dispose"],
+    ),
+];
+
+/// One symbol lookup: `(callee, handle, symbol)`, as [`LIBRARY_SYMBOL_LOOKUPS`] reads it.
+pub type SymbolLookup = (&'static str, i8, u8);
+
+/// Lookups of a library's symbol by name, per language: `(callee, handle,
+/// symbol)`. `handle` is `0` for the receiver (`lib.get(b"f")`), `n` for
+/// the n-th argument holding the handle (`dlsym(h, "f")`), or `-n` for the
+/// n-th argument naming the library itself as a literal
+/// (`package.loadlib("lib", "f")`); `symbol` is the argument holding the
+/// symbol's name (1-based). A receiver lookup counts only on a handle
+/// traced to a library load. Read only by `cgg_lang::library_handles`.
+pub const LIBRARY_SYMBOL_LOOKUPS: &[(&str, &[SymbolLookup])] = &[
+    (
+        "c",
+        &[("dlsym", 1, 2), ("dlvsym", 1, 2), ("GetProcAddress", 1, 2)],
+    ),
+    (
+        "cpp",
+        &[
+            ("dlsym", 1, 2),
+            ("dlvsym", 1, 2),
+            ("GetProcAddress", 1, 2),
+            ("QLibrary::resolve", -1, 2),
+        ],
+    ),
+    ("objc", &[("dlsym", 1, 2)]),
+    ("swift", &[("dlsym", 1, 2)]),
+    (
+        "haskell",
+        &[("dlsym", 1, 2), ("System.Posix.DynamicLinker.dlsym", 1, 2)],
+    ),
+    (
+        "julia",
+        &[("dlsym", 1, 2), ("Libdl.dlsym", 1, 2), ("dlsym_e", 1, 2)],
+    ),
+    (
+        "go",
+        &[
+            ("NewProc", 0, 1),
+            ("FindProc", 0, 1),
+            ("MustFindProc", 0, 1),
+            ("Lookup", 0, 1),
+            ("syscall.GetProcAddress", 1, 2),
+            ("windows.GetProcAddress", 1, 2),
+            ("purego.Dlsym", 1, 2),
+            ("purego.RegisterLibFunc", 2, 3),
+        ],
+    ),
+    ("rust", &[("get", 0, 1)]),
+    ("python", &[("getattr", 1, 2)]),
+    (
+        "javascript",
+        &[
+            ("func", 0, 1),
+            ("stdcall", 0, 1),
+            ("cdecl", 0, 1),
+            ("fastcall", 0, 1),
+            ("thiscall", 0, 1),
+        ],
+    ),
+    (
+        "typescript",
+        &[
+            ("func", 0, 1),
+            ("stdcall", 0, 1),
+            ("cdecl", 0, 1),
+            ("fastcall", 0, 1),
+            ("thiscall", 0, 1),
+        ],
+    ),
+    (
+        "java",
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
+    ),
+    (
+        "kotlin",
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
+    ),
+    (
+        "scala",
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
+    ),
+    (
+        "groovy",
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
+    ),
+    ("clojure", &[("Function/getFunction", -1, 2)]),
+    (
+        "csharp",
+        &[
+            ("NativeLibrary.GetExport", 1, 2),
+            ("NativeLibrary.TryGetExport", 1, 2),
+            ("GetProcAddress", 1, 2),
+        ],
+    ),
+    (
+        "fsharp",
+        &[
+            ("NativeLibrary.GetExport", 1, 2),
+            ("NativeLibrary.TryGetExport", 1, 2),
+        ],
+    ),
+    ("ruby", &[("sym", 0, 1), ("[]", 0, 1)]),
+    (
+        "perl",
+        &[
+            ("DynaLoader::dl_find_symbol", 1, 2),
+            ("dl_find_symbol", 1, 2),
+        ],
+    ),
+    ("lua", &[("package.loadlib", -1, 2)]),
+    ("r", &[("getNativeSymbolInfo", 2, 1)]),
+    ("dart", &[("lookup", 0, 1), ("lookupFunction", 0, 1)]),
+    ("zig", &[("lookup", 0, 2)]),
+];
+
+/// Methods of a looked-up symbol that call it (`proc.Call(…)` in Go, a
+/// JNA `Function`'s `invoke…`, a Ruby `Fiddle::Function#call`), per
+/// language.
+pub const LIBRARY_SYMBOL_INVOKERS: &[(&str, &[&str])] = &[
+    ("go", &["Call"]),
+    (
+        "java",
+        &[
+            "invoke",
+            "invokeInt",
+            "invokeLong",
+            "invokeVoid",
+            "invokePointer",
+            "invokeDouble",
+            "invokeFloat",
+            "invokeString",
+            "invokeObject",
+        ],
+    ),
+    (
+        "kotlin",
+        &[
+            "invoke",
+            "invokeInt",
+            "invokeLong",
+            "invokeVoid",
+            "invokePointer",
+            "invokeDouble",
+            "invokeFloat",
+            "invokeString",
+            "invokeObject",
+        ],
+    ),
+    ("ruby", &["call"]),
+];
+
+/// Calls that wrap a looked-up symbol (their first argument) in a value
+/// that calls it: C# `Marshal.GetDelegateForFunctionPointer`, Ruby
+/// `Fiddle::Function.new`. A binding of one holds the same symbol.
+pub const LIBRARY_SYMBOL_ADAPTERS: &[(&str, &[&str])] = &[
+    (
+        "csharp",
+        &[
+            "Marshal.GetDelegateForFunctionPointer",
+            "GetDelegateForFunctionPointer",
+        ],
+    ),
+    ("ruby", &["Fiddle::Function.new"]),
+];
+
+/// Calls that call a looked-up symbol handed as their first argument
+/// (Go `syscall.SyscallN(proc.Addr(), …)`, `purego.SyscallN(sym, …)`,
+/// Julia `ccall(fptr, …)`), per language: the call is that symbol's.
+pub const LIBRARY_SYMBOL_CALLERS: &[(&str, &[&str])] = &[
+    (
+        "go",
+        &[
+            "syscall.Syscall",
+            "syscall.Syscall6",
+            "syscall.Syscall9",
+            "syscall.Syscall12",
+            "syscall.Syscall15",
+            "syscall.Syscall18",
+            "syscall.SyscallN",
+            "windows.Syscall",
+            "windows.Syscall6",
+            "windows.Syscall9",
+            "windows.Syscall12",
+            "windows.Syscall15",
+            "windows.Syscall18",
+            "windows.SyscallN",
+            "purego.SyscallN",
+        ],
+    ),
+    ("julia", &["ccall", "@ccall"]),
+];
+
+/// Handles on the running process's own symbols (the executable and the
+/// libraries already loaded into it), reported as library `<self>`:
+/// LuaJIT `ffi.C`, Dart `DynamicLibrary.process()`/`executable()`, Ruby
+/// `Fiddle::Handle::DEFAULT`, Rust `Library::this()`, and the pseudo
+/// handles `RTLD_DEFAULT`/`RTLD_NEXT`, per language.
+pub const PROCESS_SYMBOL_HANDLES: &[(&str, &[&str])] = &[
+    ("lua", &["ffi.C"]),
+    (
+        "dart",
+        &["DynamicLibrary.process", "DynamicLibrary.executable"],
+    ),
+    ("ruby", &["Fiddle::Handle::DEFAULT", "Fiddle::Handle::NEXT"]),
+    ("rust", &["Library::this"]),
+    (
+        "c",
+        &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF", "NULL", "0"],
+    ),
+    (
+        "cpp",
+        &[
+            "RTLD_DEFAULT",
+            "RTLD_NEXT",
+            "RTLD_SELF",
+            "NULL",
+            "nullptr",
+            "0",
+        ],
+    ),
+    (
+        "objc",
+        &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF", "NULL", "nil"],
+    ),
+    ("swift", &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF"]),
+    ("haskell", &["Default", "Next"]),
+];
+
+/// Python `ctypes` loader objects whose attributes are libraries
+/// (`ctypes.windll.user32` is `user32.dll`; `cdll.msvcrt`).
+pub const PY_CTYPES_LOADER_ATTRS: &[&str] = &["windll", "cdll", "oledll", "pydll"];
+
+/// Library-load APIs whose result is no handle on the loaded library's
+/// symbols: they return nothing (`System.loadLibrary`), a path
+/// (`find_library`), an assembly, a bundle, or fill a module object
+/// (`process.dlopen`).
+pub const LIBRARY_LOAD_NO_HANDLE: &[&str] = &[
+    "ctypes.util.find_library",
+    "cffi.FFI",
+    "process.dlopen",
+    "System.loadLibrary",
+    "System.load",
+    "Runtime.loadLibrary",
+    "System/loadLibrary",
+    "System/load",
+    "clojure.lang.RT/loadLibrary",
+    "Assembly.LoadFrom",
+    "Assembly.LoadFile",
+    "Assembly.Load",
+    "NativeLibrary.TryLoad",
+    "NSBundle.bundleWithPath",
+    "bundleWithPath",
+    "Bundle.init",
+    "ffi_lib",
+    "XSLoader::load",
+    "bootstrap",
+    "FFI::Platypus.new",
+    "package.loadlib",
+    "library.dynam",
+    "useDynLib",
+    ":erlang.load_nif",
+    "erlang:load_nif",
+    "load_nif",
+    "Dynlink.loadfile",
+    "Lean.loadDynlib",
+    "Add-Type",
+    "QLibrary::load",
+    "boost::dll::shared_library",
 ];
 
 /// OS interfaces reached as a module or package, per language: a call
@@ -3646,6 +4496,48 @@ pub const SHELL_BUILTINS: &[&str] = &[
     "select",
     "time",
     "coproc",
+];
+
+/// Markers of a foreign-function declaration, per language: a file
+/// spelling none of its language's markers is not read for them
+/// (`cgg_lang::externals::ffi`). Each form is parsed there; the marker
+/// only admits the file.
+pub const FOREIGN_DECL_MARKERS: &[(&str, &[&str])] = &[
+    ("csharp", &["DllImport", "LibraryImport"]),
+    ("fsharp", &["DllImport"]),
+    ("powershell", &["DllImport", "LibraryImport"]),
+    ("java", &["Native.load"]),
+    ("kotlin", &["Native.load"]),
+    ("scala", &["Native.load"]),
+    ("groovy", &["Native.load"]),
+    ("go", &["//go:linkname"]),
+    ("python", &[".cdef("]),
+    ("javascript", &["koffi.load(", "ffi.Library(", "dlopen("]),
+    ("typescript", &["koffi.load(", "ffi.Library(", "dlopen("]),
+    ("dart", &["@Native", "@FfiNative", "DynamicLibrary."]),
+    ("swift", &["@_silgen_name(", "@_extern("]),
+    ("julia", &["ccall"]),
+    ("haskell", &["foreign import"]),
+    ("ocaml", &["external "]),
+    ("lean", &["@[extern"]),
+    ("zig", &["extern "]),
+    (
+        "fortran",
+        &["bind(c", "bind(C", "BIND(C", "Bind(C", "BIND(c"],
+    ),
+    ("erlang", &["load_nif"]),
+    ("elixir", &["load_nif", "use Rustler"]),
+    ("ruby", &["attach_function"]),
+    ("php", &["FFI::cdef("]),
+    ("perl", &["->attach("]),
+    ("lua", &["ffi.C", "ffi.cdef"]),
+    (
+        "r",
+        &[".Call(", ".C(", ".External(", ".External2(", ".Fortran("],
+    ),
+    ("c", &["__declspec(dllimport)"]),
+    ("cpp", &["__declspec(dllimport)"]),
+    ("objc", &["__declspec(dllimport)"]),
 ];
 
 /// The per-language entries of one of the tables above.

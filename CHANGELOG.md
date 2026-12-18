@@ -8,6 +8,100 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.19.3] - 2026-12-18
+
+Every way a program leaves itself — a foreign-function declaration, a call
+through a library loaded at run time, a spawned program, a shell command
+or a fork — is now an exit node under `--externals`, hung off the function
+that makes it. The default graph is unchanged: all of this runs only under
+`--externals`, and no resolver reads what it records.
+
+### Fixed
+
+#### Native exits
+
+- **A foreign-function declaration's native exit hangs off the
+  declaration, not the file.** The declared callable is the caller when
+  the plugin records one (C#/F# `DllImport`/`LibraryImport`, Rust
+  `extern` blocks, Java/Kotlin/Scala/Groovy `native`/`external`, Go
+  `//go:linkname`, Dart `@Native`, Zig `extern fn`, Fortran `bind(c)`,
+  Lean `@[extern]`, Erlang/Elixir NIF stubs, C/C++ `__declspec(dllimport)`
+  prototypes); otherwise the exit hangs off each call that uses the
+  declaration (Haskell `foreign import`, OCaml `external`, Swift
+  `@_silgen_name`, PowerShell `Add-Type`, Lua `ffi.C`, R `.Call`, Ruby
+  `attach_function`, PHP `FFI::cdef`, Perl FFI::Platypus, Python cffi,
+  JS/TS koffi, ffi-napi and `Deno.dlopen`). Only a declaration nothing
+  uses stays at `<toplevel>::<file>`. The library is the one the source
+  names (`#[link]`, `#pragma comment(lib)`, `System.loadLibrary`,
+  `nif_library()`, `PACKAGE=`, …), or a placeholder when it names none
+  (`<c-abi>`, `<jni>`, `<dllimport>`, …). Readers are multi-line, follow
+  `EntryPoint`/`#[link_name]`/`symbol:` renames and are gated by
+  `cgg_core::stdlib::FOREIGN_DECL_MARKERS`. On 118 corpus repos that use
+  these forms, top-level native exits fell from 817 to 542 (C# 227 → 1,
+  Zig 198 → 0) and declaration sites rose from 2,524 to 4,244.
+- **Calls through a library loaded at run time are that library's native
+  symbols.** A handle bound to a load with a literal name
+  (`lib = ctypes.CDLL("libfoo.so")`; `lib.foo_init()`), a lookup by a
+  literal name (`dlsym`, `GetProcAddress`, libloading `get`, Go
+  `NewProc`/`FindProc`, koffi `func`, Dart `lookup`/`lookupFunction`, Zig
+  `lookup`, Julia `dlsym`, `NativeLibrary.GetExport`, Fiddle, DynaLoader,
+  R `getNativeSymbolInfo`, JNA `getFunction`), and a call through the
+  pointer a lookup returned (`proc.Call()`, `SyscallN(proc.Addr())`, a C
+  function pointer) are `native::<library>::<symbol>`, evidence
+  `loaded-library-receiver` (`medium`). The library is `<self>` for the
+  process's own symbols (`RTLD_DEFAULT`, `ffi.C`, `CDLL(None)`,
+  `DynamicLibrary.process()`) and `<dynamic>` when the load names no
+  literal. C/C++ wide-string library names (`L"ntdll.dll"`) and Kotlin and
+  Swift load calls now read their literal; koffi's leading calling
+  convention (`lib.func('__stdcall', 'f', …)`) is not read as the symbol.
+  On 115 corpus repos, native sites rose from 1,610 to 2,314.
+
+#### Process exits
+
+- **Every spawn, fork and shell form is a `process` exit**, in the 38
+  languages that have one (each with a row in
+  `crates/cgg/tests/externals_process.rs`; the other 12 have a reason in
+  `PROCESS_NA`). The library is the program, read from the literal's
+  first word after paths and environment assignments are stripped and
+  shell `-c`/`/c`/`-Command` bodies and wrappers (`sudo`, `env`, `nohup`,
+  `xargs`, `exec`, `eval`, `time`) unwrapped; `<dynamic>` when the program
+  is computed, `<fork>` for a fork that runs no new program. The symbol is
+  the API with its module (`child_process.exec`, `os.system`,
+  `subprocess.run`), also for a dynamic spawn. A per-API table,
+  `cgg_core::stdlib::PROCESS_PROGRAM_ARGS`, names the argument holding the
+  program. New forms include backticks, `qx`/`%x`, Perl open-pipes,
+  Groovy `.execute()`, Scala `.!`/`!!`, `ProcessStartInfo.FileName`,
+  `NSTask.launchPath` and `Process.executableURL` read through to the
+  call that starts them, Go `exec.Cmd{Path:…}`, Nix `runCommand`/
+  `writeShell*`, HCL `local-exec` and `data "external"`, SystemVerilog
+  `$system` and T-SQL `xp_cmdshell`. JavaScript `require('child_process').m`,
+  a destructured `await import('node:child_process')`,
+  `util.promisify(cp.execFile)` and default imports of execa and
+  cross-spawn bind the API; Python `from os import system as run` is read
+  through the rename. On the 328 corpus repos that use these forms,
+  process sites rose from 74,696 to 78,418 (134 of them forks).
+- **No longer process exits:** JavaScript `RegExp.exec` and handlebars
+  `exec`, Julia `read`/`open` on files, PowerShell `%`/`?`, and bash
+  `exec 2>&1`, `eval set --`, `eval x=$y` and `command -v x`.
+
+### Known gaps
+
+- A Haskell or OCaml foreign declaration used from another file, and a
+  Kotlin JVM `external` in a file with no `loadLibrary` call, keep the
+  placeholder reading.
+- OCaml `Dl.dlsym` and a JNA `INSTANCE` used from another file are not
+  read.
+- A Groovy `c.execute()` on a variable holding the command is not counted.
+
+### Compatibility
+
+- The default graph is unchanged (checked on the touched corpus repos).
+  `--externals` reports change: sites that were `<toplevel>` or
+  unattributed move to the declaring or calling function, `<dynamic>`
+  spawns gain a program or a module, and a symbol now carries its module.
+- New evidence `loaded-library-receiver` and placeholder libraries
+  `<self>` and `<fork>` appear in `cgg.externals.v1`.
+
 ## [0.19.2] - 2026-12-18
 
 ### Fixed

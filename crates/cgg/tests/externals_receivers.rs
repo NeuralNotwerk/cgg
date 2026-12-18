@@ -121,7 +121,8 @@ const ROWS: &[Row] = &[
                 "tree.py",
                 "import fancyxml.etree.Tree as ET\n\ndef root(p):\n    tree = ET.parse(p)\n    return tree.getroot()\n",
             ),
-            // A loaded native library's functions are not the loader's.
+            // A loaded native library's functions are its own native
+            // symbols, never the loader's.
             (
                 "native.py",
                 "import ctypes\n\ndef native():\n    lib = ctypes.cdll.LoadLibrary(\"libz.so\")\n    lib.deflate(1)\n    c = ctypes.CDLL(\"libc.so.6\")\n    c.printf(b\"x\")\n",
@@ -137,10 +138,10 @@ const ROWS: &[Row] = &[
             ("Hub.emit", "constructed-receiver"),
             ("graph_objects.Figure.add_trace", "constructed-receiver"),
             ("etree.Tree.parse(…).getroot", "call-result-receiver"),
+            ("deflate", "loaded-library-receiver"),
+            ("printf", "loaded-library-receiver"),
         ],
-        unattributed: &[
-            "commit", "rollback", "process", "keys_of", "close", "deflate", "printf",
-        ],
+        unattributed: &["commit", "rollback", "process", "keys_of", "close"],
     },
     Row {
         lang: "typescript",
@@ -313,9 +314,12 @@ const ROWS: &[Row] = &[
             "local redis = require(\"redis\")\nlocal ffi = require(\"ffi\")\n\nlocal function go()\n  local client = redis.connect(\"127.0.0.1\", 6379)\n  client:ping()\nend\n\n\
              local function native()\n  local z = ffi.load(\"z\")\n  z.deflateInit()\nend\n\nreturn { go = go, native = native }\n",
         )],
-        expect: &[("connect(…).ping", "call-result-receiver")],
-        // A loaded native library's functions are not the loader's.
-        unattributed: &["deflateInit"],
+        // A loaded native library's functions are its own native symbols.
+        expect: &[
+            ("connect(…).ping", "call-result-receiver"),
+            ("deflateInit", "loaded-library-receiver"),
+        ],
+        unattributed: &[],
     },
 ];
 
