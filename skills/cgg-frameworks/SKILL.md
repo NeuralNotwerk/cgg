@@ -122,6 +122,7 @@ detect       = ["myfw"]              # import path prefixes
 # MATCHERS — pick the ones for your shape. All optional, all combinable.
 attributes = ["endpoint", "handler"]   # A: decorator/annotation keys
 registrars = ["get", "post"]           # B/C/F: `app.get("/x", handler)`
+# registrar_args = ["message", "data"] # only `on("message")`/`on("data")`, never `on("error")`
 base_types = ["BaseHandler"]           # D: class/interface that declares it
 methods    = ["handle", "process"]     # D: which methods of those types
 
@@ -190,6 +191,21 @@ argument label its value is passed under: `registrars =
 ["create_react_agent:tools"]` takes only what is passed as `tools=`.
 A `detect` entry holding `*` is a name pattern matched against each
 segment of an import (`*Grpc` for a generated gRPC stub).
+
+**A generic verb needs `registrar_args`.** `registrars = ["on"]` matches
+every `.on(…)` the guards leave: cgg already drops registrations through
+another library's import, through `process`/`window`/`document`/jQuery,
+of URL and POSIX-signal routes, and, for a JS/TS `network`/`queue` rule,
+of Node core stream/server/child-process events (`data`, `end`, `exit`,
+`request`, …) and receivers typed from `http`/`net`/`tls`; in a test
+file a registration counts only if the file imports the `detect`
+library. Everything else (`socket.on("needSetup")`, `x.on("error")`)
+still matches. `registrar_args` keeps only registrations whose first
+string argument it names: exact (ignoring ASCII case) or
+`prefix*`/`*suffix`/`prefix*suffix` patterns, the `methods` syntax
+(`["producer.*"]`). Set, it also refuses a call with no string argument
+(`on(EVENT, h)`), and an event it names is taken even if it is on the
+Node core list.
 
 **In Python, JavaScript/TypeScript, Java, Kotlin, Go, Rust and Swift,
 framework evidence is per file.** A decorator or annotation (Python,

@@ -28645,6 +28645,8 @@ pub fn builtin() -> Vec<FrameworkRule> {
             node: s.node,
             observer_types: s.observer_types.iter().map(|x| x.to_string()).collect(),
             handler_on_enclosing_owner: s.handler_on_enclosing_owner,
+            registrar_args: Vec::new(),
+            user_authored: false,
         })
         .collect()
 }
@@ -29362,33 +29364,39 @@ pub fn foreign_receiver_modules(id: &str, language: &str) -> &'static [&'static 
     }
 }
 
-/// Events only Node's core servers, streams and child processes emit: a
-/// rule sharing `on` with them does not take a handler registered for one,
-/// even through an untyped receiver (`server.on("upgrade", …)`,
-/// `child.stdout.on("data", …)`, `child.on("exit", …)`). `connection`,
-/// `close` and `error` are Socket.IO's too, so they stay.
+/// Events only Node's core servers, streams and child processes emit
+/// (`server.on("upgrade", …)`, `child.stdout.on("data", …)`,
+/// `child.on("exit", …)`). `connection`, `close` and `error` are every
+/// event library's too, so they are not here.
+pub const NODE_CORE_EMITTER_EVENTS: &[&str] = &[
+    "upgrade",
+    "request",
+    "listening",
+    "clientError",
+    "checkContinue",
+    "checkExpectation",
+    "dropRequest",
+    "secureConnection",
+    "tlsClientError",
+    "data",
+    "end",
+    "exit",
+    "finish",
+    "drain",
+    "readable",
+    "spawn",
+    "pipe",
+    "unpipe",
+];
+
+/// Events a rule sharing `on` with Node's core emitters does not take a
+/// handler registered for, even through an untyped receiver
+/// ([`NODE_CORE_EMITTER_EVENTS`]). User rules get the same list as a
+/// generic guard (`cgg_resolve::frameworks`), unless their
+/// `registrar_args` names the event.
 pub fn foreign_routes(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
-        ("socket-io", "javascript" | "typescript") => &[
-            "upgrade",
-            "request",
-            "listening",
-            "clientError",
-            "checkContinue",
-            "checkExpectation",
-            "dropRequest",
-            "secureConnection",
-            "tlsClientError",
-            "data",
-            "end",
-            "exit",
-            "finish",
-            "drain",
-            "readable",
-            "spawn",
-            "pipe",
-            "unpipe",
-        ],
+        ("socket-io", "javascript" | "typescript") => NODE_CORE_EMITTER_EVENTS,
         _ => &[],
     }
 }
