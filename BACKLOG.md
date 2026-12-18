@@ -7,8 +7,9 @@ Each bullet says what is left as of 0.15.1 (audited 2026-12-04 against
 and the bullets those releases left open added, on 2026-12-08 against
 `3f20d070`; the 0.17.1 fixes on `integrate/0171` (`859e89af`) removed
 or narrowed theirs and added the gaps they left, the same day; the
-0.19.1 fixes on `integrate/0191` did the same on 2026-12-17. When an
-item ships, delete its bullet here and describe it in `CHANGELOG.md`.
+0.19.1 fixes on `integrate/0191` did the same on 2026-12-17, and the
+0.19.2 fixes on `integrate/0192` on 2026-12-18. When an item ships,
+delete its bullet here and describe it in `CHANGELOG.md`.
 Within each section the most impactful items come first.
 
 Versioning: a new grammar, parse mechanism or language is a minor release
@@ -19,15 +20,10 @@ and `APPS` claims in `scripts/benchmark.sh`.
 
 ## Wrong or overconfident edges (fix first)
 
-- **Cypress custom commands are matched by name.** A `cy.x()` naming a
-  command some file registers keeps the by-name reading (~67 false edges
-  over the corpus: page objects, generated clients), and inline command
-  closures and `overwrite` wrappers are never reached. The exact link is
-  a bridge from `Cypress.Commands.add("x", f)` to `f` or its minted
-  closure.
-- **By-name `high` through an import that names something else.** Python
-  is fixed in 0.19.0 (`import_names_callee`); the same path gives false
-  `high` in TypeScript, Rust, Kotlin, Groovy and JavaScript.
+- **Cypress `overwrite` fan-out.** Since 0.19.2 `cy.x()` dispatches to
+  the registered handlers (`cypress-command`); a command overwritten in
+  several support files still fans out to every wrapper, and calls the
+  pass links leave no audit bucket entry.
 - **Java/C# interface-typed receiver binding a lone in-file implementation.**
   A receiver typed by an interface may bind the one implementation in the
   calling file at `high` rather than the declaration; unmeasured, so check
@@ -35,50 +31,28 @@ and `APPS` claims in `scripts/benchmark.sh`.
 - **Per-file gating for the remaining languages.** In Ruby, PHP, C#, Dart,
   Scala, Elixir, Perl, Erlang, Haskell and C, one import enables a rule
   language-wide (rails takes Sinatra routes); prefer the most specific rule.
-- **Path-less registrations are dropped.** Since 0.19.1 scheme URLs and
-  signal names are never routes (`rules::route_is_not_served`), but
-  path-less `use(fn)` (polka, hono, Socket.IO, Go routers), Bull
-  `process(fn)` and Swift `get(use:)` still mint nothing, and
-  `Cache::get('x')` still passes the gate.
-- **Name-only JS `methods` match any callable.** Bind only on the
-  default-exported object or a Durable Object subclass (`User.tail` is a network
-  entry); stop JS `aws-lambda` taking Next.js `export default handler`.
-- **Package-function registrars bind any receiver.** Accept aws-lambda-go
-  `Start`, robfig `Schedule` and gcp-functions `HTTP` only through an import
-  alias of the detect prefix.
-- **Router setup closures and handler factories become entries.** Skip a closure
-  taking a Router parameter; prefer the factory's result type (`ProcessTask`)
-  over the constructor.
-- **Rails routes: `controller:`/`action:` and model methods.** 0.19.1
-  gates route verbs to route files and reads `"path" => "c#a"`, `to:` and
-  lone action strings; a route written with separate `controller:` and
-  `action:` keywords is not merged into one target, and `resources`
-  action names (`index`, `show`) still enter same-named model methods.
-  Devise `omniauth_callbacks` controllers are not entered.
-- **symfony mints two entries per handler.** Drop `AsMessageHandler` from
-  `symfony`; move console to a `cli` row also detecting standalone
-  `Symfony\Component\Console` (`AsCommand`, `execute`; shlink 33).
-- **codeigniter enters every member.** Record PHP visibility so privates and
-  `initController` are not entries; add `BaseCommand::run`, `FilterInterface`,
-  `$routes->cli()`, `'Ctrl::m/$1'`, CI3 `routes.php`.
-- **Phoenix route arguments bind unrelated defs.** Skip the `live` action slot
-  and keyword options in `registrar_arg`; refuse a receiver-qualified verb right
-  of `|>` (Plausible: 9 `live`, 6 piped `Map.put`).
-- **Elixir `@spec`/`@callback` heads read as calls.** Skip them so they neither
-  call nor root same-named defs (218 `change`, loomkin 83 `run/2`); record
-  `@impl`; an ExUnit `test` body roots `execute/2` (sanbase2).
-- **Clojure `compojure` verbs through any alias mint entries.** Keep the written
-  operator in `context`; admit a route-less capture only via a `compojure.*`
-  refer or alias (metabase: 18 of 32); check Elixir, Perl.
-- **Perl `$handler` registrar values.** `get "/x" => $handler` binds an
-  unrelated `sub handler` (`perl.rs::value_ref_name` strips `$`); drop scalar
-  registrar values or bind only a scalar assigned `\&sub`.
-- **Registrar values bind through locals.** Apply value-ref scope rules to
-  captures: a parameter `handler` in `router.get('/x', handler)`, Clojure `(fn
-  [node] …)` entering `util/node`, Rails `resources :reports`.
-- **Dash `@app.server.route`.** Let `dash` count as Flask evidence for
-  attributes through `.server`, or add `server.route`/`server.errorhandler` to a
-  dash row (py-dash has one false high).
+- **Path-less registrations left.** 0.19.2 gates route-less middleware
+  per router (gin, echo, fiber, chi, polka, hono, Vapor `use:`); Socket.IO
+  `io.use(fn)` and Bull `process(fn)` still mint nothing, chi routes with
+  no method are not read, and `Cache::get('x')` still passes the gate.
+  Watch other route-less non-`use` verbs on the corpus.
+- **Durable Objects without `extends`.** JS worker rules enter only the
+  default export since 0.19.2; a Durable Object class that does not
+  extend `DurableObject` is not entered.
+- **Rails `scope`/`namespace` and Django `include` prefixes.** HTTP
+  mounts (`http-mount`) join Go, Express, FastAPI/Flask, Laravel, ASP.NET
+  and NestJS prefixes; Rails `scope`/`namespace` paths, Django
+  `include()`, Fastify `register(…, { prefix })` and a nested blueprint
+  whose prefix is given only at `register_blueprint` are not joined, so
+  their routes match clients only by suffix. A computed mount links
+  nothing (ombi lost 43 true links, coolify 35).
+- **CodeIgniter 3 `routes.php`** (`$route['x'] = 'c/m'`) is not read.
+- **devise-omniauth enters every public member** of the callbacks
+  controller, not only provider actions.
+- **Elixir `@impl` as an override.** `@impl` marks a callback but does
+  not cap a dead finding as `implements-external-contract`.
+- **Mojolicious test callbacks.** 0.19.2 lost 3 `high` edges into Mojo
+  test callbacks (`$t->get_ok` handlers); check whether they were right.
 - **Facade narrowing drops field-held delegatees outside Rust.** 0.19.1
   exempts a delegatee whose type the facade's class holds as a field
   (`MemberFieldTypes`) in Rust only. For the other `RECEIVER_METHOD_LANGS`
@@ -87,9 +61,13 @@ and `APPS` claims in `scripts/benchmark.sh`.
   `gesture.up` → `TestPointer::up` is wrong 1,946 times. It needs a way
   to tell a newtype wrapper from a controller holding a collaborator
   (this also covers the older typeorm `EntityManager.save` drop).
-- **A bare call to the caller's own member can stay `high` when a
-  subclass elsewhere overrides it** (pre-existing, seen in the 0.19.1
-  bare-scope A/B). `self_call_doubts` lowers only `self.m()`/`this.m()`.
+- **Override edges into test subclasses.** `cross-file:override` (0.19.2)
+  links a dispatched own-member call to every override below, test
+  subclasses included; gate those to test callers.
+- **`member_of_calling_class` ignores arity.** A bare call to an
+  overloaded member of the calling class can bind the wrong overload.
+- **Inherited lookup through an empty subclass** stays `medium` where one
+  ancestor declares the member.
 
 ### Found in the 0.15.1 matrix re-check (2026-12-04)
 
@@ -387,12 +365,17 @@ unchanged.
   (211 sites given up), Spring `UriComponents.encode()` returns an
   object (13), and libloading/`NewLazyDLL`/koffi handles are no longer
   followed; `r = s.get(u); r.json()` and JVM `toString` on a member chain
-  stop the follower. The bindings walk costs time in TS-heavy repos with
+  stop the follower, and so does a member of an in-tree class that
+  returns a library value. The bindings walk costs time in TS-heavy repos with
   little output (rn-expensify +6.3% under `--externals=all`).
 - **Externals classification nits.** Java/Kotlin head-segment
   classification (`com`/`org` through `knows(head)`) is coarse; Zig
   constructed symbols repeat `Ast.Ast` (`symbol_for`); PHP library names
-  differ in case (`GuzzleHttp\Client` vs `guzzlehttp\client`).
+  merge case since 0.19.2. JVM library names are the package root, which
+  is coarser than the artifact. An OCaml module alias names the alias,
+  not the library it stands for. Kotlin `import a.b.*` is not marked as
+  a wildcard by the plugin. Nix lambda formals (~106 sites) are now
+  `unattributed`: a formal holds whatever the caller passes.
 - **Hand-off gaps left by 0.19.0** (`cgg_resolve::handoffs::bind` lists
   a callable only for one certain in-tree target):
   - a hand-off through a typed variable (`x::m`, a C# `x.M` method group)
@@ -402,14 +385,10 @@ unchanged.
     wildcard, C# `using static`, Swift module-wide) are not followed;
   - fields inherited from another file, and C++ fields declared only in a
     header, are not seen as data;
-  - namespaced PHP callable strings;
   - same-package Java/Kotlin constructor references bind only at
     `medium`, and Dart cross-file constructor tear-offs not at all
     (a Dart construction resolves to nothing cross-file), so neither is
-    listed;
-  - a C# top-level local function in top-level statements reads as
-    shadowed by its own block binding (`value_refs::binding_is_a_value`;
-    `--reference-edges` too).
+    listed.
 
 ### Entry rules and taint-trace gaps (2026-12-16, against 0.18.1)
 
@@ -452,10 +431,8 @@ many known vulnerabilities each one hides from the tracer.
   `--reference-edges`/`--dead-code` (homebox lost 3 entries in 0.19.0).
   Factories are N/A for C and Fortran (no closures); Kotlin, Scala and
   Dart need registrar-argument capture first.
-- **HTTP linker suffix matches count targets, not routes.** A client
-  matched by path suffix may reach only one handler; a route that now
-  also enters a middleware factory has several, so 11 low client edges
-  dropped in 0.19.0 (ghost, gitea, revel, outline). Count one route.
+- **Flask-AppBuilder `@expose(…, methods=[…])` is not read**, so its
+  routes match clients of any method.
 - **Go `x := &T{}` locals do not type their receiver** (same package):
   `x.Run()` over two `Run` methods is `candidates-in-other-files`, and a
   handler factory reached that way stays undecided.
@@ -477,6 +454,11 @@ many known vulnerabilities each one hides from the tracer.
 - **`XProxy::new(..).await?` locals are untyped.** zbus proxies are
   declared since 0.19.1, but a local bound through `new(..).await?` keeps
   no type.
+- **Rust by-name gate leftovers (0.19.2).** A renamed Cargo dependency
+  (`foo = { package = "bar" }`) is not a crate head; `use ext::f` for a
+  declared outside crate leaves the in-tree `f` at `medium` rather than
+  external; integration-test modules under `tests/<dir>/mod.rs` get a
+  wrong qualified name; tuple-pattern `let` bindings are not typed.
 - **Unwrap markers over a method-chain `let` stay unsettled.** An
   `if let`/`match` binding on a `let` typed by
   `settle_rust_method_call_locals` is settled before it (ordering).
@@ -490,20 +472,21 @@ many known vulnerabilities each one hides from the tracer.
   cap in the 0.18.1 framework-coverage gate (load average 8). Fixed for
   zig-zig in 0.18.1 (the FFI linker's per-site callable scan; 28.8 s).
   deer-flow is still to profile.
-- **`channels::clients_for` byte-window scan.** Replace the per-table
-  `src.windows(r.len()).any(…)` with one memmem or Aho-Corasick pass over all
-  receivers.
-- **`graphql_ops::applies`/`graphql_minded`.** Replace up to nine `contains_ci`
-  window scans with one precompiled `(?i-u)` regex per function.
-- **One shared collector walk.** Bridges, grpc, http, trpc and graphql_ops each
-  walk the tree; share one walk, and gate TypeScript `http::collect` on
-  decorators or client imports (`http::applies` is true for every TS file).
-- **Child `Vec` per node in collector walks.** Push children onto the walk stack
-  in place (http, channels, graphql_ops, queues, trpc, grpc) and reuse one
-  cursor in graphql_ops.
+- **`KindTable` in the other walkers.** 0.19.2 tests node kinds by kind
+  id in the hot walks (about 13% of instructions on deer-flow went to
+  `Node::kind`); the plugin extract walks and locals collectors still
+  call `Node::kind` per node.
+- **Celery `s`/`si` defeat the channel verb gate.** One-letter client
+  verbs appear in nearly every file, so the 0.19.2 gate (a table applies
+  only where its verbs are written) saves nothing for Celery.
+- **A shared collector walk is not worth it.** Measured for 0.19.2: after
+  the verb gates the bridges, grpc, http, trpc and graphql_ops walks cost
+  little; drop this item unless a profile shows otherwise.
 - **Handler-factory pass leftovers.** After the 0.19.1 fix (minified files
   skipped, the rest read in parallel), app-wordpress and app-bamboobsc
-  still spend about 0.3 s each in `resolve::handler-factories`.
+  still spend about 0.3 s each in `resolve::handler-factories`, re-parsing
+  large vendored bundles. Keeping the parsed trees would fix it, which is
+  more than a patch.
 - **The 0.19.1 scripting-language scoping was not timed.** Its A/B
   covered graphs only; time the Lua, Nix, Haskell, Erlang, Elixir, Perl,
   Fortran, Julia and Lean repos against 0.19.0.
@@ -613,16 +596,16 @@ many known vulnerabilities each one hides from the tracer.
 - **Keyword values credit by name.** A top-level `on_handoff=on_handoff` should
   credit only the bound function, not the same-named `MyAgentHooks.on_handoff`.
 - **Builtin-container typing remainders.** 0.19.1 types `x = {}`/`list()`
-  locals as containers; an untyped parameter, `request.args` and a
-  `self.params = {}` field still reach in-tree methods by name.
+  locals as containers, and 0.19.2 `self.x = {}` fields; an untyped
+  parameter and `request.args` still reach in-tree methods by name.
 - **Computed bases are not open chains.** A class whose base is computed
   (`class A(make_base())`) is treated as a closed chain for `self` reach.
-- **Class-assigned callable fields are classified external.**
-  `class C: f = helper` then `self.f()` lands in the external bucket
-  instead of binding `helper` (found reviewing PR #42).
 
 ### JavaScript and TypeScript
 
+- **A package's `types`/`main` naming a build directory.** An import of a
+  workspace package whose `package.json` entry points into `dist/` or
+  `build/` finds no source file, so the call stays unvouched.
 - **An in-tree instance imported from another module keeps its by-name
   reading** (`import { store } from "./db"` where `db` builds
   `new Store()`); an external one is `external-module` since 0.19.0. Make
@@ -836,11 +819,13 @@ many known vulnerabilities each one hides from the tracer.
 - **Bare field names are not typed.** C# types a bare field or property
   receiver through `bare_name_reaches_field`; Java has no locals table, so
   a bare `field.m()` cannot be told from a local and stays untyped.
-- **Interface constants get no `<clinit>`.** Calls in a Java interface's
-  `constant_declaration` initializers belong to no callable.
 
 ### Kotlin
 
+- **A renamed import binds nothing.** `import a.b.f as g` then `g()`
+  finds no `g`; read the alias back to `f` of `a.b`.
+- **Same-package bare calls bind at `medium` only** (0.19.2); one
+  candidate in the caller's package could be `high`.
 - **Top-level `val` instances used from another file are by-name.** A
   top-level `val c = Lib()` is external in its own file, but a use from
   another file still fans out by name (Swift globals the same).
@@ -888,12 +873,6 @@ many known vulnerabilities each one hides from the tracer.
 - **P3 Kotlin rows.** Vert.x CoroutineVerticle, Koin annotations, Kobweb,
   http4k, Javalin Kotlin DSL, Kord; the last three need registrar and lambda
   capture.
-- **Same-package bare calls without imports never bind.** A bare call to
-  a top-level function of another file in the same package needs no
-  import in Kotlin, but binds nothing.
-- **Lambda parameters never shadow as callables.** Only a function-typed
-  Kotlin or Groovy parameter shadows an import (`scope::callable_param`);
-  an untyped lambda parameter holding a function does not.
 
 ### C\#
 
@@ -1012,9 +991,6 @@ many known vulnerabilities each one hides from the tracer.
 - **`/vN` module paths name the wrong package.** The package name is
   derived from the import path's last segment, so `…/v2` imports read as
   package `v2`.
-- **A local shadowing a package is classified stdlib.** A local or
-  parameter named like a standard-library package (`url`, `path`) makes
-  calls through it stdlib in the external buckets.
 - **`(&T{}).M()` is untyped.** 0.19.1 types `x := &T{}`; a call on the
   composite literal itself is not.
 
@@ -1188,11 +1164,6 @@ many known vulnerabilities each one hides from the tracer.
   `AgentTools.derive[T]`.
 - **chimp, llm4s.** Add entry-only rows for `tool[…].handle(i => …)` and
   `ToolBuilder`/`ToolRegistry`; needs Scala registrar capture.
-- **Self-types cross files.** `TypeSpan::self_types` widens bare-call
-  scope only for a self-type declared in the calling file.
-- **Companion-object binding is permissive.** The 0.19.1 bare-call
-  scope lets a class reach its companion object's members more widely
-  than Scala does; narrow it.
 
 ### Swift
 
@@ -1375,23 +1346,19 @@ many known vulnerabilities each one hides from the tracer.
 - **Clang `__attribute__((overloadable))` C functions.** Bind them as one
   arity-narrowed overload set, as in C++, instead of `ambiguous-in-file`
   (bundled SIMD headers of one repo).
-- **C macros redefined after `#undef`.** Bind the definition in effect at the
-  call site by byte order instead of `ambiguous-in-file`; nothing in
-  `c_macro.rs`, `preproc.rs` or the resolver reads `#undef`.
 - **APPS claims.** Claim `~c-runtime` on c-jq and c-redis; add a real CUDA app
   once `.cu`/`.cuh` are read.
 - **P3 C rows.** `DriverEntry`, SDL3 app callbacks, `GST_PLUGIN_DEFINE`,
   `NAPI_MODULE`, LVGL, Mongoose, libevent, libuv.
-- **Ambiguous macro invocations.** A macro-body call (resolver
-  `c-macro-body`) is linked through every same-named `#define`; bind the
-  definition in effect at the invocation. Macros reached only through an
-  include root are not seen, and `assert(INNER())` links under `NDEBUG`
-  too.
+- **Ambiguous macro invocations.** Since 0.19.2 an unconditional
+  redefinition (`#undef` then `#define`) binds the one in effect; a
+  macro-body call (resolver `c-macro-body`) defined in several
+  preprocessor branches still links through every one. Macros reached
+  only through an include root are not seen, and `assert(INNER())` links
+  under `NDEBUG` too.
 - **C/C++ value references still misread.** A `G_CALLBACK` field read,
   a name on a comment line, and an ObjC `@selector` naming a property
   are recorded as function values.
-- **Qualified C++ callees in macro bodies** (`ns::f()` in a replacement
-  list) are not linked.
 
 ### Elixir
 
@@ -1433,9 +1400,6 @@ many known vulnerabilities each one hides from the tracer.
 - **Elixir LangChain.** Add an entry-only row for closures in
   `Function.new!(%{function: …})` (brainlid/langchain); Ash AI stays out of
   reach.
-- **Calls inside `quote` are refused by the module filter.** A macro's
-  `quote` body runs in the module that uses the macro, but 0.19.1's
-  caller-module scoping judges its bare calls by the defining module.
 
 ### Erlang
 
@@ -1462,8 +1426,6 @@ many known vulnerabilities each one hides from the tracer.
   `common-test` plus the two OTP rules on app-rebar3-eunit.
 - **P3 Erlang rows.** `trails_handler`, nova, yaws appmods, webmachine, zotonic
   observers, OTP `cli`.
-- **`-import` targets are not added.** A bare call to a function named in
-  `-import(m, [f/1])` should bind `m:f/1`.
 - **Dynamic OTP callback modules.** Since 0.19.1 OTP callbacks are roots
   only in behaviour modules or modules that start themselves
   (`rules::OTP_BEHAVIOUR_STARTERS`); a callback module named only at run
@@ -1602,8 +1564,9 @@ many known vulnerabilities each one hides from the tracer.
 - **tasty and hspec.** tasty-discover prefixes (`unit_*`, `prop_*`, `test_*`,
   `spec_*`); match a top-level signature's result type (`Spec`, `TestTree`,
   `Application`, `Server API`, `ScottyM ()`) (concordium-gotham).
-- **Instance methods carry no class.** Record `instance C T where`'s class on
-  its methods; give yesod `base_types` (`approot`/`makeLogger`,
+- **Instance methods carry no class.** 0.19.2 marks them
+  `typeclass-member` (never `high`) but records no class; record `instance C
+  T where`'s class on its methods; give yesod `base_types` (`approot`/`makeLogger`,
   app-stackage-yesod) so `ToJSON`/`Show` methods get the external-contract cap.
 - **servant handler sets.** Tag `:<|>` chain operands (already value refs) with
   context `:<|>` and enter them as handlers; depends on the
@@ -1619,9 +1582,6 @@ many known vulnerabilities each one hides from the tracer.
 - **Niche Haskell.** Detect-only rows for Happstack, Spock, Snap, HUnit,
   criterion/gauge/tasty-bench; GHC plugins; Template Haskell `'f` quotes
   (distributed-process `remotable`).
-- **One module per alias.** `module_aliases` keeps one module for an
-  alias, so two `import qualified … as U` of different modules lose one
-  module's edges.
 
 ### Clojure
 
@@ -1923,10 +1883,6 @@ many known vulnerabilities each one hides from the tracer.
   `littlefs_create_partition_image`; xiaozhi-esp32 detection).
 - **Zephyr and vcpkg.** CMake-side `find_package(Zephyr)` detection (zmk is
   silent) and vcpkg `portfile.cmake` disclosure.
-- **CMake functions are global.** Since 0.19.1 `add_subdirectory`/
-  `find_package`/`include` reach only their own files, but a function
-  defined anywhere is callable from everywhere once defined; 2 corpus
-  edges became unresolved.
 
 ### Nix
 
@@ -1944,8 +1900,6 @@ many known vulnerabilities each one hides from the tracer.
   `import ./m` as entries (mitchellh/nixos-config: 21 files, 2 callables).
 - **hercules-ci and colmena.** Rows for hercules-ci `herculesCI` and colmena
   `makeHive` hosts, after nested attribute names and the module-system item.
-- **`helpers.double` binds two files.** A path import reaches both
-  `helpers.nix` and `helpers/default.nix` when both exist (pre-existing).
 
 ### Starlark
 
