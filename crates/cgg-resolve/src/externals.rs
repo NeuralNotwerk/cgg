@@ -31,6 +31,7 @@ use cgg_core::{FileFacts, RefRecord};
 
 use crate::heads::{FileHeads, WorkspaceVocab};
 
+mod ffi;
 mod receivers;
 use receivers::Receivers;
 
@@ -1601,6 +1602,7 @@ fn program_of(cmd: &str) -> String {
 }
 
 /// One attributed site before aggregation.
+#[derive(Clone)]
 struct Attributed {
     kind: ExternalKind,
     language: String,
@@ -2473,6 +2475,7 @@ pub fn inventory(
     let mut leaves: Vec<LeafSite> = Vec::new();
     let mut accounted = 0u64;
     let mut decorated: Vec<DecoratedSite> = Vec::new();
+    let ffi_run = ffi::RunIndex::default();
 
     for rec in records {
         let Some(f) = by_file.get(&rec.file) else {
@@ -2683,12 +2686,26 @@ pub fn inventory(
         let recv = (receivers::follows(&lang)
             && (!rec.external_calls.is_empty() || !rec.stdlib_calls.is_empty()))
         .then(|| Receivers::build(f, rec));
+        // Foreign-function declarations: their exits hang off the callable
+        // declared, or off the calls using a declaration with none.
+        let mut ffi_decls =
+            ffi::FileDecls::build(graph, f, file_spans, &ffi_run, &|m| match pass
+                .classify(&lang, "import", m)
+            {
+                Class::Internal => None,
+                Class::Stdlib => Some(ExternalKind::Stdlib),
+                Class::System => Some(ExternalKind::System),
+                Class::External => Some(ExternalKind::ThirdParty),
+            });
         let mut bucket_bytes: HashSet<(u32, &str)> = HashSet::new();
         for (calls, is_std) in [(&rec.stdlib_calls, true), (&rec.external_calls, false)] {
             for c in calls {
                 bucket_bytes.insert((c.site_byte, c.name.as_str()));
                 let site_ctx = ctx_at(c.site_byte);
-                let a = pass.attribute(site_ctx, c, is_std, recv.as_ref());
+                let a = match ffi_decls.attribute_call(c) {
+                    Some(a) => a,
+                    None => pass.attribute(site_ctx, c, is_std, recv.as_ref()),
+                };
                 let caller = c.src.or_else(|| enclosing(file_spans, c.site_byte));
                 // In-tree callables passed to this call as values: handed
                 // to the library it is attributed to.
@@ -2736,18 +2753,16 @@ pub fn inventory(
         }
         // Java `native` / Kotlin `external` methods: implemented outside
         // the tree, in whatever library `System.loadLibrary` loads.
-        if matches!(lang.as_str(), "java" | "kotlin" | "scala") {
+        if matches!(lang.as_str(), "java" | "kotlin" | "scala" | "groovy") {
+            let jni = ffi::jni_library(f);
             for d in &f.definitions {
-                if d.attributes
-                    .iter()
-                    .any(|a| a == "native" || a == "external")
-                {
+                if ffi::is_jvm_native(&lang, &d.attributes, &d.signature_hint) {
                     let caller = enclosing(file_spans, d.start_byte);
                     let a = Attributed {
                         kind: ExternalKind::Native,
                         language: lang.clone(),
-                        library: "<jni>".into(),
-                        module: "<jni>".into(),
+                        library: jni.clone(),
+                        module: jni.clone(),
                         symbol: d.simple_name.clone(),
                         evidence: ExternalEvidence::ForeignDeclaration,
                         confidence: Confidence::High,
@@ -2809,9 +2824,8 @@ pub fn inventory(
         // Side-channel sites the call graph does not carry.
         for u in &f.external_uses {
             let (kind, evidence) = match u.kind {
-                ExternalUseKind::ForeignDecl => {
-                    (ExternalKind::Native, ExternalEvidence::ForeignDeclaration)
-                }
+                // Read by `ffi::FileDecls`, recorded below.
+                ExternalUseKind::ForeignDecl => continue,
                 ExternalUseKind::Syscall => {
                     (ExternalKind::System, ExternalEvidence::SystemInterface)
                 }
@@ -2905,6 +2919,17 @@ pub fn inventory(
                 caller,
                 u.site_line,
                 u.site_byte,
+                &mut libs,
+                &mut unattributed,
+                &mut cov.0,
+            );
+        }
+        for (a, caller, line, byte) in ffi_decls.into_records(file_spans) {
+            record(
+                a,
+                caller,
+                line,
+                byte,
                 &mut libs,
                 &mut unattributed,
                 &mut cov.0,

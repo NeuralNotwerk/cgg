@@ -15,6 +15,8 @@ use cgg_core::externals::{ExternalUse, ExternalUseKind};
 use cgg_core::stdlib::{LIBRARY_LOAD_APIS, PROCESS_SPAWN_APIS, externals_table};
 use tree_sitter::{Node, Tree};
 
+pub mod ffi;
+
 /// Whether `needle` occurs in `hay`.
 fn memmem(hay: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
@@ -118,6 +120,7 @@ fn first_arg_literal(args: Node, src: &[u8]) -> Option<String> {
             k,
             "argument"
                 | "value_argument"
+                | "value_arguments"
                 | "arguments"
                 | "argument_list"
                 | "expression_statement"
@@ -494,7 +497,7 @@ pub fn extract(
                 .collect();
             rest.first().and_then(|a| {
                 let k = a.kind();
-                if k == "arguments" || k == "argument_list" {
+                if matches!(k, "arguments" | "argument_list" | "call_suffix") {
                     return first_arg_literal(*a, src);
                 }
                 ((k.contains("string") || k.contains("word")) && !k.contains("content"))
@@ -519,6 +522,8 @@ pub fn extract(
         rust_foreign_blocks(tree, src, &mut out);
     }
     out.extend(scan_lines(language, src));
+    out.extend(ffi::foreign_decls(language, src));
+    ffi::settle_loads(&mut out);
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }
@@ -1576,14 +1581,28 @@ fn rust_foreign_blocks(tree: &Tree, src: &[u8], out: &mut Vec<ExternalUse>) {
             if item.kind() == "function_signature_item"
                 && let Some(name) = item.child_by_field_name("name")
             {
-                out.push(use_at(
+                // `#[link_name = "sym"]` renames the native symbol.
+                let mut sym = text(name).to_string();
+                let mut prev = item.prev_named_sibling();
+                while let Some(p) = prev.filter(|p| p.kind() == "attribute_item") {
+                    let t = text(p);
+                    if let Some(rest) = t.split("link_name").nth(1)
+                        && let Some(q) = quoted(rest)
+                    {
+                        sym = q.to_string();
+                    }
+                    prev = p.prev_named_sibling();
+                }
+                let mut u = use_at(
                     ExternalUseKind::ForeignDecl,
                     &lib,
-                    text(name),
+                    &sym,
                     "extern-block",
                     item.start_position().row as u32 + 1,
                     item.start_byte() as u32,
-                ));
+                );
+                u.alias = text(name).to_string();
+                out.push(u);
             }
         }
     }
@@ -1601,9 +1620,8 @@ fn quoted(line: &str) -> Option<&str> {
 /// expose or expose only as comments: Kivy `#:import`, Verilog
 /// `` `include ``, assembly `syscall`/`.extern`, Smithy `use`, Protobuf
 /// `import`, OpenAPI/AsyncAPI external `$ref`, HCL `module` sources and
-/// providers, Nix fetchers, and foreign declarations written as one line
-/// (`foreign import`, OCaml `external`, Zig `extern "lib"`, Lean
-/// `@[extern]`, Fortran `bind(c)`, C#/F# `DllImport`).
+/// providers, Nix fetchers and Verilog DPI imports. Foreign-function
+/// declarations of the other languages are read by [`ffi`].
 fn scan_lines(language: &str, src: &[u8]) -> Vec<ExternalUse> {
     let Ok(text) = std::str::from_utf8(src) else {
         return Vec::new();
@@ -1880,159 +1898,14 @@ fn scan_lines(language: &str, src: &[u8]) -> Vec<ExternalUse> {
                     }
                 }
             }
-            "haskell" => {
-                if let Some(rest) = line.strip_prefix("foreign import") {
-                    let lib = quoted(rest)
-                        .map(|q| q.split_whitespace().next().unwrap_or(q).to_string())
-                        .unwrap_or_else(|| "<ccall>".into());
-                    let name = rest
-                        .split("::")
-                        .next()
-                        .unwrap_or("")
-                        .split_whitespace()
-                        .last()
-                        .unwrap_or("");
-                    push(
-                        &mut out,
-                        ExternalUseKind::ForeignDecl,
-                        &lib,
-                        name,
-                        "foreign-import",
-                    );
-                }
-            }
-            "ocaml" => {
-                if let Some(rest) = line.strip_prefix("external ") {
-                    let name = rest.split(':').next().unwrap_or("").trim();
-                    let sym = rest.rsplit('=').next().and_then(quoted).unwrap_or(name);
-                    push(
-                        &mut out,
-                        ExternalUseKind::ForeignDecl,
-                        "<c-stubs>",
-                        sym,
-                        "external",
-                    );
-                }
-            }
             "zig" => {
-                if let Some(i) = line.find("extern \"") {
-                    let rest = &line[i + 7..];
-                    if let Some(lib) = quoted(rest) {
-                        let name = rest
-                            .split("fn ")
-                            .nth(1)
-                            .and_then(|r| r.split('(').next())
-                            .unwrap_or("")
-                            .trim();
-                        if !name.is_empty() {
-                            push(
-                                &mut out,
-                                ExternalUseKind::ForeignDecl,
-                                lib,
-                                name,
-                                "extern",
-                            );
-                        }
-                    }
-                } else if line.contains("@cImport") || line.contains("@cInclude") {
-                    if let Some(q) = line.split("@cInclude").nth(1).and_then(quoted) {
-                        push(&mut out, ExternalUseKind::Import, q, "", "cInclude");
-                    }
-                }
-            }
-            "lean" => {
-                if let Some(i) = line.find("@[extern") {
-                    if let Some(q) = quoted(&line[i..]) {
-                        let name = line
-                            .split("def ")
-                            .nth(1)
-                            .or_else(|| line.split("opaque ").nth(1))
-                            .and_then(|r| r.split_whitespace().next())
-                            .unwrap_or("");
-                        push(
-                            &mut out,
-                            ExternalUseKind::ForeignDecl,
-                            "<c-ffi>",
-                            if name.is_empty() { q } else { name },
-                            "extern",
-                        );
-                    }
-                }
-            }
-            "fortran" => {
-                let l = line.to_ascii_lowercase();
-                if let Some(i) = l.find("bind(c") {
-                    let name =
-                        quoted(&line[i..]).map(str::to_string).unwrap_or_else(|| {
-                            l.split(['(', ' '])
-                                .skip_while(|w| *w != "function" && *w != "subroutine")
-                                .nth(1)
-                                .unwrap_or("")
-                                .to_string()
-                        });
-                    if !name.is_empty() && !name.starts_with("bind") {
-                        push(
-                            &mut out,
-                            ExternalUseKind::ForeignDecl,
-                            "<c-abi>",
-                            &name,
-                            "bind(c)",
-                        );
-                    }
-                }
-            }
-            "csharp" | "fsharp" | "powershell" => {
-                for attr in ["DllImport(", "LibraryImport("] {
-                    if let Some(i) = line.find(attr)
-                        && let Some(q) = quoted(&line[i..])
-                    {
-                        let sym = line
-                            .split("static extern")
-                            .nth(1)
-                            .or_else(|| line.split("extern ").nth(1))
-                            .and_then(|r| r.split('(').next())
-                            .and_then(|r| r.split_whitespace().last())
-                            .unwrap_or("");
-                        let mut u = use_at(
-                            ExternalUseKind::ForeignDecl,
-                            q,
-                            sym,
-                            attr.trim_end_matches('('),
-                            line_no,
-                            at,
-                        );
-                        if sym.is_empty() {
-                            // The declaration is on a following line.
-                            u.symbol = String::new();
-                        }
-                        out.push(u);
-                    }
+                if (line.contains("@cImport") || line.contains("@cInclude"))
+                    && let Some(q) = line.split("@cInclude").nth(1).and_then(quoted)
+                {
+                    push(&mut out, ExternalUseKind::Import, q, "", "cInclude");
                 }
             }
             _ => {}
-        }
-    }
-    // C#/F#: `[DllImport]` on its own line names the next `extern` method.
-    if matches!(language, "csharp" | "fsharp" | "powershell") {
-        let lines: Vec<&str> = text.lines().collect();
-        for u in out
-            .iter_mut()
-            .filter(|u| u.kind == ExternalUseKind::ForeignDecl && u.symbol.is_empty())
-        {
-            let start = u.site_line as usize;
-            if let Some(decl) = lines
-                .iter()
-                .skip(start)
-                .take(4)
-                .find(|l| l.contains("extern "))
-            {
-                u.symbol = decl
-                    .split('(')
-                    .next()
-                    .and_then(|r| r.split_whitespace().last())
-                    .unwrap_or("")
-                    .to_string();
-            }
         }
     }
     out
