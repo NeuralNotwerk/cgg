@@ -3824,3 +3824,122 @@ fn jsx_and_tsx_files_destructure_too() {
         assert_eq!(lines, vec![5], "{extension}");
     }
 }
+
+/// The by-name method fan-out of the report a library caller sent: an
+/// untyped `query` (a parameter, then an external call's result) is no
+/// instance of the tree's only classes with an `all` method.
+fn name_fanout_fixture(dir: &Path) {
+    fs::create_dir_all(dir.join("app")).unwrap();
+    fs::write(
+        dir.join("app/managers.py"),
+        "class InstanceManager:\n\
+         \x20   def __init__(self, class_list): self.class_list = class_list\n\
+         \x20   def all(self):\n\
+         \x20       out = []\n\
+         \x20       for path in self.class_list:\n\
+         \x20           module_name, _ = path.rsplit(\".\", 1)\n\
+         \x20           out.append(__import__(module_name))\n\
+         \x20       return out\n\
+         class PluginManager(InstanceManager):\n\
+         \x20   def all(self): return list(super().all())\n\
+         plugins = PluginManager([])\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app/service.py"),
+        "def apply_filters(query, user): return query.filter(user)\n\
+         def paginate(query, user):\n\
+         \x20   query = apply_filters(query, user)\n\
+         \x20   return {\"items\": query.all()}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("app/views.py"),
+        "from app.service import paginate\n\
+         def get_items(query, user): return paginate(query, user)\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_untyped_library_receiver_is_no_instance_of_an_in_tree_class() {
+    let dir = TempDir::new().unwrap();
+    name_fanout_fixture(dir.path());
+    for no_name_fanout in [false, true] {
+        let report = trace_in(
+            dir.path(),
+            TraceOptions {
+                sources: vec!["get_items@#0".into()],
+                sinks: vec!["^__import__$@#0".into()],
+                no_name_fanout,
+                ..empty()
+            },
+        )
+        .unwrap();
+        assert!(report.findings.is_empty(), "{report:#?}");
+    }
+}
+
+const NAME_FANOUT_CLASSES: &str = "def source(): return 'x'\n\
+    def sink(v): pass\n\
+    class Loader:\n\
+    \x20   def all(self, x): sink(x)\n\
+    class Other:\n\
+    \x20   def all(self, x): pass\n";
+
+fn name_fanout_findings(body: &str, no_name_fanout: bool) -> Vec<String> {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("a.py"),
+        format!("{NAME_FANOUT_CLASSES}{body}"),
+    )
+    .unwrap();
+    let report = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: vec!["source$@return".into()],
+            sinks: vec!["sink$@#0".into()],
+            no_name_fanout,
+            ..empty()
+        },
+    )
+    .unwrap();
+    let mut names: Vec<String> = report
+        .findings
+        .iter()
+        .map(|hit| hit.callable.rsplit('.').next().unwrap().to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[test]
+fn name_fanout_follows_a_class_the_caller_constructs() {
+    // cgg refuses `mgr.all` (untyped, candidates in other classes); the
+    // constructed `Loader` the caller passes is the evidence.
+    let body = "def run(mgr, x):\n\
+                \x20   mgr.all(x)\n\
+                def drive():\n\
+                \x20   run(Loader(), source())\n\
+                def drive_other():\n\
+                \x20   run(Other(), source())\n\
+                def untyped(mgr):\n\
+                \x20   mgr.all(source())\n";
+    assert_eq!(name_fanout_findings(body, false), vec!["drive"]);
+    // Off, nothing binds `mgr.all` by name.
+    assert!(name_fanout_findings(body, true).is_empty());
+}
+
+#[test]
+fn name_fanout_keeps_a_typed_receiver() {
+    let body = "def typed(mgr: Loader):\n\
+                \x20   mgr.all(source())\n\
+                def indirect(mgr: Loader, x):\n\
+                \x20   helper(mgr, x)\n\
+                def helper(m, x):\n\
+                \x20   m.all(x)\n\
+                def drive(m: Loader):\n\
+                \x20   indirect(m, source())\n";
+    assert_eq!(name_fanout_findings(body, false), vec!["drive", "typed"]);
+}

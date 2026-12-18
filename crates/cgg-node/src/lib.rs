@@ -739,6 +739,8 @@ pub struct TaintTraceOptions {
     pub languages: Option<Vec<String>>,
     /// Trace minified or bundled JavaScript too (skipped by default).
     pub include_minified: Option<bool>,
+    /// Bind no Python method call by name alone (`--no-name-fanout`).
+    pub no_name_fanout: Option<bool>,
 }
 
 /// Run `cgg_taint_trace::trace` and render `{report, format, notes}`.
@@ -766,6 +768,7 @@ fn run_taint_trace(
         jobs: o.jobs.unwrap_or(0) as usize,
         languages: o.languages.unwrap_or_default(),
         include_minified: o.include_minified.unwrap_or(false),
+        no_name_fanout: o.no_name_fanout.unwrap_or(false),
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = cgg_taint_trace::trace(&opts)

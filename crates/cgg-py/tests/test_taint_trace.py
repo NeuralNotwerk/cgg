@@ -99,3 +99,27 @@ def test_minified_javascript_is_skipped_unless_included(tree: Path) -> None:
         "report"
     ]
     assert len(included["findings"]) == 1
+
+
+FANOUT_APP = """\
+def source(): return 'x'
+def sink(v): pass
+class Loader:
+    def all(self, x): sink(x)
+class Other:
+    def all(self, x): pass
+def run(mgr, x):
+    mgr.all(x)
+def drive():
+    run(Loader(), source())
+"""
+
+
+def test_name_fanout_can_be_turned_off(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text(FANOUT_APP)
+    g = cgg.analyze([str(tmp_path)])
+    opts = {"sources": [r"source$@return"], "sinks": [r"sink$@#0"]}
+    on = g.taint_trace(**opts)["report"]
+    assert [f["callable"].rsplit(".", 1)[-1] for f in on["findings"]] == ["drive"]
+    off = g.taint_trace(**opts, no_name_fanout=True)["report"]
+    assert off["findings"] == []

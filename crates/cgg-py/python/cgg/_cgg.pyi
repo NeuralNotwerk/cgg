@@ -175,6 +175,7 @@ class Graph:
         rules_json: str | None = None,
         languages: list[str] | None = None,
         include_minified: bool = False,
+        no_name_fanout: bool = False,
     ) -> dict[str, Any]:
         """Trace Python, JavaScript and TypeScript taint over this graph. Returns ``{"report": <cgg.taint.v1>,
         "format": "in-memory", "notes": [...]}``."""
@@ -247,10 +248,12 @@ def taint_trace(
     jobs: int = 0,
     languages: list[str] | None = None,
     include_minified: bool = False,
+    no_name_fanout: bool = False,
 ) -> dict[str, Any]:
     """Trace Python, JavaScript and TypeScript taint over a graph cgg saved
     (``-t json`` or mermaid). ``languages`` keeps only the languages named
     (``"python"``, ``"javascript"``, ``"typescript"``); minified JavaScript
-    is skipped unless ``include_minified``.
+    is skipped unless ``include_minified``. ``no_name_fanout`` binds no
+    Python method call by name alone.
     Returns ``{"report": <cgg.taint.v1>, "format": "json" | "mermaid",
     "notes": [...]}``. The engine of the ``cgg-taint-trace`` binary."""

@@ -73,6 +73,13 @@ struct Cli {
     #[arg(long)]
     include_minified: bool,
 
+    /// Bind no Python method call by name alone. By default a call cgg
+    /// left unresolved for want of the receiver's type may reach the
+    /// in-tree methods of its name, only where the receiver's value
+    /// carries a class that dispatches to them.
+    #[arg(long)]
+    no_name_fanout: bool,
+
     /// Report format.
     #[arg(short = 't', long, value_enum, default_value = "text")]
     format: Format,
@@ -129,6 +136,7 @@ fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
         jobs: cli.jobs,
         languages: cli.languages.clone(),
         include_minified: cli.include_minified,
+        no_name_fanout: cli.no_name_fanout,
         ..TraceOptions::new(graph)
     })?;
     if !cli.quiet {

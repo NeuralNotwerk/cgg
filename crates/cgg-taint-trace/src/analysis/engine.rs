@@ -2938,6 +2938,13 @@ struct Engine<'a> {
     edges: &'a HashMap<CallableId, Vec<EdgeEntry>>,
     rules: &'a RuleSet,
     classes: Classes,
+    /// The guessed method edges' targets of each function holding one,
+    /// with the method name each answers: a call of such a function with
+    /// an argument of a class that dispatches to one is inlined, so the
+    /// guess sees the class the caller supplies.
+    guess_sites: HashMap<CallableId, Vec<(Rc<str>, CallableId)>>,
+    /// `(class, function)` pairs already decided by `answers_a_guess`.
+    guess_classes: RefCell<HashMap<(Rc<str>, CallableId), bool>>,
     modules: HashMap<FileId, Module>,
     by_start: HashMap<(FileId, usize), CallableId>,
     call_sources: Vec<u16>,
@@ -2983,6 +2990,27 @@ pub(super) struct Outcome {
     pub(super) iterations: usize,
     /// False when the pass budget ran out before every summary settled.
     pub(super) converged: bool,
+}
+
+/// The guessed edges' targets of each function holding one, with the
+/// method name each answers.
+fn guess_sites(
+    graph: &Graph,
+    edges: &HashMap<CallableId, Vec<EdgeEntry>>,
+) -> HashMap<CallableId, Vec<(Rc<str>, CallableId)>> {
+    let mut out: HashMap<CallableId, Vec<(Rc<str>, CallableId)>> = HashMap::new();
+    for (caller, outgoing) in edges {
+        for edge in outgoing.iter().filter(|edge| edge.guessed) {
+            let Some(callable) = graph.callables.get(&edge.dst) else {
+                continue;
+            };
+            let entry = out.entry(*caller).or_default();
+            if !entry.iter().any(|(_, target)| *target == edge.dst) {
+                entry.push((Rc::from(callable.simple_name.as_str()), edge.dst));
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn run(
@@ -3173,6 +3201,25 @@ impl UnionFind {
 }
 
 impl<'a> Engine<'a> {
+    /// Whether a value of `kind` dispatches one of the targets of the
+    /// guessed edges `function` holds: only such a class, handed to the
+    /// function, can make one of its guesses this call's.
+    fn answers_a_guess(&self, kind: &Rc<str>, function: CallableId) -> bool {
+        let Some(sites) = self.guess_sites.get(&function) else {
+            return false;
+        };
+        let key = (kind.clone(), function);
+        if let Some(known) = self.guess_classes.borrow().get(&key) {
+            return *known;
+        }
+        let answers = self.classes.contains(kind)
+            && sites.iter().any(|(method, target)| {
+                self.classes.dispatch(kind, method, false).contains(target)
+            });
+        self.guess_classes.borrow_mut().insert(key, answers);
+        answers
+    }
+
     fn new(
         graph: &'a Graph,
         files: &'a HashMap<FileId, ParsedFile>,
@@ -3275,6 +3322,8 @@ impl<'a> Engine<'a> {
             edges,
             rules,
             receiver_seeds,
+            guess_sites: guess_sites(graph, edges),
+            guess_classes: RefCell::new(HashMap::new()),
             classes: Classes::build(graph, files, functions),
             modules,
             by_start,
@@ -7727,6 +7776,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .is_none_or(|function| function.class.is_none())
             });
         }
+        if let Some(method) = method {
+            self.drop_unevidenced_guesses(function, method, &args, &mut graph_targets);
+        }
 
         let mut entries = Vec::new();
         if !silent
@@ -8101,6 +8153,44 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
         }
+    }
+
+    /// A method the tracer bound by name alone (`EdgeEntry::guessed`) is
+    /// this call's only when the receiver's value carries a class that
+    /// dispatches to it (constructed, annotated, or typed from a return),
+    /// or when its classes are a bounded prefix that may hide one. An
+    /// untyped parameter, an external call's result, or anything derived
+    /// from them is no instance of an unrelated in-tree class.
+    fn drop_unevidenced_guesses(
+        &self,
+        function: Node<'a>,
+        method: &str,
+        args: &CallArgs,
+        targets: &mut Vec<CallableId>,
+    ) {
+        let site = function.start_byte() as u32;
+        let guessed: Vec<CallableId> = self
+            .edges
+            .iter()
+            .filter(|edge| edge.guessed && edge.site == site)
+            .map(|edge| edge.dst)
+            .collect();
+        if guessed.is_empty() {
+            return;
+        }
+        let types: &[Rc<str>] = args
+            .receiver
+            .as_ref()
+            .map_or(&[], |receiver| receiver.value.types.as_slice());
+        if types.len() >= MAX_TYPES {
+            return;
+        }
+        let dispatched: Vec<CallableId> = types
+            .iter()
+            .filter(|kind| self.e.classes.contains(kind))
+            .flat_map(|kind| self.e.classes.dispatch(kind, method, false))
+            .collect();
+        targets.retain(|target| !guessed.contains(target) || dispatched.contains(target));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8897,7 +8987,20 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .flatten()
                     .any(|arg| !arg.value.callables.is_empty());
                 let recursive = self.stack.contains(id);
-                let inlined = callee.captured.is_some() || nested_here || higher_order;
+                // A by-name guess in the callee sees the class an argument
+                // carries only when the call is inlined; its summary has
+                // no class.
+                let class_typed = self.e.guess_sites.contains_key(id)
+                    && bound.iter().flatten().any(|arg| {
+                        arg.value
+                            .types
+                            .iter()
+                            .any(|kind| self.e.answers_a_guess(kind, *id))
+                    });
+                let inlined = callee.captured.is_some()
+                    || nested_here
+                    || higher_order
+                    || class_typed;
                 if inlined && !recursive && self.depth >= MAX_INLINE_DEPTH {
                     // The summary stands in for an inlining that would have
                     // seen the caller's bindings and callable arguments.

@@ -393,6 +393,8 @@ export interface TaintTraceOptions {
   languages?: Array<string>
   /** Trace minified or bundled JavaScript too (skipped by default). */
   includeMinified?: boolean
+  /** Bind no Python method call by name alone (`--no-name-fanout`). */
+  noNameFanout?: boolean
 }
 
 /** The cgg version this module was built from. */

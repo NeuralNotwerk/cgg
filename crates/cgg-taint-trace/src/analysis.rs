@@ -88,6 +88,8 @@ impl AnalysisLanguage {
 pub(crate) struct FileScope {
     languages: Vec<AnalysisLanguage>,
     include_minified: bool,
+    /// Bind no method call by name alone (`--no-name-fanout`).
+    no_name_fanout: bool,
 }
 
 impl FileScope {
@@ -108,7 +110,14 @@ impl FileScope {
         Ok(Self {
             languages: parsed,
             include_minified,
+            no_name_fanout: false,
         })
+    }
+
+    /// Turns the by-name method fan-out off (`--no-name-fanout`).
+    pub(crate) fn without_name_fanout(mut self, off: bool) -> Self {
+        self.no_name_fanout = off;
+        self
     }
 
     fn allows(&self, language: AnalysisLanguage) -> bool {
@@ -791,6 +800,7 @@ pub(crate) fn analyze(
         &files,
         &functions,
         &|name| rules.is_sink_callable(name),
+        !scope.no_name_fanout,
         &mut edges_by_caller,
     );
     let outcome = engine::run(graph, &files, &functions, &edges_by_caller, &rules);
@@ -1128,6 +1138,10 @@ pub(super) struct EdgeEntry {
     pub site: u32,
     pub dst: CallableId,
     pub role: EdgeRole,
+    /// A method the tracer bound by name alone, with no evidence of the
+    /// receiver's class: the engine follows it only when the receiver's
+    /// value carries a class that dispatches to it.
+    pub guessed: bool,
 }
 
 /// FFI families whose call syntax has an explicit evaluator model. A
@@ -1181,6 +1195,7 @@ fn edge_index(graph: &Graph) -> HashMap<CallableId, Vec<EdgeEntry>> {
             site: edge.site_byte,
             dst: edge.dst,
             role: edge_role(&edge.via),
+            guessed: false,
         });
     }
     by_caller
@@ -1592,6 +1607,7 @@ fn augment_dynamic_edges(
     files: &HashMap<FileId, ParsedFile>,
     functions: &HashMap<CallableId, Function>,
     is_sink: &dyn Fn(&str) -> bool,
+    name_fanout: bool,
     edges: &mut HashMap<CallableId, Vec<EdgeEntry>>,
 ) -> DynamicEdgeStats {
     let mut registrar_specs = Vec::new();
@@ -1652,6 +1668,9 @@ fn augment_dynamic_edges(
     });
 
     let mut registry_targets: HashMap<(String, usize), Vec<CallableId>> = HashMap::new();
+    // The names written as registered values (`register("k", Selected)`):
+    // a registered class has no callable of its own.
+    let mut registry_names: HashMap<(String, usize), Vec<String>> = HashMap::new();
     for file in files.values() {
         if file.language != AnalysisLanguage::Python {
             continue;
@@ -1677,6 +1696,13 @@ fn augment_dynamic_edges(
                     continue;
                 };
                 let targets = reference_targets(graph, reference);
+                let name = last_segment(reference.trim()).to_string();
+                let names = registry_names
+                    .entry((spec.registry.clone(), spec.slot))
+                    .or_default();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
                 let entry = registry_targets
                     .entry((spec.registry.clone(), spec.slot))
                     .or_default();
@@ -1852,7 +1878,7 @@ fn augment_dynamic_edges(
                     {
                         let edge = (function.id, site, *target);
                         registry_additions.insert(edge);
-                        additions.push(edge);
+                        additions.push((edge.0, edge.1, edge.2, false));
                     }
                 }
                 return;
@@ -1866,7 +1892,7 @@ fn augment_dynamic_edges(
             {
                 return;
             }
-            if callee.kind() != "attribute" {
+            if !name_fanout || callee.kind() != "attribute" {
                 return;
             }
             let method = callee
@@ -1888,23 +1914,53 @@ fn augment_dynamic_edges(
                         ..(function.file, callee.end_byte() as u32),
                 )
                 .flat_map(|(_, records)| records.iter().copied());
-            if !name_fanout_allowed(
+            let Some(record) = name_fanout_allowed(
                 callee,
                 method.unwrap_or_default(),
                 at_site,
                 &file.source,
-            ) {
+            ) else {
                 return;
-            }
+            };
+            // The receiver's class as cgg typed it, when its refusal names
+            // one: a candidate of that class is no guess.
+            let typed_owner = refusal_receiver_type(callee, record, &file.source);
             if candidates.len() > NAME_FANOUT_CAP {
                 // As many candidates as cgg refuses to guess between: the
                 // unknown-call policy applies instead.
             } else {
-                let receiver_is_registry = callee
+                let receiver_registries = callee
                     .child_by_field_name("object")
                     .filter(|receiver| receiver.kind() == "identifier")
                     .and_then(|receiver| receiver.utf8_text(&file.source).ok())
-                    .is_some_and(|receiver| aliases.contains_key(receiver));
+                    .and_then(|receiver| aliases.get(receiver));
+                let receiver_is_registry = receiver_registries.is_some();
+                // What the registry the receiver was loaded from holds: a
+                // registered class (or a callable of it) is evidence for
+                // that class's method.
+                let registered: Vec<&str> = receiver_registries
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|key| registry_targets.get(key).into_iter().flatten())
+                    .filter_map(|target| graph.callables.get(target))
+                    .flat_map(|callable| {
+                        let qualified = callable.qualified_name.as_str();
+                        [
+                            last_segment(qualified),
+                            qualified
+                                .rsplit_once('.')
+                                .map_or("", |(owner, _)| last_segment(owner)),
+                        ]
+                    })
+                    .chain(
+                        receiver_registries
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|key| registry_names.get(key).into_iter().flatten())
+                            .map(String::as_str),
+                    )
+                    .filter(|name| !name.is_empty())
+                    .collect();
                 for target in candidates {
                     let is_selected_sink = graph
                         .callables
@@ -1913,9 +1969,16 @@ fn augment_dynamic_edges(
                     if candidates.len() > 1 && is_selected_sink && !receiver_is_registry {
                         continue;
                     }
+                    let class = functions
+                        .get(target)
+                        .and_then(|function| function.class.as_deref())
+                        .map(last_segment);
+                    let evidenced = class.is_some_and(|class| {
+                        typed_owner == Some(class) || registered.contains(&class)
+                    });
                     let edge = (function.id, site, *target);
                     method_additions.insert(edge);
-                    additions.push(edge);
+                    additions.push((edge.0, edge.1, edge.2, !evidenced));
                 }
             }
         });
@@ -1923,8 +1986,18 @@ fn augment_dynamic_edges(
 
     additions.sort_unstable();
     additions.dedup();
-    let inferred_dispatch_edges = additions.len();
-    for (caller, site, target) in additions {
+    let inferred_dispatch_edges = additions
+        .iter()
+        .map(|(caller, site, target, _)| (caller, site, target))
+        .collect::<HashSet<_>>()
+        .len();
+    let mut previous = None;
+    for (caller, site, target, guessed) in additions {
+        // Sorted, an evidenced copy of an edge precedes its guessed one.
+        if previous == Some((caller, site, target)) {
+            continue;
+        }
+        previous = Some((caller, site, target));
         let outgoing = edges.entry(caller).or_default();
         if !outgoing
             .iter()
@@ -1934,6 +2007,7 @@ fn augment_dynamic_edges(
                 site,
                 dst: target,
                 role: EdgeRole::Call,
+                guessed,
             });
         }
     }
@@ -1963,11 +2037,9 @@ fn name_fanout_allowed<'g>(
     method: &str,
     mut refusals: impl Iterator<Item = &'g AuditUnresolvedCall>,
     source: &[u8],
-) -> bool {
-    let Some(record) = refusals.find(|record| record.name == method) else {
-        return false;
-    };
-    match &record.reason {
+) -> Option<&'g AuditUnresolvedCall> {
+    let record = refusals.find(|record| record.name == method)?;
+    let allowed = match &record.reason {
         // A graph written with a lower `--fanout-cap` than the default
         // refuses sets the default would have bound; past the default,
         // cgg's refusal stands.
@@ -1982,7 +2054,35 @@ fn name_fanout_allowed<'g>(
                 written.replace(char::is_whitespace, "") == record.receiver_hint
             }),
         _ => false,
+    };
+    allowed.then_some(record)
+}
+
+/// The class cgg gave a refused call's receiver: its hint when a
+/// declaration typed it (`receiver_provenance`), or when type propagation
+/// rewrote it (`form` read as `Form`). `None` for an untyped receiver,
+/// whose hint is the text as written.
+fn refusal_receiver_type<'g>(
+    callee: Node<'_>,
+    record: &'g AuditUnresolvedCall,
+    source: &[u8],
+) -> Option<&'g str> {
+    let hint = record.receiver_hint.as_str();
+    if hint.is_empty() {
+        return None;
     }
+    if record.receiver_provenance != cgg_core::audit::ReceiverProvenance::None {
+        return Some(last_segment(hint));
+    }
+    let written = callee
+        .child_by_field_name("object")
+        .and_then(|receiver| receiver.utf8_text(source).ok())?
+        .replace(char::is_whitespace, "");
+    (hint != written).then(|| last_segment(hint))
+}
+
+fn last_segment(name: &str) -> &str {
+    name.rsplit(['.', ':']).next().unwrap_or(name)
 }
 
 fn registry_name(node: Node<'_>, source: &[u8]) -> Option<String> {
@@ -2177,6 +2277,49 @@ fn first_named(node: Node<'_>) -> Option<Node<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_types_its_receiver_only_from_type_evidence() {
+        let record = |hint: &str, provenance: &str| -> AuditUnresolvedCall {
+            serde_json::from_str(&format!(
+                r#"{{"src": "C524n1sasq3", "file": "Ffctelg89k0", "site_line": 1,
+                    "site_byte": 0, "name": "all", "receiver_hint": "{hint}",
+                    "reason": {{"stage": "fanout-cap-exceeded",
+                                "detail": {{"candidates": 2}}}}{provenance}}}"#
+            ))
+            .unwrap()
+        };
+        let source = b"query.all()\nform.all()\n";
+        let registry = PluginRegistry::with_v1_plugins();
+        let pool = ParserPool::new(&registry);
+        let parsed = pool.parse("python", source).unwrap();
+        let root = parsed.tree.root_node();
+        let callee = |start: usize, end: usize| {
+            let node = root.descendant_for_byte_range(start, end).unwrap();
+            assert_eq!(node.kind(), "attribute");
+            node
+        };
+        let (untyped, retyped) = (&callee(0, 9), &callee(12, 20));
+        // The receiver as written is no type.
+        assert_eq!(
+            refusal_receiver_type(*untyped, &record("query", ""), source),
+            None
+        );
+        // Propagation rewrote the receiver to a class.
+        assert_eq!(
+            refusal_receiver_type(*retyped, &record("app.forms.Form", ""), source),
+            Some("Form")
+        );
+        // A declaration typed it, even under the name as written.
+        assert_eq!(
+            refusal_receiver_type(
+                *untyped,
+                &record("query", r#", "receiver_provenance": "param-annotation""#),
+                source
+            ),
+            Some("query")
+        );
+    }
 
     #[test]
     fn exact_names_and_regex_fallback_match_the_same_language() {
