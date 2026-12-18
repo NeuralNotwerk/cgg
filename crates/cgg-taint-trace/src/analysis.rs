@@ -544,6 +544,11 @@ struct ParamSpec {
     kind: ParamKind,
     default: Option<(usize, usize)>,
     annotation: Option<String>,
+    /// A JavaScript/TypeScript destructuring parameter (`{ a }`, `[a]`):
+    /// the pattern's span. The parameter then has a synthetic name (no
+    /// access-path characters), and the engine binds the pattern's names
+    /// from that name's value once the arguments and defaults are in.
+    pattern: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -1041,6 +1046,7 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
         kind,
         default: None,
         annotation: None,
+        pattern: None,
     };
     match node.kind() {
         "identifier" => Some(spec(text(node)?, ParamKind::Normal)),
@@ -1056,6 +1062,7 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
                 .child_by_field_name("value")
                 .map(|value| (value.start_byte(), value.end_byte())),
             annotation: node.child_by_field_name("type").and_then(text),
+            pattern: None,
         }),
         "list_splat_pattern" => {
             Some(spec(text(node.named_child(0)?)?, ParamKind::VarArgs))
@@ -1403,6 +1410,7 @@ fn signature_specs(callable: &cgg_core::graph::CallableNode) -> Vec<ParamSpec> {
                 kind,
                 default: None,
                 annotation: None,
+                pattern: None,
             })
         })
         .collect()

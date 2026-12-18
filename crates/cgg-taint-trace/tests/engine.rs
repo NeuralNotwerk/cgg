@@ -2803,7 +2803,6 @@ fn javascript_unmodelled_runtime_constructs_all_disclose() {
         ("js", "function f() { return this; }\n"),
         ("js", "function f() { return new Date(); }\n"),
         ("js", "import { a } from \"./a.js\";\nfunction f() {}\n"),
-        ("js", "function f() { const { a } = g(); return a; }\n"),
         ("js", "function f(x) { switch (x) { case 1: break; } }\n"),
         ("jsx", "function f() { return <div />; }\n"),
         ("ts", "interface I { run(): void; }\nfunction f() {}\n"),
@@ -3543,4 +3542,285 @@ fn a_dict_get_never_runs_an_in_tree_get_method() {
     assert!(!flagged_in(&report, "from_dict"), "{report:#?}");
     assert!(!flagged_in(&report, "from_param"), "{report:#?}");
     assert!(flagged_in(&report, "from_store"), "{report:#?}");
+}
+
+/// The lines of every finding for a JavaScript-family fixture traced with
+/// the given selectors.
+fn js_finding_lines(
+    extension: &str,
+    body: &str,
+    sources: &[&str],
+    sink: &str,
+) -> Vec<u32> {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join(format!("app.{extension}")), body).unwrap();
+    let report = trace_in(
+        dir.path(),
+        TraceOptions {
+            sources: sources.iter().map(|s| s.to_string()).collect(),
+            sinks: vec![sink.into()],
+            ..empty()
+        },
+    )
+    .expect("taint analysis");
+    let mut lines: Vec<u32> = report.findings.iter().map(|hit| hit.line).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
+fn js_lines(body: &str) -> Vec<u32> {
+    js_finding_lines("js", body, &["source$@return"], "sink$@#0")
+}
+
+#[test]
+fn javascript_object_destructuring_reads_the_field() {
+    // Shorthand and renamed properties read their own field; a clean
+    // sibling field stays clean when the access path is tracked.
+    let lines = js_lines(
+        "function source() {}\nfunction sink(x) {}\n\
+         function f() {\n\
+           const r = { host: source(), port: 1 };\n\
+           const { host, port } = r;\n\
+           sink(host);\n\
+           sink(port);\n\
+           const { host: h, port: p } = r;\n\
+           sink(h);\n\
+           sink(p);\n\
+         }\n",
+    );
+    assert_eq!(lines, vec![6, 9]);
+}
+
+#[test]
+fn javascript_object_destructuring_of_untracked_values_takes_the_whole_taint() {
+    // A call result or a tainted local without per-field facts: every
+    // destructured name holds the value's taint, as `x.a` reads it.
+    let lines = js_lines(
+        "function source() {}\nfunction sink(x) {}\n\
+         function a() { const { values } = source(); sink(values); }\n\
+         function b() { const r = source(); const { host } = r; sink(host); }\n\
+         function c(lib) { const { host } = lib.read(source()); sink(host); }\n\
+         function d() { const [first] = source(); sink(first); }\n",
+    );
+    // An unknown external call passes its argument's taint to its result.
+    assert_eq!(lines, vec![3, 4, 5, 6]);
+}
+
+#[test]
+fn javascript_nested_default_and_rest_patterns() {
+    let lines = js_lines(
+        "function source() {}\nfunction sink(x) {}\n\
+         function nested() {\n\
+           const r = { a: { b: source(), c: 1 } };\n\
+           const { a: { b, c } } = r;\n\
+           sink(b);\n\
+           sink(c);\n\
+         }\n\
+         function defaults() {\n\
+           const r = { a: 1 };\n\
+           const { a = source(), z = 2 } = r;\n\
+           sink(a);\n\
+           sink(z);\n\
+         }\n\
+         function rest() {\n\
+           const r = { a: 1, b: source() };\n\
+           const { a, ...others } = r;\n\
+           sink(others.b);\n\
+           sink(others.a);\n\
+           const { b, ...clean } = r;\n\
+           sink(clean.b);\n\
+         }\n\
+         function computed(k) {\n\
+           const r = { a: source() };\n\
+           const { [k]: any } = r;\n\
+           sink(any);\n\
+         }\n",
+    );
+    // Line 7 `c` is a clean sibling; line 21 `clean` lost the `b` field.
+    assert_eq!(lines, vec![6, 12, 18, 26]);
+}
+
+#[test]
+fn javascript_mixed_array_and_object_patterns() {
+    let lines = js_lines(
+        "function source() {}\nfunction sink(x) {}\n\
+         function f() {\n\
+           const r = { list: [1, source()], o: 2 };\n\
+           const { list: [x, y], o } = r;\n\
+           sink(x);\n\
+           sink(y);\n\
+           sink(o);\n\
+           const pairs = [{ v: source() }];\n\
+           const [{ v }] = pairs;\n\
+           sink(v);\n\
+           const [, , t] = [1, 2, source()];\n\
+           sink(t);\n\
+           const [, u] = [1, 2, source()];\n\
+           sink(u);\n\
+         }\n",
+    );
+    assert_eq!(lines, vec![7, 11, 13]);
+}
+
+#[test]
+fn javascript_destructuring_assignment_and_for_of_heads() {
+    let lines = js_lines(
+        "function source() {}\nfunction sink(x) {}\n\
+         function assigned() {\n\
+           let a;\n\
+           ({ a } = { a: source() });\n\
+           sink(a);\n\
+         }\n\
+         function looped() {\n\
+           const xs = [{ a: source() }];\n\
+           for (const { a } of xs) {\n\
+             sink(a);\n\
+           }\n\
+         }\n",
+    );
+    assert_eq!(lines, vec![6, 11]);
+}
+
+#[test]
+fn javascript_destructured_parameters_take_the_argument_fields() {
+    let body = "const { execSync } = require(\"child_process\");\n\
+                function h1(req) { const { host } = req.body; execSync(\"ping \" + host); }\n\
+                function h2(req) { const host = req.body.host; execSync(\"dig \" + host); }\n\
+                function h3({ body }) { execSync(\"whois \" + body.host); }\n\
+                const h4 = ({ body: { host } }) => execSync(host);\n\
+                function h5({ body } = {}) { execSync(body); }\n\
+                class C { m({ q }) { execSync(q); } }\n\
+                function h6([first, { second }]) { execSync(second); }\n\
+                module.exports = { h1, h2, h3, h4, h5, C, h6 };\n";
+    let lines = js_finding_lines(
+        "js",
+        body,
+        &[
+            "h1@#0", "h2@#0", "h3@#0", "h4@#0", "h5@#0", r"C\.m@#1", "h6@#0",
+        ],
+        "execSync@#0",
+    );
+    assert_eq!(lines, vec![2, 3, 4, 5, 6, 7, 8]);
+}
+
+#[test]
+fn javascript_destructured_parameter_keeps_its_caller_fields() {
+    // A caller passing an object with one tainted field: only that field's
+    // binding carries it, and the finding is at the call that delivers it.
+    let report = analyze_javascript_fixture(
+        "js",
+        "function source() {}\nfunction sink(x) {}\n\
+         function use({ a, b }) {\n\
+           sink(a);\n\
+           sink(b);\n\
+         }\n\
+         function drive() { use({ a: source(), b: 1 }); }\n",
+    );
+    let [finding] = report.findings.as_slice() else {
+        panic!("expected one flow: {report:#?}");
+    };
+    let lines: Vec<u32> = finding.trace.iter().map(|step| step.line).collect();
+    assert!(lines.contains(&4) && !lines.contains(&5), "{report:#?}");
+}
+
+#[test]
+fn typescript_annotated_patterns_destructure() {
+    let lines = js_finding_lines(
+        "ts",
+        "function source(): any { return 1; }\nfunction sink(x: string): void {}\n\
+         interface R { host: string; port: number }\n\
+         function f(): void {\n\
+           const { host, port }: R = source();\n\
+           sink(host);\n\
+         }\n\
+         function g({ host }: R): void {\n\
+           sink(host);\n\
+         }\n\
+         function drive(): void { g({ host: source(), port: 1 }); }\n",
+        &["source$@return"],
+        "sink$@#0",
+    );
+    // The parameter flow is reported at the call that delivers it.
+    assert_eq!(lines, vec![6, 11]);
+}
+
+#[test]
+fn javascript_destructured_global_source() {
+    let body = "function sink(x) {}\n\
+                function f() { const { CMD } = process.env; sink(CMD); }\n\
+                function g() { const { CMD: c, ...rest } = process.env; sink(c); }\n\
+                function h() { const c = process.env.CMD; sink(c); }\n";
+    let whole = js_finding_lines("js", body, &[r"global:^process\.env$"], "sink$@#0");
+    assert_eq!(whole, vec![2, 3, 4]);
+    // A source naming the field's own path is matched through the pattern.
+    let field =
+        js_finding_lines("js", body, &[r"global:^process\.env\.CMD$"], "sink$@#0");
+    assert_eq!(field, vec![2, 3, 4]);
+}
+
+#[test]
+fn javascript_destructuring_is_modeled_syntax() {
+    let report = analyze_javascript_fixture(
+        "js",
+        "function source() {}\nfunction sink(x) {}\n\
+         function f({ a, b: [c] = [] }) { const { d = 1, ...e } = a; sink(d); }\n",
+    );
+    assert!(report.stats.complete, "{report:#?}");
+}
+
+#[test]
+fn python_match_mapping_and_class_patterns_bind_their_fields() {
+    let report = analyze_fixture(
+        &format!(
+            "{SOURCE_AND_SINK}\
+             class Point:\n\
+             \x20   def __init__(self, x, y):\n\
+             \x20       self.x = x\n\
+             \x20       self.y = y\n\n\
+             def mapping():\n\
+             \x20   value = {{'host': source(), 'port': 1}}\n\
+             \x20   match value:\n\
+             \x20       case {{'host': h}}:\n\
+             \x20           sink(h)\n\n\
+             def mapping_clean():\n\
+             \x20   value = {{'host': source(), 'port': 1}}\n\
+             \x20   match value:\n\
+             \x20       case {{'port': p}}:\n\
+             \x20           sink(p)\n\n\
+             def classed():\n\
+             \x20   value = Point(source(), 1)\n\
+             \x20   match value:\n\
+             \x20       case Point(x=a):\n\
+             \x20           sink(a)\n\n\
+             def classed_clean():\n\
+             \x20   value = Point(source(), 1)\n\
+             \x20   match value:\n\
+             \x20       case Point(y=b):\n\
+             \x20           sink(b)\n"
+        ),
+        &[],
+    );
+    assert!(flagged_in(&report, "mapping"), "{report:#?}");
+    assert!(!flagged_in(&report, "mapping_clean"), "{report:#?}");
+    assert!(flagged_in(&report, "classed"), "{report:#?}");
+    assert!(!flagged_in(&report, "classed_clean"), "{report:#?}");
+}
+
+#[test]
+fn jsx_and_tsx_files_destructure_too() {
+    for extension in ["jsx", "tsx"] {
+        let lines = js_finding_lines(
+            extension,
+            "function source() { return 1; }\nfunction sink(x) {}\n\
+             function f() {\n\
+               const { a, b } = { a: source(), b: 1 };\n\
+               sink(a);\n\
+               sink(b);\n\
+             }\n",
+            &["source$@return"],
+            "sink$@#0",
+        );
+        assert_eq!(lines, vec![5], "{extension}");
+    }
 }
