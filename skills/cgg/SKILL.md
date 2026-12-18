@@ -345,6 +345,11 @@ json` (`cgg.externals.v1`) needs `-o`, `--externals-report FILE` or
 `--no-graph`. Each call's attribution carries
 its evidence and a confidence; calls through values of unknown type are
 counted as `unattributed`, never guessed. Manifests are not read.
+A `process` library is the program run (`<process>::git::subprocess.run`):
+read from a literal (a shell's `-c` string and wrappers such as `sudo` or
+`xargs` name the program inside), `<dynamic>` when built at run time
+(the symbol keeps the module, `child_process.exec`, `os.system`), and
+`<fork>` for a fork that runs no new program (`<process>::<fork>::os.fork`).
 
 ## Framework entry points (on by default)
 

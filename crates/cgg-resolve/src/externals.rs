@@ -24,8 +24,10 @@ use cgg_core::externals::{
 use cgg_core::graph::{Confidence, Graph};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_core::stdlib::{
-    self, LIBRARY_LOAD_APIS, OS_BINDING_MODULES, PROCESS_SPAWN_APIS, SHELL_BUILTINS,
-    SYSTEM_APIS, c_header_class, externals_table, stdlib_library_name, under_stdlib_root,
+    self, FORK_LIBRARY, JS_SPAWN_MODULES, LIBRARY_LOAD_APIS, OS_BINDING_MODULES,
+    PROCESS_APIS_NEEDING_COMMAND_LITERAL, PROCESS_FORK_APIS, PROCESS_SPAWN_APIS,
+    SHELL_BUILTINS, SYSTEM_APIS, c_header_class, externals_table, stdlib_library_name,
+    under_stdlib_root,
 };
 use cgg_core::{FileFacts, RefRecord};
 
@@ -33,7 +35,9 @@ use crate::heads::{FileHeads, WorkspaceVocab};
 
 mod ffi;
 mod handles;
+mod process;
 mod receivers;
+use process::{DYNAMIC, program_of};
 use receivers::Receivers;
 
 /// A shown site, for the graph: one edge from `caller` (or the file's
@@ -725,6 +729,9 @@ struct FileCtx<'a> {
     /// from "express"`): the library's own entry point, read like the
     /// module itself when a receiver is followed back to a call of it.
     default_imports: HashSet<String>,
+    /// `from m import a as b` / `import { a as b }`: `b` → `a`, so a
+    /// process API called under another name is still that API.
+    renames: HashMap<String, String>,
 }
 
 struct Pass {
@@ -758,6 +765,7 @@ impl Pass {
         if !self.tails.borrow().contains_key(lang) {
             let set: HashSet<String> = externals_table(PROCESS_SPAWN_APIS, lang)
                 .iter()
+                .chain(externals_table(PROCESS_FORK_APIS, lang))
                 .chain(externals_table(LIBRARY_LOAD_APIS, lang))
                 .filter_map(|e| {
                     unify(e)
@@ -988,6 +996,7 @@ impl Pass {
             imports: Vec::new(),
             c_headers: Vec::new(),
             default_imports: HashSet::new(),
+            renames: HashMap::new(),
             refs: facts
                 .references
                 .iter()
@@ -1019,6 +1028,15 @@ impl Pass {
         for u in &facts.external_uses {
             ctx.uses_at.entry(u.site_byte).or_default().push(u);
             ctx.uses_by_line.entry(u.site_line).or_default().push(u);
+        }
+        // `const run = require('child_process').execSync`: `run(…)` is
+        // `execSync`.
+        for u in facts.external_uses.iter().filter(|u| {
+            u.kind == ExternalUseKind::Import
+                && u.form == "require-member"
+                && u.symbol != u.alias
+        }) {
+            ctx.renames.insert(u.alias.clone(), u.symbol.clone());
         }
         let bind = |ctx: &mut FileCtx,
                     scoped_names: &mut HashMap<String, usize>,
@@ -1149,7 +1167,11 @@ impl Pass {
                         {
                             ctx.default_imports.insert(b.trim().to_string());
                         }
-                        if let Some((_, b)) = item.split_once(" as ") {
+                        if let Some((a, b)) = item.split_once(" as ") {
+                            let (a, b) = (a.trim(), b.trim());
+                            if !a.is_empty() && !b.is_empty() && a != b {
+                                ctx.renames.insert(b.to_string(), a.to_string());
+                            }
                             bind(
                                 &mut ctx,
                                 &mut scoped_names,
@@ -1576,30 +1598,26 @@ fn unify(s: &str) -> String {
 fn api_matches(entry: &str, qual: &str, name: &str, module: Option<&str>) -> bool {
     let e = unify(entry);
     if !e.contains('.') && !entry.contains('(') {
-        return qual.is_empty() && name == entry;
+        // A bare entry is a bare call of it, or a module whose default
+        // export is the API (`crossSpawn(…)` bound to `cross-spawn`).
+        return qual.is_empty() && (name == entry || module == Some(entry));
     }
+    // An import of the class itself (`use Symfony\…\Process;`) is the
+    // module a construction of it goes through.
+    let module_is_name = module
+        .filter(|m| qual.is_empty() && unify(m).rsplit('.').next() == Some(name))
+        .map(unify)
+        .unwrap_or_default();
     let candidates = [
         unify(&format!("{qual}.{name}")),
         module
             .map(|m| unify(&format!("{m}.{name}")))
             .unwrap_or_default(),
+        module_is_name,
     ];
     candidates.iter().filter(|c| !c.is_empty()).any(|c| {
         c == &e || c.ends_with(&format!(".{e}")) || c.ends_with(&e) && e.contains('(')
     })
-}
-
-/// The program a shell command line runs: its first word, path stripped.
-fn program_of(cmd: &str) -> String {
-    let w = cmd
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim_matches(['"', '\'', '`']);
-    if w.is_empty() || w.starts_with(['$', '{', '(']) || w.contains("${") {
-        return "<dynamic>".to_string();
-    }
-    w.rsplit(['/', '\\']).next().unwrap_or(w).to_string()
 }
 
 /// One attributed site before aggregation.
@@ -1672,13 +1690,64 @@ impl Pass {
             let (lib, sym, ev) = handles::attribution(u);
             return mk(ExternalKind::Native, lib.clone(), lib, sym, ev);
         }
+        // PowerShell `notepad.exe a.txt`: the plugin splits the command
+        // at its extension (`notepad` . `exe`); it is a program.
+        if lang == "powershell"
+            && !qual.is_empty()
+            && matches!(
+                name.to_ascii_lowercase().as_str(),
+                "exe" | "cmd" | "bat" | "com" | "ps1" | "sh" | "py" | "msi"
+            )
+            && qual.chars().all(|ch| {
+                ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '\\' | '/' | ':')
+            })
+        {
+            let prog = program_of(&format!("{qual}.{name}"));
+            return mk(
+                ExternalKind::Process,
+                prog.clone(),
+                prog,
+                String::new(),
+                ExternalEvidence::LiteralArgument,
+            );
+        }
         // Shell commands: the program is the command.
         if matches!(lang, "bash" | "powershell") && qual.is_empty() {
             let n = name.as_str();
+            // `sudo make`, `exec nginx`, `bash -c "docker ps"`: the
+            // program the command runs.
+            if let Some(u) = ctx
+                .uses_at
+                .get(&c.site_byte)
+                .into_iter()
+                .flatten()
+                .chain(ctx.uses_by_line.get(&c.site_line).into_iter().flatten())
+                .find(|u| {
+                    u.kind == ExternalUseKind::ProcessSpawn
+                        && u.form == cgg_lang::externals::spawn::FORM_COMMAND
+                        && u.symbol == n.rsplit('/').next().unwrap_or(n)
+                })
+            {
+                let prog = program_of(&u.module);
+                let base = n.rsplit('/').next().unwrap_or(n);
+                // `exec 2>&1`, `eval echo …`, `builtin printf`: the shell
+                // itself, no program.
+                let runs = process::shell_wrapper_runs(base, &u.module);
+                if runs && (prog != base || !SHELL_BUILTINS.contains(&base)) {
+                    let ev = if prog == DYNAMIC {
+                        ExternalEvidence::None
+                    } else {
+                        ExternalEvidence::LiteralArgument
+                    };
+                    return mk(ExternalKind::Process, prog.clone(), prog, n.into(), ev);
+                }
+            }
             let builtin = lang == "bash" && SHELL_BUILTINS.contains(&n);
+            // `%`/`?` are the `ForEach-Object`/`Where-Object` aliases.
             let cmdlet = lang == "powershell"
-                && n.contains('-')
-                && n.chars().next().is_some_and(char::is_uppercase);
+                && (matches!(n, "%" | "?")
+                    || (n.contains('-')
+                        && n.chars().next().is_some_and(char::is_uppercase)));
             // A cmdlet that runs a program (`Start-Process git`): the
             // program is the call's, as a Python `subprocess.run` is.
             if cmdlet
@@ -1694,8 +1763,8 @@ impl Pass {
                     .chain(ctx.uses_by_line.get(&c.site_line).into_iter().flatten())
                     .find(|u| u.kind == ExternalUseKind::ProcessSpawn)
                     .map(|u| program_of(&u.module))
-                    .unwrap_or_else(|| "<dynamic>".into());
-                let ev = if prog == "<dynamic>" {
+                    .unwrap_or_else(|| DYNAMIC.into());
+                let ev = if prog == DYNAMIC {
                     ExternalEvidence::None
                 } else {
                     ExternalEvidence::LiteralArgument
@@ -1726,7 +1795,7 @@ impl Pass {
                 );
             }
             let prog = program_of(n);
-            let ev = if prog == "<dynamic>" {
+            let ev = if prog == DYNAMIC {
                 ExternalEvidence::None
             } else {
                 ExternalEvidence::LiteralArgument
@@ -2184,38 +2253,165 @@ impl Pass {
         // node; then the record on the same line, naming this callee, is
         // the one.
         let literal = |k: ExternalUseKind| {
-            uses.and_then(|v| v.iter().find(|u| u.kind == k))
+            let assign = cgg_lang::externals::spawn::FORM_PROGRAM_ASSIGN;
+            uses.and_then(|v| v.iter().find(|u| u.kind == k && u.form != assign))
                 .or_else(|| {
+                    // Several on the line: the nearest before the site.
                     ctx.uses_by_line.get(&c.site_line).and_then(|v| {
-                        v.iter().find(|u| {
-                            u.kind == k && unify(&u.symbol).ends_with(&unify(&name))
-                        })
+                        v.iter()
+                            .filter(|u| {
+                                u.kind == k
+                                    && u.form != assign
+                                    && unify(&u.symbol).ends_with(&unify(&name))
+                            })
+                            .min_by_key(|u| {
+                                (
+                                    u.site_byte > c.site_byte,
+                                    c.site_byte.abs_diff(u.site_byte),
+                                )
+                            })
                     })
                 })
                 .map(|u| u.module.clone())
         };
-        // Only a call whose own name ends an API entry can be one.
-        let api_tail = name.rsplit(['.', ':', '/']).next().unwrap_or(&name);
-        let maybe_api = self.api_tails(lang).contains(api_tail);
-        if maybe_api
-            && externals_table(PROCESS_SPAWN_APIS, lang)
-                .iter()
-                .any(|e| api_matches(e, &qual, &name, module))
+        // A spawn construct the extractor saw whole (backticks, a Perl
+        // pipe `open`, Groovy `"cmd".execute()`, Scala `"cmd".!`): a
+        // process exit whatever the call's own name is.
+        let tail_of = |s: &str| -> String {
+            s.rsplit(['.', ':', '/', '>'])
+                .next()
+                .unwrap_or(s)
+                .to_string()
+        };
+        if let Some(u) = uses
+            .into_iter()
+            .flatten()
+            .chain(ctx.uses_by_line.get(&c.site_line).into_iter().flatten())
+            .filter(|u| {
+                u.kind == ExternalUseKind::ProcessSpawn
+                    && cgg_lang::externals::spawn::CONFIRMED_FORMS
+                        .contains(&u.form.as_str())
+                    && tail_of(&u.symbol).eq_ignore_ascii_case(&tail_of(&name))
+            })
+            .min_by_key(|u| {
+                (u.site_byte > c.site_byte, c.site_byte.abs_diff(u.site_byte))
+            })
         {
-            let prog = literal(ExternalUseKind::ProcessSpawn)
-                .map(|p| program_of(&p))
-                .unwrap_or_else(|| "<dynamic>".into());
-            let ev = if prog == "<dynamic>" {
+            let prog = program_of(&u.module);
+            let ev = if prog == DYNAMIC {
                 ExternalEvidence::None
             } else {
                 ExternalEvidence::LiteralArgument
             };
-            let via = if qual.is_empty() {
+            let via = if qual.is_empty() || qual.starts_with(['"', '\'', '[']) {
                 name.clone()
             } else {
                 format!("{qual}{sep}{name}")
             };
             return mk(ExternalKind::Process, prog.clone(), prog, via, ev);
+        }
+        // `from os import system as sysc`: the API is `system`.
+        let api_name = if qual.is_empty() {
+            ctx.renames
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| name.clone())
+        } else {
+            name.clone()
+        };
+        // Only a call whose own name ends an API entry can be one.
+        let api_tail = api_name.rsplit(['.', ':', '/']).next().unwrap_or(&api_name);
+        let maybe_api = self.api_tails(lang).contains(api_tail);
+        // The API as the source reaches it: qualified as written, else
+        // by the module that binds the bare name (`exec` bound by
+        // `require('child_process')` is `child_process.exec`).
+        let api_via = || -> String {
+            if !qual.is_empty() {
+                // Erlang/Clojure names may carry their qualifier already.
+                if api_name.starts_with(&format!("{qual}{sep}")) {
+                    return api_name.clone();
+                }
+                return format!("{qual}{sep}{api_name}");
+            }
+            match ctx.binds.get(&name).map(|b| b.module.as_str()) {
+                Some(m) if !m.is_empty() && m != api_name.as_str() => {
+                    let m = m.trim_matches(['"', '\'']);
+                    if m.ends_with(&format!("{sep}{api_name}"))
+                        || unify(m).ends_with(&format!(".{api_name}"))
+                    {
+                        m.to_string()
+                    } else {
+                        format!("{m}{sep}{api_name}")
+                    }
+                }
+                _ => api_name.clone(),
+            }
+        };
+        let spawn_entry = if maybe_api {
+            externals_table(PROCESS_SPAWN_APIS, lang)
+                .iter()
+                .find(|e| api_matches(e, &qual, &api_name, module))
+                .copied()
+        } else {
+            None
+        };
+        // A bare JavaScript/TypeScript name is a process API only through
+        // a process module's binding: `exec` is everyday vocabulary.
+        let spawn_entry = spawn_entry.filter(|e| {
+            !matches!(lang, "javascript" | "typescript")
+                || !qual.is_empty()
+                || unify(e).contains('.')
+                || module.is_some_and(|m| {
+                    JS_SPAWN_MODULES.contains(&m)
+                        || JS_SPAWN_MODULES.contains(&m.trim_start_matches("node:"))
+                })
+        });
+        // A process module called as a function under any local name
+        // (`const crossSpawn = require('cross-spawn'); crossSpawn(…)`).
+        let spawn_entry = spawn_entry.or_else(|| {
+            (matches!(lang, "javascript" | "typescript") && qual.is_empty())
+                .then_some(())
+                .and(module)
+                .and_then(|m| {
+                    cgg_core::stdlib::JS_CALLABLE_SPAWN_MODULES
+                        .iter()
+                        .find(|c| **c == m)
+                        .copied()
+                })
+        });
+        let lit = literal(ExternalUseKind::ProcessSpawn).filter(|l| !l.is_empty());
+        // Julia's `open`/`read`/… run a program only when handed a
+        // backtick command.
+        let spawn_entry = spawn_entry.filter(|e| {
+            lit.is_some()
+                || !externals_table(PROCESS_APIS_NEEDING_COMMAND_LITERAL, lang)
+                    .contains(e)
+        });
+        if spawn_entry.is_some() {
+            let prog = lit
+                .as_deref()
+                .map(program_of)
+                .unwrap_or_else(|| DYNAMIC.into());
+            let ev = if prog == DYNAMIC {
+                ExternalEvidence::None
+            } else {
+                ExternalEvidence::LiteralArgument
+            };
+            return mk(ExternalKind::Process, prog.clone(), prog, api_via(), ev);
+        }
+        // A fork: the same program, another process.
+        if maybe_api
+            && externals_table(PROCESS_FORK_APIS, lang)
+                .iter()
+                .any(|e| api_matches(e, &qual, &api_name, module))
+        {
+            return mk(
+                ExternalKind::Process,
+                FORK_LIBRARY.into(),
+                FORK_LIBRARY.into(),
+                api_via(),
+                ExternalEvidence::SystemInterface,
+            );
         }
         if maybe_api
             && externals_table(LIBRARY_LOAD_APIS, lang)
@@ -2473,6 +2669,23 @@ pub fn inventory(
     for v in spans.values_mut() {
         v.sort();
     }
+    // In-tree calls by (file, line, callee simple name): a process API
+    // name the tree itself defines and the call reached is no exit.
+    let in_tree_calls: HashSet<(FileId, u32, String)> = graph
+        .edges
+        .iter()
+        .filter_map(|e| {
+            let src = graph.callables.get(&e.src)?;
+            let dst = graph.callables.get(&e.dst)?;
+            (!dst.synthetic).then(|| {
+                (
+                    src.file,
+                    e.site_line,
+                    process::name_tail(&dst.qualified_name).to_string(),
+                )
+            })
+        })
+        .collect();
 
     let mut libs: BTreeMap<(ExternalKind, String, String), LibAcc> = BTreeMap::new();
     let mut unattributed: BTreeMap<(String, String), UnattributedGroup> = BTreeMap::new();
@@ -2706,9 +2919,14 @@ pub fn inventory(
             });
         let mut bucket_bytes: HashSet<(u32, &str)> = HashSet::new();
         let mut claimed_handles: HashSet<u32> = HashSet::new();
+        let mut bucket_lines: HashSet<(u32, String)> = HashSet::new();
         for (calls, is_std) in [(&rec.stdlib_calls, true), (&rec.external_calls, false)] {
             for c in calls {
                 bucket_bytes.insert((c.site_byte, c.name.as_str()));
+                bucket_lines.insert((
+                    c.site_line,
+                    process::name_tail(&c.name).to_ascii_lowercase(),
+                ));
                 let site_ctx = ctx_at(c.site_byte);
                 // A call through a loaded-library handle is the handle's
                 // (`loaded-library-receiver`); a declaration only claims the
@@ -2720,11 +2938,55 @@ pub fn inventory(
                 // Asked either way: a declaration a call uses is not left
                 // at the file's top level.
                 let declared = ffi_decls.attribute_call(c);
-                let a = match declared.filter(|_| !through_handle) {
+                let mut a = match declared.filter(|_| !through_handle) {
                     Some(a) => a,
                     None => pass.attribute(site_ctx, c, is_std, recv.as_ref()),
                 };
                 let caller = c.src.or_else(|| enclosing(file_spans, c.site_byte));
+                // A process object whose program an assignment in the same
+                // callable names (`psi.FileName = "dotnet"`, then
+                // `Process.Start(psi)`).
+                // `[t launch]` on an object given a program
+                // (`t.launchPath = @"/usr/bin/git"`) is that program's exit,
+                // whatever the message's own attribution was.
+                if a.kind != ExternalKind::Process
+                    && let Some(u) = f.external_uses.iter().find(|u| {
+                        u.site_byte == c.site_byte
+                            && u.form == cgg_lang::externals::spawn::FORM_LAUNCH_OBJECT
+                    })
+                    && let Some(prog) = process::assigned_program(
+                        f,
+                        c.site_byte,
+                        c.site_line,
+                        &c.name,
+                        |b| enclosing(file_spans, b) == caller,
+                    )
+                {
+                    a = Attributed {
+                        kind: ExternalKind::Process,
+                        language: a.language.clone(),
+                        library: prog.clone(),
+                        module: prog,
+                        symbol: u.symbol.clone(),
+                        evidence: ExternalEvidence::LiteralArgument,
+                        confidence: ExternalEvidence::LiteralArgument.confidence(),
+                    };
+                }
+                if a.kind == ExternalKind::Process
+                    && a.library == DYNAMIC
+                    && let Some(prog) = process::assigned_program(
+                        f,
+                        c.site_byte,
+                        c.site_line,
+                        &c.name,
+                        |b| enclosing(file_spans, b) == caller,
+                    )
+                {
+                    a.library = prog.clone();
+                    a.module = prog;
+                    a.evidence = ExternalEvidence::LiteralArgument;
+                    a.confidence = a.evidence.confidence();
+                }
                 // In-tree callables passed to this call as values: handed
                 // to the library it is attributed to.
                 if a.kind != ExternalKind::Unattributed
@@ -2926,8 +3188,65 @@ pub fn inventory(
                     );
                     continue;
                 }
+                ExternalUseKind::ProcessSpawn => {
+                    // A spawn no audit site carried (backticks, a call the
+                    // plugin records under another name or not at all).
+                    let consumed = bucket_lines.contains(&(
+                        u.site_line,
+                        process::name_tail(&u.symbol).to_ascii_lowercase(),
+                    ));
+                    let Some(a) = (!consumed)
+                        .then(|| {
+                            pass.process_use(&lang, u, |line, name| {
+                                in_tree_calls.contains(&(
+                                    rec.file,
+                                    line,
+                                    name.to_string(),
+                                ))
+                            })
+                        })
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    let caller = enclosing(file_spans, u.site_byte);
+                    // A dynamic spawn through an object a program was
+                    // assigned to earlier in the same callable.
+                    let mut a = a;
+                    if a.kind == ExternalKind::Process && a.library == DYNAMIC {
+                        match process::assigned_program(
+                            f,
+                            u.site_byte,
+                            u.site_line,
+                            &u.symbol,
+                            |b| enclosing(file_spans, b) == caller,
+                        ) {
+                            Some(p) => {
+                                a.library = p.clone();
+                                a.module = p;
+                                a.evidence = ExternalEvidence::LiteralArgument;
+                                a.confidence = a.evidence.confidence();
+                            }
+                            None if u.form
+                                == cgg_lang::externals::spawn::FORM_LAUNCH_OBJECT =>
+                            {
+                                continue;
+                            }
+                            None => {}
+                        }
+                    }
+                    record(
+                        a,
+                        caller,
+                        u.site_line,
+                        u.site_byte,
+                        &mut libs,
+                        &mut unattributed,
+                        &mut cov.0,
+                    );
+                    continue;
+                }
                 ExternalUseKind::Import
-                | ExternalUseKind::ProcessSpawn
                 | ExternalUseKind::LibraryLoad
                 | ExternalUseKind::Declares
                 | ExternalUseKind::CallbackArg

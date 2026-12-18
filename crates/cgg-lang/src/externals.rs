@@ -12,11 +12,14 @@
 //! reads.
 
 use cgg_core::externals::{ExternalUse, ExternalUseKind};
-use cgg_core::stdlib::{LIBRARY_LOAD_APIS, PROCESS_SPAWN_APIS, externals_table};
+use cgg_core::stdlib::{
+    LIBRARY_LOAD_APIS, PROCESS_FORK_APIS, PROCESS_SPAWN_APIS, externals_table,
+};
 use tree_sitter::{Node, Tree};
 
 pub mod ffi;
 mod library_handles;
+pub mod spawn;
 
 /// Whether `needle` occurs in `hay`.
 fn memmem(hay: &[u8], needle: &[u8]) -> bool {
@@ -79,6 +82,8 @@ fn is_call(kind: &str) -> bool {
                 | "command"
                 | "normal_command"
                 | "apply"
+                | "apply_expression"
+                | "list_lit"
                 | "application"
                 | "application_expression"
                 | "macro_invocation"
@@ -95,21 +100,13 @@ const SHELL_LITERALS: &[&str] = &[
     "shell_command",
 ];
 
+/// Languages whose backtick literals run as they are evaluated (Julia's
+/// build a `Cmd` that runs only when handed to `run`).
+const RUNNING_BACKTICKS: &[&str] = &["ruby", "perl", "php"];
+
 /// Strip quotes and string prefixes, and stop at an interpolation.
 fn literal_text(raw: &str) -> String {
-    let s = raw.trim();
-    // C/C++ `L"…"` and `u8"…"`: the prefix only before a quote.
-    let s = ["u8\"", "L\""]
-        .iter()
-        .find(|p| s.starts_with(**p))
-        .map_or(s, |p| &s[p.len() - 1..]);
-    let s = s.trim_start_matches(['r', 'b', 'f', 'u', 'R', 'B', 'F', 'U', '@', '$', '#']);
-    let s = s.trim_start_matches(['"', '\'', '`', '[', '(']);
-    let s = s.trim_end_matches(['"', '\'', '`', ']', ')', '#']);
-    let s = s.split("${").next().unwrap_or(s);
-    let s = s.split("#{").next().unwrap_or(s);
-    let s = s.split("\\(").next().unwrap_or(s);
-    s.trim().to_string()
+    spawn::literal_text(raw)
 }
 
 /// The literal a call's first argument is: a string, or the first
@@ -313,8 +310,18 @@ pub fn extract(
     names: &HandoffNames<'_>,
 ) -> Vec<ExternalUse> {
     let spawn = externals_table(PROCESS_SPAWN_APIS, language);
+    let fork = externals_table(PROCESS_FORK_APIS, language);
     let load = externals_table(LIBRARY_LOAD_APIS, language);
-    let shell_out = matches!(language, "ruby" | "perl" | "php" | "julia");
+    let shell_out = RUNNING_BACKTICKS.contains(&language);
+    // Spawn forms that are not a table entry's call (`spawn::special_forms`).
+    let special = match language {
+        "bash" | "scala" | "groovy" | "perl" | "objc" | "powershell" => true,
+        "sql" => memmem(src, b"cmdshell") || memmem(src, b"CMDSHELL"),
+        "csharp" | "fsharp" => memmem(src, b"FileName"),
+        "swift" => memmem(src, b"aunchPath") || memmem(src, b"executableURL"),
+        "go" => memmem(src, b"exec.Cmd"),
+        _ => false,
+    };
     // The last segment of every entry: a call whose callee does not end in
     // one is rejected on one set probe, before any string is built.
     let last_seg = |e: &str| -> String {
@@ -325,8 +332,9 @@ pub fn extract(
             .trim_end_matches(')')
             .to_string()
     };
-    let tails: std::collections::HashSet<String> = spawn
+    let mut tails: std::collections::HashSet<String> = spawn
         .iter()
+        .chain(fork.iter())
         .chain(load.iter())
         .map(|e| last_seg(e))
         .collect();
@@ -342,9 +350,30 @@ pub fn extract(
         .iter()
         .any(|t| !t.is_empty() && memmem(src, t.as_bytes()));
     let handoffs = !names.callables.is_empty() || !names.imported.is_empty();
-    let walk =
-        want_declares || mentions_api || shell_out || handoffs || language == "haskell";
-    let spawn_u: Vec<(String, &str)> = spawn.iter().map(|e| (unify(e), *e)).collect();
+    let walk = want_declares
+        || mentions_api
+        || shell_out
+        || special
+        || handoffs
+        || language == "haskell";
+    // A cram test (`  $ cmd` transcripts in prose) the detector took
+    // for Perl: its backticks are markup.
+    let cram = language == "perl" && spawn::is_cram(src);
+    let mut spawn_u: Vec<(String, &str)> = spawn.iter().map(|e| (unify(e), *e)).collect();
+    // `from os import system as run`: `run(…)` is `os.system`.
+    if matches!(language, "javascript" | "typescript") {
+        for (alias, entry) in spawn::js_spawn_bindings_and_names(language, src, spawn).1 {
+            tails.insert(alias.clone());
+            spawn_u.push((alias, entry));
+        }
+    }
+    if language == "python" {
+        for (alias, entry) in spawn::python_renamed_apis(src, spawn) {
+            tails.insert(alias.clone());
+            spawn_u.push((alias, entry));
+        }
+    }
+    let fork_u: Vec<(String, &str)> = fork.iter().map(|e| (unify(e), *e)).collect();
     let load_u: Vec<(String, &str)> = load.iter().map(|e| (unify(e), *e)).collect();
     let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("");
     let mut out = Vec::new();
@@ -366,14 +395,17 @@ pub fn extract(
             }
         }
         let k = n.kind();
-        if shell_out && SHELL_LITERALS.contains(&k) {
+        if special {
+            spawn::special_forms(language, n, src, &mut out);
+        }
+        if shell_out && SHELL_LITERALS.contains(&k) && !spawn::in_error(n) && !cram {
             let lit = literal_text(text(n).trim_start_matches("%x"));
             out.push(ExternalUse {
                 kind: ExternalUseKind::ProcessSpawn,
                 module: lit,
                 symbol: String::new(),
                 alias: String::new(),
-                form: "backticks".to_string(),
+                form: spawn::FORM_BACKTICKS.to_string(),
                 site_line: n.start_position().row as u32 + 1,
                 site_byte: n.start_byte() as u32,
             });
@@ -475,12 +507,46 @@ pub fn extract(
         if ftext.len() > 200 {
             continue;
         }
+        // A construction is named by its type: `new ProcessBuilder(…)`.
+        let ftext = ftext
+            .trim_start()
+            .strip_prefix("new ")
+            .map_or(ftext, str::trim_start);
         let c = unify(ftext);
         let hit = |(e, _): &&(String, &str)| {
             c == *e || (c.ends_with(e.as_str()) && c[..c.len() - e.len()].ends_with('.'))
         };
-        let (kind, entry) = if let Some((_, e)) = spawn_u.iter().find(hit) {
+        // Clojure `p/process` through `(:require [babashka.process :as
+        // p])`: the alias is the resolver's to judge; the literal is
+        // recorded under the entry whose function name it carries, and
+        // counts only where the pass binds the alias to that namespace.
+        let alias_hit = |(e, _): &&(String, &str)| {
+            language == "clojure"
+                && c.split_once('.').is_some_and(|(q, name)| {
+                    !q.is_empty()
+                        && !name.contains('.')
+                        && e.rsplit('.').next() == Some(name)
+                        && e.contains('.')
+                })
+        };
+        let (kind, entry) = if let Some((_, e)) = spawn_u
+            .iter()
+            .find(hit)
+            .or_else(|| spawn_u.iter().find(alias_hit))
+        {
             (ExternalUseKind::ProcessSpawn, *e)
+        } else if let Some((_, e)) = fork_u.iter().find(hit) {
+            // A fork runs no other program: no literal to read.
+            out.push(ExternalUse {
+                kind: ExternalUseKind::ProcessSpawn,
+                module: String::new(),
+                symbol: ftext.split_whitespace().collect::<String>(),
+                alias: String::new(),
+                form: (*e).to_string(),
+                site_line: n.start_position().row as u32 + 1,
+                site_byte: n.start_byte() as u32,
+            });
+            continue;
         } else if let Some((_, e)) = load_u.iter().find(hit) {
             (ExternalUseKind::LibraryLoad, *e)
         } else {
@@ -491,8 +557,13 @@ pub fn extract(
             .or_else(|| n.child_by_field_name("args"))
             .or_else(|| n.child_by_field_name("argument"))
             .unwrap_or(n);
+        let mut alias = String::new();
         let lit = if language == "cmake" {
             cmake_command(n, src)
+        } else if kind == ExternalUseKind::ProcessSpawn {
+            let (lit, a) = spawn::program_of_call(language, entry, n, f, ftext, src);
+            alias = a;
+            lit
         } else if args == n {
             // No arguments field (command-style calls): the first
             // argument is the first named child past the callee.
@@ -518,7 +589,7 @@ pub fn extract(
             kind,
             module: lit.unwrap_or_default(),
             symbol: ftext.split_whitespace().collect::<String>(),
-            alias: String::new(),
+            alias,
             form: entry.to_string(),
             site_line: n.start_position().row as u32 + 1,
             site_byte: n.start_byte() as u32,
@@ -532,6 +603,8 @@ pub fn extract(
     ffi::settle_loads(&mut out);
     let handles = library_handles::extract(language, tree, src, &out);
     out.extend(handles);
+    out.extend(spawn::scan_process_lines(language, src));
+    out.extend(spawn::js_spawn_bindings(language, src));
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }
