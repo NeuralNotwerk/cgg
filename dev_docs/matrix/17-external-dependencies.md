@@ -172,7 +172,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 29 | clojure | `:require`, `:import` | `clojure.java.shell/sh` | `System/loadLibrary` | — | |
 | 30 | haskell | `import` (+ qualified aliases) | `System.Process` | `foreign import` | `System.Posix`, `System.Win32` | `base` modules listed one by one |
 | 31 | ocaml | `open`, `M.f` | `Unix.system`, `Sys.command` | `external` | `Unix` | |
-| 32 | powershell | `Import-Module`, dot-source | native commands | `Add-Type`, `[…NativeLibrary]::Load` | — | Verb-Noun cmdlets are stdlib. `Start-Process "x"` and `Invoke-Expression` are listed in `PROCESS_SPAWN_APIS` but attributed `stdlib` (`Microsoft.PowerShell`, `stdlib-screen`), not `process`, and `& "x"` is not a site (0.15.1 fixture); a bare `x.exe` is `unattributed` as `exe` |
+| 32 | powershell | `Import-Module`, dot-source | native commands | `Add-Type`, `[…NativeLibrary]::Load` | — | Verb-Noun cmdlets are stdlib. `Start-Process`, `Invoke-Expression`, `& "x"` and a bare `x.exe` are `process` exits (0.19.3) |
 | 33 | solidity | `import` (`@scope/pkg`) | — | — | — | Calls through an imported interface |
 | 34 | fsharp | `open` (wildcard) | `Process.Start` | `DllImport` | — | |
 | 35 | starlark | `load("@repo//…")` | `genrule`, `ctx.actions.run` | — | — | `//…` labels are internal |
@@ -188,7 +188,7 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
 | 45 | asyncapi | external `$ref` (side channel) | — | — | — | |
 | 46 | lean | `import` | `IO.Process` | `@[extern]`, `Lean.loadDynlib` | — | `Init`/`Lean`/`Std` are stdlib |
 | 47 | apex | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Platform namespaces (`System`, `Database`, `Schema`) are built in and not screened, so every call leaving the tree is `unattributed` (0.15.1 fixture: 7 of 7 sites) |
-| 48 | sql | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Builtins and `sys.`/`SYSPROC.` system procedures (`stdlib/sql.txt`) are `stdlib` (library `sql`, `stdlib-screen`); `xp_cmdshell` and `ADMIN_CMD` count as stdlib, not process; an unknown schema-qualified procedure is `unattributed` (0.15.1 fixture) |
+| 48 | sql | — | — | — | — | `EXTERNALS_NA`: no import mechanism. Builtins and `sys.`/`SYSPROC.` system procedures (`stdlib/sql.txt`) are `stdlib` (library `sql`, `stdlib-screen`); `xp_cmdshell` is a `process` exit named by its command's first word (0.19.3), `ADMIN_CMD` stdlib; an unknown schema-qualified procedure is `unattributed` (0.15.1 fixture) |
 | 49 | ql | `import a.b.C` / `as D` / `::Inner` → `a/b/C.qll` (side channel) | — | — | — | In-tree file/alias is internal; a module no in-tree file provides is `third-party` (library = module head: `import java` → `java`). `qlpack.yml` is not read. Member predicates of built-in types (`s.length()`, `n.abs()`) and of pack types (`e.getLocation()` with `import java`) are `unattributed`; `s.toString()` on a `string` was refused `external-module` by the resolver and so reported as a third-party library named `string` (fixture `ql13`, 0.17.0). Since 0.17.1 a primitive's member is a stdlib call of library `ql-builtins` (`STDLIB_LIBRARY_NAMES`), and `import semmle.M` … `M::f()` is attributed to semmle's `M` (a QL import binds its module name) |
 
 ## Known gaps
@@ -198,6 +198,31 @@ Julia `pipeline`/`Libdl.dlopen`, Lua `package.loadlib`, Swift `WinSDK`).
   method-heavy code in languages without receiver typing.
 - A process or library literal built at run time is reported as
   `<dynamic>`: a variable, a concatenation or a macro (`env!(…)`).
+- Process exits (0.19.3). The library is the program, the symbol the
+  API as written, qualified by the module a bare name is bound to
+  (`os.system`, `child_process.exec`). `stdlib::PROCESS_PROGRAM_ARGS`
+  names the argument holding the program where it is not the first
+  (`CreateProcessAsUser`, `posix_spawn`, `os.spawnlp`, Go
+  `exec.CommandContext`, Nix `runCommand`); keyed arguments (`cmd:`,
+  `executable =`, `Path:`) too. A shell handed a string (`sh -c`,
+  `bash -c`, `cmd /c`, `pwsh -Command`) is named by the program inside
+  that string when it is literal, else by the shell; a wrapper
+  (`stdlib::COMMAND_WRAPPERS`: `sudo`, `env`, `nohup`, `exec`, `eval`,
+  `xargs`, `command`, …) by the program after it. A fork that runs no new
+  program (`stdlib::PROCESS_FORK_APIS`: `fork`, `vfork`, `daemon`,
+  `forkpty`, `clone`, `os.fork`, Ruby `fork`, `pcntl_fork`,
+  `forkProcess`, `Unix.fork`, `std.posix.fork`, …) is library `<fork>`
+  (`stdlib::FORK_LIBRARY`), evidence `system-interface`. Constructs the
+  extractor reads whole are exits whatever the call is named: Ruby/Perl/
+  PHP backticks and `%x`/`qx`, a Perl pipe `open`, Groovy
+  `"cmd".execute()`, Scala `"cmd".!`, Bash commands (a command that is
+  not a tree function or builtin is a program), PowerShell `& "x.exe"`
+  and `x.exe`, T-SQL `xp_cmdshell`, and Objective-C `NSTask`/
+  `NSWorkspace` messages. A program assigned to a process object
+  (`psi.FileName = "dotnet"`, `p.executableURL = …`, `t.launchPath =
+  @"…"`) names a later `Process.Start(psi)`/`p.run()`/`[t launch]` in the
+  same callable. Calls inside closures and lambdas attach to the
+  enclosing function.
 - Haskell qualified calls (`T.pack`) are not call sites in the plugin,
   so the externals walk records them in the side channel
   (`qualified-apply`). They count here but are still not edges.

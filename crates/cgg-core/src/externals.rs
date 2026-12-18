@@ -55,7 +55,14 @@ pub enum ExternalKind {
     System,
     /// A foreign library reached by FFI or dynamic loading.
     Native,
-    /// An external program the code runs.
+    /// An external program the code runs, forks itself into, or hands a
+    /// command line to a shell for. The library is the program, read
+    /// from a literal argument (its first word, path dropped; a shell's
+    /// `-c`/`/c`/`-Command` string and a wrapper such as `sudo`/`env`/
+    /// `xargs` name the program they run), `<dynamic>` when it is built at
+    /// run time, and `<fork>` (`stdlib::FORK_LIBRARY`) for a fork that
+    /// runs no new program (`fork()`, `os.fork()`, `pcntl_fork()`), whose
+    /// symbol is the fork API.
     Process,
     /// Left the tree, but no evidence names the library.
     #[default]
