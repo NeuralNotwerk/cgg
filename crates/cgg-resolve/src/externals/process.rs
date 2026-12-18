@@ -217,6 +217,15 @@ pub(crate) fn shell_wrapper_runs(wrapper: &str, cmd: &str) -> bool {
     if runs_nothing(cmd) {
         return false;
     }
+    // `command -v x` looks a program up; it runs nothing.
+    let words = shell_words(cmd);
+    if base(wrapper) == "command"
+        && words
+            .get(1)
+            .is_some_and(|w| matches!(w.as_str(), "-v" | "-V"))
+    {
+        return false;
+    }
     let prog = program_of(cmd);
     // `exec 3>&0` split at `&`, `as_var+=2`, `eval 'f ()` defining a
     // function: no program word.
@@ -412,6 +421,8 @@ mod tests {
         assert!(!super::shell_wrapper_runs("eval", "eval set -- \"$opts\""));
         assert!(super::shell_wrapper_runs("exec", "exec ocamldep \"$@\""));
         assert!(!super::shell_wrapper_runs("exec", "exec 3>&0"));
+        assert!(!super::shell_wrapper_runs("command", "command -v cmake3"));
+        assert!(super::shell_wrapper_runs("command", "command grep -q x"));
         assert!(!super::shell_wrapper_runs("eval", "eval 'as_fn_append ()"));
         assert!(!super::shell_wrapper_runs(
             "eval",
