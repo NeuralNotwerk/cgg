@@ -398,6 +398,25 @@ unchanged.
   caller needs to tell a shell-running API from `spawn`. Public repro:
   appsecco/dvna `core/appHandler.js` (binding on line 3, call near
   line 39). Check every `PROCESS_SPAWN_APIS` language. (2026-12-18)
+- **A receiver bound to an operator result on a library value is not
+  followed.** Python `target_dir = Path.cwd() / names["name"]` then
+  `target_dir.mkdir()` leaves `mkdir` unattributed, though pathlib's `/`
+  returns a `Path` (apache/superset
+  `superset-extensions-cli/src/superset_extensions_cli/cli.py`, lines 849
+  and 866). `receivers.rs` follows constructions and call results but not
+  a binary operator whose left operand is a library value; reading the
+  operand's library as the result's is the narrow, factual form (only
+  where the operator is known to return the operand's type: `/` on
+  `Path`, `+` on strings). Check the analogous forms in every
+  `BINDING_LANGS` language.
+- **DB connection and cursor locals still go unattributed in places.**
+  `conn.execute`/`cursor.execute` remain the second most common shape a
+  downstream caller binds itself after 0.19.2 (810 sites in 68 corpus
+  repositories across both shapes). The `connect()` → `cursor()` →
+  `execute()` chain is followed, so these are other bindings (a parameter,
+  a context manager `with … as conn`, a pool's `getconn()`, a session
+  attribute): collect concrete sites before changing anything.
+  (2026-12-18)
 
 ### Entry rules and taint-trace gaps (2026-12-16, against 0.18.1)
 
