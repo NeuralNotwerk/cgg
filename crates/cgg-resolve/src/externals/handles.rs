@@ -32,7 +32,10 @@ fn names_call(u: &ExternalUse, name: &str) -> bool {
 }
 
 /// The handle record of a bucket site, if any.
-pub(super) fn site_use<'a>(ctx: &FileCtx<'a>, c: &AuditUnresolvedCall) -> Option<&'a ExternalUse> {
+pub(super) fn site_use<'a>(
+    ctx: &FileCtx<'a>,
+    c: &AuditUnresolvedCall,
+) -> Option<&'a ExternalUse> {
     let pick = |v: &Vec<&'a ExternalUse>| {
         v.iter()
             .copied()
@@ -50,7 +53,11 @@ pub(super) fn attribution(u: &ExternalUse) -> (String, String, ExternalEvidence)
         (DYNAMIC.into(), u.symbol.clone(), ExternalEvidence::None)
     } else if u.alias.is_empty() {
         // `package.loadlib("lib", "f")`: both names are written.
-        (u.module.clone(), u.symbol.clone(), ExternalEvidence::LiteralArgument)
+        (
+            u.module.clone(),
+            u.symbol.clone(),
+            ExternalEvidence::LiteralArgument,
+        )
     } else {
         (
             u.module.clone(),

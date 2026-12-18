@@ -2996,12 +2996,30 @@ pub const LIBRARY_HANDLE_OWN_MEMBERS: &[(&str, &[&str])] = &[
     (
         "php",
         &[
-            "new", "cast", "type", "typeof", "addr", "sizeof", "alignof", "arrayType",
-            "memcpy", "memcmp", "memset", "string", "isNull", "free",
+            "new",
+            "cast",
+            "type",
+            "typeof",
+            "addr",
+            "sizeof",
+            "alignof",
+            "arrayType",
+            "memcpy",
+            "memcmp",
+            "memset",
+            "string",
+            "isNull",
+            "free",
         ],
     ),
-    ("java", &["getFunction", "getGlobalVariableAddress", "dispose"]),
+    (
+        "java",
+        &["getFunction", "getGlobalVariableAddress", "dispose"],
+    ),
 ];
+
+/// One symbol lookup: `(callee, handle, symbol)`, as [`LIBRARY_SYMBOL_LOOKUPS`] reads it.
+pub type SymbolLookup = (&'static str, i8, u8);
 
 /// Lookups of a library's symbol by name, per language: `(callee, handle,
 /// symbol)`. `handle` is `0` for the receiver (`lib.get(b"f")`), `n` for
@@ -3010,7 +3028,7 @@ pub const LIBRARY_HANDLE_OWN_MEMBERS: &[(&str, &[&str])] = &[
 /// (`package.loadlib("lib", "f")`); `symbol` is the argument holding the
 /// symbol's name (1-based). A receiver lookup counts only on a handle
 /// traced to a library load. Read only by `cgg_lang::library_handles`.
-pub const LIBRARY_SYMBOL_LOOKUPS: &[(&str, &[(&str, i8, u8)])] = &[
+pub const LIBRARY_SYMBOL_LOOKUPS: &[(&str, &[SymbolLookup])] = &[
     (
         "c",
         &[("dlsym", 1, 2), ("dlvsym", 1, 2), ("GetProcAddress", 1, 2)],
@@ -3087,11 +3105,19 @@ pub const LIBRARY_SYMBOL_LOOKUPS: &[(&str, &[(&str, i8, u8)])] = &[
     ),
     (
         "scala",
-        &[("find", 0, 1), ("getFunction", 0, 1), ("Function.getFunction", -1, 2)],
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
     ),
     (
         "groovy",
-        &[("find", 0, 1), ("getFunction", 0, 1), ("Function.getFunction", -1, 2)],
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
     ),
     ("clojure", &[("Function/getFunction", -1, 2)]),
     (
@@ -3112,7 +3138,10 @@ pub const LIBRARY_SYMBOL_LOOKUPS: &[(&str, &[(&str, i8, u8)])] = &[
     ("ruby", &[("sym", 0, 1), ("[]", 0, 1)]),
     (
         "perl",
-        &[("DynaLoader::dl_find_symbol", 1, 2), ("dl_find_symbol", 1, 2)],
+        &[
+            ("DynaLoader::dl_find_symbol", 1, 2),
+            ("dl_find_symbol", 1, 2),
+        ],
     ),
     ("lua", &[("package.loadlib", -1, 2)]),
     ("r", &[("getNativeSymbolInfo", 2, 1)]),
@@ -3216,9 +3245,19 @@ pub const PROCESS_SYMBOL_HANDLES: &[(&str, &[&str])] = &[
     ),
     (
         "cpp",
-        &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF", "NULL", "nullptr", "0"],
+        &[
+            "RTLD_DEFAULT",
+            "RTLD_NEXT",
+            "RTLD_SELF",
+            "NULL",
+            "nullptr",
+            "0",
+        ],
     ),
-    ("objc", &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF", "NULL", "nil"]),
+    (
+        "objc",
+        &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF", "NULL", "nil"],
+    ),
     ("swift", &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF"]),
     ("haskell", &["Default", "Next"]),
 ];

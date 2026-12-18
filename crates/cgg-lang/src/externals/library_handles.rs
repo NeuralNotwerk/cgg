@@ -34,7 +34,8 @@ use cgg_core::externals::{ExternalUse, ExternalUseKind};
 use cgg_core::stdlib::{
     LIBRARY_HANDLE_MEMBER_SYMBOLS, LIBRARY_HANDLE_OWN_MEMBERS, LIBRARY_LOAD_NO_HANDLE,
     LIBRARY_SYMBOL_ADAPTERS, LIBRARY_SYMBOL_CALLERS, LIBRARY_SYMBOL_INVOKERS,
-    LIBRARY_SYMBOL_LOOKUPS, PROCESS_SYMBOL_HANDLES, PY_CTYPES_LOADER_ATTRS, externals_table,
+    LIBRARY_SYMBOL_LOOKUPS, PROCESS_SYMBOL_HANDLES, PY_CTYPES_LOADER_ATTRS,
+    externals_table,
 };
 use tree_sitter::{Node, Tree};
 
@@ -86,7 +87,8 @@ fn clean_callee(s: &str) -> String {
 /// Whether `written` (unified) ends with `entry` on whole segments.
 fn ends_with_entry(written: &str, entry: &str) -> bool {
     let e = unify(entry);
-    written == e || (written.ends_with(&e) && written[..written.len() - e.len()].ends_with('.'))
+    written == e
+        || (written.ends_with(&e) && written[..written.len() - e.len()].ends_with('.'))
 }
 
 fn is_function_like(k: &str) -> bool {
@@ -97,12 +99,29 @@ fn is_function_like(k: &str) -> bool {
         || k.contains("subroutine")
         || matches!(
             k,
-            "constructor_declaration" | "init_declaration" | "func_literal" | "singleton_method"
+            "constructor_declaration"
+                | "init_declaration"
+                | "func_literal"
+                | "singleton_method"
         ))
-        && !["call", "invocation", "type", "signature", "declarator", "parameter", "reference",
-            "pointer", "name", "index", "spec", "modifier", "selector", "arguments"]
-            .iter()
-            .any(|x| k.contains(x))
+        && ![
+            "call",
+            "invocation",
+            "type",
+            "signature",
+            "declarator",
+            "parameter",
+            "reference",
+            "pointer",
+            "name",
+            "index",
+            "spec",
+            "modifier",
+            "selector",
+            "arguments",
+        ]
+        .iter()
+        .any(|x| k.contains(x))
 }
 
 fn is_class_like(k: &str) -> bool {
@@ -137,7 +156,14 @@ const ASSIGNMENT_DECLARES: &[&str] = &["python", "ruby", "r", "julia", "php", "e
 
 /// Languages where `a: T` in a binding's target is a type annotation.
 const COLON_ANNOTATES: &[&str] = &[
-    "python", "typescript", "javascript", "kotlin", "swift", "rust", "zig", "scala",
+    "python",
+    "typescript",
+    "javascript",
+    "kotlin",
+    "swift",
+    "rust",
+    "zig",
+    "scala",
 ];
 
 /// The name a binding's target region names: `lib`, `self._lib`,
@@ -208,8 +234,18 @@ fn target_name(raw: &str, lang: &str) -> Option<String> {
         || t.starts_with(|c: char| c.is_ascii_digit())
         || matches!(
             t.as_str(),
-            "let" | "var" | "val" | "const" | "local" | "my" | "our" | "auto" | "mut" | "final"
-                | "static" | "def"
+            "let"
+                | "var"
+                | "val"
+                | "const"
+                | "local"
+                | "my"
+                | "our"
+                | "auto"
+                | "mut"
+                | "final"
+                | "static"
+                | "def"
         )
     {
         return None;
@@ -227,15 +263,19 @@ fn literal(n: Node, src: &[u8]) -> Option<String> {
     };
     let k = n.kind();
     let t = std::str::from_utf8(&src[n.byte_range()]).ok()?;
-    if k == "quote_expression" || k == "simple_symbol" || (k == "symbol" && t.starts_with(':')) {
+    if k == "quote_expression"
+        || k == "simple_symbol"
+        || (k == "symbol" && t.starts_with(':'))
+    {
         let s = t.trim_start_matches(':');
         return (!s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
             .then(|| s.to_string());
     }
-    let is_str = (k.contains("string") || k.contains("char_literal") || k == "raw_string")
-        && !k.contains("content")
-        && !k.contains("interpolat")
-        && !k.contains("template");
+    let is_str =
+        (k.contains("string") || k.contains("char_literal") || k == "raw_string")
+            && !k.contains("content")
+            && !k.contains("interpolat")
+            && !k.contains("template");
     if !is_str {
         return None;
     }
@@ -262,7 +302,8 @@ fn prototype_name(s: &str) -> Option<String> {
     .then(|| name.to_string())
 }
 
-const CALLING_CONVENTIONS: &[&str] = &["__cdecl", "__stdcall", "__fastcall", "__thiscall"];
+const CALLING_CONVENTIONS: &[&str] =
+    &["__cdecl", "__stdcall", "__fastcall", "__thiscall"];
 
 /// The arguments of a call, comments and keyword wrappers skipped.
 fn args_of<'t>(n: Node<'t>) -> Vec<Node<'t>> {
@@ -322,7 +363,9 @@ fn args_of<'t>(n: Node<'t>) -> Vec<Node<'t>> {
     a.named_children(&mut c)
         .filter(|ch| {
             let k = ch.kind();
-            !k.contains("comment") && !k.contains("type_arguments") && !k.contains("comma")
+            !k.contains("comment")
+                && !k.contains("type_arguments")
+                && !k.contains("comma")
         })
         .map(|ch| {
             let mut x = ch;
@@ -345,7 +388,9 @@ fn args_of<'t>(n: Node<'t>) -> Vec<Node<'t>> {
 /// A call's receiver (when written through one) and its method or
 /// function name node.
 fn call_parts<'t>(n: Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
-    if let Some(name) = n.child_by_field_name("name").or_else(|| n.child_by_field_name("method"))
+    if let Some(name) = n
+        .child_by_field_name("name")
+        .or_else(|| n.child_by_field_name("method"))
         && let Some(obj) = n
             .child_by_field_name("object")
             .or_else(|| n.child_by_field_name("receiver"))
@@ -385,10 +430,19 @@ fn call_parts<'t>(n: Node<'t>) -> Option<(Option<Node<'t>>, Node<'t>)> {
     if !member {
         return Some((None, f));
     }
-    let obj = ["object", "operand", "value", "table", "expression", "receiver", "path", "scope"]
-        .iter()
-        .find_map(|x| f.child_by_field_name(x))
-        .or_else(|| f.named_child(0))?;
+    let obj = [
+        "object",
+        "operand",
+        "value",
+        "table",
+        "expression",
+        "receiver",
+        "path",
+        "scope",
+    ]
+    .iter()
+    .find_map(|x| f.child_by_field_name(x))
+    .or_else(|| f.named_child(0))?;
     let mut c = f.walk();
     let name = ["field", "property", "attribute", "name", "method", "suffix"]
         .iter()
@@ -413,7 +467,10 @@ fn unwrap(mut n: Node) -> Node {
         let k = n.kind();
         // Zig `x orelse y`, `x catch y`: the value is `x`'s.
         if k == "binary_expression"
-            && let (Some(l), Some(r)) = (n.child_by_field_name("left"), n.child_by_field_name("right"))
+            && let (Some(l), Some(r)) = (
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            )
             && n.children(&mut n.walk()).any(|c| {
                 !c.is_named()
                     && matches!(c.kind(), "orelse" | "catch")
@@ -449,7 +506,7 @@ struct Ctx<'t, 'a> {
     loads: HashMap<usize, &'a ExternalUse>,
     members_loads: Vec<String>,
     own_members: &'static [&'static str],
-    lookups: &'static [(&'static str, i8, u8)],
+    lookups: &'static [cgg_core::stdlib::SymbolLookup],
     invokers: &'static [&'static str],
     adapters: &'static [&'static str],
     callers: &'static [&'static str],
@@ -496,7 +553,7 @@ impl<'t> Ctx<'t, '_> {
         if self.process.iter().any(|p| {
             let p = unify(p);
             (u == p || (bare == p && text.trim_end().ends_with(')')))
-                && !(p == "ffi.C" && !self.luajit)
+                && (p != "ffi.C" || self.luajit)
         }) {
             return Some(Value::Handle {
                 lib: SELF_LIBRARY.into(),
@@ -583,11 +640,14 @@ impl<'t> Ctx<'t, '_> {
             .or_else(|| n.child_by_field_name("args"));
         match args {
             Some(a) if a.start_byte() > n.start_byte() => {
-                std::str::from_utf8(&self.src[n.start_byte()..a.start_byte()]).unwrap_or("")
+                std::str::from_utf8(&self.src[n.start_byte()..a.start_byte()])
+                    .unwrap_or("")
             }
             _ => match call_parts(n) {
-                Some((_, name)) => std::str::from_utf8(&self.src[n.start_byte()..name.end_byte()])
-                    .unwrap_or(""),
+                Some((_, name)) => {
+                    std::str::from_utf8(&self.src[n.start_byte()..name.end_byte()])
+                        .unwrap_or("")
+                }
                 None => "",
             },
         }
@@ -651,18 +711,35 @@ impl<'t> Ctx<'t, '_> {
             if !hit {
                 continue;
             }
-            let sym_node = args.get(usize::from(sym_at).checked_sub(1)?).copied()?;
-            let mut sym = literal(sym_node, self.src)?;
+            let Some(mut sym) = usize::from(sym_at)
+                .checked_sub(1)
+                .and_then(|i| args.get(i))
+                .and_then(|a| literal(*a, self.src))
+            else {
+                continue;
+            };
             if matches!(self.lang, "javascript" | "typescript") {
                 if CALLING_CONVENTIONS.contains(&sym.as_str()) {
-                    sym = literal(*args.get(usize::from(sym_at))?, self.src)?;
+                    let Some(next) = args
+                        .get(usize::from(sym_at))
+                        .and_then(|a| literal(*a, self.src))
+                    else {
+                        continue;
+                    };
+                    sym = next;
                 }
-                sym = prototype_name(&sym)?;
+                let Some(p) = prototype_name(&sym) else {
+                    continue;
+                };
+                sym = p;
             }
-            if !sym.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '@' | '.')) {
-                return None;
+            if !sym
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '@' | '.'))
+            {
+                continue;
             }
-            self.last_handle = match handle {
+            let handle_text = match handle {
                 0 => recv.map(|r| self.text(r).to_string()).unwrap_or_default(),
                 h if h > 0 => args
                     .get(usize::from(h as u8) - 1)
@@ -671,9 +748,14 @@ impl<'t> Ctx<'t, '_> {
                 _ => String::new(),
             };
             let lib = if handle == 0 {
-                match self.value(recv?, depth + 1)? {
-                    Value::Handle { lib, members: false } => lib,
-                    _ => return None,
+                match recv.and_then(|r| self.value(r, depth + 1)) {
+                    Some(Value::Handle {
+                        lib,
+                        members: false,
+                    }) => lib,
+                    // Another entry may still name the call
+                    // (`getFunction` on a handle, `Function.getFunction`).
+                    _ => continue,
                 }
             } else if handle < 0 {
                 let at = usize::from(handle.unsigned_abs()) - 1;
@@ -692,6 +774,7 @@ impl<'t> Ctx<'t, '_> {
                     None => return None,
                 }
             };
+            self.last_handle = handle_text;
             return Some(Value::Symbol { lib, sym });
         }
         None
@@ -705,10 +788,15 @@ impl<'t> Ctx<'t, '_> {
             let visible: Vec<usize> = (0..bs.len())
                 .filter(|&i| {
                     let b = &bs[i];
-                    b.scope.0 <= pos && pos < b.scope.1 && !(b.start <= pos && pos < b.end)
+                    b.scope.0 <= pos
+                        && pos < b.scope.1
+                        && !(b.start <= pos && pos < b.end)
                 })
                 .collect();
-            let inner = visible.iter().map(|&i| bs[i].scope.1 - bs[i].scope.0).min()?;
+            let inner = visible
+                .iter()
+                .map(|&i| bs[i].scope.1 - bs[i].scope.0)
+                .min()?;
             visible
                 .into_iter()
                 .filter(|&i| bs[i].scope.1 - bs[i].scope.0 == inner)
@@ -722,7 +810,9 @@ impl<'t> Ctx<'t, '_> {
             if p.start_byte() <= scope.0 && p.end_byte() >= scope.1 {
                 break;
             }
-            if is_function_like(p.kind()) && declares(p, self.src, name, &self.bindings[name]) {
+            if is_function_like(p.kind())
+                && declares(p, self.src, name, &self.bindings[name])
+            {
                 return None;
             }
             cur = p.parent();
@@ -738,7 +828,10 @@ impl<'t> Ctx<'t, '_> {
                 any_before = true;
             }
             let vt = self.text(value).trim();
-            if matches!(vt, "None" | "null" | "nil" | "NULL" | "nullptr" | "0" | "undefined") {
+            if matches!(
+                vt,
+                "None" | "null" | "nil" | "NULL" | "nullptr" | "0" | "undefined"
+            ) {
                 continue;
             }
             let v = self.value(value, depth + 1)?;
@@ -771,7 +864,10 @@ fn declares(f: Node, src: &[u8], name: &str, bindings: &[Binding]) -> bool {
             return true;
         }
         let k = n.kind();
-        if (k.contains("identifier") || k == "variable_name" || k == "name" || k == "scalar")
+        if (k.contains("identifier")
+            || k == "variable_name"
+            || k == "name"
+            || k == "scalar")
             && std::str::from_utf8(&src[n.byte_range()])
                 .is_ok_and(|t| t.trim_start_matches(['$', '@']) == plain)
             && let Some(p) = n.parent()
@@ -780,7 +876,9 @@ fn declares(f: Node, src: &[u8], name: &str, bindings: &[Binding]) -> bool {
             let binding_stmt = bindings
                 .iter()
                 .any(|b| b.start <= n.start_byte() && n.end_byte() <= b.end);
-            if (pk.contains("parameter") || pk.contains("declarator") || pk.contains("declaration"))
+            if (pk.contains("parameter")
+                || pk.contains("declarator")
+                || pk.contains("declaration"))
                 && !binding_stmt
             {
                 return true;
@@ -804,7 +902,11 @@ fn declares(f: Node, src: &[u8], name: &str, bindings: &[Binding]) -> bool {
 }
 
 /// A binding node's target region and value.
-fn binding_parts<'t>(n: Node<'t>, lang: &str, src: &[u8]) -> Option<(String, Node<'t>, bool)> {
+fn binding_parts<'t>(
+    n: Node<'t>,
+    lang: &str,
+    src: &[u8],
+) -> Option<(String, Node<'t>, bool)> {
     let k = n.kind();
     let decl_kind = matches!(
         k,
@@ -831,10 +933,10 @@ fn binding_parts<'t>(n: Node<'t>, lang: &str, src: &[u8]) -> Option<(String, Nod
             .any(|c| !c.is_named() && c.kind() == "=");
     let assign_kind = perl_assign
         || (k.contains("assignment")
-        && !k.contains("augmented")
-        && !k.contains("compound")
-        && !k.contains("operator")
-        && !k.contains("pattern"))
+            && !k.contains("augmented")
+            && !k.contains("compound")
+            && !k.contains("operator")
+            && !k.contains("pattern"))
         || (lang == "r"
             && k == "binary_operator"
             && n.child_by_field_name("operator").is_some_and(|o| {
@@ -880,10 +982,11 @@ fn binding_parts<'t>(n: Node<'t>, lang: &str, src: &[u8]) -> Option<(String, Nod
     let target = if k == "init_declarator" {
         let mut d = n.child_by_field_name("declarator")?;
         for _ in 0..8 {
-            match d
-                .child_by_field_name("declarator")
-                .or_else(|| (d.kind() == "parenthesized_declarator").then(|| d.named_child(0)).flatten())
-            {
+            match d.child_by_field_name("declarator").or_else(|| {
+                (d.kind() == "parenthesized_declarator")
+                    .then(|| d.named_child(0))
+                    .flatten()
+            }) {
                 Some(x) => d = x,
                 None => break,
             }
@@ -895,7 +998,10 @@ fn binding_parts<'t>(n: Node<'t>, lang: &str, src: &[u8]) -> Option<(String, Nod
     };
     let decl = decl_kind
         || n.parent().is_some_and(|p| {
-            matches!(p.kind(), "variable_declaration" | "local_variable_declaration")
+            matches!(
+                p.kind(),
+                "variable_declaration" | "local_variable_declaration"
+            )
         });
     Some((target, value, decl))
 }
@@ -907,7 +1013,7 @@ pub(super) fn extract(
     src: &[u8],
     uses: &[ExternalUse],
 ) -> Vec<ExternalUse> {
-    let lookups: &'static [(&'static str, i8, u8)] = LIBRARY_SYMBOL_LOOKUPS
+    let lookups: &'static [cgg_core::stdlib::SymbolLookup] = LIBRARY_SYMBOL_LOOKUPS
         .iter()
         .find(|(l, _)| *l == language)
         .map_or(&[], |(_, v)| v);
@@ -1002,7 +1108,10 @@ pub(super) fn extract(
         }
         let whole = (root.start_byte(), root.end_byte());
         let (scope, ordered) = if member {
-            (class.map_or(whole, |c| (c.start_byte(), c.end_byte())), false)
+            (
+                class.map_or(whole, |c| (c.start_byte(), c.end_byte())),
+                false,
+            )
         } else if let Some(f) = func {
             let local = decl
                 || ASSIGNMENT_DECLARES.contains(&language)
@@ -1056,7 +1165,10 @@ pub(super) fn extract(
 
 /// The library symbol a call reaches through a handle: `(symbol,
 /// library, handle as written)`.
-fn handle_call<'t>(ctx: &mut Ctx<'t, '_>, n: Node<'t>) -> Option<(String, String, String)> {
+fn handle_call<'t>(
+    ctx: &mut Ctx<'t, '_>,
+    n: Node<'t>,
+) -> Option<(String, String, String)> {
     // A lookup is itself the exit.
     if let Some(Value::Symbol { lib, sym }) = ctx.lookup_value(n, 0) {
         let alias = std::mem::take(&mut ctx.last_handle);
@@ -1122,7 +1234,11 @@ fn handle_call<'t>(ctx: &mut Ctx<'t, '_>, n: Node<'t>) -> Option<(String, String
             // A bare call through a symbol (`cosine(2.0)`, `(*fp)(x)`).
             let f = unwrap(name);
             let t = ctx.text(f).trim();
-            if t.is_empty() || !t.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '$')) {
+            if t.is_empty()
+                || !t
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            {
                 return None;
             }
             if let Some(Value::Symbol { lib, sym }) = ctx.value(f, 0) {
@@ -1156,14 +1272,26 @@ mod tests {
     #[test]
     fn targets_read_every_binding_shape() {
         assert_eq!(target_name("lib =", "python").as_deref(), Some("lib"));
-        assert_eq!(target_name("self._lib =", "python").as_deref(), Some("self._lib"));
+        assert_eq!(
+            target_name("self._lib =", "python").as_deref(),
+            Some("self._lib")
+        );
         assert_eq!(target_name("lib: CDLL =", "python").as_deref(), Some("lib"));
         assert_eq!(target_name("void *h =", "c").as_deref(), Some("h"));
         assert_eq!(target_name("dll, err :=", "go").as_deref(), Some("dll"));
-        assert_eq!(target_name("let mut lib: Library =", "rust").as_deref(), Some("lib"));
-        assert_eq!(target_name("$this->ffi =", "php").as_deref(), Some("$this.ffi"));
+        assert_eq!(
+            target_name("let mut lib: Library =", "rust").as_deref(),
+            Some("lib")
+        );
+        assert_eq!(
+            target_name("$this->ffi =", "php").as_deref(),
+            Some("$this.ffi")
+        );
         assert_eq!(target_name("my $h =", "perl").as_deref(), Some("$h"));
-        assert_eq!(target_name("const lib: any =", "typescript").as_deref(), Some("lib"));
+        assert_eq!(
+            target_name("const lib: any =", "typescript").as_deref(),
+            Some("lib")
+        );
         assert_eq!(target_name("h <-", "r").as_deref(), Some("h"));
         assert_eq!(target_name("let =", "rust"), None);
     }
