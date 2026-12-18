@@ -469,21 +469,14 @@ many known vulnerabilities each one hides from the tracer.
 
 ### Requests from a library caller (2026-12-18, against 0.19.2; minor release)
 
-- **User `[[framework]]` rules lack the built-in false-positive guards.**
-  A `cgg-deadcode.toml` rule with a generic verb, e.g.
-  `{detect = ["kafkajs"], kind = "queue", registrars = ["on"]}`, makes
-  every `.on(…)` in an importing file an entry: HTTPS responses'
-  `on("data")`, child processes' `on("close")`, `process.on("exit")`
-  (~121 entries on louislam/uptime-kuma, nearly all wrong). Built-in rules
-  are protected by `rules::foreign_routes`, `rules::foreign_receivers`,
-  `rules::HOST_EVENT_RECEIVERS` and `ImportHeads::foreign`, but those are
-  keyed by built-in rule id, so a user rule never gets them. Apply them to
-  user rules (a receiver bound to an outside import no `detect` prefix
-  relates to is not the rule's; host objects' events are not served), and
-  add an optional first-argument string filter
-  (`registrar_args`: `on("message")` yes, `on("error")` no). Do not gate on
-  the `--externals` pass: it is opt-in and runs after the graph, and must
-  never change it. Every language with registrar capture.
+- **Java user `[[framework]]` registrars capture no handler.** A user
+  rule `registrars = ["on"]` over `bus.on("message", this::onMessage)` or
+  `bus.on("message", m -> f(m))` mints nothing: `registrar::capture` does
+  not read a Java `method_reference`, and the Java plugin mints no
+  `handler_at_` callable for a lambda (the built-in Java Socket.IO entries
+  come from `bridges`). `registrar_args` and the user-rule guards (0.19.4)
+  apply once capture records the site. Changing capture changes the
+  built-in Java `socket-io` registrar path too, so A/B it.
 - **cgg-taint-trace: selectors constrained by a literal argument.**
   `^os\.getenv$@return` selects every `getenv`, so `getenv("QUERY_STRING")`
   (CGI request data, RFC 3875 §4.1) and `getenv("HOME")` cannot be told

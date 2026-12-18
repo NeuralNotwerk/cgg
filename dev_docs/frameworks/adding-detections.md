@@ -221,6 +221,21 @@ framework cgg does not know*) runs through the same engine as a
 `RuleSpec` for entry rules. Client ↔ server tables, queues, HTTP clients
 and bridges have no TOML form: they need a code change.
 
+A user rule is marked `FrameworkRule::user_authored` when `detect` is
+handed it, and gets every registrar guard that holds whatever library it
+names (`user_rule_refuses` in `cgg-resolve/src/frameworks/mod.rs`): a
+JS/TS `network`/`queue` rule takes no `rules::NODE_CORE_EMITTER_EVENTS`
+route (unless its `registrar_args` names it) and no registration through
+a receiver typed from `rules::NODE_CORE_SERVER_MODULES` (unless a `detect`
+prefix relates to it), and in a test file a registration counts only
+where the file carries the rule's evidence. `ImportHeads::foreign`,
+`rules::HOST_EVENT_RECEIVERS` and `rules::route_is_not_served` already
+apply to every rule. The by-id tables (`router_receiver_tokens`,
+`yields_in_files_importing`, `registrars_need_file_evidence`, …) describe
+one framework's collisions and stay built-in only. `registrar_args`
+(`registrar_args_admit`) filters registrations by their route string
+with `name_pattern_matches` syntax; no built-in rule sets it.
+
 ## 6. Tests
 
 Each mechanism has a test file; add yours to the matching one.

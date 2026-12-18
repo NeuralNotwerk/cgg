@@ -2294,10 +2294,25 @@ kind     = "network"          # network | queue | schedule | cli | ffi | lifecyc
 detect   = ["myfw"]           # import prefixes proving the framework is in use
 attributes = ["endpoint"]     # shape A
 # registrars = ["get", "post"]      # shape B/C/E
+# registrar_args = ["message"]      # only registrations whose first string is one of these
 # base_types = ["BaseHandler"]      # shape D
 # methods    = ["handle"]           # which methods of those types
 # node       = true                 # false = mark a root, mint no node
 ```
+
+A rule with a generic verb (`registrars = ["on"]`) is guarded the way
+built-in rules are: a registration through a receiver bound to another
+library's import, through `process`/`window`/`document`/jQuery, of a
+URL or POSIX-signal route, of an event only Node's core servers, streams
+and child processes emit (`data`, `end`, `exit`, `request`, …, JS/TS
+`network`/`queue` rules), through a receiver typed from Node's
+`http`/`https`/`net`/`tls` modules, or in a test file that does not
+import the rule's `detect` library is not the rule's. `registrar_args`
+narrows it further by the call's first string argument: exact names
+(ignoring ASCII case) or `prefix*`/`*suffix`/`prefix*suffix` patterns,
+as in `methods`; with it set, a call whose arguments hold no string
+(`on(EVENT, h)`) never matches, and an event it names is taken even from
+the Node core list.
 
 The config is discovered by searching upward from each **analyzed path**
 before the working directory, so `cgg /path/to/project` picks up that
