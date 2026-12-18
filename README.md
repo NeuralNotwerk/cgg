@@ -185,7 +185,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--lang` | (all) | Comma-separated language filter |
 | `--include-external` | off | Surface third-party calls as deduplicated leaf "exit nodes" (edges tagged `ext`) |
 | `--include-stdlib` | off | Surface standard-library calls as deduplicated leaf "exit nodes" (edges tagged `std`) |
-| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `unattributed`; bare `--externals` shows `third-party,system,native,process` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a literal program or library name); manifests are not read. See [External dependencies](#external-dependencies---externals) |
+| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `unattributed`; bare `--externals` shows `third-party,system,native,process` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a handle from a library the tree loads, a literal program or library name); a computed program or library is named `<dynamic>`; manifests are not read. See [External dependencies](#external-dependencies---externals) |
 | `--externals-format` | text | `text` (ranked, agent-readable) or `json` (`cgg.externals.v1`). Sets the sidecar extension: `.externals.txt` / `.externals.json` |
 | `--externals-report` | sidecar | Force the externals report to a specific file. Without `-o`, `text` goes to stderr and `json` needs this flag or `--no-graph` |
 | `--dynamic-dispatch` | off | Emit interface/trait declaration → implementation fan-out edges, and base-member → override edges for class inheritance (tagged `dyn`, low confidence). `--dead-code` turns it on |
@@ -589,7 +589,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 
 ## Self-analysis
 
-`cgg` run on its own source <!-- cgg:begin:self-stats -->(9174 callables, 30806 edges, 7848 cross-file, 1230ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
+`cgg` run on its own source <!-- cgg:begin:self-stats -->(9349 callables, 31535 edges, 7986 cross-file, 1180ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
 body — every edge is a real cross-crate function call, and the fan-out is
 the resolver ordering described under [How it works](#how-it-works):
 
@@ -1704,36 +1704,42 @@ tree is accounted for exactly once.
 **Attribution is evidence, not guesswork.** Each call carries what it
 rests on and a confidence: the import it is written through
 (`qualified-import`, `selective-import`, high), a resolver refusal of an
-out-of-tree import (high), an FFI declaration or a literal program /
-library name (high), a receiver followed back to the library value it
-holds (medium): a parameter, local or field declared with a library type
-(`typed-receiver`, `app: web.Application`), one constructed through an
-import (`constructed-receiver`, `hub = fancyfw.Hub()`), or one holding a
-library call's result (`call-result-receiver`: `conn = psycopg2.connect(…);
-cur = conn.cursor(); cur.execute()`). Receivers are followed through
-bindings only in Python, JS/TS, Go, Java, Groovy, C#, Kotlin, Scala,
-Swift, Dart, PHP, Ruby, Rust and Lua. Also: the head of a call chain
-(medium), a JS/TS test-harness global the file does not bind
-(`harness-global`: `cy`, `jest`, `vi`, …, medium), and a sole wildcard
-import (low). A receiver whose type cgg's own propagation inferred is
-read as the source wrote it, never as `qualified-import`. In C# a
-project's `global using`s count in every file below the file declaring
-them, a `Microsoft.*` namespace other than `Microsoft.CSharp`/
-`Microsoft.Win32` is a package (EF Core, ASP.NET Core), not the standard
-library, and a typed receiver is attributed (low) when the file's
-namespace imports come from one third-party library, whatever `System`
-namespaces sit beside them. A call through a value cgg cannot follow back
-to a library is `unattributed`. The chain stops at a reassigned name, a
-parameter with no declared type, a loop variable, a library-load handle,
-or a call on the way that stays in the tree. Methods every value has (JS
-promise and string methods, Kotlin scope functions, Rust `Option`/`Result`
-methods) are not named after the receiver's library. In C# that
-still includes fluent chains (`b.Property(…).HasMaxLength(…)`) and
-untyped lambda parameters (`Entity("x", b => b.HasKey(…))`). Dependency
-manifests are **not** read for attribution: a library appears because the
-code imports or calls it. (Since 0.19.0, Rust `Cargo.toml` dependency
-tables are read, but only to keep call resolution inside a crate's
-dependency closure.)
+out-of-tree import (high), an FFI declaration, a literal program / library
+name or a bare `fork` (`system-interface`) (high), a call through a handle
+of a library the tree loads (`loaded-library-receiver`: `dlsym`,
+`GetProcAddress`, `lib.f()`; medium, and a declared foreign function
+called through such a handle is medium too), a receiver followed back to
+the library value it holds (medium): a parameter, local or field declared
+with a library type (`typed-receiver`, `app: web.Application`), one
+constructed through an import (`constructed-receiver`, `hub =
+fancyfw.Hub()`), or one holding a library call's result
+(`call-result-receiver`: `conn = psycopg2.connect(…); cur = conn.cursor();
+cur.execute()`). Receivers are followed through bindings only in Python,
+JS/TS, Go, Java, Groovy, C#, Kotlin, Scala, Swift, Dart, PHP, Ruby, Rust
+and Lua. Also: the head of a call chain (medium), a JS/TS test-harness
+global the file does not bind (`harness-global`: `cy`, `jest`, `vi`, …,
+medium), and a sole wildcard import (low). A receiver whose type cgg's own
+propagation inferred is read as the source wrote it, never as
+`qualified-import`. In C# a project's `global using`s count in every file
+below the file declaring them, a `Microsoft.*` namespace other than
+`Microsoft.CSharp`/`Microsoft.Win32` is a package (EF Core, ASP.NET
+Core), not the standard library, and a typed receiver is attributed (low)
+when the file's namespace imports come from one third-party library,
+whatever `System` namespaces sit beside them. A call through a value cgg
+cannot follow back to a library is `unattributed`. The chain stops at a
+reassigned name, a parameter with no declared type, a loop variable, a
+library-load handle, or a call on the way that stays in the tree. A call
+through the handle itself is not left `unattributed`: it is a
+`native::<library>::<symbol>` exit (`loaded-library-receiver`, medium),
+with library `<dynamic>` (low) when the load names no literal. Methods
+every value has (JS promise and string methods, Kotlin scope functions,
+Rust `Option`/`Result` methods) are not named after the receiver's
+library. In C# that still includes fluent chains
+(`b.Property(…).HasMaxLength(…)`) and untyped lambda parameters
+(`Entity("x", b => b.HasKey(…))`). Dependency manifests are **not** read
+for attribution: a library appears because the code imports or calls it.
+(Since 0.19.0, Rust `Cargo.toml` dependency tables are read, but only to
+keep call resolution inside a crate's dependency closure.)
 
 Each library also lists the in-tree callables handed to its calls as
 values (`hub.register(on_tick)`, `handoffs`; `handed` in the text
@@ -1770,9 +1776,10 @@ cgg externals report — cgg.externals.v1
   a declared receiver type, a foreign-function declaration, or a literal
   program or library name. A call through a value whose type cgg cannot
   see is counted as `unattributed`, never guessed. Calls cgg never sees at
-  all (reflection, string-built commands, generated code, macros it does
-  not expand) are absent. Dependency manifests are not read: a library
-  appears here because the code calls or imports it.
+  all (reflection, generated code, macros it does not expand) are absent;
+  a command or library whose name is built at run time is listed under
+  `<dynamic>`. Dependency manifests are not read: a library appears here
+  because the code calls or imports it.
 
 kinds      third-party, system, native, process  (withheld: stdlib 163 · unattributed 228)
 libraries  5 third-party
@@ -2539,7 +2546,11 @@ know](#adding-a-framework-cgg-does-not-know).
   Groovy (~15%) (0.17.1 scopes F# `open` and C# `using` and types Swift
   locals; 0.19.0 follows receivers back through bindings in Ruby, C#,
   Swift, Groovy and other languages; neither change was re-measured per
-  language); Apex is
+  language; 0.19.3's `native` and `process` exits from foreign-function
+  declarations, loaded-library handles and spawn, fork and shell forms
+  are checked by the fixtures in `crates/cgg/tests/externals_ffi.rs`,
+  `externals_handles.rs` and `externals_process.rs`, not measured per
+  language on the corpus); Apex is
   not attributed at all (it has no import mechanism). A program or library
   name built at run time is `<dynamic>`, and
   dependency manifests are never read for attribution (Rust `Cargo.toml`

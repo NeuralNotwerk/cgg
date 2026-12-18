@@ -54,6 +54,8 @@ that makes it. The default graph is unchanged: all of this runs only under
   literal. C/C++ wide-string library names (`L"ntdll.dll"`) and Kotlin and
   Swift load calls now read their literal; koffi's leading calling
   convention (`lib.func('__stdcall', 'f', …)`) is not read as the symbol.
+  A Rust handle bound inside `unsafe { Library::new(…) }` (the usual
+  form since libloading 0.7) is followed too.
   On 115 corpus repos, native sites rose from 1,610 to 2,314.
 
 #### Process exits
@@ -93,9 +95,27 @@ that makes it. The default graph is unchanged: all of this runs only under
   read.
 - A Groovy `c.execute()` on a variable holding the command is not counted.
 
+### Performance
+
+Paired corpus comparison against v0.19.2 (`scripts/compare-release.py`,
+`--jobs 1`, all 500 repositories measured): total 584.3 s → 587.2 s
+(+0.5%), median per repository −0.1%, 254 faster. One repository was over
+the per-repository runway (max(10%, 1 s)), `app-ocamlorg-dream`
+(9.5 s → 12.3 s); three paired reruns put 0.19.3 faster there (base
+18.2/17.0/17.1 s, new 16.9/16.5/16.7 s with JSON output), so it was noise.
+The changed code runs only under `--externals`.
+
+### Corpus
+
+Against 0.19.2 over all 500 repositories (`scripts/compare-release.py`):
+the default graph is identical in every repository — callables 5,932,015,
+edges 13,813,890, cross-file edges 9,535,577, unresolved sites
+11,551,002, entries 960,800 on both sides, and no dead-code finding
+changed.
+
 ### Compatibility
 
-- The default graph is unchanged (checked on the touched corpus repos).
+- The default graph is unchanged (identical in all 500 corpus repositories).
   `--externals` reports change: sites that were `<toplevel>` or
   unattributed move to the declaring or calling function, `<dynamic>`
   spawns gain a program or a module, and a symbol now carries its module.

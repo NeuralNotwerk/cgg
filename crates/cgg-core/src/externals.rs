@@ -27,8 +27,8 @@ pub const EXTERNALS_DISCLAIMER: &str = "BEST EFFORT — a call is attributed to 
 from evidence cgg can see in this tree: the import or include the call is written through, a \
 declared receiver type, a foreign-function declaration, or a literal program or library name. \
 A call through a value whose type cgg cannot see is counted as `unattributed`, never guessed. \
-Calls cgg never sees at all (reflection, string-built commands, generated code, macros it does \
-not expand) are absent. Dependency manifests are not read: a library appears here because the \
+Calls cgg never sees at all (reflection, generated code, macros it does not expand) are absent; \
+a command or library whose name is built at run time is listed under `<dynamic>`. Dependency manifests are not read: a library appears here because the \
 code calls or imports it.";
 
 /// What kind of thing a call leaves the tree for.
