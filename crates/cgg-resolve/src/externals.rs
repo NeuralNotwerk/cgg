@@ -1723,8 +1723,7 @@ impl Pass {
                 let base = n.rsplit('/').next().unwrap_or(n);
                 // `exec 2>&1`, `eval echo …`, `builtin printf`: the shell
                 // itself, no program.
-                let runs = !process::runs_nothing(&u.module)
-                    && (prog == base || !SHELL_BUILTINS.contains(&prog.as_str()));
+                let runs = process::shell_wrapper_runs(base, &u.module);
                 if runs && (prog != base || !SHELL_BUILTINS.contains(&base)) {
                     let ev = if prog == DYNAMIC {
                         ExternalEvidence::None

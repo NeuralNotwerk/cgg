@@ -24,7 +24,7 @@ use cgg_core::stdlib::{
     externals_table,
 };
 use cgg_lang::externals::spawn::{
-    CONFIRMED_FORMS, FORM_LAUNCH_OBJECT, FORM_PROGRAM_ASSIGN,
+    CONFIRMED_FORMS, FORM_COMMAND, FORM_LAUNCH_OBJECT, FORM_PROGRAM_ASSIGN,
 };
 
 use super::{Attributed, Pass, unify};
@@ -81,6 +81,18 @@ fn env_assignment(w: &str) -> bool {
             && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && !k.starts_with(|c: char| c.is_ascii_digit())
     })
+}
+
+/// An assignment whose name is built at run time (`ac_env_${v}_set=x`,
+/// `resolved_$dir=y`), as `eval` writes them.
+fn loose_assignment(w: &str) -> bool {
+    env_assignment(w)
+        || w.split_once('=').is_some_and(|(k, _)| {
+            k.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && k.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '{' | '}')
+                })
+        })
 }
 
 /// The last path segment of a program word.
@@ -193,8 +205,29 @@ pub(crate) fn runs_nothing(cmd: &str) -> bool {
     };
     rest.iter().all(|w| {
         let r = w.trim_start_matches(|c: char| c.is_ascii_digit());
-        env_assignment(w) || r.starts_with(['<', '>']) || r.starts_with("&>")
+        loose_assignment(w) || r.starts_with(['<', '>']) || r.starts_with("&>")
     })
+}
+
+/// Whether a shell command written through a wrapper (`exec`, `eval`,
+/// `sudo`, `command`) runs a program: not when the words after it are only
+/// redirections and assignments, nor when what it runs is a shell builtin
+/// (`eval set --`, `builtin printf`), the wrapper's own name aside.
+pub(crate) fn shell_wrapper_runs(wrapper: &str, cmd: &str) -> bool {
+    if runs_nothing(cmd) {
+        return false;
+    }
+    let prog = program_of(cmd);
+    // `exec 3>&0` split at `&`, `as_var+=2`, `eval 'f ()` defining a
+    // function: no program word.
+    let word = prog == DYNAMIC
+        || prog.starts_with(|c: char| {
+            c.is_ascii_alphabetic() || matches!(c, '_' | '.' | '/')
+        }) && !prog.contains(['=', '(']);
+    let defines =
+        cmd.contains(&format!("{prog} ()")) || cmd.contains(&format!("{prog}()"));
+    word && !defines
+        && (prog == base(wrapper) || !SHELL_BUILTINS.contains(&prog.as_str()))
 }
 
 /// The last identifier of a callee or qualified name.
@@ -297,6 +330,12 @@ impl Pass {
         }
         let confirmed =
             CONFIRMED_FORMS.contains(&u.form.as_str()) || u.form == FORM_LAUNCH_OBJECT;
+        if u.form == FORM_COMMAND
+            && lang == "bash"
+            && !shell_wrapper_runs(written, &u.module)
+        {
+            return None;
+        }
         let is_fork = externals_table(PROCESS_FORK_APIS, lang).contains(&u.form.as_str());
         if !confirmed {
             let entry = u.form.as_str();
@@ -368,6 +407,17 @@ mod tests {
         assert!(super::runs_nothing("exec 3>&-"));
         assert!(super::runs_nothing("exec <\"$f\""));
         assert!(super::runs_nothing("eval ac_res=\\$$3"));
+        assert!(super::runs_nothing("eval ac_env_${ac_var}_set=x"));
+        assert!(super::runs_nothing("exec 5>/dev/null"));
+        assert!(!super::shell_wrapper_runs("eval", "eval set -- \"$opts\""));
+        assert!(super::shell_wrapper_runs("exec", "exec ocamldep \"$@\""));
+        assert!(!super::shell_wrapper_runs("exec", "exec 3>&0"));
+        assert!(!super::shell_wrapper_runs("eval", "eval 'as_fn_append ()"));
+        assert!(!super::shell_wrapper_runs(
+            "eval",
+            "eval \"as_var=1; as_var+=2; test x\""
+        ));
+        assert!(super::shell_wrapper_runs("eval", "eval \"$cc_set_libc\""));
         assert!(!super::runs_nothing("exec nginx -g x"));
         assert!(!super::runs_nothing("eval \"make all\""));
     }
