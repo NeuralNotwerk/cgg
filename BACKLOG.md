@@ -502,14 +502,14 @@ many known vulnerabilities each one hides from the tracer.
   assignment or parameter list should take the matching field's taint, or
   the whole value's where the field is not tracked. ~170 sites in 16
   corpus repos destructure a request's `body`/`query`/`params`.
-- **`--externals`: a library object imported from another in-tree
-  module is not followed.** `core.py: hub = fancyfw.Hub()` then
-  `handlers.py: from core import hub; hub.on(…)` leaves `hub.on`
-  unattributed, though the same shape in one file is
-  `constructed-receiver`. Flask's "Larger Applications" pattern; 3,973
-  sites in 45 Python corpus repos (`logging.getLogger`, Flask, Dash,
-  Celery, blinker, pluggy, rich). Proposed evidence `imported-receiver`;
-  every language whose modules export bindings.
+- **`--externals`: imported receivers left after 0.19.4.** Kotlin
+  `object`/companion members (the grammar reads a top-level `object` as an
+  expression, so its `val`s are no bindings, even within one file); C#,
+  Swift and Dart values (wildcard imports: not attributed in their own
+  file either); Ruby constants and PHP static properties assigned outside
+  the class body (no binding recorded); Rust `lazy_static!` and
+  `OnceCell`/`OnceLock` read through `get()`; Go `var a, _ = f()`
+  destructures.
 - **cgg-taint-trace: opt-in report of flows a sanitizer stopped**, naming
   the sanitizer, so a caller can audit sanitizer models.
 - **cgg-taint-trace: a machine-readable list of the languages it

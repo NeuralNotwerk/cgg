@@ -746,6 +746,16 @@ fn statement<'t>(
             r.decl = true;
             out.push(r);
         }
+        // A `static` (`static CLIENT: Lazy<Client> = Lazy::new(…)`): a
+        // module's value another module imports with `use`.
+        ("rust", "static_item") => {
+            let Some(name) = field("name") else { return };
+            let mut r = Raw::new(name);
+            r.value = field("value");
+            r.ty = field("type");
+            r.decl = true;
+            out.push(r);
+        }
         ("rust", "field_declaration") => {
             let owner = n
                 .parent()
@@ -991,6 +1001,23 @@ fn target_key(lang: &str, t: &str) -> Option<String> {
     };
     if let Some(m) = member {
         return ident(m).then(|| format!("this.{m}"));
+    }
+    // A module's export written as a member (CommonJS `module.exports.x
+    // = …` / `exports.x = …`, keyed `exports.x`; a Lua module table's
+    // `M.x = …`, keyed `M.x`): what another file imports as `x`.
+    if matches!(lang, "javascript" | "typescript")
+        && let Some(m) = t
+            .strip_prefix("module.exports.")
+            .or_else(|| t.strip_prefix("exports."))
+    {
+        return ident(m).then(|| format!("exports.{m}"));
+    }
+    if lang == "lua"
+        && let Some((table, m)) = t.split_once('.')
+        && ident(table)
+        && ident(m)
+    {
+        return Some(format!("{table}.{m}"));
     }
     let plain = if lang == "php" {
         t.strip_prefix('$')?
@@ -1331,6 +1358,39 @@ mod tests {
                 k("c", "http.request(…)", "", ""),
                 k("z", "", "", ""),
             ]
+        );
+    }
+
+    /// The module-level shapes another file imports: JS/TS `exports.x`,
+    /// Lua `M.x`, Rust `static`.
+    #[test]
+    fn exported_module_values() {
+        let js = parse(
+            "javascript",
+            "module.exports.client = new Hub();\nexports.other = make();\n",
+        );
+        let t: Vec<&str> = js.iter().map(|b| b.target.as_str()).collect();
+        assert!(t.contains(&"exports.client"), "{t:?}");
+        assert!(t.contains(&"exports.other"), "{t:?}");
+        let lua = parse(
+            "lua",
+            "local M = {}\nM.client = redis.connect('h')\nreturn M\n",
+        );
+        assert!(
+            lua.iter()
+                .any(|b| b.target == "M.client" && b.value == "redis.connect(…)"),
+            "{:?}",
+            keys(&lua)
+        );
+        let rs = parse(
+            "rust",
+            "pub static CLIENT: Lazy<Client> = Lazy::new(|| Client::new());\n",
+        );
+        assert!(
+            rs.iter()
+                .any(|b| b.target == "CLIENT" && b.declared == "Lazy<Client>"),
+            "{:?}",
+            keys(&rs)
         );
     }
 }

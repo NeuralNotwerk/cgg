@@ -2772,6 +2772,143 @@ fn normal_components(p: &Path) -> Vec<String> {
         .collect()
 }
 
+/// What a JS/TS module file does with a name it exports, beyond a plain
+/// top-level declaration (read by the externals pass, which follows an
+/// imported value back to the file that binds it).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum JsExportHop {
+    /// `export { local as name }`: the file's own `local`.
+    Local(String),
+    /// `export { orig as name } from 'spec'`, or `export * from 'spec'`
+    /// (`orig` = `name`): `orig` of those files.
+    From(String, Vec<FileId>),
+}
+
+/// How a JS/TS file's import binds a local name.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum JsImportOf {
+    /// `import * as m`, `const m = require(…)`: the module itself.
+    Namespace,
+    /// `import { orig as m }`: one export.
+    Named(String),
+}
+
+/// Lookups the externals pass reads ([`crate::externals`]'s imported
+/// receivers): the same tables the resolver's module scoping reads,
+/// exposed without its callable lookups.
+impl ModuleIndex<'_> {
+    /// Python: the module files a dotted path names, and how many of its
+    /// segments that module spells (see [`Self::py_split`]).
+    pub(crate) fn py_module_split(
+        &self,
+        caller: FileId,
+        segs: &[String],
+    ) -> Option<(Vec<FileId>, usize)> {
+        self.py_split(caller, segs)
+    }
+
+    /// Go: the files of the package an import path names.
+    pub(crate) fn go_package_files(&self, path: &str) -> Vec<FileId> {
+        self.go_files(path)
+    }
+
+    /// Go: the other files of `file`'s package (its directory, its
+    /// package clause); a test file's only when `file` is one too.
+    pub(crate) fn go_package_siblings(&self, file: FileId) -> Vec<FileId> {
+        let (Some(path), Some(pkg)) = (self.paths.get(&file), self.go_pkg.get(&file))
+        else {
+            return Vec::new();
+        };
+        let Some(dir) = path.parent().map(normalize) else {
+            return Vec::new();
+        };
+        let is_test = |f: &FileId| {
+            self.paths
+                .get(f)
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("_test.go"))
+        };
+        let caller_test = is_test(&file);
+        let mut out: Vec<FileId> = self
+            .go_dir_files
+            .get(&dir)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|f| *f != file && self.go_pkg.get(f) == Some(pkg))
+            .filter(|f| caller_test || !is_test(f))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Lua: the files a `require` names.
+    pub(crate) fn lua_module_files(&self, module: &str) -> Vec<FileId> {
+        self.lua_files(module)
+    }
+
+    /// JS/TS: how `file` exports `name` other than as a declaration of
+    /// its own: a local rename, a named re-export, or each `export *`.
+    pub(crate) fn js_export_hops(&self, file: FileId, name: &str) -> Vec<JsExportHop> {
+        let Some(ex) = self.js_exports.get(&file) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (exported, local) in &ex.local {
+            if exported == name && local != name {
+                out.push(JsExportHop::Local(local.clone()));
+            }
+        }
+        for (exported, orig, files) in &ex.named {
+            if exported == name {
+                out.push(JsExportHop::From(orig.clone(), files.clone()));
+            }
+        }
+        for files in &ex.star {
+            out.push(JsExportHop::From(name.to_string(), files.clone()));
+        }
+        out
+    }
+}
+
+impl FileModules {
+    /// Python: the absolute dotted path a workspace import binds `name`
+    /// to (`from core import hub` → `core.hub`).
+    pub(crate) fn py_binding(&self, name: &str) -> Option<&str> {
+        self.py.get(name).map(String::as_str)
+    }
+
+    /// Go: the workspace import path `name` binds.
+    pub(crate) fn go_binding(&self, name: &str) -> Option<&str> {
+        self.go.get(name).map(String::as_str)
+    }
+
+    /// Lua: the module a `require` bound to `name`.
+    pub(crate) fn lua_binding(&self, name: &str) -> Option<&str> {
+        self.lua.get(name).map(String::as_str)
+    }
+
+    /// JS/TS: what a workspace import binds `name` to, and the files its
+    /// specifier names when they are one exact file (a relative path, a
+    /// workspace package's own entry).
+    pub(crate) fn js_binding(&self, name: &str) -> Option<(JsImportOf, FileId)> {
+        let b = self.js.get(name)?;
+        let [(file, _)] = b.targets.files.as_slice() else {
+            return None;
+        };
+        if !b.targets.exact {
+            return None;
+        }
+        let kind = match &b.kind {
+            JsKind::Namespace => JsImportOf::Namespace,
+            JsKind::Named(orig) => JsImportOf::Named(orig.clone()),
+            JsKind::Default => return None,
+        };
+        Some((kind, *file))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
