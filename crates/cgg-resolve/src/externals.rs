@@ -31,6 +31,7 @@ use cgg_core::{FileFacts, RefRecord};
 
 use crate::heads::{FileHeads, WorkspaceVocab};
 
+mod handles;
 mod receivers;
 use receivers::Receivers;
 
@@ -1663,6 +1664,12 @@ impl Pass {
             Class::System => ExternalKind::System,
             _ => ExternalKind::ThirdParty,
         };
+        // A call through a handle on a library loaded at run time, or a
+        // lookup of one of its symbols: the library's symbol.
+        if let Some(u) = handles::site_use(ctx, c) {
+            let (lib, sym, ev) = handles::attribution(u);
+            return mk(ExternalKind::Native, lib.clone(), lib, sym, ev);
+        }
         // Shell commands: the program is the command.
         if matches!(lang, "bash" | "powershell") && qual.is_empty() {
             let n = name.as_str();
@@ -2684,10 +2691,14 @@ pub fn inventory(
             && (!rec.external_calls.is_empty() || !rec.stdlib_calls.is_empty()))
         .then(|| Receivers::build(f, rec));
         let mut bucket_bytes: HashSet<(u32, &str)> = HashSet::new();
+        let mut claimed_handles: HashSet<u32> = HashSet::new();
         for (calls, is_std) in [(&rec.stdlib_calls, true), (&rec.external_calls, false)] {
             for c in calls {
                 bucket_bytes.insert((c.site_byte, c.name.as_str()));
                 let site_ctx = ctx_at(c.site_byte);
+                if let Some(u) = handles::site_use(site_ctx, c) {
+                    claimed_handles.insert(u.site_byte);
+                }
                 let a = pass.attribute(site_ctx, c, is_std, recv.as_ref());
                 let caller = c.src.or_else(|| enclosing(file_spans, c.site_byte));
                 // In-tree callables passed to this call as values: handed
@@ -2806,6 +2817,31 @@ pub fn inventory(
                 }
             }
         }
+        // Calls through a library handle no bucket site carried (a call
+        // through a function pointer local, one the resolver bound by
+        // name): the library's symbol all the same.
+        for u in handles::unclaimed(&f.external_uses, &claimed_handles) {
+            let (lib, sym, evidence) = handles::attribution(u);
+            let a = Attributed {
+                kind: ExternalKind::Native,
+                language: lang.clone(),
+                library: lib.clone(),
+                module: lib,
+                symbol: sym,
+                evidence,
+                confidence: evidence.confidence(),
+            };
+            let caller = enclosing(file_spans, u.site_byte);
+            record(
+                a,
+                caller,
+                u.site_line,
+                u.site_byte,
+                &mut libs,
+                &mut unattributed,
+                &mut cov.0,
+            );
+        }
         // Side-channel sites the call graph does not carry.
         for u in &f.external_uses {
             let (kind, evidence) = match u.kind {
@@ -2873,7 +2909,8 @@ pub fn inventory(
                 | ExternalUseKind::ProcessSpawn
                 | ExternalUseKind::LibraryLoad
                 | ExternalUseKind::Declares
-                | ExternalUseKind::CallbackArg => continue,
+                | ExternalUseKind::CallbackArg
+                | ExternalUseKind::HandleCall => continue,
             };
             let library = if u.module.is_empty() {
                 "<dynamic>".to_string()

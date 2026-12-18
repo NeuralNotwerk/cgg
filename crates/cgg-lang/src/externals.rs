@@ -15,6 +15,8 @@ use cgg_core::externals::{ExternalUse, ExternalUseKind};
 use cgg_core::stdlib::{LIBRARY_LOAD_APIS, PROCESS_SPAWN_APIS, externals_table};
 use tree_sitter::{Node, Tree};
 
+mod library_handles;
+
 /// Whether `needle` occurs in `hay`.
 fn memmem(hay: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
@@ -497,6 +499,14 @@ pub fn extract(
                 if k == "arguments" || k == "argument_list" {
                     return first_arg_literal(*a, src);
                 }
+                // Swift and Kotlin: `call_suffix (value_arguments …)`.
+                if k == "call_suffix" {
+                    let mut c2 = a.walk();
+                    let va = a
+                        .named_children(&mut c2)
+                        .find(|x| x.kind() == "value_arguments")?;
+                    return first_arg_literal(va, src);
+                }
                 ((k.contains("string") || k.contains("word")) && !k.contains("content"))
                     .then(|| {
                         first_string(*a, src, 0).unwrap_or_else(|| literal_text(text(*a)))
@@ -519,6 +529,8 @@ pub fn extract(
         rust_foreign_blocks(tree, src, &mut out);
     }
     out.extend(scan_lines(language, src));
+    let handles = library_handles::extract(language, tree, src, &out);
+    out.extend(handles);
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }
