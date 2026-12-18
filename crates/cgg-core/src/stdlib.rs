@@ -2809,6 +2809,9 @@ pub const LIBRARY_LOAD_APIS: &[(&str, &[&str])] = &[
             "syscall.LoadLibrary",
             "syscall.LoadDLL",
             "syscall.NewLazyDLL",
+            "syscall.MustLoadDLL",
+            "windows.LoadDLL",
+            "windows.MustLoadDLL",
             "windows.LoadLibrary",
             "windows.NewLazySystemDLL",
             "windows.NewLazyDLL",
@@ -2952,6 +2955,353 @@ pub const LIBRARY_LOAD_APIS: &[(&str, &[&str])] = &[
             "[System.Runtime.InteropServices.NativeLibrary]::Load",
         ],
     ),
+];
+
+/// Library loads whose result is a handle whose members are the loaded
+/// library's own functions (`lib = ctypes.CDLL("x"); lib.f()`, a JNA
+/// interface from `Native.load`, a PHP `FFI` object, LuaJIT
+/// `ffi.load`), per language. Read only by `cgg_lang::library_handles`
+/// under `--externals`. Deno's handle holds them under `.symbols`.
+pub const LIBRARY_HANDLE_MEMBER_SYMBOLS: &[(&str, &[&str])] = &[
+    (
+        "python",
+        &[
+            "ctypes.CDLL",
+            "ctypes.cdll.LoadLibrary",
+            "ctypes.WinDLL",
+            "ctypes.windll.LoadLibrary",
+            "ctypes.OleDLL",
+            "ctypes.PyDLL",
+            "CDLL",
+            "WinDLL",
+            "cdll.LoadLibrary",
+            "windll.LoadLibrary",
+            "ffi.dlopen",
+        ],
+    ),
+    ("javascript", &["ffi.Library", "Deno.dlopen"]),
+    ("typescript", &["ffi.Library", "Deno.dlopen"]),
+    ("java", &["Native.load", "Native.loadLibrary"]),
+    ("kotlin", &["Native.load", "Native.loadLibrary"]),
+    ("scala", &["Native.load"]),
+    ("groovy", &["Native.load"]),
+    ("php", &["FFI::cdef", "FFI::load", "FFI::scope"]),
+    ("lua", &["ffi.load"]),
+];
+
+/// Members of such a handle that are the handle object's own methods,
+/// never a library function: PHP's `FFI` instance API, and every Python
+/// name starting with `_` (checked apart).
+pub const LIBRARY_HANDLE_OWN_MEMBERS: &[(&str, &[&str])] = &[
+    (
+        "php",
+        &[
+            "new",
+            "cast",
+            "type",
+            "typeof",
+            "addr",
+            "sizeof",
+            "alignof",
+            "arrayType",
+            "memcpy",
+            "memcmp",
+            "memset",
+            "string",
+            "isNull",
+            "free",
+        ],
+    ),
+    (
+        "java",
+        &["getFunction", "getGlobalVariableAddress", "dispose"],
+    ),
+];
+
+/// One symbol lookup: `(callee, handle, symbol)`, as [`LIBRARY_SYMBOL_LOOKUPS`] reads it.
+pub type SymbolLookup = (&'static str, i8, u8);
+
+/// Lookups of a library's symbol by name, per language: `(callee, handle,
+/// symbol)`. `handle` is `0` for the receiver (`lib.get(b"f")`), `n` for
+/// the n-th argument holding the handle (`dlsym(h, "f")`), or `-n` for the
+/// n-th argument naming the library itself as a literal
+/// (`package.loadlib("lib", "f")`); `symbol` is the argument holding the
+/// symbol's name (1-based). A receiver lookup counts only on a handle
+/// traced to a library load. Read only by `cgg_lang::library_handles`.
+pub const LIBRARY_SYMBOL_LOOKUPS: &[(&str, &[SymbolLookup])] = &[
+    (
+        "c",
+        &[("dlsym", 1, 2), ("dlvsym", 1, 2), ("GetProcAddress", 1, 2)],
+    ),
+    (
+        "cpp",
+        &[
+            ("dlsym", 1, 2),
+            ("dlvsym", 1, 2),
+            ("GetProcAddress", 1, 2),
+            ("QLibrary::resolve", -1, 2),
+        ],
+    ),
+    ("objc", &[("dlsym", 1, 2)]),
+    ("swift", &[("dlsym", 1, 2)]),
+    (
+        "haskell",
+        &[("dlsym", 1, 2), ("System.Posix.DynamicLinker.dlsym", 1, 2)],
+    ),
+    (
+        "julia",
+        &[("dlsym", 1, 2), ("Libdl.dlsym", 1, 2), ("dlsym_e", 1, 2)],
+    ),
+    (
+        "go",
+        &[
+            ("NewProc", 0, 1),
+            ("FindProc", 0, 1),
+            ("MustFindProc", 0, 1),
+            ("Lookup", 0, 1),
+            ("syscall.GetProcAddress", 1, 2),
+            ("windows.GetProcAddress", 1, 2),
+            ("purego.Dlsym", 1, 2),
+            ("purego.RegisterLibFunc", 2, 3),
+        ],
+    ),
+    ("rust", &[("get", 0, 1)]),
+    ("python", &[("getattr", 1, 2)]),
+    (
+        "javascript",
+        &[
+            ("func", 0, 1),
+            ("stdcall", 0, 1),
+            ("cdecl", 0, 1),
+            ("fastcall", 0, 1),
+            ("thiscall", 0, 1),
+        ],
+    ),
+    (
+        "typescript",
+        &[
+            ("func", 0, 1),
+            ("stdcall", 0, 1),
+            ("cdecl", 0, 1),
+            ("fastcall", 0, 1),
+            ("thiscall", 0, 1),
+        ],
+    ),
+    (
+        "java",
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
+    ),
+    (
+        "kotlin",
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
+    ),
+    (
+        "scala",
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
+    ),
+    (
+        "groovy",
+        &[
+            ("find", 0, 1),
+            ("getFunction", 0, 1),
+            ("Function.getFunction", -1, 2),
+        ],
+    ),
+    ("clojure", &[("Function/getFunction", -1, 2)]),
+    (
+        "csharp",
+        &[
+            ("NativeLibrary.GetExport", 1, 2),
+            ("NativeLibrary.TryGetExport", 1, 2),
+            ("GetProcAddress", 1, 2),
+        ],
+    ),
+    (
+        "fsharp",
+        &[
+            ("NativeLibrary.GetExport", 1, 2),
+            ("NativeLibrary.TryGetExport", 1, 2),
+        ],
+    ),
+    ("ruby", &[("sym", 0, 1), ("[]", 0, 1)]),
+    (
+        "perl",
+        &[
+            ("DynaLoader::dl_find_symbol", 1, 2),
+            ("dl_find_symbol", 1, 2),
+        ],
+    ),
+    ("lua", &[("package.loadlib", -1, 2)]),
+    ("r", &[("getNativeSymbolInfo", 2, 1)]),
+    ("dart", &[("lookup", 0, 1), ("lookupFunction", 0, 1)]),
+    ("zig", &[("lookup", 0, 2)]),
+];
+
+/// Methods of a looked-up symbol that call it (`proc.Call(…)` in Go, a
+/// JNA `Function`'s `invoke…`, a Ruby `Fiddle::Function#call`), per
+/// language.
+pub const LIBRARY_SYMBOL_INVOKERS: &[(&str, &[&str])] = &[
+    ("go", &["Call"]),
+    (
+        "java",
+        &[
+            "invoke",
+            "invokeInt",
+            "invokeLong",
+            "invokeVoid",
+            "invokePointer",
+            "invokeDouble",
+            "invokeFloat",
+            "invokeString",
+            "invokeObject",
+        ],
+    ),
+    (
+        "kotlin",
+        &[
+            "invoke",
+            "invokeInt",
+            "invokeLong",
+            "invokeVoid",
+            "invokePointer",
+            "invokeDouble",
+            "invokeFloat",
+            "invokeString",
+            "invokeObject",
+        ],
+    ),
+    ("ruby", &["call"]),
+];
+
+/// Calls that wrap a looked-up symbol (their first argument) in a value
+/// that calls it: C# `Marshal.GetDelegateForFunctionPointer`, Ruby
+/// `Fiddle::Function.new`. A binding of one holds the same symbol.
+pub const LIBRARY_SYMBOL_ADAPTERS: &[(&str, &[&str])] = &[
+    (
+        "csharp",
+        &[
+            "Marshal.GetDelegateForFunctionPointer",
+            "GetDelegateForFunctionPointer",
+        ],
+    ),
+    ("ruby", &["Fiddle::Function.new"]),
+];
+
+/// Calls that call a looked-up symbol handed as their first argument
+/// (Go `syscall.SyscallN(proc.Addr(), …)`, `purego.SyscallN(sym, …)`,
+/// Julia `ccall(fptr, …)`), per language: the call is that symbol's.
+pub const LIBRARY_SYMBOL_CALLERS: &[(&str, &[&str])] = &[
+    (
+        "go",
+        &[
+            "syscall.Syscall",
+            "syscall.Syscall6",
+            "syscall.Syscall9",
+            "syscall.Syscall12",
+            "syscall.Syscall15",
+            "syscall.Syscall18",
+            "syscall.SyscallN",
+            "windows.Syscall",
+            "windows.Syscall6",
+            "windows.Syscall9",
+            "windows.Syscall12",
+            "windows.Syscall15",
+            "windows.Syscall18",
+            "windows.SyscallN",
+            "purego.SyscallN",
+        ],
+    ),
+    ("julia", &["ccall", "@ccall"]),
+];
+
+/// Handles on the running process's own symbols (the executable and the
+/// libraries already loaded into it), reported as library `<self>`:
+/// LuaJIT `ffi.C`, Dart `DynamicLibrary.process()`/`executable()`, Ruby
+/// `Fiddle::Handle::DEFAULT`, Rust `Library::this()`, and the pseudo
+/// handles `RTLD_DEFAULT`/`RTLD_NEXT`, per language.
+pub const PROCESS_SYMBOL_HANDLES: &[(&str, &[&str])] = &[
+    ("lua", &["ffi.C"]),
+    (
+        "dart",
+        &["DynamicLibrary.process", "DynamicLibrary.executable"],
+    ),
+    ("ruby", &["Fiddle::Handle::DEFAULT", "Fiddle::Handle::NEXT"]),
+    ("rust", &["Library::this"]),
+    (
+        "c",
+        &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF", "NULL", "0"],
+    ),
+    (
+        "cpp",
+        &[
+            "RTLD_DEFAULT",
+            "RTLD_NEXT",
+            "RTLD_SELF",
+            "NULL",
+            "nullptr",
+            "0",
+        ],
+    ),
+    (
+        "objc",
+        &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF", "NULL", "nil"],
+    ),
+    ("swift", &["RTLD_DEFAULT", "RTLD_NEXT", "RTLD_SELF"]),
+    ("haskell", &["Default", "Next"]),
+];
+
+/// Python `ctypes` loader objects whose attributes are libraries
+/// (`ctypes.windll.user32` is `user32.dll`; `cdll.msvcrt`).
+pub const PY_CTYPES_LOADER_ATTRS: &[&str] = &["windll", "cdll", "oledll", "pydll"];
+
+/// Library-load APIs whose result is no handle on the loaded library's
+/// symbols: they return nothing (`System.loadLibrary`), a path
+/// (`find_library`), an assembly, a bundle, or fill a module object
+/// (`process.dlopen`).
+pub const LIBRARY_LOAD_NO_HANDLE: &[&str] = &[
+    "ctypes.util.find_library",
+    "cffi.FFI",
+    "process.dlopen",
+    "System.loadLibrary",
+    "System.load",
+    "Runtime.loadLibrary",
+    "System/loadLibrary",
+    "System/load",
+    "clojure.lang.RT/loadLibrary",
+    "Assembly.LoadFrom",
+    "Assembly.LoadFile",
+    "Assembly.Load",
+    "NativeLibrary.TryLoad",
+    "NSBundle.bundleWithPath",
+    "bundleWithPath",
+    "Bundle.init",
+    "ffi_lib",
+    "XSLoader::load",
+    "bootstrap",
+    "FFI::Platypus.new",
+    "package.loadlib",
+    "library.dynam",
+    "useDynLib",
+    ":erlang.load_nif",
+    "erlang:load_nif",
+    "load_nif",
+    "Dynlink.loadfile",
+    "Lean.loadDynlib",
+    "Add-Type",
+    "QLibrary::load",
+    "boost::dll::shared_library",
 ];
 
 /// OS interfaces reached as a module or package, per language: a call

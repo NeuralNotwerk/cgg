@@ -51,7 +51,16 @@ fn ffi_sites(dir: &Path) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     for l in doc["libraries"].as_array().unwrap() {
         for s in l["sites"].as_array().unwrap() {
-            if s["evidence"] == "foreign-declaration" {
+            // A call through a loaded handle reads as the handle's
+            // (`loaded-library-receiver`); the declaration names the same
+            // library and symbol.
+            // A module-level lookup through a handle (`lib.func(…)` at top
+            // level) is the handle's own top-level site, not a declaration.
+            let caller = s["caller_qualified_name"].as_str().unwrap_or("");
+            if s["evidence"] == "foreign-declaration"
+                || (s["evidence"] == "loaded-library-receiver"
+                    && !caller.starts_with("<toplevel>"))
+            {
                 out.push((
                     l["name"].as_str().unwrap().to_string(),
                     s["symbol"].as_str().unwrap().to_string(),

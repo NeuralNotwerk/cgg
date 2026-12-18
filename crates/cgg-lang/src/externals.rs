@@ -16,6 +16,7 @@ use cgg_core::stdlib::{LIBRARY_LOAD_APIS, PROCESS_SPAWN_APIS, externals_table};
 use tree_sitter::{Node, Tree};
 
 pub mod ffi;
+mod library_handles;
 
 /// Whether `needle` occurs in `hay`.
 fn memmem(hay: &[u8], needle: &[u8]) -> bool {
@@ -97,6 +98,11 @@ const SHELL_LITERALS: &[&str] = &[
 /// Strip quotes and string prefixes, and stop at an interpolation.
 fn literal_text(raw: &str) -> String {
     let s = raw.trim();
+    // C/C++ `L"…"` and `u8"…"`: the prefix only before a quote.
+    let s = ["u8\"", "L\""]
+        .iter()
+        .find(|p| s.starts_with(**p))
+        .map_or(s, |p| &s[p.len() - 1..]);
     let s = s.trim_start_matches(['r', 'b', 'f', 'u', 'R', 'B', 'F', 'U', '@', '$', '#']);
     let s = s.trim_start_matches(['"', '\'', '`', '[', '(']);
     let s = s.trim_end_matches(['"', '\'', '`', ']', ')', '#']);
@@ -524,6 +530,8 @@ pub fn extract(
     out.extend(scan_lines(language, src));
     out.extend(ffi::foreign_decls(language, src));
     ffi::settle_loads(&mut out);
+    let handles = library_handles::extract(language, tree, src, &out);
+    out.extend(handles);
     out.sort_by_key(|u| (u.site_byte, u.kind as u8));
     out
 }
@@ -2581,5 +2589,7 @@ mod tests {
         assert_eq!(literal_text("r\"libz.so\""), "libz.so");
         assert_eq!(literal_text("`ls ${dir}`"), "ls");
         assert_eq!(literal_text("@\"user32.dll\""), "user32.dll");
+        assert_eq!(literal_text("L\"ntdll.dll\""), "ntdll.dll");
+        assert_eq!(literal_text("Lua"), "Lua");
     }
 }

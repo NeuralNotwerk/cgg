@@ -244,6 +244,14 @@ pub enum ExternalEvidence {
     /// `high`: the value is the one assignment the scope makes, read
     /// without control flow.
     CallResultReceiver,
+    /// The receiver is a handle on a library loaded at run time from a
+    /// literal name (`lib = ctypes.CDLL("libfoo.so")`, then
+    /// `lib.foo_init()`), or a symbol looked up by a literal name in one
+    /// (`dlsym(h, "f")`, `GetProcAddress(h, "f")`, `lib.get(b"f")`) and
+    /// the function pointer that lookup returned: the call is that
+    /// library's symbol. Never `high`: the handle is the one binding its
+    /// scope makes, read without control flow.
+    LoadedLibraryReceiver,
     /// The first segment of a receiver expression, bound by an import.
     ChainHead,
     /// A C-family name carrying the prefix of the one included
@@ -278,6 +286,7 @@ impl ExternalEvidence {
             ExternalEvidence::TypedReceiver
             | ExternalEvidence::ConstructedReceiver
             | ExternalEvidence::CallResultReceiver
+            | ExternalEvidence::LoadedLibraryReceiver
             | ExternalEvidence::ChainHead
             | ExternalEvidence::NamePrefix
             | ExternalEvidence::UndefinedInstance
@@ -299,6 +308,7 @@ impl ExternalEvidence {
             ExternalEvidence::TypedReceiver => "typed-receiver",
             ExternalEvidence::ConstructedReceiver => "constructed-receiver",
             ExternalEvidence::CallResultReceiver => "call-result-receiver",
+            ExternalEvidence::LoadedLibraryReceiver => "loaded-library-receiver",
             ExternalEvidence::ChainHead => "chain-head",
             ExternalEvidence::NamePrefix => "name-prefix",
             ExternalEvidence::UndefinedInstance => "undefined-instance",
@@ -343,6 +353,15 @@ pub enum ExternalUseKind {
     /// attribution: a call that leaves the tree hands the callable to that
     /// library ([`Library::handoffs`]).
     CallbackArg,
+    /// A call into a library loaded at run time, through its handle
+    /// (`lib.f()` after `lib = ctypes.CDLL("x")`), a lookup of a symbol
+    /// by a literal name (`dlsym(h, "f")`), or the function pointer such
+    /// a lookup returned. `module` is the library as written (empty when
+    /// the load's argument is not a literal, `<self>` for the running
+    /// process's own symbols), `symbol` the library's function, `alias`
+    /// the handle as written, `form` the callee as written (`lib.f`,
+    /// `dlsym`). Recorded by `cgg_lang::library_handles`.
+    HandleCall,
 }
 
 /// A use of something outside the tree that the call graph does not
@@ -572,5 +591,13 @@ mod tests {
             "call-result-receiver"
         );
         assert_eq!(ExternalEvidence::SoleWildcard.confidence(), Confidence::Low);
+        assert_eq!(
+            ExternalEvidence::LoadedLibraryReceiver.confidence(),
+            Confidence::Medium
+        );
+        assert_eq!(
+            ExternalEvidence::LoadedLibraryReceiver.slug(),
+            "loaded-library-receiver"
+        );
     }
 }

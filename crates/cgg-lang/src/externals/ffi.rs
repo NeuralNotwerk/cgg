@@ -584,7 +584,19 @@ fn js(o: &mut Out) {
                 let Some((a, b)) = balanced(text, open) else {
                     continue;
                 };
-                let args = split_top(&text[a..b]);
+                let mut args = split_top(&text[a..b]);
+                // `lib.func("__stdcall", "f", ret, [args])`: a leading
+                // calling convention is not the symbol.
+                if args.len() > 1
+                    && args.first().and_then(|x| str_lit(x)).is_some_and(|c| {
+                        matches!(
+                            c.trim(),
+                            "__cdecl" | "__stdcall" | "__fastcall" | "__thiscall"
+                        )
+                    })
+                {
+                    args.remove(0);
+                }
                 let Some(first) = args.first().and_then(|x| str_lit(x)) else {
                     continue;
                 };
@@ -1692,6 +1704,14 @@ mod tests {
             decls("zig", src),
             vec![t("c", "fstat$INODE64", "fstat$INODE64", "extern")]
         );
+    }
+
+    #[test]
+    fn koffi_calling_convention_is_not_the_symbol() {
+        let src = "const lib = koffi.load('user32.dll');\nconst M = lib.func('__stdcall', 'MessageBoxA', 'int', ['void *']);\n";
+        let got = foreign_decls("javascript", src.as_bytes());
+        assert!(got.iter().any(|u| u.symbol == "MessageBoxA"), "{got:?}");
+        assert!(!got.iter().any(|u| u.symbol.contains("stdcall")), "{got:?}");
     }
 
     #[test]
