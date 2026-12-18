@@ -146,8 +146,30 @@ says what changed under *Compatibility*.
 
 ### Performance
 
-Paired corpus comparison against v0.19.0: measured by `scripts/release.sh`
-before tagging (filled in below).
+Paired corpus comparison against v0.19.0 (`scripts/compare-release.py`,
+`--jobs 1`, all 500 repositories measured): total 696.5 s → 723.6 s
+(+3.9%), median per repository +3.0%, 142 faster.
+
+The first measurement put seven repositories over the per-repository
+runway (max(10%, 1 s)). Two had causes that bought nothing and are fixed
+before the tag, with identical graphs:
+
+- `ql-codeql` (+61%): an entry on an abstract declaration made the
+  framework pass compute the whole run's override fan-out to read a few
+  declarations' overrides. It now walks only definitions named like those
+  declarations (`inheritance_fanout_named`).
+- `app-coolify-livewire` (+26%): the open-chain test of a `self`/`this`
+  call scanned every local and definition of the file per call site. The
+  names are indexed once per file, and member-scope answers are memoized.
+
+`app-storm-starter` (+1 s) is the new bare-call member scope judging the
+same-named candidates of a 2.2 MB generated Thrift file; the graph grew
+there (+955 edges, −408 unresolved). `groovy-gradle`, `app-calcom-nextjs`,
+`app-ksql-kafkastreams` and `app-bamboobsc-struts` were within the runway
+when re-measured paired. On the final binary, the three repositories
+over the runway in the corpus run re-measured paired (three runs each,
+median) at `app-ocamlorg-dream` +4.8%, `ql-codeql` +6.7%
+and `zig-zig` +3.7%, all within the runway.
 
 The handler-factory pass no longer re-parses minified files and reads the
 rest in parallel: over the corpus at `--jobs 1` it goes from 13.6 s to
