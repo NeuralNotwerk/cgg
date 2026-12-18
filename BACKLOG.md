@@ -450,6 +450,15 @@ many known vulnerabilities each one hides from the tracer.
   callback or socketserver handlers activate a huge component. Helper
   methods outside a set's method patterns can also carry the receiver's
   taint through unknown `self` calls.
+- **cgg-taint-trace: a bodiless TS method declaration becomes a second
+  unit over its enclosing function's body.** An interface method declared
+  inside a function (js-loopback's `GeocoderService.geocode` in a mocha
+  `describe` callback) has no definition of its own, so the JS/TS span
+  match settles it on the enclosing function, which is then analysed
+  twice under two names. Since 0.19.4 the enclosing function owns the
+  span for parents (`span_owners`), so the output no longer depends on
+  hash order, but the duplicate unit stays; a callable whose graph span
+  lies strictly inside a non-matching definition should get no body.
 - **cgg binds a dict's `params.get` to an in-tree `get` method**, which
   the tracer then follows.
 - **cgg-taint-trace: `response_targets` and `site_claimed` match a shared

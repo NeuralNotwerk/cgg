@@ -1041,12 +1041,9 @@ pub(crate) fn analyze(
             );
         }
     }
-    let by_span: HashMap<(FileId, usize, usize), CallableId> = functions
-        .values()
-        .map(|function: &Function| {
-            ((function.file, function.start, function.end), function.id)
-        })
-        .collect();
+    let by_span = span_owners(graph, &functions, |function| {
+        (function.file, function.start, function.end)
+    });
     for (file, defs) in &defs_by_file {
         if files[file].language.is_javascript_family()
             && defs
@@ -1502,6 +1499,36 @@ fn edge_role(via: &Via) -> EdgeRole {
 /// Each caller's edges, for both the reachability relation (`active_units`,
 /// bottom-up order) and evaluation. Every edge is kept: dropping a hand-off
 /// would also drop its callee's analysis component.
+/// The callable each definition span stands for, keyed by `key`. Several
+/// graph callables can settle on one definition (a bodiless declaration and
+/// the function enclosing it, or a declaration wrapper and the function it
+/// holds): the one whose own graph span fits the definition best wins, then
+/// the first in graph order. Never whichever a hash map yields last, which
+/// varied run to run and decided which units the slicing pass joined.
+fn span_owners<K: std::hash::Hash + Eq>(
+    graph: &Graph,
+    functions: &HashMap<CallableId, Function>,
+    key: impl Fn(&Function) -> K,
+) -> HashMap<K, CallableId> {
+    let mut owners: HashMap<K, (usize, CallableId)> = HashMap::new();
+    for callable in graph.callables.values() {
+        let Some(function) = functions.get(&callable.id) else {
+            continue;
+        };
+        let misfit = function.start.abs_diff(callable.start_byte as usize)
+            + function.end.abs_diff(callable.end_byte as usize);
+        owners
+            .entry(key(function))
+            .and_modify(|best| {
+                if misfit < best.0 {
+                    *best = (misfit, function.id);
+                }
+            })
+            .or_insert((misfit, function.id));
+    }
+    owners.into_iter().map(|(key, (_, id))| (key, id)).collect()
+}
+
 fn edge_index(graph: &Graph) -> HashMap<CallableId, Vec<EdgeEntry>> {
     let mut by_caller: HashMap<CallableId, Vec<EdgeEntry>> = HashMap::new();
     for edge in &graph.edges {
