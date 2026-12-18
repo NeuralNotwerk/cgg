@@ -390,14 +390,6 @@ unchanged.
     (a Dart construction resolves to nothing cross-file), so neither is
     listed.
 
-- **A process-spawn call loses its library (`<dynamic>`).** JS
-  `const exec = require('child_process').exec; exec(cmd)` reports library
-  `<dynamic>`, symbol `exec`, kind `process`; Python `import os` …
-  `os.system(cmd)` reports `<dynamic>`, symbol `os.system`. Both should
-  name the module (`child_process` / `exec`, `os` / `system`), since a
-  caller needs to tell a shell-running API from `spawn`. Public repro:
-  appsecco/dvna `core/appHandler.js` (binding on line 3, call near
-  line 39). Check every `PROCESS_SPAWN_APIS` language. (2026-12-18)
 - **A receiver bound to an operator result on a library value is not
   followed.** Python `target_dir = Path.cwd() / names["name"]` then
   `target_dir.mkdir()` leaves `mkdir` unattributed, though pathlib's `/`
@@ -417,34 +409,16 @@ unchanged.
   a context manager `with … as conn`, a pool's `getconn()`, a session
   attribute): collect concrete sites before changing anything.
   (2026-12-18)
-- **A foreign-function declaration's native exit hangs off the file, not
-  the declaration.** C#: `[DllImport("user32.dll")] static extern int
-  MessageBox(…)` called from `W.Show` gives `W.Show → W.MessageBox` (in
-  tree) and `<toplevel>::b.cs → <native>::user32.dll::MessageBox`, so the
-  graph never shows that `W.Show` reaches `user32.dll`. The exit belongs
-  on the declaration (`W.MessageBox → <native>::user32.dll::MessageBox`);
-  the report's `callers` line should name it too. Cover every
-  foreign-declaration form: C# `DllImport`/`LibraryImport`, Rust
-  `#[link]` `extern` blocks, Java/Kotlin/Scala JNI `native` methods
-  (library from a `System.loadLibrary` literal in the class), Go cgo
-  `C.f`, Python `cffi` `ffi.cdef`, JS/TS `ffi-napi`/`koffi`/`Deno.dlopen`
-  symbol tables, Swift/Dart `@_silgen_name`/`DynamicLibrary` lookups, Zig
-  and Fortran `extern`/`bind(C)`, and an N/A reason for the rest.
-  Repro: /storage/cgg/target/scratch/extdemo (2026-12-18).
-- **Calls through a loaded-library handle are unattributed.**
-  `lib = ctypes.CDLL("libfoo.so"); lib.foo_init()` labels the load
-  (`<native>::libfoo.so::ctypes.CDLL`) but `foo_init` is withheld as
-  `unattributed`: `receivers.rs` stops at a library load on purpose. A
-  handle bound to a literal load is the library it loaded, so the call is
-  `<native>::libfoo.so::foo_init` (`medium`, evidence
-  `loaded-library-receiver`). The same in every `LIBRARY_LOAD_APIS`
-  language: C/C++ `dlopen` + `dlsym(h, "f")` and Windows
-  `LoadLibrary` + `GetProcAddress(h, "f")` (the literal symbol), Rust
-  `libloading` `lib.get(b"f")`, Go `syscall.LoadLibrary`/`NewLazyDLL`
-  `.NewProc("f")`, Node `process.dlopen`/`ffi`, `Deno.dlopen` symbols,
-  Python `ctypes`/`cffi` handles and `windll.user32.f` attribute chains.
-  A handle whose library name is not a literal stays unattributed.
-  (2026-12-18)
+- **Native and process exit gaps left after 0.19.3.** A Haskell or OCaml
+  foreign declaration used from another file, and a Kotlin JVM `external`
+  in a file with no `loadLibrary` call, keep the placeholder library;
+  OCaml `Dl.dlsym` and a JNA `INSTANCE` used from another file are not
+  read; a Groovy `c.execute()` on a variable holding the command is not
+  counted; bash `eval` of a quoted multi-word assignment stays
+  `<dynamic>`; Julia `run(pipeline(…))` adds an extra `<dynamic>` `run`;
+  an HCL `local-exec` hangs off its provisioner block. Duplicate bucket
+  sites (a Nix curried call 3×, Perl `system`/`exec`/`fork` 2×) predate
+  0.19.3. (2026-12-18)
 
 ### Entry rules and taint-trace gaps (2026-12-16, against 0.18.1)
 
