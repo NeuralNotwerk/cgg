@@ -4166,8 +4166,16 @@ impl<'e, 'a> Frame<'e, 'a> {
                 if *param != index {
                     continue;
                 }
-                let step =
-                    self.step(line, format!("modeled source parameter {}", spec.name));
+                let shown = match spec.pattern {
+                    Some((start, end)) => self.e.files[&function.file]
+                        .source
+                        .get(start..end)
+                        .and_then(|text| std::str::from_utf8(text).ok())
+                        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .unwrap_or_else(|| format!("#{index}")),
+                    None => spec.name.clone(),
+                };
+                let step = self.step(line, format!("modeled source parameter {shown}"));
                 for (rule, partner) in &self.e.rules.sources[usize::from(*source)].uses {
                     slot.taint.insert(
                         Label::Real {
@@ -4223,6 +4231,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         self.seed_defaults(function, &vec![false; function.specs.len()]);
+        self.bind_param_patterns(function.file, &function.specs, line);
     }
 
     fn seed_defaults(&mut self, function: &'a Function, supplied: &[bool]) {
@@ -4861,6 +4870,23 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn bind(&mut self, target: Node<'a>, value: Value, line: u32) {
+        if self.file.language != AnalysisLanguage::Python {
+            match target.kind() {
+                "object_pattern" => {
+                    self.bind_object_pattern(target, value, None, line);
+                    return;
+                }
+                "assignment_pattern" => {
+                    self.bind_with_default(target, value, None, line);
+                    return;
+                }
+                "shorthand_property_identifier_pattern" => {
+                    self.bind_key(self.text(target), value, line, true);
+                    return;
+                }
+                _ => {}
+            }
+        }
         match self.lower(target) {
             FlowKind::Name => {
                 let name = self.text(target);
@@ -4991,8 +5017,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
             FlowKind::Tuple | FlowKind::List => {
-                let parts = children(target);
-                for (position, part) in parts.into_iter().enumerate() {
+                for (position, part) in self.pattern_elements(target) {
                     if self.lower(part) == FlowKind::Spread {
                         let element = self.element(&value);
                         if let Some(inner) = first_named(part) {
@@ -5010,6 +5035,220 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A JavaScript/TypeScript object destructuring pattern: each property
+    /// binds the value read at its field, as `x.a` reads it (`key` is the
+    /// right-hand side's access path, when it has one, so a global source
+    /// named by the field's path applies). A computed key reads the whole
+    /// value; `...rest` holds the fields no named property took.
+    fn bind_object_pattern(
+        &mut self,
+        pattern: Node<'a>,
+        value: Value,
+        key: Option<String>,
+        line: u32,
+    ) {
+        let mut named: Vec<String> = Vec::new();
+        for part in children(pattern) {
+            match part.kind() {
+                "shorthand_property_identifier_pattern" => {
+                    let name = self.text(part);
+                    let field = format!(".{name}");
+                    let item = self.pattern_field(&value, key.as_deref(), &field, line);
+                    self.bind_pattern_name(part, item, line);
+                    named.push(field);
+                }
+                "object_assignment_pattern" => {
+                    let Some(left) = part.child_by_field_name("left") else {
+                        continue;
+                    };
+                    if left.kind() == "shorthand_property_identifier_pattern" {
+                        let field = format!(".{}", self.text(left));
+                        let item =
+                            self.pattern_field(&value, key.as_deref(), &field, line);
+                        let item = self.with_default(part, item);
+                        self.bind_pattern_name(left, item, line);
+                        named.push(field);
+                    } else {
+                        let item = self.with_default(part, value.clone());
+                        self.bind_pattern_target(left, item, key.clone(), line);
+                    }
+                }
+                "pair_pattern" => {
+                    let (Some(key_node), Some(target)) = (
+                        part.child_by_field_name("key"),
+                        part.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    let field = match key_node.kind() {
+                        "property_identifier" | "identifier" => {
+                            Some(format!(".{}", self.text(key_node)))
+                        }
+                        _ => literal_index(key_node, &self.file.source),
+                    };
+                    match field {
+                        Some(field) => {
+                            let item =
+                                self.pattern_field(&value, key.as_deref(), &field, line);
+                            let path = key.as_ref().map(|key| format!("{key}{field}"));
+                            self.bind_pattern_target(target, item, path, line);
+                            named.push(field);
+                        }
+                        None => {
+                            // A computed key (`[k]: v`) may name any field;
+                            // evaluate it for its own effects.
+                            if let Some(computed) = first_named(key_node) {
+                                self.eval(computed);
+                            }
+                            let item = Value::from_taint(value.all());
+                            self.bind_pattern_target(target, item, None, line);
+                        }
+                    }
+                }
+                "rest_pattern" => {
+                    let Some(inner) = first_named(part) else {
+                        continue;
+                    };
+                    let mut rest = value.clone();
+                    rest.fields.retain(|(field, _)| {
+                        !named.iter().any(|taken| {
+                            field == taken
+                                || field
+                                    .strip_prefix(taken.as_str())
+                                    .is_some_and(|tail| tail.starts_with(['.', '[']))
+                        })
+                    });
+                    self.bind_pattern_target(inner, rest, None, line);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The elements of a tuple or list target with their positions. A
+    /// JavaScript array pattern may skip positions (`[, , t]`): each comma
+    /// ends one, so the holes count.
+    fn pattern_elements(&self, target: Node<'a>) -> Vec<(usize, Node<'a>)> {
+        if target.kind() != "array_pattern" {
+            return children(target).into_iter().enumerate().collect();
+        }
+        let mut out = Vec::new();
+        let mut position = 0;
+        let mut cursor = target.walk();
+        for child in target.children(&mut cursor) {
+            if child.kind() == "," {
+                position += 1;
+            } else if child.is_named() && child.kind() != "comment" {
+                out.push((position, child));
+            }
+        }
+        out
+    }
+
+    /// A destructured field: the value `x.field` reads.
+    fn pattern_field(
+        &mut self,
+        value: &Value,
+        key: Option<&str>,
+        field: &str,
+        line: u32,
+    ) -> Value {
+        let mut item = self.project_value(value, field);
+        if let Some(key) = key {
+            self.add_global_sources(&mut item, &format!("{key}{field}"), line);
+        }
+        item
+    }
+
+    /// One target inside a destructuring pattern: a nested pattern keeps
+    /// following the access path; a plain name binds.
+    fn bind_pattern_target(
+        &mut self,
+        target: Node<'a>,
+        value: Value,
+        key: Option<String>,
+        line: u32,
+    ) {
+        match target.kind() {
+            "object_pattern" => self.bind_object_pattern(target, value, key, line),
+            "assignment_pattern" => self.bind_with_default(target, value, key, line),
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                self.bind_pattern_name(target, value, line)
+            }
+            _ => self.bind(target, value, line),
+        }
+    }
+
+    /// A name a destructuring pattern declares. Its value is the field it
+    /// reads; a name otherwise known (an imported or module function the
+    /// field holds, `const { helper } = require("./lib")`) keeps that
+    /// callable, since a projected field carries none.
+    fn bind_pattern_name(&mut self, target: Node<'a>, mut value: Value, line: u32) {
+        let name = self.text(target);
+        if value.callables.is_empty() && value.types.is_empty() {
+            let known = self.name_value(name);
+            for callee in known.callables {
+                value.add_callable(callee);
+            }
+            for kind in known.types {
+                value.add_type(kind);
+            }
+        }
+        self.bind_key(name, value, line, true);
+    }
+
+    /// `target = default` inside a pattern: the default applies when the
+    /// value is `undefined`, so the binding may hold either.
+    fn bind_with_default(
+        &mut self,
+        pattern: Node<'a>,
+        value: Value,
+        key: Option<String>,
+        line: u32,
+    ) {
+        let Some(left) = pattern.child_by_field_name("left") else {
+            return;
+        };
+        let value = self.with_default(pattern, value);
+        self.bind_pattern_target(left, value, key, line);
+    }
+
+    fn with_default(&mut self, pattern: Node<'a>, mut value: Value) -> Value {
+        if let Some(default) = pattern.child_by_field_name("right") {
+            let fallback = self.eval(default);
+            value.join(&fallback);
+        }
+        value
+    }
+
+    /// Binds the names of the destructuring parameters in `specs` from the
+    /// values their synthetic names hold (arguments and defaults bound).
+    fn bind_param_patterns(&mut self, file: FileId, specs: &[ParamSpec], line: u32) {
+        for spec in specs {
+            let Some((start, end)) = spec.pattern else {
+                continue;
+            };
+            let Some(node) = self.node_at(file, start, end) else {
+                continue;
+            };
+            let node = if matches!(node.kind(), "object_pattern" | "array_pattern") {
+                node
+            } else {
+                // `node_at` widens to the outermost node of the same span.
+                let mut cursor = node.walk();
+                let found = node
+                    .named_children(&mut cursor)
+                    .find(|child| child.start_byte() == start && child.end_byte() == end);
+                match found {
+                    Some(found) => found,
+                    None => continue,
+                }
+            };
+            let value = self.lookup(&spec.name).unwrap_or_default();
+            self.bind_pattern_target(node, value, None, line);
         }
     }
 
@@ -5345,7 +5584,16 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         if let Some(left) = self.assignment_left(node) {
-            self.bind(left, value.clone(), line);
+            if left.kind() == "object_pattern"
+                && self.file.language != AnalysisLanguage::Python
+            {
+                // The fields are read off the right-hand side's access
+                // path, as `x.a` would read them.
+                let key = self.key_of(self.unparenthesized(right));
+                self.bind_object_pattern(left, value.clone(), key, line);
+            } else {
+                self.bind(left, value.clone(), line);
+            }
             if self.lower(left) == FlowKind::Name && self.lower(right) == FlowKind::Name {
                 self.alias(self.text(left), self.text(right));
             }
@@ -8499,7 +8747,16 @@ impl<'e, 'a> Frame<'e, 'a> {
                 };
                 let specs = node
                     .child_by_field_name("parameters")
-                    .map(|parameters| param_specs(parameters, &self.e.files[file].source))
+                    .map(|parameters| {
+                        let source = &self.e.files[file].source;
+                        match self.e.files[file].language {
+                            AnalysisLanguage::Python => param_specs(parameters, source),
+                            AnalysisLanguage::JavaScript
+                            | AnalysisLanguage::TypeScript => {
+                                javascript::param_specs(parameters, source)
+                            }
+                        }
+                    })
                     .unwrap_or_default();
                 let mut bound = bind_args(
                     &specs,
@@ -8885,6 +9142,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         if let Some(function) = function {
             child.seed_defaults(function, &supplied);
         }
+        child.bind_param_patterns(file, specs, line);
         child.written.clear();
         child.assigned.clear();
         child.run_body(node);

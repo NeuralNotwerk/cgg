@@ -185,11 +185,16 @@ Python, JavaScript and TypeScript are supported, but the JavaScript-family
 frontend is a bounded set. It follows local and bare calls, named parameters,
 named functions, arrow returns, `if`/`else` and early returns, named object
 fields, nested template substitutions, TypeScript annotations and `as`
-assertions. Anything else is disclosed, never assumed absent. Per file, one
+assertions, and destructuring: each name an object or array pattern binds
+(shorthand, renamed, nested, defaulted, `...rest`, array holes) in a
+declaration, an assignment, a parameter list or a `for … of` head reads the
+field `x.a` would read (a field the value does not track reads the whole
+value's taint, a clean tracked sibling stays clean, a default joins in, and
+a computed key reads the whole value). Anything else is disclosed, never assumed absent. Per file, one
 runtime node outside that set marks the report `complete: false` with a lossy
 `unsupported_construct` truncation row while supported paths in the same file
 keep flowing. Disclosed today: classes, `this`, `super`, `new`, imports and
-cross-module calls, destructuring and spread, computed members, `switch`,
+cross-module calls, spread, computed members, `switch`,
 loops, `try`, `async`/`await`, generators, JSX/TSX, interface dispatch,
 accessors, decorators and class fields. Type-only syntax (annotations, `as`,
 aliases) is deliberately ignored and is not a loss.

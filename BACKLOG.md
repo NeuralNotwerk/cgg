@@ -494,14 +494,6 @@ many known vulnerabilities each one hides from the tracer.
   keyword argument N when it is a string literal, no match otherwise.
   Repro: two Python functions, `open(os.getenv("QUERY_STRING"))` and
   `open(os.getenv("HOME"))`; only the first is a flow. Python and JS/TS.
-- **cgg-taint-trace: JS/TS object destructuring drops taint** (0.19.3).
-  `const { host } = req.body`, a `{ body }` parameter pattern, and
-  destructuring of a tainted call result, local or `process.env` lose
-  taint, while array destructuring keeps it. Each binding of an object
-  pattern (shorthand, renamed, nested, defaults, rest) in a declaration,
-  assignment or parameter list should take the matching field's taint, or
-  the whole value's where the field is not tracked. ~170 sites in 16
-  corpus repos destructure a request's `body`/`query`/`params`.
 - **`--externals`: a library object imported from another in-tree
   module is not followed.** `core.py: hub = fancyfw.Hub()` then
   `handlers.py: from core import hub; hub.on(…)` leaves `hub.on`

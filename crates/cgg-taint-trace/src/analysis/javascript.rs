@@ -147,11 +147,6 @@ pub(super) fn support(kind: &str) -> Support {
         | "named_imports"
         | "namespace_import"
         | "import_specifier"
-        | "object_pattern"
-        | "array_pattern"
-        | "object_assignment_pattern"
-        | "pair_pattern"
-        | "rest_pattern"
         | "spread_element"
         | "subscript_expression"
         | "switch_statement"
@@ -200,6 +195,12 @@ pub(super) fn support(kind: &str) -> Support {
         | "identifier"
         | "shorthand_property_identifier"
         | "shorthand_property_identifier_pattern"
+        | "object_pattern"
+        | "array_pattern"
+        | "object_assignment_pattern"
+        | "assignment_pattern"
+        | "pair_pattern"
+        | "rest_pattern"
         | "property_identifier"
         | "private_property_identifier"
         | "member_expression"
@@ -308,6 +309,7 @@ pub(super) fn collect_functions(
                         kind: ParamKind::Normal,
                         default: None,
                         annotation: class.map(str::to_string),
+                        pattern: None,
                     },
                 );
             }
@@ -381,6 +383,7 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
         kind: ParamKind::Normal,
         default: None,
         annotation: None,
+        pattern: None,
     };
     match node.kind() {
         "identifier" | "shorthand_property_identifier_pattern" => {
@@ -406,15 +409,36 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
                 .map(|value| (value.start_byte(), value.end_byte()));
             Some(parameter)
         }
-        "rest_pattern" => Some(ParamSpec {
-            name: text(node.named_child(0)?)?,
-            kind: ParamKind::VarArgs,
-            default: None,
-            annotation: node.child_by_field_name("type").and_then(text),
-        }),
-        "object_pattern" | "array_pattern" => Some(normal(text(node)?)),
+        "rest_pattern" => {
+            let inner = node.named_child(0)?;
+            let mut parameter = match inner.kind() {
+                "object_pattern" | "array_pattern" => pattern_param(inner),
+                _ => normal(text(inner)?),
+            };
+            parameter.kind = ParamKind::VarArgs;
+            parameter.annotation = node.child_by_field_name("type").and_then(text);
+            Some(parameter)
+        }
+        "object_pattern" | "array_pattern" => Some(pattern_param(node)),
         _ => None,
     }
+}
+
+/// A destructuring parameter: named by its position in the source, never
+/// by its text, which may hold `.`/`[` and would read as an access path.
+fn pattern_param(node: Node<'_>) -> ParamSpec {
+    ParamSpec {
+        name: pattern_param_name(node.start_byte()),
+        kind: ParamKind::Normal,
+        default: None,
+        annotation: None,
+        pattern: Some((node.start_byte(), node.end_byte())),
+    }
+}
+
+/// The synthetic name of a destructuring parameter starting at `start`.
+fn pattern_param_name(start: usize) -> String {
+    format!("\u{2}pattern@{start}")
 }
 
 #[cfg(test)]
