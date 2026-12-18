@@ -3648,6 +3648,48 @@ pub const SHELL_BUILTINS: &[&str] = &[
     "coproc",
 ];
 
+/// Markers of a foreign-function declaration, per language: a file
+/// spelling none of its language's markers is not read for them
+/// (`cgg_lang::externals::ffi`). Each form is parsed there; the marker
+/// only admits the file.
+pub const FOREIGN_DECL_MARKERS: &[(&str, &[&str])] = &[
+    ("csharp", &["DllImport", "LibraryImport"]),
+    ("fsharp", &["DllImport"]),
+    ("powershell", &["DllImport", "LibraryImport"]),
+    ("java", &["Native.load"]),
+    ("kotlin", &["Native.load"]),
+    ("scala", &["Native.load"]),
+    ("groovy", &["Native.load"]),
+    ("go", &["//go:linkname"]),
+    ("python", &[".cdef("]),
+    ("javascript", &["koffi.load(", "ffi.Library(", "dlopen("]),
+    ("typescript", &["koffi.load(", "ffi.Library(", "dlopen("]),
+    ("dart", &["@Native", "@FfiNative", "DynamicLibrary."]),
+    ("swift", &["@_silgen_name(", "@_extern("]),
+    ("julia", &["ccall"]),
+    ("haskell", &["foreign import"]),
+    ("ocaml", &["external "]),
+    ("lean", &["@[extern"]),
+    ("zig", &["extern "]),
+    (
+        "fortran",
+        &["bind(c", "bind(C", "BIND(C", "Bind(C", "BIND(c"],
+    ),
+    ("erlang", &["load_nif"]),
+    ("elixir", &["load_nif", "use Rustler"]),
+    ("ruby", &["attach_function"]),
+    ("php", &["FFI::cdef("]),
+    ("perl", &["->attach("]),
+    ("lua", &["ffi.C", "ffi.cdef"]),
+    (
+        "r",
+        &[".Call(", ".C(", ".External(", ".External2(", ".Fortran("],
+    ),
+    ("c", &["__declspec(dllimport)"]),
+    ("cpp", &["__declspec(dllimport)"]),
+    ("objc", &["__declspec(dllimport)"]),
+];
+
 /// The per-language entries of one of the tables above.
 pub fn externals_table(
     table: &'static [(&'static str, &'static [&'static str])],
