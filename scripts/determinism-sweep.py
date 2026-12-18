@@ -37,6 +37,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import corpus_guard
+
 ROOT = Path(__file__).resolve().parent.parent
 CGG = Path(os.environ.get("CGG_BIN", ROOT / "target/release/cgg"))
 CORPUS = Path(os.environ.get("CGG_BENCH_DIR", "/storage/cgg-test_repos"))
@@ -259,12 +261,22 @@ def main() -> None:
     ap.add_argument("--quick", action="store_true", help="default config only")
     ap.add_argument("--json", default="")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument(
+        "--repo-names", default="", help="comma list of corpus dir names to sweep"
+    )
+    corpus_guard.add_flag(ap)
     args = ap.parse_args()
+    corpus_guard.require(
+        args, bool(args.repo_names), "determinism-sweep.py", "--repo-names a,b,c"
+    )
 
     if not CGG.exists():
         sys.exit(f"{CGG} not found - cargo build --release -p cgg")
 
     repos = sorted(d for d in CORPUS.iterdir() if d.is_dir())
+    if args.repo_names:
+        want = set(args.repo_names.split(","))
+        repos = [d for d in repos if d.name in want]
     corpus_total = len(repos)
     # Three repos are excluded deliberately. Each takes tens of seconds
     # per invocation, and the sweep runs `configs x formats x runs` of

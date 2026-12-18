@@ -35,6 +35,8 @@ import sys
 import time
 from pathlib import Path
 
+import corpus_guard
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -51,7 +53,11 @@ def main() -> int:
     ap.add_argument("--bin", default=str(ROOT / "target/release/cgg"))
     ap.add_argument("--repos", default="", help="comma list of corpus dir names")
     ap.add_argument("--out", default="")
+    corpus_guard.add_flag(ap)
     args = ap.parse_args()
+    corpus_guard.require(
+        args, bool(args.repos), "externals-coverage.py", "--repos a,b,c"
+    )
 
     bench = Path(os.environ.get("CGG_BENCH_DIR", "/storage/cgg-test_repos"))
     per_repo = int(os.environ.get("CGG_REPO_TIMEOUT", "60"))

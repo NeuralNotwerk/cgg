@@ -52,6 +52,8 @@ import sys
 import threading
 import time
 
+import corpus_guard
+
 BENCH = os.environ.get("CGG_BENCH_DIR", "/storage/cgg-test_repos")
 EXTRA = [p for p in os.environ.get("CGG_AB_EXTRA", "").split(":") if p]
 TIMEOUT = int(os.environ.get("CGG_REPO_TIMEOUT", "60"))
@@ -305,7 +307,9 @@ def main():
     ap.add_argument("--repos", default="")
     ap.add_argument("--parallel", type=int, default=6)
     ap.add_argument("--no-dead", action="store_true")
+    corpus_guard.add_flag(ap)
     a = ap.parse_args()
+    corpus_guard.require(a, bool(a.repos), "graph-ab.py", "--repos a,b,c")
     dead = not a.no_dead
     repos = repo_paths([r for r in a.repos.split(",") if r])
     for side in ("old", "new"):

@@ -50,6 +50,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import corpus_guard
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BENCH_SH = REPO_ROOT / "scripts/benchmark.sh"
 RULES_RS = REPO_ROOT / "crates/cgg-core/src/frameworks/rules.rs"
@@ -261,9 +263,11 @@ def main() -> None:
         action="store_true",
         help="clone any app missing from the corpus first",
     )
-    ap.add_argument("--app", help="only run this app")
+    ap.add_argument("--app", help="only run these apps (comma list)")
     ap.add_argument("--json", help="write the metrics table as JSON here")
+    corpus_guard.add_flag(ap)
     args = ap.parse_args()
+    corpus_guard.require(args, bool(args.app), "framework-coverage.py", "--app a,b,c")
 
     if not CGG.exists():
         fail(f"{CGG} not found — run `cargo build --release -p cgg`")
@@ -273,9 +277,11 @@ def main() -> None:
     if args.clone:
         clone_missing(apps)
     if args.app:
-        apps = [a for a in apps if a["name"] == args.app]
-        if not apps:
-            fail(f"no app named {args.app} in the manifest")
+        want = set(args.app.split(","))
+        apps = [a for a in apps if a["name"] in want]
+        missing = want - {a["name"] for a in apps}
+        if missing:
+            fail(f"no app named {', '.join(sorted(missing))} in the manifest")
 
     header = (
         f"{'Application':<26} │ {'nodes':>7} │ {'edges':>7} │ "

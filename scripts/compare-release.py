@@ -42,6 +42,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import corpus_guard
+
 CORPUS = Path(os.environ.get("CGG_BENCH_DIR", "/storage/cgg-test_repos"))
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "scripts/benchmark.sh"
@@ -167,7 +169,10 @@ def main() -> None:
         default=8,
         help="repos measured concurrently (1 for published numbers)",
     )
+    ap.add_argument("--repos", default="", help="comma list of corpus dir names")
+    corpus_guard.add_flag(ap)
     args = ap.parse_args()
+    corpus_guard.require(args, bool(args.repos), "compare-release.py", "--repos a,b,c")
 
     old, new = Path(args.old_bin), Path(args.new_bin)
     for b in (old, new):
@@ -178,6 +183,9 @@ def main() -> None:
 
     tags = ctags_langs()
     repos = sorted(d for d in CORPUS.iterdir() if d.is_dir())
+    if args.repos:
+        want = set(args.repos.split(","))
+        repos = [d for d in repos if d.name in want]
     if args.limit:
         repos = repos[: args.limit]
 

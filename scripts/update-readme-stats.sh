@@ -25,6 +25,18 @@
 #     (scripts/docs-check.py)
 set -euo pipefail
 
+# Full-corpus scans are release-only (scripts/corpus-guard.sh).
+# shellcheck source=corpus-guard.sh
+. "$(dirname "$0")/corpus-guard.sh"
+FULL_SCAN=0
+_args=()
+for _a in "$@"; do
+    if [ "$_a" = "$CORPUS_GUARD_FLAG" ]; then FULL_SCAN=1; else _args+=("$_a"); fi
+done
+set -- "${_args[@]+"${_args[@]}"}"
+# It rewrites the README benchmark table from every row: always a full scan.
+corpus_guard "$0" "it has no subset mode" 0 "$FULL_SCAN"
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CGG="${ROOT}/target/release/cgg"
 README="${ROOT}/README.md"

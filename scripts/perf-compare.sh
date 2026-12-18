@@ -29,6 +29,9 @@
 #     RUNS          samples per repo, median taken (default 7)
 #
 #   CGG_BENCH_DIR   corpus location (default /storage/cgg-test_repos)
+#   CGG_PERF_REPOS  comma list of corpus repos to measure. Without it the
+#                   whole corpus is measured, which needs
+#                   --full-corpus-release-scan (release only).
 #
 # Caveats it prints, because they change how the numbers read:
 #   - A loaded machine invalidates the comparison. Load is reported.
@@ -39,6 +42,16 @@
 #     rather than presenting the delta as pure overhead.
 
 set -uo pipefail
+
+# Full-corpus scans are release-only (scripts/corpus-guard.sh).
+# shellcheck source=corpus-guard.sh
+. "$(dirname "$0")/corpus-guard.sh"
+FULL_SCAN=0
+_args=()
+for _a in "$@"; do
+    if [ "$_a" = "$CORPUS_GUARD_FLAG" ]; then FULL_SCAN=1; else _args+=("$_a"); fi
+done
+set -- "${_args[@]+"${_args[@]}"}"
 
 REPOS_DIR="${CGG_BENCH_DIR:-/storage/cgg-test_repos}"
 
@@ -69,6 +82,12 @@ WORKTREE="$(mktemp -d -t cgg-perf-baseline-XXXXXX)"
 # is an anecdote with digits in it. CGG_REPO_TIMEOUT and
 # CGG_TOTAL_BUDGET keep the full sweep bounded; override REPOS only for
 # a deliberate one-off.
+if [ -n "${CGG_PERF_REPOS:-}" ]; then
+  IFS=, read -r -a REPOS <<< "$CGG_PERF_REPOS"
+fi
+REPOS_SELECTED=0
+[ -n "${REPOS+x}" ] && REPOS_SELECTED=1
+corpus_guard "$0" "CGG_PERF_REPOS=a,b,c" "$REPOS_SELECTED" "$FULL_SCAN"
 if [ -z "${REPOS+x}" ]; then
   mapfile -t REPOS < <(cd "$REPOS_DIR" 2>/dev/null && ls -d */ 2>/dev/null | sed 's#/$##' | sort)
 fi

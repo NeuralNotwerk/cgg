@@ -39,6 +39,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import corpus_guard
+
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "scripts/benchmark.sh"
 RULES = ROOT / "crates/cgg-core/src/frameworks/rules.rs"
@@ -181,7 +183,10 @@ def main() -> None:
         "WILL be emptied and their rules moved to APPS_UNVERIFIED. "
         "Only pass this if you have read the failure list and accept it.",
     )
+    corpus_guard.add_flag(ap)
     args = ap.parse_args()
+    # Rewrites the manifest from every app's measurement: always a full scan.
+    corpus_guard.require(args, False, "sync-app-manifest.py", "it has no subset mode")
 
     if not CGG.exists():
         sys.exit(f"{CGG} not found - run `cargo build --release -p cgg` first")

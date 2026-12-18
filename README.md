@@ -2378,9 +2378,10 @@ jq '.[] | select(.event=="file_analyzed") | .unresolved_calls[]?' out.mmd.audit.
 One repository per language plugin. `./scripts/benchmark.sh` clones the
 corpus and prints its own (wider) terminal table; the markdown table
 below is regenerated from the same corpus by
-`./scripts/update-readme-stats.sh`. **`Time` is single-shot wall clock on
-one machine** — it is a scale cue, not a benchmark result, and it moves
-with whatever else that machine is doing.
+`./scripts/update-readme-stats.sh --full-corpus-release-scan` (a full
+scan of every row, which the scripts allow only at release). **`Time`
+is single-shot wall clock on one machine** — it is a scale cue, not a
+benchmark result, and it moves with whatever else that machine is doing.
 Callables, edges and cross-file measured with cgg 0.17.1 on 2026-12-09;
 `Time` measured with cgg 0.17.0 on 2026-12-08, default `--jobs` (the
 0.17.1 run shared the machine with other jobs, so its times were not

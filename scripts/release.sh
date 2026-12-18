@@ -301,7 +301,7 @@ if [ "$QUICK" != 1 ]; then
     # Framework coverage is cheap enough to always run and is the gate
     # most likely to have silently rotted.
     if gate "framework-coverage" python3 scripts/framework-coverage.py \
-        --json "$OUT/coverage.json"; then
+        --full-corpus-release-scan --json "$OUT/coverage.json"; then
         {
             echo "## Framework coverage"
             echo '```text'
@@ -340,7 +340,8 @@ if [ "$SKIP_PERF" != 1 ] && [ -n "$BASELINE" ]; then
     if [ -x "$BASE_BIN" ]; then
         step "2b. corpus comparison (this is the slow part)"
         if python3 scripts/compare-release.py "$BASE_BIN" "$ROOT/target/release/cgg" \
-             --jobs 1 --out "$OUT/compare.json" > "$OUT/compare.log" 2>&1; then
+             --jobs 1 --full-corpus-release-scan --out "$OUT/compare.json" \
+             > "$OUT/compare.log" 2>&1; then
             ok "corpus comparison"
             {
                 echo "## Latency and graph output vs $BASELINE"

@@ -51,23 +51,27 @@ python3 scripts/docs-check.py
 cd crates/cgg-node && npx --yes --package=@napi-rs/cli@3.8.5 -- napi build --platform --release
 cd crates/cgg-node && node --test tests/*.test.js
 
-# Full-corpus graph + dead-code A/B between two binaries (diffs edges,
-# confidence and dead findings). Results are cached in target/ab-cache by
+# Graph + dead-code A/B between two binaries over the named repos (diffs
+# edges, confidence and dead findings). Every corpus script below refuses
+# to scan the whole corpus without --full-corpus-release-scan, which only
+# scripts/release.sh passes (see "Full-corpus scans are release-only"). Results are cached in target/ab-cache by
 # binary sha256 + repo git state, so a binary is never rerun on an
 # unchanged repo; GRAPH_AB_NO_CACHE=1 bypasses it. Timing is never cached:
 # compare-release.py always runs both binaries, paired.
-python3 scripts/graph-ab.py OLD_BIN NEW_BIN OUTDIR [--repos a,b]
+python3 scripts/graph-ab.py OLD_BIN NEW_BIN OUTDIR --repos a,b
 
 # What one opt-in flag costs: the same binary with and without it, paired,
-# per language (REPOS rows) and over the full corpus. Bounded like every
-# corpus script; not a release gate (the flag is off by default).
-python3 scripts/flag-cost.py --flags="--externals=all" [--runs 5]
+# per language (REPOS rows) and over the corpus. Bounded like every corpus
+# script; not a release gate (the flag is off by default).
+python3 scripts/flag-cost.py --flags="--externals=all" --repos a,b [--runs 5]
 
-# Per-language --externals attribution coverage over the full corpus
-python3 scripts/externals-coverage.py
+# Per-language --externals attribution coverage over the named repos
+python3 scripts/externals-coverage.py --repos a,b
 
-# Reproduce the README benchmark table (clones repos into $CGG_BENCH_DIR, default /storage/cgg-test_repos)
-./scripts/benchmark.sh
+# Reproduce the README benchmark table (clones repos into $CGG_BENCH_DIR,
+# default /storage/cgg-test_repos): one language, or every row at release
+./scripts/benchmark.sh --lang LANG
+./scripts/benchmark.sh --full-corpus-release-scan
 
 # Every gate this repo has, in order, before tagging a release.
 # Never commits, tags or pushes — it prints the commands and stops.
@@ -168,6 +172,23 @@ Both apply to `scripts/benchmark.sh`, `scripts/perf-compare.sh`,
 a hundred repos is not a timeout) and `scripts/graph-ab.py` read only
 `CGG_REPO_TIMEOUT`. `scripts/compare-release.py`, the release A/B, reads
 both with defaults of 300 and 3600.
+
+### Full-corpus scans are release-only
+
+The whole corpus is scanned once per release, by `scripts/release.sh`.
+Every script that can iterate it (`benchmark.sh`, `perf-compare.sh`,
+`update-readme-stats.sh`, `compare-release.py`, `graph-ab.py`,
+`externals-coverage.py`, `flag-cost.py`, `framework-coverage.py`,
+`determinism-sweep.py`, `sync-app-manifest.py`) exits with status 2 and
+says why when a run would cover the whole corpus without
+`--full-corpus-release-scan` (`scripts/corpus_guard.py`,
+`scripts/corpus-guard.sh`). Anything else names its repos one by one:
+`--repos a,b` (`--app a,b` for framework-coverage, `--repo-names a,b` for
+determinism-sweep, `CGG_PERF_REPOS=a,b` for perf-compare, `--lang LANG`
+for benchmark). When testing a cgg change, scan every corpus repo whose
+source reaches the changed code path (its languages, or the APIs and
+forms it changed) and nothing beyond them. `windows-parity.sh` runs a
+fixed set of repos chosen to cover every language, not the corpus.
 
 A repo that trips the cap is **named in the output and excluded**, never
 silently averaged in or waited on. The corpus is ~500 repos and almost

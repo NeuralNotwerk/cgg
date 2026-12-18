@@ -14,6 +14,16 @@
 # `scripts/update-readme-stats.sh` to regenerate the README table.
 set -uo pipefail
 
+# Full-corpus scans are release-only (scripts/corpus-guard.sh).
+# shellcheck source=corpus-guard.sh
+. "$(dirname "$0")/corpus-guard.sh"
+FULL_SCAN=0
+_args=()
+for _a in "$@"; do
+    if [ "$_a" = "$CORPUS_GUARD_FLAG" ]; then FULL_SCAN=1; else _args+=("$_a"); fi
+done
+set -- "${_args[@]+"${_args[@]}"}"
+
 REPOS_DIR="${CGG_BENCH_DIR:-/storage/cgg-test_repos}"
 
 # --- Time budget -------------------------------------------------------
@@ -864,14 +874,26 @@ report_timeouts() {
 trap report_timeouts EXIT
 
 # Main
+LANG_SELECTED=0
+[ "${1:-}" = --lang ] && [ -n "${2:-}" ] && LANG_SELECTED=1
+[ "${1:-}" = --update ] && [ -n "${2:-}" ] && LANG_SELECTED=1
+case "${1:-}" in
+    --help) ;;
+    --apps)
+        [ "$FULL_SCAN" = 1 ] || corpus_guard "$0" "framework-coverage.py --app a,b,c" 0 0
+        exec "$(dirname "$0")/framework-coverage.py" --clone "$CORPUS_GUARD_FLAG" ;;
+    *) corpus_guard "$0" "--lang LANG" "$LANG_SELECTED" "$FULL_SCAN" ;;
+esac
 case "${1:-}" in
     --update) clone_repos --update; run_benchmark "${2:-}" ;;
     --lang)   run_benchmark "${2:-}" ;;
-    --apps)   exec "$(dirname "$0")/framework-coverage.py" --clone ;;
     --help)
-        echo "Usage: $0 [--update] [--lang LANG] [--apps]"
-        echo "  --apps   framework coverage over the APPS corpus"
-        echo "           (delegates to scripts/framework-coverage.py)"
+        echo "Usage: $0 [--update [LANG]] [--lang LANG] [--apps] [$CORPUS_GUARD_FLAG]"
+        echo "  --lang LANG  only the benchmark rows of one language"
+        echo "  --apps       framework coverage over the APPS corpus"
+        echo "               (delegates to scripts/framework-coverage.py)"
+        echo "  $CORPUS_GUARD_FLAG"
+        echo "               required for any run over every row (release only)"
         exit 0 ;;
     *)        clone_repos; run_benchmark ;;
 esac

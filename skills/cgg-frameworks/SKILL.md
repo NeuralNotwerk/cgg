@@ -467,7 +467,7 @@ Only on approval. Do not push to any remote the user has not named.
    behind it, so skipping this blocks the commit. A rule that genuinely
    has no real-world application goes in `APPS_UNVERIFIED` instead, and
    the declaration is the point. Then check it actually fires with
-   `scripts/framework-coverage.py`.
+   `scripts/framework-coverage.py --app <app>`.
 4. Add an integration test in `crates/cgg/tests/frameworks.rs` asserting
    the entry node appears with the right kind and the handler is not
    reported.

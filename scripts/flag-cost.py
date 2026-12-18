@@ -44,6 +44,8 @@ import threading
 import time
 from pathlib import Path
 
+import corpus_guard
+
 ROOT = Path(__file__).resolve().parent.parent
 TIME = "/usr/bin/time" if Path("/usr/bin/time").exists() else None
 
@@ -186,7 +188,9 @@ def main() -> int:
     ap.add_argument("--corpus", choices=["repos", "full", "both"], default="both")
     ap.add_argument("--bin", default=str(ROOT / "target/release/cgg"))
     ap.add_argument("--repos", default="")
+    corpus_guard.add_flag(ap)
     args = ap.parse_args()
+    corpus_guard.require(args, bool(args.repos), "flag-cost.py", "--repos a,b,c")
 
     binary = Path(args.bin)
     flags = shlex.split(args.flags)
