@@ -107,8 +107,16 @@ const CASES: &[Case] = &[
                 "src/main.rs",
                 "use libloading::{Library, Symbol};\nfn main() {\n    unsafe {\n        let lib = Library::new(\"libfoo.so\").unwrap();\n        let f: Symbol<unsafe extern \"C\" fn() -> u32> = lib.get(b\"foo_init\\0\").unwrap();\n        f();\n        let g = lib.get::<fn()>(b\"bar\").unwrap();\n    }\n}\n",
             ),
+            (
+                "src/wrapped.rs",
+                "use libloading::{Library, Symbol};\npub fn wrapped() {\n    let lib = unsafe { Library::new(\"libbaz.so\").unwrap() };\n    let g: Symbol<fn()> = unsafe { lib.get(b\"baz_init\").unwrap() };\n}\n",
+            ),
         ],
-        expect: &[("libfoo.so", "foo_init"), ("libfoo.so", "bar")],
+        expect: &[
+            ("libfoo.so", "foo_init"),
+            ("libfoo.so", "bar"),
+            ("libbaz.so", "baz_init"),
+        ],
     },
     Case {
         lang: "javascript",
