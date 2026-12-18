@@ -495,6 +495,16 @@ fn unwrap(mut n: Node) -> Node {
             n = l;
             continue;
         }
+        // Rust `unsafe { Library::new(…) }`: the block's value is its one
+        // expression.
+        if k == "block"
+            && n.named_child_count() == 1
+            && n.parent().is_some_and(|p| p.kind() == "unsafe_block")
+        {
+            let Some(inner) = n.named_child(0) else { break };
+            n = inner;
+            continue;
+        }
         if is_wrapper(k) || k == "pointer_expression" && n.child_count() == 2 {
             let mut c = n.walk();
             let Some(inner) = n
