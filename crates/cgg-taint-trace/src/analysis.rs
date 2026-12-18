@@ -902,6 +902,7 @@ struct DynamicEdgeStats {
 /// `literal:REGEX` selects string literals (sources) or string-building
 /// expressions whose literal text matches (sinks). The command-line selectors
 /// form the rule `default`; `rules` adds every rule of a JSON rules file.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze(
     graph: &Graph,
     root: &Path,
