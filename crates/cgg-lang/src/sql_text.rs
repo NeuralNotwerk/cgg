@@ -697,7 +697,10 @@ pub fn collect(
         if last.is_empty() {
             continue;
         }
-        if !apis.iter().any(|a| a.calls.iter().any(|c| c.callee == last)) {
+        if !apis
+            .iter()
+            .any(|a| a.calls.iter().any(|c| c.callee == last))
+        {
             continue;
         }
         let tagged =
