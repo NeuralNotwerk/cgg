@@ -288,9 +288,16 @@ pass.
 
 Running the second pass only when the first gave something up rests on a
 claim checked over the 120 Python, JavaScript and TypeScript corpus repos
-before 0.20.0: forced on every run whose first pass needed no second (the
-hidden `--force-certain-pass`, for tests), the certain pass added no
-finding.
+before 0.20.0: forced on the 30 runs whose first pass needed no second
+(the hidden `--force-certain-pass`, for tests), the certain pass added no
+finding. On the other 90 it added 640 findings in 22 repos (189 at sink
+sites the first pass never reported, in 12 repos; the rest new source
+sites for sinks it did), and every finding of a `--skip-uncertain all
+--no-name-fanout` run was in the default report. The source site is part
+of a finding's identity, as it is inside one pass, but which source site
+a pass reports for a sink depends on the order the engine meets them: a
+`--skip-uncertain all` run reported 9 findings (2 repos) whose sink the
+default report holds under another source site.
 
 `--list-languages` prints the languages cgg-taint-trace traces, one per
 line, or a JSON array with `-t json` (`cgg_taint_trace::SUPPORTED_LANGUAGES`
