@@ -75,14 +75,33 @@ pub fn apis_for(
     imports: &[ImportRecord],
     src: &[u8],
 ) -> Vec<&'static SqlTextApi> {
-    sql_text_apis(language)
-        .filter(|a| {
-            a.detect
-                .iter()
-                .any(|p| imports.iter().any(|i| import_matches(&i.path, p)))
-                || a.markers.iter().any(|m| contains(src, m.as_bytes()))
-        })
-        .collect()
+    let mut rows = sql_text_apis(language).peekable();
+    if rows.peek().is_none() {
+        return Vec::new();
+    }
+    // The file's text, read only when an import did not decide a row.
+    let text = std::cell::OnceCell::new();
+    let text = || *text.get_or_init(|| std::str::from_utf8(src).unwrap_or(""));
+    let js = matches!(language, "javascript" | "typescript");
+    let requires = std::cell::OnceCell::new();
+    let requires = || *requires.get_or_init(|| js && text().contains("require("));
+    rows.filter(|a| {
+        a.detect
+            .iter()
+            .any(|p| imports.iter().any(|i| import_matches(&i.path, p)))
+            || a.markers.iter().any(|m| text().contains(m))
+            || requires() && a.detect.iter().any(|p| required_and_called(text(), p))
+    })
+    .collect()
+}
+
+/// `require('p')(…)` / `require("p/x")(…)`: a factory called on the
+/// spot, which the import table does not record (`pg-promise`).
+fn required_and_called(text: &str, prefix: &str) -> bool {
+    ['\'', '"'].iter().any(|q| {
+        text.contains(&format!("require({q}{prefix}{q})("))
+            || text.contains(&format!("require({q}{prefix}/"))
+    })
 }
 
 /// An import path naming the library: `pg`, `pg/lib`, `node:sqlite`,
@@ -90,10 +109,6 @@ pub fn apis_for(
 fn import_matches(path: &str, prefix: &str) -> bool {
     let p = path.trim().trim_matches(['"', '\'', '`']);
     import_has_prefix(p, prefix)
-}
-
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 
 fn text<'s>(n: Node, src: &'s [u8]) -> &'s str {
