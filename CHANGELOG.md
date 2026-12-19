@@ -8,6 +8,74 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.19.5] - 2026-12-19
+
+Requests from a library caller: a taint trace now says how sure cgg was
+of each graph edge it followed, and a SQLAlchemy query chain stays
+SQLAlchemy's under `--externals`. Both are opt-in or report-only; the
+default graph does not change.
+
+### Added
+
+- **cgg-taint-trace: a `graph` hop carries the edge's grade.** A step
+  through a cgg edge said `binding: "graph"` whether cgg was certain of
+  the edge or bound it by name alone. It now also carries the edge's
+  `confidence` and, below `high`, `uncertain` (`name-only`, `candidates`,
+  `guessed-type`, `overloads`, … as `-t json` writes it on the edge). A
+  hop through `db.query(…).first(x)` that reached an in-tree `first` by
+  name now reads `confidence: "medium", uncertain: "name-only"`.
+- **cgg-taint-trace `--skip-uncertain CAUSES`** (comma-separated causes,
+  or `all`): follow no graph edge cgg marks with them, to measure what
+  such edges contribute; `stats.skipped_uncertain_edges` counts the edges
+  left out. An unknown cause is an error. Python `skip_uncertain=`, Node
+  `skipUncertain`; `cgg_taint_trace::UNCERTAINTY_CAUSES` lists the names.
+
+### Fixed
+
+- **`--externals`: a SQLAlchemy session's `query(…)` kept its library only
+  for that call.** `query` is a payload name (`request.query`), so the
+  value it returned was read as data and the chain after it went
+  unattributed: `q = db.query(User); q = q.filter(c); q.all()` named only
+  `Session.query`, on a typed parameter or a constructed session alike.
+  `RECEIVER_LIBRARY_OBJECT_METHODS` lists library methods that return the
+  library's own object despite such a name; SQLAlchemy's `query` is its
+  one row (Python only: the table is per library). Any other library's
+  `query(…)` is still read as data.
+
+### Performance
+
+Release comparison against v0.19.4: filled in at release.
+
+On the changed paths, before release:
+
+- cgg-taint-trace over 119 Python, JavaScript and TypeScript repos, paired
+  against 0.19.4: 1,161.6 s → 1,110.7 s.
+- `--externals=all` over the 24 corpus repos importing SQLAlchemy, paired,
+  `--jobs 1`: 275.1 s → 255.4 s.
+
+### Corpus
+
+Release comparison against v0.19.4: filled in at release.
+
+On the changed paths, before release:
+
+- cgg-taint-trace, 119 repos: every report identical to 0.19.4's once the
+  new `confidence` and `uncertain` fields are removed (32,021 findings).
+  Of 573,781 `graph` hops in them, 381,257 are `high`, 102,435
+  `name-only`, 74,977 `candidates`, 14,630 `guessed-type`, 94 `overloads`
+  and 388 `low` with no cause. With `--skip-uncertain all` (1,689,058
+  edges left out) 6,403 findings remain: most findings cross at least one
+  edge cgg was not sure of.
+- `--externals=all`, 24 SQLAlchemy repos: 1,286 more sites attributed in
+  4 repos (`app-superset-fab`, `app-loom-agentcore`,
+  `app-fastapi-dispatch`, `app-wazuh-autopilot-strands`), all
+  `Session.query(…)` chains; no attributed site lost.
+
+### Compatibility
+
+- Default graph unchanged. Taint reports gain two optional step fields
+  and one optional stat; their findings do not change.
+
 ## [0.19.4] - 2026-12-19
 
 Requests from a library caller, and the issues of the same kind found
