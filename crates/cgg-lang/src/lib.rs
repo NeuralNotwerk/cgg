@@ -48,6 +48,7 @@ pub mod salesforce;
 pub mod serverless_plugins;
 pub mod shared_state;
 pub mod spring;
+pub mod sql_text;
 pub mod ssm;
 pub mod trpc;
 

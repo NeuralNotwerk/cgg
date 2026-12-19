@@ -942,6 +942,101 @@ fn built_from_parameter(toks: &[Tok<'_>], def: &Def, var: &str) -> bool {
     tainted.contains(&var)
 }
 
+/// What one piece of SQL text handed to a database API says
+/// (`cgg_lang::sql_text`): the statement verbs in order, and the
+/// procedures and functions it calls.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextReading {
+    /// Each statement's first keyword, uppercase, in order, deduplicated.
+    pub verbs: Vec<String>,
+    /// Procedures and user functions called (`CALL p`, `EXEC s.p`,
+    /// `SELECT f(x)`), as `(schema, name)`; builtins and system
+    /// procedures left out.
+    pub calls: Vec<(Option<String>, String)>,
+}
+
+/// Words a host string's SQL puts before `(` that call nothing, beyond the
+/// procedural reader's own list (`ON CONFLICT (id)`, `USING INDEX (…)`).
+const HOST_NOT_CALLEES: &[&str] = &[
+    "CONFLICT", "NOTHING", "EXCLUDED", "COLLATE", "RETURNING", "CAST", "COALESCE",
+    "COUNT", "DISTINCT", "NOW", "LOWER", "UPPER", "MAX", "MIN", "SUM", "AVG",
+];
+
+/// Read SQL text handed to a database API with the same token grammar the
+/// SQL plugin parses files with. A JDBC/ODBC escape (`{call p(?)}`,
+/// `{? = call f(?)}`) is read as the `CALL` inside it.
+pub fn read_text(text: &str) -> TextReading {
+    use std::cell::RefCell;
+    thread_local! {
+        static PARSER: RefCell<Option<tree_sitter::Parser>> = const { RefCell::new(None) };
+    }
+    let trimmed = text.trim_start();
+    let owned;
+    let text = if let Some(rest) = trimmed.strip_prefix('{') {
+        let rest = rest.trim_start();
+        let rest = match rest.strip_prefix('?') {
+            Some(r) => r.trim_start().strip_prefix('=').unwrap_or(r),
+            None => rest,
+        };
+        owned = rest.replace('}', " ");
+        owned.as_str()
+    } else {
+        text
+    };
+    let tree = PARSER.with(|p| {
+        let mut p = p.borrow_mut();
+        let parser = p.get_or_insert_with(|| {
+            let mut parser = tree_sitter::Parser::new();
+            let _ = parser.set_language(&SQL_LANGUAGE.into());
+            parser
+        });
+        parser.parse(text, None)
+    });
+    let Some(tree) = tree else {
+        return TextReading::default();
+    };
+    let toks = tokens(&tree, text.as_bytes());
+    let mut out = TextReading::default();
+    let mut at_start = true;
+    for t in &toks {
+        if t.punct(";") {
+            at_start = true;
+            continue;
+        }
+        if at_start && t.kind == Kind::Word {
+            let v = t.text.to_ascii_uppercase();
+            if !out.verbs.contains(&v) {
+                out.verbs.push(v);
+            }
+        }
+        at_start = false;
+    }
+    let mut facts = FileFacts::new(FileId::new(0), std::path::PathBuf::new(), "sql");
+    extract_tokens(&toks, text.as_bytes(), &mut facts);
+    let builtins = cgg_core::stdlib::stdlib_names("sql");
+    for r in facts.references {
+        let up = r.name.to_ascii_uppercase();
+        if HOST_NOT_CALLEES.contains(&up.as_str())
+            || r.name.starts_with(['?', ':', '%'])
+            || r.receiver_hint.is_empty() && builtins.is_some_and(|b| b.contains(up.as_str()))
+        {
+            continue;
+        }
+        let schema = (!r.receiver_hint.is_empty()).then(|| r.receiver_hint.clone());
+        if schema
+            .as_deref()
+            .is_some_and(|s| SYSTEM_SCHEMAS.iter().any(|x| x.eq_ignore_ascii_case(s)))
+        {
+            continue;
+        }
+        let call = (schema, r.name);
+        if !out.calls.contains(&call) {
+            out.calls.push(call);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

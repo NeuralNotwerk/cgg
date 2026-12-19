@@ -2849,6 +2849,7 @@ pub fn inventory(
                     symbol: a.symbol.clone(),
                     evidence: a.evidence,
                     confidence: a.confidence,
+                    sql: None,
                 };
                 if a.kind == ExternalKind::Unattributed {
                     let g = unattributed
@@ -2921,6 +2922,17 @@ pub fn inventory(
                 Class::System => Some(ExternalKind::System),
                 Class::External => Some(ExternalKind::ThirdParty),
             });
+        // Calls that send SQL (`cgg_lang::sql_text`, embedded `EXEC SQL`):
+        // a bucket site at one becomes a `sql` site of the API's library
+        // (one site, enriched, never counted twice); the rest are sites of
+        // their own below.
+        let sql_sites: Vec<(u32, u32, cgg_lang::sql_text::TextSite)> = f
+            .view_refs
+            .iter()
+            .filter(|v| v.kind == cgg_lang::sql_text::TEXT_KIND)
+            .map(|v| (v.site_byte, v.site_line, cgg_lang::sql_text::parse_site(v)))
+            .collect();
+        let mut sql_claimed: Vec<bool> = vec![false; sql_sites.len()];
         let mut bucket_bytes: HashSet<(u32, &str)> = HashSet::new();
         let mut claimed_handles: HashSet<u32> = HashSet::new();
         let mut bucket_lines: HashSet<(u32, String)> = HashSet::new();
@@ -2991,6 +3003,20 @@ pub fn inventory(
                     a.evidence = ExternalEvidence::LiteralArgument;
                     a.confidence = a.evidence.confidence();
                 }
+                // A database API call handed SQL text: the `sql` exit of its
+                // library, named by the statement's verb.
+                let mut sql_info = None;
+                if !sql_sites.is_empty() {
+                    let tail = process::name_tail(&c.name);
+                    if let Some(k) = sql_sites.iter().enumerate().position(|(k, (b, _, t))| {
+                        !sql_claimed[k] && *b == c.site_byte && t.callee == tail
+                    }) {
+                        sql_claimed[k] = true;
+                        let (lib, info, a2) = sql_attributed(a, &sql_sites[k].2);
+                        a = a2;
+                        sql_info = Some((lib, info));
+                    }
+                }
                 // In-tree callables passed to this call as values: handed
                 // to the library it is attributed to.
                 if a.kind != ExternalKind::Unattributed
@@ -3033,6 +3059,42 @@ pub fn inventory(
                     &mut unattributed,
                     &mut cov.0,
                 );
+                if let Some((lib, info)) = sql_info
+                    && spec.shows(ExternalKind::Sql)
+                {
+                    attach_sql(&mut libs, &lang, &lib, info);
+                }
+            }
+        }
+        // SQL sites no bucket site carried (an `EXEC SQL` statement, a call
+        // the resolver left in no bucket), unless the graph bound the call
+        // in the tree: a `sql` site of their own.
+        for (k, (byte, line, t)) in sql_sites.iter().enumerate() {
+            if sql_claimed[k] || in_tree_calls.contains(&(rec.file, *line, t.callee.clone())) {
+                continue;
+            }
+            let base = Attributed {
+                kind: ExternalKind::Unattributed,
+                language: lang.clone(),
+                library: String::new(),
+                module: String::new(),
+                symbol: t.callee.clone(),
+                evidence: ExternalEvidence::None,
+                confidence: Confidence::Low,
+            };
+            let (lib, info, a) = sql_attributed(base, t);
+            let caller = enclosing(file_spans, *byte);
+            record(
+                a,
+                caller,
+                *line,
+                *byte,
+                &mut libs,
+                &mut unattributed,
+                &mut cov.0,
+            );
+            if spec.shows(ExternalKind::Sql) {
+                attach_sql(&mut libs, &lang, &lib, info);
             }
         }
         // Java `native` / Kotlin `external` methods: implemented outside
@@ -3072,7 +3134,12 @@ pub fn inventory(
                 continue;
             };
             for attr in &c.attributes {
-                if stdlib::is_language_marker(&lang, attr) {
+                // cgg's own labels (`sql-call:<library>`, `dynamic-sql`) are
+                // no library's decorator.
+                if stdlib::is_language_marker(&lang, attr)
+                    || attr.starts_with(cgg_lang::sql_text::ATTR_PREFIX)
+                    || attr.starts_with(cgg_lang::sql_text::DYNAMIC_ATTR)
+                {
                     continue;
                 }
                 let body = attr
@@ -3470,6 +3537,69 @@ fn merge_php_case(
         {
             l.library = c.clone();
         }
+    }
+}
+
+/// A site's attribution as a call sending SQL: kind `sql`, the API's
+/// library, the first verb (`<dynamic>` when none is literal) as its
+/// symbol. Evidence that already named a library is kept; otherwise it is
+/// the API table's (`sql-api`).
+fn sql_attributed(
+    a: Attributed,
+    t: &cgg_lang::sql_text::TextSite,
+) -> (String, cgg_core::externals::SqlStatement, Attributed) {
+    let (evidence, confidence) = match a.kind {
+        ExternalKind::ThirdParty | ExternalKind::Stdlib | ExternalKind::System => {
+            (a.evidence, a.confidence)
+        }
+        _ => (
+            ExternalEvidence::SqlApi,
+            ExternalEvidence::SqlApi.confidence(),
+        ),
+    };
+    let symbol = t
+        .verbs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DYNAMIC.to_string());
+    let module = if a.module.is_empty() {
+        t.library.clone()
+    } else {
+        a.module.clone()
+    };
+    let info = cgg_core::externals::SqlStatement {
+        verbs: t.verbs.clone(),
+        procedures: t.procedures.clone(),
+        dynamic: t.dynamic,
+        parameter: t.parameter,
+    };
+    (
+        t.library.clone(),
+        info,
+        Attributed {
+            kind: ExternalKind::Sql,
+            language: a.language,
+            library: t.library.clone(),
+            module,
+            symbol,
+            evidence,
+            confidence,
+        },
+    )
+}
+
+/// Hang the statement on the `sql` site just recorded (when it is shown).
+fn attach_sql(
+    libs: &mut BTreeMap<(ExternalKind, String, String), LibAcc>,
+    lang: &str,
+    lib: &str,
+    info: cgg_core::externals::SqlStatement,
+) {
+    if let Some(site) = libs
+        .get_mut(&(ExternalKind::Sql, lang.to_string(), lib.to_string()))
+        .and_then(|acc| acc.sites.last_mut())
+    {
+        site.sql = Some(info);
     }
 }
 

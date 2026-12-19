@@ -897,6 +897,18 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                             );
                             f.member_aliases.append(&mut aliases);
                         }
+                        // Calls that send SQL to a database
+                        // (`cgg_lang::sql_text`): labels in the default
+                        // graph. After the locals: a parameter in the
+                        // text makes it `dynamic-sql:parameter`.
+                        if not_minified {
+                            let apis =
+                                cgg_lang::sql_text::apis_for(&f.language, &f.imports, &bytes);
+                            if !apis.is_empty() {
+                                let _s = cgg_core::profile::span("side::sql-text");
+                                cgg_lang::sql_text::collect(&out.tree, &bytes, &apis, &mut f);
+                            }
+                        }
                         f
                     });
                     (status.to_string(), out.parse_ms, facts)
