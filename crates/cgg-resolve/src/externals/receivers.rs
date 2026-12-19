@@ -240,7 +240,7 @@ impl<'a> Receivers<'a> {
             if is_receiver_object_method(self.lang, tail) {
                 return None;
             }
-            return self.operator_receiver(ctx, c, written);
+            return self.operator_receiver(ctx, c, written, cross);
         };
         // `equals`/`toString` on what a member or a call handed back (a
         // getter's `String`), not on a declared value or its own field.
@@ -993,7 +993,12 @@ impl Follow<'_, '_> {
         let Some(chain) = parse_chain(self.lang(), &b.value) else {
             return self.operator_value(&b.value, b.byte, span, depth);
         };
-        self.chain_value(&chain, b.byte, span, depth)
+        let saved = self.visited.clone();
+        if let Some(v) = self.chain_value(&chain, b.byte, span, depth) {
+            return Some(v);
+        }
+        self.visited = saved;
+        self.same_type_member_value(&chain, b.byte, span, depth)
     }
 
     /// The value of a declared type: a library's when an import binds its
@@ -1075,6 +1080,7 @@ impl Receivers<'_> {
         ctx: &FileCtx,
         c: &AuditUnresolvedCall,
         written: &str,
+        cross: bool,
     ) -> Option<Origin> {
         if !has_operator_rows(self.lang) {
             return None;
@@ -1090,6 +1096,7 @@ impl Receivers<'_> {
             rv: self,
             ctx,
             visited: HashSet::new(),
+            cross: if cross { self.cross } else { None },
         };
         let span = Span::Near((c.site_line, c.site_byte));
         let v = f.operator_value(&w[1..close], c.site_byte, span, 0)?;
@@ -1135,6 +1142,25 @@ impl Follow<'_, '_> {
             return None;
         }
         o.evidence = ExternalEvidence::OperatorResultReceiver;
+        o.path = vec![ty];
+        Some(Value::Lib(o))
+    }
+
+    /// A binding to a member a `RECEIVER_TYPE_PRESERVING_OPERATORS` row
+    /// says returns its own type (`TOP = Path(__file__).resolve().parent`),
+    /// which the payload rule stops elsewhere: a value of that type, its
+    /// evidence the operand's own.
+    fn same_type_member_value(
+        &mut self,
+        chain: &Chain,
+        at: u32,
+        span: Span,
+        depth: u32,
+    ) -> Option<Value> {
+        if chain.links.is_empty() || !has_operator_rows(self.rv.lang) {
+            return None;
+        }
+        let (mut o, _, ty) = self.typed_operand(chain, at, span, depth)?;
         o.path = vec![ty];
         Some(Value::Lib(o))
     }

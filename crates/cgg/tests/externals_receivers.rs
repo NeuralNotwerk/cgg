@@ -844,3 +844,36 @@ fn a_parameter_annotation_does_not_shadow_the_import_it_names() {
         "{got:?}"
     );
 }
+
+#[test]
+fn operator_results_and_connections_compose_with_imported_receivers() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "core.py",
+        "from pathlib import Path\nimport sqlite3\n\n\
+         BASE = Path(__file__).parent\nDATA = BASE / \"data\"\nDB = sqlite3.connect(\"x.db\")\n",
+    );
+    write(
+        tmp.path(),
+        "app.py",
+        "from core import BASE, DATA, DB\n\n\
+         def build():\n    out = BASE / \"out\"\n    out.mkdir()\n    DATA.rmdir()\n    (BASE / \"x\").touch()\n\n\
+         def query():\n    with DB.cursor() as cur:\n        cur.fetchall()\n",
+    );
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    assert_sites(
+        &got,
+        &[
+            ("Path.mkdir", "operator-result-receiver"),
+            ("Path.rmdir", "imported-receiver"),
+            ("Path.touch", "operator-result-receiver"),
+        ],
+    );
+    assert!(
+        got.iter()
+            .any(|(s, _, _)| s.ends_with("cursor(…).fetchall")),
+        "{got:?}"
+    );
+}
