@@ -183,6 +183,7 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 
 use SqlShape::{Any, Member};
 
+mod native;
 mod scripting;
 
 const PY: &[&str] = &["python"];
@@ -739,18 +740,16 @@ pub const SQL_NA: &[(&str, &str)] = &[
 
 /// Languages the survey (`dev_docs/sql-host-languages.md`) gives SQL
 /// clients that have no rows yet: later waves add their rows and remove
-/// them here. C and C++ already read embedded SQL (`EXEC SQL`,
-/// `cgg_lang::embedded_sql`); their client APIs (SQLite C API, libpq,
-/// Qt SQL, …) are pending.
+/// them here.
 pub const SQL_PENDING: &[&str] = &[
-    "java", "kotlin", "scala", "groovy", "csharp", "fsharp", "go", "php", "ruby", "rust",
-    "c", "cpp", "objc", "swift", "dart",
+    "java", "kotlin", "scala", "groovy", "csharp", "fsharp", "go", "php",
 ];
 
 /// The rows for one language.
 pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi> + '_ {
     SQL_TEXT_APIS
         .iter()
+        .chain(native::NATIVE_APIS)
         .chain(scripting::SCRIPTING_APIS)
         .filter(move |a| a.languages.contains(&language))
 }

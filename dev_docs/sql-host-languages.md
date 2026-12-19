@@ -111,6 +111,8 @@ that reach a stored procedure directly.
 
 ### Rust
 
+Status: rows in 0.20.0 (`stdlib/sql_text/native.rs`). Evidence: a `use` of the crate or a path through it written in the file (`sqlx::query!`). A one-argument rusqlite/duckdb `execute` or tokio-postgres `query`/`execute` is diesel's `RunQueryDsl` handed a connection and is not read. Macros read their first string literal; `format!`/`formatdoc!`/`indoc!`/`concat!` holes are computed.
+
 | Library | Entry points | SQL text |
 | --- | --- | --- |
 | sqlx | `query!`, `query_as!`, `query_scalar!` macros; `query`, `query_as` | macro / arg 0 |
@@ -121,6 +123,8 @@ that reach a stored procedure directly.
 | mysql, mysql_async, tiberius | `query_drop/exec/query`, `Query::new` | arg 0 |
 
 ### Ruby
+
+Status: rows in 0.20.0. pg, mysql2, sqlite3 and Sequel need their `require`; ActiveRecord, which Rails loads without one, needs a `require` of `active_record`/`rails` or a marker in the file (`ActiveRecord`, `ApplicationRecord`, `find_by_sql`, `count_by_sql`), so a controller calling `Model.where("…")` without naming ActiveRecord is not read. A `where` fragment needs an operator or placeholder (`=`, `<`, `>`, `?`, `(`, `:`, `LIKE`, `IN`, `IS`, …); a hash argument is never SQL. Heredocs (`<<~SQL`), `#{}` holes, `%`/`format` and `.squish`/`.freeze` are read.
 
 | Library | Entry points | SQL text |
 | --- | --- | --- |
@@ -143,6 +147,8 @@ that reach a stored procedure directly.
 
 ### C, C++, Objective-C
 
+Status: rows in 0.20.0, embedded SQL unchanged. Evidence: an `#include`/`#import` of the library's header, or a call of one of its distinctive functions written in the file (`sqlite3_exec`, `PQexec`, `mysql_query`, `SQLExecDirect`, which covers a file that gets the header through one of its own). Adjacent literals, casts, `#define` constants, `sqlite3_mprintf`/`sprintf`/`stringWithFormat:` holes and C++ `std::string`/`QString` wrappers are read. Qt SQL, libpqxx, SOCI and SQLiteCpp have no corpus use (fixtures only).
+
 | Library | Entry points | SQL text |
 | --- | --- | --- |
 | SQLite C API | `sqlite3_exec(db, sql, …)`, `sqlite3_prepare_v2/v3` | arg 1 |
@@ -154,6 +160,8 @@ that reach a stored procedure directly.
 | Objective-C: FMDB | `[db executeQuery:@"…"]`, `executeUpdate:` | first keyword arg |
 
 ### Swift, Dart
+
+Status: rows in 0.20.0. Swift string interpolation is a hole, except in PostgresNIO `query`, SQLKit `raw` and GRDB `literal:`, where an interpolation is a bound parameter unless written `unsafeRaw:`/`raw:`/`sql:`. Dart `$x`/`${…}` are holes; sqlite3's `select` is read only with a literal (drift's `select(table)` shares the name).
 
 | Language | Library | Entry points |
 | --- | --- | --- |
