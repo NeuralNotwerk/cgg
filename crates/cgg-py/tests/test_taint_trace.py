@@ -99,3 +99,62 @@ def test_minified_javascript_is_skipped_unless_included(tree: Path) -> None:
         "report"
     ]
     assert len(included["findings"]) == 1
+
+
+def test_taint_trace_languages_and_report_fields(tree: Path) -> None:
+    assert cgg.taint_trace_languages() == ["python", "javascript", "typescript"]
+    (tree / "app.js").write_text(JS_APP)
+    g = cgg.analyze([str(tree)])
+    report = g.taint_trace(sources=SOURCES, sinks=SINKS)["report"]
+    assert report["languages"] == ["python", "javascript"]
+    kinds = [step["kind"] for step in report["findings"][0]["trace"]]
+    assert kinds[0] == "source" and kinds[-1] == "sink"
+
+
+def test_literal_argument_filters_and_sanitized_flows(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        "import os\n\n"
+        "def cgi():\n    open(os.getenv('QUERY_STRING'))\n\n"
+        "def home():\n    open(os.getenv('HOME'))\n\n"
+        "def clean():\n    open(os.path.basename(os.getenv('QUERY_STRING')))\n"
+    )
+    g = cgg.analyze([str(tmp_path)])
+    opts = {
+        "root": str(tmp_path),
+        "sources": [r"^os\.getenv$@return?#0=^QUERY_STRING$"],
+        "sinks": ["^open$"],
+        "sanitizers": [r"^os\.path\.basename$"],
+    }
+    default = g.taint_trace(**opts)["report"]
+    assert [f["callable"] for f in default["findings"]] == ["app.cgi"]
+    assert "sanitized" not in default
+    asked = g.taint_trace(report_sanitized=True, **opts)["report"]
+    sanitized = asked.pop("sanitized")
+    assert asked == default
+    assert [f["callable"] for f in sanitized] == ["app.clean"]
+    assert sanitized[0]["sanitizer"] == r"^os\.path\.basename$"
+    assert sanitized[0]["sanitizer_site"]["line"] == 10
+
+
+FANOUT_APP = """\
+def source(): return 'x'
+def sink(v): pass
+class Loader:
+    def all(self, x): sink(x)
+class Other:
+    def all(self, x): pass
+def run(mgr, x):
+    mgr.all(x)
+def drive():
+    run(Loader(), source())
+"""
+
+
+def test_name_fanout_can_be_turned_off(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text(FANOUT_APP)
+    g = cgg.analyze([str(tmp_path)])
+    opts = {"sources": [r"source$@return"], "sinks": [r"sink$@#0"]}
+    on = g.taint_trace(**opts)["report"]
+    assert [f["callable"].rsplit(".", 1)[-1] for f in on["findings"]] == ["drive"]
+    off = g.taint_trace(**opts, no_name_fanout=True)["report"]
+    assert off["findings"] == []

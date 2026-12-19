@@ -390,25 +390,21 @@ unchanged.
     (a Dart construction resolves to nothing cross-file), so neither is
     listed.
 
-- **A receiver bound to an operator result on a library value is not
-  followed.** Python `target_dir = Path.cwd() / names["name"]` then
-  `target_dir.mkdir()` leaves `mkdir` unattributed, though pathlib's `/`
-  returns a `Path` (apache/superset
-  `superset-extensions-cli/src/superset_extensions_cli/cli.py`, lines 849
-  and 866). `receivers.rs` follows constructions and call results but not
-  a binary operator whose left operand is a library value; reading the
-  operand's library as the result's is the narrow, factual form (only
-  where the operator is known to return the operand's type: `/` on
-  `Path`, `+` on strings). Check the analogous forms in every
-  `BINDING_LANGS` language.
-- **DB connection and cursor locals still go unattributed in places.**
-  `conn.execute`/`cursor.execute` remain the second most common shape a
-  downstream caller binds itself after 0.19.2 (810 sites in 68 corpus
-  repositories across both shapes). The `connect()` → `cursor()` →
-  `execute()` chain is followed, so these are other bindings (a parameter,
-  a context manager `with … as conn`, a pool's `getconn()`, a session
-  attribute): collect concrete sites before changing anything.
-  (2026-12-18)
+- **DB connection and cursor locals left unattributed after 0.19.4.**
+  `with E as conn`, library factories taken out by name
+  (`from sqlalchemy import create_engine`) and operator results are
+  followed since 0.19.4. What remains (DB-API names on conn/cursor-like
+  receivers over the 64 corpus repositories calling them, by binding
+  shape): untyped parameters (pytest fixtures, mostly; a deliberate
+  stop), Java `Connection`/`Statement` locals whose types come through a
+  wildcard `import java.sql.*` (no name binds them), connections made by
+  an in-tree wrapper (`from app import db; db.connect()`: the program's
+  value), and engines bound twice in one scope. Operator results: a
+  name reassigned through its own operator (`p = p / "x"`) is not read
+  (self-reassignment covers member calls only); Ruby `Pathname#/`
+  needs `Pathname` values followed at all (a `require` binds no name);
+  C#/Swift/Dart operators on platform types (`DateTime + TimeSpan`) need
+  those platform types followed first. (2026-12-18)
 - **Native and process exit gaps left after 0.19.3.** A Haskell or OCaml
   foreign declaration used from another file, and a Kotlin JVM `external`
   in a file with no `loadLibrary` call, keep the placeholder library;
@@ -450,6 +446,15 @@ many known vulnerabilities each one hides from the tracer.
   callback or socketserver handlers activate a huge component. Helper
   methods outside a set's method patterns can also carry the receiver's
   taint through unknown `self` calls.
+- **cgg-taint-trace: a bodiless TS method declaration becomes a second
+  unit over its enclosing function's body.** An interface method declared
+  inside a function (js-loopback's `GeocoderService.geocode` in a mocha
+  `describe` callback) has no definition of its own, so the JS/TS span
+  match settles it on the enclosing function, which is then analysed
+  twice under two names. Since 0.19.4 the enclosing function owns the
+  span for parents (`span_owners`), so the output no longer depends on
+  hash order, but the duplicate unit stays; a callable whose graph span
+  lies strictly inside a non-matching definition should get no body.
 - **cgg binds a dict's `params.get` to an in-tree `get` method**, which
   the tracer then follows.
 - **cgg-taint-trace: `response_targets` and `site_claimed` match a shared
@@ -469,54 +474,27 @@ many known vulnerabilities each one hides from the tracer.
 
 ### Requests from a library caller (2026-12-18, against 0.19.2; minor release)
 
-- **User `[[framework]]` rules lack the built-in false-positive guards.**
-  A `cgg-deadcode.toml` rule with a generic verb, e.g.
-  `{detect = ["kafkajs"], kind = "queue", registrars = ["on"]}`, makes
-  every `.on(…)` in an importing file an entry: HTTPS responses'
-  `on("data")`, child processes' `on("close")`, `process.on("exit")`
-  (~121 entries on louislam/uptime-kuma, nearly all wrong). Built-in rules
-  are protected by `rules::foreign_routes`, `rules::foreign_receivers`,
-  `rules::HOST_EVENT_RECEIVERS` and `ImportHeads::foreign`, but those are
-  keyed by built-in rule id, so a user rule never gets them. Apply them to
-  user rules (a receiver bound to an outside import no `detect` prefix
-  relates to is not the rule's; host objects' events are not served), and
-  add an optional first-argument string filter
-  (`registrar_args`: `on("message")` yes, `on("error")` no). Do not gate on
-  the `--externals` pass: it is opt-in and runs after the graph, and must
-  never change it. Every language with registrar capture.
-- **cgg-taint-trace: selectors constrained by a literal argument.**
-  `^os\.getenv$@return` selects every `getenv`, so `getenv("QUERY_STRING")`
-  (CGI request data, RFC 3875 §4.1) and `getenv("HOME")` cannot be told
-  apart; `os.environ.get("X")` and JS `process.env.X` (a member read,
-  outside the Python-only `global:` form) neither. The subscript form
-  `global:^os\.environ\["QUERY_STRING"\]$` already works. Proposed:
-  `…@return?#0=^(QUERY_STRING|HTTP_.*)$`, a regex over positional or
-  keyword argument N when it is a string literal, no match otherwise.
-  Repro: two Python functions, `open(os.getenv("QUERY_STRING"))` and
-  `open(os.getenv("HOME"))`; only the first is a flow. Python and JS/TS.
-- **cgg-taint-trace: JS/TS object destructuring drops taint** (0.19.3).
-  `const { host } = req.body`, a `{ body }` parameter pattern, and
-  destructuring of a tainted call result, local or `process.env` lose
-  taint, while array destructuring keeps it. Each binding of an object
-  pattern (shorthand, renamed, nested, defaults, rest) in a declaration,
-  assignment or parameter list should take the matching field's taint, or
-  the whole value's where the field is not tracked. ~170 sites in 16
-  corpus repos destructure a request's `body`/`query`/`params`.
-- **`--externals`: a library object imported from another in-tree
-  module is not followed.** `core.py: hub = fancyfw.Hub()` then
-  `handlers.py: from core import hub; hub.on(…)` leaves `hub.on`
-  unattributed, though the same shape in one file is
-  `constructed-receiver`. Flask's "Larger Applications" pattern; 3,973
-  sites in 45 Python corpus repos (`logging.getLogger`, Flask, Dash,
-  Celery, blinker, pluggy, rich). Proposed evidence `imported-receiver`;
-  every language whose modules export bindings.
-- **cgg-taint-trace: opt-in report of flows a sanitizer stopped**, naming
-  the sanitizer, so a caller can audit sanitizer models.
-- **cgg-taint-trace: a machine-readable list of the languages it
-  supports**, so a caller need not guess which files a trace covered.
-- **cgg-taint-trace: a typed step kind on each hop** (`cgg.taint.v1`,
-  additive), so a consumer finds the sink step without reading its English
-  text.
+- **`--externals`: a chain through a member of another type keeps the
+  head's library.** `Path("a").stem.casefold()` is attributed to pathlib,
+  though `stem` is a `str`. Stop a chain at a member the receiver tables
+  do not say returns the library's own type (as 0.19.4 does for operator
+  operands), and A/B the attribution loss.
+- **Java user `[[framework]]` registrars capture no handler.** A user
+  rule `registrars = ["on"]` over `bus.on("message", this::onMessage)` or
+  `bus.on("message", m -> f(m))` mints nothing: `registrar::capture` does
+  not read a Java `method_reference`, and the Java plugin mints no
+  `handler_at_` callable for a lambda (the built-in Java Socket.IO entries
+  come from `bridges`). `registrar_args` and the user-rule guards (0.19.4)
+  apply once capture records the site. Changing capture changes the
+  built-in Java `socket-io` registrar path too, so A/B it.
+- **`--externals`: imported receivers left after 0.19.4.** Kotlin
+  `object`/companion members (the grammar reads a top-level `object` as an
+  expression, so its `val`s are no bindings, even within one file); C#,
+  Swift and Dart values (wildcard imports: not attributed in their own
+  file either); Ruby constants and PHP static properties assigned outside
+  the class body (no binding recorded); Rust `lazy_static!` and
+  `OnceCell`/`OnceLock` read through `get()`; Go `var a, _ = f()`
+  destructures.
 
 ### Rust: left after the 0.19.0 crate-scope work
 

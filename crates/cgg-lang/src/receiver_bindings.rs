@@ -59,6 +59,9 @@ struct Raw<'t> {
     /// The type a forced member belongs to, when the frame does not say
     /// (a Go or Rust struct field).
     owner: Option<String>,
+    /// A context manager's target (`with E as x`): the value is what
+    /// `E.__enter__()` (`__aenter__` for `async with`) returns, written so.
+    enter: Option<&'static str>,
 }
 
 impl<'t> Raw<'t> {
@@ -71,6 +74,7 @@ impl<'t> Raw<'t> {
             member: false,
             opaque: false,
             owner: None,
+            enter: None,
         }
     }
 }
@@ -295,6 +299,32 @@ fn statement<'t>(
             r.value = field("right");
             r.ty = field("type");
             r.decl = r.ty.is_some();
+            out.push(r);
+        }
+        ("python", "as_pattern") => {
+            // `with E as x:` / `async with E as x:` binds `x` to what the
+            // context manager's `__enter__`/`__aenter__` returns.
+            let Some(item) = n.parent().filter(|p| p.kind() == "with_item") else {
+                return;
+            };
+            let stmt = item
+                .parent()
+                .filter(|p| p.kind() == "with_clause")
+                .and_then(|p| p.parent())
+                .filter(|p| p.kind() == "with_statement");
+            let Some(stmt) = stmt else { return };
+            let is_async = stmt.child(0).is_some_and(|c| c.kind() == "async");
+            let (Some(value), Some(alias)) = (n.named_child(0), field("alias")) else {
+                return;
+            };
+            let target = alias.named_child(0).unwrap_or(alias);
+            let mut r = Raw::new(target);
+            if target.kind() == "identifier" {
+                r.value = Some(value);
+                r.enter = Some(if is_async { "__aenter__" } else { "__enter__" });
+            } else {
+                r.opaque = true;
+            }
             out.push(r);
         }
         ("python", "augmented_assignment")
@@ -746,6 +776,16 @@ fn statement<'t>(
             r.decl = true;
             out.push(r);
         }
+        // A `static` (`static CLIENT: Lazy<Client> = Lazy::new(…)`): a
+        // module's value another module imports with `use`.
+        ("rust", "static_item") => {
+            let Some(name) = field("name") else { return };
+            let mut r = Raw::new(name);
+            r.value = field("value");
+            r.ty = field("type");
+            r.decl = true;
+            out.push(r);
+        }
         ("rust", "field_declaration") => {
             let owner = n
                 .parent()
@@ -876,9 +916,14 @@ fn emit(
     let value = if raw.opaque {
         String::new()
     } else {
-        raw.value
+        let v = raw
+            .value
             .map(|v| normalize_value(text(v, src)))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        match raw.enter {
+            Some(m) if !v.is_empty() => format!("{v}.{m}(…)"),
+            _ => v,
+        }
     };
     match target_key(lang, text(raw.target, src)) {
         Some(key) => {
@@ -991,6 +1036,23 @@ fn target_key(lang: &str, t: &str) -> Option<String> {
     };
     if let Some(m) = member {
         return ident(m).then(|| format!("this.{m}"));
+    }
+    // A module's export written as a member (CommonJS `module.exports.x
+    // = …` / `exports.x = …`, keyed `exports.x`; a Lua module table's
+    // `M.x = …`, keyed `M.x`): what another file imports as `x`.
+    if matches!(lang, "javascript" | "typescript")
+        && let Some(m) = t
+            .strip_prefix("module.exports.")
+            .or_else(|| t.strip_prefix("exports."))
+    {
+        return ident(m).then(|| format!("exports.{m}"));
+    }
+    if lang == "lua"
+        && let Some((table, m)) = t.split_once('.')
+        && ident(table)
+        && ident(m)
+    {
+        return Some(format!("{table}.{m}"));
     }
     let plain = if lang == "php" {
         t.strip_prefix('$')?
@@ -1165,6 +1227,24 @@ mod tests {
     }
 
     #[test]
+    fn python_with_targets_hold_what_the_context_manager_enters_as() {
+        let b = parse(
+            "python",
+            "def f(p):\n    with sqlite3.connect(p) as conn, open(p) as fh:\n        pass\n\nasync def g(pool):\n    async with pool.acquire() as c:\n        pass\n    with x() as (a, b):\n        pass\n    with y():\n        pass\n",
+        );
+        assert_eq!(
+            keys(&b),
+            vec![
+                k("conn", "sqlite3.connect(…).__enter__(…)", "", ""),
+                k("fh", "open(…).__enter__(…)", "", ""),
+                k("c", "pool.acquire(…).__aenter__(…)", "", ""),
+                k("a", "", "", ""),
+                k("b", "", "", ""),
+            ]
+        );
+    }
+
+    #[test]
     fn javascript_and_typescript_shapes() {
         let b = parse(
             "typescript",
@@ -1331,6 +1411,39 @@ mod tests {
                 k("c", "http.request(…)", "", ""),
                 k("z", "", "", ""),
             ]
+        );
+    }
+
+    /// The module-level shapes another file imports: JS/TS `exports.x`,
+    /// Lua `M.x`, Rust `static`.
+    #[test]
+    fn exported_module_values() {
+        let js = parse(
+            "javascript",
+            "module.exports.client = new Hub();\nexports.other = make();\n",
+        );
+        let t: Vec<&str> = js.iter().map(|b| b.target.as_str()).collect();
+        assert!(t.contains(&"exports.client"), "{t:?}");
+        assert!(t.contains(&"exports.other"), "{t:?}");
+        let lua = parse(
+            "lua",
+            "local M = {}\nM.client = redis.connect('h')\nreturn M\n",
+        );
+        assert!(
+            lua.iter()
+                .any(|b| b.target == "M.client" && b.value == "redis.connect(…)"),
+            "{:?}",
+            keys(&lua)
+        );
+        let rs = parse(
+            "rust",
+            "pub static CLIENT: Lazy<Client> = Lazy::new(|| Client::new());\n",
+        );
+        assert!(
+            rs.iter()
+                .any(|b| b.target == "CLIENT" && b.declared == "Lazy<Client>"),
+            "{:?}",
+            keys(&rs)
         );
     }
 }

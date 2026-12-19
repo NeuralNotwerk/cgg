@@ -24,12 +24,12 @@ use serde::Deserialize;
 use tree_sitter::Node;
 
 use super::{
-    AnalysisLanguage, Decorator, EdgeEntry, EdgeRole, Function, MAX_DYNAMIC_TARGETS,
-    MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port, SanitizerSelector, Selector,
-    TaintFinding, TaintModel, TaintStep, access_key, access_root_and_suffix,
-    call_targets, exact_node, first_named, flow::Kind as FlowKind, javascript,
-    param_specs, receivers, reference_targets, response_targets, signature_specs,
-    site_claimed, site_silent,
+    AnalysisLanguage, CallLiterals, Decorator, EdgeEntry, EdgeRole, Function,
+    MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port,
+    SanitizerSelector, Selector, TaintFinding, TaintModel, TaintSanitizedFlow, TaintStep,
+    TaintStepSite, access_key, access_root_and_suffix, call_targets, exact_node,
+    first_named, flow::Kind as FlowKind, javascript, param_specs, receivers,
+    reference_targets, response_targets, signature_specs, site_claimed, site_silent,
 };
 
 const PYTHON_LANGUAGE: u8 = 1 << 0;
@@ -462,6 +462,13 @@ pub(super) struct RuleSet {
     /// reaches the `to` port (the return value or an updated argument).
     tito: Vec<TitoModel>,
     catalog: Vec<TaintModel>,
+    /// Whether any selector carries an argument filter, so call sites read
+    /// their literal arguments only when one can use them.
+    arg_filters: bool,
+    /// The sanitized-flow pass (`--report-sanitized`): a sanitizer marks
+    /// the labels it stops instead of dropping them, and only marked
+    /// labels that reach a sink are reported, as sanitized flows.
+    pub(super) mark_sanitized: bool,
 }
 
 impl RuleSet {
@@ -514,6 +521,8 @@ impl RuleSet {
             transforms: Vec::new(),
             tito: Vec::new(),
             catalog: Vec::new(),
+            arg_filters: false,
+            mark_sanitized: false,
         };
         for spec in tito_specs {
             let Some(to) = super::parse_port(&spec.to) else {
@@ -700,7 +709,22 @@ impl RuleSet {
         {
             bail!("too many distinct taint selectors");
         }
+        set.arg_filters = set
+            .sources
+            .iter()
+            .chain(&set.sinks)
+            .map(|use_| &use_.selector)
+            .chain(set.tito.iter().map(|model| &model.selector))
+            .any(|selector| selector.args.is_some())
+            || set
+                .sanitizers
+                .iter()
+                .any(|use_| use_.selector.args.is_some());
         Ok(set)
+    }
+
+    pub(super) fn has_sanitizers(&self) -> bool {
+        !self.sanitizers.is_empty()
     }
 
     pub(super) fn model_catalog(&self) -> Vec<TaintModel> {
@@ -810,6 +834,10 @@ enum Label {
         source: u16,
         state: u8,
         partner: bool,
+        /// 1 + the index of the sanitizer that stopped the label; 0 when
+        /// none did. Nonzero only in the `--report-sanitized` pass, where a
+        /// sanitizer marks a label instead of dropping it.
+        cut: u16,
     },
     Param {
         index: u16,
@@ -828,9 +856,11 @@ impl Label {
                 source,
                 state,
                 partner,
+                cut,
             } => {
                 (u128::from(rule) << 48)
                     | (u128::from(source) << 32)
+                    | (u128::from(cut) << 16)
                     | (u128::from(state) << 8)
                     | u128::from(partner)
             }
@@ -854,7 +884,91 @@ struct StepData {
     callable: Rc<str>,
     path: Rc<str>,
     line: u32,
+    kind: StepKind,
+    binding: Option<Binding>,
     operation: String,
+}
+
+/// How a call hop's callee was found (`TaintStep::binding`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Binding {
+    /// An edge of cgg's graph at the call.
+    Graph,
+    /// The tracer's by-name method fan-out: an unresolved method call bound
+    /// to the in-tree methods of its name. Not in cgg's graph.
+    Name,
+    /// The tracer's registry inference: a local loaded from a mapping of
+    /// callables. Not in cgg's graph.
+    Registry,
+    /// The tracer's own resolution of a value (a function passed, stored or
+    /// imported, a class's constructor or method), with no edge at the call.
+    Tracer,
+}
+
+impl Binding {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Graph => "graph",
+            Self::Name => "name",
+            Self::Registry => "registry",
+            Self::Tracer => "tracer",
+        }
+    }
+}
+
+/// What one trace step did, read off the engine's own operation rather
+/// than its English text (`TaintStep::kind`, [`STEP_KINDS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StepKind {
+    /// A selected source produced the value (a call result, parameter,
+    /// global, literal, receiver member or constructed object).
+    Source,
+    /// The value was passed to a callee's parameter.
+    Argument,
+    /// The callee returned or yielded the value.
+    Return,
+    /// The caller received the callee's return value.
+    CallReturn,
+    /// A request/response channel handed the handler's reply back.
+    Response,
+    /// A callee wrote the value into an argument or the receiver.
+    Mutation,
+    /// A declared taint-in-taint-out model carried the value.
+    Model,
+    /// A template built elsewhere was interpolated.
+    Template,
+    /// An out-of-tree base class constructor stored the value.
+    ConstructorStore,
+    /// A sanitizer stopped the value (only in sanitized flows).
+    Sanitizer,
+    /// The value reached a selected sink.
+    Sink,
+}
+
+/// The operation text of a sanitizer step.
+fn sanitizer_operation(selector: &str) -> String {
+    format!("sanitized by {selector}")
+}
+
+/// Every [`StepKind`] id, in declaration order.
+pub(crate) const STEP_KINDS: [&str; 11] = [
+    "source",
+    "argument",
+    "return",
+    "call-return",
+    "response",
+    "mutation",
+    "model",
+    "template",
+    "constructor-store",
+    "sanitizer",
+    "sink",
+];
+
+impl StepKind {
+    pub(super) fn as_str(self) -> &'static str {
+        STEP_KINDS[self as usize]
+    }
 }
 
 enum WitnessNode {
@@ -927,6 +1041,8 @@ fn materialize(witness: &Witness) -> Vec<TaintStep> {
                         path: step.path.to_string(),
                         line: step.line,
                         operation: step.operation.clone(),
+                        kind: step.kind.as_str(),
+                        binding: step.binding.map(Binding::as_str),
                     });
                 }
             }
@@ -2890,7 +3006,7 @@ fn build_module(
     let name = functions
         .values()
         .filter_map(|id| graph.callables.get(id))
-        .min_by_key(|callable| callable.start_byte)
+        .min_by_key(|callable| (callable.start_byte, callable.id))
         .and_then(|callable| {
             callable
                 .qualified_name
@@ -2928,6 +3044,14 @@ enum Dep {
     Global(FileId, String),
 }
 
+/// `(caller, callee-span start, target)` of an edge the tracer inferred.
+pub(super) type InferredEdge = (CallableId, u32, CallableId);
+
+fn empty_inferred<'a>() -> &'a HashSet<InferredEdge> {
+    static EMPTY: std::sync::OnceLock<HashSet<InferredEdge>> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(HashSet::new)
+}
+
 type FindingKey = (u16, u16, u16, String, u32, Option<(Rc<str>, u32)>);
 type ReferenceCache = HashMap<(FileId, String), Rc<[CallableId]>>;
 
@@ -2938,6 +3062,13 @@ struct Engine<'a> {
     edges: &'a HashMap<CallableId, Vec<EdgeEntry>>,
     rules: &'a RuleSet,
     classes: Classes,
+    /// The guessed method edges' targets of each function holding one,
+    /// with the method name each answers: a call of such a function with
+    /// an argument of a class that dispatches to one is inlined, so the
+    /// guess sees the class the caller supplies.
+    guess_sites: HashMap<CallableId, Vec<(Rc<str>, CallableId)>>,
+    /// `(class, function)` pairs already decided by `answers_a_guess`.
+    guess_classes: RefCell<HashMap<(Rc<str>, CallableId), bool>>,
     modules: HashMap<FileId, Module>,
     by_start: HashMap<(FileId, usize), CallableId>,
     call_sources: Vec<u16>,
@@ -2961,8 +3092,15 @@ struct Engine<'a> {
     changed_globals: RefCell<Vec<(FileId, String)>>,
     deps: RefCell<HashMap<Dep, BTreeSet<Unit>>>,
     groups: RefCell<HashMap<(Unit, u32, u32), u32>>,
+    /// Edges the tracer added to cgg's graph (`augment_dynamic_edges`), by
+    /// caller, callee-span start and target: a hop through one is bound by
+    /// the tracer's inference, not by cgg (`TaintStep::binding`).
+    inferred: &'a HashSet<InferredEdge>,
     findings: RefCell<Vec<TaintFinding>>,
     finding_keys: RefCell<HashSet<FindingKey>>,
+    /// Flows a sanitizer stopped, from the sanitized-flow pass only.
+    sanitized: RefCell<Vec<TaintSanitizedFlow>>,
+    sanitized_keys: RefCell<HashSet<(u16, FindingKey)>>,
     temp: Cell<u32>,
     /// Whether an `async def` returns a coroutine (it has no `yield`).
     coroutines: RefCell<HashMap<CallableId, Option<Deferred>>>,
@@ -2979,10 +3117,34 @@ struct ReceiverSeeds {
 
 pub(super) struct Outcome {
     pub(super) findings: Vec<TaintFinding>,
+    /// Flows a sanitizer stopped; filled only when the rules are in the
+    /// sanitized-flow pass (`RuleSet::mark_sanitized`).
+    pub(super) sanitized: Vec<TaintSanitizedFlow>,
     pub(super) sliced_callables: usize,
     pub(super) iterations: usize,
     /// False when the pass budget ran out before every summary settled.
     pub(super) converged: bool,
+}
+
+/// The guessed edges' targets of each function holding one, with the
+/// method name each answers.
+fn guess_sites(
+    graph: &Graph,
+    edges: &HashMap<CallableId, Vec<EdgeEntry>>,
+) -> HashMap<CallableId, Vec<(Rc<str>, CallableId)>> {
+    let mut out: HashMap<CallableId, Vec<(Rc<str>, CallableId)>> = HashMap::new();
+    for (caller, outgoing) in edges {
+        for edge in outgoing.iter().filter(|edge| edge.guessed) {
+            let Some(callable) = graph.callables.get(&edge.dst) else {
+                continue;
+            };
+            let entry = out.entry(*caller).or_default();
+            if !entry.iter().any(|(_, target)| *target == edge.dst) {
+                entry.push((Rc::from(callable.simple_name.as_str()), edge.dst));
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn run(
@@ -2991,8 +3153,10 @@ pub(super) fn run(
     functions: &HashMap<CallableId, Function>,
     edges: &HashMap<CallableId, Vec<EdgeEntry>>,
     rules: &RuleSet,
+    inferred: &HashSet<InferredEdge>,
 ) -> Outcome {
-    let engine = Engine::new(graph, files, functions, edges, rules);
+    let mut engine = Engine::new(graph, files, functions, edges, rules);
+    engine.inferred = inferred;
     let units = engine.active_units();
     let active: HashSet<Unit> = units.iter().copied().collect();
     let sliced_callables = units
@@ -3060,8 +3224,20 @@ pub(super) fn run(
             .then_with(|| a.source.cmp(&b.source))
             .then_with(|| a.callable.cmp(&b.callable))
     });
+    let mut sanitized = engine.sanitized.into_inner();
+    sanitized.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.rule.cmp(&b.rule))
+            .then_with(|| a.sink.cmp(&b.sink))
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| a.sanitizer.cmp(&b.sanitizer))
+            .then_with(|| a.callable.cmp(&b.callable))
+    });
     Outcome {
         findings,
+        sanitized,
         sliced_callables,
         iterations,
         converged,
@@ -3173,6 +3349,25 @@ impl UnionFind {
 }
 
 impl<'a> Engine<'a> {
+    /// Whether a value of `kind` dispatches one of the targets of the
+    /// guessed edges `function` holds: only such a class, handed to the
+    /// function, can make one of its guesses this call's.
+    fn answers_a_guess(&self, kind: &Rc<str>, function: CallableId) -> bool {
+        let Some(sites) = self.guess_sites.get(&function) else {
+            return false;
+        };
+        let key = (kind.clone(), function);
+        if let Some(known) = self.guess_classes.borrow().get(&key) {
+            return *known;
+        }
+        let answers = self.classes.contains(kind)
+            && sites.iter().any(|(method, target)| {
+                self.classes.dispatch(kind, method, false).contains(target)
+            });
+        self.guess_classes.borrow_mut().insert(key, answers);
+        answers
+    }
+
     fn new(
         graph: &'a Graph,
         files: &'a HashMap<FileId, ParsedFile>,
@@ -3180,10 +3375,9 @@ impl<'a> Engine<'a> {
         edges: &'a HashMap<CallableId, Vec<EdgeEntry>>,
         rules: &'a RuleSet,
     ) -> Self {
-        let by_start: HashMap<(FileId, usize), CallableId> = functions
-            .values()
-            .map(|function| ((function.file, function.start), function.id))
-            .collect();
+        let by_start = super::span_owners(graph, functions, |function| {
+            (function.file, function.start)
+        });
         let modules = files
             .iter()
             .map(|(id, file)| (*id, build_module(graph, *id, file, &by_start)))
@@ -3261,7 +3455,7 @@ impl<'a> Engine<'a> {
             }
             for &index in &call_sinks {
                 let selector = &rules.sinks[usize::from(index)].selector;
-                if selector.port == Port::Return && selector.matches_callable(name) {
+                if selector.port == Port::Return && selector.matches_definition(name) {
                     return_sinks.entry(function.id).or_default().push(index);
                 }
             }
@@ -3269,12 +3463,15 @@ impl<'a> Engine<'a> {
         let receiver_seeds =
             receiver_seeds(graph, files, functions, rules, &receiver_sources);
         Self {
+            inferred: empty_inferred(),
             graph,
             files,
             functions,
             edges,
             rules,
             receiver_seeds,
+            guess_sites: guess_sites(graph, edges),
+            guess_classes: RefCell::new(HashMap::new()),
             classes: Classes::build(graph, files, functions),
             modules,
             by_start,
@@ -3298,6 +3495,8 @@ impl<'a> Engine<'a> {
             groups: RefCell::new(HashMap::new()),
             findings: RefCell::new(Vec::new()),
             finding_keys: RefCell::new(HashSet::new()),
+            sanitized: RefCell::new(Vec::new()),
+            sanitized_keys: RefCell::new(HashSet::new()),
             temp: Cell::new(0),
         }
     }
@@ -3352,6 +3551,7 @@ impl<'a> Engine<'a> {
             source,
             state,
             partner,
+            cut,
         } = label
         else {
             return Some(label);
@@ -3365,9 +3565,10 @@ impl<'a> Engine<'a> {
                 source,
                 state: state + 1,
                 partner,
+                cut,
             }),
             Op::Sanitize(sanitizer) => {
-                let cut = self.rules.sanitizers[usize::from(sanitizer)]
+                let stops = self.rules.sanitizers[usize::from(sanitizer)]
                     .uses
                     .iter()
                     .any(|(used_by, role)| {
@@ -3378,7 +3579,23 @@ impl<'a> Engine<'a> {
                                 Role::Sink => usize::from(state) == transforms.len(),
                             }
                     });
-                (!cut).then_some(label)
+                if !stops {
+                    Some(label)
+                } else if !self.rules.mark_sanitized {
+                    None
+                } else if let Label::Real { cut: 0, .. } = label {
+                    // The sanitized-flow pass: the first sanitizer to stop
+                    // the label is the one it names.
+                    Some(Label::Real {
+                        rule,
+                        source,
+                        state,
+                        partner,
+                        cut: sanitizer + 1,
+                    })
+                } else {
+                    Some(label)
+                }
             }
         }
     }
@@ -3406,9 +3623,24 @@ impl<'a> Engine<'a> {
         line: u32,
         witness: &Witness,
     ) {
-        let Label::Real { source, .. } = label else {
+        let Label::Real { source, cut, .. } = label else {
             return;
         };
+        if self.rules.mark_sanitized {
+            if cut != 0 {
+                self.report_sanitized(
+                    rule,
+                    source,
+                    cut - 1,
+                    sink,
+                    callable,
+                    path,
+                    line,
+                    witness,
+                );
+            }
+            return;
+        }
         let key = (
             rule,
             source,
@@ -3430,6 +3662,58 @@ impl<'a> Engine<'a> {
             path: path.to_string(),
             line,
             trace: materialize(witness),
+        });
+    }
+
+    /// Records a flow the sanitizer `sanitizer` stopped before `sink`.
+    #[allow(clippy::too_many_arguments)]
+    fn report_sanitized(
+        &self,
+        rule: u16,
+        source: u16,
+        sanitizer: u16,
+        sink: u16,
+        callable: &Rc<str>,
+        path: &Rc<str>,
+        line: u32,
+        witness: &Witness,
+    ) {
+        let key = (
+            rule,
+            source,
+            sink,
+            callable.to_string(),
+            line,
+            witness_root(witness),
+        );
+        if !self.sanitized_keys.borrow_mut().insert((sanitizer, key)) {
+            return;
+        }
+        let rule_spec = &self.rules.rules[usize::from(rule)];
+        let selector = &self.rules.sanitizers[usize::from(sanitizer)].selector.raw;
+        let trace = materialize(witness);
+        let operation = sanitizer_operation(selector);
+        let sanitizer_site = trace
+            .iter()
+            .find(|step| {
+                step.kind == StepKind::Sanitizer.as_str() && step.operation == operation
+            })
+            .map(|step| TaintStepSite {
+                callable: step.callable.clone(),
+                path: step.path.clone(),
+                line: step.line,
+            });
+        self.sanitized.borrow_mut().push(TaintSanitizedFlow {
+            rule: rule_spec.id.clone(),
+            provenance: rule_spec.provenance.clone(),
+            source: self.rules.sources[usize::from(source)].selector.raw.clone(),
+            sink: self.rules.sinks[usize::from(sink)].selector.raw.clone(),
+            sanitizer: selector.clone(),
+            sanitizer_site,
+            callable: callable.to_string(),
+            path: path.to_string(),
+            line,
+            trace,
         });
     }
 
@@ -4027,6 +4311,10 @@ struct Frame<'e, 'a> {
     /// For an inlined callee: each parameter bound to a caller's local name,
     /// with that name.
     origins: Vec<(String, String)>,
+    /// How each target of the call being applied was bound
+    /// (`TaintStep::binding`); a target not listed was resolved by the
+    /// tracer itself.
+    bindings: Vec<(CallableId, Binding)>,
     /// Names this frame to the cap recorder while it lives.
     _caps: CapGuard,
 }
@@ -4083,6 +4371,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             walrus: Vec::new(),
             site: None,
             origins: Vec::new(),
+            bindings: Vec::new(),
             _caps: caps,
         }
     }
@@ -4092,11 +4381,66 @@ impl<'e, 'a> Frame<'e, 'a> {
         node.utf8_text(&file.source).unwrap_or("")
     }
 
-    fn step(&self, line: u32, operation: String) -> Rc<StepData> {
+    fn step(&self, line: u32, kind: StepKind, operation: String) -> Rc<StepData> {
         Rc::new(StepData {
             callable: self.name.clone(),
             path: self.path.clone(),
             line,
+            kind,
+            binding: None,
+            operation,
+        })
+    }
+
+    /// How each edge target of a call at `site` was bound: an edge the
+    /// tracer inferred is `name` fan-out on a method call, `registry` on a
+    /// bare one; any other is cgg's.
+    fn call_bindings(
+        &self,
+        targets: &[CallableId],
+        site: u32,
+        method: bool,
+    ) -> Vec<(CallableId, Binding)> {
+        let Some(caller) = self.function else {
+            return Vec::new();
+        };
+        targets
+            .iter()
+            .map(|&target| {
+                let binding = if !self.e.inferred.contains(&(caller, site, target)) {
+                    Binding::Graph
+                } else if method {
+                    Binding::Name
+                } else {
+                    Binding::Registry
+                };
+                (target, binding)
+            })
+            .collect()
+    }
+
+    /// A step into or out of `callee`, saying how the call reached it.
+    fn call_step(
+        &self,
+        line: u32,
+        kind: StepKind,
+        callee: Option<CallableId>,
+        operation: String,
+    ) -> Rc<StepData> {
+        let binding = callee
+            .and_then(|id| {
+                self.bindings
+                    .iter()
+                    .find(|(target, _)| *target == id)
+                    .map(|(_, binding)| *binding)
+            })
+            .unwrap_or(Binding::Tracer);
+        Rc::new(StepData {
+            callable: self.name.clone(),
+            path: self.path.clone(),
+            line,
+            kind,
+            binding: Some(binding),
             operation,
         })
     }
@@ -4166,8 +4510,20 @@ impl<'e, 'a> Frame<'e, 'a> {
                 if *param != index {
                     continue;
                 }
-                let step =
-                    self.step(line, format!("modeled source parameter {}", spec.name));
+                let shown = match spec.pattern {
+                    Some((start, end)) => self.e.files[&function.file]
+                        .source
+                        .get(start..end)
+                        .and_then(|text| std::str::from_utf8(text).ok())
+                        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .unwrap_or_else(|| format!("#{index}")),
+                    None => spec.name.clone(),
+                };
+                let step = self.step(
+                    line,
+                    StepKind::Source,
+                    format!("modeled source parameter {shown}"),
+                );
                 for (rule, partner) in &self.e.rules.sources[usize::from(*source)].uses {
                     slot.taint.insert(
                         Label::Real {
@@ -4175,6 +4531,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             source: *source,
                             state: 0,
                             partner: *partner,
+                            cut: 0,
                         },
                         witness_step(&None, &step),
                     );
@@ -4203,6 +4560,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let key = format!("{}.{member}", receiver.name);
                 let step = self.step(
                     line,
+                    StepKind::Source,
                     format!(
                         "receiver source {} ({key})",
                         self.e.rules.sources[usize::from(*source)].selector.raw
@@ -4216,6 +4574,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             source: *source,
                             state: 0,
                             partner: *partner,
+                            cut: 0,
                         },
                         witness_step(&None, &step),
                     );
@@ -4223,6 +4582,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         self.seed_defaults(function, &vec![false; function.specs.len()]);
+        self.bind_param_patterns(function.file, &function.specs, line);
     }
 
     fn seed_defaults(&mut self, function: &'a Function, supplied: &[bool]) {
@@ -4629,6 +4989,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             let step = self.step(
                 line,
+                StepKind::Source,
                 format!("modeled global source {}", selector.selector.raw),
             );
             for (rule, partner) in &selector.uses {
@@ -4638,6 +4999,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         source: index,
                         state: 0,
                         partner: *partner,
+                        cut: 0,
                     },
                     witness_step(&None, &step),
                 );
@@ -4659,6 +5021,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             let step = self.step(
                 line,
+                StepKind::Sink,
                 format!("reached global sink {}", selector.selector.raw),
             );
             for (rule, partner) in &selector.uses {
@@ -4861,6 +5224,23 @@ impl<'e, 'a> Frame<'e, 'a> {
     }
 
     fn bind(&mut self, target: Node<'a>, value: Value, line: u32) {
+        if self.file.language != AnalysisLanguage::Python {
+            match target.kind() {
+                "object_pattern" => {
+                    self.bind_object_pattern(target, value, None, line);
+                    return;
+                }
+                "assignment_pattern" => {
+                    self.bind_with_default(target, value, None, line);
+                    return;
+                }
+                "shorthand_property_identifier_pattern" => {
+                    self.bind_key(self.text(target), value, line, true);
+                    return;
+                }
+                _ => {}
+            }
+        }
         match self.lower(target) {
             FlowKind::Name => {
                 let name = self.text(target);
@@ -4991,8 +5371,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
             FlowKind::Tuple | FlowKind::List => {
-                let parts = children(target);
-                for (position, part) in parts.into_iter().enumerate() {
+                for (position, part) in self.pattern_elements(target) {
                     if self.lower(part) == FlowKind::Spread {
                         let element = self.element(&value);
                         if let Some(inner) = first_named(part) {
@@ -5010,6 +5389,220 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A JavaScript/TypeScript object destructuring pattern: each property
+    /// binds the value read at its field, as `x.a` reads it (`key` is the
+    /// right-hand side's access path, when it has one, so a global source
+    /// named by the field's path applies). A computed key reads the whole
+    /// value; `...rest` holds the fields no named property took.
+    fn bind_object_pattern(
+        &mut self,
+        pattern: Node<'a>,
+        value: Value,
+        key: Option<String>,
+        line: u32,
+    ) {
+        let mut named: Vec<String> = Vec::new();
+        for part in children(pattern) {
+            match part.kind() {
+                "shorthand_property_identifier_pattern" => {
+                    let name = self.text(part);
+                    let field = format!(".{name}");
+                    let item = self.pattern_field(&value, key.as_deref(), &field, line);
+                    self.bind_pattern_name(part, item, line);
+                    named.push(field);
+                }
+                "object_assignment_pattern" => {
+                    let Some(left) = part.child_by_field_name("left") else {
+                        continue;
+                    };
+                    if left.kind() == "shorthand_property_identifier_pattern" {
+                        let field = format!(".{}", self.text(left));
+                        let item =
+                            self.pattern_field(&value, key.as_deref(), &field, line);
+                        let item = self.with_default(part, item);
+                        self.bind_pattern_name(left, item, line);
+                        named.push(field);
+                    } else {
+                        let item = self.with_default(part, value.clone());
+                        self.bind_pattern_target(left, item, key.clone(), line);
+                    }
+                }
+                "pair_pattern" => {
+                    let (Some(key_node), Some(target)) = (
+                        part.child_by_field_name("key"),
+                        part.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    let field = match key_node.kind() {
+                        "property_identifier" | "identifier" => {
+                            Some(format!(".{}", self.text(key_node)))
+                        }
+                        _ => literal_index(key_node, &self.file.source),
+                    };
+                    match field {
+                        Some(field) => {
+                            let item =
+                                self.pattern_field(&value, key.as_deref(), &field, line);
+                            let path = key.as_ref().map(|key| format!("{key}{field}"));
+                            self.bind_pattern_target(target, item, path, line);
+                            named.push(field);
+                        }
+                        None => {
+                            // A computed key (`[k]: v`) may name any field;
+                            // evaluate it for its own effects.
+                            if let Some(computed) = first_named(key_node) {
+                                self.eval(computed);
+                            }
+                            let item = Value::from_taint(value.all());
+                            self.bind_pattern_target(target, item, None, line);
+                        }
+                    }
+                }
+                "rest_pattern" => {
+                    let Some(inner) = first_named(part) else {
+                        continue;
+                    };
+                    let mut rest = value.clone();
+                    rest.fields.retain(|(field, _)| {
+                        !named.iter().any(|taken| {
+                            field == taken
+                                || field
+                                    .strip_prefix(taken.as_str())
+                                    .is_some_and(|tail| tail.starts_with(['.', '[']))
+                        })
+                    });
+                    self.bind_pattern_target(inner, rest, None, line);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The elements of a tuple or list target with their positions. A
+    /// JavaScript array pattern may skip positions (`[, , t]`): each comma
+    /// ends one, so the holes count.
+    fn pattern_elements(&self, target: Node<'a>) -> Vec<(usize, Node<'a>)> {
+        if target.kind() != "array_pattern" {
+            return children(target).into_iter().enumerate().collect();
+        }
+        let mut out = Vec::new();
+        let mut position = 0;
+        let mut cursor = target.walk();
+        for child in target.children(&mut cursor) {
+            if child.kind() == "," {
+                position += 1;
+            } else if child.is_named() && child.kind() != "comment" {
+                out.push((position, child));
+            }
+        }
+        out
+    }
+
+    /// A destructured field: the value `x.field` reads.
+    fn pattern_field(
+        &mut self,
+        value: &Value,
+        key: Option<&str>,
+        field: &str,
+        line: u32,
+    ) -> Value {
+        let mut item = self.project_value(value, field);
+        if let Some(key) = key {
+            self.add_global_sources(&mut item, &format!("{key}{field}"), line);
+        }
+        item
+    }
+
+    /// One target inside a destructuring pattern: a nested pattern keeps
+    /// following the access path; a plain name binds.
+    fn bind_pattern_target(
+        &mut self,
+        target: Node<'a>,
+        value: Value,
+        key: Option<String>,
+        line: u32,
+    ) {
+        match target.kind() {
+            "object_pattern" => self.bind_object_pattern(target, value, key, line),
+            "assignment_pattern" => self.bind_with_default(target, value, key, line),
+            "identifier" | "shorthand_property_identifier_pattern" => {
+                self.bind_pattern_name(target, value, line)
+            }
+            _ => self.bind(target, value, line),
+        }
+    }
+
+    /// A name a destructuring pattern declares. Its value is the field it
+    /// reads; a name otherwise known (an imported or module function the
+    /// field holds, `const { helper } = require("./lib")`) keeps that
+    /// callable, since a projected field carries none.
+    fn bind_pattern_name(&mut self, target: Node<'a>, mut value: Value, line: u32) {
+        let name = self.text(target);
+        if value.callables.is_empty() && value.types.is_empty() {
+            let known = self.name_value(name);
+            for callee in known.callables {
+                value.add_callable(callee);
+            }
+            for kind in known.types {
+                value.add_type(kind);
+            }
+        }
+        self.bind_key(name, value, line, true);
+    }
+
+    /// `target = default` inside a pattern: the default applies when the
+    /// value is `undefined`, so the binding may hold either.
+    fn bind_with_default(
+        &mut self,
+        pattern: Node<'a>,
+        value: Value,
+        key: Option<String>,
+        line: u32,
+    ) {
+        let Some(left) = pattern.child_by_field_name("left") else {
+            return;
+        };
+        let value = self.with_default(pattern, value);
+        self.bind_pattern_target(left, value, key, line);
+    }
+
+    fn with_default(&mut self, pattern: Node<'a>, mut value: Value) -> Value {
+        if let Some(default) = pattern.child_by_field_name("right") {
+            let fallback = self.eval(default);
+            value.join(&fallback);
+        }
+        value
+    }
+
+    /// Binds the names of the destructuring parameters in `specs` from the
+    /// values their synthetic names hold (arguments and defaults bound).
+    fn bind_param_patterns(&mut self, file: FileId, specs: &[ParamSpec], line: u32) {
+        for spec in specs {
+            let Some((start, end)) = spec.pattern else {
+                continue;
+            };
+            let Some(node) = self.node_at(file, start, end) else {
+                continue;
+            };
+            let node = if matches!(node.kind(), "object_pattern" | "array_pattern") {
+                node
+            } else {
+                // `node_at` widens to the outermost node of the same span.
+                let mut cursor = node.walk();
+                let found = node
+                    .named_children(&mut cursor)
+                    .find(|child| child.start_byte() == start && child.end_byte() == end);
+                match found {
+                    Some(found) => found,
+                    None => continue,
+                }
+            };
+            let value = self.lookup(&spec.name).unwrap_or_default();
+            self.bind_pattern_target(node, value, None, line);
         }
     }
 
@@ -5345,7 +5938,16 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         if let Some(left) = self.assignment_left(node) {
-            self.bind(left, value.clone(), line);
+            if left.kind() == "object_pattern"
+                && self.file.language != AnalysisLanguage::Python
+            {
+                // The fields are read off the right-hand side's access
+                // path, as `x.a` would read them.
+                let key = self.key_of(self.unparenthesized(right));
+                self.bind_object_pattern(left, value.clone(), key, line);
+            } else {
+                self.bind(left, value.clone(), line);
+            }
             if self.lower(left) == FlowKind::Name && self.lower(right) == FlowKind::Name {
                 self.alias(self.text(left), self.text(right));
             }
@@ -5537,8 +6139,11 @@ impl<'e, 'a> Frame<'e, 'a> {
             let mut entries = Vec::new();
             for sink in sinks {
                 let selector = &self.e.rules.sinks[usize::from(sink)];
-                let step = self
-                    .step(line, format!("returned to sink {}", selector.selector.raw));
+                let step = self.step(
+                    line,
+                    StepKind::Sink,
+                    format!("returned to sink {}", selector.selector.raw),
+                );
                 for (rule, partner) in &selector.uses {
                     entries.push(Entry {
                         rule: *rule,
@@ -5557,7 +6162,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         if value.is_clean() {
             self.returns.join(&value);
         } else {
-            let step = self.step(line, "returned tainted value".into());
+            let step = self.step(line, StepKind::Return, "returned tainted value".into());
             self.returns.join(&value.with_step(&step));
         }
     }
@@ -6260,7 +6865,8 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .unwrap_or_default();
                 let line = line_of(node);
                 if !value.is_clean() || !value.callables.is_empty() {
-                    let step = self.step(line, "yielded tainted value".into());
+                    let step =
+                        self.step(line, StepKind::Return, "yielded tainted value".into());
                     self.returns.join(&value.with_step(&step));
                 }
                 // `yield from g` evaluates to what `g` returns (a call of a
@@ -6825,6 +7431,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             }) {
                                 let step = self.step(
                                     line_of(child),
+                                    StepKind::Template,
                                     "interpolated a built template".into(),
                                 );
                                 value = value.with_step(&step);
@@ -6866,6 +7473,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             let step = self.step(
                 line,
+                StepKind::Source,
                 format!("modeled literal source {}", selector.selector.raw),
             );
             for (rule, partner) in &selector.uses {
@@ -6875,6 +7483,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                         source: index,
                         state: 0,
                         partner: *partner,
+                        cut: 0,
                     },
                     witness_step(&None, &step),
                 );
@@ -6937,6 +7546,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
                 let step = self.step(
                     line,
+                    StepKind::Sink,
                     format!("reached string sink {}", selector.selector.raw),
                 );
                 for (position, operand) in operands.iter().enumerate() {
@@ -7385,7 +7995,11 @@ impl<'e, 'a> Frame<'e, 'a> {
         if stored.is_empty() {
             return;
         }
-        let step = self.step(line, "stored by out-of-tree base constructor".into());
+        let step = self.step(
+            line,
+            StepKind::ConstructorStore,
+            "stored by out-of-tree base constructor".into(),
+        );
         let value = Value::from_taint(stored).with_step(&step);
         self.bind_key(&key, value, line, false);
     }
@@ -7479,6 +8093,9 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .is_none_or(|function| function.class.is_none())
             });
         }
+        if let Some(method) = method {
+            self.drop_unevidenced_guesses(function, method, &args, &mut graph_targets);
+        }
 
         let mut entries = Vec::new();
         if !silent
@@ -7496,6 +8113,12 @@ impl<'e, 'a> Frame<'e, 'a> {
             return value;
         }
 
+        // Targets an edge supplies (module-level calls resolve names instead).
+        let graph_bound: Vec<CallableId> = if self.function.is_some() {
+            graph_targets.clone()
+        } else {
+            Vec::new()
+        };
         let mut plans = if silent {
             Vec::new()
         } else {
@@ -7536,10 +8159,18 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         let name_refs = || names.iter().map(String::as_str);
+        let literals = self
+            .e
+            .rules
+            .arg_filters
+            .then(|| CallLiterals::of(call, &self.file.source));
+        let literals = literals.as_ref();
 
         let mut return_sanitizers = Vec::new();
         for (index, sanitizer) in self.e.rules.sanitizers.iter().enumerate() {
-            if !sanitizer.selector.matches(name_refs()) {
+            if !sanitizer.selector.matches(name_refs())
+                || !sanitizer.selector.admits(literals)
+            {
                 continue;
             }
             if sanitizer.selector.port == Port::Return {
@@ -7548,8 +8179,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             for position in self.port_positions(&sanitizer.selector.port, &args, &plans) {
                 if let Some(arg) = args.at_mut(position) {
-                    let sanitized =
-                        self.apply_value_op(&arg.value, Op::Sanitize(index as u16));
+                    let sanitized = self.sanitize_value(&arg.value, index as u16, line);
                     arg.value = sanitized;
                 }
             }
@@ -7558,14 +8188,20 @@ impl<'e, 'a> Frame<'e, 'a> {
         let mut return_sinks = Vec::new();
         for &sink in &self.e.call_sinks {
             let selector = &self.e.rules.sinks[usize::from(sink)];
-            if !selector.selector.matches(name_refs()) {
+            if !selector.selector.matches(name_refs())
+                || !selector.selector.admits(literals)
+            {
                 continue;
             }
             if selector.selector.port == Port::Return {
                 return_sinks.push(sink);
                 continue;
             }
-            let step = self.step(line, format!("reached sink {}", selector.selector.raw));
+            let step = self.step(
+                line,
+                StepKind::Sink,
+                format!("reached sink {}", selector.selector.raw),
+            );
             let witness = witness_step(&None, &step);
             for position in self.port_positions(&selector.selector.port, &args, &plans) {
                 let Some(arg) = args.at(position) else {
@@ -7598,7 +8234,9 @@ impl<'e, 'a> Frame<'e, 'a> {
             .position(|pattern| names.iter().any(|name| pattern.is_match(name)));
         let language = self.file.language.bit();
         let modeled = self.e.rules.tito.iter().any(|model| {
-            model.languages & language != 0 && model.selector.matches(name_refs())
+            model.languages & language != 0
+                && model.selector.matches(name_refs())
+                && model.selector.admits(literals)
         });
         let mut result = if let Some(transform) = transform {
             let mut value = Value::from_taint(args.all_taint());
@@ -7642,15 +8280,18 @@ impl<'e, 'a> Frame<'e, 'a> {
         } else {
             let mut result = Value::default();
             let ambiguous = plans.len() > 1;
+            let site = call
+                .child_by_field_name("function")
+                .map_or(call.start_byte(), |function| function.start_byte())
+                as u32;
+            let bindings = self.call_bindings(&graph_bound, site, method.is_some());
+            let outer = std::mem::replace(&mut self.bindings, bindings);
             for plan in &plans {
-                let site = call
-                    .child_by_field_name("function")
-                    .map_or(call.start_byte(), |function| function.start_byte())
-                    as u32;
                 let value =
                     self.apply_plan(plan, &args, line, site, &mut entries, ambiguous);
                 result.join(&value);
             }
+            self.bindings = outer;
             result
         };
         if untyped_receiver
@@ -7663,7 +8304,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             result.taint.union(&args.all_taint());
         }
         if modeled {
-            self.apply_tito_models(&names, &args, &plans, &mut result, line);
+            self.apply_tito_models(&names, literals, &args, &plans, &mut result, line);
         }
 
         if let (Some(method), Some(receiver)) = (method, receiver_node)
@@ -7679,6 +8320,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let selector = &self.e.rules.sources[usize::from(*index)];
                 let step = self.step(
                     line,
+                    StepKind::Source,
                     format!("receiver source {} ({written})", selector.selector.raw),
                 );
                 for (rule, partner) in &selector.uses {
@@ -7688,6 +8330,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                             source: *index,
                             state: 0,
                             partner: *partner,
+                            cut: 0,
                         },
                         witness_step(&None, &step),
                     );
@@ -7698,10 +8341,15 @@ impl<'e, 'a> Frame<'e, 'a> {
             let selector = &self.e.rules.sources[usize::from(index)];
             if selector.selector.port != Port::Return
                 || !selector.selector.matches(name_refs())
+                || !selector.selector.admits(literals)
             {
                 continue;
             }
-            let step = self.step(line, format!("source call {}", selector.selector.raw));
+            let step = self.step(
+                line,
+                StepKind::Source,
+                format!("source call {}", selector.selector.raw),
+            );
             for (rule, partner) in &selector.uses {
                 result.taint.insert(
                     Label::Real {
@@ -7709,13 +8357,14 @@ impl<'e, 'a> Frame<'e, 'a> {
                         source: index,
                         state: 0,
                         partner: *partner,
+                        cut: 0,
                     },
                     witness_step(&None, &step),
                 );
             }
         }
         for sanitizer in return_sanitizers {
-            result = self.apply_value_op(&result, Op::Sanitize(sanitizer));
+            result = self.sanitize_value(&result, sanitizer, line);
         }
         if !return_sinks.is_empty() && !result.is_clean() {
             let taint = result.all();
@@ -7723,6 +8372,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 let selector = &self.e.rules.sinks[usize::from(sink)];
                 let step = self.step(
                     line,
+                    StepKind::Sink,
                     format!("reached result sink {}", selector.selector.raw),
                 );
                 for (rule, partner) in &selector.uses {
@@ -7762,7 +8412,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                 continue;
             }
             let name = self.e.qualified(id);
-            let step = self.step(line, format!("received response from {name}"));
+            let step = self.step(
+                line,
+                StepKind::Response,
+                format!("received response from {name}"),
+            );
             for (label, witness) in &returned.0 {
                 if matches!(label, Label::Real { .. }) {
                     out.insert_with(*label, || witness_step(witness, &step));
@@ -7770,6 +8424,18 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
         Value::from_taint(out)
+    }
+
+    /// Applies a sanitizer at this call. In the sanitized-flow pass the
+    /// value also records the step, so a flow it stopped names its site.
+    fn sanitize_value(&self, value: &Value, sanitizer: u16, line: u32) -> Value {
+        let sanitized = self.apply_value_op(value, Op::Sanitize(sanitizer));
+        if !self.e.rules.mark_sanitized || sanitized.is_clean() {
+            return sanitized;
+        }
+        let selector = &self.e.rules.sanitizers[usize::from(sanitizer)].selector.raw;
+        let step = self.step(line, StepKind::Sanitizer, sanitizer_operation(selector));
+        sanitized.with_step(&step)
     }
 
     fn apply_value_op(&self, value: &Value, op: Op) -> Value {
@@ -7806,6 +8472,7 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn apply_tito_models(
         &mut self,
         names: &[String],
+        literals: Option<&CallLiterals>,
         args: &CallArgs,
         plans: &[Plan],
         result: &mut Value,
@@ -7815,6 +8482,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         for model in &self.e.rules.tito {
             if model.languages & language == 0
                 || !model.selector.matches(names.iter().map(String::as_str))
+                || !model.selector.admits(literals)
             {
                 continue;
             }
@@ -7830,6 +8498,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             if let Some(provenance) = &model.provenance {
                 let step = self.step(
                     line,
+                    StepKind::Model,
                     format!("modeled flow through {} ({provenance})", model.selector.raw),
                 );
                 taint = taint.with_step(&step);
@@ -7853,6 +8522,44 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
             }
         }
+    }
+
+    /// A method the tracer bound by name alone (`EdgeEntry::guessed`) is
+    /// this call's only when the receiver's value carries a class that
+    /// dispatches to it (constructed, annotated, or typed from a return),
+    /// or when its classes are a bounded prefix that may hide one. An
+    /// untyped parameter, an external call's result, or anything derived
+    /// from them is no instance of an unrelated in-tree class.
+    fn drop_unevidenced_guesses(
+        &self,
+        function: Node<'a>,
+        method: &str,
+        args: &CallArgs,
+        targets: &mut Vec<CallableId>,
+    ) {
+        let site = function.start_byte() as u32;
+        let guessed: Vec<CallableId> = self
+            .edges
+            .iter()
+            .filter(|edge| edge.guessed && edge.site == site)
+            .map(|edge| edge.dst)
+            .collect();
+        if guessed.is_empty() {
+            return;
+        }
+        let types: &[Rc<str>] = args
+            .receiver
+            .as_ref()
+            .map_or(&[], |receiver| receiver.value.types.as_slice());
+        if types.len() >= MAX_TYPES {
+            return;
+        }
+        let dispatched: Vec<CallableId> = types
+            .iter()
+            .filter(|kind| self.e.classes.contains(kind))
+            .flat_map(|kind| self.e.classes.dispatch(kind, method, false))
+            .collect();
+        targets.retain(|target| !guessed.contains(target) || dispatched.contains(target));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -8267,7 +8974,11 @@ impl<'e, 'a> Frame<'e, 'a> {
                         if *param != 0 {
                             continue;
                         }
-                        let step = self.step(line, "modeled constructor source".into());
+                        let step = self.step(
+                            line,
+                            StepKind::Source,
+                            "modeled constructor source".into(),
+                        );
                         for (rule, partner) in
                             &self.e.rules.sources[usize::from(*source)].uses
                         {
@@ -8277,6 +8988,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                                     source: *source,
                                     state: 0,
                                     partner: *partner,
+                                    cut: 0,
                                 },
                                 witness_step(&None, &step),
                             );
@@ -8499,7 +9211,16 @@ impl<'e, 'a> Frame<'e, 'a> {
                 };
                 let specs = node
                     .child_by_field_name("parameters")
-                    .map(|parameters| param_specs(parameters, &self.e.files[file].source))
+                    .map(|parameters| {
+                        let source = &self.e.files[file].source;
+                        match self.e.files[file].language {
+                            AnalysisLanguage::Python => param_specs(parameters, source),
+                            AnalysisLanguage::JavaScript
+                            | AnalysisLanguage::TypeScript => {
+                                javascript::param_specs(parameters, source)
+                            }
+                        }
+                    })
                     .unwrap_or_default();
                 let mut bound = bind_args(
                     &specs,
@@ -8640,7 +9361,20 @@ impl<'e, 'a> Frame<'e, 'a> {
                     .flatten()
                     .any(|arg| !arg.value.callables.is_empty());
                 let recursive = self.stack.contains(id);
-                let inlined = callee.captured.is_some() || nested_here || higher_order;
+                // A by-name guess in the callee sees the class an argument
+                // carries only when the call is inlined; its summary has
+                // no class.
+                let class_typed = self.e.guess_sites.contains_key(id)
+                    && bound.iter().flatten().any(|arg| {
+                        arg.value
+                            .types
+                            .iter()
+                            .any(|kind| self.e.answers_a_guess(kind, *id))
+                    });
+                let inlined = callee.captured.is_some()
+                    || nested_here
+                    || higher_order
+                    || class_typed;
                 if inlined && !recursive && self.depth >= MAX_INLINE_DEPTH {
                     // The summary stands in for an inlining that would have
                     // seen the caller's bindings and callable arguments.
@@ -8859,8 +9593,12 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
             if let Some(Some(arg)) = bound.get(index) {
                 supplied[index] = true;
-                let step =
-                    self.step(line, format!("passed to {name} parameter #{index}"));
+                let step = self.call_step(
+                    line,
+                    StepKind::Argument,
+                    function.map(|function| function.id),
+                    format!("passed to {name} parameter #{index}"),
+                );
                 let mut value = arg.value.with_step(&step);
                 if let Some(annotation) = &spec.annotation {
                     for kind in child.annotation_types(annotation) {
@@ -8885,6 +9623,7 @@ impl<'e, 'a> Frame<'e, 'a> {
         if let Some(function) = function {
             child.seed_defaults(function, &supplied);
         }
+        child.bind_param_patterns(file, specs, line);
         child.written.clear();
         child.assigned.clear();
         child.run_body(node);
@@ -8985,7 +9724,12 @@ impl<'e, 'a> Frame<'e, 'a> {
         if returns.is_clean() {
             returns
         } else {
-            let step = self.step(line, format!("received return from {name}"));
+            let step = self.call_step(
+                line,
+                StepKind::CallReturn,
+                function.map(|function| function.id),
+                format!("received return from {name}"),
+            );
             returns.with_step(&step)
         }
     }
@@ -9006,11 +9750,21 @@ impl<'e, 'a> Frame<'e, 'a> {
         let mut step_in = |frame: &Frame<'e, 'a>, index: usize| -> Rc<StepData> {
             steps_in[index]
                 .get_or_insert_with(|| {
-                    frame.step(line, format!("passed to {name} parameter #{index}"))
+                    frame.call_step(
+                        line,
+                        StepKind::Argument,
+                        Some(id),
+                        format!("passed to {name} parameter #{index}"),
+                    )
                 })
                 .clone()
         };
-        let step_out = self.step(line, format!("received return from {name}"));
+        let step_out = self.call_step(
+            line,
+            StepKind::CallReturn,
+            Some(id),
+            format!("received return from {name}"),
+        );
 
         let mut actuals = Actuals {
             bound,
@@ -9056,7 +9810,12 @@ impl<'e, 'a> Frame<'e, 'a> {
             } else {
                 "argument"
             };
-            frame.step(line, format!("mutated {target} through {name}"))
+            frame.call_step(
+                line,
+                StepKind::Mutation,
+                Some(id),
+                format!("mutated {target} through {name}"),
+            )
         };
         for (param, suffix, taint) in &summary.mutations {
             let Some(Some(arg)) = bound.get(usize::from(*param)) else {
@@ -10259,6 +11018,7 @@ mod tests {
         let functions = HashMap::new();
         let edges = HashMap::new();
         let engine = Engine::new(&graph, &files, &functions, &edges, &rules);
+        assert!(engine.inferred.is_empty());
         let file = FileId::new(1);
         // First evaluation of a callee expression is free; a repeat of the
         // same byte is budgeted.

@@ -91,3 +91,64 @@ test("minified JavaScript is skipped unless included", () => {
   const included = JSON.parse(g.taintTraceJson({ ...JS_OPTS, includeMinified: true })).report;
   assert.strictEqual(included.findings.length, 1);
 });
+
+test("taintTraceLanguages, report languages and step kinds", () => {
+  assert.deepStrictEqual(cgg.taintTraceLanguages(), ["python", "javascript", "typescript"]);
+  const dir = tree();
+  fs.writeFileSync(path.join(dir, "app.js"), JS_APP);
+  const report = JSON.parse(cgg.analyzeSync(dir).taintTraceJson(OPTS)).report;
+  assert.deepStrictEqual(report.languages, ["python", "javascript"]);
+  const kinds = report.findings[0].trace.map((step) => step.kind);
+  assert.strictEqual(kinds[0], "source");
+  assert.strictEqual(kinds[kinds.length - 1], "sink");
+});
+
+test("literal argument filters and reportSanitized", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cgg-taint-"));
+  fs.writeFileSync(
+    path.join(dir, "app.js"),
+    "function cgi() {\n  sink(getenv('QUERY_STRING'));\n}\n" +
+      "function home() {\n  sink(getenv('HOME'));\n}\n" +
+      "function cleaned() {\n  sink(clean(getenv('QUERY_STRING')));\n}\n",
+  );
+  const g = cgg.analyzeSync(dir);
+  const opts = {
+    root: dir,
+    sources: ["^getenv$?#0=^QUERY_STRING$"],
+    sinks: ["^sink$"],
+    sanitizers: ["^clean$"],
+  };
+  const plain = JSON.parse(g.taintTraceJson(opts)).report;
+  assert.deepStrictEqual(plain.findings.map((f) => f.callable), ["cgi"]);
+  assert.strictEqual(plain.sanitized, undefined);
+  const asked = JSON.parse(g.taintTraceJson({ ...opts, reportSanitized: true })).report;
+  const sanitized = asked.sanitized;
+  delete asked.sanitized;
+  assert.deepStrictEqual(asked, plain);
+  assert.deepStrictEqual(sanitized.map((f) => f.callable), ["cleaned"]);
+  assert.strictEqual(sanitized[0].sanitizer, "^clean$");
+});
+
+const FANOUT_APP = `def source(): return 'x'
+def sink(v): pass
+class Loader:
+    def all(self, x): sink(x)
+class Other:
+    def all(self, x): pass
+def run(mgr, x):
+    mgr.all(x)
+def drive():
+    run(Loader(), source())
+`;
+
+test("noNameFanout turns the by-name method fan-out off", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cgg-taint-"));
+  fs.writeFileSync(path.join(dir, "a.py"), FANOUT_APP);
+  const g = cgg.analyzeSync(dir);
+  const opts = { sources: ["source$@return"], sinks: ["sink$@#0"] };
+  const on = JSON.parse(g.taintTraceJson(opts)).report;
+  assert.strictEqual(on.findings.length, 1);
+  assert.ok(on.findings[0].callable.endsWith("drive"));
+  const off = JSON.parse(g.taintTraceJson({ ...opts, noNameFanout: true })).report;
+  assert.strictEqual(off.findings.length, 0);
+});

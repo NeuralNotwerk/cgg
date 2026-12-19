@@ -1714,7 +1714,16 @@ with a library type (`typed-receiver`, `app: web.Application`), one
 constructed through an import (`constructed-receiver`, `hub =
 fancyfw.Hub()`), or one holding a library call's result
 (`call-result-receiver`: `conn = psycopg2.connect(…); cur = conn.cursor();
-cur.execute()`). Receivers are followed through bindings only in Python,
+cur.execute()`; also `with sqlite3.connect(p) as conn:` for a context
+manager known to enter as its library's object, and a library factory
+taken out by name such as `from sqlalchemy import create_engine`), or one
+another in-tree module binds (`imported-receiver`: `from core import hub;
+hub.on(…)` with `hub = fancyfw.Hub()` in `core.py`; Python, JS/TS, Go,
+Lua, Rust statics, JVM static members and Kotlin top-level properties), or
+one holding an operator result its library type defines to return that
+type (`operator-result-receiver`: `d = Path.cwd() / name; d.mkdir()`, Rust
+`Instant::now() + d`, Kotlin `p / "x"` under `kotlin.io.path.div`).
+Receivers are followed through bindings only in Python,
 JS/TS, Go, Java, Groovy, C#, Kotlin, Scala, Swift, Dart, PHP, Ruby, Rust
 and Lua. Also: the head of a call chain (medium), a JS/TS test-harness
 global the file does not bind (`harness-global`: `cy`, `jest`, `vi`, …,
@@ -2294,10 +2303,25 @@ kind     = "network"          # network | queue | schedule | cli | ffi | lifecyc
 detect   = ["myfw"]           # import prefixes proving the framework is in use
 attributes = ["endpoint"]     # shape A
 # registrars = ["get", "post"]      # shape B/C/E
+# registrar_args = ["message"]      # only registrations whose first string is one of these
 # base_types = ["BaseHandler"]      # shape D
 # methods    = ["handle"]           # which methods of those types
 # node       = true                 # false = mark a root, mint no node
 ```
+
+A rule with a generic verb (`registrars = ["on"]`) is guarded the way
+built-in rules are: a registration through a receiver bound to another
+library's import, through `process`/`window`/`document`/jQuery, of a
+URL or POSIX-signal route, of an event only Node's core servers, streams
+and child processes emit (`data`, `end`, `exit`, `request`, …, JS/TS
+`network`/`queue` rules), through a receiver typed from Node's
+`http`/`https`/`net`/`tls` modules, or in a test file that does not
+import the rule's `detect` library is not the rule's. `registrar_args`
+narrows it further by the call's first string argument: exact names
+(ignoring ASCII case) or `prefix*`/`*suffix`/`prefix*suffix` patterns,
+as in `methods`; with it set, a call whose arguments hold no string
+(`on(EVENT, h)`) never matches, and an event it names is taken even from
+the Node core list.
 
 The config is discovered by searching upward from each **analyzed path**
 before the working directory, so `cgg /path/to/project` picks up that
@@ -2336,7 +2360,16 @@ base is read through imports and in-tree re-exports. Python only and
 opt-in, and it can be slow on trees with many socketserver or
 nested-callback handlers (see the 0.19.0 CHANGELOG, *Performance*). A rules file
 (`--rules`) can carry a `models` catalog of library flow models; each row
-keeps its provenance and is copied to the JSON report. Selectors, rules
+keeps its provenance and is copied to the JSON report. A call selector
+may require a string-literal argument (`^os\.getenv$?#0=^QUERY_STRING$`
+selects `os.getenv("QUERY_STRING")`, never `os.getenv("HOME")`;
+`?NAME=REGEX` reads a keyword argument), and `global:` selects
+JavaScript/TypeScript `process.env.X` reads as it does Python
+`os.environ["X"]`. Each trace step carries a typed `kind` (`source`,
+`argument`, `call-return`, `sink`, …) beside its text, the report lists
+the `languages` it traced (`--list-languages` prints the ones supported),
+and `--report-sanitized` adds the flows a sanitizer stopped, naming the
+sanitizer and its site, without changing the findings. Selectors, rules
 files, the report and the analysis's limits are in
 [`crates/cgg-taint-trace/README.md`](crates/cgg-taint-trace/README.md).
 It is path-insensitive and bounded, and every report lists its limits: a

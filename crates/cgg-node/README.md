@@ -113,8 +113,11 @@ outright; this binding cannot yet.)
 
 The engine of the `cgg-taint-trace` binary is in the module too. It
 traces Python, JavaScript and TypeScript (`languages: ["python"]` keeps
-only those named, `includeMinified: true` also traces minified
-JavaScript), returning the JSON string
+only those named, `taintTraceLanguages()` lists the supported ones,
+`includeMinified: true` also traces minified JavaScript,
+`noNameFanout: true` binds no Python method call by name alone, and
+`reportSanitized: true` adds `report.sanitized`, the flows a sanitizer
+stopped), returning the JSON string
 `{"report": <cgg.taint.v1>, "format", "notes"}`:
 
 ```js

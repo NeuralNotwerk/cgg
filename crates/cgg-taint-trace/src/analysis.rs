@@ -10,6 +10,8 @@ mod javascript;
 mod python;
 mod receivers;
 
+pub(crate) use engine::STEP_KINDS;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
@@ -43,6 +45,10 @@ pub(crate) enum AnalysisLanguage {
 }
 
 impl AnalysisLanguage {
+    /// Every language the engine traces, in [`crate::SUPPORTED_LANGUAGES`]
+    /// order.
+    pub(crate) const ALL: [Self; 3] = [Self::Python, Self::JavaScript, Self::TypeScript];
+
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         match id {
             "python" => Some(Self::Python),
@@ -60,7 +66,7 @@ impl AnalysisLanguage {
         }
     }
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Python => "python",
             Self::JavaScript => "javascript",
@@ -88,6 +94,8 @@ impl AnalysisLanguage {
 pub(crate) struct FileScope {
     languages: Vec<AnalysisLanguage>,
     include_minified: bool,
+    /// Bind no method call by name alone (`--no-name-fanout`).
+    no_name_fanout: bool,
 }
 
 impl FileScope {
@@ -108,7 +116,14 @@ impl FileScope {
         Ok(Self {
             languages: parsed,
             include_minified,
+            no_name_fanout: false,
         })
+    }
+
+    /// Turns the by-name method fan-out off (`--no-name-fanout`).
+    pub(crate) fn without_name_fanout(mut self, off: bool) -> Self {
+        self.no_name_fanout = off;
+        self
     }
 
     fn allows(&self, language: AnalysisLanguage) -> bool {
@@ -139,7 +154,16 @@ fn is_zero(value: &usize) -> bool {
 pub struct TaintReport {
     pub schema: &'static str,
     pub language: &'static str,
+    /// The languages the run traced: every one of
+    /// [`crate::SUPPORTED_LANGUAGES`] with at least one parsed file, in
+    /// that order.
+    pub languages: Vec<&'static str>,
     pub findings: Vec<TaintFinding>,
+    /// Flows a sanitizer stopped (`report_sanitized` /
+    /// `--report-sanitized`); absent unless asked for. Never changes
+    /// `findings`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sanitized: Option<Vec<TaintSanitizedFlow>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<TaintModel>,
     pub stats: TaintStats,
@@ -236,12 +260,55 @@ pub struct TaintFinding {
     pub trace: Vec<TaintStep>,
 }
 
+/// A flow from a source to a sink that a sanitizer stopped: what a finding
+/// would have been without the sanitizer.
+#[derive(Clone, Debug, Serialize)]
+pub struct TaintSanitizedFlow {
+    pub rule: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<String>,
+    pub source: String,
+    pub sink: String,
+    /// The sanitizer selector that stopped the flow (the first one, when
+    /// several lie on it).
+    pub sanitizer: String,
+    /// Where it applied; absent when the trace was cut short before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sanitizer_site: Option<TaintStepSite>,
+    pub callable: String,
+    pub path: String,
+    pub line: u32,
+    /// The flow, its `sanitizer` step included.
+    pub trace: Vec<TaintStep>,
+}
+
+/// One place in a trace.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct TaintStepSite {
+    pub callable: String,
+    pub path: String,
+    pub line: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct TaintStep {
     pub callable: String,
     pub path: String,
     pub line: u32,
+    /// What the step did, in words.
     pub operation: String,
+    /// What the step did, as one of [`crate::STEP_KINDS`]: `source`,
+    /// `argument`, `return`, `call-return`, `response`, `mutation`,
+    /// `model`, `template`, `constructor-store`, `sanitizer` or `sink`.
+    pub kind: &'static str,
+    /// On a call hop (`argument`, `call-return`, `mutation`): how the
+    /// tracer found the callee. `graph` is an edge of cgg's graph at the
+    /// call; `name` is the tracer's by-name method fan-out and `registry`
+    /// its callable-mapping inference, neither in cgg's graph; `tracer` is
+    /// its own resolution of a function value, import or class with no
+    /// edge at the call. Absent on other steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<&'static str>,
 }
 
 /// Render the human-readable report the CLI writes for `--taint-format text`.
@@ -284,6 +351,29 @@ pub fn render_text(report: &TaintReport, out: &mut dyn Write) -> io::Result<()> 
     }
     if report.findings.is_empty() {
         writeln!(out, "  (no selected source reaches a selected sink)")?;
+    }
+    if let Some(sanitized) = &report.sanitized {
+        writeln!(out, "\nFlows a sanitizer stopped: {}", sanitized.len())?;
+        for flow in sanitized {
+            writeln!(
+                out,
+                "\n{}:{}: [{}] {} -> {} [{}] stopped by {}",
+                flow.path,
+                flow.line,
+                flow.rule,
+                flow.source,
+                flow.sink,
+                flow.callable,
+                flow.sanitizer
+            )?;
+            for step in &flow.trace {
+                writeln!(
+                    out,
+                    "  {}:{}  {}  ({})",
+                    step.path, step.line, step.operation, step.callable
+                )?;
+            }
+        }
     }
     if !report.stats.truncations.is_empty() {
         writeln!(out, "\nBounded abstractions that gave way:")?;
@@ -370,6 +460,9 @@ struct Selector {
     /// framework puts on a handler method's receiver. Sources only; it
     /// matches no call name.
     receiver: Option<std::rc::Rc<receivers::ReceiverSpec>>,
+    /// `?#N=REGEX` / `?NAME=REGEX`: the call matches only when that
+    /// argument is a string literal the regex matches.
+    args: Option<ArgFilter>,
 }
 
 impl Selector {
@@ -407,11 +500,23 @@ impl Selector {
                 (false, false, rest)
             };
         let default = if source { Port::Return } else { Port::Any };
+        let (selector, args) = if global || literal {
+            (selector, None)
+        } else {
+            split_arg_filter(selector, raw)?
+        };
         let (pattern, port) = if global || literal {
             (selector, default)
         } else {
             split_port(selector, default)?
         };
+        if args.is_some() && (public || (source && port != Port::Return)) {
+            bail!(
+                "invalid taint selector {raw:?}: an argument filter (`?#N=` or \
+                 `?NAME=`) constrains a call, so a source taking one selects the \
+                 call's result (@return) and takes no `public:` prefix"
+            );
+        }
         if pattern.is_empty() {
             bail!("empty taint selector in {raw:?}");
         }
@@ -431,6 +536,7 @@ impl Selector {
             literal,
             public,
             receiver: None,
+            args,
         })
     }
 
@@ -444,7 +550,21 @@ impl Selector {
             literal: false,
             public: false,
             receiver: Some(std::rc::Rc::new(spec)),
+            args: None,
         }
+    }
+
+    /// Whether the call's written arguments pass the selector's argument
+    /// filter; `literals` is `None` only when no selector of the run has one.
+    #[inline]
+    fn admits(&self, literals: Option<&CallLiterals>) -> bool {
+        admits(&self.args, literals)
+    }
+
+    /// Whether the selector can match a definition rather than only a call:
+    /// one with an argument filter names calls with a given literal.
+    fn matches_definition(&self, name: &str) -> bool {
+        self.args.is_none() && self.matches_callable(name)
     }
 
     fn matches<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
@@ -469,25 +589,189 @@ impl Selector {
 
 #[derive(Debug)]
 struct SanitizerSelector {
+    raw: String,
     pattern: NamePattern,
     port: Port,
+    args: Option<ArgFilter>,
 }
 
 impl SanitizerSelector {
     fn parse(raw: &str) -> Result<Self> {
-        let (pattern, port) = split_port(raw, Port::Return)?;
+        let (selector, args) = split_arg_filter(raw, raw)?;
+        let (pattern, port) = split_port(selector, Port::Return)?;
         if pattern.is_empty() {
             bail!("empty taint sanitizer selector in {raw:?}");
         }
         Ok(Self {
+            raw: raw.to_string(),
             pattern: NamePattern::new(pattern)
                 .with_context(|| format!("invalid taint sanitizer regex {pattern:?}"))?,
             port,
+            args,
         })
     }
 
     fn matches<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
         names.into_iter().any(|name| self.pattern.is_match(name))
+    }
+
+    #[inline]
+    fn admits(&self, literals: Option<&CallLiterals>) -> bool {
+        admits(&self.args, literals)
+    }
+}
+
+/// Which written argument an argument filter reads.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ArgSlot {
+    /// The Nth positional argument as written, counted from 0; a method's
+    /// receiver is not an argument.
+    Index(usize),
+    /// A keyword argument (`f(name="…")`, Python only).
+    Name(String),
+}
+
+/// `?#N=REGEX` or `?NAME=REGEX` after a call selector: the call matches
+/// only when that argument is a string literal (no interpolation) the
+/// regex matches. Any other argument, or a missing one, never matches.
+#[derive(Debug)]
+struct ArgFilter {
+    slot: ArgSlot,
+    pattern: Regex,
+}
+
+impl ArgFilter {
+    fn admits(&self, literals: &CallLiterals) -> bool {
+        let text = match &self.slot {
+            ArgSlot::Index(index) => literals.positional.get(*index),
+            ArgSlot::Name(name) => literals
+                .named
+                .iter()
+                .find(|(written, _)| written == name)
+                .map(|(_, text)| text),
+        };
+        text.and_then(Option::as_deref)
+            .is_some_and(|text| self.pattern.is_match(text))
+    }
+}
+
+fn admits(filter: &Option<ArgFilter>, literals: Option<&CallLiterals>) -> bool {
+    match filter {
+        None => true,
+        Some(filter) => literals.is_some_and(|literals| filter.admits(literals)),
+    }
+}
+
+/// Splits `SELECTOR?#N=REGEX` / `SELECTOR?NAME=REGEX` at the first `?`
+/// followed by `#digits=` or an identifier and `=`. A `?` that is a regex
+/// quantifier stays part of the selector; everything after the `=` is the
+/// argument regex, `?` included.
+fn split_arg_filter<'r>(
+    selector: &'r str,
+    raw: &str,
+) -> Result<(&'r str, Option<ArgFilter>)> {
+    for (at, _) in selector.match_indices('?') {
+        let rest = &selector[at + 1..];
+        let Some((slot, pattern)) = rest.split_once('=') else {
+            continue;
+        };
+        let slot = if let Some(digits) = slot.strip_prefix('#') {
+            match digits.parse::<usize>() {
+                Ok(index) if digits.bytes().all(|b| b.is_ascii_digit()) => {
+                    ArgSlot::Index(index)
+                }
+                _ => continue,
+            }
+        } else if !slot.is_empty()
+            && !slot.starts_with(|c: char| c.is_ascii_digit())
+            && slot.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+        {
+            ArgSlot::Name(slot.to_string())
+        } else {
+            continue;
+        };
+        let pattern = Regex::new(pattern).with_context(|| {
+            format!("invalid argument regex {pattern:?} in taint selector {raw:?}")
+        })?;
+        return Ok((&selector[..at], Some(ArgFilter { slot, pattern })));
+    }
+    Ok((selector, None))
+}
+
+/// The string literals a call writes as arguments, by position and by
+/// keyword; `None` where the argument is anything else. Positions after a
+/// `*args`/`...spread` are unknown and left out.
+#[derive(Debug, Default)]
+pub(crate) struct CallLiterals {
+    positional: Vec<Option<String>>,
+    named: Vec<(String, Option<String>)>,
+}
+
+impl CallLiterals {
+    pub(crate) fn of(call: Node<'_>, source: &[u8]) -> Self {
+        let mut literals = Self::default();
+        let Some(arguments) = call.child_by_field_name("arguments") else {
+            return literals;
+        };
+        if !matches!(arguments.kind(), "argument_list" | "arguments") {
+            return literals;
+        }
+        let mut open = true;
+        let mut cursor = arguments.walk();
+        for argument in arguments.named_children(&mut cursor) {
+            match argument.kind() {
+                "comment" => {}
+                "keyword_argument" => {
+                    let name = argument
+                        .child_by_field_name("name")
+                        .and_then(|name| name.utf8_text(source).ok());
+                    if let Some(name) = name {
+                        let text = argument
+                            .child_by_field_name("value")
+                            .and_then(|value| string_literal_text(value, source));
+                        literals.named.push((name.to_string(), text));
+                    }
+                }
+                "list_splat" | "dictionary_splat" | "spread_element" => open = false,
+                _ if open => literals
+                    .positional
+                    .push(string_literal_text(argument, source)),
+                _ => {}
+            }
+        }
+        literals
+    }
+}
+
+/// The text of a plain string literal (Python `"…"`, implicitly
+/// concatenated `"a" "b"`; JavaScript/TypeScript `"…"`, `'…'`, a template
+/// with no substitution), escape sequences as written; `None` for any
+/// other expression, an f-string with a field or a template with `${}`.
+fn string_literal_text(node: Node<'_>, source: &[u8]) -> Option<String> {
+    match node.kind() {
+        "string" | "template_string" => {
+            let mut text = String::new();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                match child.kind() {
+                    "string_content" | "string_fragment" | "escape_sequence" => {
+                        text.push_str(child.utf8_text(source).ok()?);
+                    }
+                    "string_start" | "string_end" => {}
+                    _ => return None,
+                }
+            }
+            Some(text)
+        }
+        "concatenated_string" => {
+            let mut text = String::new();
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                text.push_str(&string_literal_text(child, source)?);
+            }
+            Some(text)
+        }
+        _ => None,
     }
 }
 
@@ -544,6 +828,11 @@ struct ParamSpec {
     kind: ParamKind,
     default: Option<(usize, usize)>,
     annotation: Option<String>,
+    /// A JavaScript/TypeScript destructuring parameter (`{ a }`, `[a]`):
+    /// the pattern's span. The parameter then has a synthetic name (no
+    /// access-path characters), and the engine binds the pattern's names
+    /// from that name's value once the arguments and defaults are in.
+    pattern: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -622,6 +911,7 @@ struct DynamicEdgeStats {
 /// `literal:REGEX` selects string literals (sources) or string-building
 /// expressions whose literal text matches (sinks). The command-line selectors
 /// form the rule `default`; `rules` adds every rule of a JSON rules file.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze(
     graph: &Graph,
     root: &Path,
@@ -630,10 +920,12 @@ pub(crate) fn analyze(
     sanitizer_specs: &[String],
     rules: Option<(&str, &str)>,
     scope: &FileScope,
+    report_sanitized: bool,
 ) -> Result<TaintReport> {
     // Counts from an earlier run on this thread must not leak into this one.
     engine::take_cap_events();
-    let rules = engine::RuleSet::load(source_specs, sink_specs, sanitizer_specs, rules)?;
+    let mut rules =
+        engine::RuleSet::load(source_specs, sink_specs, sanitizer_specs, rules)?;
 
     let registry = PluginRegistry::with_v1_plugins();
     let pool = ParserPool::new(&registry);
@@ -758,12 +1050,9 @@ pub(crate) fn analyze(
             );
         }
     }
-    let by_span: HashMap<(FileId, usize, usize), CallableId> = functions
-        .values()
-        .map(|function: &Function| {
-            ((function.file, function.start, function.end), function.id)
-        })
-        .collect();
+    let by_span = span_owners(graph, &functions, |function| {
+        (function.file, function.start, function.end)
+    });
     for (file, defs) in &defs_by_file {
         if files[file].language.is_javascript_family()
             && defs
@@ -781,14 +1070,37 @@ pub(crate) fn analyze(
     }
 
     let mut edges_by_caller = edge_index(graph);
+    let graph_edge_counts: HashMap<CallableId, usize> = edges_by_caller
+        .iter()
+        .map(|(caller, edges)| (*caller, edges.len()))
+        .collect();
     let dynamic_stats = augment_dynamic_edges(
         graph,
         &files,
         &functions,
         &|name| rules.is_sink_callable(name),
+        !scope.no_name_fanout,
         &mut edges_by_caller,
     );
-    let outcome = engine::run(graph, &files, &functions, &edges_by_caller, &rules);
+    // The edges the tracer added after cgg's own (it only appends), so a
+    // hop through one is told apart from a graph edge.
+    let inferred: HashSet<engine::InferredEdge> = edges_by_caller
+        .iter()
+        .flat_map(|(caller, edges)| {
+            let from = graph_edge_counts.get(caller).copied().unwrap_or(0);
+            edges[from.min(edges.len())..]
+                .iter()
+                .map(move |edge| (*caller, edge.site, edge.dst))
+        })
+        .collect();
+    let outcome = engine::run(
+        graph,
+        &files,
+        &functions,
+        &edges_by_caller,
+        &rules,
+        &inferred,
+    );
     let models = rules.model_catalog();
 
     let truncations: Vec<TaintTruncation> = engine::take_cap_events()
@@ -814,6 +1126,27 @@ pub(crate) fn analyze(
         )
         .collect();
     let lossy = truncations.iter().any(|truncation| truncation.lossy);
+    // The sanitized-flow pass is a second run whose sanitizers mark what
+    // they stop instead of dropping it. The findings and every count
+    // above come from the first run alone, so asking for it changes none.
+    let sanitized = if !report_sanitized {
+        None
+    } else if !rules.has_sanitizers() {
+        Some(Vec::new())
+    } else {
+        rules.mark_sanitized = true;
+        let marked = engine::run(
+            graph,
+            &files,
+            &functions,
+            &edges_by_caller,
+            &rules,
+            &inferred,
+        );
+        rules.mark_sanitized = false;
+        engine::take_cap_events();
+        Some(marked.sanitized)
+    };
     let python_callables = functions
         .keys()
         .filter(|id| graph.callables[*id].language == "python")
@@ -835,6 +1168,11 @@ pub(crate) fn analyze(
     let has_typescript = files
         .values()
         .any(|file| file.language == AnalysisLanguage::TypeScript);
+    let languages = AnalysisLanguage::ALL
+        .into_iter()
+        .filter(|language| files.values().any(|file| file.language == *language))
+        .map(AnalysisLanguage::id)
+        .collect();
     let language_count = usize::from(has_python)
         + usize::from(has_javascript)
         + usize::from(has_typescript);
@@ -888,7 +1226,9 @@ pub(crate) fn analyze(
     Ok(TaintReport {
         schema: "cgg.taint.v1",
         language: report_language,
+        languages,
         findings: outcome.findings,
+        sanitized,
         models,
         stats: TaintStats {
             python_callables,
@@ -1041,6 +1381,7 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
         kind,
         default: None,
         annotation: None,
+        pattern: None,
     };
     match node.kind() {
         "identifier" => Some(spec(text(node)?, ParamKind::Normal)),
@@ -1056,6 +1397,7 @@ fn param_spec(node: Node<'_>, source: &[u8]) -> Option<ParamSpec> {
                 .child_by_field_name("value")
                 .map(|value| (value.start_byte(), value.end_byte())),
             annotation: node.child_by_field_name("type").and_then(text),
+            pattern: None,
         }),
         "list_splat_pattern" => {
             Some(spec(text(node.named_child(0)?)?, ParamKind::VarArgs))
@@ -1121,6 +1463,10 @@ pub(super) struct EdgeEntry {
     pub site: u32,
     pub dst: CallableId,
     pub role: EdgeRole,
+    /// A method the tracer bound by name alone, with no evidence of the
+    /// receiver's class: the engine follows it only when the receiver's
+    /// value carries a class that dispatches to it.
+    pub guessed: bool,
 }
 
 /// FFI families whose call syntax has an explicit evaluator model. A
@@ -1167,6 +1513,36 @@ fn edge_role(via: &Via) -> EdgeRole {
 /// Each caller's edges, for both the reachability relation (`active_units`,
 /// bottom-up order) and evaluation. Every edge is kept: dropping a hand-off
 /// would also drop its callee's analysis component.
+/// The callable each definition span stands for, keyed by `key`. Several
+/// graph callables can settle on one definition (a bodiless declaration and
+/// the function enclosing it, or a declaration wrapper and the function it
+/// holds): the one whose own graph span fits the definition best wins, then
+/// the first in graph order. Never whichever a hash map yields last, which
+/// varied run to run and decided which units the slicing pass joined.
+fn span_owners<K: std::hash::Hash + Eq>(
+    graph: &Graph,
+    functions: &HashMap<CallableId, Function>,
+    key: impl Fn(&Function) -> K,
+) -> HashMap<K, CallableId> {
+    let mut owners: HashMap<K, (usize, CallableId)> = HashMap::new();
+    for callable in graph.callables.values() {
+        let Some(function) = functions.get(&callable.id) else {
+            continue;
+        };
+        let misfit = function.start.abs_diff(callable.start_byte as usize)
+            + function.end.abs_diff(callable.end_byte as usize);
+        owners
+            .entry(key(function))
+            .and_modify(|best| {
+                if misfit < best.0 {
+                    *best = (misfit, function.id);
+                }
+            })
+            .or_insert((misfit, function.id));
+    }
+    owners.into_iter().map(|(key, (_, id))| (key, id)).collect()
+}
+
 fn edge_index(graph: &Graph) -> HashMap<CallableId, Vec<EdgeEntry>> {
     let mut by_caller: HashMap<CallableId, Vec<EdgeEntry>> = HashMap::new();
     for edge in &graph.edges {
@@ -1174,6 +1550,7 @@ fn edge_index(graph: &Graph) -> HashMap<CallableId, Vec<EdgeEntry>> {
             site: edge.site_byte,
             dst: edge.dst,
             role: edge_role(&edge.via),
+            guessed: false,
         });
     }
     by_caller
@@ -1403,6 +1780,7 @@ fn signature_specs(callable: &cgg_core::graph::CallableNode) -> Vec<ParamSpec> {
                 kind,
                 default: None,
                 annotation: None,
+                pattern: None,
             })
         })
         .collect()
@@ -1584,6 +1962,7 @@ fn augment_dynamic_edges(
     files: &HashMap<FileId, ParsedFile>,
     functions: &HashMap<CallableId, Function>,
     is_sink: &dyn Fn(&str) -> bool,
+    name_fanout: bool,
     edges: &mut HashMap<CallableId, Vec<EdgeEntry>>,
 ) -> DynamicEdgeStats {
     let mut registrar_specs = Vec::new();
@@ -1644,6 +2023,9 @@ fn augment_dynamic_edges(
     });
 
     let mut registry_targets: HashMap<(String, usize), Vec<CallableId>> = HashMap::new();
+    // The names written as registered values (`register("k", Selected)`):
+    // a registered class has no callable of its own.
+    let mut registry_names: HashMap<(String, usize), Vec<String>> = HashMap::new();
     for file in files.values() {
         if file.language != AnalysisLanguage::Python {
             continue;
@@ -1669,6 +2051,13 @@ fn augment_dynamic_edges(
                     continue;
                 };
                 let targets = reference_targets(graph, reference);
+                let name = last_segment(reference.trim()).to_string();
+                let names = registry_names
+                    .entry((spec.registry.clone(), spec.slot))
+                    .or_default();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
                 let entry = registry_targets
                     .entry((spec.registry.clone(), spec.slot))
                     .or_default();
@@ -1709,6 +2098,14 @@ fn augment_dynamic_edges(
             .or_default()
             .push(record);
     }
+
+    // What each class's methods declare its `self.<field>`s hold: an
+    // annotation, an annotated parameter assigned in, or a construction.
+    let field_types = if name_fanout {
+        self_field_types(files, functions)
+    } else {
+        HashMap::new()
+    };
 
     let mut direct_aliases = HashMap::new();
     for function in functions.values() {
@@ -1844,7 +2241,7 @@ fn augment_dynamic_edges(
                     {
                         let edge = (function.id, site, *target);
                         registry_additions.insert(edge);
-                        additions.push(edge);
+                        additions.push((edge.0, edge.1, edge.2, false));
                     }
                 }
                 return;
@@ -1858,7 +2255,7 @@ fn augment_dynamic_edges(
             {
                 return;
             }
-            if callee.kind() != "attribute" {
+            if !name_fanout || callee.kind() != "attribute" {
                 return;
             }
             let method = callee
@@ -1880,23 +2277,80 @@ fn augment_dynamic_edges(
                         ..(function.file, callee.end_byte() as u32),
                 )
                 .flat_map(|(_, records)| records.iter().copied());
-            if !name_fanout_allowed(
+            let Some(record) = name_fanout_allowed(
                 callee,
                 method.unwrap_or_default(),
                 at_site,
                 &file.source,
-            ) {
+            ) else {
                 return;
-            }
+            };
+            // The receiver's class as cgg typed it, when its refusal names
+            // one: a candidate of that class is no guess.
+            let typed_owner = refusal_receiver_type(callee, record, &file.source);
+            // The types the caller's class declares the receiver field to
+            // hold (`self.repo.find()`, `self.repo` assigned from a
+            // parameter annotated `Repo`).
+            let field_owners: &[String] = callee
+                .child_by_field_name("object")
+                .and_then(|receiver| {
+                    self_field(receiver, function.params.first()?, &file.source)
+                })
+                .and_then(|field| {
+                    field_types.get(&(function.class.clone()?, field.to_string()))
+                })
+                .map_or(&[], Vec::as_slice);
+            let declared = |class: &str| {
+                typed_owner == Some(class) || field_owners.iter().any(|t| t == class)
+            };
             if candidates.len() > NAME_FANOUT_CAP {
                 // As many candidates as cgg refuses to guess between: the
-                // unknown-call policy applies instead.
+                // unknown-call policy applies instead, unless the receiver's
+                // declared type names the class.
+                for target in candidates {
+                    let class = functions
+                        .get(target)
+                        .and_then(|function| function.class.as_deref())
+                        .map(last_segment);
+                    if class.is_some_and(declared) {
+                        let edge = (function.id, site, *target);
+                        method_additions.insert(edge);
+                        additions.push((edge.0, edge.1, edge.2, false));
+                    }
+                }
             } else {
-                let receiver_is_registry = callee
+                let receiver_registries = callee
                     .child_by_field_name("object")
                     .filter(|receiver| receiver.kind() == "identifier")
                     .and_then(|receiver| receiver.utf8_text(&file.source).ok())
-                    .is_some_and(|receiver| aliases.contains_key(receiver));
+                    .and_then(|receiver| aliases.get(receiver));
+                let receiver_is_registry = receiver_registries.is_some();
+                // What the registry the receiver was loaded from holds: a
+                // registered class (or a callable of it) is evidence for
+                // that class's method.
+                let registered: Vec<&str> = receiver_registries
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|key| registry_targets.get(key).into_iter().flatten())
+                    .filter_map(|target| graph.callables.get(target))
+                    .flat_map(|callable| {
+                        let qualified = callable.qualified_name.as_str();
+                        [
+                            last_segment(qualified),
+                            qualified
+                                .rsplit_once('.')
+                                .map_or("", |(owner, _)| last_segment(owner)),
+                        ]
+                    })
+                    .chain(
+                        receiver_registries
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|key| registry_names.get(key).into_iter().flatten())
+                            .map(String::as_str),
+                    )
+                    .filter(|name| !name.is_empty())
+                    .collect();
                 for target in candidates {
                     let is_selected_sink = graph
                         .callables
@@ -1905,9 +2359,16 @@ fn augment_dynamic_edges(
                     if candidates.len() > 1 && is_selected_sink && !receiver_is_registry {
                         continue;
                     }
+                    let class = functions
+                        .get(target)
+                        .and_then(|function| function.class.as_deref())
+                        .map(last_segment);
+                    let evidenced = class.is_some_and(|class| {
+                        declared(class) || registered.contains(&class)
+                    });
                     let edge = (function.id, site, *target);
                     method_additions.insert(edge);
-                    additions.push(edge);
+                    additions.push((edge.0, edge.1, edge.2, !evidenced));
                 }
             }
         });
@@ -1915,8 +2376,18 @@ fn augment_dynamic_edges(
 
     additions.sort_unstable();
     additions.dedup();
-    let inferred_dispatch_edges = additions.len();
-    for (caller, site, target) in additions {
+    let inferred_dispatch_edges = additions
+        .iter()
+        .map(|(caller, site, target, _)| (caller, site, target))
+        .collect::<HashSet<_>>()
+        .len();
+    let mut previous = None;
+    for (caller, site, target, guessed) in additions {
+        // Sorted, an evidenced copy of an edge precedes its guessed one.
+        if previous == Some((caller, site, target)) {
+            continue;
+        }
+        previous = Some((caller, site, target));
         let outgoing = edges.entry(caller).or_default();
         if !outgoing
             .iter()
@@ -1926,6 +2397,7 @@ fn augment_dynamic_edges(
                 site,
                 dst: target,
                 role: EdgeRole::Call,
+                guessed,
             });
         }
     }
@@ -1955,11 +2427,9 @@ fn name_fanout_allowed<'g>(
     method: &str,
     mut refusals: impl Iterator<Item = &'g AuditUnresolvedCall>,
     source: &[u8],
-) -> bool {
-    let Some(record) = refusals.find(|record| record.name == method) else {
-        return false;
-    };
-    match &record.reason {
+) -> Option<&'g AuditUnresolvedCall> {
+    let record = refusals.find(|record| record.name == method)?;
+    let allowed = match &record.reason {
         // A graph written with a lower `--fanout-cap` than the default
         // refuses sets the default would have bound; past the default,
         // cgg's refusal stands.
@@ -1974,7 +2444,153 @@ fn name_fanout_allowed<'g>(
                 written.replace(char::is_whitespace, "") == record.receiver_hint
             }),
         _ => false,
+    };
+    allowed.then_some(record)
+}
+
+/// The class cgg gave a refused call's receiver: its hint when a
+/// declaration typed it (`receiver_provenance`), or when type propagation
+/// rewrote it (`form` read as `Form`). `None` for an untyped receiver,
+/// whose hint is the text as written.
+fn refusal_receiver_type<'g>(
+    callee: Node<'_>,
+    record: &'g AuditUnresolvedCall,
+    source: &[u8],
+) -> Option<&'g str> {
+    let hint = record.receiver_hint.as_str();
+    if hint.is_empty() {
+        return None;
     }
+    if record.receiver_provenance != cgg_core::audit::ReceiverProvenance::None {
+        return Some(last_segment(hint));
+    }
+    let written = callee
+        .child_by_field_name("object")
+        .and_then(|receiver| receiver.utf8_text(source).ok())?
+        .replace(char::is_whitespace, "");
+    (hint != written).then(|| last_segment(hint))
+}
+
+/// `self.<field>` (the method's first parameter, any name): the field.
+fn self_field<'s>(receiver: Node<'_>, first: &str, source: &'s [u8]) -> Option<&'s str> {
+    if receiver.kind() != "attribute" {
+        return None;
+    }
+    let object = receiver.child_by_field_name("object")?;
+    if object.kind() != "identifier" || object.utf8_text(source).ok()? != first {
+        return None;
+    }
+    receiver
+        .child_by_field_name("attribute")?
+        .utf8_text(source)
+        .ok()
+}
+
+/// For each Python class (as `Function::class` names it) and `self` field,
+/// the simple names of the types its methods declare the field holds:
+/// `self.f: T = …`, `self.f = p` with `p` a parameter annotated `T`
+/// (every name in the annotation, so `Optional[T]` gives `T`), and
+/// `self.f = T(…)` (a capitalized callee, Python's class convention). A
+/// name that is no class matches no candidate.
+fn self_field_types(
+    files: &HashMap<FileId, ParsedFile>,
+    functions: &HashMap<CallableId, Function>,
+) -> HashMap<(String, String), Vec<String>> {
+    fn words(text: &str, out: &mut Vec<String>) {
+        for word in text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .map(last_segment)
+            .filter(|word| !word.is_empty())
+        {
+            if !out.iter().any(|known| known == word) {
+                out.push(word.to_string());
+            }
+        }
+    }
+    let mut sorted: Vec<&Function> = functions
+        .values()
+        .filter(|function| function.class.is_some())
+        .collect();
+    sorted.sort_by_key(|function| (function.file, function.start));
+    let mut types: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for function in sorted {
+        let (Some(class), Some(first)) = (&function.class, function.params.first())
+        else {
+            continue;
+        };
+        let Some(file) = files.get(&function.file) else {
+            continue;
+        };
+        if file.language != AnalysisLanguage::Python {
+            continue;
+        }
+        let Some(node) = exact_node(&file.tree, function.start, function.end) else {
+            continue;
+        };
+        scan_local_nodes(node, |candidate| {
+            if candidate.kind() != "assignment" {
+                return;
+            }
+            let Some(field) = candidate
+                .child_by_field_name("left")
+                .and_then(|left| self_field(left, first, &file.source))
+            else {
+                return;
+            };
+            let mut found = Vec::new();
+            if let Some(annotation) = candidate
+                .child_by_field_name("type")
+                .and_then(|node| node.utf8_text(&file.source).ok())
+            {
+                words(annotation, &mut found);
+            }
+            if let Some(right) = candidate.child_by_field_name("right") {
+                match right.kind() {
+                    "identifier" => {
+                        let name = right.utf8_text(&file.source).unwrap_or_default();
+                        if let Some(annotation) = function
+                            .specs
+                            .iter()
+                            .find(|spec| spec.name == name)
+                            .and_then(|spec| spec.annotation.as_deref())
+                        {
+                            words(annotation, &mut found);
+                        }
+                    }
+                    "call" => {
+                        if let Some(constructed) = right
+                            .child_by_field_name("function")
+                            .filter(|callee| {
+                                matches!(callee.kind(), "identifier" | "attribute")
+                            })
+                            .and_then(|callee| callee.utf8_text(&file.source).ok())
+                            .filter(|callee| {
+                                last_segment(callee)
+                                    .starts_with(|c: char| c.is_uppercase())
+                            })
+                        {
+                            words(constructed, &mut found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if found.is_empty() {
+                return;
+            }
+            let entry = types.entry((class.clone(), field.to_string())).or_default();
+            for word in found {
+                if !entry.contains(&word) {
+                    entry.push(word);
+                }
+            }
+        });
+    }
+    types
+}
+
+fn last_segment(name: &str) -> &str {
+    name.rsplit(['.', ':']).next().unwrap_or(name)
 }
 
 fn registry_name(node: Node<'_>, source: &[u8]) -> Option<String> {
@@ -2169,6 +2785,49 @@ fn first_named(node: Node<'_>) -> Option<Node<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_types_its_receiver_only_from_type_evidence() {
+        let record = |hint: &str, provenance: &str| -> AuditUnresolvedCall {
+            serde_json::from_str(&format!(
+                r#"{{"src": "C524n1sasq3", "file": "Ffctelg89k0", "site_line": 1,
+                    "site_byte": 0, "name": "all", "receiver_hint": "{hint}",
+                    "reason": {{"stage": "fanout-cap-exceeded",
+                                "detail": {{"candidates": 2}}}}{provenance}}}"#
+            ))
+            .unwrap()
+        };
+        let source = b"query.all()\nform.all()\n";
+        let registry = PluginRegistry::with_v1_plugins();
+        let pool = ParserPool::new(&registry);
+        let parsed = pool.parse("python", source).unwrap();
+        let root = parsed.tree.root_node();
+        let callee = |start: usize, end: usize| {
+            let node = root.descendant_for_byte_range(start, end).unwrap();
+            assert_eq!(node.kind(), "attribute");
+            node
+        };
+        let (untyped, retyped) = (&callee(0, 9), &callee(12, 20));
+        // The receiver as written is no type.
+        assert_eq!(
+            refusal_receiver_type(*untyped, &record("query", ""), source),
+            None
+        );
+        // Propagation rewrote the receiver to a class.
+        assert_eq!(
+            refusal_receiver_type(*retyped, &record("app.forms.Form", ""), source),
+            Some("Form")
+        );
+        // A declaration typed it, even under the name as written.
+        assert_eq!(
+            refusal_receiver_type(
+                *untyped,
+                &record("query", r#", "receiver_provenance": "param-annotation""#),
+                source
+            ),
+            Some("query")
+        );
+    }
 
     #[test]
     fn exact_names_and_regex_fallback_match_the_same_language() {

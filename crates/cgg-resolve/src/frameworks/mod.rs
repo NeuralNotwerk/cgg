@@ -111,7 +111,13 @@ pub fn detect_with_templates(
     sls_manifests: &[serverless_plugins::Manifest],
     factories: &crate::factories::FactoryTargets,
 ) -> FrameworkOutcome {
-    let mut all: Vec<FrameworkRule> = user_rules.to_vec();
+    let mut all: Vec<FrameworkRule> = user_rules
+        .iter()
+        .map(|r| FrameworkRule {
+            user_authored: true,
+            ..r.clone()
+        })
+        .collect();
     all.extend(rules::builtin());
 
     let _sp = cgg_core::profile::span("frameworks::total");
@@ -4709,6 +4715,83 @@ fn receiver_head(context: &str) -> &str {
     head
 }
 
+/// Whether `rule`'s `registrar_args` admit a registration carrying
+/// `route` (its first string argument): always when the rule sets none;
+/// otherwise only a route one of them names, exactly (ignoring ASCII case)
+/// or as a `prefix*` / `*suffix` / `prefix*suffix` pattern
+/// ([`name_pattern_matches`]). A call with no string argument never
+/// matches a rule that sets them.
+fn registrar_args_admit(rule: &FrameworkRule, route: &str) -> bool {
+    rule.registrar_args.is_empty()
+        || (!route.is_empty()
+            && rule
+                .registrar_args
+                .iter()
+                .any(|p| name_pattern_matches(p.trim(), route)))
+}
+
+/// The generic registrar guards of a user-authored rule
+/// ([`FrameworkRule::user_authored`]) — the ones built-in rules opt into
+/// by id because their verbs collide with other libraries'. A user rule
+/// cannot say whether its verb (`on`, `subscribe`) collides, so it gets
+/// every guard that holds whatever the library:
+///
+/// * a `network`/`queue` rule of JavaScript or TypeScript takes no event
+///   only Node's core servers, streams and child processes emit
+///   ([`rules::NODE_CORE_EMITTER_EVENTS`]: `child.stdout.on("data")`,
+///   `res.on("end")`), unless its `registrar_args` name the event;
+/// * nor a registration through a receiver typed from Node's core server
+///   modules ([`rules::NODE_CORE_SERVER_MODULES`]: `server: http.Server`),
+///   unless a `detect` prefix relates to that module;
+/// * in a test file, a registration counts only where the file carries
+///   the rule's own evidence: a test that builds a real consumer imports
+///   the library, while a test's `socket.on("connect_error")` or
+///   `page.on("pageerror")` belongs to the client it drives.
+///
+/// Guards every rule already gets are not repeated here: a receiver bound
+/// to an outside import no `detect` prefix relates to
+/// ([`ImportHeads::foreign`]), `process`/DOM/jQuery receivers
+/// ([`rules::HOST_EVENT_RECEIVERS`]) and URL and POSIX-signal routes
+/// ([`rules::route_is_not_served`]). Framework-specific guards
+/// (`rules::router_receiver_tokens`, `rules::yields_in_files_importing`, …)
+/// stay with the rules they were written for.
+fn user_rule_refuses(
+    graph: &Graph,
+    rule: &FrameworkRule,
+    f: &FileFacts,
+    r: &cgg_core::RefRecord,
+    verb: &str,
+    receiverless: bool,
+    evidence: &Detection,
+) -> bool {
+    if !rule.user_authored || rule.kind == TrustKind::Test {
+        return false;
+    }
+    let js = matches!(rule.language.as_str(), "javascript" | "typescript");
+    let served = matches!(rule.kind, TrustKind::Network | TrustKind::Queue);
+    if js && served && !receiverless {
+        if rule.registrar_args.is_empty()
+            && rules::NODE_CORE_EMITTER_EVENTS.contains(&r.route.as_str())
+        {
+            return true;
+        }
+        let core: Vec<&str> = rules::NODE_CORE_SERVER_MODULES
+            .iter()
+            .copied()
+            .filter(|m| !module_relates_to_detect(m, rule))
+            .collect();
+        if foreign_receiver(f, r, verb, &core) {
+            return true;
+        }
+    }
+    !rule.detect.is_empty()
+        && graph
+            .files
+            .get(&f.file)
+            .is_some_and(|fr| fr.test_role.is_some())
+        && !evidence.file_carries(&rule.id, &rule.language, f.file)
+}
+
 /// Whether an imported module is, or is under, one of `rule`'s `detect`
 /// prefixes — or holds one (`from concurrent import futures` binds a
 /// name out of `concurrent`, the parent of a `concurrent.futures`
@@ -4839,6 +4922,17 @@ fn match_registrars(
             };
             // An ambiguous verb needs corroboration — see AMBIGUOUS_VERBS.
             let receiverless = r.context.eq_ignore_ascii_case(verb);
+            // A rule's `registrar_args` admits only registrations whose
+            // route string it names (`on("message")`, never `on("error")`
+            // or `on(EVENT)`).
+            if !registrar_args_admit(rule, &r.route) {
+                continue;
+            }
+            // The generic guards a user rule gets (built-in rules opt into
+            // each by id): see `user_rule_refuses`.
+            if user_rule_refuses(graph, rule, f, r, verb, receiverless, evidence) {
+                continue;
+            }
             // Verbs that are a library's only bare or through its
             // namespace (`signal`, `std::atexit`): `bus.signal(3, f)` is a
             // method of the program's.
@@ -8119,6 +8213,34 @@ mod tests {
             site_byte: 0,
         });
         f
+    }
+
+    #[test]
+    fn registrar_args_admit_exact_names_and_patterns_and_need_a_string() {
+        let mut rule = user_rule("q", "javascript", "acmebus");
+        assert!(
+            registrar_args_admit(&rule, ""),
+            "no filter admits everything"
+        );
+        assert!(registrar_args_admit(&rule, "error"));
+        rule.registrar_args =
+            vec!["message".into(), "producer.*".into(), "*.timeout".into()];
+        for admitted in [
+            "message",
+            "Message",
+            "producer.disconnect",
+            "request.timeout",
+        ] {
+            assert!(registrar_args_admit(&rule, admitted), "{admitted}");
+        }
+        for refused in ["error", "messages", "producer.", "consumer.crash", ""] {
+            assert!(!registrar_args_admit(&rule, refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_builtin_table_is_never_user_authored() {
+        assert!(rules::builtin().iter().all(|r| !r.user_authored));
     }
 
     fn user_rule(id: &str, lang: &str, detect: &str) -> FrameworkRule {

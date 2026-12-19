@@ -137,8 +137,12 @@ cgg.taint_trace("graph.json", sources=[...], sinks=[...])            # saved JSO
 cgg.taint_trace(graph_text=mermaid, root="app", sources=[...], sinks=[...])
 ```
 
-`languages=["python"]` keeps only the languages named, and
-`include_minified=True` also traces minified JavaScript. Both return
+`languages=["python"]` keeps only the languages named
+(`cgg.taint_trace_languages()` lists the supported ones),
+`include_minified=True` also traces minified JavaScript,
+`no_name_fanout=True` binds no Python method call by name alone, and
+`report_sanitized=True` adds `report["sanitized"]`, the flows a sanitizer
+stopped. Both return
 `{"report": <cgg.taint.v1>, "format", "notes"}` and raise
 `CggError` on a half-specified rule. See
 [`crates/cgg-taint-trace/README.md`](../cgg-taint-trace/README.md) for

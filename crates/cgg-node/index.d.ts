@@ -366,6 +366,12 @@ export interface RollupInfo {
 export declare function taintTraceJson(graph?: string | undefined | null, options?: TaintTraceOptions | undefined | null): string
 
 /**
+ * The languages `taintTraceJson` traces (`["python", "javascript",
+ * "typescript"]`).
+ */
+export declare function taintTraceLanguages(): Array<string>
+
+/**
  * Options for [`taint_trace_json`] and `Graph.taintTraceJson`. Selectors
  * as the `cgg-taint-trace` binary takes them.
  */
@@ -393,6 +399,13 @@ export interface TaintTraceOptions {
   languages?: Array<string>
   /** Trace minified or bundled JavaScript too (skipped by default). */
   includeMinified?: boolean
+  /**
+   * Also report the flows a sanitizer stopped (`report.sanitized`).
+   * Never changes the findings.
+   */
+  reportSanitized?: boolean
+  /** Bind no Python method call by name alone (`--no-name-fanout`). */
+  noNameFanout?: boolean
 }
 
 /** The cgg version this module was built from. */

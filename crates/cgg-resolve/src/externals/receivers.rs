@@ -21,11 +21,14 @@ use cgg_core::audit::{AuditFileRecord, AuditUnresolvedCall};
 use cgg_core::externals::{ExternalEvidence, ExternalKind, ReceiverBinding};
 use cgg_core::stdlib::{
     LIBRARY_LOAD_APIS, RECEIVER_DATA_FUNCTIONS, RECEIVER_ELEMENT_ACCESSORS,
-    RECEIVER_PAYLOAD_MEMBERS, RECEIVER_PLAIN_DATA_METHODS, is_receiver_object_method,
+    RECEIVER_FACTORY_FUNCTIONS, RECEIVER_PAYLOAD_MEMBERS, RECEIVER_PLAIN_DATA_METHODS,
+    RECEIVER_TYPE_PRESERVING_OPERATORS, TypePreservingOperator,
+    is_receiver_context_manager, is_receiver_object_method,
     is_receiver_passthrough_method, is_receiver_universal_method,
 };
 use cgg_core::{FileFacts, LocalBinding, RefRecord};
 
+use super::imported::CrossFile;
 use super::{Class, FileCtx, library_of};
 
 /// Whether the pass follows receivers in `lang`: the languages whose
@@ -129,6 +132,9 @@ pub(super) struct Receivers<'a> {
     params: RefCell<HashMap<usize, HashSet<String>>>,
     /// Call names that left the tree, with their `(line, byte)`.
     bucket: HashMap<&'a str, Vec<(u32, u32)>>,
+    /// Values other in-tree files bind (`imported-receiver`), when the
+    /// pass reads them for this file.
+    cross: Option<&'a dyn CrossFile>,
 }
 
 impl<'a> Receivers<'a> {
@@ -182,7 +188,14 @@ impl<'a> Receivers<'a> {
             locals,
             params: RefCell::new(HashMap::new()),
             bucket,
+            cross: None,
         }
+    }
+
+    /// Follow names another in-tree file binds through `cross`.
+    pub(super) fn with_cross(mut self, cross: &'a dyn CrossFile) -> Self {
+        self.cross = Some(cross);
+        self
     }
 
     /// The receiver as the source wrote it, when type propagation or the
@@ -202,13 +215,15 @@ impl<'a> Receivers<'a> {
             })
     }
 
-    /// The origin of the receiver of a call no other rung attributed.
+    /// The origin of the receiver of a call no other rung attributed;
+    /// `cross`: also through a value another in-tree file binds.
     pub(super) fn site_origin(
         &self,
         ctx: &FileCtx,
         c: &AuditUnresolvedCall,
         r: Option<&RefRecord>,
         hint: &str,
+        cross: bool,
     ) -> Option<Origin> {
         // A value reference names a function; it calls nothing through
         // its receiver.
@@ -221,7 +236,12 @@ impl<'a> Receivers<'a> {
             return None;
         }
         let written = self.as_written(c, r).unwrap_or(hint);
-        let chain = parse_chain(self.lang, written)?;
+        let Some(chain) = parse_chain(self.lang, written) else {
+            if is_receiver_object_method(self.lang, tail) {
+                return None;
+            }
+            return self.operator_receiver(ctx, c, written, cross);
+        };
         // `equals`/`toString` on what a member or a call handed back (a
         // getter's `String`), not on a declared value or its own field.
         if is_receiver_object_method(self.lang, tail) {
@@ -243,10 +263,66 @@ impl<'a> Receivers<'a> {
             rv: self,
             ctx,
             visited: HashSet::new(),
+            cross: if cross { self.cross } else { None },
         };
         let window = (c.site_line, c.site_byte);
         let v = f.chain_value(&chain, c.site_byte, Span::Near(window), 0)?;
         match v {
+            Value::Lib(o) if !o.path.is_empty() => Some(o),
+            _ => None,
+        }
+    }
+
+    /// The library value a module-level name of this file holds, for a
+    /// file importing it (`hub = fancyfw.Hub()`, read from `from core
+    /// import hub`): the file's one binding of the name, outside every
+    /// definition, with no other binding of it anywhere in the file (a
+    /// function's `global` or a plain assignment could rebind it).
+    pub(super) fn exported_value(
+        &self,
+        ctx: &FileCtx,
+        name: &str,
+        cross: Option<&dyn CrossFile>,
+    ) -> Option<Origin> {
+        let records = self.by_target.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        if records.len() > 1
+            || records.iter().any(|b| self.innermost_def(b.byte).is_some())
+        {
+            return None;
+        }
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross,
+        };
+        let chain = Chain {
+            new: false,
+            head: name.to_string(),
+            links: Vec::new(),
+        };
+        match f.chain_value(&chain, u32::MAX, Span::Bytes(0, 0), 0)? {
+            Value::Lib(o) if !o.path.is_empty() => Some(o),
+            _ => None,
+        }
+    }
+
+    /// The library value a member of one of this file's types holds,
+    /// read through the type's name from another file (`Core.CLIENT`).
+    pub(super) fn member_value(
+        &self,
+        ctx: &FileCtx,
+        owner: &str,
+        field: &str,
+        cross: Option<&dyn CrossFile>,
+    ) -> Option<Origin> {
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross,
+        };
+        match f.field_value(owner, field, 0)? {
             Value::Lib(o) if !o.path.is_empty() => Some(o),
             _ => None,
         }
@@ -344,7 +420,23 @@ impl<'a> Receivers<'a> {
         } else if let Some(p) = crate::type_hints::param_list(sig) {
             lists.push(p);
         }
-        for l in lists {
+        // Where a parameter's name comes first (`base: Path = …`), only the
+        // name binds: the annotation's and default's names do not.
+        let name_first = NAME_FIRST_PARAMS.contains(&self.lang);
+        let names: Vec<&str> = lists
+            .iter()
+            .flat_map(|l| {
+                if name_first {
+                    cgg_core::stdlib::split_top_level_commas(l)
+                        .into_iter()
+                        .map(param_name_part)
+                        .collect()
+                } else {
+                    vec![*l]
+                }
+            })
+            .collect();
+        for l in names {
             for w in l.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
             {
                 let w = w.trim_start_matches('$');
@@ -385,6 +477,7 @@ struct Follow<'p, 'a> {
     rv: &'p Receivers<'a>,
     ctx: &'p FileCtx<'p>,
     visited: HashSet<(String, u32)>,
+    cross: Option<&'p dyn CrossFile>,
 }
 
 impl Follow<'_, '_> {
@@ -412,10 +505,40 @@ impl Follow<'_, '_> {
             return None;
         } else if let Some(v) = self.name_value(&chain.head, at, depth) {
             (v, &chain.links[..])
+        } else if let Some((o, used)) = self.imported_value(chain, at) {
+            (Value::Lib(o), &chain.links[used..])
         } else {
             return None;
         };
         self.apply_links(value, rest, span, depth)
+    }
+
+    /// A chain headed by a name another in-tree file binds: imported
+    /// (`from core import hub`, `import * as core`), or in scope without
+    /// an import (a Go package's `var`, a type's static member). Never
+    /// when the name is bound in scope here, or by an import that is not
+    /// the tree's. The value, and how many leading links naming its
+    /// members the lookup read.
+    fn imported_value(&mut self, chain: &Chain, at: u32) -> Option<(Origin, usize)> {
+        let cross = self.cross?;
+        let bind = match self.ctx.binds.get(chain.head.as_str()) {
+            Some(b) if b.class == Class::Internal => Some(b.module.as_str()),
+            Some(_) => return None,
+            None => None,
+        };
+        if self.bound_locally(&chain.head, at) {
+            return None;
+        }
+        let members: Vec<String> = chain
+            .links
+            .iter()
+            .map_while(|l| match l {
+                Link::Member(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect();
+        let (o, used) = cross.value(self.rv.facts, &chain.head, &members, bind)?;
+        (used <= members.len()).then_some((o, used))
     }
 
     /// `value` followed through `rest`: members of a library value and
@@ -448,6 +571,15 @@ impl Follow<'_, '_> {
                     o.path.push(m.clone());
                     last_member = Some(m.clone());
                     Value::Lib(o)
+                }
+                (Value::Lib(o), Link::Call)
+                    if matches!(
+                        last_member.as_deref(),
+                        Some("__enter__" | "__aenter__")
+                    ) =>
+                {
+                    last_member = None;
+                    Value::Lib(entered(self.rv.lang, o)?)
                 }
                 (Value::Lib(mut o), Link::Call) => {
                     let name = last_member.take()?;
@@ -571,6 +703,15 @@ impl Follow<'_, '_> {
         if chain.new && constructed.is_none() {
             return None;
         }
+        // A lazy cell (`Lazy::new(|| Client::new())`) derefs to what its
+        // closure makes, and a proxy (`LocalProxy(lambda: …)`) forwards to
+        // the object it wraps: neither is the wrapping library's object.
+        if constructed.is_some_and(|t| {
+            (lang == "rust" && cgg_core::rust_types::LAZY_DEREF_WRAPPERS.contains(&t))
+                || cgg_core::stdlib::PROXY_CONSTRUCTORS.contains(&t)
+        }) {
+            return None;
+        }
         if constructed.is_some() {
             // The type as written below the module it came through
             // (`client.HTTPConnection` for `http.client.HTTPConnection()`),
@@ -593,7 +734,10 @@ impl Follow<'_, '_> {
         // A function's result: through the module itself, a type, or a
         // default export (`express()`), never a function taken out of a
         // module (`verify(mock)` returns the program's own value).
-        if !(module_root || type_head) {
+        if !(module_root
+            || type_head
+            || is_library_factory(lang, &library, callee, &members))
+        {
             return None;
         }
         if !self.rv.left_tree(callee, span) {
@@ -845,8 +989,16 @@ impl Follow<'_, '_> {
         if b.value.is_empty() || is_null(&b.value) {
             return None;
         }
-        let chain = parse_chain(self.lang(), &b.value)?;
-        self.chain_value(&chain, b.byte, Span::Bytes(b.byte, b.end_byte), depth)
+        let span = Span::Bytes(b.byte, b.end_byte);
+        let Some(chain) = parse_chain(self.lang(), &b.value) else {
+            return self.operator_value(&b.value, b.byte, span, depth);
+        };
+        let saved = self.visited.clone();
+        if let Some(v) = self.chain_value(&chain, b.byte, span, depth) {
+            return Some(v);
+        }
+        self.visited = saved;
+        self.same_type_member_value(&chain, b.byte, span, depth)
     }
 
     /// The value of a declared type: a library's when an import binds its
@@ -865,6 +1017,16 @@ impl Follow<'_, '_> {
         // container, whose methods are not the argument's.
         if t.contains(['<', '[', '(', '{', '|', ' ', ',']) {
             if lang == "rust" {
+                // `Lazy<Client>` derefs to `Client`; any other wrapper or
+                // container is not its argument.
+                let (outer, inner) = t.split_once('<')?;
+                let outer = outer.rsplit(':').next().unwrap_or(outer).trim();
+                let inner = inner.trim().strip_suffix('>')?;
+                if cgg_core::rust_types::LAZY_DEREF_WRAPPERS.contains(&outer)
+                    && !inner.contains(',')
+                {
+                    return self.type_value(inner);
+                }
                 return None;
             }
             let outer = t.split(['<', '[']).next().unwrap_or("").trim();
@@ -898,6 +1060,360 @@ impl Follow<'_, '_> {
         // fields this file records for a type of that name are followed.
         (segs.len() == 1).then(|| Value::Tree(last.to_string()))
     }
+}
+
+// ---- Operator results ---------------------------------------------------
+//
+// `d = Path.cwd() / name` holds a `Path`: pathlib defines `/` to return
+// one. A value written as an operator expression is read only through a
+// `RECEIVER_TYPE_PRESERVING_OPERATORS` row: its left operand must be a
+// value of one of the row's types, made by the row's library, and every
+// operator at the top level must be one the row lists. Anything else
+// (`a + b` on values of unknown types, a conditional, a comparison)
+// stays unread.
+
+impl Receivers<'_> {
+    /// The origin of a parenthesized operator receiver written at the call
+    /// (`(d / "a").write_text(…)`).
+    fn operator_receiver(
+        &self,
+        ctx: &FileCtx,
+        c: &AuditUnresolvedCall,
+        written: &str,
+        cross: bool,
+    ) -> Option<Origin> {
+        if !has_operator_rows(self.lang) {
+            return None;
+        }
+        let w = written.trim();
+        if !w.starts_with('(') {
+            return None;
+        }
+        let close = closing_paren_outside_quotes(w)?;
+        let rest = cgg_lang::receiver_bindings::normalize_value(&w[close + 1..]);
+        let links = finish(false, String::new(), None, &rest)?.links;
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross: if cross { self.cross } else { None },
+        };
+        let span = Span::Near((c.site_line, c.site_byte));
+        let v = f.operator_value(&w[1..close], c.site_byte, span, 0)?;
+        match f.apply_links(v, &links, span, 0)? {
+            Value::Lib(o) if !o.path.is_empty() => Some(o),
+            _ => None,
+        }
+    }
+}
+
+impl Follow<'_, '_> {
+    /// The value of `left OP right OP …`, read through the row of
+    /// `RECEIVER_TYPE_PRESERVING_OPERATORS` the left operand's value
+    /// matches: a value of the row's type, `operator-result-receiver`.
+    fn operator_value(
+        &mut self,
+        expr: &str,
+        at: u32,
+        span: Span,
+        depth: u32,
+    ) -> Option<Value> {
+        let lang = self.rv.lang;
+        if !has_operator_rows(lang) {
+            return None;
+        }
+        let normalized = cgg_lang::receiver_bindings::normalize_value(expr);
+        let (left, ops) = split_operators(&normalized)?;
+        let chain = parse_chain(lang, &left)?;
+        if chain.new && !NEW_CONSTRUCTS.contains(&lang) {
+            return None;
+        }
+        let (mut o, row, ty) = self.typed_operand(&chain, at, span, depth)?;
+        if !ops.iter().all(|op| row.operators.contains(&op.as_str())) {
+            return None;
+        }
+        if let Some((name, module)) = row.needs_import
+            && !self
+                .ctx
+                .binds
+                .get(name)
+                .is_some_and(|b| b.module.starts_with(module))
+        {
+            return None;
+        }
+        o.evidence = ExternalEvidence::OperatorResultReceiver;
+        o.path = vec![ty];
+        Some(Value::Lib(o))
+    }
+
+    /// A binding to a member a `RECEIVER_TYPE_PRESERVING_OPERATORS` row
+    /// says returns its own type (`TOP = Path(__file__).resolve().parent`),
+    /// which the payload rule stops elsewhere: a value of that type, its
+    /// evidence the operand's own.
+    fn same_type_member_value(
+        &mut self,
+        chain: &Chain,
+        at: u32,
+        span: Span,
+        depth: u32,
+    ) -> Option<Value> {
+        let lang = self.rv.lang;
+        if !chain
+            .links
+            .iter()
+            .any(|l| matches!(l, Link::Member(m) if is_same_type_member(lang, m)))
+        {
+            return None;
+        }
+        let (mut o, _, ty) = self.typed_operand(chain, at, span, depth)?;
+        o.path = vec![ty];
+        Some(Value::Lib(o))
+    }
+
+    /// The left operand as a value of a row's type: the chain itself, or
+    /// a prefix of it followed by members the row says return the type
+    /// (`Path(p).parent`, read past the payload rule that stops `parent`
+    /// elsewhere).
+    fn typed_operand(
+        &mut self,
+        chain: &Chain,
+        at: u32,
+        span: Span,
+        depth: u32,
+    ) -> Option<(Origin, &'static TypePreservingOperator, String)> {
+        let lang = self.rv.lang;
+        for k in (0..=chain.links.len()).rev() {
+            let suffix = &chain.links[k..];
+            // A suffix opens with a member some row says returns its own
+            // type; any other split cannot match, and following its
+            // prefix is wasted work.
+            if let Some(first) = suffix.first()
+                && !matches!(first, Link::Member(m) if is_same_type_member(lang, m))
+            {
+                continue;
+            }
+            let prefix = Chain {
+                new: chain.new,
+                head: chain.head.clone(),
+                links: chain.links[..k].to_vec(),
+            };
+            let saved = self.visited.clone();
+            let value = self.chain_value(&prefix, at, span, depth);
+            self.visited = saved;
+            let Some(Value::Lib(o)) = value else { continue };
+            let Some(first) = o.path.first() else {
+                continue;
+            };
+            let ty = last_segment(first);
+            let Some(row) = RECEIVER_TYPE_PRESERVING_OPERATORS.iter().find(|r| {
+                r.lang == lang && r.library == o.library && r.types.contains(&ty)
+            }) else {
+                continue;
+            };
+            let same = |m: &str| row.same_type_members.contains(&m);
+            let path_ok = o.path[1..].iter().all(|p| same(p.trim_end_matches("(…)")));
+            let mut suffix_ok = true;
+            let mut prev_member = false;
+            for l in suffix {
+                match l {
+                    Link::Member(m) if same(m) => prev_member = true,
+                    Link::Call if prev_member => prev_member = false,
+                    _ => {
+                        suffix_ok = false;
+                        break;
+                    }
+                }
+            }
+            if path_ok && suffix_ok {
+                return Some((o.clone(), row, ty.to_string()));
+            }
+        }
+        None
+    }
+}
+
+/// Whether a `RECEIVER_TYPE_PRESERVING_OPERATORS` row of `lang` lists
+/// `member` as returning its own type.
+fn is_same_type_member(lang: &str, member: &str) -> bool {
+    RECEIVER_TYPE_PRESERVING_OPERATORS
+        .iter()
+        .any(|r| r.lang == lang && r.same_type_members.contains(&member))
+}
+
+/// Whether `RECEIVER_TYPE_PRESERVING_OPERATORS` has a row for `lang`.
+fn has_operator_rows(lang: &str) -> bool {
+    RECEIVER_TYPE_PRESERVING_OPERATORS
+        .iter()
+        .any(|r| r.lang == lang)
+}
+
+/// The last `.`/`::` segment of a path element, without a call's `(…)`.
+fn last_segment(s: &str) -> &str {
+    let s = s.trim_end_matches("(…)");
+    s.rsplit(['.', ':']).next().unwrap_or(s)
+}
+
+/// A normalized value split at its top-level operators: the left operand
+/// and the operators, or `None` when it holds none, or an operand that is
+/// not one word (`x if y else z`, `not a`, `await b`).
+fn split_operators(normalized: &str) -> Option<(String, Vec<String>)> {
+    const OP: &[char] = &[
+        '+', '-', '*', '/', '%', '@', '<', '>', '=', '!', '&', '|', '^', '~',
+    ];
+    // Member operators are part of an operand.
+    let s = normalized
+        .replace("?.", ".")
+        .replace("!!.", ".")
+        .replace("!.", ".")
+        .replace("->", ".");
+    let mut operands: Vec<String> = vec![String::new()];
+    let mut ops: Vec<String> = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            operands.last_mut()?.push(c);
+            continue;
+        }
+        if matches!(c, '"' | '\'' | '`') {
+            quote = Some(c);
+            operands.last_mut()?.push(c);
+        } else if OP.contains(&c) {
+            let mut op = c.to_string();
+            while let Some(&n) = chars.peek()
+                && OP.contains(&n)
+            {
+                op.push(n);
+                chars.next();
+            }
+            ops.push(op);
+            operands.push(String::new());
+        } else {
+            operands.last_mut()?.push(c);
+        }
+    }
+    if ops.is_empty() || quote.is_some() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(operands.len());
+    for o in &operands {
+        let o = o.trim();
+        if o.is_empty() || o.contains(char::is_whitespace) && !quoted_whole(o) {
+            return None;
+        }
+        out.push(o.to_string());
+    }
+    Some((out.swap_remove(0), ops))
+}
+
+/// Whether an operand is one string literal (`"a b"`), whose spaces are
+/// its own.
+fn quoted_whole(o: &str) -> bool {
+    let o = o.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    o.len() >= 2
+        && matches!(o.chars().next(), Some('"' | '\'' | '`'))
+        && o.ends_with(o.chars().next().unwrap_or('"'))
+}
+
+/// The index of the `)` closing the `(` that starts `s`, skipping quoted
+/// text.
+fn closing_paren_outside_quotes(s: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' | '`' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A function taken out of a library by name that is one of its
+/// `RECEIVER_FACTORY_FUNCTIONS` (`from sqlalchemy import create_engine`,
+/// then `create_engine(url)`): its result is the library's own object.
+fn is_library_factory(lang: &str, library: &str, callee: &str, members: &[&str]) -> bool {
+    members.is_empty()
+        && RECEIVER_FACTORY_FUNCTIONS.iter().any(|(l, lib, names)| {
+            *l == lang && *lib == library && names.contains(&callee)
+        })
+}
+
+// ---- Context managers ----------------------------------------------------
+
+/// What `with E as x` binds `x` to, `o` being `E.__enter__` (the binding's
+/// value is written `E.__enter__(…)`): `E`'s own library value when `E`'s
+/// last call or construction is one of `RECEIVER_CONTEXT_MANAGERS`, which
+/// enter as an object of the library that made them; nothing otherwise.
+fn entered(lang: &str, mut o: Origin) -> Option<Origin> {
+    if !o
+        .path
+        .last()
+        .is_some_and(|m| matches!(m.as_str(), "__enter__" | "__aenter__"))
+    {
+        return None;
+    }
+    o.path.pop();
+    let cm = o.path.last()?;
+    let constructed =
+        o.evidence == ExternalEvidence::ConstructedReceiver && o.path.len() == 1;
+    if !(cm.ends_with("(…)") || constructed) {
+        return None;
+    }
+    is_receiver_context_manager(lang, last_segment(cm)).then_some(o)
+}
+
+/// Languages whose parameters are written name first, then `: Type`
+/// and `= default` (Python, JS/TS, Kotlin, Scala, Swift, Rust).
+const NAME_FIRST_PARAMS: &[&str] = &[
+    "python",
+    "javascript",
+    "typescript",
+    "kotlin",
+    "scala",
+    "swift",
+    "rust",
+];
+
+/// The part of one name-first parameter before its annotation or default
+/// (`base` of `base: Path = Path.cwd()`; `{a, b}` of `{a, b}: Props`).
+fn param_name_part(p: &str) -> &str {
+    let mut depth = 0i32;
+    for (i, c) in p.char_indices() {
+        match c {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => depth -= 1,
+            ':' | '=' if depth == 0 => return &p[..i],
+            _ => {}
+        }
+    }
+    p
 }
 
 /// Where a local is declared: its declaration when the table records it,
@@ -1215,6 +1731,39 @@ mod tests {
 
     fn m(s: &str) -> Link {
         Link::Member(s.into())
+    }
+
+    #[test]
+    fn operators_split_only_into_one_word_operands() {
+        let ops = |s: &str| split_operators(s);
+        assert_eq!(
+            ops("Path.cwd(…) / names[…]"),
+            Some(("Path.cwd(…)".into(), vec!["/".into()]))
+        );
+        assert_eq!(
+            ops("d / \"a b\" / \"c/d\""),
+            Some(("d".into(), vec!["/".into(), "/".into()]))
+        );
+        assert_eq!(
+            ops("Instant::now(…) + Duration::from_secs(…)"),
+            Some(("Instant::now(…)".into(), vec!["+".into()]))
+        );
+        assert_eq!(ops("x!!.p / \"a\""), Some(("x.p".into(), vec!["/".into()])));
+        assert_eq!(ops("d // 2").map(|(_, o)| o), Some(vec!["//".into()]));
+        assert_eq!(ops("p / \"a\" if c else q"), None);
+        assert_eq!(ops("-x"), None);
+        assert_eq!(ops("a.b(…)"), None);
+        assert_eq!(ops("not a / b"), None);
+    }
+
+    #[test]
+    fn name_first_parameters_bind_their_names_only() {
+        assert_eq!(param_name_part("base: Path"), "base");
+        assert_eq!(param_name_part("x: Dict[str, int] = {}"), "x");
+        assert_eq!(param_name_part("y = Foo()"), "y ");
+        assert_eq!(param_name_part("{a, b}: Props"), "{a, b}");
+        assert_eq!(param_name_part("*args"), "*args");
+        assert_eq!(closing_paren_outside_quotes("(d / \")\").x"), Some(8));
     }
 
     #[test]

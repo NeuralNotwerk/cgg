@@ -60,6 +60,12 @@ pub struct DeadCodeConfigFile {
     /// merely informative. A user hitting "django — imports found,
     /// entries NOT enumerated" can add the rule here and get coverage
     /// today instead of waiting for a release.
+    ///
+    /// A user rule gets the generic registrar guards (another library's
+    /// import, host objects, Node core events and servers, test files
+    /// without the rule's evidence), and `registrar_args` narrows a
+    /// generic verb (`on`) to the registrations whose first string it
+    /// names. See `FrameworkRule::registrar_args`.
     #[serde(default, rename = "framework", skip_serializing_if = "Vec::is_empty")]
     pub frameworks: Vec<cgg_core::frameworks::FrameworkRule>,
 }
@@ -248,6 +254,25 @@ mod tests {
 
         let err = DeadCodeConfigFile::parse("[[allow]]\nnaem = \"x\"").unwrap_err();
         assert!(!format!("{err:#}").is_empty());
+    }
+
+    #[test]
+    fn a_rule_reads_registrar_args_and_never_its_user_mark() {
+        let c = DeadCodeConfigFile::parse(
+            "[[framework]]\nid = \"q\"\nlanguage = \"javascript\"\nkind = \"queue\"\n\
+             detect = [\"acmebus\"]\nregistrars = [\"on\"]\n\
+             registrar_args = [\"message\", \"producer.*\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.frameworks[0].registrar_args, ["message", "producer.*"]);
+        assert!(!c.frameworks[0].user_authored);
+        assert!(
+            DeadCodeConfigFile::parse(
+                "[[framework]]\nid = \"q\"\nlanguage = \"javascript\"\nuser_authored = true\n"
+            )
+            .is_err(),
+            "the mark is the matcher's, not the file's"
+        );
     }
 
     #[test]

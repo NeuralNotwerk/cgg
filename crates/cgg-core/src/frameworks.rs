@@ -278,6 +278,16 @@ pub struct FrameworkRule {
     /// method name, with an optional `receiver.` prefix.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registrars: Vec<String>,
+    /// Which registrations of `registrars` count, by their route string
+    /// (the call's first string argument, the `"message"` of
+    /// `consumer.on("message", h)`): exact names, compared ignoring ASCII
+    /// case, or `prefix*` / `*suffix` / `prefix*suffix` patterns, the
+    /// syntax `methods` uses. Empty admits every registration; set, a call
+    /// with no string argument never matches. Meant for user rules whose
+    /// verb is generic (`on`): `registrar_args = ["message", "data"]`
+    /// keeps `on("message")` and drops `on("error")`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registrar_args: Vec<String>,
     /// **Shape D** — base classes / interfaces whose methods the runtime
     /// invokes (`nn.Module`, `Runnable`, `IJob`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -314,6 +324,15 @@ pub struct FrameworkRule {
     /// Use the enclosing-owner lookup for value-ref handler resolution.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handler_on_enclosing_owner: bool,
+
+    /// Set by the matcher on a rule the user wrote (`[[framework]]` in
+    /// `cgg-deadcode.toml`), never read from the file. A user rule knows
+    /// nothing of the verbs it shares with other libraries, so it gets
+    /// the generic registrar guards built-in rules opt into by id
+    /// (`cgg_resolve::frameworks`: Node core events and servers, test
+    /// files without the rule's evidence).
+    #[serde(skip)]
+    pub user_authored: bool,
 }
 
 fn default_true() -> bool {

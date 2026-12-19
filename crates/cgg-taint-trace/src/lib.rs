@@ -1,5 +1,5 @@
-//! `cgg-taint-trace`: Python source-to-sink taint tracing over a cgg call
-//! graph.
+//! `cgg-taint-trace`: Python, JavaScript and TypeScript source-to-sink
+//! taint tracing over a cgg call graph ([`SUPPORTED_LANGUAGES`]).
 //!
 //! cgg writes the graph; this crate reads it back and follows values
 //! through it. The graph may be a `-t json` document or a mermaid diagram
@@ -39,12 +39,21 @@ use anyhow::{Context, Result, bail};
 use cgg_core::graph::Graph;
 
 pub use analysis::{
-    TaintFinding, TaintModel, TaintReport, TaintSite, TaintStats, TaintStep,
-    TaintTruncation, render_text,
+    TaintFinding, TaintModel, TaintReport, TaintSanitizedFlow, TaintSite, TaintStats,
+    TaintStep, TaintStepSite, TaintTruncation, render_text,
 };
 
 /// The `schema` of the report [`TaintReport`] serializes to.
 pub const REPORT_SCHEMA: &str = "cgg.taint.v1";
+
+/// The languages cgg-taint-trace traces, as cgg names them (the graph's
+/// `language` ids and [`TraceOptions::languages`]). Files of any other
+/// language in the graph are not read; [`TaintReport::languages`] lists
+/// the ones a run actually traced.
+pub const SUPPORTED_LANGUAGES: &[&str] = &["python", "javascript", "typescript"];
+
+/// Every [`TaintStep::kind`] a trace step can carry.
+pub const STEP_KINDS: &[&str] = &analysis::STEP_KINDS;
 
 /// The graph schemas [`load_graph`] reads.
 pub const GRAPH_SCHEMAS: &[&str] = &["cgg.graph.v2", "cgg.graph.v1"];
@@ -114,6 +123,16 @@ pub struct TraceOptions {
     /// over `cgg_lang::MINIFIED_LINE_BYTES`). Off by default: such files
     /// are build output, not the code under review.
     pub include_minified: bool,
+    /// Also report the flows a sanitizer stopped
+    /// ([`TaintReport::sanitized`]), naming the sanitizer. Off by default;
+    /// it runs the engine a second time and never changes the findings.
+    pub report_sanitized: bool,
+    /// Bind no Python method call by name alone. By default a call cgg
+    /// left unresolved for want of the receiver's type may reach the
+    /// in-tree methods of its name (at most five), but only where the
+    /// receiver's value carries a class that dispatches to them; this
+    /// turns even that off, to measure what the fan-out contributes.
+    pub no_name_fanout: bool,
 }
 
 impl TraceOptions {
@@ -128,6 +147,8 @@ impl TraceOptions {
             jobs: 0,
             languages: Vec::new(),
             include_minified: false,
+            report_sanitized: false,
+            no_name_fanout: false,
         }
     }
 }
@@ -186,7 +207,9 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
         &opts.sinks,
         &opts.sanitizers,
         rules_text.as_ref().map(|(l, t)| (l.as_str(), t.as_str())),
-        &analysis::FileScope::new(&opts.languages, opts.include_minified)?,
+        &analysis::FileScope::new(&opts.languages, opts.include_minified)?
+            .without_name_fanout(opts.no_name_fanout),
+        opts.report_sanitized,
     )?;
     Ok(TraceOutcome {
         report,
