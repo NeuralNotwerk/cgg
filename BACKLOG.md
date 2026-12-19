@@ -399,7 +399,12 @@ unchanged.
   stop), Java `Connection`/`Statement` locals whose types come through a
   wildcard `import java.sql.*` (no name binds them), connections made by
   an in-tree wrapper (`from app import db; db.connect()`: the program's
-  value), and engines bound twice in one scope. (2026-12-18)
+  value), and engines bound twice in one scope. Operator results: a
+  name reassigned through its own operator (`p = p / "x"`) is not read
+  (self-reassignment covers member calls only); Ruby `Pathname#/`
+  needs `Pathname` values followed at all (a `require` binds no name);
+  C#/Swift/Dart operators on platform types (`DateTime + TimeSpan`) need
+  those platform types followed first. (2026-12-18)
 - **Native and process exit gaps left after 0.19.3.** A Haskell or OCaml
   foreign declaration used from another file, and a Kotlin JVM `external`
   in a file with no `loadLibrary` call, keep the placeholder library;
