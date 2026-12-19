@@ -242,7 +242,10 @@ graph edge cgg marks with them, to measure what such edges contribute;
 The bounded abstractions (`types`, `inline_depth`, `inline_budget`,
 `loop_passes`, … in `stats.truncations`) are shared by every flow of a
 run, so a run that follows many uncertain edges can spend them on guessed
-paths and drop a flow over certain ones. When the first pass hits a lossy
+paths and drop a flow over certain ones. `--certain-pass`
+(`TraceOptions::certain_pass`, cgg-py `certain_pass=`, cgg-node
+`certainPass`; off by default) guards against that. With it, when the
+first pass hits a lossy
 cap the graph's edges can cause (every lossy cap but
 `unsupported_construct` and `missing_graph_callable`, which a parse notes
 before any pass) or its fixed point does not converge, cgg-taint-trace
@@ -262,29 +265,30 @@ selectors, `callable`, `path`, `line` and source site (the trace's first
 step: callable, path, line) agree; the trace between them is not part of
 the key. The findings stay sorted as a single pass sorts them.
 
-Every finding carries `certain_path`: true when every call hop of the
-flow, steps a long trace leaves out included, is a `graph` edge with no
-`uncertain` cause or a `registry` or `tracer` binding, never a `name` hop.
-A certain-pass finding always is.
+Every finding carries `certain_path`, with or without the pass: true
+when every call hop of the flow, steps a long trace leaves out included,
+is a `graph` edge with no `uncertain` cause or a `registry` or `tracer`
+binding, never a `name` hop. A certain-pass finding always is.
 
-`stats.certain_pass` says what happened: `ran`, and `reason`
-(`first-pass-incomplete`, `first-pass-complete`, or `first-pass-certain`
-when the first pass already ran with `--skip-uncertain all
---no-name-fanout`). When it ran it also gives its `findings`,
-`added_findings` (not found by the first pass), `certain_traces` (found
-by both, reported with its trace), `skipped_uncertain_edges`,
-`sliced_callables`, `iterations`, `converged`, `complete` and its own
-`truncations`. `stats.truncations`, `converged` and the other counts stay
-the first pass's, and `stats.complete` is true only when the first pass
-was complete (and the certain pass, if it ran, too): a flow through an
-uncertain edge the first pass dropped stays missing. The text report adds
-one `Certain-edges pass` line when it ran.
+Under `--certain-pass`, `stats.certain_pass` says what happened: `ran`,
+and `reason` (`first-pass-incomplete`, `first-pass-complete`, or
+`first-pass-certain` when the first pass already ran with
+`--skip-uncertain all --no-name-fanout`). When it ran it also gives its
+`findings`, `added_findings` (not found by the first pass),
+`certain_traces` (found by both, reported with its trace),
+`skipped_uncertain_edges`, `sliced_callables`, `iterations`,
+`converged`, `complete` and its own `truncations`. `stats.truncations`,
+`converged` and the other counts stay the first pass's, and
+`stats.complete` is true only when the first pass was complete (and the
+certain pass, if it ran, too): a flow through an uncertain edge the
+first pass dropped stays missing. The text report adds one
+`Certain-edges pass` line when it ran.
 
-`--single-pass` (`TraceOptions::single_pass`, cgg-py `single_pass=`,
-cgg-node `singlePass`) runs the first pass alone, as 0.19.5 and earlier
-did, and omits `stats.certain_pass`. `--report-sanitized`'s run uses the
-first pass's edges only, so sanitized flows are unchanged by the certain
-pass.
+Without `--certain-pass` the run is the single pass of 0.19.5 and
+earlier, and the report has no `stats.certain_pass`; the report equals 0.19.5's
+apart from `certain_path`, at the same speed.
+`--report-sanitized`'s run uses the first pass's edges only, so sanitized
+flows are unchanged by the certain pass.
 
 Running the second pass only when the first gave something up rests on a
 claim checked over the 120 Python, JavaScript and TypeScript corpus repos
@@ -292,12 +296,14 @@ before 0.20.0: forced on the 30 runs whose first pass needed no second
 (the hidden `--force-certain-pass`, for tests), the certain pass added no
 finding. On the other 90 it added 640 findings in 22 repos (189 at sink
 sites the first pass never reported, in 12 repos; the rest new source
-sites for sinks it did), and every finding of a `--skip-uncertain all
---no-name-fanout` run was in the default report. The source site is part
+sites for sinks it did), at +53% time on those 90 runs (+51% over all
+120; the pass is why it is opt-in), and every finding of a
+`--skip-uncertain all --no-name-fanout` run was in the `--certain-pass`
+report. The source site is part
 of a finding's identity, as it is inside one pass, but which source site
 a pass reports for a sink depends on the order the engine meets them: a
 `--skip-uncertain all` run reported 9 findings (2 repos) whose sink the
-default report holds under another source site.
+`--certain-pass` report holds under another source site.
 
 `--list-languages` prints the languages cgg-taint-trace traces, one per
 line, or a JSON array with `-t json` (`cgg_taint_trace::SUPPORTED_LANGUAGES`

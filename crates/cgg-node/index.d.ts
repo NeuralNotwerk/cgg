@@ -412,10 +412,10 @@ export interface TaintTraceOptions {
    */
   skipUncertain?: Array<string>
   /**
-   * Run one pass only (`--single-pass`): no certain-edges pass when
-   * the first one hits a lossy cap or does not converge.
+   * Opt in to the certain-edges pass (`--certain-pass`), which runs when
+   * the first pass hits a lossy cap or does not converge.
    */
-  singlePass?: boolean
+  certainPass?: boolean
 }
 
 /** The cgg version this module was built from. */

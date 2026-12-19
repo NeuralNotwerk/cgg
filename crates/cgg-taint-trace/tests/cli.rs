@@ -316,10 +316,11 @@ fn report_sanitized_adds_flows_and_keeps_findings() {
     assert!(flows[0]["sanitizer_site"]["line"].is_u64(), "{sanitized}");
 }
 
-/// `--single-pass` drops the certain-pass block; the default run reports
-/// it, and the hidden `--force-certain-pass` runs it on a complete pass.
+/// By default there is no certain pass and no `certain_pass` block;
+/// `--certain-pass` reports it, and the hidden `--force-certain-pass` runs
+/// it on a complete first pass.
 #[test]
-fn single_pass_and_forced_certain_pass_flags() {
+fn certain_pass_and_forced_certain_pass_flags() {
     let (dir, text) = fixture(OutputFormat::Json, false);
     let graph = dir.path().join("graph.json");
     fs::write(&graph, text).unwrap();
@@ -336,11 +337,15 @@ fn single_pass_and_forced_certain_pass_flags() {
         serde_json::from_slice(&out).unwrap()
     };
     let default = report(&[]);
-    assert_eq!(default["stats"]["certain_pass"]["ran"], false);
+    assert!(default["stats"].get("certain_pass").is_none());
     assert_eq!(default["findings"][0]["certain_path"], true);
-    let single = report(&["--single-pass"]);
-    assert!(single["stats"].get("certain_pass").is_none());
-    assert_eq!(single["findings"], default["findings"]);
+    let opted = report(&["--certain-pass"]);
+    assert_eq!(opted["stats"]["certain_pass"]["ran"], false);
+    assert_eq!(
+        opted["stats"]["certain_pass"]["reason"],
+        "first-pass-complete"
+    );
+    assert_eq!(opted["findings"], default["findings"]);
     let forced = report(&["--force-certain-pass"]);
     assert_eq!(forced["stats"]["certain_pass"]["reason"], "forced");
     assert_eq!(forced["stats"]["certain_pass"]["added_findings"], 0);
@@ -353,6 +358,6 @@ fn single_pass_and_forced_certain_pass_flags() {
         .stdout
         .clone();
     let help = String::from_utf8(help).unwrap();
-    assert!(help.contains("--single-pass"));
+    assert!(help.contains("--certain-pass"));
     assert!(!help.contains("--force-certain-pass"));
 }

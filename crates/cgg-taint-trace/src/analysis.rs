@@ -100,8 +100,9 @@ pub(crate) struct FileScope {
     no_name_fanout: bool,
     /// Graph edges not followed (`--skip-uncertain`).
     skip_uncertain: UncertainSkip,
-    /// Run only the first pass (`--single-pass`).
-    single_pass: bool,
+    /// Run the certain-edges pass when the first one needs it
+    /// (`--certain-pass`).
+    certain_pass: bool,
     /// Run the certain-edges pass even when the first pass is complete
     /// (`TraceOptions::force_certain_pass`, test-only).
     force_certain_pass: bool,
@@ -130,21 +131,21 @@ impl FileScope {
             include_minified,
             no_name_fanout: false,
             skip_uncertain: UncertainSkip::default(),
-            single_pass: false,
+            certain_pass: false,
             force_certain_pass: false,
             unit_pass_budget: None,
         })
     }
 
-    /// Runs only the first pass (`--single-pass`), or, with `force`, the
-    /// certain-edges pass whether or not the first one needs it.
+    /// Turns the certain-edges pass on (`--certain-pass`), or, with
+    /// `force`, runs it whether or not the first one needs it.
     pub(crate) fn with_passes(
         mut self,
-        single_pass: bool,
+        certain_pass: bool,
         force_certain_pass: bool,
         unit_pass_budget: Option<usize>,
     ) -> Self {
-        self.single_pass = single_pass;
+        self.certain_pass = certain_pass;
         self.force_certain_pass = force_certain_pass;
         self.unit_pass_budget = unit_pass_budget;
         self
@@ -258,7 +259,7 @@ pub struct TaintStats {
     #[serde(skip_serializing_if = "is_zero")]
     pub skipped_uncertain_edges: usize,
     /// The certain-edges pass: whether it ran and what it added. Absent
-    /// in a single-pass run (`single_pass`).
+    /// unless the run asked for the pass (`certain_pass`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub certain_pass: Option<TaintCertainPass>,
 }
@@ -313,8 +314,8 @@ pub struct TaintFinding {
 
 /// The second, certain-edges pass ([`TaintStats::certain_pass`]): the
 /// engine run again over the graph edges cgg marks with no uncertainty
-/// cause, with no by-name method fan-out, when the first pass gave up
-/// facts. Its findings join the first pass's: a flow both found (same rule,
+/// cause, with no by-name method fan-out, when the run asked for it
+/// (`certain_pass`) and the first pass gave up facts. Its findings join the first pass's: a flow both found (same rule,
 /// source and sink selectors, callable, path, line and source site, the
 /// trace's first step) is reported with this pass's trace, and a flow
 /// only it found is added.
@@ -1230,7 +1231,7 @@ pub(crate) fn analyze(
             .iter()
             .any(|truncation| truncation.lossy && !PARSE_CAPS.contains(&truncation.cap));
     let already_certain = scope.skip_uncertain.skips_all() && scope.no_name_fanout;
-    let certain_pass = if scope.single_pass {
+    let certain_pass = if !(scope.certain_pass || scope.force_certain_pass) {
         None
     } else {
         let reason = if already_certain {
@@ -1280,7 +1281,7 @@ pub(crate) fn analyze(
         }
     };
     // `truncations` lists the first pass's caps (and the parse's), as a
-    // single-pass run does; the certain pass's are in its own block.
+    // run without the pass does; the certain pass's are in its own block.
     let complete = outcome.converged
         && !lossy
         && certain_pass

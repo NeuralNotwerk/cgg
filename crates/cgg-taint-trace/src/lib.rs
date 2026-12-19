@@ -144,17 +144,17 @@ pub struct TraceOptions {
     /// how sure cgg was of it (`TaintStep::confidence`, `uncertain`). Set,
     /// it measures what the guessed edges contribute.
     pub skip_uncertain: Vec<String>,
-    /// Run only the first pass, as cgg-taint-trace did through 0.19.5.
-    /// By default, when the first pass (every edge, by-name fan-out on)
-    /// hits a lossy cap the graph's edges can cause or does not converge,
-    /// a second pass runs over the edges cgg marks with no uncertainty
-    /// cause, with no by-name fan-out, and its findings join the report
-    /// ([`TaintStats::certain_pass`], [`TaintFinding::certain_path`]).
-    /// The caps may have been spent on flows through uncertain edges; the
-    /// second pass keeps them from costing a flow over certain ones.
-    pub single_pass: bool,
-    /// Test-only: run the certain pass even when the first pass does not
-    /// call for it (`stats.certain_pass.reason` `forced`), to check that a
+    /// Opt in to the certain-edges pass. When the first pass (every
+    /// edge, by-name fan-out on) hits a lossy cap the graph's edges can
+    /// cause or does not converge, a second pass runs over the edges cgg
+    /// marks with no uncertainty cause, with no by-name fan-out, and its
+    /// findings join the report ([`TaintStats::certain_pass`]). The caps
+    /// may have been spent on flows through uncertain edges; the second
+    /// pass keeps them from costing a flow over certain ones. Off by
+    /// default: where it runs it costs about half again the run's time.
+    pub certain_pass: bool,
+    /// Test-only: run the certain pass (implies `certain_pass`) even when
+    /// the first pass does not call for it (`stats.certain_pass.reason` `forced`), to check that a
     /// complete first pass leaves it nothing to add. Not part of the
     /// supported interface.
     #[doc(hidden)]
@@ -181,7 +181,7 @@ impl TraceOptions {
             report_sanitized: false,
             no_name_fanout: false,
             skip_uncertain: Vec::new(),
-            single_pass: false,
+            certain_pass: false,
             force_certain_pass: false,
             unit_pass_budget: None,
         }
@@ -246,7 +246,7 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
             .without_name_fanout(opts.no_name_fanout)
             .skipping_uncertain(&opts.skip_uncertain)?
             .with_passes(
-                opts.single_pass,
+                opts.certain_pass,
                 opts.force_certain_pass,
                 opts.unit_pass_budget,
             ),

@@ -1,6 +1,6 @@
 //! The certain-edges pass: when the first pass gives up facts, a second
 //! pass over the edges cgg marks with no uncertainty cause (no by-name
-//! fan-out) adds the flows the caps cost, and `single_pass` turns it off.
+//! fan-out) adds the flows the caps cost. It is opt-in (`certain_pass`).
 
 use std::fs;
 
@@ -84,7 +84,6 @@ fn the_certain_pass_recovers_a_flow_the_first_pass_lost() {
     let single = trace_tree(
         &FANOUT,
         TraceOptions {
-            single_pass: true,
             unit_pass_budget: Some(BUDGET),
             ..options()
         },
@@ -105,6 +104,7 @@ fn the_certain_pass_recovers_a_flow_the_first_pass_lost() {
     let merged = trace_tree(
         &FANOUT,
         TraceOptions {
+            certain_pass: true,
             unit_pass_budget: Some(BUDGET),
             ..options()
         },
@@ -160,7 +160,13 @@ fn the_certain_pass_recovers_a_flow_the_first_pass_lost() {
 /// followed only certain edges is the certain pass.
 #[test]
 fn the_certain_pass_runs_only_when_needed() {
-    let complete = trace_tree(&FANOUT, options());
+    let complete = trace_tree(
+        &FANOUT,
+        TraceOptions {
+            certain_pass: true,
+            ..options()
+        },
+    );
     assert!(complete.stats.converged);
     let pass = complete.stats.certain_pass.as_ref().unwrap();
     assert!(!pass.ran);
@@ -188,6 +194,7 @@ fn the_certain_pass_runs_only_when_needed() {
         TraceOptions {
             skip_uncertain: vec!["all".into()],
             no_name_fanout: true,
+            certain_pass: true,
             unit_pass_budget: Some(BUDGET),
             ..options()
         },
@@ -258,6 +265,7 @@ fn a_merged_report_is_deterministic() {
         let report = cgg_taint_trace::trace(&TraceOptions {
             root: dir.path().to_path_buf(),
             graph: GraphSource::Graph(Box::new(graph)),
+            certain_pass: true,
             unit_pass_budget: Some(BUDGET),
             ..options()
         })
