@@ -474,6 +474,21 @@ many known vulnerabilities each one hides from the tracer.
 
 ### SQL from host languages (user, 2026-12-19; minor release)
 
+Status: in progress for 0.20.0 (host-language SQL text and procedure
+forms, every survey language). Left for later releases:
+
+- **SQL query files**: SQLDelight `.sq`, drift `.drift`, sqlc
+  `query.sql`, HugSQL/YeSQL `-- :name`, MyBatis mapper XML. Each labelled
+  statement becomes a callable linked to the host function generated or
+  bound from it. This is a new reader, so a minor release.
+- **cgg-taint-trace SQL sinks from `SQL_TEXT_APIS`**, instead of
+  hand-written sink regexes.
+- **Table read/write edges**: writer → reader of one table, opt-in like
+  `--shared-state-edges`.
+- **Two SQL libraries in one file sharing a callee** (`execute`): the
+  first row in table order wins; follow the receiver to decide.
+
+
 - **Label every call that sends SQL to a database, SQLite included, as a
   SQL database call.** A table `SQL_TEXT_APIS` (language, library
   evidence, callee, where the text sits: argument, keyword, annotation,
@@ -494,6 +509,16 @@ many known vulnerabilities each one hides from the tracer.
   Swift, Dart; then the rest. Survey of 5-10 entry points per language
   and the full plan: `dev_docs/sql-host-languages.md`; measure corpus
   use per row first.
+
+### Externals follow-ups found in 0.20.0 work (2026-12-19)
+
+- **JS/TS renamed destructured `require`**: `const { a: b } = require('m')`
+  records only `b`, so the symbol says `m.b`, not `m.a`. Fixing it needs
+  a JS plugin change on the default path.
+- **Perl sites counted twice**: one call yields two bucket sites at one
+  line, so `--externals` lists it twice (pre-existing).
+- **OCaml `open M.N` then `AES.ECB.encrypt`** is attributed to a library
+  named `AES` (pre-existing).
 
 ### Requests from a library caller (2026-12-18, against 0.19.2; minor release)
 
