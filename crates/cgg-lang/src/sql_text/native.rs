@@ -395,6 +395,8 @@ const FORMATTING: &[&str] = &[
     "stringByAppendingFormat",
     "stringByReplacingOccurrencesOfString",
     // C
+    "snprintf",
+    "swprintf",
     "sqlite3_mprintf",
     "sqlite3_snprintf",
     "g_strdup_printf",
@@ -716,6 +718,18 @@ fn call_text(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Built> {
             }
             _ => first.and_then(|f| cx.eval(f, site, depth)),
         };
+        // C `sprintf(buf, fmt, …)` / `snprintf(buf, n, fmt, …)`: the
+        // format, with holes only when arguments follow it.
+        if c_family(cx.lang) && matches!(last, "sprintf" | "snprintf" | "swprintf") {
+            let at = if last == "sprintf" { 1 } else { 2 };
+            let b = args.get(at).and_then(|(_, v)| cx.eval(*v, site, depth))?;
+            let rest = &args[at + 1..];
+            return Some(Built {
+                holes: b.holes || !rest.is_empty(),
+                param: b.param || rest.iter().any(|(_, v)| cx.names_param(*v, site)),
+                text: b.text,
+            });
+        }
         // `sqlite3_snprintf(n, buf, fmt, …)` writes its format third.
         let base = if last == "sqlite3_snprintf" {
             args.get(2).and_then(|(_, v)| cx.eval(*v, site, depth))
@@ -833,6 +847,28 @@ pub(super) fn assignment<'t>(
                 d = d.child_by_field_name("declarator")?;
             }
             Some((d, x.child_by_field_name("value")?, false))
+        }
+        // `strcpy(buf, "…")` sets a buffer, `strcat` appends to it, and
+        // `sprintf(buf, "…", …)` sets it to the formatted text.
+        (l, "call_expression") if c_family(l) => {
+            let f = x.child_by_field_name("function")?;
+            let name = text(f, src);
+            let args = crate::queues::args_of(x, src);
+            let dest = c_buffer(args.first()?.1);
+            match name {
+                "strcpy" | "strncpy" | "strcpy_s" | "lstrcpy" | "wcscpy" => Some((
+                    dest,
+                    args.get(if name == "strcpy_s" { 2 } else { 1 })?.1,
+                    false,
+                )),
+                "strcat" | "strncat" | "strcat_s" | "lstrcat" | "wcscat" => Some((
+                    dest,
+                    args.get(if name == "strcat_s" { 2 } else { 1 })?.1,
+                    true,
+                )),
+                "sprintf" | "snprintf" | "swprintf" => Some((dest, x, false)),
+                _ => None,
+            }
         }
         (l, "assignment_expression") if c_family(l) => {
             let op = x.child_by_field_name("operator").map(|o| text(o, src));
@@ -1011,4 +1047,156 @@ pub(super) fn adjust(
         b.param = false;
     }
     b
+}
+
+/// Whether the text argument `v` of a `library` call is a variable bound
+/// to that library's own statement call (`let stmt =
+/// client.prepare("…").await?; client.query(&stmt, &[])`, `stmt =
+/// conn.prep("…")`). The statement call is the SQL site and carries the
+/// text; the call running it is no site of its own (reading it would make
+/// its function `dynamic-sql` for a literal).
+pub(super) fn prepared(cx: &Cx, library: &str, v: Node, site: usize) -> bool {
+    if !native(cx.lang) {
+        return false;
+    }
+    let v = peel(v);
+    if !(is_identifier(v) || is_name(cx.lang, v)) {
+        return false;
+    }
+    let name = text(v, cx.src);
+    if cx.is_param(name, site) {
+        return false;
+    }
+    let Some(value) = bound_value(cx, name, v.start_byte()) else {
+        return false;
+    };
+    let value = peel_result(cx, value);
+    let is_call = self::site(cx.lang, value).map_or_else(
+        || value.kind() == "new_expression" || crate::channels::is_call(value),
+        |(_, call)| call,
+    );
+    if !is_call {
+        return false;
+    }
+    let Some((callee, _)) = callee_parts(cx.lang, value, cx.src)
+        .unwrap_or_else(|| super::callee_parts(value, cx.src))
+    else {
+        return false;
+    };
+    cgg_core::stdlib::sql_text_apis(cx.lang)
+        .filter(|a| a.library == library)
+        .flat_map(|a| a.calls.iter())
+        .any(|c| c.callee == callee)
+}
+
+/// `&x`, `*x`, `(x)`, `x.as_str()`-free: the node a reference names.
+fn peel(mut n: Node) -> Node {
+    loop {
+        match n.kind() {
+            "reference_expression"
+            | "unary_expression"
+            | "parenthesized_expression"
+            | "pointer_expression" => {
+                match n.named_child((n.named_child_count().saturating_sub(1)) as u32) {
+                    Some(c) => n = c,
+                    None => return n,
+                }
+            }
+            _ => return n,
+        }
+    }
+}
+
+/// A call's value through `.await`, `?`, `try`, `.unwrap()`/`.expect(…)`.
+fn peel_result<'t>(cx: &Cx, mut n: Node<'t>) -> Node<'t> {
+    for _ in 0..8 {
+        match n.kind() {
+            "await_expression" | "try_expression" | "parenthesized_expression" => {
+                match n.named_child(0) {
+                    Some(c) if c.kind() != "await" && c.kind() != "try" => n = c,
+                    _ => match n
+                        .named_child((n.named_child_count().saturating_sub(1)) as u32)
+                    {
+                        Some(c) => n = c,
+                        None => return n,
+                    },
+                }
+            }
+            "call_expression" if cx.lang == "rust" => {
+                let Some(f) = n.child_by_field_name("function") else {
+                    return n;
+                };
+                if f.kind() == "field_expression"
+                    && f.child_by_field_name("field").is_some_and(|x| {
+                        matches!(
+                            text(x, cx.src),
+                            "unwrap" | "expect" | "unwrap_or_default"
+                        )
+                    })
+                    && let Some(r) = f.child_by_field_name("value")
+                {
+                    n = r;
+                } else {
+                    return n;
+                }
+            }
+            _ => return n,
+        }
+    }
+    n
+}
+
+/// The value of the last binding of `name` before `before` in the
+/// function holding it (else at the top level).
+fn bound_value<'t>(cx: &Cx<'t>, name: &str, before: usize) -> Option<Node<'t>> {
+    let scope = super::enclosing_function(cx.root, before).unwrap_or(cx.root);
+    let mut best: Option<(usize, Node)> = None;
+    let mut stack = vec![scope];
+    let mut seen = 0usize;
+    while let Some(x) = stack.pop() {
+        seen += 1;
+        if seen > 20_000 || x.start_byte() >= before {
+            continue;
+        }
+        if x.id() != scope.id() && super::FUNCTION_KINDS.contains(&x.kind()) {
+            continue;
+        }
+        let pair = assignment(cx.lang, x, cx.src).or_else(|| match x.kind() {
+            "assignment" | "assignment_expression" => Some((
+                x.child_by_field_name("left")?,
+                x.child_by_field_name("right")?,
+                false,
+            )),
+            _ => None,
+        });
+        if let Some((l, r, append)) = pair
+            && !append
+            && text(l, cx.src) == name
+            && r.end_byte() <= before
+            && best.is_none_or(|(b, _)| b < x.start_byte())
+        {
+            best = Some((x.start_byte(), r));
+        }
+        let mut c = x.walk();
+        stack.extend(x.named_children(&mut c));
+    }
+    best.map(|(_, r)| r)
+}
+
+/// The buffer a C string call writes: `buf`, `(char *)buf`, `&buf[0]`.
+fn c_buffer(mut n: Node) -> Node {
+    for _ in 0..4 {
+        n = match n.kind() {
+            "cast_expression" => match n.child_by_field_name("value") {
+                Some(v) => v,
+                None => return n,
+            },
+            "parenthesized_expression" => match n.named_child(0) {
+                Some(v) => v,
+                None => return n,
+            },
+            _ => return n,
+        };
+    }
+    n
 }

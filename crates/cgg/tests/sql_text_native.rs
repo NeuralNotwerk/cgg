@@ -179,7 +179,9 @@ const FILES: &[(&str, &str, &str)] = &[
         "use tokio_postgres::Client;\n\
          async fn pos_38(client: &Client) {\n    client.query(\"SELECT 1\", &[]).await;\n}\n\
          async fn pos_39(client: &Client) {\n    client.batch_execute(\"BEGIN; COMMIT;\").await;\n}\n\
-         async fn neg_39(conn: &mut PgConn, q: Q) {\n    q.execute(conn).await;\n}\n",
+         async fn neg_39(conn: &mut PgConn, q: Q) {\n    q.execute(conn).await;\n}\n\
+         async fn pos_43(client: &Client) {\n    let stmt = client.prepare(\"SELECT a FROM t\").await.unwrap();\n    client.query(&stmt, &[]).await;\n}\n\
+         async fn pos_44(client: &Client) -> Result<(), E> {\n    let stmt = client.prepare(\"DELETE FROM t\").await?;\n    client.execute(&stmt, &[]).await?;\n    Ok(())\n}\n",
     ),
     (
         "rs/sea.rs",
@@ -191,7 +193,8 @@ const FILES: &[(&str, &str, &str)] = &[
         "rs/my.rs",
         "mysql",
         "use mysql::prelude::*;\n\
-         fn pos_41(conn: &mut Conn) {\n    conn.query_drop(\"DELETE FROM t\");\n}\n",
+         fn pos_41(conn: &mut Conn) {\n    conn.query_drop(\"DELETE FROM t\");\n}\n\
+         fn pos_45(conn: &mut Conn) {\n    let stmt = conn.prep(\"SELECT a FROM t WHERE b = ?\").unwrap();\n    conn.exec_drop(&stmt, (1,));\n}\n",
     ),
     (
         "rs/tib.rs",
@@ -236,7 +239,11 @@ const FILES: &[(&str, &str, &str)] = &[
     (
         "c/odbc.c",
         "odbc",
-        "#include <sql.h>\n#include <sqlext.h>\nvoid pos_57(SQLHSTMT h) {\n    SQLExecDirect(h, (SQLCHAR*)\"SELECT 1\", SQL_NTS);\n}\n",
+        "#include <sql.h>\n#include <sqlext.h>\nvoid pos_57(SQLHSTMT h) {\n    SQLExecDirect(h, (SQLCHAR*)\"SELECT 1\", SQL_NTS);\n}\n\
+         void pos_196(SQLHSTMT h) {\n    char stmt[64];\n    strcpy((char *)stmt, \"DROP TABLE t\");\n    SQLExecDirect(h, (SQLCHAR *)stmt, SQL_NTS);\n}\n\
+         void pos_197(SQLHSTMT h) {\n    char stmt[64];\n    sprintf(stmt, \"DELETE FROM t\");\n    SQLExecDirect(h, stmt, SQL_NTS);\n}\n\
+         void param_198(SQLHSTMT h, int id) {\n    char stmt[64];\n    sprintf(stmt, \"DELETE FROM t WHERE id = %d\", id);\n    SQLExecDirect(h, stmt, SQL_NTS);\n}\n\
+         void param_199(SQLHSTMT h, const char *t) {\n    char stmt[64];\n    strcpy(stmt, \"SELECT * FROM \");\n    strcat(stmt, t);\n    SQLExecDirect(h, stmt, SQL_NTS);\n}\n",
     ),
     // ---- C++ ----
     (

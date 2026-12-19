@@ -634,6 +634,10 @@ fn read_call<'t>(
             fields,
         } => {
             let v = arg_node(cx.lang, node, cx.src, own, index, keywords, fields)?;
+            // A statement the library prepared is the SQL site, not this call.
+            if native::prepared(cx, library, v, site) {
+                return None;
+            }
             let b = native::adjust(cx, library, call.callee, v, cx.eval(v, site, 0)?);
             if b.literal_head() {
                 let sql = b.sql();
