@@ -2583,7 +2583,11 @@ know](#adding-a-framework-cgg-does-not-know).
   declarations, loaded-library handles and spawn, fork and shell forms
   are checked by the fixtures in `crates/cgg/tests/externals_ffi.rs`,
   `externals_handles.rs` and `externals_process.rs`, not measured per
-  language on the corpus); Apex is
+  language on the corpus; 0.19.4 follows a library object into the files
+  that import it (`imported-receiver`), through operators that keep its
+  type (`operator-result-receiver`) and through `with` targets and library
+  factories, checked by `crates/cgg/tests/externals_imported.rs` and
+  `externals_receivers.rs`, likewise not re-measured per language); Apex is
   not attributed at all (it has no import mechanism). A program or library
   name built at run time is `<dynamic>`, and
   dependency manifests are never read for attribution (Rust `Cargo.toml`

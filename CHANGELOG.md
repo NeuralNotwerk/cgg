@@ -231,7 +231,11 @@ or renamed.
 
 ### Performance
 
-Release comparison against v0.19.3: filled in at release.
+Release comparison against v0.19.3, 500 repos, paired, `--jobs 1`: total
+612.7 s → 609.8 s (−0.5%), median per-repo −0.3%, 260 repos faster, none
+timed out. One repo was over the runway in the comparison (`zig-zig`,
+19.2 s → 21.6 s); 0.19.4 changes no Zig code, and paired re-runs of the two
+binaries on it took the same time (103.4/103.3 s against 103.7/102.6 s).
 
 On the changed paths, before release:
 
@@ -250,7 +254,11 @@ On the changed paths, before release:
 
 ### Corpus
 
-Release comparison against v0.19.3: filled in at release.
+Release comparison against v0.19.3, 500 repos: callables, edges,
+cross-file edges, unresolved sites, entries and dead-code findings are
+identical in every repo (5,932,015 callables, 13,813,890 edges). Every
+change in this release is opt-in (`--externals`, cgg-taint-trace, user
+`[[framework]]` rules), so the default graph does not move.
 
 On the changed paths, before release:
 
