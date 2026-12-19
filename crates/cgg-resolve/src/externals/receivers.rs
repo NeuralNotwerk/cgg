@@ -661,7 +661,7 @@ impl Follow<'_, '_> {
             if !b.module_binding
                 || (type_head && !module_alias(lang, &b.module, &chain.head))
             {
-                path.push(chain.head.clone());
+                path.push(self.exported_head(&chain.head, b.module_binding));
             }
             path.extend(members.iter().map(|m| m.to_string()));
             return Some((Value::Lib(origin(ExternalEvidence::ChainHead, path)), &[]));
@@ -726,7 +726,7 @@ impl Follow<'_, '_> {
             if !b.module_binding
                 || (type_head && !module_alias(lang, &b.module, &chain.head))
             {
-                path.push(chain.head.clone());
+                path.push(self.exported_head(&chain.head, b.module_binding));
             }
             path.extend(members.iter().map(|m| m.to_string()));
             if callee == "new" && matches!(lang, "ruby" | "rust") {
@@ -757,7 +757,7 @@ impl Follow<'_, '_> {
             || members.is_empty()
             || (type_head && !module_alias(lang, &b.module, &chain.head))
         {
-            path.push(chain.head.clone());
+            path.push(self.exported_head(&chain.head, b.module_binding));
         }
         path.extend(members.iter().map(|m| m.to_string()));
         if let Some(p) = path.last_mut() {
@@ -767,6 +767,19 @@ impl Follow<'_, '_> {
             Value::Lib(origin(ExternalEvidence::CallResultReceiver, path)),
             rest,
         ))
+    }
+
+    /// The name a chain's head stands for in its library: the name the
+    /// module exports under (`DES` for `from Crypto.Cipher import DES as
+    /// D`) when the import takes a name out of a module, else as written.
+    fn exported_head(&self, head: &str, module_binding: bool) -> String {
+        if module_binding {
+            return head.to_string();
+        }
+        match self.ctx.renames.get(head) {
+            Some(orig) if !matches!(orig.as_str(), "default" | "*" | "") => orig.clone(),
+            _ => head.to_string(),
+        }
     }
 
     /// Whether `name` has a binding (parameter, local, assignment) in a
@@ -1059,7 +1072,11 @@ impl Follow<'_, '_> {
                 library: library_of(&lang, &b.module, b.class),
                 module: b.module.clone(),
                 evidence: ExternalEvidence::TypedReceiver,
-                path: vec![last.to_string()],
+                path: vec![if segs.len() == 1 {
+                    self.exported_head(last, b.module_binding)
+                } else {
+                    last.to_string()
+                }],
             }));
         }
         // Any other one-word type is the program's (or unknown): only the
