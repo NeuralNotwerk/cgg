@@ -430,7 +430,7 @@ pub(super) fn annotation_site(
                     byte: node.start_byte(),
                     line: node.start_position().row as u32 + 1,
                     library: api.library,
-                    callee: call.callee,
+                    callee: call.callee.to_string(),
                     verbs: r.verbs,
                     calls: r.calls,
                     dynamic: false,
@@ -483,11 +483,13 @@ fn read_annotation(
                 None
             }
         }
-        SqlText::Procedure { .. } => read_call(cx, node, call, false).map(|mut r| {
-            r.dynamic = false;
-            r.param = false;
-            r
-        }),
+        SqlText::Procedure { .. } => {
+            read_call(cx, node, call, false, None).map(|mut r| {
+                r.dynamic = false;
+                r.param = false;
+                r
+            })
+        }
         _ => None,
     }
 }

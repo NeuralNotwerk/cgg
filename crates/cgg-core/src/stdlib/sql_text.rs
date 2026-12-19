@@ -186,9 +186,10 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 use SqlShape::{Any, Member};
 
 mod jvm;
+mod scripting;
 
 /// Every table of rows: the core's, then one per later wave.
-const TABLES: &[&[SqlTextApi]] = &[SQL_TEXT_APIS, jvm::APIS];
+const TABLES: &[&[SqlTextApi]] = &[SQL_TEXT_APIS, jvm::APIS, scripting::SCRIPTING_APIS];
 
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
@@ -750,29 +751,7 @@ pub const SQL_NA: &[(&str, &str)] = &[
 /// `cgg_lang::embedded_sql`); their client APIs (SQLite C API, libpq,
 /// Qt SQL, …) are pending.
 pub const SQL_PENDING: &[&str] = &[
-    "csharp",
-    "fsharp",
-    "go",
-    "php",
-    "ruby",
-    "rust",
-    "c",
-    "cpp",
-    "objc",
-    "swift",
-    "dart",
-    "elixir",
-    "erlang",
-    "haskell",
-    "ocaml",
-    "clojure",
-    "r",
-    "julia",
-    "lua",
-    "perl",
-    "powershell",
-    "bash",
-    "zig",
+    "csharp", "fsharp", "go", "php", "ruby", "rust", "c", "cpp", "objc", "swift", "dart",
 ];
 
 /// The rows for one language.
