@@ -8,7 +8,8 @@
 //!   loads with no `require`) the file naming `ActiveRecord`,
 //!   `ApplicationRecord` or an ActiveRecord-only method (`find_by_sql`,
 //!   `count_by_sql`), the markers below.
-//! - Rust: a `use` (or path) of the crate.
+//! - Rust: a `use` of the crate, or a path through it written in the
+//!   file (`sqlx::query!(…)` with no `use`).
 //! - C, C++, Objective-C: an `#include`/`#import` of the library's header,
 //!   or a call of one of its prefixed functions (`sqlite3_exec`, `PQexec`,
 //!   `mysql_query`, `SQLExecDirect`), which no other library names: a
@@ -184,7 +185,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         languages: RUST,
         library: "sqlx",
         detect: &["sqlx"],
-        markers: &[],
+        markers: &["sqlx::"],
         calls: &[
             // Macros: the token tree's first string literal.
             stmt("query!", Any, false),
@@ -212,28 +213,33 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         languages: RUST,
         library: "diesel",
         detect: &["diesel"],
-        markers: &[],
+        markers: &["diesel::"],
         calls: &[stmt("sql_query", Any, true), fragment("sql", Any)],
     },
     SqlTextApi {
         languages: RUST,
         library: "rusqlite",
         detect: &["rusqlite"],
-        markers: &[],
+        markers: &["rusqlite::"],
         calls: RUSQLITE,
     },
     SqlTextApi {
         languages: RUST,
         library: "duckdb",
         detect: &["duckdb"],
-        markers: &[],
+        markers: &["duckdb::"],
         calls: RUSQLITE,
     },
     SqlTextApi {
         languages: RUST,
         library: "tokio-postgres",
-        detect: &["tokio_postgres", "postgres", "deadpool_postgres", "bb8_postgres"],
-        markers: &[],
+        detect: &[
+            "tokio_postgres",
+            "postgres",
+            "deadpool_postgres",
+            "bb8_postgres",
+        ],
+        markers: &["tokio_postgres::", "deadpool_postgres::"],
         calls: &[
             stmt("query", Member, true),
             stmt("query_one", Member, true),
@@ -255,7 +261,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         languages: RUST,
         library: "sea-orm",
         detect: &["sea_orm"],
-        markers: &[],
+        markers: &["sea_orm::"],
         calls: &[
             at("from_string", Receiver(&["Statement"]), 1, true),
             at("from_sql_and_values", Receiver(&["Statement"]), 1, true),
@@ -266,7 +272,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         languages: RUST,
         library: "mysql",
         detect: &["mysql", "mysql_async"],
-        markers: &[],
+        markers: &["mysql_async::"],
         calls: &[
             stmt("query", Member, true),
             stmt("query_drop", Member, true),
@@ -287,7 +293,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         languages: RUST,
         library: "tiberius",
         detect: &["tiberius"],
-        markers: &[],
+        markers: &["tiberius::"],
         calls: &[
             stmt("query", Member, true),
             stmt("execute", Member, true),
@@ -423,8 +429,20 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
             kw("fetchOne", Any, &["sql", "literal"], KEYWORD_ONLY, true),
             kw("fetchCursor", Any, &["sql", "literal"], KEYWORD_ONLY, true),
             kw("fetchSet", Any, &["sql", "literal"], KEYWORD_ONLY, true),
-            kw("makeStatement", Member, &["sql", "literal"], KEYWORD_ONLY, true),
-            kw("cachedStatement", Member, &["sql", "literal"], KEYWORD_ONLY, true),
+            kw(
+                "makeStatement",
+                Member,
+                &["sql", "literal"],
+                KEYWORD_ONLY,
+                true,
+            ),
+            kw(
+                "cachedStatement",
+                Member,
+                &["sql", "literal"],
+                KEYWORD_ONLY,
+                true,
+            ),
             kw("SQLRequest", Any, &["sql", "literal"], 0, false),
             kw("SQL", Any, &["sql"], 0, false),
         ],
@@ -451,12 +469,21 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         library: "PostgresNIO",
         detect: &["PostgresNIO"],
         markers: &[],
-        calls: &[stmt("query", Member, true), stmt("simpleQuery", Member, true)],
+        calls: &[
+            stmt("query", Member, true),
+            stmt("simpleQuery", Member, true),
+        ],
     },
     SqlTextApi {
         languages: SWIFT,
         library: "SQLKit",
-        detect: &["SQLKit", "FluentSQL", "PostgresKit", "MySQLKit", "SQLiteKit"],
+        detect: &[
+            "SQLKit",
+            "FluentSQL",
+            "PostgresKit",
+            "MySQLKit",
+            "SQLiteKit",
+        ],
         markers: &[],
         calls: &[stmt("raw", Member, true)],
     },
@@ -495,11 +522,15 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
     SqlTextApi {
         languages: DART,
         library: "sqlite3",
-        detect: &["package:sqlite3", "package:sqlite_async", "package:powersync"],
+        detect: &[
+            "package:sqlite3",
+            "package:sqlite_async",
+            "package:powersync",
+        ],
         markers: &[],
         calls: &[
             stmt("execute", Member, true),
-            stmt("select", Member, true),
+            stmt("select", Member, false),
             stmt("prepare", Member, true),
             stmt("getAll", Member, true),
             stmt("getOptional", Member, true),
@@ -531,4 +562,3 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         ],
     },
 ];
-

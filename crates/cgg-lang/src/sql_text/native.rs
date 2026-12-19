@@ -39,17 +39,16 @@ pub(super) fn site(lang: &str, node: Node) -> Option<(bool, bool)> {
         ("cpp", "init_declarator") => node
             .child_by_field_name("value")
             .is_some_and(|v| v.kind() == "argument_list"),
-        ("cpp", "binary_expression") => {
-            node.child_by_field_name("operator")
-                .is_some_and(|o| o.kind() == "<<")
-        }
+        ("cpp", "binary_expression") => node
+            .child_by_field_name("operator")
+            .is_some_and(|o| o.kind() == "<<"),
         ("swift", "constructor_expression") => true,
         (_, k) => crate::channels::is_call_kind(k),
     };
     Some((false, call))
 }
 
-fn slice<'s>(src: &'s [u8], from: usize, to: usize) -> &'s str {
+fn slice(src: &[u8], from: usize, to: usize) -> &str {
     std::str::from_utf8(&src[from..to]).unwrap_or("")
 }
 
@@ -111,7 +110,9 @@ pub(super) fn callee_parts<'s>(
         }
         ("swift", "constructor_expression") => {
             let t = node.child_by_field_name("constructed_type")?;
-            let t = first_named(t).filter(|t| t.kind() == "type_identifier").unwrap_or(t);
+            let t = first_named(t)
+                .filter(|t| t.kind() == "type_identifier")
+                .unwrap_or(t);
             Some((text(t, src), ""))
         }
         _ => return None,
@@ -188,10 +189,7 @@ fn type_parts<'s>(t: Node, src: &'s [u8]) -> (&'s str, &'s str) {
             };
             (text(name, src), path)
         }
-        "template_type" => (
-            text(t.child_by_field_name("name").unwrap_or(t), src),
-            "",
-        ),
+        "template_type" => (text(t.child_by_field_name("name").unwrap_or(t), src), ""),
         _ => (text(t, src), ""),
     }
 }
@@ -463,7 +461,9 @@ pub(super) fn eval(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Option<Bu
             // `find_by_sql(["… ?", x])`: the statement and its binds.
             Some(n.named_child(0).and_then(|e| cx.eval(e, site, depth)))
         }
-        ("ruby", "binary") | ("swift", "additive_expression") | ("dart", "additive_expression") => {
+        ("ruby", "binary")
+        | ("swift", "additive_expression")
+        | ("dart", "additive_expression") => {
             let (l, r, op) = binary_parts(n, cx.src)?;
             Some(match op {
                 "+" | "<<" => {
@@ -499,10 +499,15 @@ pub(super) fn eval(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Option<Bu
 }
 
 /// `(left, right, operator)` of a binary node.
-fn binary_parts<'t, 's>(n: Node<'t>, src: &'s [u8]) -> Option<(Node<'t>, Node<'t>, &'s str)> {
+fn binary_parts<'t, 's>(
+    n: Node<'t>,
+    src: &'s [u8],
+) -> Option<(Node<'t>, Node<'t>, &'s str)> {
     if let (Some(l), Some(r)) = (
-        n.child_by_field_name("left").or_else(|| n.child_by_field_name("lhs")),
-        n.child_by_field_name("right").or_else(|| n.child_by_field_name("rhs")),
+        n.child_by_field_name("left")
+            .or_else(|| n.child_by_field_name("lhs")),
+        n.child_by_field_name("right")
+            .or_else(|| n.child_by_field_name("rhs")),
     ) {
         let op = n
             .child_by_field_name("operator")
@@ -516,7 +521,11 @@ fn binary_parts<'t, 's>(n: Node<'t>, src: &'s [u8]) -> Option<(Node<'t>, Node<'t
     if named.len() >= 2 {
         let (l, r) = (named[0], named[named.len() - 1]);
         let op = between(l, r, src);
-        let op = if named.len() == 3 { text(named[1], src).trim() } else { op };
+        let op = if named.len() == 3 {
+            text(named[1], src).trim()
+        } else {
+            op
+        };
         return Some((l, r, op));
     }
     None
@@ -534,10 +543,9 @@ fn heredoc_body(beginning: Node) -> Option<Node> {
     for _ in 0..8 {
         let n = a?;
         let mut c = n.walk();
-        if let Some(b) = n
-            .named_children(&mut c)
-            .find(|ch| ch.kind() == "heredoc_body" && ch.start_byte() >= beginning.end_byte())
-        {
+        if let Some(b) = n.named_children(&mut c).find(|ch| {
+            ch.kind() == "heredoc_body" && ch.start_byte() >= beginning.end_byte()
+        }) {
             return Some(b);
         }
         a = n.parent();
@@ -547,6 +555,10 @@ fn heredoc_body(beginning: Node) -> Option<Node> {
 
 /// A C-family `#define NAME "…"` of the file (the last before `site`).
 fn define(cx: &Cx, name: &str, site: usize, depth: u8) -> Option<Built> {
+    // `#define A B` / `#define B A` chains stop here.
+    if depth > 4 {
+        return None;
+    }
     let mut found: Option<Node> = None;
     let mut stack = vec![cx.root];
     let mut seen = 0usize;
@@ -556,8 +568,7 @@ fn define(cx: &Cx, name: &str, site: usize, depth: u8) -> Option<Built> {
             continue;
         }
         if x.kind() == "preproc_def" {
-            if x
-                .child_by_field_name("name")
+            if x.child_by_field_name("name")
                 .is_some_and(|n| text(n, cx.src) == name)
                 && found.is_none_or(|f| f.start_byte() < x.start_byte())
             {
@@ -626,7 +637,9 @@ fn rust_macro(cx: &Cx, n: Node, site: usize) -> Option<Built> {
     let (name, _) = path_parts(m, cx.src);
     let name = text(name, cx.src);
     let mut c = n.walk();
-    let tt = n.named_children(&mut c).find(|x| x.kind() == "token_tree")?;
+    let tt = n
+        .named_children(&mut c)
+        .find(|x| x.kind() == "token_tree")?;
     let mut c = tt.walk();
     let parts: Vec<Node> = tt.named_children(&mut c).collect();
     match name {
@@ -687,7 +700,8 @@ fn call_text(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Built> {
         .flatten()
         .or_else(|| super::callee_parts(n, cx.src))?;
     let receiver = call_receiver(cx.lang, n);
-    let args = args(cx.lang, n, cx.src).unwrap_or_else(|| crate::queues::args_of(n, cx.src));
+    let args =
+        args(cx.lang, n, cx.src).unwrap_or_else(|| crate::queues::args_of(n, cx.src));
     let first = args.iter().find(|(k, _)| k.is_none()).map(|(_, v)| *v);
     let args_param = args.iter().any(|(_, v)| cx.names_param(*v, site));
     if PASS_THROUGH.contains(&last) {
@@ -730,7 +744,9 @@ fn call_text(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Built> {
 /// The receiver node of a call, where the grammar has one.
 fn call_receiver<'t>(lang: &str, n: Node<'t>) -> Option<Node<'t>> {
     match (lang, n.kind()) {
-        ("ruby", "call") | ("objc", "message_expression") => n.child_by_field_name("receiver"),
+        ("ruby", "call") | ("objc", "message_expression") => {
+            n.child_by_field_name("receiver")
+        }
         ("rust", "call_expression") => {
             let f = n.child_by_field_name("function")?;
             (f.kind() == "field_expression")
@@ -799,7 +815,8 @@ pub(super) fn assignment<'t>(
             // `sql.push_str("…")` appends.
             let f = x.child_by_field_name("function")?;
             if f.kind() != "field_expression"
-                || f.child_by_field_name("field").is_none_or(|m| text(m, src) != "push_str")
+                || f.child_by_field_name("field")
+                    .is_none_or(|m| text(m, src) != "push_str")
             {
                 return None;
             }
@@ -868,14 +885,16 @@ pub(super) fn is_param(cx: &Cx, name: &str, site: usize) -> bool {
         return false;
     };
     for _ in 0..64 {
-        if matches!(n.kind(), "method" | "singleton_method" | "block" | "do_block" | "lambda") {
-            let params = n
-                .child_by_field_name("parameters")
-                .or_else(|| {
-                    let mut c = n.walk();
-                    n.named_children(&mut c)
-                        .find(|p| matches!(p.kind(), "block_parameters" | "lambda_parameters"))
-                });
+        if matches!(
+            n.kind(),
+            "method" | "singleton_method" | "block" | "do_block" | "lambda"
+        ) {
+            let params = n.child_by_field_name("parameters").or_else(|| {
+                let mut c = n.walk();
+                n.named_children(&mut c).find(|p| {
+                    matches!(p.kind(), "block_parameters" | "lambda_parameters")
+                })
+            });
             if let Some(p) = params {
                 let mut c = p.walk();
                 for x in p.named_children(&mut c) {
@@ -904,22 +923,35 @@ pub(super) fn is_param(cx: &Cx, name: &str, site: usize) -> bool {
 /// Whether a call's argument count fits the row: a rusqlite/duckdb
 /// `Connection::execute(sql, params)` takes two, a `Statement`'s
 /// `execute(params)` one.
-pub(super) fn admits(lang: &str, library: &str, callee: &str, node: Node, src: &[u8]) -> bool {
-    if lang != "rust" || !matches!(library, "rusqlite" | "duckdb") {
+pub(super) fn admits(
+    lang: &str,
+    library: &str,
+    callee: &str,
+    node: Node,
+    src: &[u8],
+) -> bool {
+    if lang != "rust" {
         return true;
     }
-    let n = crate::queues::args_of(node, src).len();
-    match callee {
-        "execute" => n >= 2,
-        "query_row" | "query_row_and_then" => n >= 3,
+    let n = || crate::queues::args_of(node, src).len();
+    match (library, callee) {
+        // A one-argument `execute`/`query` is diesel's or sqlx's
+        // `RunQueryDsl` handed a connection, not SQL text.
+        ("rusqlite" | "duckdb", "execute") => n() >= 2,
+        ("rusqlite" | "duckdb", "query_row" | "query_row_and_then") => n() >= 3,
+        (
+            "tokio-postgres",
+            "query" | "query_one" | "query_opt" | "query_raw" | "query_typed" | "execute"
+            | "execute_raw",
+        ) => n() >= 2,
         _ => true,
     }
 }
 
 /// SQL operator words a Ruby `where("…")` fragment holds.
 const FRAGMENT_WORDS: &[&str] = &[
-    "LIKE", "ILIKE", "IN", "IS", "NOT", "NULL", "AND", "OR", "BETWEEN", "EXISTS",
-    "ANY", "ALL",
+    "LIKE", "ILIKE", "IN", "IS", "NOT", "NULL", "AND", "OR", "BETWEEN", "EXISTS", "ANY",
+    "ALL",
 ];
 
 /// A text check beyond the statement keyword, per callee.
@@ -941,7 +973,13 @@ pub(super) fn text_ok(lang: &str, callee: &str, sql: &str, fragment: bool) -> bo
 /// PostgresNIO's `query("…")`, SQLKit's `raw("…")` and GRDB's
 /// `literal:` bind every interpolation as a parameter, unless it is
 /// written `\(unsafeRaw: …)`/`\(raw: …)`/`\(sql: …)`.
-pub(super) fn adjust(cx: &Cx, library: &str, callee: &str, arg: Node, mut b: Built) -> Built {
+pub(super) fn adjust(
+    cx: &Cx,
+    library: &str,
+    callee: &str,
+    arg: Node,
+    mut b: Built,
+) -> Built {
     if cx.lang != "swift" || !b.holes {
         return b;
     }
@@ -960,7 +998,9 @@ pub(super) fn adjust(cx: &Cx, library: &str, callee: &str, arg: Node, mut b: Bui
     while let Some(x) = stack.pop() {
         if x.kind() == "interpolated_expression" {
             let t = text(x, cx.src).trim_start();
-            raw |= ["unsafeRaw:", "raw:", "sql:"].iter().any(|p| t.starts_with(p));
+            raw |= ["unsafeRaw:", "raw:", "sql:"]
+                .iter()
+                .any(|p| t.starts_with(p));
             continue;
         }
         let mut c = x.walk();

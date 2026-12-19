@@ -178,7 +178,8 @@ const FILES: &[(&str, &str, &str)] = &[
         "tokio-postgres",
         "use tokio_postgres::Client;\n\
          async fn pos_38(client: &Client) {\n    client.query(\"SELECT 1\", &[]).await;\n}\n\
-         async fn pos_39(client: &Client) {\n    client.batch_execute(\"BEGIN; COMMIT;\").await;\n}\n",
+         async fn pos_39(client: &Client) {\n    client.batch_execute(\"BEGIN; COMMIT;\").await;\n}\n\
+         async fn neg_39(conn: &mut PgConn, q: Q) {\n    q.execute(conn).await;\n}\n",
     ),
     (
         "rs/sea.rs",
@@ -209,7 +210,10 @@ const FILES: &[(&str, &str, &str)] = &[
          void pos_52(sqlite3 *db) {\n    const char *sql = \"DELETE FROM t\";\n    sqlite3_exec(db, sql, 0, 0, 0);\n}\n\
          void param_50(sqlite3 *db, const char *sql) {\n    sqlite3_exec(db, sql, 0, 0, 0);\n}\n\
          void param_51(sqlite3 *db, int id) {\n    char *s = sqlite3_mprintf(\"DELETE FROM t WHERE id = %d\", id);\n    sqlite3_exec(db, s, 0, 0, 0);\n}\n\
-         void neg_50(void) {\n    printf(\"SELECT 1\");\n}\n",
+         void neg_50(void) {\n    printf(\"SELECT 1\");\n}\n\
+         #define LOOP_A LOOP_B\n\
+         #define LOOP_B LOOP_A\n\
+         void dyn_150(sqlite3 *db) {\n    sqlite3_exec(db, LOOP_A, 0, 0, 0);\n}\n",
     ),
     (
         "c/wrap.c",
@@ -356,7 +360,8 @@ const FILES: &[(&str, &str, &str)] = &[
         "dart/sq3.dart",
         "sqlite3",
         "import 'package:sqlite3/sqlite3.dart';\n\
-         void pos_94(Database db) {\n  db.execute('CREATE TABLE t (a INT)');\n}\n",
+         void pos_94(Database db) {\n  db.execute('CREATE TABLE t (a INT)');\n}\n\
+         void neg_195(AppDb db) {\n  db.select(db.storeEntity).get();\n}\n",
     ),
     (
         "dart/my.dart",
@@ -532,7 +537,9 @@ fn native_externals_sites() {
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
-                .map(move |s| (name.clone(), s["symbol"].as_str().unwrap_or("").to_string()))
+                .map(move |s| {
+                    (name.clone(), s["symbol"].as_str().unwrap_or("").to_string())
+                })
         })
         .collect();
     got.sort();

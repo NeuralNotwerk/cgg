@@ -437,22 +437,22 @@ impl Cx<'_> {
             let (l, r, append) = match native::assignment(self.lang, x, self.src) {
                 Some((l, r, a)) => (Some(l), Some(r), a),
                 None => match x.kind() {
-                "assignment" | "assignment_expression" => (
-                    x.child_by_field_name("left"),
-                    x.child_by_field_name("right"),
-                    false,
-                ),
-                "variable_declarator" => (
-                    x.child_by_field_name("name"),
-                    x.child_by_field_name("value"),
-                    false,
-                ),
-                "augmented_assignment" | "augmented_assignment_expression" => (
-                    x.child_by_field_name("left"),
-                    x.child_by_field_name("right"),
-                    true,
-                ),
-                _ => (None, None, false),
+                    "assignment" | "assignment_expression" => (
+                        x.child_by_field_name("left"),
+                        x.child_by_field_name("right"),
+                        false,
+                    ),
+                    "variable_declarator" => (
+                        x.child_by_field_name("name"),
+                        x.child_by_field_name("value"),
+                        false,
+                    ),
+                    "augmented_assignment" | "augmented_assignment_expression" => (
+                        x.child_by_field_name("left"),
+                        x.child_by_field_name("right"),
+                        true,
+                    ),
+                    _ => (None, None, false),
                 },
             };
             if let (Some(l), Some(r)) = (l, r)
@@ -622,7 +622,9 @@ fn read_call(
             let b = native::adjust(cx, library, call.callee, v, cx.eval(v, site, 0)?);
             if b.literal_head() {
                 let sql = b.sql();
-                if !starts_with_statement(&sql) || !native::text_ok(cx.lang, call.callee, &sql, false) {
+                if !starts_with_statement(&sql)
+                    || !native::text_ok(cx.lang, call.callee, &sql, false)
+                {
                     return None;
                 }
                 let r = crate::plugins::sql::read_text(&sql);
@@ -636,7 +638,8 @@ fn read_call(
         SqlText::Fragment { index, keywords } => {
             let v = arg_node(cx.lang, node, cx.src, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
-            if !b.literal_head() || !native::text_ok(cx.lang, call.callee, &b.sql(), true) {
+            if !b.literal_head() || !native::text_ok(cx.lang, call.callee, &b.sql(), true)
+            {
                 return None;
             }
             Some(Reading::statement(
