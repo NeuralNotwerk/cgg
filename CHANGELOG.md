@@ -161,6 +161,22 @@ or renamed.
   external call's result, or a value derived from them reaches no in-tree
   class by name. Python only: JavaScript and TypeScript have no name
   fan-out.
+- **A conditional expression took its condition's taint.** `cmd = "true"
+  if ok else "false"` (JavaScript/TypeScript `ok ? "true" : "false"`) was
+  tainted whenever `ok` was, so a constant page chosen by a tainted flag
+  read as reflected input (an implicit flow). The value is now its
+  branches' only; the condition is still evaluated, so a sink inside it is
+  still checked, and a tainted branch still taints the result. A
+  JavaScript/TypeScript ternary is no longer disclosed as an unsupported
+  construct. (A library caller's report.)
+  The chosen branch also keeps its field structure, as a plain
+  assignment does: before, a branch value was flattened, so a clean field
+  of it (`(obj if c else None)["ok"]`) read as tainted. Over 119 Python
+  and JavaScript/TypeScript repositories on the tracer's path, findings
+  went 33,343 → 32,021 (1,404 lost, 82 gained, the gains values reaching
+  a sink through a branch now that its structure is kept); every lost
+  trace sampled ran through a condition or a clean field of a branch.
+  Tracer time over them fell 1,148.7 s → 1,064.9 s.
 - **JavaScript/TypeScript object destructuring kept no taint.** `const {
   host } = req.body`, a `{ body }` parameter, and destructuring of a
   tainted call result, local or `process.env` bound nothing, so every flow
@@ -251,6 +267,8 @@ On the changed paths, before release:
   including about 18 real flows through a service locator or a
   configuration-chosen backend, where no class is visible; 701 gained.
   JavaScript/TypeScript destructuring: +22 findings over 27 repos.
+- cgg-taint-trace conditional expressions, 119 repos: 33,343 → 32,021
+  findings (1,404 lost, 82 gained).
 
 ### Compatibility
 

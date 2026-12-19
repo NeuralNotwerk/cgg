@@ -50,6 +50,9 @@ pub(super) enum Kind {
     DictPattern,
     Spread,
     Transparent,
+    /// `a if c else b` / `c ? a : b`: the value is a branch's, never the
+    /// condition's (no implicit flow); the condition is still evaluated.
+    Conditional,
     Literal,
     /// Syntax the frontend deliberately does not model and that carries no
     /// value (comments, type-only nodes); skipped without counting a loss.

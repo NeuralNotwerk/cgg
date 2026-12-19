@@ -6893,6 +6893,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 }
                 out
             }
+            FlowKind::Conditional => self.eval_conditional(node),
             FlowKind::FunctionDefinition
             | FlowKind::ClassDefinition
             | FlowKind::Literal
@@ -6906,6 +6907,39 @@ impl<'e, 'a> Frame<'e, 'a> {
                 out
             }
         }
+    }
+
+    /// A conditional expression is one of its branches. The condition is
+    /// evaluated (a call in it may be a sink), but its taint does not reach
+    /// the result: `"a" if ok else "b"` is one of two literals whatever `ok`
+    /// came from. Python's grammar gives no field names (consequence,
+    /// condition, alternative, in that order); JS/TS name all three.
+    fn eval_conditional(&mut self, node: Node<'a>) -> Value {
+        let (condition, branches) = match node.child_by_field_name("condition") {
+            Some(condition) => (
+                Some(condition),
+                [
+                    node.child_by_field_name("consequence"),
+                    node.child_by_field_name("alternative"),
+                ],
+            ),
+            None => {
+                let parts = children(node);
+                (
+                    parts.get(1).copied(),
+                    [parts.first().copied(), parts.get(2).copied()],
+                )
+            }
+        };
+        if let Some(condition) = condition {
+            self.eval(condition);
+        }
+        let mut out = Value::default();
+        for branch in branches.into_iter().flatten() {
+            let value = self.eval(branch);
+            out.join(&value);
+        }
+        out
     }
 
     fn eval_name(&mut self, node: Node<'a>) -> Value {

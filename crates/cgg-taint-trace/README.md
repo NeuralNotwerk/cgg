@@ -179,7 +179,8 @@ scope stay auditable, and a modeled flow step names its provenance.
 
 The report (`-t json`) is a `cgg.taint.v1` document: `languages` (the
 languages the run traced, in `python`, `javascript`, `typescript` order),
-findings with their step-by-step trace, and `stats` saying whether the fixed point converged
+findings with their step-by-step trace, and `stats` saying whether the
+fixed point converged
 (`converged`), whether any bounded abstraction dropped facts (`complete`,
 `truncations`), and `limitations` that lead with `INCOMPLETE:` or
 `IMPRECISE:` when they apply. Each truncation keeps its authoritative
@@ -274,7 +275,11 @@ assertions, and destructuring: each name an object or array pattern binds
 declaration, an assignment, a parameter list or a `for … of` head reads the
 field `x.a` would read (a field the value does not track reads the whole
 value's taint, a clean tracked sibling stays clean, a default joins in, and
-a computed key reads the whole value). Anything else is disclosed, never assumed absent. Per file, one
+a computed key reads the whole value). A conditional expression (`c ? a :
+b`, and Python's `a if c else b`) is one of its branches: the condition is
+evaluated but its taint never reaches the value, so `ok ? "yes" : "no"`
+is clean whatever `ok` came from (explicit flows only, as elsewhere).
+Anything else is disclosed, never assumed absent. Per file, one
 runtime node outside that set marks the report `complete: false` with a lossy
 `unsupported_construct` truncation row while supported paths in the same file
 keep flowing. Disclosed today: classes, `this`, `super`, `new`, imports and
@@ -320,7 +325,8 @@ five-candidate cap. An untyped parameter, an external call's
 result (an ORM `query`), or a value derived from them reaches no in-tree
 class by name. `--no-name-fanout` binds no call by name at all, to
 measure what the fan-out contributes. JavaScript and TypeScript have no
-name fan-out: their bodies use the graph's edges only. A call through a module, an external import or a typed receiver
+name fan-out: their bodies use the graph's edges only. A call through a
+module, an external import or a typed receiver
 none of whose in-tree classes defines the method (an inherited external
 `save`) is an unknown call instead, unless the class defines `__getattr__`.
 A constructor whose class's base chain leaves the tree stores what it hands
