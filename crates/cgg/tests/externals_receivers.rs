@@ -94,13 +94,13 @@ const ROWS: &[Row] = &[
             (
                 "app.py",
                 "import psycopg2\nimport httpx\nimport queue\nimport requests\n\
-                 from aiohttp import web\nfrom psycopg2 import connect\n\n\
+                 from aiohttp import web\nfrom psycopg2.extensions import make_dsn\n\n\
                  def run(s):\n    conn = psycopg2.connect(\"d\")\n    cur = conn.cursor()\n    cur.execute(s)\n\n\
                  def reassigned(s, other):\n    conn = psycopg2.connect(\"d\")\n    conn = other\n    conn.commit()\n\n\
                  def param_shadow(conn):\n    conn.rollback()\n\n\
                  def element():\n    q = queue.Queue()\n    item = q.get()\n    item.process()\n\n\
                  def payload(u):\n    r = requests.get(u)\n    r.json().keys_of()\n\n\
-                 def selective():\n    c = connect(\"d\")\n    c.close()\n\n\
+                 def selective():\n    c = make_dsn(\"d\")\n    c.close()\n\n\
                  class Client:\n    def __init__(self):\n        self._c = httpx.AsyncClient()\n\n\
                  \x20   async def go(self):\n        return await self._c.post(\"u\")\n\n\
                  def setup(app: web.Application):\n    app.router.add_get(\"/x\", setup)\n    app.freeze()\n",
@@ -685,4 +685,195 @@ fn a_local_named_like_the_import_it_calls_holds_the_libraries_value() {
             "missing {symbol} in {got:?}"
         );
     }
+}
+
+/// `(symbol, evidence)` must be reported at `medium`.
+fn assert_sites(got: &[(String, String, String)], want: &[(&str, &str)]) {
+    let missing: Vec<_> = want
+        .iter()
+        .filter(|(sym, ev)| {
+            !got.iter()
+                .any(|(s, e, c)| s == sym && e == ev && c == "medium")
+        })
+        .collect();
+    assert!(missing.is_empty(), "missing {missing:?} in {got:?}");
+}
+
+#[test]
+fn an_operator_its_library_type_defines_keeps_the_receiver_library() {
+    let tmp = TempDir::new().unwrap();
+    for (name, body) in [
+        (
+            "paths.py",
+            "from pathlib import Path\nimport pathlib\n\n\
+             def scaffold(n):\n    target = Path.cwd() / n\n    target.mkdir()\n\n\
+             def typed(base: Path):\n    out = base / \"a\" / \"b\"\n    out.touch()\n    (base / \"c\").write_text(\"x\")\n\n\
+             def parent():\n    here = Path(__file__).parent / \"data\"\n    here.unlink()\n    q = pathlib.Path(\"x\").resolve() / \"y\"\n    q.rmdir()\n\n\
+             def chained():\n    root = Path(\"r\")\n    sub = root / \"s\"\n    leaf = sub / \"t\"\n    leaf.symlink_to(\"z\")\n\n\
+             def not_a_path(a, b, d: Path, c):\n    n = a + b\n    n.bit_length()\n    size = d.stat().st_size / 1024\n    size.hex()\n    pick = d / \"a\" if c else None\n    pick.chmod(1)\n    floor = d // 2\n    floor.lchmod(1)\n",
+        ),
+        (
+            "r/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "r/src/lib.rs",
+            "use std::time::{Duration, Instant, SystemTime};\n\n\
+             pub fn wait(t: Instant) {\n    let deadline = Instant::now() + Duration::from_secs(3);\n    deadline.saturating_duration_since(t);\n    \
+             let later = SystemTime::now() - Duration::from_secs(1);\n    later.duration_since(SystemTime::UNIX_EPOCH);\n    \
+             let gap = Instant::now() - t;\n    gap.as_secs_f64();\n}\n",
+        ),
+        (
+            "k/A.kt",
+            "import java.nio.file.Path\nimport kotlin.io.path.div\n\nfun go(p: Path) {\n    val q = p / \"a\"\n    q.toFile()\n}\n",
+        ),
+        // No `kotlin.io.path.div` import: the `/` is someone else's.
+        (
+            "k/B.kt",
+            "import java.nio.file.Path\n\nfun go2(p: Path) {\n    val q = p / \"a\"\n    q.toUri()\n}\n",
+        ),
+    ] {
+        write(tmp.path(), name, body);
+    }
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    assert_sites(
+        &got,
+        &[
+            ("Path.mkdir", "operator-result-receiver"),
+            ("Path.touch", "operator-result-receiver"),
+            ("Path.write_text", "operator-result-receiver"),
+            ("Path.unlink", "operator-result-receiver"),
+            ("Path.rmdir", "operator-result-receiver"),
+            ("Path.symlink_to", "operator-result-receiver"),
+            (
+                "time::Instant::saturating_duration_since",
+                "operator-result-receiver",
+            ),
+            (
+                "time::SystemTime::duration_since",
+                "operator-result-receiver",
+            ),
+            ("file.Path.toFile", "operator-result-receiver"),
+        ],
+    );
+    assert!(
+        got.iter()
+            .filter(|(_, e, _)| e == "operator-result-receiver")
+            .all(|(_, _, c)| c == "medium"),
+        "{got:?}"
+    );
+    let un = unattributed(&doc);
+    // Unknown operands, a number, a conditional, `//`, `Instant - Instant`
+    // (a `Duration`) and an operator the file never imported.
+    for name in [
+        "bit_length",
+        "hex",
+        "chmod",
+        "lchmod",
+        "as_secs_f64",
+        "toUri",
+    ] {
+        assert!(un.iter().any(|u| u == name), "{name} attributed: {got:?}");
+    }
+}
+
+#[test]
+fn a_context_manager_known_to_enter_as_its_library_value_is_followed() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "db.py",
+        "import sqlite3\nimport tempfile\nimport sqlalchemy as sa\nimport asyncpg\n\n\
+         def plain(p):\n    with sqlite3.connect(p) as conn:\n        conn.execute(\"x\")\n        with conn.cursor() as cur:\n            cur.fetchall()\n\n\
+         def engine_begin(url):\n    engine = sa.create_engine(url)\n    with engine.begin() as tx:\n        tx.exec_driver_sql(\"y\")\n\n\
+         async def pooled(dsn):\n    pool = await asyncpg.create_pool(dsn)\n    async with pool.acquire() as c:\n        await c.fetchrow(\"z\")\n\n\
+         def tmp():\n    with tempfile.TemporaryDirectory() as d:\n        d.startswith(\"x\")\n\n\
+         def param(handle):\n    with handle.cursor() as k:\n        k.executemany(\"q\", [])\n\n\
+         def twice(p, other):\n    with sqlite3.connect(p) as w:\n        w = other\n        w.backup(None)\n",
+    );
+    // A library factory taken out by name, and a function that is none.
+    write(
+        tmp.path(),
+        "factory.py",
+        "from sqlalchemy import create_engine\nfrom fancydb import connect\n\n\
+         def migrate(url):\n    engine = create_engine(url)\n    with engine.connect() as conn:\n        conn.exec_driver_sql(\"x\")\n    engine.dispose()\n\n\
+         def other(url):\n    c = connect(url)\n    c.vacuum_all()\n",
+    );
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    assert_sites(
+        &got,
+        &[
+            ("connect(…).execute", "call-result-receiver"),
+            ("connect(…).cursor(…).fetchall", "call-result-receiver"),
+            (
+                "create_engine(…).begin(…).exec_driver_sql",
+                "call-result-receiver",
+            ),
+            ("create_pool(…).acquire(…).fetchrow", "call-result-receiver"),
+            ("create_engine(…).dispose", "call-result-receiver"),
+            (
+                "create_engine(…).connect(…).exec_driver_sql",
+                "call-result-receiver",
+            ),
+        ],
+    );
+    let un = unattributed(&doc);
+    // A context manager not known to enter as itself, an untyped
+    // parameter's, a target rebound in the block, and a function taken
+    // out of a library that is no listed factory.
+    for name in ["startswith", "executemany", "backup", "vacuum_all"] {
+        assert!(un.iter().any(|u| u == name), "{name} attributed: {got:?}");
+    }
+}
+
+#[test]
+fn a_parameter_annotation_does_not_shadow_the_import_it_names() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "a.py",
+        "from fancyhttp import Client\n\ndef go(other: Client):\n    c = Client()\n    c.send(1)\n\ndef shadowed(Client):\n    c = Client()\n    c.close_all()\n",
+    );
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    assert_sites(&got, &[("Client.send", "constructed-receiver")]);
+    assert!(
+        unattributed(&doc).iter().any(|u| u == "close_all"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn operator_results_and_connections_compose_with_imported_receivers() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "core.py",
+        "from pathlib import Path\nimport sqlite3\n\n\
+         BASE = Path(__file__).parent\nDATA = BASE / \"data\"\nDB = sqlite3.connect(\"x.db\")\n",
+    );
+    write(
+        tmp.path(),
+        "app.py",
+        "from core import BASE, DATA, DB\n\n\
+         def build():\n    out = BASE / \"out\"\n    out.mkdir()\n    DATA.rmdir()\n    (BASE / \"x\").touch()\n\n\
+         def query():\n    with DB.cursor() as cur:\n        cur.fetchall()\n",
+    );
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    assert_sites(
+        &got,
+        &[
+            ("Path.mkdir", "operator-result-receiver"),
+            ("Path.rmdir", "imported-receiver"),
+            ("Path.touch", "operator-result-receiver"),
+        ],
+    );
+    assert!(
+        got.iter()
+            .any(|(s, _, _)| s.ends_with("cursor(…).fetchall")),
+        "{got:?}"
+    );
 }

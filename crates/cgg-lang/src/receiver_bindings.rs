@@ -59,6 +59,9 @@ struct Raw<'t> {
     /// The type a forced member belongs to, when the frame does not say
     /// (a Go or Rust struct field).
     owner: Option<String>,
+    /// A context manager's target (`with E as x`): the value is what
+    /// `E.__enter__()` (`__aenter__` for `async with`) returns, written so.
+    enter: Option<&'static str>,
 }
 
 impl<'t> Raw<'t> {
@@ -71,6 +74,7 @@ impl<'t> Raw<'t> {
             member: false,
             opaque: false,
             owner: None,
+            enter: None,
         }
     }
 }
@@ -295,6 +299,32 @@ fn statement<'t>(
             r.value = field("right");
             r.ty = field("type");
             r.decl = r.ty.is_some();
+            out.push(r);
+        }
+        ("python", "as_pattern") => {
+            // `with E as x:` / `async with E as x:` binds `x` to what the
+            // context manager's `__enter__`/`__aenter__` returns.
+            let Some(item) = n.parent().filter(|p| p.kind() == "with_item") else {
+                return;
+            };
+            let stmt = item
+                .parent()
+                .filter(|p| p.kind() == "with_clause")
+                .and_then(|p| p.parent())
+                .filter(|p| p.kind() == "with_statement");
+            let Some(stmt) = stmt else { return };
+            let is_async = stmt.child(0).is_some_and(|c| c.kind() == "async");
+            let (Some(value), Some(alias)) = (n.named_child(0), field("alias")) else {
+                return;
+            };
+            let target = alias.named_child(0).unwrap_or(alias);
+            let mut r = Raw::new(target);
+            if target.kind() == "identifier" {
+                r.value = Some(value);
+                r.enter = Some(if is_async { "__aenter__" } else { "__enter__" });
+            } else {
+                r.opaque = true;
+            }
             out.push(r);
         }
         ("python", "augmented_assignment")
@@ -886,9 +916,14 @@ fn emit(
     let value = if raw.opaque {
         String::new()
     } else {
-        raw.value
+        let v = raw
+            .value
             .map(|v| normalize_value(text(v, src)))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        match raw.enter {
+            Some(m) if !v.is_empty() => format!("{v}.{m}(…)"),
+            _ => v,
+        }
     };
     match target_key(lang, text(raw.target, src)) {
         Some(key) => {
@@ -1187,6 +1222,24 @@ mod tests {
                 k("a", "", "", ""),
                 k("b", "", "", ""),
                 k("n", "", "", "S"),
+            ]
+        );
+    }
+
+    #[test]
+    fn python_with_targets_hold_what_the_context_manager_enters_as() {
+        let b = parse(
+            "python",
+            "def f(p):\n    with sqlite3.connect(p) as conn, open(p) as fh:\n        pass\n\nasync def g(pool):\n    async with pool.acquire() as c:\n        pass\n    with x() as (a, b):\n        pass\n    with y():\n        pass\n",
+        );
+        assert_eq!(
+            keys(&b),
+            vec![
+                k("conn", "sqlite3.connect(…).__enter__(…)", "", ""),
+                k("fh", "open(…).__enter__(…)", "", ""),
+                k("c", "pool.acquire(…).__aenter__(…)", "", ""),
+                k("a", "", "", ""),
+                k("b", "", "", ""),
             ]
         );
     }
