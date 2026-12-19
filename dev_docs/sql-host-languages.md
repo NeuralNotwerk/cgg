@@ -3,7 +3,9 @@
 Status: wave 1 implemented for 0.20.0 (2026-12-19): the table, the
 reader, the default-graph labels and `host-sql` edges, the `--externals`
 `sql` kind, Python and JavaScript/TypeScript rows, and C/C++ embedded SQL
-labels. The other languages are pending (`SQL_PENDING`). Tracked in
+labels. C#, F#, Go and PHP rows followed in wave 2
+(`stdlib/sql_text/dotnet_go_php.rs`, `cgg_lang::sql_text::dotnet_go_php`).
+The other languages are pending (`SQL_PENDING`). Tracked in
 BACKLOG.md under *SQL from host languages*. See [Implementation](#implementation-wave-1-0200)
 for what was built and how a later wave adds a language.
 
@@ -96,6 +98,24 @@ that reach a stored procedure directly.
 - **F#** adds FSharp.Data.SqlClient `SqlCommandProvider<"…">` (SQL as a
   type argument), Npgsql.FSharp `Sql.query "…"`, SQLProvider and Donald.
 
+Status (0.20.0): every row above has rows, per ADO.NET provider (the
+generic `ado.net` row, gated on `System.Data` or a `.CommandText` /
+`CreateCommand()` marker, catches commands built from a `DbConnection`),
+plus ClickHouse.Client. The command shapes are `Construct` (`new
+XCommand("…", c)`, `new XDataAdapter(…)`, Dapper's `new
+CommandDefinition(…)`, an initializer's `CommandText = …`) and `Property`
++ `Assigned` (the last `cmd.CommandText = …` before an `Execute…` call on
+the same receiver, `+=` appended, is that call's text; an assignment no
+such call follows in its function is a site of its own). A bare name with
+`CommandType.StoredProcedure` in the function, or Dapper's `commandType:`,
+is the procedure form. EF Core `FromSqlInterpolated`/`ExecuteSqlInterpolated`
+read their `FormattableString` with the holes as bound parameters (never
+`dynamic-sql`); `FromSqlRaw`/`ExecuteSqlRaw` with holes are dynamic. F#
+reads curried and piped applications (`conn |> Sql.query "…"`), a type
+provider's static argument (also the `new P<"…">(c)` the grammar misreads
+as a comparison) and `cmd.CommandText <- "…"`. SQLProvider has no SQL
+text (it generates types from a schema): no row.
+
 ### Go
 
 | Library | Entry points | SQL text |
@@ -106,6 +126,18 @@ that reach a stored procedure directly.
 | GORM, bun | `db.Raw`, `db.Exec`, `Where("…")`, `NewRaw` | arg 0 |
 | squirrel, goqu | `sq.Expr("…")`, `goqu.L("…")` | arg 0 |
 | sqlc | `query.sql` files with `-- name: X :one` (generated Go `X`) | SQL file |
+
+Status (0.20.0): database/sql, sqlx, pgx/pgxpool, GORM, bun, xorm,
+beego ORM, squirrel and goqu have rows. A first argument that names a
+context (`ctx`, `…Ctx`, `r.Context()`, `context.X()`) shifts the reading
+by one, so one row covers `Query` and `QueryContext`. GORM/bun/xorm
+`Where`/`Or`/`Not`/`Having`/`And` fragments count only when written as a
+condition (a `?`, a comparison, or a SQL operator word) and `Join(s)`
+only as a join (`db.Where(&User{…})`, `Joins("Company")` are ORM
+builders). Text is followed through `+`, `+=`, `fmt.Sprintf` and package
+`const`s. Files importing only `database/sql/driver` (ent's generated
+queries) are not database/sql callers (`SQL_IMPORTS_NOT_THE_LIBRARY`).
+sqlc is SQL query files: out of scope.
 
 ### Rust
 
@@ -138,6 +170,17 @@ that reach a stored procedure directly.
 | Doctrine | DBAL `executeQuery/executeStatement/fetchAllAssociative`, ORM `createNativeQuery` | arg 0 |
 | WordPress | `$wpdb->query/get_results/get_var/get_row/prepare` | arg 0 |
 | pgsql, SQLite3, CodeIgniter, Yii, Drupal | `pg_query`, `SQLite3::query/exec`, `$this->db->query`, `createCommand`, `$database->query` | arg 0/1 |
+
+Status (0.20.0): every row above has rows, plus Doctrine Migrations
+`addSql`. Built-in classes have no import, so PDO, mysqli, pgsql, SQLite3
+and `$wpdb` are gated by markers (`new PDO(`, `PDO $x`, `$wpdb`, …); Yii
+by `yii\db` or `Yii::$app->db` (never a bare `->createCommand(`, which
+console frameworks also declare). Text is followed through `.`, `.=`,
+`"…{$x}…"`, heredoc/nowdoc, `sprintf` and class constants; a parameter in
+the text is `dynamic-sql:parameter` (PHP has no locals table, so the
+enclosing function's parameter list is read). `$wpdb->prepare("…", $x)`
+is read as its statement with bound placeholders (it is no site of its own: it sends nothing), so
+`$wpdb->query($wpdb->prepare(…))` is not dynamic.
 
 ### C, C++, Objective-C
 

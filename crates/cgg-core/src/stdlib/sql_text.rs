@@ -183,6 +183,9 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 
 use SqlShape::{Any, Member};
 
+mod dotnet_go_php;
+pub use dotnet_go_php::{SQL_IMPORTS_NOT_THE_LIBRARY, STORED_PROCEDURE_MARKER};
+
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
 
@@ -745,10 +748,6 @@ pub const SQL_PENDING: &[&str] = &[
     "kotlin",
     "scala",
     "groovy",
-    "csharp",
-    "fsharp",
-    "go",
-    "php",
     "ruby",
     "rust",
     "c",
@@ -770,9 +769,30 @@ pub const SQL_PENDING: &[&str] = &[
     "zig",
 ];
 
+/// Every table of rows: wave 1's, then each later wave's module.
+const SQL_TEXT_TABLES: &[&[SqlTextApi]] = &[SQL_TEXT_APIS, dotnet_go_php::APIS];
+
 /// The rows for one language.
 pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi> + '_ {
-    SQL_TEXT_APIS
+    SQL_TEXT_TABLES
         .iter()
+        .flat_map(|t| t.iter())
         .filter(move |a| a.languages.contains(&language))
+}
+
+/// Built-in functions of the common SQL dialects beyond `stdlib/sql.txt`
+/// (`stdlib/sql_dialects.txt`), uppercase: read only for SQL text handed
+/// to a database API from host code.
+pub fn is_sql_dialect_builtin(upper: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::OnceLock;
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| {
+        include_str!("sql_dialects.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect()
+    })
+    .contains(upper)
 }

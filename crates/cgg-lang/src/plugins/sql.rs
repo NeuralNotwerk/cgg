@@ -1056,7 +1056,8 @@ pub fn read_text(text: &str) -> TextReading {
             || HOST_NOT_CALLEES.contains(&up.as_str())
             || r.name.starts_with(['?', ':', '%'])
             || r.receiver_hint.is_empty()
-                && builtins.is_some_and(|b| b.contains(up.as_str()))
+                && (builtins.is_some_and(|b| b.contains(up.as_str()))
+                    || cgg_core::stdlib::is_sql_dialect_builtin(&up))
         {
             continue;
         }

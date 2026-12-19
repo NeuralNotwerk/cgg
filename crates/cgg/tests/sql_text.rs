@@ -518,9 +518,9 @@ fn labels_are_deterministic() {
 /// or as pending a later wave — never both.
 #[test]
 fn every_registered_language_has_rows_or_a_reason() {
-    use cgg_core::stdlib::{SQL_NA, SQL_PENDING, SQL_TEXT_APIS};
+    use cgg_core::stdlib::{SQL_NA, SQL_PENDING};
     let reg = cgg_lang::PluginRegistry::with_v1_plugins();
-    let has_rows = |id: &str| SQL_TEXT_APIS.iter().any(|a| a.languages.contains(&id));
+    let has_rows = |id: &str| cgg_core::stdlib::sql_text_apis(id).next().is_some();
     let na = |id: &str| SQL_NA.iter().any(|(l, _)| *l == id);
     let pending = |id: &str| SQL_PENDING.contains(&id);
     let mut errs = Vec::new();

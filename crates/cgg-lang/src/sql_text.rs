@@ -52,6 +52,8 @@ use crate::embedded_sql::CALL_KIND;
 use crate::plugins::registrar;
 use crate::queues::{OPTION_KINDS, args_of, split_keyed, unwrap};
 
+mod dotnet_go_php;
+
 /// `ViewRef::kind` of a labelled call.
 pub const TEXT_KIND: &str = "sql-text";
 /// The host definition's attribute: `sql-call:<library>`.
@@ -109,6 +111,9 @@ fn required_and_called(text: &str, prefix: &str) -> bool {
 fn import_matches(path: &str, prefix: &str) -> bool {
     let p = path.trim().trim_matches(['"', '\'', '`']);
     import_has_prefix(p, prefix)
+        && !cgg_core::stdlib::SQL_IMPORTS_NOT_THE_LIBRARY
+            .iter()
+            .any(|(pre, not)| *pre == prefix && import_has_prefix(p, not))
 }
 
 fn text<'s>(n: Node, src: &'s [u8]) -> &'s str {
@@ -197,6 +202,8 @@ struct Cx<'a> {
     src: &'a [u8],
     root: Node<'a>,
     locals: &'a [LocalBinding],
+    /// The file's plugin id.
+    lang: &'a str,
 }
 
 /// Function-like node kinds (Python, JS/TS): a local is looked up in the
@@ -274,6 +281,9 @@ impl Cx<'_> {
     /// The text a node evaluates to, or `None` when it is not string-like.
     fn eval(&self, n: Node, site: usize, depth: u8) -> Option<Built> {
         let n = unwrap(n);
+        if let Some(b) = dotnet_go_php::eval(self, n, site, depth) {
+            return b;
+        }
         match n.kind() {
             "string" | "template_string" => Some(self.string_node(n, site)),
             "concatenated_string" => {
@@ -450,6 +460,23 @@ impl Cx<'_> {
     }
 }
 
+impl Cx<'_> {
+    /// The argument a row reads its text from, through the language's own
+    /// reading where it has one.
+    fn arg<'t>(
+        &self,
+        node: Node<'t>,
+        index: u8,
+        keywords: &[&str],
+        fields: &[&str],
+    ) -> Option<Node<'t>> {
+        if let Some(v) = dotnet_go_php::arg_node(self, node, index, keywords) {
+            return v;
+        }
+        arg_node(node, self.src, index, keywords, fields)
+    }
+}
+
 /// The nearest function-like ancestor holding byte `at`.
 fn enclosing_function(root: Node, at: usize) -> Option<Node> {
     let mut n = root.descendant_for_byte_range(at, at)?;
@@ -558,8 +585,12 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
     let site = node.start_byte();
     match call.text {
         SqlText::Template { fragment } => {
-            let t = registrar::arguments_of(node)
-                .filter(|a| a.kind() == "template_string")?;
+            let Some(t) =
+                registrar::arguments_of(node).filter(|a| a.kind() == "template_string")
+            else {
+                // A call taking a `FormattableString` (C#).
+                return dotnet_go_php::read_formattable(cx, node, tagged);
+            };
             let b = cx.string_node(t, site);
             let sql = b.sql();
             if starts_with_statement(&sql) {
@@ -582,12 +613,12 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
             keywords,
             fields,
         } => {
-            let v = arg_node(node, cx.src, index, keywords, fields)?;
+            let v = cx.arg(node, index, keywords, fields)?;
             let b = cx.eval(v, site, 0)?;
             if b.literal_head() {
                 let sql = b.sql();
                 if !starts_with_statement(&sql) {
-                    return None;
+                    return dotnet_go_php::procedure_form(cx, node, &b);
                 }
                 let r = crate::plugins::sql::read_text(&sql);
                 Some(Reading::statement(r.verbs, r.calls, b.holes, b.param))
@@ -598,9 +629,9 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
             }
         }
         SqlText::Fragment { index, keywords } => {
-            let v = arg_node(node, cx.src, index, keywords, &[])?;
+            let v = cx.arg(node, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
-            if !b.literal_head() {
+            if !b.literal_head() || !dotnet_go_php::fragment_admits(cx, call.callee, &b) {
                 return None;
             }
             Some(Reading::statement(
@@ -611,7 +642,7 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
             ))
         }
         SqlText::Procedure { index, keywords } => {
-            let v = arg_node(node, cx.src, index, keywords, &[])?;
+            let v = cx.arg(node, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
             if b.holes {
                 return Some(Reading::statement(
@@ -640,7 +671,7 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
                 false,
             ))
         }
-        SqlText::Assigned => None,
+        SqlText::Assigned => dotnet_go_php::read_assigned(cx, node, call),
     }
 }
 
@@ -681,17 +712,26 @@ pub fn collect(
         src,
         root: tree.root_node(),
         locals: &facts.locals,
+        lang: &facts.language,
     };
     let mut sites: Vec<Site> = Vec::new();
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         crate::push_named_children(&mut stack, node, &mut cursor);
-        let construct = node.kind() == "new_expression";
-        if !(construct || is_call(node)) {
+        if dotnet_go_php::property_site(&cx, node, apis, &mut sites) {
             continue;
         }
-        let Some((last, receiver)) = callee_parts(node, src) else {
+        let construct =
+            node.kind() == "new_expression" || dotnet_go_php::is_construct(&cx, node);
+        if !(construct || is_call(node) || dotnet_go_php::is_call(&cx, node)) {
+            continue;
+        }
+        let Some((last, receiver)) =
+            dotnet_go_php::callee_parts(&cx, node).or_else(|| {
+                callee_parts(node, src).map(|(l, r)| (l, std::borrow::Cow::Borrowed(r)))
+            })
+        else {
             continue;
         };
         if last.is_empty() {
@@ -707,7 +747,7 @@ pub fn collect(
             registrar::arguments_of(node).is_some_and(|a| a.kind() == "template_string");
         'apis: for api in apis {
             for call in api.calls.iter().filter(|c| c.callee == last) {
-                if !shape_admits(call.shape, receiver, tagged, construct) {
+                if !shape_admits(call.shape, &receiver, tagged, construct) {
                     continue;
                 }
                 if let Some(r) = read_call(&cx, node, call, tagged) {
