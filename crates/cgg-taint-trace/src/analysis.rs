@@ -19,7 +19,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use cgg_core::audit::{AuditUnresolvedCall, UnresolvedReason};
-use cgg_core::graph::{CallableKind, CallableNode, Graph, SyntheticKind, Via};
+use cgg_core::graph::{
+    CallableKind, CallableNode, Confidence, Graph, SyntheticKind, Uncertainty, Via,
+};
 use cgg_core::ids::{CallableId, FileId};
 use cgg_lang::{PluginRegistry, parser::ParserPool};
 use regex::Regex;
@@ -96,6 +98,8 @@ pub(crate) struct FileScope {
     include_minified: bool,
     /// Bind no method call by name alone (`--no-name-fanout`).
     no_name_fanout: bool,
+    /// Graph edges not followed (`--skip-uncertain`).
+    skip_uncertain: UncertainSkip,
 }
 
 impl FileScope {
@@ -117,6 +121,7 @@ impl FileScope {
             languages: parsed,
             include_minified,
             no_name_fanout: false,
+            skip_uncertain: UncertainSkip::default(),
         })
     }
 
@@ -124,6 +129,13 @@ impl FileScope {
     pub(crate) fn without_name_fanout(mut self, off: bool) -> Self {
         self.no_name_fanout = off;
         self
+    }
+
+    /// Leaves out graph edges cgg marks with the named uncertainty causes
+    /// (`--skip-uncertain`: cause names or `all`).
+    pub(crate) fn skipping_uncertain(mut self, causes: &[String]) -> Result<Self> {
+        self.skip_uncertain = UncertainSkip::new(causes)?;
+        Ok(self)
     }
 
     fn allows(&self, language: AnalysisLanguage) -> bool {
@@ -216,6 +228,10 @@ pub struct TaintStats {
     pub inferred_registry_edges: usize,
     pub inferred_method_edges: usize,
     pub inferred_dispatch_edges: usize,
+    /// Graph edges left out because cgg marks them with an uncertainty
+    /// cause the run's `skip_uncertain` names.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub skipped_uncertain_edges: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -309,6 +325,15 @@ pub struct TaintStep {
     /// edge at the call. Absent on other steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binding: Option<&'static str>,
+    /// On a `graph` call hop: the confidence cgg gave the edge (`high`,
+    /// `medium`, `low`). Absent on other steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<&'static str>,
+    /// On a `graph` call hop below `high`: why cgg is not sure of the edge,
+    /// when it knows (`name-only`, `candidates`, `guessed-type`, … as
+    /// `-t json` writes `uncertain`). Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<&'static str>,
 }
 
 /// Render the human-readable report the CLI writes for `--taint-format text`.
@@ -1069,7 +1094,8 @@ pub(crate) fn analyze(
         }
     }
 
-    let mut edges_by_caller = edge_index(graph);
+    let (mut edges_by_caller, skipped_uncertain_edges) =
+        edge_index_skipping(graph, &scope.skip_uncertain);
     let graph_edge_counts: HashMap<CallableId, usize> = edges_by_caller
         .iter()
         .map(|(caller, edges)| (*caller, edges.len()))
@@ -1248,6 +1274,7 @@ pub(crate) fn analyze(
             propagated_registry_aliases: dynamic_stats.propagated_registry_aliases,
             inferred_registry_edges: dynamic_stats.inferred_registry_edges,
             inferred_method_edges: dynamic_stats.inferred_method_edges,
+            skipped_uncertain_edges,
             inferred_dispatch_edges: dynamic_stats.inferred_dispatch_edges,
         },
         limitations,
@@ -1467,6 +1494,12 @@ pub(super) struct EdgeEntry {
     /// receiver's class: the engine follows it only when the receiver's
     /// value carries a class that dispatches to it.
     pub guessed: bool,
+    /// The graph edge's confidence and why it is below `high`, read onto
+    /// a `graph` step (`TaintStep::confidence`, `TaintStep::uncertain`).
+    /// An edge the tracer added carries `low` and no cause; its step says
+    /// `name` or `registry` and reads neither.
+    pub confidence: Confidence,
+    pub uncertain: Option<Uncertainty>,
 }
 
 /// FFI families whose call syntax has an explicit evaluator model. A
@@ -1543,17 +1576,91 @@ fn span_owners<K: std::hash::Hash + Eq>(
     owners.into_iter().map(|(key, (_, id))| (key, id)).collect()
 }
 
+#[cfg(test)]
 fn edge_index(graph: &Graph) -> HashMap<CallableId, Vec<EdgeEntry>> {
+    edge_index_skipping(graph, &UncertainSkip::default()).0
+}
+
+/// [`edge_index`] without the edges `skip` names (`--skip-uncertain`),
+/// and how many it left out. Only an edge cgg marks with one of the
+/// causes is dropped; a `high` edge or one with no cause never is.
+fn edge_index_skipping(
+    graph: &Graph,
+    skip: &UncertainSkip,
+) -> (HashMap<CallableId, Vec<EdgeEntry>>, usize) {
     let mut by_caller: HashMap<CallableId, Vec<EdgeEntry>> = HashMap::new();
+    let mut skipped = 0;
     for edge in &graph.edges {
+        if edge.uncertain.is_some_and(|cause| skip.skips(cause)) {
+            skipped += 1;
+            continue;
+        }
         by_caller.entry(edge.src).or_default().push(EdgeEntry {
             site: edge.site_byte,
             dst: edge.dst,
             role: edge_role(&edge.via),
             guessed: false,
+            confidence: edge.confidence,
+            uncertain: edge.uncertain,
         });
     }
-    by_caller
+    (by_caller, skipped)
+}
+
+/// The uncertainty causes whose graph edges a run does not follow
+/// (`--skip-uncertain`): every cause, or the ones listed.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UncertainSkip {
+    all: bool,
+    causes: Vec<Uncertainty>,
+}
+
+/// The cause names `--skip-uncertain` accepts, as `-t json` writes them.
+pub const UNCERTAINTY_CAUSES: [&str; 8] = [
+    "guessed-type",
+    "candidates",
+    "overloads",
+    "preprocessor",
+    "name-only",
+    "shared-include",
+    "out-of-scope",
+    "unreachable",
+];
+
+impl UncertainSkip {
+    /// Parses cause names (`name-only`, `candidates`, …) or `all`; an
+    /// unknown name is an error rather than a filter that skips nothing.
+    pub(crate) fn new(names: &[String]) -> Result<Self> {
+        let mut skip = Self::default();
+        for name in names.iter().flat_map(|n| n.split(',')).map(str::trim) {
+            if name.is_empty() {
+                continue;
+            }
+            if name == "all" {
+                skip.all = true;
+                continue;
+            }
+            let cause: Uncertainty = serde_json::from_value(serde_json::Value::String(
+                name.to_string(),
+            ))
+            .ok()
+            .filter(|cause| *cause != Uncertainty::Unknown)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown uncertainty cause {name:?}: expected all or one of {}",
+                    UNCERTAINTY_CAUSES.join(", ")
+                )
+            })?;
+            if !skip.causes.contains(&cause) {
+                skip.causes.push(cause);
+            }
+        }
+        Ok(skip)
+    }
+
+    fn skips(&self, cause: Uncertainty) -> bool {
+        self.all || self.causes.contains(&cause)
+    }
 }
 
 /// Whether an edge may be evaluated as the invocation at a call node.
@@ -2398,6 +2505,8 @@ fn augment_dynamic_edges(
                 dst: target,
                 role: EdgeRole::Call,
                 guessed,
+                confidence: Confidence::Low,
+                uncertain: None,
             });
         }
     }

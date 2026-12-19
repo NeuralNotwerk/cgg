@@ -16,7 +16,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use anyhow::{Context, Result, bail};
-use cgg_core::graph::Graph;
+use cgg_core::graph::{Confidence, Graph, Uncertainty};
 use cgg_core::ids::{CallableId, FileId};
 use regex::Regex;
 use rustc_hash::FxHashMap;
@@ -27,8 +27,8 @@ use super::{
     AnalysisLanguage, CallLiterals, Decorator, EdgeEntry, EdgeRole, Function,
     MAX_DYNAMIC_TARGETS, MAX_TRACE_STEPS, ParamKind, ParamSpec, ParsedFile, Port,
     SanitizerSelector, Selector, TaintFinding, TaintModel, TaintSanitizedFlow, TaintStep,
-    TaintStepSite, access_key, access_root_and_suffix, call_targets, exact_node,
-    first_named, flow::Kind as FlowKind, javascript, param_specs, receivers,
+    TaintStepSite, access_key, access_root_and_suffix, call_targets, edge_matches,
+    exact_node, first_named, flow::Kind as FlowKind, javascript, param_specs, receivers,
     reference_targets, response_targets, signature_specs, site_claimed, site_silent,
 };
 
@@ -892,8 +892,9 @@ struct StepData {
 /// How a call hop's callee was found (`TaintStep::binding`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Binding {
-    /// An edge of cgg's graph at the call.
-    Graph,
+    /// An edge of cgg's graph at the call, with its confidence and the
+    /// cause cgg gives for it being below `high`.
+    Graph(Confidence, Option<Uncertainty>),
     /// The tracer's by-name method fan-out: an unresolved method call bound
     /// to the in-tree methods of its name. Not in cgg's graph.
     Name,
@@ -908,10 +909,30 @@ pub(super) enum Binding {
 impl Binding {
     pub(super) fn as_str(self) -> &'static str {
         match self {
-            Self::Graph => "graph",
+            Self::Graph(..) => "graph",
             Self::Name => "name",
             Self::Registry => "registry",
             Self::Tracer => "tracer",
+        }
+    }
+
+    /// A `graph` hop's edge confidence, as `-t json` writes it.
+    pub(super) fn confidence(self) -> Option<&'static str> {
+        match self {
+            Self::Graph(confidence, _) => Some(match confidence {
+                Confidence::High => "high",
+                Confidence::Medium => "medium",
+                Confidence::Low => "low",
+            }),
+            _ => None,
+        }
+    }
+
+    /// A `graph` hop's uncertainty cause, as `-t json` writes it.
+    pub(super) fn uncertain(self) -> Option<&'static str> {
+        match self {
+            Self::Graph(_, cause) => cause.map(Uncertainty::as_str),
+            _ => None,
         }
     }
 }
@@ -1043,6 +1064,8 @@ fn materialize(witness: &Witness) -> Vec<TaintStep> {
                         operation: step.operation.clone(),
                         kind: step.kind.as_str(),
                         binding: step.binding.map(Binding::as_str),
+                        confidence: step.binding.and_then(Binding::confidence),
+                        uncertain: step.binding.and_then(Binding::uncertain),
                     });
                 }
             }
@@ -4398,17 +4421,43 @@ impl<'e, 'a> Frame<'e, 'a> {
     fn call_bindings(
         &self,
         targets: &[CallableId],
+        call: Node<'a>,
         site: u32,
         method: bool,
     ) -> Vec<(CallableId, Binding)> {
         let Some(caller) = self.function else {
             return Vec::new();
         };
+        let callee_span = call
+            .child_by_field_name("function")
+            .map(|node| node.start_byte()..node.end_byte())
+            .unwrap_or_else(|| call.start_byte()..call.end_byte());
+        let call_span = call.start_byte()..call.end_byte();
         targets
             .iter()
             .map(|&target| {
                 let binding = if !self.e.inferred.contains(&(caller, site, target)) {
-                    Binding::Graph
+                    // The graph's edge to this target at this call: its
+                    // grade travels with the step. The most certain one,
+                    // should cgg have recorded two.
+                    let grade = self
+                        .edges
+                        .iter()
+                        .filter(|edge| {
+                            edge.dst == target
+                                && edge_matches(
+                                    edge.role,
+                                    edge.site,
+                                    callee_span.clone(),
+                                    call_span.clone(),
+                                )
+                        })
+                        .map(|edge| (edge.confidence, edge.uncertain))
+                        .min_by_key(|(confidence, _)| *confidence as u8);
+                    match grade {
+                        Some((confidence, cause)) => Binding::Graph(confidence, cause),
+                        None => Binding::Tracer,
+                    }
                 } else if method {
                     Binding::Name
                 } else {
@@ -8318,7 +8367,7 @@ impl<'e, 'a> Frame<'e, 'a> {
                 .child_by_field_name("function")
                 .map_or(call.start_byte(), |function| function.start_byte())
                 as u32;
-            let bindings = self.call_bindings(&graph_bound, site, method.is_some());
+            let bindings = self.call_bindings(&graph_bound, call, site, method.is_some());
             let outer = std::mem::replace(&mut self.bindings, bindings);
             for plan in &plans {
                 let value =

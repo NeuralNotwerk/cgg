@@ -55,6 +55,10 @@ pub const SUPPORTED_LANGUAGES: &[&str] = &["python", "javascript", "typescript"]
 /// Every [`TaintStep::kind`] a trace step can carry.
 pub const STEP_KINDS: &[&str] = &analysis::STEP_KINDS;
 
+/// The uncertainty causes [`TraceOptions::skip_uncertain`] accepts (with
+/// `all`), as `-t json` writes an edge's `uncertain`.
+pub const UNCERTAINTY_CAUSES: &[&str] = &analysis::UNCERTAINTY_CAUSES;
+
 /// The graph schemas [`load_graph`] reads.
 pub const GRAPH_SCHEMAS: &[&str] = &["cgg.graph.v2", "cgg.graph.v1"];
 
@@ -133,6 +137,12 @@ pub struct TraceOptions {
     /// receiver's value carries a class that dispatches to them; this
     /// turns even that off, to measure what the fan-out contributes.
     pub no_name_fanout: bool,
+    /// Follow no graph edge cgg marks with one of these uncertainty causes
+    /// ([`UNCERTAINTY_CAUSES`], or `all`; comma-separated lists are split).
+    /// Empty by default: every edge is followed, and a `graph` step says
+    /// how sure cgg was of it (`TaintStep::confidence`, `uncertain`). Set,
+    /// it measures what the guessed edges contribute.
+    pub skip_uncertain: Vec<String>,
 }
 
 impl TraceOptions {
@@ -149,6 +159,7 @@ impl TraceOptions {
             include_minified: false,
             report_sanitized: false,
             no_name_fanout: false,
+            skip_uncertain: Vec::new(),
         }
     }
 }
@@ -208,7 +219,8 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
         &opts.sanitizers,
         rules_text.as_ref().map(|(l, t)| (l.as_str(), t.as_str())),
         &analysis::FileScope::new(&opts.languages, opts.include_minified)?
-            .without_name_fanout(opts.no_name_fanout),
+            .without_name_fanout(opts.no_name_fanout)
+            .skipping_uncertain(&opts.skip_uncertain)?,
         opts.report_sanitized,
     )?;
     Ok(TraceOutcome {

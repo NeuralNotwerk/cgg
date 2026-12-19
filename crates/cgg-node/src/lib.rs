@@ -744,6 +744,9 @@ pub struct TaintTraceOptions {
     pub report_sanitized: Option<bool>,
     /// Bind no Python method call by name alone (`--no-name-fanout`).
     pub no_name_fanout: Option<bool>,
+    /// Follow no graph edge cgg marks with these uncertainty causes
+    /// (`--skip-uncertain`: `"name-only"`, `"candidates"`, … or `"all"`).
+    pub skip_uncertain: Option<Vec<String>>,
 }
 
 /// The languages `taintTraceJson` traces (`["python", "javascript",
@@ -783,6 +786,7 @@ fn run_taint_trace(
         include_minified: o.include_minified.unwrap_or(false),
         report_sanitized: o.report_sanitized.unwrap_or(false),
         no_name_fanout: o.no_name_fanout.unwrap_or(false),
+        skip_uncertain: o.skip_uncertain.unwrap_or_default(),
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = cgg_taint_trace::trace(&opts)

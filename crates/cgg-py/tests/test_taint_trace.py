@@ -158,3 +158,31 @@ def test_name_fanout_can_be_turned_off(tmp_path: Path) -> None:
     assert [f["callable"].rsplit(".", 1)[-1] for f in on["findings"]] == ["drive"]
     off = g.taint_trace(**opts, no_name_fanout=True)["report"]
     assert off["findings"] == []
+
+
+NAME_ONLY_PLUGINS = """\
+import os
+class Manager:
+    def first(self, name):
+        return os.system("run " + name)
+"""
+NAME_ONLY_VIEWS = """\
+from plugins import Manager
+def source(): return 'x'
+def query(db):
+    name = source()
+    return db.filter(name).first(name)
+"""
+
+
+def test_graph_hops_carry_edge_grade_and_can_skip_uncertain(tmp_path: Path) -> None:
+    (tmp_path / "plugins.py").write_text(NAME_ONLY_PLUGINS)
+    (tmp_path / "views.py").write_text(NAME_ONLY_VIEWS)
+    g = cgg.analyze([str(tmp_path)])
+    opts = {"root": str(tmp_path), "sources": [r"source$@return"], "sinks": [r"^os\.system$@*"]}
+    report = g.taint_trace(**opts)["report"]
+    hop = next(s for s in report["findings"][0]["trace"] if s["kind"] == "argument")
+    assert (hop["binding"], hop["confidence"], hop["uncertain"]) == ("graph", "medium", "name-only")
+    skipped = g.taint_trace(**opts, skip_uncertain=["name-only"])["report"]
+    assert skipped["findings"] == []
+    assert skipped["stats"]["skipped_uncertain_edges"] == 1

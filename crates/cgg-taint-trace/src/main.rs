@@ -97,6 +97,14 @@ struct Cli {
     #[arg(long)]
     no_name_fanout: bool,
 
+    /// Follow no graph edge cgg marks with one of these uncertainty causes
+    /// (comma-separated: name-only, candidates, guessed-type, overloads,
+    /// preprocessor, shared-include, out-of-scope, unreachable; or all).
+    /// By default every edge is followed and each graph step carries the
+    /// edge's confidence and cause.
+    #[arg(long, value_name = "CAUSES")]
+    skip_uncertain: Vec<String>,
+
     /// Report format.
     #[arg(short = 't', long, value_enum, default_value = "text")]
     format: Format,
@@ -177,6 +185,7 @@ fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
         include_minified: cli.include_minified,
         report_sanitized: cli.report_sanitized,
         no_name_fanout: cli.no_name_fanout,
+        skip_uncertain: cli.skip_uncertain.clone(),
         ..TraceOptions::new(graph)
     })?;
     if !cli.quiet {
