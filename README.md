@@ -163,7 +163,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--rollup-by` | (off) | Granularity to fold to: `callable`, `type`, `module`, `file`, `package`, `dir:N`, `language`. Applied exactly on its own; with `--rollup` it is a floor the budget may coarsen past |
 | `--from-graph` | (none) | Re-query a graph saved by an earlier `-t json` run instead of analyzing source. `--filter`, `-n`, `--exclude-*` and `--rollup` all apply to it |
 | `--fanout-cap` | 5 | Max same-named candidates for a duck-typed method call before the fan-out is dropped. Drops are recorded as `fanout-cap-exceeded` with the candidate count — never silently. A single candidate is still a guess (the receiver may be a third-party object); `0` means never guess: no duck-typed edge without type evidence, every suppressed guess audited. Prefer it for reachability audits, where a false edge costs more than a missing one |
-| `--include-tests` | off | Show dead-code findings that live in test scope. Test code is always analyzed and always counts as a caller |
+| `--include-tests` | off | Show dead-code findings that live in test scope. Test code is always analyzed and always counts as a caller. A file is test code by its language's naming convention (`*_test.go`, `test_*.py`, `*.test.ts`, `*_spec.rb`, `*.Tests.ps1`, `*_spec.lua`, `t/*.t`, `test-*.R`, `*_test.sh`/`*_tests.sh`/`test_*.sh`/`*.bats`, …) or a test directory (`test/`, `tests/`, `spec/`, …) |
 | `--ignore-file` | (none) | Path to an additional ignore file (gitignore syntax). Its patterns are anchored at the file's own directory when that directory holds the analysis root, otherwise at the root, and it wins over an in-tree `!whitelist`. **0.18.1 and earlier matched a file kept outside the tree against each path as the root was typed, so what it hid depended on how the root was spelled.** |
 | `--skip-minified` | off | Skip minified JS/CSS: `name.min.{js,mjs,cjs,css}`, or any file with one of those extensions averaging over 2,000 B/line on the first 8 KB. Bundled output has no callable structure worth graphing and dominates wall time on a mixed-language tree — but it is real source that parses, so the default walk analyzes it and dropping it is your call, not cgg's. Skips are audited as `skip_reason: minified` and counted in the run summary |
 | `--allow-dir` | (none) | Analyze a directory the built-in deny list would skip (`vendor`, `build`, `dist`, `target`, …). Repeatable; exact directory-name match, below the analysis root only: the directories the tree sits in are never denied. **0.18.1 and earlier also matched directories above the root, so a root inside any denied directory (`~/build/proj`, a checkout under some `target/`) analyzed nothing.** `.git` cannot be enabled. Every other layer (gitignore, `.cggignore`, size, binary, minified) still applies |
@@ -1749,6 +1749,19 @@ library. In C# that still includes fluent chains
 for attribution: a library appears because the code imports or calls it.
 (Since 0.19.0, Rust `Cargo.toml` dependency tables are read, but only to
 keep call resolution inside a crate's dependency closure.)
+
+**A symbol keeps the name an import takes out of a module.** A call
+through such a name is written under the module path and that name, as
+the module exports it: `from Crypto.Cipher import AES, DES` makes
+`DES.new(…)` `Cipher.DES.new` and `AES.new(…)` `Cipher.AES.new` (never one
+`Cipher.new` for both), `from os.path import join as pj` makes `pj(…)`
+`path.join`, and `import { Cipher } from 'lib/ciphers'` makes
+`Cipher.create()` `ciphers.Cipher.create`. The same holds for JS/TS
+destructured `require`s, Dart `show` lists without a prefix, and the name
+lists of Haskell (`import M (f)`), Erlang (`-import(m, [f/1])`), Perl
+(`use M qw(f)`) and Fortran (`use m, only: f`) imports, whose bare names
+are attributed to their module. (0.19.5 and earlier wrote the module
+alone, so two names out of one module shared a symbol.)
 
 Each library also lists the in-tree callables handed to its calls as
 values (`hub.register(on_tick)`, `handoffs`; `handed` in the text

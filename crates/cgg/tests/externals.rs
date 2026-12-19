@@ -1810,3 +1810,135 @@ fn a_parameter_named_like_a_stdlib_module_is_no_module() {
         "{sites:?}"
     );
 }
+
+/// A name an import takes out of a module is part of the symbol a call
+/// through it reaches: `from Crypto.Cipher import AES, DES` makes
+/// `DES.new` `Cipher.DES.new`, never `Cipher.new` for both, and a renamed
+/// import is written under the name the module exports. Likewise JS/TS
+/// named imports and destructured `require`s, Dart `show` lists and the
+/// name lists of Haskell, Erlang and Perl imports.
+#[test]
+fn an_imported_name_stays_in_its_symbol() {
+    let has = |sites: &[(String, String, String)], lib: &str, sym: &str| {
+        sites.iter().any(|(_, l, s)| l == lib && s == sym)
+    };
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "app.py",
+        "from Crypto.Cipher import AES, DES\nfrom Crypto.Hash import SHA256 as H\nfrom os.path import join as pj\n\n\
+def weak(key, data):\n    return DES.new(key, DES.MODE_ECB).encrypt(data)\n\n\
+def ok(key, data):\n    return AES.new(key, AES.MODE_GCM).encrypt_and_digest(data)\n\n\
+def h(d):\n    c = H.new(d)\n    return c.hexdigest()\n\n\
+def p():\n    return pj('a', 'b')\n",
+    );
+    let sites = sites_of(&report(d));
+    for (lib, sym) in [
+        ("Crypto", "Cipher.DES.new"),
+        ("Crypto", "Cipher.AES.new"),
+        ("Crypto", "Cipher.DES(…).encrypt"),
+        ("Crypto", "Cipher.AES(…).encrypt_and_digest"),
+        ("Crypto", "Hash.SHA256.new"),
+        ("Crypto", "Hash.SHA256.new(…).hexdigest"),
+        ("os", "path.join"),
+    ] {
+        assert!(has(&sites, lib, sym), "{sym}: {sites:?}");
+    }
+    assert!(!has(&sites, "Crypto", "Cipher.new"), "{sites:?}");
+
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "app.ts",
+        "import { Cipher, Hash as H } from 'crypto-lib/ciphers';\nimport Default from 'some-lib/sub';\nconst { Foo } = require('other-lib/mod');\n\
+export function a(k: string) { return Cipher.create(k); }\n\
+export function b(k: string) { return H.create(k); }\n\
+export function c() { return Default.go(); }\n\
+export function d() { return Foo.run(); }\n\
+export function e() { return Default(); }\n",
+    );
+    let sites = sites_of(&report(d));
+    for (lib, sym) in [
+        ("crypto-lib", "ciphers.Cipher.create"),
+        ("crypto-lib", "ciphers.Hash.create"),
+        ("some-lib", "sub.go"),
+        ("other-lib", "mod.Foo.run"),
+        ("some-lib", "sub.Default"),
+    ] {
+        assert!(has(&sites, lib, sym), "{sym}: {sites:?}");
+    }
+    // A default import names no export: never written `default`.
+    assert!(
+        !sites.iter().any(|(_, _, s)| s.contains("default")),
+        "{sites:?}"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "lib/app.dart",
+        "import 'package:crypto/ciphers.dart' show AES, DES;\nimport 'package:other/x.dart' as o show Thing;\n\
+void a() { AES.create(); DES.create(); o.Thing.make(); }\n",
+    );
+    let sites = sites_of(&report(d));
+    for (lib, sym) in [
+        ("crypto", "package:crypto/ciphers.dart.AES.create"),
+        ("crypto", "package:crypto/ciphers.dart.DES.create"),
+        ("other", "package:other/x.dart.Thing.make"),
+    ] {
+        assert!(has(&sites, lib, sym), "{sym}: {sites:?}");
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "B.hs",
+        "module B where\nimport Crypto.Cipher (encryptAES)\nimport Network.HTTP (simpleHTTP)\nimport qualified Data.Aeson (decode)\n\
+a k = encryptAES k\nb r = simpleHTTP r\nc s = decode s\n",
+    );
+    write(
+        d,
+        "app.erl",
+        "-module(app).\n-import(crypto, [crypto_one_time/4]).\n-export([a/1]).\n\
+a(K) -> crypto_one_time(aes_128_ecb, K, <<>>, true).\n",
+    );
+    write(
+        d,
+        "b.pl",
+        "use JSON::XS qw(encode_json);\nuse List::MoreUtils qw(uniq :all);\nsub a { encode_json(1); uniq(2); }\n",
+    );
+    let sites = sites_of(&report(d));
+    for (lib, sym) in [
+        ("Crypto.Cipher", "encryptAES"),
+        ("Network.HTTP", "simpleHTTP"),
+        ("crypto", "crypto_one_time"),
+        ("JSON", "XS::encode_json"),
+        ("List", "MoreUtils::uniq"),
+    ] {
+        assert!(has(&sites, lib, sym), "{sym}: {sites:?}");
+    }
+    // A Scala selector rename already names its type in the import path:
+    // `JMap` is `TreeMap`, written once.
+    let tmp2 = TempDir::new().unwrap();
+    let d2 = tmp2.path();
+    write(
+        d2,
+        "App.scala",
+        "package app\nimport java.util.{Collections => JCollections}\n\
+object App { def a() = JCollections.emptyList() }\n",
+    );
+    let scala = sites_of(&report(d2));
+    assert!(
+        scala.iter().any(|(_, _, s)| s == "Collections.emptyList"),
+        "{scala:?}"
+    );
+    // A qualified-only import brings no bare name.
+    assert!(
+        !sites.iter().any(|(_, l, _)| l == "Data.Aeson"),
+        "{sites:?}"
+    );
+}

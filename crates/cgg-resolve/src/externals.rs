@@ -733,6 +733,10 @@ struct FileCtx<'a> {
     /// `from m import a as b` / `import { a as b }`: `b` → `a`, so a
     /// process API called under another name is still that API.
     renames: HashMap<String, String>,
+    /// A name a from-style import takes out of a module (`from m import
+    /// a as b`, `import { a as b } from 'm'`, Dart `show a`): the local
+    /// name → the name the module exports it under (`b` → `a`).
+    members: HashMap<String, String>,
 }
 
 struct Pass {
@@ -998,6 +1002,7 @@ impl Pass {
             c_headers: Vec::new(),
             default_imports: HashSet::new(),
             renames: HashMap::new(),
+            members: HashMap::new(),
             refs: facts
                 .references
                 .iter()
@@ -1087,12 +1092,52 @@ impl Pass {
                     module_binding,
                 });
         };
+        // Dart `import 'u' show A, B` with no prefix brings `A` and `B`
+        // into scope bare, as a Python from-import does; behind a prefix
+        // (`as p show A`) they are reached through `p` only.
+        let dart_prefixed: HashSet<u32> = if lang == "dart" {
+            facts
+                .imports
+                .iter()
+                .filter(|i| i.kind == "import" && !i.alias.trim().is_empty())
+                .map(|i| i.site_byte)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        // The exported name behind a local one a from-style import bound,
+        // when that import's binding is the one in force.
+        let note_member = |ctx: &mut FileCtx,
+                           local: &str,
+                           exported: &str,
+                           module: &str| {
+            let (local, exported) = (local.trim(), exported.trim());
+            if local.is_empty() || exported.is_empty() || ctx.members.contains_key(local)
+            {
+                return;
+            }
+            if ctx
+                .binds
+                .get(local)
+                .is_some_and(|b| !b.module_binding && b.module == module)
+            {
+                ctx.members.insert(local.to_string(), exported.to_string());
+            }
+        };
         let records = order
             .iter()
             .map(|&n| {
                 let i = &facts.imports[n];
+                let kind = if lang == "dart"
+                    && i.kind == "show"
+                    && !dart_prefixed.contains(&i.site_byte)
+                {
+                    "from-import"
+                } else {
+                    i.kind.as_str()
+                };
                 (
-                    i.kind.as_str(),
+                    kind,
                     i.path.as_str(),
                     i.alias.as_str(),
                     i.site_line,
@@ -1158,6 +1203,7 @@ impl Pass {
                             class,
                             false,
                         );
+                        note_member(&mut ctx, item, item, module);
                     }
                     // `from m import a as b`: the bound name is the last word.
                     for item in alias.split(',') {
@@ -1182,6 +1228,11 @@ impl Pass {
                                 class,
                                 false,
                             );
+                            // `a as b`: the first pass noted `b` as itself.
+                            if ctx.members.get(b).is_some_and(|m| m == b) {
+                                ctx.members.remove(b);
+                            }
+                            note_member(&mut ctx, b, a, module);
                         }
                     }
                 }
@@ -1474,6 +1525,51 @@ impl Pass {
                             }
                         }
                     }
+                }
+            }
+        }
+        // An import's name list (Haskell `import M (f)`, Erlang
+        // `-import(m, [f/1])`, Perl `use M qw(f)`, Fortran `use m, only:
+        // f`) takes each name out of its module, as a from-import does: a
+        // bare `f` is that module's. Not a hiding list, a qualified-only
+        // Haskell import or a Perl `:tag`.
+        for list in facts.import_lists.iter().filter(|l| !l.hiding) {
+            let Some((n, rec)) = facts
+                .imports
+                .iter()
+                .enumerate()
+                .find(|(_, i)| i.site_byte == list.site_byte && i.path == list.path)
+            else {
+                continue;
+            };
+            // A scoped import (Fortran's `use` inside a program unit)
+            // binds only where this view sees it.
+            let scoped = rec.scope.map(|_| n);
+            if scoped.is_some() && visible.is_some_and(|v| !v.contains(&n)) {
+                continue;
+            }
+            if rec.kind == "import qualified" || is_identity_kind(lang, &rec.kind) {
+                continue;
+            }
+            let module = list.path.trim();
+            if module.is_empty() {
+                continue;
+            }
+            let class = self.classify(lang, &rec.kind, module);
+            for name in &list.names {
+                if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+                    continue;
+                }
+                if !ctx.binds.contains_key(name.as_str()) {
+                    bind(
+                        &mut ctx,
+                        &mut scoped_names,
+                        scoped,
+                        name,
+                        module,
+                        class,
+                        false,
+                    );
                 }
             }
         }
@@ -2448,8 +2544,33 @@ impl Pass {
             }
             Some((kind, library, module, evidence)) => {
                 let q = constructed_type.unwrap_or(&qual);
-                let symbol =
-                    symbol_for(&library, &module, q, &head, &name, sep, evidence);
+                // A name taken out of a module (`from Crypto.Cipher import
+                // DES`, `import { C } from 'a/b'`) is part of the path the
+                // call goes through: `Cipher.DES.new`, never `Cipher.new`.
+                let via = imported_name_path(ctx, &head, &module, &qual, evidence, sep);
+                // `from os.path import join as pj`: the API is `join`.
+                let name = if qual.is_empty()
+                    && evidence == ExternalEvidence::SelectiveImport
+                {
+                    // A default import names no export of its own.
+                    match ctx.renames.get(&name) {
+                        Some(orig) if !matches!(orig.as_str(), "default" | "*" | "") => {
+                            orig.clone()
+                        }
+                        _ => name,
+                    }
+                } else {
+                    name
+                };
+                let symbol = symbol_for(
+                    &library,
+                    via.as_deref().unwrap_or(&module),
+                    q,
+                    &head,
+                    &name,
+                    sep,
+                    evidence,
+                );
                 mk(kind, library, module, symbol, evidence)
             }
             None => mk(
@@ -2461,6 +2582,57 @@ impl Pass {
             ),
         }
     }
+}
+
+/// The module path a qualified call goes through when its head is a name
+/// an import takes out of a module rather than the module itself: the
+/// module followed by the name as the module exports it (`Crypto.Cipher.DES`
+/// for `DES` of `from Crypto.Cipher import DES`, the original name for a
+/// renamed import). `None` when the head is the module, the import's
+/// module already ends with the name (`import a.b.C`), or the evidence
+/// does not read the head's binding.
+fn imported_name_path(
+    ctx: &FileCtx,
+    head: &str,
+    module: &str,
+    qual: &str,
+    evidence: ExternalEvidence,
+    sep: &str,
+) -> Option<String> {
+    if qual.is_empty() || head.is_empty() {
+        return None;
+    }
+    if !matches!(
+        evidence,
+        ExternalEvidence::QualifiedImport
+            | ExternalEvidence::TypedReceiver
+            | ExternalEvidence::ChainHead
+            | ExternalEvidence::ResolverRefusal
+    ) {
+        return None;
+    }
+    let b = ctx.binds.get(head)?;
+    if b.module_binding || b.module != module {
+        return None;
+    }
+    let orig = ctx.members.get(head)?.as_str();
+    // A default import names no export of its own.
+    if matches!(orig, "default" | "*" | "") {
+        return None;
+    }
+    let m = module.trim().trim_matches(['"', '\'']);
+    // A Zig `import-member` (`<file>#<members>`) writes its members already.
+    if m.contains('#') {
+        return None;
+    }
+    let last = m
+        .rsplit(['.', ':', '/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(m);
+    if last == orig {
+        return None;
+    }
+    Some(format!("{m}{sep}{orig}"))
 }
 
 /// The part of a followed value's module below its library, written
