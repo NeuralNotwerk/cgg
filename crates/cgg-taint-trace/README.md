@@ -45,7 +45,8 @@ assets. Minified or bundled JavaScript (`name.min.js`, or any line over
 2,000 bytes, cgg's own minified-line bound) is build output rather than
 the code under review and is skipped by default, counted in
 `stats.skipped_minified_files`; `--include-minified` traces it too. A call
-into a skipped file is an unknown call.
+into a skipped file is an unknown call. `--no-name-fanout` turns off the
+by-name Python method fan-out described under Limits.
 
 The engine also binds module-level names and `from` imports by itself, so
 a call of that kind is followed whether or not the graph has an edge for it.
@@ -304,10 +305,22 @@ candidates, and closures, decorators and higher-order calls are inlined at
 most three levels deep. Every run's report repeats these in `limitations`. A
 clean report is not proof that no flow exists.
 
-A Python method call cgg left without an edge fans out to every in-tree
-method of its name only where cgg could not tell the receiver's type (it
-refused the site for the fan-out cap or as ambiguous, or the receiver is
-untyped). A call through a module, an external import or a typed receiver
+A Python method call cgg left without an edge may fan out to the in-tree
+methods of its name (at most five) only where cgg could not tell the
+receiver's type (it refused the site for the fan-out cap or as ambiguous,
+or the receiver is untyped), and then only to a method of a class the
+receiver's value is known to be: constructed from, annotated as, or typed
+from a return within the traced flow (a call of a function that holds
+such a site, with a class-typed argument, is inlined so the class reaches
+it), declared by cgg's own refusal record, declared by the caller's class for
+the `self` field it is read from (`self.repo = repo` with `repo: Repo`,
+`self.repo: Repo`, `self.repo = Repo()`), or registered in the mapping
+the receiver was loaded from. A declared class is followed even past the
+five-candidate cap. An untyped parameter, an external call's
+result (an ORM `query`), or a value derived from them reaches no in-tree
+class by name. `--no-name-fanout` binds no call by name at all, to
+measure what the fan-out contributes. JavaScript and TypeScript have no
+name fan-out: their bodies use the graph's edges only. A call through a module, an external import or a typed receiver
 none of whose in-tree classes defines the method (an inherited external
 `save`) is an unknown call instead, unless the class defines `__getattr__`.
 A constructor whose class's base chain leaves the tree stores what it hands

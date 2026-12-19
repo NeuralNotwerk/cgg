@@ -387,13 +387,15 @@ fn call_hops_say_how_the_callee_was_bound() {
     let views = "from models import *\n\n\
                  def source():\n    return 'x'\n\n\
                  def untyped(thing):\n    thing.persist(source())\n\n\
+                 def drive_untyped():\n    untyped(Writer())\n\n\
                  def direct():\n    deliver(source())\n";
     let trace_with_cap = |fanout_cap: u32| {
         let dir = TempDir::new().unwrap();
         fs::write(dir.path().join("models.py"), models).unwrap();
         fs::write(dir.path().join("views.py"), views).unwrap();
         // A graph written with `--fanout-cap 1` refuses the two-way
-        // `thing.persist` set; the tracer's own fan-out (cap 5) binds it.
+        // `thing.persist` set; the tracer's own fan-out (cap 5) binds it,
+        // since `drive_untyped` hands `untyped` a `Writer`.
         let graph = cgg::analyze(&cgg::RunOptions {
             jobs: 1,
             fanout_cap,

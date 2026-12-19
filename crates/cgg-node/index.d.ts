@@ -404,6 +404,8 @@ export interface TaintTraceOptions {
    * Never changes the findings.
    */
   reportSanitized?: boolean
+  /** Bind no Python method call by name alone (`--no-name-fanout`). */
+  noNameFanout?: boolean
 }
 
 /** The cgg version this module was built from. */

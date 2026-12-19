@@ -679,6 +679,7 @@ impl Graph {
         languages = None,
         include_minified = false,
         report_sanitized = false,
+        no_name_fanout = false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn taint_trace<'py>(
@@ -693,6 +694,7 @@ impl Graph {
         languages: Option<Vec<String>>,
         include_minified: bool,
         report_sanitized: bool,
+        no_name_fanout: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let graph = cgg_taint_trace::GraphSource::Graph(Box::new((*self.inner).clone()));
         run_taint_trace(
@@ -709,6 +711,7 @@ impl Graph {
                 languages: languages.unwrap_or_default(),
                 include_minified,
                 report_sanitized,
+                no_name_fanout,
             },
         )
     }
@@ -1119,6 +1122,8 @@ struct TaintScope {
     languages: Vec<String>,
     include_minified: bool,
     report_sanitized: bool,
+    /// Bind no Python method call by name alone (`no_name_fanout=`).
+    no_name_fanout: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1152,6 +1157,7 @@ fn run_taint_trace<'py>(
         languages: scope.languages,
         include_minified: scope.include_minified,
         report_sanitized: scope.report_sanitized,
+        no_name_fanout: scope.no_name_fanout,
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = py
@@ -1193,6 +1199,7 @@ fn run_taint_trace<'py>(
     languages = None,
     include_minified = false,
     report_sanitized = false,
+    no_name_fanout = false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn taint_trace<'py>(
@@ -1209,6 +1216,7 @@ fn taint_trace<'py>(
     languages: Option<Vec<String>>,
     include_minified: bool,
     report_sanitized: bool,
+    no_name_fanout: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let source = match (graph, graph_text) {
         (Some(p), None) => cgg_taint_trace::GraphSource::Path(p),
@@ -1233,6 +1241,7 @@ fn taint_trace<'py>(
             languages: languages.unwrap_or_default(),
             include_minified,
             report_sanitized,
+            no_name_fanout,
         },
     )
 }

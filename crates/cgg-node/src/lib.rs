@@ -742,6 +742,8 @@ pub struct TaintTraceOptions {
     /// Also report the flows a sanitizer stopped (`report.sanitized`).
     /// Never changes the findings.
     pub report_sanitized: Option<bool>,
+    /// Bind no Python method call by name alone (`--no-name-fanout`).
+    pub no_name_fanout: Option<bool>,
 }
 
 /// The languages `taintTraceJson` traces (`["python", "javascript",
@@ -780,6 +782,7 @@ fn run_taint_trace(
         languages: o.languages.unwrap_or_default(),
         include_minified: o.include_minified.unwrap_or(false),
         report_sanitized: o.report_sanitized.unwrap_or(false),
+        no_name_fanout: o.no_name_fanout.unwrap_or(false),
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = cgg_taint_trace::trace(&opts)

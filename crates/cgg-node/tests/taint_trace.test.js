@@ -128,3 +128,27 @@ test("literal argument filters and reportSanitized", () => {
   assert.deepStrictEqual(sanitized.map((f) => f.callable), ["cleaned"]);
   assert.strictEqual(sanitized[0].sanitizer, "^clean$");
 });
+
+const FANOUT_APP = `def source(): return 'x'
+def sink(v): pass
+class Loader:
+    def all(self, x): sink(x)
+class Other:
+    def all(self, x): pass
+def run(mgr, x):
+    mgr.all(x)
+def drive():
+    run(Loader(), source())
+`;
+
+test("noNameFanout turns the by-name method fan-out off", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cgg-taint-"));
+  fs.writeFileSync(path.join(dir, "a.py"), FANOUT_APP);
+  const g = cgg.analyzeSync(dir);
+  const opts = { sources: ["source$@return"], sinks: ["sink$@#0"] };
+  const on = JSON.parse(g.taintTraceJson(opts)).report;
+  assert.strictEqual(on.findings.length, 1);
+  assert.ok(on.findings[0].callable.endsWith("drive"));
+  const off = JSON.parse(g.taintTraceJson({ ...opts, noNameFanout: true })).report;
+  assert.strictEqual(off.findings.length, 0);
+});

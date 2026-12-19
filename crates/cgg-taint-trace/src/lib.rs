@@ -127,6 +127,12 @@ pub struct TraceOptions {
     /// ([`TaintReport::sanitized`]), naming the sanitizer. Off by default;
     /// it runs the engine a second time and never changes the findings.
     pub report_sanitized: bool,
+    /// Bind no Python method call by name alone. By default a call cgg
+    /// left unresolved for want of the receiver's type may reach the
+    /// in-tree methods of its name (at most five), but only where the
+    /// receiver's value carries a class that dispatches to them; this
+    /// turns even that off, to measure what the fan-out contributes.
+    pub no_name_fanout: bool,
 }
 
 impl TraceOptions {
@@ -142,6 +148,7 @@ impl TraceOptions {
             languages: Vec::new(),
             include_minified: false,
             report_sanitized: false,
+            no_name_fanout: false,
         }
     }
 }
@@ -200,7 +207,8 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
         &opts.sinks,
         &opts.sanitizers,
         rules_text.as_ref().map(|(l, t)| (l.as_str(), t.as_str())),
-        &analysis::FileScope::new(&opts.languages, opts.include_minified)?,
+        &analysis::FileScope::new(&opts.languages, opts.include_minified)?
+            .without_name_fanout(opts.no_name_fanout),
         opts.report_sanitized,
     )?;
     Ok(TraceOutcome {
