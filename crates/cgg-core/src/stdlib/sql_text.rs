@@ -35,7 +35,7 @@ pub enum SqlShape {
     /// A construction (`new SqlCommand("…", c)`, `QSqlQuery("…")`).
     Construct,
     /// An annotation or decorator (`@Query("…")`): the annotated
-    /// declaration is the host. Reader: pending (JVM wave).
+    /// declaration is the host (`cgg_lang::sql_text::jvm`).
     Annotation,
     /// An assignment to a member of this name (`cmd.CommandText = "…"`).
     Property,
@@ -46,7 +46,9 @@ pub enum SqlShape {
 pub enum SqlText {
     /// A statement: the argument passed under one of `keywords`, else the
     /// positional argument `index`; when that argument is an object
-    /// literal, its value under one of `fields` (`{ text: "…" }`).
+    /// literal, its value under one of `fields` (`{ text: "…" }`). For an
+    /// `Annotation`, `fields` instead names boolean elements that must be
+    /// written `true` (`nativeQuery`).
     Arg {
         index: u8,
         keywords: &'static [&'static str],
@@ -183,6 +185,11 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 
 use SqlShape::{Any, Member};
 
+mod jvm;
+
+/// Every table of rows: the core's, then one per later wave.
+const TABLES: &[&[SqlTextApi]] = &[SQL_TEXT_APIS, jvm::APIS];
+
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
 
@@ -231,7 +238,9 @@ const KNEX_FRAGMENTS: &[SqlCall] = &[
     fragment("fromRaw", Member),
 ];
 
-/// Every SQL-carrying API cgg reads, per language and library.
+/// Every SQL-carrying API cgg reads, per language and library; later
+/// waves' rows are in the submodules (`TABLES`), read through
+/// [`sql_text_apis`].
 pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
     // ---- Python ----
     SqlTextApi {
@@ -741,10 +750,6 @@ pub const SQL_NA: &[(&str, &str)] = &[
 /// `cgg_lang::embedded_sql`); their client APIs (SQLite C API, libpq,
 /// Qt SQL, …) are pending.
 pub const SQL_PENDING: &[&str] = &[
-    "java",
-    "kotlin",
-    "scala",
-    "groovy",
     "csharp",
     "fsharp",
     "go",
@@ -772,7 +777,8 @@ pub const SQL_PENDING: &[&str] = &[
 
 /// The rows for one language.
 pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi> + '_ {
-    SQL_TEXT_APIS
+    TABLES
         .iter()
+        .flat_map(|t| t.iter())
         .filter(move |a| a.languages.contains(&language))
 }
