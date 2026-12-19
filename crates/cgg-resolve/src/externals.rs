@@ -733,6 +733,10 @@ struct FileCtx<'a> {
     /// `from m import a as b` / `import { a as b }`: `b` → `a`, so a
     /// process API called under another name is still that API.
     renames: HashMap<String, String>,
+    /// A name a from-style import takes out of a module (`from m import
+    /// a as b`, `import { a as b } from 'm'`, Dart `show a`): the local
+    /// name → the name the module exports it under (`b` → `a`).
+    members: HashMap<String, String>,
 }
 
 struct Pass {
@@ -998,6 +1002,7 @@ impl Pass {
             c_headers: Vec::new(),
             default_imports: HashSet::new(),
             renames: HashMap::new(),
+            members: HashMap::new(),
             refs: facts
                 .references
                 .iter()
@@ -1100,6 +1105,25 @@ impl Pass {
         } else {
             HashSet::new()
         };
+        // The exported name behind a local one a from-style import bound,
+        // when that import's binding is the one in force.
+        let note_member = |ctx: &mut FileCtx,
+                           local: &str,
+                           exported: &str,
+                           module: &str| {
+            let (local, exported) = (local.trim(), exported.trim());
+            if local.is_empty() || exported.is_empty() || ctx.members.contains_key(local)
+            {
+                return;
+            }
+            if ctx
+                .binds
+                .get(local)
+                .is_some_and(|b| !b.module_binding && b.module == module)
+            {
+                ctx.members.insert(local.to_string(), exported.to_string());
+            }
+        };
         let records = order
             .iter()
             .map(|&n| {
@@ -1179,6 +1203,7 @@ impl Pass {
                             class,
                             false,
                         );
+                        note_member(&mut ctx, item, item, module);
                     }
                     // `from m import a as b`: the bound name is the last word.
                     for item in alias.split(',') {
@@ -1203,6 +1228,11 @@ impl Pass {
                                 class,
                                 false,
                             );
+                            // `a as b`: the first pass noted `b` as itself.
+                            if ctx.members.get(b).is_some_and(|m| m == b) {
+                                ctx.members.remove(b);
+                            }
+                            note_member(&mut ctx, b, a, module);
                         }
                     }
                 }
@@ -2519,12 +2549,19 @@ impl Pass {
                 // call goes through: `Cipher.DES.new`, never `Cipher.new`.
                 let via = imported_name_path(ctx, &head, &module, &qual, evidence, sep);
                 // `from os.path import join as pj`: the API is `join`.
-                let name =
-                    if qual.is_empty() && evidence == ExternalEvidence::SelectiveImport {
-                        ctx.renames.get(&name).cloned().unwrap_or(name)
-                    } else {
-                        name
-                    };
+                let name = if qual.is_empty()
+                    && evidence == ExternalEvidence::SelectiveImport
+                {
+                    // A default import names no export of its own.
+                    match ctx.renames.get(&name) {
+                        Some(orig) if !matches!(orig.as_str(), "default" | "*" | "") => {
+                            orig.clone()
+                        }
+                        _ => name,
+                    }
+                } else {
+                    name
+                };
                 let symbol = symbol_for(
                     &library,
                     via.as_deref().unwrap_or(&module),
@@ -2578,7 +2615,7 @@ fn imported_name_path(
     if b.module_binding || b.module != module {
         return None;
     }
-    let orig = ctx.renames.get(head).map_or(head, String::as_str);
+    let orig = ctx.members.get(head)?.as_str();
     // A default import names no export of its own.
     if matches!(orig, "default" | "*" | "") {
         return None;

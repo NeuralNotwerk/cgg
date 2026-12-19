@@ -1856,7 +1856,8 @@ def p():\n    return pj('a', 'b')\n",
 export function a(k: string) { return Cipher.create(k); }\n\
 export function b(k: string) { return H.create(k); }\n\
 export function c() { return Default.go(); }\n\
-export function d() { return Foo.run(); }\n",
+export function d() { return Foo.run(); }\n\
+export function e() { return Default(); }\n",
     );
     let sites = sites_of(&report(d));
     for (lib, sym) in [
@@ -1864,9 +1865,15 @@ export function d() { return Foo.run(); }\n",
         ("crypto-lib", "ciphers.Hash.create"),
         ("some-lib", "sub.go"),
         ("other-lib", "mod.Foo.run"),
+        ("some-lib", "sub.Default"),
     ] {
         assert!(has(&sites, lib, sym), "{sym}: {sites:?}");
     }
+    // A default import names no export: never written `default`.
+    assert!(
+        !sites.iter().any(|(_, _, s)| s.contains("default")),
+        "{sites:?}"
+    );
 
     let tmp = TempDir::new().unwrap();
     let d = tmp.path();
@@ -1914,6 +1921,21 @@ a(K) -> crypto_one_time(aes_128_ecb, K, <<>>, true).\n",
     ] {
         assert!(has(&sites, lib, sym), "{sym}: {sites:?}");
     }
+    // A Scala selector rename already names its type in the import path:
+    // `JMap` is `TreeMap`, written once.
+    let tmp2 = TempDir::new().unwrap();
+    let d2 = tmp2.path();
+    write(
+        d2,
+        "App.scala",
+        "package app\nimport java.util.{Collections => JCollections}\n\
+object App { def a() = JCollections.emptyList() }\n",
+    );
+    let scala = sites_of(&report(d2));
+    assert!(
+        scala.iter().any(|(_, _, s)| s == "Collections.emptyList"),
+        "{scala:?}"
+    );
     // A qualified-only import brings no bare name.
     assert!(
         !sites.iter().any(|(_, l, _)| l == "Data.Aeson"),

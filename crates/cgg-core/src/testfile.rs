@@ -172,12 +172,10 @@ pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason>
         }
         "kotlin" => name.ends_with("Test.kt") || name.ends_with("Tests.kt"),
         "csharp" => name.ends_with("Test.cs") || name.ends_with("Tests.cs"),
-        // RSpec, minitest/test-unit (`Rake::TestTask` reads `test*.rb`).
-        "ruby" => {
-            lower.ends_with("_spec.rb")
-                || lower.ends_with("_test.rb")
-                || lower.starts_with("test_") && lower.ends_with(".rb")
-        }
+        // RSpec and minitest. minitest/test-unit's `test_*.rb` is a
+        // convention only under `test/`, which the directory rule reads:
+        // `app/notifiers/test_notifier.rb` is a Rails class.
+        "ruby" => lower.ends_with("_spec.rb") || lower.ends_with("_test.rb"),
         "php" => name.ends_with("Test.php"),
         "swift" => name.ends_with("Tests.swift") || name.ends_with("Test.swift"),
         "dart" => lower.ends_with("_test.dart"),
@@ -336,7 +334,6 @@ mod tests {
             ("cluster_tests.sh", "bash"),
             ("scripts/test_install.sh", "bash"),
             ("lib/util_test.bash", "bash"),
-            ("test_parser.rb", "ruby"),
             ("libexec/pyenv.bats", "bash"),
             ("suite/setup_suite.bash", "bash"),
             ("src/parse_test.zig", "zig"),
@@ -361,6 +358,7 @@ mod tests {
             ("_test.sh", "bash"),
             ("_tests.sh", "bash"),
             ("lib/attest.rb", "ruby"),
+            ("app/notifiers/test_notifier.rb", "ruby"),
         ] {
             assert_eq!(c(p, l), None, "{p}");
         }

@@ -770,13 +770,14 @@ impl Follow<'_, '_> {
     }
 
     /// The name a chain's head stands for in its library: the name the
-    /// module exports under (`DES` for `from Crypto.Cipher import DES as
-    /// D`) when the import takes a name out of a module, else as written.
+    /// module exports it under (`DES` for `from Crypto.Cipher import DES
+    /// as D`) when a from-style import takes it out of a module, else as
+    /// written.
     fn exported_head(&self, head: &str, module_binding: bool) -> String {
         if module_binding {
             return head.to_string();
         }
-        match self.ctx.renames.get(head) {
+        match self.ctx.members.get(head) {
             Some(orig) if !matches!(orig.as_str(), "default" | "*" | "") => orig.clone(),
             _ => head.to_string(),
         }
