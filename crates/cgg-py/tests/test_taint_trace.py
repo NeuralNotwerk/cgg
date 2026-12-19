@@ -179,10 +179,18 @@ def test_graph_hops_carry_edge_grade_and_can_skip_uncertain(tmp_path: Path) -> N
     (tmp_path / "plugins.py").write_text(NAME_ONLY_PLUGINS)
     (tmp_path / "views.py").write_text(NAME_ONLY_VIEWS)
     g = cgg.analyze([str(tmp_path)])
-    opts = {"root": str(tmp_path), "sources": [r"source$@return"], "sinks": [r"^os\.system$@*"]}
+    opts = {
+        "root": str(tmp_path),
+        "sources": [r"source$@return"],
+        "sinks": [r"^os\.system$@*"],
+    }
     report = g.taint_trace(**opts)["report"]
     hop = next(s for s in report["findings"][0]["trace"] if s["kind"] == "argument")
-    assert (hop["binding"], hop["confidence"], hop["uncertain"]) == ("graph", "medium", "name-only")
+    assert (hop["binding"], hop["confidence"], hop["uncertain"]) == (
+        "graph",
+        "medium",
+        "name-only",
+    )
     skipped = g.taint_trace(**opts, skip_uncertain=["name-only"])["report"]
     assert skipped["findings"] == []
     assert skipped["stats"]["skipped_uncertain_edges"] == 1

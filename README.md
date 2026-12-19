@@ -2366,7 +2366,10 @@ selects `os.getenv("QUERY_STRING")`, never `os.getenv("HOME")`;
 `?NAME=REGEX` reads a keyword argument), and `global:` selects
 JavaScript/TypeScript `process.env.X` reads as it does Python
 `os.environ["X"]`. Each trace step carries a typed `kind` (`source`,
-`argument`, `call-return`, `sink`, …) beside its text, the report lists
+`argument`, `call-return`, `sink`, …) beside its text, a hop over a
+graph edge carries that edge's `confidence` and `uncertain` cause
+(`--skip-uncertain name-only,candidates` or `all` leaves such edges out),
+the report lists
 the `languages` it traced (`--list-languages` prints the ones supported),
 and `--report-sanitized` adds the flows a sanitizer stopped, naming the
 sanitizer and its site, without changing the findings. Selectors, rules

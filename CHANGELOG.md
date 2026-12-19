@@ -44,7 +44,11 @@ default graph does not change.
 
 ### Performance
 
-Release comparison against v0.19.4: filled in at release.
+Release comparison against v0.19.4 (`scripts/compare-release.py`, 500 corpus
+repos, paired, `--jobs 1`): total 596.4 s → 598.2 s (+0.3%), median per-repo
+delta −0.3%. One repo was over the runway, `app-ocamlorg-dream` (9.6 s → 12.5 s).
+This release changes no OCaml path. A paired rerun gave 18.1 s and 16.3 s for
+0.19.4 against 16.2 s and 16.2 s for 0.19.5: noise.
 
 On the changed paths, before release:
 
@@ -55,7 +59,9 @@ On the changed paths, before release:
 
 ### Corpus
 
-Release comparison against v0.19.4: filled in at release.
+Release comparison against v0.19.4: callables, edges, cross-file edges,
+unresolved sites, entries and dead-code findings are identical in all 500
+repos. The default graph did not change.
 
 On the changed paths, before release:
 
