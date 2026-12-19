@@ -39,8 +39,9 @@ use anyhow::{Context, Result, bail};
 use cgg_core::graph::Graph;
 
 pub use analysis::{
-    TaintFinding, TaintModel, TaintReport, TaintSanitizedFlow, TaintSite, TaintStats,
-    TaintStep, TaintStepSite, TaintTruncation, render_text,
+    TaintCertainOutcome, TaintCertainPass, TaintFinding, TaintModel, TaintReport,
+    TaintSanitizedFlow, TaintSite, TaintStats, TaintStep, TaintStepSite, TaintTruncation,
+    render_text,
 };
 
 /// The `schema` of the report [`TaintReport`] serializes to.
@@ -143,6 +144,26 @@ pub struct TraceOptions {
     /// how sure cgg was of it (`TaintStep::confidence`, `uncertain`). Set,
     /// it measures what the guessed edges contribute.
     pub skip_uncertain: Vec<String>,
+    /// Opt in to the certain-edges pass. When the first pass (every
+    /// edge, by-name fan-out on) hits a lossy cap the graph's edges can
+    /// cause or does not converge, a second pass runs over the edges cgg
+    /// marks with no uncertainty cause, with no by-name fan-out, and its
+    /// findings join the report ([`TaintStats::certain_pass`]). The caps
+    /// may have been spent on flows through uncertain edges; the second
+    /// pass keeps them from costing a flow over certain ones. Off by
+    /// default: where it runs it costs about half again the run's time.
+    pub certain_pass: bool,
+    /// Test-only: run the certain pass (implies `certain_pass`) even when
+    /// the first pass does not call for it (`stats.certain_pass.reason` `forced`), to check that a
+    /// complete first pass leaves it nothing to add. Not part of the
+    /// supported interface.
+    #[doc(hidden)]
+    pub force_certain_pass: bool,
+    /// Test-only: a fixed budget of unit passes for each fixed point, in
+    /// place of the one scaled to the slice, so a small fixture can fall
+    /// short of convergence. Not part of the supported interface.
+    #[doc(hidden)]
+    pub unit_pass_budget: Option<usize>,
 }
 
 impl TraceOptions {
@@ -160,6 +181,9 @@ impl TraceOptions {
             report_sanitized: false,
             no_name_fanout: false,
             skip_uncertain: Vec::new(),
+            certain_pass: false,
+            force_certain_pass: false,
+            unit_pass_budget: None,
         }
     }
 }
@@ -220,7 +244,12 @@ pub fn trace(opts: &TraceOptions) -> Result<TraceOutcome> {
         rules_text.as_ref().map(|(l, t)| (l.as_str(), t.as_str())),
         &analysis::FileScope::new(&opts.languages, opts.include_minified)?
             .without_name_fanout(opts.no_name_fanout)
-            .skipping_uncertain(&opts.skip_uncertain)?,
+            .skipping_uncertain(&opts.skip_uncertain)?
+            .with_passes(
+                opts.certain_pass,
+                opts.force_certain_pass,
+                opts.unit_pass_budget,
+            ),
         opts.report_sanitized,
     )?;
     Ok(TraceOutcome {

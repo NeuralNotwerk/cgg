@@ -411,6 +411,11 @@ export interface TaintTraceOptions {
    * (`--skip-uncertain`: `"name-only"`, `"candidates"`, … or `"all"`).
    */
   skipUncertain?: Array<string>
+  /**
+   * Opt in to the certain-edges pass (`--certain-pass`), which runs when
+   * the first pass hits a lossy cap or does not converge.
+   */
+  certainPass?: boolean
 }
 
 /** The cgg version this module was built from. */
