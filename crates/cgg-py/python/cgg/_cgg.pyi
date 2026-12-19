@@ -177,6 +177,7 @@ class Graph:
         include_minified: bool = False,
         report_sanitized: bool = False,
         no_name_fanout: bool = False,
+        skip_uncertain: list[str] | None = None,
     ) -> dict[str, Any]:
         """Trace Python, JavaScript and TypeScript taint over this graph. Returns ``{"report": <cgg.taint.v1>,
         "format": "in-memory", "notes": [...]}``."""
@@ -254,12 +255,16 @@ def taint_trace(
     include_minified: bool = False,
     report_sanitized: bool = False,
     no_name_fanout: bool = False,
+    skip_uncertain: list[str] | None = None,
 ) -> dict[str, Any]:
     """Trace Python, JavaScript and TypeScript taint over a graph cgg saved
     (``-t json`` or mermaid). ``languages`` keeps only the languages named
     (``"python"``, ``"javascript"``, ``"typescript"``); minified JavaScript
     is skipped unless ``include_minified``; ``report_sanitized`` adds the
     flows a sanitizer stopped as ``report["sanitized"]``; ``no_name_fanout``
-    binds no Python method call by name alone.
+    binds no Python method call by name alone; ``skip_uncertain`` follows
+    no graph edge cgg marks with one of the uncertainty causes named
+    (``"name-only"``, ``"candidates"``, … or ``"all"``). A ``graph`` step
+    carries the edge's ``confidence`` and, below ``high``, ``uncertain``.
     Returns ``{"report": <cgg.taint.v1>, "format": "json" | "mermaid",
     "notes": [...]}``. The engine of the ``cgg-taint-trace`` binary."""

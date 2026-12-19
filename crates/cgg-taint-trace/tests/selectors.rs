@@ -443,3 +443,137 @@ fn call_hops_say_how_the_callee_was_bound() {
     let json = serde_json::to_value(&bound).unwrap();
     assert!(json["findings"][0]["trace"][0].get("binding").is_none());
 }
+
+/// A call bound by name alone, through an untyped receiver, to an in-tree
+/// method of that name (`db.filter(x).first(x)` reaching a plugin
+/// manager's `first`): cgg marks the edge `medium`, `name-only`.
+const NAME_ONLY_PY: [(&str, &str); 3] = [
+    (
+        "plugins.py",
+        "import os\n\nclass Manager:\n    def first(self, name):\n        return os.system(\"run \" + name)\n",
+    ),
+    (
+        "views.py",
+        "from plugins import Manager\n\n\
+         def source():\n    return 'x'\n\n\
+         def query(db):\n    name = source()\n    return db.filter(name).first(name)\n\n\
+         def direct():\n    Manager().first(source())\n",
+    ),
+    ("helpers.py", ""),
+];
+
+const NAME_ONLY_JS_PLUGINS: &str = "const cp = require(\"child_process\");\n\
+     class Manager { first(name) { return cp.execSync(\"run \" + name); } }\n\
+     module.exports = { Manager };\n";
+const NAME_ONLY_JS_VIEWS: &str = "const { Manager } = require(\"./plugins\");\n\
+     function source() { return process.env.X; }\n\
+     function query(db) { const name = source(); return db.filter(name).first(name); }\n\
+     module.exports = { query };\n";
+
+/// The first `argument` step of the finding in `callable`.
+fn argument_step<'r>(
+    report: &'r TaintReport,
+    callable: &str,
+) -> &'r cgg_taint_trace::TaintStep {
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.callable.ends_with(callable))
+        .unwrap_or_else(|| panic!("{callable}: {:#?}", report.findings));
+    finding
+        .trace
+        .iter()
+        .find(|step| step.kind == "argument")
+        .unwrap_or_else(|| panic!("{callable}: {:#?}", finding.trace))
+}
+
+/// A `graph` hop carries the edge's confidence, and below `high` the cause
+/// cgg gives; other steps carry neither.
+#[test]
+fn a_graph_hop_carries_the_edges_confidence_and_uncertainty() {
+    let report = trace_tree(
+        &NAME_ONLY_PY,
+        options(&["views\\.source$@return"], &["^os\\.system$@*"], &[]),
+    )
+    .unwrap();
+    let guessed = argument_step(&report, "query");
+    assert_eq!(guessed.binding, Some("graph"));
+    assert_eq!(guessed.confidence, Some("medium"));
+    assert_eq!(guessed.uncertain, Some("name-only"));
+    let constructed = argument_step(&report, "direct");
+    assert_eq!(constructed.binding, Some("graph"));
+    assert_eq!(constructed.confidence, Some("high"));
+    assert_eq!(constructed.uncertain, None);
+    for finding in &report.findings {
+        for step in &finding.trace {
+            assert_eq!(
+                step.confidence.is_some(),
+                step.binding == Some("graph"),
+                "{step:#?}"
+            );
+            assert!(step.uncertain.is_none() || step.binding == Some("graph"));
+        }
+    }
+    let json = serde_json::to_value(&report).unwrap();
+    assert!(json["findings"][0]["trace"][0].get("confidence").is_none());
+    assert!(json["findings"][0]["trace"][0].get("uncertain").is_none());
+    assert!(json["stats"].get("skipped_uncertain_edges").is_none());
+}
+
+#[test]
+fn javascript_and_typescript_graph_hops_carry_the_edges_uncertainty() {
+    for ext in ["js", "ts"] {
+        let report = trace_tree(
+            &[
+                (&format!("plugins.{ext}"), NAME_ONLY_JS_PLUGINS),
+                (&format!("views.{ext}"), NAME_ONLY_JS_VIEWS),
+            ],
+            options(&["source$@return"], &["execSync$@*"], &[]),
+        )
+        .unwrap();
+        let step = argument_step(&report, "query");
+        assert_eq!(step.binding, Some("graph"), "{ext}");
+        assert_eq!(step.confidence, Some("medium"), "{ext}");
+        assert_eq!(step.uncertain, Some("name-only"), "{ext}");
+    }
+}
+
+/// `skip_uncertain` follows no edge cgg marks with a named cause, counts
+/// what it left out, and leaves certain edges alone.
+#[test]
+fn skip_uncertain_drops_only_the_named_causes() {
+    let run = |skip: &[&str]| {
+        trace_tree(
+            &NAME_ONLY_PY,
+            TraceOptions {
+                skip_uncertain: skip.iter().map(|s| s.to_string()).collect(),
+                ..options(&["views\\.source$@return"], &["^os\\.system$@*"], &[])
+            },
+        )
+        .unwrap()
+    };
+    let all = run(&[]);
+    assert_eq!(finding_callables(&all), ["direct", "query"]);
+    assert_eq!(all.stats.skipped_uncertain_edges, 0);
+    for skip in [&["name-only"][..], &["candidates,name-only"], &["all"]] {
+        let report = run(skip);
+        assert_eq!(finding_callables(&report), ["direct"], "{skip:?}");
+        assert!(report.stats.skipped_uncertain_edges >= 1, "{skip:?}");
+    }
+    let other = run(&["candidates"]);
+    assert_eq!(finding_callables(&other), ["direct", "query"]);
+    assert_eq!(other.stats.skipped_uncertain_edges, 0);
+    let error = trace_tree(
+        &NAME_ONLY_PY,
+        TraceOptions {
+            skip_uncertain: vec!["bogus".into()],
+            ..options(&["x"], &["y"], &[])
+        },
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("unknown uncertainty cause"),
+        "{error:#}"
+    );
+    assert!(cgg_taint_trace::UNCERTAINTY_CAUSES.contains(&"name-only"));
+}

@@ -406,6 +406,11 @@ export interface TaintTraceOptions {
   reportSanitized?: boolean
   /** Bind no Python method call by name alone (`--no-name-fanout`). */
   noNameFanout?: boolean
+  /**
+   * Follow no graph edge cgg marks with these uncertainty causes
+   * (`--skip-uncertain`: `"name-only"`, `"candidates"`, … or `"all"`).
+   */
+  skipUncertain?: Array<string>
 }
 
 /** The cgg version this module was built from. */

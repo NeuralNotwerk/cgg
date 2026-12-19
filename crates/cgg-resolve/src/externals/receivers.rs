@@ -583,7 +583,13 @@ impl Follow<'_, '_> {
                 }
                 (Value::Lib(mut o), Link::Call) => {
                     let name = last_member.take()?;
-                    if returns_data(self.rv.lang, &name)
+                    let library_object =
+                        cgg_core::stdlib::is_receiver_library_object_method(
+                            self.rv.lang,
+                            &o.library,
+                            &name,
+                        );
+                    if (returns_data(self.rv.lang, &name) && !library_object)
                         || !self.rv.left_tree(&name, span)
                     {
                         return None;

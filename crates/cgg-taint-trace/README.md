@@ -226,6 +226,17 @@ resolution of a function value, import or class with no edge at the call.
 Other steps have no `binding`. A finding whose trace holds a `name` hop
 rests on a guess cgg itself declined to make.
 
+A `graph` hop also carries the edge's `confidence` (`high`, `medium`,
+`low`) and, below `high`, `uncertain`: the cause cgg gives for its doubt,
+as `-t json` writes it on the edge (`name-only` for a call bound by its
+name alone, `candidates` for one of several callables of that name,
+`guessed-type` for an inferred receiver type, …). A hop with
+`uncertain: name-only` through an untyped receiver (`db.query(…).first()`
+reaching an in-tree `first`) is as much a guess as a `name` hop.
+`--skip-uncertain CAUSES` (comma-separated causes, or `all`) follows no
+graph edge cgg marks with them, to measure what such edges contribute;
+`stats.skipped_uncertain_edges` counts the edges left out.
+
 `--list-languages` prints the languages cgg-taint-trace traces, one per
 line, or a JSON array with `-t json` (`cgg_taint_trace::SUPPORTED_LANGUAGES`
 in the library).

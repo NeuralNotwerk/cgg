@@ -152,3 +152,23 @@ test("noNameFanout turns the by-name method fan-out off", () => {
   const off = JSON.parse(g.taintTraceJson({ ...opts, noNameFanout: true })).report;
   assert.strictEqual(off.findings.length, 0);
 });
+
+test("graph hops carry the edge's grade; skipUncertain leaves guessed edges out", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cgg-taint-"));
+  fs.writeFileSync(
+    path.join(dir, "plugins.py"),
+    'import os\nclass Manager:\n    def first(self, name):\n        return os.system("run " + name)\n',
+  );
+  fs.writeFileSync(
+    path.join(dir, "views.py"),
+    "from plugins import Manager\ndef source(): return 'x'\ndef query(db):\n    name = source()\n    return db.filter(name).first(name)\n",
+  );
+  const g = cgg.analyzeSync(dir);
+  const opts = { root: dir, sources: ["source$@return"], sinks: ["^os\\.system$@*"] };
+  const report = JSON.parse(g.taintTraceJson(opts)).report;
+  const hop = report.findings[0].trace.find((s) => s.kind === "argument");
+  assert.deepStrictEqual([hop.binding, hop.confidence, hop.uncertain], ["graph", "medium", "name-only"]);
+  const skipped = JSON.parse(g.taintTraceJson({ ...opts, skipUncertain: ["name-only"] })).report;
+  assert.deepStrictEqual(skipped.findings, []);
+  assert.strictEqual(skipped.stats.skipped_uncertain_edges, 1);
+});

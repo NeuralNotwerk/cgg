@@ -1155,6 +1155,24 @@ pub const RECEIVER_FACTORY_FUNCTIONS: &[(&str, &str, &[&str])] = &[
     ("python", "asyncpg", &["connect", "create_pool"]),
 ];
 
+/// Methods of a library's objects that return another object of that
+/// library although their name is one of `RECEIVER_PAYLOAD_MEMBERS`, by
+/// `(language, library, names)`. Called on a value the `--externals` pass
+/// follows, a payload-named method is read as handing back data
+/// (`resp.json()`, `req.query`); these are not: SQLAlchemy's
+/// `Session.query(…)` returns a `Query`, so `db.query(T).filter(c).all()`
+/// stays SQLAlchemy's. Only when the receiver is already that library's.
+pub const RECEIVER_LIBRARY_OBJECT_METHODS: &[(&str, &str, &[&str])] =
+    &[("python", "sqlalchemy", &["query"])];
+
+/// Whether `name`, called on a `library` value in `lang`, returns another
+/// of that library's objects (`RECEIVER_LIBRARY_OBJECT_METHODS`).
+pub fn is_receiver_library_object_method(lang: &str, library: &str, name: &str) -> bool {
+    RECEIVER_LIBRARY_OBJECT_METHODS
+        .iter()
+        .any(|(l, lib, names)| *l == lang && *lib == library && names.contains(&name))
+}
+
 /// Context managers whose `__enter__` (`__aenter__`) hands back an object
 /// of the library that made them: a DB-API connection or cursor (PEP 249
 /// objects enter as themselves), SQLAlchemy's `engine.begin()` and

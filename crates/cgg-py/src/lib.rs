@@ -680,6 +680,7 @@ impl Graph {
         include_minified = false,
         report_sanitized = false,
         no_name_fanout = false,
+        skip_uncertain = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn taint_trace<'py>(
@@ -695,6 +696,7 @@ impl Graph {
         include_minified: bool,
         report_sanitized: bool,
         no_name_fanout: bool,
+        skip_uncertain: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let graph = cgg_taint_trace::GraphSource::Graph(Box::new((*self.inner).clone()));
         run_taint_trace(
@@ -712,6 +714,7 @@ impl Graph {
                 include_minified,
                 report_sanitized,
                 no_name_fanout,
+                skip_uncertain: skip_uncertain.unwrap_or_default(),
             },
         )
     }
@@ -1124,6 +1127,9 @@ struct TaintScope {
     report_sanitized: bool,
     /// Bind no Python method call by name alone (`no_name_fanout=`).
     no_name_fanout: bool,
+    /// Follow no graph edge cgg marks with these uncertainty causes
+    /// (`skip_uncertain=`).
+    skip_uncertain: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1158,6 +1164,7 @@ fn run_taint_trace<'py>(
         include_minified: scope.include_minified,
         report_sanitized: scope.report_sanitized,
         no_name_fanout: scope.no_name_fanout,
+        skip_uncertain: scope.skip_uncertain,
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = py
@@ -1200,6 +1207,7 @@ fn run_taint_trace<'py>(
     include_minified = false,
     report_sanitized = false,
     no_name_fanout = false,
+    skip_uncertain = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn taint_trace<'py>(
@@ -1217,6 +1225,7 @@ fn taint_trace<'py>(
     include_minified: bool,
     report_sanitized: bool,
     no_name_fanout: bool,
+    skip_uncertain: Option<Vec<String>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let source = match (graph, graph_text) {
         (Some(p), None) => cgg_taint_trace::GraphSource::Path(p),
@@ -1242,6 +1251,7 @@ fn taint_trace<'py>(
             include_minified,
             report_sanitized,
             no_name_fanout,
+            skip_uncertain: skip_uncertain.unwrap_or_default(),
         },
     )
 }

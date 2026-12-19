@@ -472,6 +472,29 @@ many known vulnerabilities each one hides from the tracer.
   `x.Run()` over two `Run` methods is `candidates-in-other-files`, and a
   handler factory reached that way stays undecided.
 
+### SQL from host languages (user, 2026-12-19; minor release)
+
+- **Label every call that sends SQL to a database, SQLite included, as a
+  SQL database call.** A table `SQL_TEXT_APIS` (language, library
+  evidence, callee, where the text sits: argument, keyword, annotation,
+  tagged template, interpolator, macro) read by one generic walk like the
+  spawn tables; a literal counts only in a file importing the library (or
+  through a receiver typed to it) and only when it starts with a
+  statement keyword. Each site becomes a `sql` exit under `--externals`
+  (`sql::<library>::<verb>`, `<dynamic>` for computed text) and a
+  `sql-call:<library>` attribute on the host function by default. The SQL
+  token grammar reads the text: `CALL p`/`EXEC p`/`{call p(?)}` and
+  procedure-name forms (`callproc`, `prepareCall`,
+  `CommandType.StoredProcedure`, `@Procedure`) become `sql-call` view
+  refs, and `link_embedded_sql` drops its C/C++ gate so host functions
+  reach in-tree SQL procedures; computed text is `dynamic-sql`. Later:
+  SQL query files (SQLDelight, drift, sqlc, HugSQL/YeSQL, MyBatis XML),
+  taint SQL sinks from the same table. Order: Python, JS/TS,
+  Java/Kotlin, C#, Go, PHP; then Ruby, Rust, C/C++/ObjC, Scala, Groovy,
+  Swift, Dart; then the rest. Survey of 5-10 entry points per language
+  and the full plan: `dev_docs/sql-host-languages.md`; measure corpus
+  use per row first.
+
 ### Requests from a library caller (2026-12-18, against 0.19.2; minor release)
 
 - **`--externals`: a chain through a member of another type keeps the
