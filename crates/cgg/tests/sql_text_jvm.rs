@@ -100,6 +100,7 @@ class Jdbc {
   void param_4(Statement st, StringBuilder sb) throws Exception { st.executeQuery(sb.toString()); }
   void pos_6(Statement st) throws Exception { Runnable r = () -> st.execute(FIND); }
   void neg_1(Statement st) throws Exception { st.execute("hello world"); }
+  void neg_2(Executor e, Metrics m) throws Exception { e.executeQuery(m, 1, 2); }
   void pos_7(Connection c) throws Exception {
     PreparedStatement ps = c.prepareStatement("SELECT a FROM t WHERE id = ?");
     ps.setInt(1, 3);
@@ -329,6 +330,8 @@ class Gsql {
   }
   def neg_90() { "ls -l".execute() }
   def neg_91() { Book.executeQuery("select b from Book b") }
+  def pos_93(Sql sql) { Map p = [a: 1]; sql.rows(p, "SELECT * FROM t WHERE a = :a") }
+  def param_91(Sql sql, String w) { Map p = [a: 1]; sql.executeUpdate(p, "DELETE FROM t WHERE b = " + w) }
   def neg_92() { Book.executeUpdate("delete from Book") }
 }
 "#,

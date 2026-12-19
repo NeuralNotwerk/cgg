@@ -105,7 +105,11 @@ are bound parameters, not dynamic). An annotation labels the declaration
 it sits on. Names that other objects share (`query`, `update`,
 `execute`, jOOQ `fetch`) take computed text only through a receiver
 named like a `JdbcTemplate` or `Statement`; otherwise only literal SQL.
-A member constant (`Sql.FIND_ALL`) is fixed text, not dynamic. Java
+A member constant (`Sql.FIND_ALL`) is fixed text, not dynamic. A member row called through a class name
+(GORM `Book.executeQuery("…")`, HQL) is not labelled, and an argument
+declared with a type that holds no text (`PreparedStatementCreator psc`)
+is not SQL text; `groovy.sql`'s `(Map, String)` overloads read the
+second argument. Java
 parameters are read from the enclosing method or lambda (Java has no
 locals table). Not read: Groovy command calls (`sql.execute q`),
 MyBatis-Plus wrapper fragments, doobie `Query[A,B]("…")`/`Update`

@@ -50,6 +50,22 @@ const fn on(callee: &'static str, names: &'static [&'static str]) -> SqlCall {
     stmt(callee, Receiver(names), true)
 }
 
+/// `groovy.sql.Sql`'s `(Map params, String sql)` overloads: the text is
+/// the second argument. Read only after the first argument was refused
+/// (declared with a type that holds no text, `Map params`).
+const fn second(callee: &'static str) -> SqlCall {
+    SqlCall {
+        callee,
+        shape: Member,
+        text: SqlText::Arg {
+            index: 1,
+            keywords: &[],
+            fields: &[],
+        },
+        computed: true,
+    }
+}
+
 /// A procedure name through any receiver, or bare.
 const fn proc_any(callee: &'static str) -> SqlCall {
     SqlCall {
@@ -139,6 +155,12 @@ pub(super) const APIS: &[SqlTextApi] = &[
             stmt("call", Member, true),
             stmt("withBatch", Member, false),
             proc_any("callProcedure"),
+            second("rows"),
+            second("eachRow"),
+            second("firstRow"),
+            second("execute"),
+            second("executeUpdate"),
+            second("executeInsert"),
         ],
     },
     SqlTextApi {
