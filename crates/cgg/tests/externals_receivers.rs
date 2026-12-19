@@ -877,3 +877,38 @@ fn operator_results_and_connections_compose_with_imported_receivers() {
         "{got:?}"
     );
 }
+
+/// SQLAlchemy's `Session.query(…)` returns a `Query`, though `query` is a
+/// payload name (`request.query`): a query chain built on a typed or
+/// constructed session, reassigned through itself, stays SQLAlchemy's. Any
+/// other library's `query(…)` still hands back data.
+#[test]
+fn a_library_method_named_like_a_payload_may_return_the_librarys_object() {
+    let tmp = TempDir::new().unwrap();
+    write(tmp.path(), "models.py", "class User:\n    name = None\n");
+    write(
+        tmp.path(),
+        "views.py",
+        "from sqlalchemy.orm import Session\nfrom models import User\nimport fancyhttp\n\n\
+         def find(db: Session, name):\n    q = db.query(User)\n    q = q.filter(User.name == name)\n    return q.all()\n\n\
+         def built(name):\n    s = Session()\n    return s.query(User).count()\n\n\
+         def other(name):\n    c = fancyhttp.Client()\n    r = c.query(name)\n    return r.send_all()\n",
+    );
+    let doc = report(tmp.path());
+    let got = sites(&doc);
+    for (symbol, evidence) in [
+        ("orm.Session.query", "typed-receiver"),
+        ("orm.Session.query(…).filter", "call-result-receiver"),
+        ("orm.Session.query(…).all", "call-result-receiver"),
+        ("orm.Session.query(…).count", "call-result-receiver"),
+    ] {
+        assert!(
+            got.iter().any(|(s, e, _)| s == symbol && e == evidence),
+            "{symbol} {evidence}: {got:?}"
+        );
+    }
+    assert!(
+        unattributed(&doc).iter().any(|u| u == "send_all"),
+        "{got:?}"
+    );
+}
