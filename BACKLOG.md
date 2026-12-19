@@ -474,6 +474,11 @@ many known vulnerabilities each one hides from the tracer.
 
 ### Requests from a library caller (2026-12-18, against 0.19.2; minor release)
 
+- **`--externals`: a chain through a member of another type keeps the
+  head's library.** `Path("a").stem.casefold()` is attributed to pathlib,
+  though `stem` is a `str`. Stop a chain at a member the receiver tables
+  do not say returns the library's own type (as 0.19.4 does for operator
+  operands), and A/B the attribution loss.
 - **Java user `[[framework]]` registrars capture no handler.** A user
   rule `registrars = ["on"]` over `bus.on("message", this::onMessage)` or
   `bus.on("message", m -> f(m))` mints nothing: `registrar::capture` does

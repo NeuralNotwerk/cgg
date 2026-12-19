@@ -8,6 +8,262 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.19.4] - 2026-12-19
+
+Requests from a library caller, and the issues of the same kind found
+while doing them. `--externals` follows a library object into the files
+that import it, through operators that keep its type, and through
+connections and cursors. `cgg-taint-trace` gains JavaScript/TypeScript
+destructuring, selectors that match on a literal argument, typed trace
+steps, a report of the flows sanitizers stopped, and a run-to-run
+determinism fix. Its by-name method guessing now needs class evidence.
+User `[[framework]]` rules get the registrar guards built-in rules have,
+and a new `registrar_args` filter. The default graph is unchanged.
+
+### Added
+
+- **`--externals`: a library object another in-tree module binds is
+  followed (`imported-receiver`, medium).** `core.py: hub = fancyfw.Hub()`
+  then `handlers.py: from core import hub; hub.on(…)` is `Hub.on` of
+  `fancyfw`. Before this, cgg attributed that shape only within one file.
+  The importing file's import is followed into the file the resolver's own
+  module lookups name (`ModuleIndex`/`FileModules`), to that file's single
+  module-level binding of the name. It composes with local chains
+  (`h = hub; h.on()`, `cur = db.cursor(); cur.execute()`).
+  - Python: from-imports, packages, `import a.b as m`.
+  - JS/TS: named and namespace imports, `require` with
+    `module.exports.x`/`exports.x`, and one re-export hop.
+  - Go: package `var`s, through a qualified import or from a sibling file
+    of the package.
+  - Lua: `require` of a module returning a table (`M.x = …; return M`).
+  - Rust: `use crate::m::X` of a `static`, with `Lazy`/`LazyLock`/
+    `LazyCell` read as the value its closure makes.
+  - Java, Groovy and Scala: static and object members (`Core.CLIENT`).
+  - Kotlin: top-level properties.
+
+  A name bound twice in the other file, rebound inside one of its
+  functions (`global`), or shadowed by a local or parameter at the site is
+  refused. Re-exports are followed at most 4 hops, with a cycle guard. No
+  resolver reads anything new. C#, Swift, Dart, PHP and Ruby are N/A
+  (wildcard imports, or no binding recorded for the value).
+- **`registrar_args` for `[[framework]]` rules**: keep only registrations
+  whose first string argument it names, exactly (ignoring ASCII case) or
+  as `prefix*`/`*suffix`/`prefix*suffix` patterns (the `methods` syntax).
+  With it set, a call with no string argument (`on(EVENT, h)`) never
+  matches, and an event it names is taken even from the Node core list.
+  Language-generic: verified for JavaScript, TypeScript, Python, Go,
+  Kotlin, Ruby, PHP and C#.
+- **cgg-taint-trace: selectors constrained by a literal argument.** A call
+  selector may end in `?#N=REGEX` (positional argument N, from 0, the
+  receiver not counted) or `?NAME=REGEX` (a keyword argument): the call
+  matches only when that argument is a string literal the regex matches,
+  never for a variable, an f-string with a field, a template with `${}`, a
+  position after `*args`/`...spread`, or a missing argument.
+  `^os\.getenv$@return?#0=^(QUERY_STRING|HTTP_.*)$` selects
+  `os.getenv("QUERY_STRING")` and not `os.getenv("HOME")`. Sources, sinks,
+  sanitizers and rules-file models, on the command line and in rules
+  files. `global:` already selected JavaScript/TypeScript `process.env.X`
+  and `process.env["X"]` reads (it was documented as Python-only); the
+  docs now say so.
+- **cgg-taint-trace: the languages it traces, machine-readable.**
+  `cgg_taint_trace::SUPPORTED_LANGUAGES`, `cgg-taint-trace
+  --list-languages` (one per line, or a JSON array with `-t json`),
+  `cgg.taint_trace_languages()` (Python), `taintTraceLanguages()` (Node),
+  and a `languages` field in every `cgg.taint.v1` report listing the
+  languages the run traced.
+- **cgg-taint-trace: a typed `kind` on every trace step** (`source`,
+  `argument`, `return`, `call-return`, `response`, `mutation`, `model`,
+  `template`, `constructor-store`, `sanitizer`, `sink`;
+  `cgg_taint_trace::STEP_KINDS`) beside the unchanged English `operation`.
+  A call hop (`argument`, `call-return`, `mutation`) also carries
+  `binding`: `graph` (an edge of cgg's graph), `name` (the tracer's
+  by-name method fan-out), `registry` (its callable-mapping inference) or
+  `tracer` (its own resolution of a value or import with no edge), so a
+  hop cgg never made is visible in the data.
+- **cgg-taint-trace `--report-sanitized`** (`report_sanitized=` in Python,
+  `reportSanitized` in Node, `TraceOptions::report_sanitized`): adds
+  `sanitized`, the flows a sanitizer stopped, each naming the sanitizer
+  selector, its site (`sanitizer_site`) and the source, with the trace. It
+  runs the engine a second time; findings and stats come from the first
+  run and are unchanged, and without the flag the key is absent.
+- **cgg-taint-trace `--no-name-fanout`** (`TraceOptions::no_name_fanout`,
+  cgg-py `taint_trace(no_name_fanout=True)`, cgg-node
+  `taintTraceJson({ noNameFanout: true })`): bind no Python method call by
+  name alone, to measure what the fan-out contributes.
+
+The `cgg.taint.v1` schema change is additive: `languages`, `trace[].kind`,
+`trace[].binding` and the opt-in `sanitized` are new; nothing was removed
+or renamed.
+
+### Fixed
+
+#### `--externals`
+
+- **A receiver holding an operator result on a library value keeps its
+  library.** `d = Path.cwd() / "out"; d.mkdir()` was unattributed (or,
+  where a guess was made, attributed to the wrong library); it is now
+  pathlib's `Path.mkdir`, evidence `operator-result-receiver` (medium).
+  Only operators a library type defines to return that type are read
+  (`cgg_core::stdlib::RECEIVER_TYPE_PRESERVING_OPERATORS`): Python pathlib
+  `/`, Rust std `Instant + d`, `SystemTime ± d`, `Duration ± d`, Kotlin
+  `Path / s` in a file importing `kotlin.io.path.div`. A parenthesized
+  receiver (`(root / "a").write_text(…)`) and a binding to a member a row
+  says returns its own type (`TOP = Path(__file__).resolve().parent`) are
+  read the same way. Other languages have no such operator on a library
+  type a binding can name (JS/TS, Go, Java, PHP, Lua cannot overload for a
+  library type; C#, Swift, Dart, Groovy only on platform types no import
+  binds; Ruby `Pathname` values are not followed, since `require` binds no
+  name; Scala os-lib occurs nowhere in the corpus).
+- **`with lib.connect(…) as conn` is followed.** A Python `with`/`async
+  with` target holds what its context manager enters as when the manager
+  is one known to enter as its own library's object
+  (`stdlib::RECEIVER_CONTEXT_MANAGERS`: PEP 249 `connect`/`cursor`,
+  SQLAlchemy `begin`/`begin_nested`/`connect`/`Session`, pool
+  `acquire`/`connection`). Other context managers (`TemporaryDirectory()`
+  enters as a `str`) stay unread.
+- **A library factory taken out by name is followed.** `from sqlalchemy
+  import create_engine; engine = create_engine(url); engine.dispose()` is
+  sqlalchemy's; only functions listed in
+  `stdlib::RECEIVER_FACTORY_FUNCTIONS` (SQLAlchemy engine factories, PEP
+  249 `connect` of sqlite3/psycopg/psycopg2/pymysql/MySQLdb/duckdb/
+  aiosqlite, asyncpg `connect`/`create_pool`), never an arbitrary imported
+  function.
+- **A parameter annotation no longer shadows the import it names.** In
+  name-first languages (Python, JS/TS, Kotlin, Scala, Swift, Rust)
+  `def f(e: asyncio.Event)` made `asyncio` read as a parameter, which
+  stopped following receivers built through that import in the function.
+- **`Lazy::new(|| Client::new())` and proxy constructions
+  (`LocalProxy(…)`, `stdlib::PROXY_CONSTRUCTORS`) are no longer read as
+  the wrapping library's object** when a receiver is followed back to
+  them. A call through such a `static` could be attributed to `once_cell`.
+- **761 sites move from the generic `stdlib-screen` reading** (`builtins`,
+  `builtin`, `kotlin`, `java.lang`) to the library they belong to: a
+  module-level `log = logging.getLogger(…)` imported elsewhere is
+  `logging`, an embedded `embed.FS` is `embed`.
+
+#### cgg-taint-trace
+
+- **The by-name method fan-out no longer turns an untyped library value
+  into an unrelated in-tree class.** A Python method call cgg left
+  unresolved for want of the receiver's type (`query.all()` on a
+  SQLAlchemy query handed in as a parameter) used to bind to every in-tree
+  method of that name (up to five), so a shared pagination helper became
+  `self` of a plugin manager whose `all()` reaches `__import__`. Such a
+  guessed edge is now followed only when the receiver's value carries a
+  class that dispatches to the candidate: constructed from it, annotated
+  as it, typed from a return within the traced flow (a call of a function
+  holding a guessed site, with an argument of such a class, is inlined so
+  the class reaches the site), declared by cgg's own refusal record,
+  declared by the caller's class for the `self` field it is read from
+  (`self.svc = svc` with `svc: Service`, `self.svc: Service`, `self.svc =
+  Service()`; followed even past the five-candidate cap), or registered in
+  the mapping the receiver was loaded from. An untyped parameter, an
+  external call's result, or a value derived from them reaches no in-tree
+  class by name. Python only: JavaScript and TypeScript have no name
+  fan-out.
+- **JavaScript/TypeScript object destructuring kept no taint.** `const {
+  host } = req.body`, a `{ body }` parameter, and destructuring of a
+  tainted call result, local or `process.env` bound nothing, so every flow
+  through a destructured name was missed (array destructuring worked).
+  Each name an object pattern binds — shorthand, renamed, nested,
+  defaulted (the default joins in), `...rest` (without the named fields),
+  mixed with array patterns — in a declaration, an assignment `({ a } =
+  x)`, a parameter list or a `for … of` head now reads the field `x.a`
+  would read; a `global:` source naming the field's path
+  (`global:^process\.env\.CMD$`) applies. Array-pattern holes (`const [,
+  , t] = xs`) now count positions. Python `match` mapping and class
+  patterns already bound their fields; tests now pin them.
+- **The report could differ from run to run.** Where several graph
+  callables settle on one function body (a bodiless TypeScript interface
+  method declared inside a function, a Python function holding a nested
+  function of its own name), the tracer kept whichever a randomly seeded
+  `HashMap` yielded last, so `stats.sliced_callables` and
+  `stats.iterations` varied between runs over one graph, and findings
+  could too. The callable whose own span fits the body best, then the
+  first in graph order, now stands for it, and the report is
+  byte-identical on every run and at any worker count
+  (`tests/determinism.rs`).
+
+#### User `[[framework]]` rules
+
+- **A user rule with a generic verb no longer takes every `.on(…)` of
+  the tree.** A user rule now gets the registrar guards that hold whatever
+  library it names: a JavaScript/TypeScript `network`/`queue` rule takes
+  no event only Node's core servers, streams and child processes emit
+  (`data`, `end`, `exit`, `request`, `upgrade`, …) and no registration
+  through a receiver typed from `http`/`https`/`http2`/`net`/`tls`
+  (unless a `detect` prefix names that module), and in a test file a user
+  rule's registration counts only where the file carries the rule's
+  evidence. With `{detect = [kafkajs, ioredis, bullmq, amqplib, nats,
+  mqtt, redis], kind = "queue", registrars = ["on"]}` over 15 JS/TS apps,
+  entry edges went 875 → 641; every one of the 234 dropped was a Node core
+  event or a test file's client. Adding `registrar_args = ["message",
+  "pmessage", "completed", "failed", "producer.*", "consumer.*"]` leaves
+  32, the pub/sub and job-queue handlers.
+
+### Known gaps
+
+- `--externals`: `p = p / "x"` (a name reassigned through its own
+  operator), untyped parameters, Java wildcard-import types, in-tree
+  wrapper connections, and an engine bound twice in one scope are not
+  followed; Kotlin `object` members, C#/Swift/Dart values, Rust
+  `lazy_static!` and `OnceCell` imported from another file are not either.
+- cgg-taint-trace: a guessed call inside a function is inlined one level
+  deep; a `self.field` assigned from an annotated `__init__` parameter is
+  typed by the tracer, not by cgg.
+- A Java user registrar captures no handler (`this::m`, lambdas).
+
+### Performance
+
+Release comparison against v0.19.3: filled in at release.
+
+On the changed paths, before release:
+
+- `--externals=all` (imported receivers, 100 of 256 repos on the path,
+  paired, median of 3): control −1 ms median; flag overhead +5.0 s
+  (+0.7% of 702.9 s), +4.7 s of it in the 59 repos whose report grew.
+- `--externals=all` (operator, `with` and factory receivers, 132 repos):
+  flag overhead 266.2 s → 268.9 s (+2.6 s), no repo slower than its noise
+  band; control +0.9% within the 1.0% noise floor.
+- cgg-taint-trace over the 78 Python repos where the old fan-out fired:
+  972.2 s → 923.8 s; 25 JS/TS repos 89.9 s → 85.5 s. Over 253 repos
+  reading environment sources, selectors and step kinds cost nothing
+  (659.9 s → 660.1 s); `--report-sanitized` costs a second engine run,
+  only when asked.
+- User-rule runs over 15 apps: 136.7 s → 137.6 s (noise).
+
+### Corpus
+
+Release comparison against v0.19.3: filled in at release.
+
+On the changed paths, before release:
+
+- `--externals=all`: 10,458 more attributed sites in 149 of 256 repos from
+  imported receivers, and 9,344 more in 134 repos from operator, `with`
+  and factory receivers (7,643 pathlib, 1,102 sqlalchemy, 65 psycopg, 58
+  sqlite3, 37 duckdb, 30 aiosqlite, 29 Rust std, 110 Kotlin java.io); 368
+  attributed sites get a more exact symbol or a corrected library (`out =
+  root / "x"; out.mkdir()` was pandas' `DataFrame.mkdir`, now pathlib's
+  `Path.mkdir`). No site became unattributed.
+- cgg-taint-trace findings over the 78 Python repos where the old fan-out
+  fired: 26,761 → 15,830. 11,632 lost (10,089 in one repo, almost all a
+  `bytes.decode()` bound by name to an in-tree JWT manager's `decode`),
+  including about 18 real flows through a service locator or a
+  configuration-chosen backend, where no class is visible; 701 gained.
+  JavaScript/TypeScript destructuring: +22 findings over 27 repos.
+
+### Compatibility
+
+- The default graph is unchanged. Graphs built with user `[[framework]]`
+  rules may lose entry edges a Node core event or a test client made.
+- `--externals` reports gain sites and the evidence values
+  `imported-receiver` and `operator-result-receiver`; some sites change
+  library or symbol (corrections).
+- `cgg.taint.v1` gains `languages`, `trace[].kind`, `trace[].binding` and,
+  with `--report-sanitized`, `sanitized`. Python findings that rested only
+  on a by-name guess with no class evidence are gone; `--no-name-fanout`
+  removes guesses entirely.
+
 ## [0.19.3] - 2026-12-18
 
 Every way a program leaves itself — a foreign-function declaration, a call
