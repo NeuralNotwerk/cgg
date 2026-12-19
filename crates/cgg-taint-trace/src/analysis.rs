@@ -1744,6 +1744,14 @@ fn augment_dynamic_edges(
             .push(record);
     }
 
+    // What each class's methods declare its `self.<field>`s hold: an
+    // annotation, an annotated parameter assigned in, or a construction.
+    let field_types = if name_fanout {
+        self_field_types(files, functions)
+    } else {
+        HashMap::new()
+    };
+
     let mut direct_aliases = HashMap::new();
     for function in functions.values() {
         let Some(file) = files.get(&function.file) else {
@@ -1925,9 +1933,36 @@ fn augment_dynamic_edges(
             // The receiver's class as cgg typed it, when its refusal names
             // one: a candidate of that class is no guess.
             let typed_owner = refusal_receiver_type(callee, record, &file.source);
+            // The types the caller's class declares the receiver field to
+            // hold (`self.repo.find()`, `self.repo` assigned from a
+            // parameter annotated `Repo`).
+            let field_owners: &[String] = callee
+                .child_by_field_name("object")
+                .and_then(|receiver| {
+                    self_field(receiver, function.params.first()?, &file.source)
+                })
+                .and_then(|field| {
+                    field_types.get(&(function.class.clone()?, field.to_string()))
+                })
+                .map_or(&[], Vec::as_slice);
+            let declared = |class: &str| {
+                typed_owner == Some(class) || field_owners.iter().any(|t| t == class)
+            };
             if candidates.len() > NAME_FANOUT_CAP {
                 // As many candidates as cgg refuses to guess between: the
-                // unknown-call policy applies instead.
+                // unknown-call policy applies instead, unless the receiver's
+                // declared type names the class.
+                for target in candidates {
+                    let class = functions
+                        .get(target)
+                        .and_then(|function| function.class.as_deref())
+                        .map(last_segment);
+                    if class.is_some_and(declared) {
+                        let edge = (function.id, site, *target);
+                        method_additions.insert(edge);
+                        additions.push((edge.0, edge.1, edge.2, false));
+                    }
+                }
             } else {
                 let receiver_registries = callee
                     .child_by_field_name("object")
@@ -1974,7 +2009,7 @@ fn augment_dynamic_edges(
                         .and_then(|function| function.class.as_deref())
                         .map(last_segment);
                     let evidenced = class.is_some_and(|class| {
-                        typed_owner == Some(class) || registered.contains(&class)
+                        declared(class) || registered.contains(&class)
                     });
                     let edge = (function.id, site, *target);
                     method_additions.insert(edge);
@@ -2079,6 +2114,124 @@ fn refusal_receiver_type<'g>(
         .and_then(|receiver| receiver.utf8_text(source).ok())?
         .replace(char::is_whitespace, "");
     (hint != written).then(|| last_segment(hint))
+}
+
+/// `self.<field>` (the method's first parameter, any name): the field.
+fn self_field<'s>(receiver: Node<'_>, first: &str, source: &'s [u8]) -> Option<&'s str> {
+    if receiver.kind() != "attribute" {
+        return None;
+    }
+    let object = receiver.child_by_field_name("object")?;
+    if object.kind() != "identifier" || object.utf8_text(source).ok()? != first {
+        return None;
+    }
+    receiver
+        .child_by_field_name("attribute")?
+        .utf8_text(source)
+        .ok()
+}
+
+/// For each Python class (as `Function::class` names it) and `self` field,
+/// the simple names of the types its methods declare the field holds:
+/// `self.f: T = …`, `self.f = p` with `p` a parameter annotated `T`
+/// (every name in the annotation, so `Optional[T]` gives `T`), and
+/// `self.f = T(…)` (a capitalized callee, Python's class convention). A
+/// name that is no class matches no candidate.
+fn self_field_types(
+    files: &HashMap<FileId, ParsedFile>,
+    functions: &HashMap<CallableId, Function>,
+) -> HashMap<(String, String), Vec<String>> {
+    fn words(text: &str, out: &mut Vec<String>) {
+        for word in text
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+            .map(last_segment)
+            .filter(|word| !word.is_empty())
+        {
+            if !out.iter().any(|known| known == word) {
+                out.push(word.to_string());
+            }
+        }
+    }
+    let mut sorted: Vec<&Function> = functions
+        .values()
+        .filter(|function| function.class.is_some())
+        .collect();
+    sorted.sort_by_key(|function| (function.file, function.start));
+    let mut types: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for function in sorted {
+        let (Some(class), Some(first)) = (&function.class, function.params.first())
+        else {
+            continue;
+        };
+        let Some(file) = files.get(&function.file) else {
+            continue;
+        };
+        if file.language != AnalysisLanguage::Python {
+            continue;
+        }
+        let Some(node) = exact_node(&file.tree, function.start, function.end) else {
+            continue;
+        };
+        scan_local_nodes(node, |candidate| {
+            if candidate.kind() != "assignment" {
+                return;
+            }
+            let Some(field) = candidate
+                .child_by_field_name("left")
+                .and_then(|left| self_field(left, first, &file.source))
+            else {
+                return;
+            };
+            let mut found = Vec::new();
+            if let Some(annotation) = candidate
+                .child_by_field_name("type")
+                .and_then(|node| node.utf8_text(&file.source).ok())
+            {
+                words(annotation, &mut found);
+            }
+            if let Some(right) = candidate.child_by_field_name("right") {
+                match right.kind() {
+                    "identifier" => {
+                        let name = right.utf8_text(&file.source).unwrap_or_default();
+                        if let Some(annotation) = function
+                            .specs
+                            .iter()
+                            .find(|spec| spec.name == name)
+                            .and_then(|spec| spec.annotation.as_deref())
+                        {
+                            words(annotation, &mut found);
+                        }
+                    }
+                    "call" => {
+                        if let Some(constructed) = right
+                            .child_by_field_name("function")
+                            .filter(|callee| {
+                                matches!(callee.kind(), "identifier" | "attribute")
+                            })
+                            .and_then(|callee| callee.utf8_text(&file.source).ok())
+                            .filter(|callee| {
+                                last_segment(callee)
+                                    .starts_with(|c: char| c.is_uppercase())
+                            })
+                        {
+                            words(constructed, &mut found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if found.is_empty() {
+                return;
+            }
+            let entry = types.entry((class.clone(), field.to_string())).or_default();
+            for word in found {
+                if !entry.contains(&word) {
+                    entry.push(word);
+                }
+            }
+        });
+    }
+    types
 }
 
 fn last_segment(name: &str) -> &str {

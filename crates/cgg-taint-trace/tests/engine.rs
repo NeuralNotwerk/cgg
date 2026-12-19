@@ -3943,3 +3943,27 @@ fn name_fanout_keeps_a_typed_receiver() {
                 \x20   indirect(m, source())\n";
     assert_eq!(name_fanout_findings(body, false), vec!["drive", "typed"]);
 }
+
+#[test]
+fn name_fanout_follows_a_field_the_class_declares() {
+    // `self.loader` is assigned a parameter annotated `Loader`, or a
+    // constructed `Loader`; `self.other` holds an untyped value.
+    let body = "class Service:\n\
+                \x20   def __init__(self, loader: Loader, other):\n\
+                \x20       self.loader = loader\n\
+                \x20       self.made = Loader()\n\
+                \x20       self.other = other\n\
+                \x20   def annotated(self):\n\
+                \x20       self.loader.all(source())\n\
+                \x20   def constructed(self):\n\
+                \x20       self.made.all(source())\n\
+                \x20   def untyped(self):\n\
+                \x20       self.other.all(source())\n";
+    assert_eq!(
+        name_fanout_findings(body, false),
+        vec!["annotated", "constructed"]
+    );
+    // cgg itself types a field built by a construction; the annotated
+    // parameter is the fan-out's evidence alone.
+    assert_eq!(name_fanout_findings(body, true), vec!["constructed"]);
+}

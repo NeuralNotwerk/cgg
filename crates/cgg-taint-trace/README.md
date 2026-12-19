@@ -229,8 +229,11 @@ or the receiver is untyped), and then only to a method of a class the
 receiver's value is known to be: constructed from, annotated as, or typed
 from a return within the traced flow (a call of a function that holds
 such a site, with a class-typed argument, is inlined so the class reaches
-it), declared by cgg's own refusal record, or registered in the mapping
-the receiver was loaded from. An untyped parameter, an external call's
+it), declared by cgg's own refusal record, declared by the caller's class for
+the `self` field it is read from (`self.repo = repo` with `repo: Repo`,
+`self.repo: Repo`, `self.repo = Repo()`), or registered in the mapping
+the receiver was loaded from. A declared class is followed even past the
+five-candidate cap. An untyped parameter, an external call's
 result (an ORM `query`), or a value derived from them reaches no in-tree
 class by name. `--no-name-fanout` binds no call by name at all, to
 measure what the fan-out contributes. JavaScript and TypeScript have no
