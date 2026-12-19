@@ -488,7 +488,6 @@ forms, every survey language). Left for later releases:
 - **Two SQL libraries in one file sharing a callee** (`execute`): the
   first row in table order wins; follow the receiver to decide.
 
-
 - **Label every call that sends SQL to a database, SQLite included, as a
   SQL database call.** A table `SQL_TEXT_APIS` (language, library
   evidence, callee, where the text sits: argument, keyword, annotation,
