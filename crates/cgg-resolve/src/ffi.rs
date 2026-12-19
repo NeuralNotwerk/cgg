@@ -383,7 +383,9 @@ fn link_lwc_apex(
 }
 
 /// Embedded SQL (`cgg_lang::embedded_sql`): an `EXEC SQL CALL p(…)` in a
-/// C or C++ host function reaches the in-tree SQL procedure `p` (names
+/// C or C++ host function, or SQL text a host-language call hands a
+/// database API (`cgg_lang::sql_text`, any language, `Via::Ffi("host-sql")`),
+/// reaches the in-tree SQL procedure or function `p` (names
 /// compared ignoring case, a written schema narrowing to procedures
 /// qualified by it, copies in several directories to the nearest). A
 /// system schema (`SYSPROC`, `SYSIBM`, `sys`) is the
@@ -400,15 +402,12 @@ fn link_embedded_sql(
 ) {
     use cgg_lang::embedded_sql::CALL_KIND;
     let calls = || {
-        facts
-            .iter()
-            .filter(|f| matches!(f.language.as_str(), "c" | "cpp"))
-            .flat_map(|f| {
-                f.view_refs
-                    .iter()
-                    .filter(|v| v.kind == CALL_KIND)
-                    .map(move |v| (f, v))
-            })
+        facts.iter().flat_map(|f| {
+            f.view_refs
+                .iter()
+                .filter(|v| v.kind == CALL_KIND)
+                .map(move |v| (f, v))
+        })
     };
     if calls().next().is_none() {
         return;
@@ -429,6 +428,12 @@ fn link_embedded_sql(
             continue;
         }
         let name = v.name.to_ascii_uppercase();
+        // A builtin (`COUNT`, `NOW`) is the database's own.
+        if cgg_core::stdlib::stdlib_names("sql")
+            .is_some_and(|b| b.contains(name.as_str()))
+        {
+            continue;
+        }
         let Some(all) = procs.get(&name) else {
             continue;
         };
@@ -481,6 +486,14 @@ fn link_embedded_sql(
             Confidence::Medium
         };
         let uncertain = crate::cross_file::cause_of(confidence, targets.len());
+        // SQL text a host-language call hands a database API
+        // (`cgg_lang::sql_text`, `host=` in the detail) or an `EXEC SQL`
+        // statement of an embedded-SQL host.
+        let via = if cgg_lang::angularjs::field(&v.detail, "host").is_some() {
+            "host-sql"
+        } else {
+            "embedded-sql"
+        };
         for dst in targets {
             if !seen.insert((src, dst, v.site_byte)) {
                 continue;
@@ -491,7 +504,7 @@ fn link_embedded_sql(
                 site_line: v.site_line,
                 site_byte: v.site_byte,
                 confidence,
-                via: Via::Ffi("embedded-sql".into()),
+                via: Via::Ffi(via.into()),
                 resolver: resolver.clone(),
                 weight: 1,
                 uncertain,

@@ -185,7 +185,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--lang` | (all) | Comma-separated language filter |
 | `--include-external` | off | Surface third-party calls as deduplicated leaf "exit nodes" (edges tagged `ext`) |
 | `--include-stdlib` | off | Surface standard-library calls as deduplicated leaf "exit nodes" (edges tagged `std`) |
-| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `unattributed`; bare `--externals` shows `third-party,system,native,process` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a handle from a library the tree loads, a literal program or library name); a computed program or library is named `<dynamic>`; manifests are not read. See [External dependencies](#external-dependencies---externals) |
+| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `sql`, `unattributed`; bare `--externals` shows `third-party,system,native,process,sql` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a handle from a library the tree loads, a literal program or library name); a computed program or library is named `<dynamic>`; manifests are not read. See [External dependencies](#external-dependencies---externals) |
 | `--externals-format` | text | `text` (ranked, agent-readable) or `json` (`cgg.externals.v1`). Sets the sidecar extension: `.externals.txt` / `.externals.json` |
 | `--externals-report` | sidecar | Force the externals report to a specific file. Without `-o`, `text` goes to stderr and `json` needs this flag or `--no-graph` |
 | `--dynamic-dispatch` | off | Emit interface/trait declaration → implementation fan-out edges, and base-member → override edges for class inheritance (tagged `dyn`, low confidence). `--dead-code` turns it on |
@@ -1694,9 +1694,10 @@ never changes an in-tree edge
 | `system` | The OS interface: syscall instructions, POSIX/Win32 APIs, OS-binding modules (`libc`, `golang.org/x/sys`) |
 | `native` | FFI and dynamic loading: `DllImport`, `#[link]` blocks, `foreign import`, OCaml `external`, cgo, `dlopen`, `ctypes.CDLL`, `System.loadLibrary`, and calls through a loaded handle (`dlsym`, `GetProcAddress`, `lib.f()`), each hung off the declaring or calling function |
 | `process` | Programs the code runs: shell commands, `subprocess`, `exec.Command`, `Runtime.exec`, `Process.Start`, `system()`, backticks, `execute_process`, `fork`; named by the program run (`<dynamic>` when computed, `<fork>` for a bare fork) |
+| `sql` | Calls that send SQL to a database ([SQL labelling](#sql-labelling)): named by the database API's library and the statement's first verb (`<sql>::sqlite3::SELECT`, `<sql>::psycopg2::CALL`, `<sql>::pg::<dynamic>` for text built at run time with no literal head); each site carries `sql: {verbs, procedures, dynamic, parameter}`. The call's own library site becomes this one, so it is still counted once |
 | `unattributed` | Calls that leave the tree with no evidence naming the library |
 
-Bare `--externals` shows `third-party,system,native,process`;
+Bare `--externals` shows `third-party,system,native,process,sql`;
 `--externals=all` adds `stdlib` and `unattributed`. A kind not shown is
 counted as **withheld**, never dropped: every call site that leaves the
 tree is accounted for exactly once.
@@ -1864,6 +1865,56 @@ Apex and SQL have no import mechanism; a QL `import` no `.qll` in the tree
 answers is a `third-party` library named by its first segment), and the
 per-language status lives in
 [`dev_docs/matrix/17-external-dependencies.md`](dev_docs/matrix/17-external-dependencies.md).
+
+## SQL labelling
+
+Every call that sends SQL to a database is labelled in the default graph,
+with no flag: the function holding the call (a closure's calls belong to
+the function around it) carries `sql-call:<library>` (`sql-call:sqlite3`,
+`sql-call:pg`, `sql-call:prisma`), and `dynamic-sql` when the text is built
+at run time (`dynamic-sql:parameter` when the built part names one of the
+function's parameters), the same attributes SQL procedures already carry.
+
+A call counts when all of these hold (`cgg_core::stdlib::SQL_TEXT_APIS`,
+read by `cgg_lang::sql_text`):
+
+- the file imports the library (`import sqlite3`, `require('pg')`), or
+  names one of its marker methods (Prisma's `$queryRaw` family);
+- the callee is one of that library's SQL calls, in the receiver shape it
+  takes (`cur.execute(…)`, `pool.query(…)`, `` sql`…` ``, `text("…")`);
+- the text reads as SQL: a literal, a concatenation of literals and
+  constants the file assigns, or a template or f-string (holes read as
+  `?`) that starts with a statement keyword (`SELECT`, `WITH`, `INSERT`,
+  `CALL`, `PRAGMA`, …); a query-builder fragment (`whereRaw("id = ?")`,
+  Drizzle's `` sql`lower(${x})` ``); a stored procedure's name
+  (`callproc("p")`, mssql `request.execute("p")`); or, for an API whose
+  first argument is always SQL, text computed at run time.
+
+`execute("x")` on an object of an unrelated library, prose (`"Select a
+file."`) and ORM builders with no SQL text (`session.query(User)`,
+`Model.objects.filter(…)`, SQLAlchemy `session.execute(select(User))`)
+are not labelled.
+
+The SQL is read with the same token grammar as `.sql` files. A procedure
+or function it calls (`CALL p`, `EXEC p`, `{call p(?)}`, `callproc("p")`,
+`SELECT f(x)`) that the tree defines in SQL is an edge from the host
+function, `Via::Ffi("host-sql")` (names compared ignoring case; builtins
+and system schemas bind nothing; copies narrow to the nearest at
+`medium`), so a migration's functions are reached from the code that
+calls them. `EXEC SQL` statements of C/C++ embedded-SQL hosts are
+labelled `sql-call:embedded-sql`. Under `--externals` each labelled call
+is a `sql` site (see the kinds above).
+
+Covered in 0.20.0: Python (sqlite3, psycopg2/psycopg, PyMySQL, MySQLdb,
+mysql-connector, oracledb/cx_Oracle, pyodbc, DuckDB, asyncpg, aiosqlite,
+aiomysql, aiopg, SQLAlchemy, Django, pandas, PySpark, Peewee, records,
+databases) and JavaScript/TypeScript (pg, pg-promise, mysql, mysql2,
+better-sqlite3, sqlite3/sqlite, `node:sqlite`, `bun:sqlite`, libSQL, Knex,
+Sequelize, TypeORM, Prisma, postgres.js, Drizzle, Kysely, Slonik, Vercel
+and Neon Postgres, mssql, DuckDB), plus C/C++ embedded SQL. The other
+languages with SQL clients are listed as pending in
+`cgg_core::stdlib::SQL_PENDING`; those with none, with the reason, in
+`SQL_NA`.
 
 ## Framework entry points
 

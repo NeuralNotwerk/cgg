@@ -130,7 +130,10 @@ const ROWS: &[Row] = &[
         ],
         expect: &[
             ("connect(…).cursor", "call-result-receiver"),
-            ("connect(…).cursor(…).execute", "call-result-receiver"),
+            // `cur.execute(s)` sends SQL: a `sql` site named by its verb,
+            // `<dynamic>` for text computed at run time, keeping the
+            // receiver evidence that named the library.
+            ("<dynamic>", "call-result-receiver"),
             ("get(…).json", "call-result-receiver"),
             ("AsyncClient.post", "constructed-receiver"),
             ("Application.router.add_get", "typed-receiver"),

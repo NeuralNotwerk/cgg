@@ -346,9 +346,11 @@ pub struct Cli {
     ///
     /// KINDS is `all`, or a comma list of `third-party`, `stdlib`,
     /// `system` (syscalls, libc/POSIX/Win32), `native` (FFI and dynamically
-    /// loaded libraries), `process` (programs the code runs) and
-    /// `unattributed` (calls that leave the tree with no evidence naming a
-    /// library). Bare `--externals` is `third-party,system,native,process`;
+    /// loaded libraries), `process` (programs the code runs), `sql` (calls
+    /// that send SQL to a database, named by library and statement verb)
+    /// and `unattributed` (calls that leave the tree with no evidence
+    /// naming a library). Bare `--externals` is
+    /// `third-party,system,native,process,sql`;
     /// the other kinds are counted as withheld, never hidden.
     ///
     /// The graph keeps every callable and edge of the run and gains one
