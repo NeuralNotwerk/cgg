@@ -26,6 +26,7 @@ use cgg_core::stdlib::{
 };
 use cgg_core::{FileFacts, LocalBinding, RefRecord};
 
+use super::imported::CrossFile;
 use super::{Class, FileCtx, library_of};
 
 /// Whether the pass follows receivers in `lang`: the languages whose
@@ -129,6 +130,9 @@ pub(super) struct Receivers<'a> {
     params: RefCell<HashMap<usize, HashSet<String>>>,
     /// Call names that left the tree, with their `(line, byte)`.
     bucket: HashMap<&'a str, Vec<(u32, u32)>>,
+    /// Values other in-tree files bind (`imported-receiver`), when the
+    /// pass reads them for this file.
+    cross: Option<&'a dyn CrossFile>,
 }
 
 impl<'a> Receivers<'a> {
@@ -182,7 +186,14 @@ impl<'a> Receivers<'a> {
             locals,
             params: RefCell::new(HashMap::new()),
             bucket,
+            cross: None,
         }
+    }
+
+    /// Follow names another in-tree file binds through `cross`.
+    pub(super) fn with_cross(mut self, cross: &'a dyn CrossFile) -> Self {
+        self.cross = Some(cross);
+        self
     }
 
     /// The receiver as the source wrote it, when type propagation or the
@@ -202,13 +213,15 @@ impl<'a> Receivers<'a> {
             })
     }
 
-    /// The origin of the receiver of a call no other rung attributed.
+    /// The origin of the receiver of a call no other rung attributed;
+    /// `cross`: also through a value another in-tree file binds.
     pub(super) fn site_origin(
         &self,
         ctx: &FileCtx,
         c: &AuditUnresolvedCall,
         r: Option<&RefRecord>,
         hint: &str,
+        cross: bool,
     ) -> Option<Origin> {
         // A value reference names a function; it calls nothing through
         // its receiver.
@@ -243,10 +256,66 @@ impl<'a> Receivers<'a> {
             rv: self,
             ctx,
             visited: HashSet::new(),
+            cross: if cross { self.cross } else { None },
         };
         let window = (c.site_line, c.site_byte);
         let v = f.chain_value(&chain, c.site_byte, Span::Near(window), 0)?;
         match v {
+            Value::Lib(o) if !o.path.is_empty() => Some(o),
+            _ => None,
+        }
+    }
+
+    /// The library value a module-level name of this file holds, for a
+    /// file importing it (`hub = fancyfw.Hub()`, read from `from core
+    /// import hub`): the file's one binding of the name, outside every
+    /// definition, with no other binding of it anywhere in the file (a
+    /// function's `global` or a plain assignment could rebind it).
+    pub(super) fn exported_value(
+        &self,
+        ctx: &FileCtx,
+        name: &str,
+        cross: Option<&dyn CrossFile>,
+    ) -> Option<Origin> {
+        let records = self.by_target.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        if records.len() > 1
+            || records.iter().any(|b| self.innermost_def(b.byte).is_some())
+        {
+            return None;
+        }
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross,
+        };
+        let chain = Chain {
+            new: false,
+            head: name.to_string(),
+            links: Vec::new(),
+        };
+        match f.chain_value(&chain, u32::MAX, Span::Bytes(0, 0), 0)? {
+            Value::Lib(o) if !o.path.is_empty() => Some(o),
+            _ => None,
+        }
+    }
+
+    /// The library value a member of one of this file's types holds,
+    /// read through the type's name from another file (`Core.CLIENT`).
+    pub(super) fn member_value(
+        &self,
+        ctx: &FileCtx,
+        owner: &str,
+        field: &str,
+        cross: Option<&dyn CrossFile>,
+    ) -> Option<Origin> {
+        let mut f = Follow {
+            rv: self,
+            ctx,
+            visited: HashSet::new(),
+            cross,
+        };
+        match f.field_value(owner, field, 0)? {
             Value::Lib(o) if !o.path.is_empty() => Some(o),
             _ => None,
         }
@@ -385,6 +454,7 @@ struct Follow<'p, 'a> {
     rv: &'p Receivers<'a>,
     ctx: &'p FileCtx<'p>,
     visited: HashSet<(String, u32)>,
+    cross: Option<&'p dyn CrossFile>,
 }
 
 impl Follow<'_, '_> {
@@ -412,10 +482,40 @@ impl Follow<'_, '_> {
             return None;
         } else if let Some(v) = self.name_value(&chain.head, at, depth) {
             (v, &chain.links[..])
+        } else if let Some((o, used)) = self.imported_value(chain, at) {
+            (Value::Lib(o), &chain.links[used..])
         } else {
             return None;
         };
         self.apply_links(value, rest, span, depth)
+    }
+
+    /// A chain headed by a name another in-tree file binds: imported
+    /// (`from core import hub`, `import * as core`), or in scope without
+    /// an import (a Go package's `var`, a type's static member). Never
+    /// when the name is bound in scope here, or by an import that is not
+    /// the tree's. The value, and how many leading links naming its
+    /// members the lookup read.
+    fn imported_value(&mut self, chain: &Chain, at: u32) -> Option<(Origin, usize)> {
+        let cross = self.cross?;
+        let bind = match self.ctx.binds.get(chain.head.as_str()) {
+            Some(b) if b.class == Class::Internal => Some(b.module.as_str()),
+            Some(_) => return None,
+            None => None,
+        };
+        if self.bound_locally(&chain.head, at) {
+            return None;
+        }
+        let members: Vec<String> = chain
+            .links
+            .iter()
+            .map_while(|l| match l {
+                Link::Member(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect();
+        let (o, used) = cross.value(self.rv.facts, &chain.head, &members, bind)?;
+        (used <= members.len()).then_some((o, used))
     }
 
     /// `value` followed through `rest`: members of a library value and
@@ -569,6 +669,15 @@ impl Follow<'_, '_> {
             None
         };
         if chain.new && constructed.is_none() {
+            return None;
+        }
+        // A lazy cell (`Lazy::new(|| Client::new())`) derefs to what its
+        // closure makes, and a proxy (`LocalProxy(lambda: …)`) forwards to
+        // the object it wraps: neither is the wrapping library's object.
+        if constructed.is_some_and(|t| {
+            (lang == "rust" && cgg_core::rust_types::LAZY_DEREF_WRAPPERS.contains(&t))
+                || cgg_core::stdlib::PROXY_CONSTRUCTORS.contains(&t)
+        }) {
             return None;
         }
         if constructed.is_some() {
@@ -865,6 +974,16 @@ impl Follow<'_, '_> {
         // container, whose methods are not the argument's.
         if t.contains(['<', '[', '(', '{', '|', ' ', ',']) {
             if lang == "rust" {
+                // `Lazy<Client>` derefs to `Client`; any other wrapper or
+                // container is not its argument.
+                let (outer, inner) = t.split_once('<')?;
+                let outer = outer.rsplit(':').next().unwrap_or(outer).trim();
+                let inner = inner.trim().strip_suffix('>')?;
+                if cgg_core::rust_types::LAZY_DEREF_WRAPPERS.contains(&outer)
+                    && !inner.contains(',')
+                {
+                    return self.type_value(inner);
+                }
                 return None;
             }
             let outer = t.split(['<', '[']).next().unwrap_or("").trim();

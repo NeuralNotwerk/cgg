@@ -1,6 +1,11 @@
 //! Rust type-shape rules shared by the Rust plugin, type propagation and
 //! the cross-file resolver, so all three agree on what a hint means.
 
+/// Lazily initialised wrappers that `Deref` to the value they hold
+/// (`static CLIENT: Lazy<Client>`, then `CLIENT.get(…)` calls `Client`'s
+/// method). `OnceCell`/`OnceLock` are not: they are read through `get()`.
+pub const LAZY_DEREF_WRAPPERS: &[&str] = &["Lazy", "LazyLock", "LazyCell"];
+
 /// Generic types whose methods are never their argument's: std containers
 /// and smart pointers (handled by their own rules), channels, handles and
 /// futures. A hint `Outer<Inner>` with any other external `Outer` — axum's

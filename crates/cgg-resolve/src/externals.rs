@@ -35,6 +35,7 @@ use crate::heads::{FileHeads, WorkspaceVocab};
 
 mod ffi;
 mod handles;
+mod imported;
 mod process;
 mod receivers;
 use process::{DYNAMIC, program_of};
@@ -1846,7 +1847,7 @@ impl Pass {
             && rewritten
             && !qual.is_empty()
             && let Some(rv) = recv
-            && let Some(o) = rv.site_origin(ctx, c, r, &qual)
+            && let Some(o) = rv.site_origin(ctx, c, r, &qual, false)
         {
             followed = Some(o.path);
             found = Some((o.kind, o.library, o.module, o.evidence));
@@ -2107,7 +2108,7 @@ impl Pass {
             && followed.is_none()
             && !qual.is_empty()
             && let Some(rv) = recv
-            && let Some(o) = rv.site_origin(ctx, c, r, &qual)
+            && let Some(o) = rv.site_origin(ctx, c, r, &qual, true)
         {
             followed = Some(o.path);
             found = Some((o.kind, o.library, o.module, o.evidence));
@@ -2696,6 +2697,9 @@ pub fn inventory(
     let mut accounted = 0u64;
     let mut decorated: Vec<DecoratedSite> = Vec::new();
     let ffi_run = ffi::RunIndex::default();
+    // Library values other in-tree files bind (`imported-receiver`),
+    // indexed only when a receiver reaches one.
+    let imported = imported::Imported::new(&pass, graph, facts, records);
 
     for rec in records {
         let Some(f) = by_file.get(&rec.file) else {
@@ -2905,7 +2909,7 @@ pub fn inventory(
         // had a receiver rewritten has any.
         let recv = (receivers::follows(&lang)
             && (!rec.external_calls.is_empty() || !rec.stdlib_calls.is_empty()))
-        .then(|| Receivers::build(f, rec));
+        .then(|| Receivers::build(f, rec).with_cross(&imported));
         // Foreign-function declarations: their exits hang off the callable
         // declared, or off the calls using a declaration with none.
         let mut ffi_decls =
