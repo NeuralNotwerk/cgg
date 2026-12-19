@@ -53,6 +53,7 @@ use crate::plugins::registrar;
 use crate::queues::{OPTION_KINDS, args_of, split_keyed, unwrap};
 
 mod native;
+mod scripting;
 
 /// `ViewRef::kind` of a labelled call.
 pub const TEXT_KIND: &str = "sql-text";
@@ -196,6 +197,7 @@ pub fn starts_with_statement(t: &str) -> bool {
 
 /// Scope of a file's walk.
 struct Cx<'a> {
+    /// The file's language.
     lang: &'a str,
     src: &'a [u8],
     root: Node<'a>,
@@ -292,6 +294,9 @@ impl Cx<'_> {
 
     /// The text a node evaluates to, or `None` when it is not string-like.
     fn eval(&self, n: Node, site: usize, depth: u8) -> Option<Built> {
+        if scripting::reads(self.lang) {
+            return scripting::eval(self, n, site, depth);
+        }
         let n = unwrap(n);
         if let Some(b) = native::eval(self, n, site, depth) {
             return b;
@@ -540,11 +545,15 @@ fn arg_node<'t>(
     lang: &str,
     node: Node<'t>,
     src: &[u8],
+    own: Option<&[(Option<String>, Node<'t>)]>,
     index: u8,
     keywords: &[&str],
     fields: &[&str],
 ) -> Option<Node<'t>> {
-    let args = native::args(lang, node, src).unwrap_or_else(|| args_of(node, src));
+    let args = match own {
+        Some(a) => a.to_vec(),
+        None => native::args(lang, node, src).unwrap_or_else(|| args_of(node, src)),
+    };
     for (k, v) in &args {
         if let Some(k) = k
             && keywords.iter().any(|w| w == k)
@@ -576,7 +585,7 @@ struct Site {
     byte: usize,
     line: u32,
     library: &'static str,
-    callee: &'static str,
+    callee: String,
     verbs: Vec<String>,
     calls: Vec<(Option<String>, String)>,
     dynamic: bool,
@@ -584,19 +593,25 @@ struct Site {
 }
 
 /// What a row makes of a call, if it counts.
-fn read_call(
+fn read_call<'t>(
     cx: &Cx,
-    node: Node,
+    node: Node<'t>,
     library: &str,
     call: &SqlCall,
     tagged: bool,
+    own: Option<&[(Option<String>, Node<'t>)]>,
 ) -> Option<Reading> {
     let site = node.start_byte();
     match call.text {
         SqlText::Template { fragment } => {
-            let t = registrar::arguments_of(node)
-                .filter(|a| a.kind() == "template_string")?;
-            let b = cx.string_node(t, site);
+            let b = match own {
+                Some(a) => cx.eval(a.first()?.1, site, 0)?,
+                None => {
+                    let t = registrar::arguments_of(node)
+                        .filter(|a| a.kind() == "template_string")?;
+                    cx.string_node(t, site)
+                }
+            };
             let sql = b.sql();
             if starts_with_statement(&sql) {
                 let r = crate::plugins::sql::read_text(&sql);
@@ -618,7 +633,7 @@ fn read_call(
             keywords,
             fields,
         } => {
-            let v = arg_node(cx.lang, node, cx.src, index, keywords, fields)?;
+            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, fields)?;
             let b = native::adjust(cx, library, call.callee, v, cx.eval(v, site, 0)?);
             if b.literal_head() {
                 let sql = b.sql();
@@ -636,7 +651,7 @@ fn read_call(
             }
         }
         SqlText::Fragment { index, keywords } => {
-            let v = arg_node(cx.lang, node, cx.src, index, keywords, &[])?;
+            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
             if !b.literal_head() || !native::text_ok(cx.lang, call.callee, &b.sql(), true)
             {
@@ -650,7 +665,7 @@ fn read_call(
             ))
         }
         SqlText::Procedure { index, keywords } => {
-            let v = arg_node(cx.lang, node, cx.src, index, keywords, &[])?;
+            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
             if b.holes {
                 return Some(Reading::statement(
@@ -722,23 +737,43 @@ pub fn collect(
         root: tree.root_node(),
         locals: &facts.locals,
     };
+    let own_reader = scripting::reads(cx.lang);
     let mut sites: Vec<Site> = Vec::new();
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         crate::push_named_children(&mut stack, node, &mut cursor);
-        let (construct, call) = native::site(cx.lang, node).unwrap_or_else(|| {
-            let c = node.kind() == "new_expression";
-            (c, c || is_call(node))
-        });
-        if !call {
-            continue;
-        }
-        let parts = match native::callee_parts(cx.lang, node, src) {
-            Some(p) => p,
-            None => callee_parts(node, src),
+        // A language with its own call reader (`scripting`) names the
+        // callee, receiver and arguments itself.
+        let own = if own_reader {
+            match scripting::call(&cx, node, apis) {
+                Some(c) => Some(c),
+                None => continue,
+            }
+        } else {
+            None
         };
-        let Some((last, receiver)) = parts else {
+        let construct = match &own {
+            Some(c) => c.construct,
+            None => {
+                // `native` names the call shapes the generic walk does
+                // not read (Rust macros, Objective-C messages, …).
+                let (construct, call) =
+                    native::site(cx.lang, node).unwrap_or_else(|| {
+                        let c = node.kind() == "new_expression";
+                        (c, c || is_call(node))
+                    });
+                if !call {
+                    continue;
+                }
+                construct
+            }
+        };
+        let Some((last, receiver)) = (match &own {
+            Some(c) => Some((c.callee.as_str(), c.receiver.as_str())),
+            None => native::callee_parts(cx.lang, node, src)
+                .unwrap_or_else(|| callee_parts(node, src)),
+        }) else {
             continue;
         };
         if last.is_empty() {
@@ -750,8 +785,12 @@ pub fn collect(
         {
             continue;
         }
-        let tagged =
-            registrar::arguments_of(node).is_some_and(|a| a.kind() == "template_string");
+        let tagged = match &own {
+            Some(c) => c.tagged,
+            None => registrar::arguments_of(node)
+                .is_some_and(|a| a.kind() == "template_string"),
+        };
+        let own_args = own.as_ref().map(|c| c.args.as_slice());
         'apis: for api in apis {
             for call in api.calls.iter().filter(|c| c.callee == last) {
                 if !shape_admits(call.shape, receiver, tagged, construct)
@@ -759,12 +798,26 @@ pub fn collect(
                 {
                     continue;
                 }
-                if let Some(r) = read_call(&cx, node, api.library, call, tagged) {
+                let reading = match &own {
+                    // A script file the client runs (`psql -f f.sql`).
+                    Some(c) if c.script_file => Some(Reading::statement(
+                        vec![scripting::SCRIPT_VERB.into()],
+                        vec![],
+                        false,
+                        false,
+                    )),
+                    _ => read_call(&cx, node, api.library, call, tagged, own_args),
+                };
+                if let Some(r) = reading {
+                    let at = own.as_ref().map_or(node, |c| c.site);
                     sites.push(Site {
-                        byte: node.start_byte(),
-                        line: node.start_position().row as u32 + 1,
+                        byte: at.start_byte(),
+                        line: at.start_position().row as u32 + 1,
                         library: api.library,
-                        callee: call.callee,
+                        callee: own
+                            .as_ref()
+                            .and_then(|c| c.claim.clone())
+                            .unwrap_or_else(|| call.callee.to_string()),
                         verbs: r.verbs,
                         calls: r.calls,
                         dynamic: r.dynamic,

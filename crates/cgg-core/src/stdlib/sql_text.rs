@@ -184,6 +184,7 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 use SqlShape::{Any, Member};
 
 mod native;
+mod scripting;
 
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
@@ -741,26 +742,7 @@ pub const SQL_NA: &[(&str, &str)] = &[
 /// clients that have no rows yet: later waves add their rows and remove
 /// them here.
 pub const SQL_PENDING: &[&str] = &[
-    "java",
-    "kotlin",
-    "scala",
-    "groovy",
-    "csharp",
-    "fsharp",
-    "go",
-    "php",
-    "elixir",
-    "erlang",
-    "haskell",
-    "ocaml",
-    "clojure",
-    "r",
-    "julia",
-    "lua",
-    "perl",
-    "powershell",
-    "bash",
-    "zig",
+    "java", "kotlin", "scala", "groovy", "csharp", "fsharp", "go", "php",
 ];
 
 /// The rows for one language.
@@ -768,5 +750,6 @@ pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi
     SQL_TEXT_APIS
         .iter()
         .chain(native::NATIVE_APIS)
+        .chain(scripting::SCRIPTING_APIS)
         .filter(move |a| a.languages.contains(&language))
 }
