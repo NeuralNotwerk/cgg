@@ -416,7 +416,10 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         library: "peewee",
         detect: &["peewee", "playhouse"],
         markers: &[],
-        calls: &[stmt("execute_sql", Member, true), stmt("raw", Member, false)],
+        calls: &[
+            stmt("execute_sql", Member, true),
+            stmt("raw", Member, false),
+        ],
     },
     SqlTextApi {
         languages: PY,
@@ -715,7 +718,10 @@ pub const SQL_NA: &[(&str, &str)] = &[
     ("nix", "package language: no database client"),
     ("hcl", "infrastructure configuration: no database client"),
     ("fortran", "no SQL client in practice"),
-    ("solidity", "contracts run on a chain, with no database client"),
+    (
+        "solidity",
+        "contracts run on a chain, with no database client",
+    ),
     ("ql", "CodeQL queries read a CodeQL database, not SQL"),
     ("lean", "no SQL client in practice"),
     ("proto", "interface language: declares no calls"),

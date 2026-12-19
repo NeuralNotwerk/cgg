@@ -1,7 +1,11 @@
 # SQL from host languages: survey and plan
 
-Status: survey and proposal, nothing implemented (2026-12-19). Tracked
-in BACKLOG.md under *SQL from host languages*.
+Status: wave 1 implemented for 0.20.0 (2026-12-19): the table, the
+reader, the default-graph labels and `host-sql` edges, the `--externals`
+`sql` kind, Python and JavaScript/TypeScript rows, and C/C++ embedded SQL
+labels. The other languages are pending (`SQL_PENDING`). Tracked in
+BACKLOG.md under *SQL from host languages*. See [Implementation](#implementation-wave-1-0200)
+for what was built and how a later wave adds a language.
 
 ## What cgg has today
 
@@ -268,3 +272,85 @@ strings), so a minor release (0.20.0) under the versioning policy.
 - then the rest of the survey.
 
 Every language gets a row or an N/A reason, per the all-languages rule.
+
+## Implementation (wave 1, 0.20.0)
+
+User decisions (2026-12-19): basic labelling is always on (default
+graph); any further interpretation of the SQL is under `--externals`;
+edges from host code to in-tree SQL procedures are in the default graph;
+evidence is the library's import plus a statement keyword; annotations
+(`@Query`) label the annotated method (JVM wave).
+
+### Pieces
+
+| Piece | Where |
+| --- | --- |
+| Table | `cgg_core::stdlib::SQL_TEXT_APIS` (`crates/cgg-core/src/stdlib/sql_text.rs`), with `SQL_STATEMENT_KEYWORDS`, `SQL_PROSE_KEYWORDS`, `SQL_NA`, `SQL_PENDING` |
+| Gate + walk | `cgg_lang::sql_text::{apis_for, collect}`, called in `analyze_in_pool` after the locals, not in minified files |
+| SQL reader | `cgg_lang::plugins::sql::read_text`: the `.sql` plugin's token reader on a text slice (verbs, calls with schema; builtins, system schemas and `HOST_NOT_CALLEES` dropped; JDBC `{call p}` unwrapped) |
+| Labels | `sql-call:<library>`, `dynamic-sql`, `dynamic-sql:parameter` on the innermost definition holding the call |
+| Edges | `sql-call` view refs with `host=<library>` → `cgg_resolve::ffi::link_embedded_sql` (language gate dropped) → `Via::Ffi("host-sql")`, resolver `ffi-linker` |
+| Externals | `sql-text` view refs → `cgg_resolve::externals::inventory`: the bucket site at the same byte and callee becomes kind `sql` (`ExternalKind::Sql`), library = the row's, symbol = first verb or `<dynamic>`, `ExternalSite::sql` = `SqlStatement { verbs, procedures, dynamic, parameter }`; leaf `<sql>::<library>::<VERB>`; evidence kept when it named a library, else `sql-api` (medium). Unclaimed refs (embedded `EXEC SQL`, calls in no bucket and not bound in the tree) are sites of their own |
+| Tests | `crates/cgg/tests/sql_text.rs` (one fixture function per row, positive and negative; procedure edges; externals; determinism; the coverage gate), unit tests in `sql_text.rs` |
+
+**Accounting.** A labelled call already sits in a bucket (stdlib or
+external call site). Rather than mint a second site, the pass rewrites
+that site's attribution to `sql` and attaches the statement, so
+`every bucket site is accounted exactly once` stays true and the sum of
+`totals.by_kind` equals `totals.sites`. Bare `--externals` shows `sql`,
+so a database call shown before as `third-party` (psycopg2) is still
+shown; a stdlib database call (`sqlite3`) is now shown where bare
+`--externals` used to withhold it as `stdlib`.
+
+### Row format
+
+```rust
+SqlTextApi {
+    languages: &["python"],             // plugin ids
+    library: "psycopg2",                // the label and the externals library
+    detect: &["psycopg2"],              // import prefixes (`.`/`/`/`:` boundaries)
+    markers: &[],                       // callee names that are evidence alone
+    calls: &[
+        stmt("execute", Member, true),  // arg 0; computed text counts
+        proc_name("callproc", &["procname"]),
+        stmt("SQL", Any, false),        // literal text only
+    ],
+}
+```
+
+`SqlCall { callee, shape, text, computed }`:
+
+- `callee`: the callee's last segment as written (`execute`, `$queryRaw`).
+- `shape`: `Any` (bare or member), `Member` (receiver required),
+  `Receiver(&[..])` (receiver's last segment one of these), `Tag` (tagged
+  template), `Construct` (`new X(…)`; the generic walk reads JS
+  `new_expression` today), `Annotation` and `Property` (no reader yet:
+  JVM/C# waves).
+- `text`: `Arg { index, keywords, fields }` (a statement: keyword
+  argument, else positional `index`; `fields` read an object literal's
+  `{ text: … }`), `Fragment { index, keywords }` (no keyword needed, verb
+  `FRAGMENT`), `Procedure { index, keywords }` (a procedure name),
+  `Template { fragment }`, `Assigned` (for `Property`).
+- `computed`: whether text with no literal head (a variable, a parameter)
+  still counts. Off for names other APIs use (`run`, `all`, `get`) and for
+  APIs that also take builder objects (SQLAlchemy `execute`).
+
+### Adding a language (later waves)
+
+1. Add `SqlTextApi` rows for the language's libraries (the survey tables
+   above; rank by `target/scratch/0200/measure/usage.tsv`).
+2. Check the generic walk reads the language's shapes: `callee_parts`
+   (callee field via `registrar::callee_of`), `queues::args_of` for
+   keywords, and `Cx::eval` for its string, concatenation, interpolation
+   and assignment node kinds (Python and JS/TS kinds are there; add the
+   language's: Java `string_literal`, `binary_expression`, `local_variable_declaration`;
+   Go `interpreted_string_literal`/`raw_string_literal`, `short_var_declaration`; …).
+   Add `FUNCTION_KINDS` entries so locals are looked up in the right scope.
+3. Write the `Annotation`/`Property`/`Construct` reader the language needs
+   (shape dispatch is in `shape_admits` and `collect`).
+4. Remove the language from `SQL_PENDING`; add fixtures to
+   `crates/cgg/tests/sql_text.rs` (positive per row, negative: unrelated
+   `execute("x")`, prose, ORM builder).
+5. A/B only the corpus repos that import the new libraries (old vs new
+   `graph-ab.py`, attributes diffed separately), plus a control of the
+   language's repos without them for the gate's cost.

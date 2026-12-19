@@ -137,10 +137,11 @@ classes (Ruby, PHP, Perl): `TreeNames::names_in_scope`.
 
 ## Kinds and the report
 
-`ExternalKind` (`crates/cgg-core/src/externals.rs`) has six kinds:
-`third-party`, `stdlib`, `system`, `native`, `process` and
+`ExternalKind` (`crates/cgg-core/src/externals.rs`) has seven kinds:
+`third-party`, `stdlib`, `system`, `native`, `process`, `sql` (0.20.0:
+calls that send SQL to a database, `dev_docs/sql-host-languages.md`) and
 `unattributed`. Bare `--externals` shows
-`third-party,system,native,process`; `stdlib` and `unattributed` are
+`third-party,system,native,process,sql`; `stdlib` and `unattributed` are
 counted as withheld, never dropped (`cgg --help`). Evidence confidence is
 `ExternalEvidence::confidence`: rungs 1–4 high, 5–7 medium, 8–9 low, and a
 `typed-receiver` attribution drops to low when the receiver type was a

@@ -902,11 +902,16 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
                         // graph. After the locals: a parameter in the
                         // text makes it `dynamic-sql:parameter`.
                         if not_minified {
-                            let apis =
-                                cgg_lang::sql_text::apis_for(&f.language, &f.imports, &bytes);
+                            let apis = cgg_lang::sql_text::apis_for(
+                                &f.language,
+                                &f.imports,
+                                &bytes,
+                            );
                             if !apis.is_empty() {
                                 let _s = cgg_core::profile::span("side::sql-text");
-                                cgg_lang::sql_text::collect(&out.tree, &bytes, &apis, &mut f);
+                                cgg_lang::sql_text::collect(
+                                    &out.tree, &bytes, &apis, &mut f,
+                                );
                             }
                         }
                         f

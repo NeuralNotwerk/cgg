@@ -305,7 +305,8 @@ const KEYED_KINDS: &[&str] = &[
 ];
 
 /// Containers whose pairs a keyword may sit in (an options object).
-pub(crate) const OPTION_KINDS: &[&str] = &["object", "dictionary", "hash", "literal_value"];
+pub(crate) const OPTION_KINDS: &[&str] =
+    &["object", "dictionary", "hash", "literal_value"];
 
 /// The arguments of a call: `(keyword, value)` pairs, positional ones
 /// with no keyword.

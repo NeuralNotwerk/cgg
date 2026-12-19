@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 
 pub mod sql_text;
 pub use sql_text::{
-    SQL_NA, SQL_PENDING, SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SQL_TEXT_APIS, SqlCall,
-    SqlShape, SqlText, SqlTextApi, sql_text_apis,
+    SQL_NA, SQL_PENDING, SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SQL_TEXT_APIS,
+    SqlCall, SqlShape, SqlText, SqlTextApi, sql_text_apis,
 };
 
 /// Perl: modules whose `use M 'Base', …` names the using package's base

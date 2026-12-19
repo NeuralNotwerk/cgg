@@ -958,8 +958,22 @@ pub struct TextReading {
 /// Words a host string's SQL puts before `(` that call nothing, beyond the
 /// procedural reader's own list (`ON CONFLICT (id)`, `USING INDEX (…)`).
 const HOST_NOT_CALLEES: &[&str] = &[
-    "CONFLICT", "NOTHING", "EXCLUDED", "COLLATE", "RETURNING", "CAST", "COALESCE",
-    "COUNT", "DISTINCT", "NOW", "LOWER", "UPPER", "MAX", "MIN", "SUM", "AVG",
+    "CONFLICT",
+    "NOTHING",
+    "EXCLUDED",
+    "COLLATE",
+    "RETURNING",
+    "CAST",
+    "COALESCE",
+    "COUNT",
+    "DISTINCT",
+    "NOW",
+    "LOWER",
+    "UPPER",
+    "MAX",
+    "MIN",
+    "SUM",
+    "AVG",
 ];
 
 /// Read SQL text handed to a database API with the same token grammar the
@@ -1018,7 +1032,8 @@ pub fn read_text(text: &str) -> TextReading {
         let up = r.name.to_ascii_uppercase();
         if HOST_NOT_CALLEES.contains(&up.as_str())
             || r.name.starts_with(['?', ':', '%'])
-            || r.receiver_hint.is_empty() && builtins.is_some_and(|b| b.contains(up.as_str()))
+            || r.receiver_hint.is_empty()
+                && builtins.is_some_and(|b| b.contains(up.as_str()))
         {
             continue;
         }

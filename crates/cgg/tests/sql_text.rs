@@ -495,7 +495,10 @@ fn externals_report_sql_sites() {
         .filter_map(|c| c["qualified_name"].as_str().map(str::to_string))
         .collect();
     assert!(qns.iter().any(|q| q == "<sql>::sqlite3::SELECT"), "{qns:?}");
-    assert!(qns.iter().any(|q| q == "<sql>::sqlite3::<dynamic>"), "{qns:?}");
+    assert!(
+        qns.iter().any(|q| q == "<sql>::sqlite3::<dynamic>"),
+        "{qns:?}"
+    );
 }
 
 /// Labels are part of the default graph and identical at any `--jobs`.

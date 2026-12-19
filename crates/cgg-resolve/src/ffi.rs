@@ -402,14 +402,12 @@ fn link_embedded_sql(
 ) {
     use cgg_lang::embedded_sql::CALL_KIND;
     let calls = || {
-        facts
-            .iter()
-            .flat_map(|f| {
-                f.view_refs
-                    .iter()
-                    .filter(|v| v.kind == CALL_KIND)
-                    .map(move |v| (f, v))
-            })
+        facts.iter().flat_map(|f| {
+            f.view_refs
+                .iter()
+                .filter(|v| v.kind == CALL_KIND)
+                .map(move |v| (f, v))
+        })
     };
     if calls().next().is_none() {
         return;
@@ -431,7 +429,9 @@ fn link_embedded_sql(
         }
         let name = v.name.to_ascii_uppercase();
         // A builtin (`COUNT`, `NOW`) is the database's own.
-        if cgg_core::stdlib::stdlib_names("sql").is_some_and(|b| b.contains(name.as_str())) {
+        if cgg_core::stdlib::stdlib_names("sql")
+            .is_some_and(|b| b.contains(name.as_str()))
+        {
             continue;
         }
         let Some(all) = procs.get(&name) else {

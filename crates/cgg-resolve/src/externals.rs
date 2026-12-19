@@ -3008,9 +3008,11 @@ pub fn inventory(
                 let mut sql_info = None;
                 if !sql_sites.is_empty() {
                     let tail = process::name_tail(&c.name);
-                    if let Some(k) = sql_sites.iter().enumerate().position(|(k, (b, _, t))| {
-                        !sql_claimed[k] && *b == c.site_byte && t.callee == tail
-                    }) {
+                    if let Some(k) =
+                        sql_sites.iter().enumerate().position(|(k, (b, _, t))| {
+                            !sql_claimed[k] && *b == c.site_byte && t.callee == tail
+                        })
+                    {
                         sql_claimed[k] = true;
                         let (lib, info, a2) = sql_attributed(a, &sql_sites[k].2);
                         a = a2;
@@ -3070,7 +3072,9 @@ pub fn inventory(
         // the resolver left in no bucket), unless the graph bound the call
         // in the tree: a `sql` site of their own.
         for (k, (byte, line, t)) in sql_sites.iter().enumerate() {
-            if sql_claimed[k] || in_tree_calls.contains(&(rec.file, *line, t.callee.clone())) {
+            if sql_claimed[k]
+                || in_tree_calls.contains(&(rec.file, *line, t.callee.clone()))
+            {
                 continue;
             }
             let base = Attributed {

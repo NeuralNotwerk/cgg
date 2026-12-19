@@ -281,7 +281,8 @@ impl Cx<'_> {
                 let parts: Vec<Node> = n.named_children(&mut c).collect();
                 let mut out = Built::default();
                 for p in parts {
-                    out = out.join(self.eval(p, site, depth).unwrap_or(Built::hole(false)));
+                    out =
+                        out.join(self.eval(p, site, depth).unwrap_or(Built::hole(false)));
                 }
                 Some(out)
             }
@@ -304,7 +305,10 @@ impl Cx<'_> {
                             return None;
                         }
                         let hole = |x: Node| Built::hole(self.names_param(x, site));
-                        Some(l.unwrap_or_else(|| hole(left)).join(r.unwrap_or_else(|| hole(right))))
+                        Some(
+                            l.unwrap_or_else(|| hole(left))
+                                .join(r.unwrap_or_else(|| hole(right))),
+                        )
                     }
                     // `"… %s" % x`.
                     "%" => {
@@ -330,8 +334,8 @@ impl Cx<'_> {
                     ),
                     _ => return None,
                 };
-                let args_param = registrar::arguments_of(n)
-                    .is_some_and(|a| self.names_param(a, site));
+                let args_param =
+                    registrar::arguments_of(n).is_some_and(|a| self.names_param(a, site));
                 match text(member, self.src) {
                     "format" | "replace" | "concat" => {
                         let mut b = self.eval(object, site, depth)?;
@@ -367,7 +371,13 @@ impl Cx<'_> {
     /// The value the last assignment of `name` before `before`, in the
     /// nearest function holding it (else at module level), evaluates to;
     /// `+=` after it makes the text dynamic.
-    fn assigned(&self, name: &str, before: usize, site: usize, depth: u8) -> Option<Built> {
+    fn assigned(
+        &self,
+        name: &str,
+        before: usize,
+        site: usize,
+        depth: u8,
+    ) -> Option<Built> {
         if let Some(f) = enclosing_function(self.root, before)
             && let Some(b) = self.assigned_in(f, name, before, site, depth)
         {
@@ -548,14 +558,20 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
     let site = node.start_byte();
     match call.text {
         SqlText::Template { fragment } => {
-            let t = registrar::arguments_of(node).filter(|a| a.kind() == "template_string")?;
+            let t = registrar::arguments_of(node)
+                .filter(|a| a.kind() == "template_string")?;
             let b = cx.string_node(t, site);
             let sql = b.sql();
             if starts_with_statement(&sql) {
                 let r = crate::plugins::sql::read_text(&sql);
                 Some(Reading::statement(r.verbs, r.calls, false, false))
             } else if fragment && !sql.trim().is_empty() {
-                Some(Reading::statement(vec![FRAGMENT_VERB.into()], vec![], false, false))
+                Some(Reading::statement(
+                    vec![FRAGMENT_VERB.into()],
+                    vec![],
+                    false,
+                    false,
+                ))
             } else {
                 None
             }
@@ -607,9 +623,9 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
             }
             let name = b.text.trim().replace(['"', '[', ']'], "");
             if name.is_empty()
-                || !name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '#' | '@'))
+                || !name.chars().all(|c| {
+                    c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '#' | '@')
+                })
             {
                 return None;
             }
@@ -617,7 +633,12 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
                 Some((s, p)) => (Some(s.to_string()), p.to_string()),
                 None => (None, name),
             };
-            Some(Reading::statement(vec!["CALL".into()], vec![call], false, false))
+            Some(Reading::statement(
+                vec!["CALL".into()],
+                vec![call],
+                false,
+                false,
+            ))
         }
         SqlText::Assigned => None,
     }
@@ -676,7 +697,8 @@ pub fn collect(
         if last.is_empty() {
             continue;
         }
-        let tagged = registrar::arguments_of(node).is_some_and(|a| a.kind() == "template_string");
+        let tagged =
+            registrar::arguments_of(node).is_some_and(|a| a.kind() == "template_string");
         'apis: for api in apis {
             for call in api.calls.iter().filter(|c| c.callee == last) {
                 if !shape_admits(call.shape, receiver, tagged, construct) {

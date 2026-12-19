@@ -180,7 +180,8 @@ pub fn annotate(src: &[u8], facts: &mut FileFacts) {
             || upper.starts_with("BEGIN DECLARE")
             || upper.starts_with("END DECLARE");
         if !declarative && !verb.is_empty() {
-            let dynamic = upper.starts_with("PREPARE ") || upper.starts_with("EXECUTE IMMEDIATE");
+            let dynamic =
+                upper.starts_with("PREPARE ") || upper.starts_with("EXECUTE IMMEDIATE");
             let mut detail = format!("call=EXEC SQL\nverb={verb}");
             if let Some((schema, name)) = call_target(&s.sql) {
                 detail.push_str("\nproc=");
