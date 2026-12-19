@@ -183,6 +183,8 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 
 use SqlShape::{Any, Member};
 
+mod scripting;
+
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
 
@@ -741,38 +743,14 @@ pub const SQL_NA: &[(&str, &str)] = &[
 /// `cgg_lang::embedded_sql`); their client APIs (SQLite C API, libpq,
 /// Qt SQL, …) are pending.
 pub const SQL_PENDING: &[&str] = &[
-    "java",
-    "kotlin",
-    "scala",
-    "groovy",
-    "csharp",
-    "fsharp",
-    "go",
-    "php",
-    "ruby",
-    "rust",
-    "c",
-    "cpp",
-    "objc",
-    "swift",
-    "dart",
-    "elixir",
-    "erlang",
-    "haskell",
-    "ocaml",
-    "clojure",
-    "r",
-    "julia",
-    "lua",
-    "perl",
-    "powershell",
-    "bash",
-    "zig",
+    "java", "kotlin", "scala", "groovy", "csharp", "fsharp", "go", "php", "ruby", "rust",
+    "c", "cpp", "objc", "swift", "dart",
 ];
 
 /// The rows for one language.
 pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi> + '_ {
     SQL_TEXT_APIS
         .iter()
+        .chain(scripting::SCRIPTING_APIS)
         .filter(move |a| a.languages.contains(&language))
 }
