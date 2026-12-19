@@ -45,6 +45,7 @@ pub(super) fn lower(node: Node<'_>) -> Kind {
         "call_expression" | "new_expression" => Kind::Call,
         "string" | "template_string" => Kind::String,
         "binary_expression" => Kind::Binary,
+        "ternary_expression" => Kind::Conditional,
         "arrow_function" | "function_expression" | "function" | "generator_function" => {
             Kind::Closure
         }
@@ -211,6 +212,7 @@ pub(super) fn support(kind: &str) -> Support {
         | "string_fragment"
         | "escape_sequence"
         | "binary_expression"
+        | "ternary_expression"
         | "unary_expression"
         | "arrow_function"
         | "function_expression"

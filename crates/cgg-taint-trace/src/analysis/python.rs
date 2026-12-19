@@ -44,6 +44,7 @@ pub(super) fn lower(node: Node<'_>) -> Kind {
         "call" => Kind::Call,
         "string" | "concatenated_string" => Kind::String,
         "binary_operator" => Kind::Binary,
+        "conditional_expression" => Kind::Conditional,
         "lambda" => Kind::Closure,
         "list" => Kind::List,
         "tuple" | "expression_list" | "pattern_list" | "list_pattern"

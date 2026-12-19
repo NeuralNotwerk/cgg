@@ -3967,3 +3967,47 @@ fn name_fanout_follows_a_field_the_class_declares() {
     // parameter is the fan-out's evidence alone.
     assert_eq!(name_fanout_findings(body, true), vec!["constructed"]);
 }
+
+#[test]
+fn a_conditional_expression_takes_taint_from_its_branches_not_its_condition() {
+    // Two literal branches: the condition's taint is an implicit flow and
+    // does not reach the value.
+    let report = analyze_fixture(
+        "def source():\n    return 'unsafe'\n\n\
+         def sink(value):\n    pass\n\n\
+         def pick():\n    ok = source() is not None\n    \
+         cmd = 'true' if ok else 'false'\n    sink(cmd)\n\n\
+         def value():\n    v = source()\n    cmd = v if v else 'false'\n    sink(cmd)\n\n\
+         def other():\n    v = source()\n    cmd = 'x' if v else v + '!'\n    sink(cmd)\n\n\
+         def inside():\n    cmd = 'a' if sink(source()) else 'b'\n",
+        &[],
+    );
+    let mut callables: Vec<_> = report
+        .findings
+        .iter()
+        .map(|f| f.callable.rsplit(['.', ':']).next().unwrap().to_string())
+        .collect();
+    callables.sort();
+    assert_eq!(callables, ["inside", "other", "value"], "{callables:?}");
+}
+
+#[test]
+fn a_javascript_ternary_takes_taint_from_its_branches_not_its_condition() {
+    for extension in ["js", "ts"] {
+        let report = analyze_javascript_fixture(
+            extension,
+            "function source() { return 'unsafe'; }\n\
+             function sink(value) {}\n\
+             function pick() { const ok = source() !== null; const cmd = ok ? 'true' : 'false'; sink(cmd); }\n\
+             function value() { const v = source(); const cmd = v ? v : 'false'; sink(cmd); }\n",
+        );
+        let mut callables: Vec<_> = report
+            .findings
+            .iter()
+            .map(|f| f.callable.rsplit(['.', ':']).next().unwrap().to_string())
+            .collect();
+        callables.sort();
+        assert_eq!(callables, ["value"], "{extension}: {callables:?}");
+        assert!(report.stats.complete, "{extension}: a ternary is modeled");
+    }
+}
