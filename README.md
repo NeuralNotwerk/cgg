@@ -2369,6 +2369,9 @@ JavaScript/TypeScript `process.env.X` reads as it does Python
 `argument`, `call-return`, `sink`, …) beside its text, a hop over a
 graph edge carries that edge's `confidence` and `uncertain` cause
 (`--skip-uncertain name-only,candidates` or `all` leaves such edges out),
+when a run's bounded abstractions give way a second pass over certain
+edges only adds the flows they cost (`stats.certain_pass`, each finding's
+`certain_path`; `--single-pass` turns it off),
 the report lists
 the `languages` it traced (`--list-languages` prints the ones supported),
 and `--report-sanitized` adds the flows a sanitizer stopped, naming the

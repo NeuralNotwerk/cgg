@@ -747,6 +747,9 @@ pub struct TaintTraceOptions {
     /// Follow no graph edge cgg marks with these uncertainty causes
     /// (`--skip-uncertain`: `"name-only"`, `"candidates"`, … or `"all"`).
     pub skip_uncertain: Option<Vec<String>>,
+    /// Run one pass only (`--single-pass`): no certain-edges pass when
+    /// the first one hits a lossy cap or does not converge.
+    pub single_pass: Option<bool>,
 }
 
 /// The languages `taintTraceJson` traces (`["python", "javascript",
@@ -787,6 +790,7 @@ fn run_taint_trace(
         report_sanitized: o.report_sanitized.unwrap_or(false),
         no_name_fanout: o.no_name_fanout.unwrap_or(false),
         skip_uncertain: o.skip_uncertain.unwrap_or_default(),
+        single_pass: o.single_pass.unwrap_or(false),
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = cgg_taint_trace::trace(&opts)

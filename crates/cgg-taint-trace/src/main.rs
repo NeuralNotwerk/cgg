@@ -105,6 +105,18 @@ struct Cli {
     #[arg(long, value_name = "CAUSES")]
     skip_uncertain: Vec<String>,
 
+    /// Run one pass only. By default, when the first pass hits a lossy
+    /// cap or does not converge, a second pass over the edges cgg marks
+    /// with no uncertainty cause (no by-name fan-out) adds the flows the
+    /// caps cost; this turns that off.
+    #[arg(long)]
+    single_pass: bool,
+
+    /// Test-only: run the certain-edges pass even when the first pass
+    /// does not need it.
+    #[arg(long, hide = true)]
+    force_certain_pass: bool,
+
     /// Report format.
     #[arg(short = 't', long, value_enum, default_value = "text")]
     format: Format,
@@ -186,6 +198,8 @@ fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
         report_sanitized: cli.report_sanitized,
         no_name_fanout: cli.no_name_fanout,
         skip_uncertain: cli.skip_uncertain.clone(),
+        single_pass: cli.single_pass,
+        force_certain_pass: cli.force_certain_pass,
         ..TraceOptions::new(graph)
     })?;
     if !cli.quiet {

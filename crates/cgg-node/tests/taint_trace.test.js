@@ -172,3 +172,23 @@ test("graph hops carry the edge's grade; skipUncertain leaves guessed edges out"
   assert.deepStrictEqual(skipped.findings, []);
   assert.strictEqual(skipped.stats.skipped_uncertain_edges, 1);
 });
+
+test("singlePass drops the certain-edges pass", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cgg-taint-"));
+  fs.writeFileSync(
+    path.join(dir, "plugins.py"),
+    'import os\nclass Manager:\n    def first(self, name):\n        return os.system("run " + name)\n',
+  );
+  fs.writeFileSync(
+    path.join(dir, "views.py"),
+    "from plugins import Manager\ndef source(): return 'x'\ndef query(db):\n    name = source()\n    return db.filter(name).first(name)\n",
+  );
+  const g = cgg.analyzeSync(dir);
+  const opts = { root: dir, sources: ["source$@return"], sinks: ["^os\\.system$@*"] };
+  const report = JSON.parse(g.taintTraceJson(opts)).report;
+  assert.deepStrictEqual(report.stats.certain_pass, { ran: false, reason: "first-pass-complete" });
+  assert.strictEqual(report.findings[0].certain_path, false);
+  const single = JSON.parse(g.taintTraceJson({ ...opts, singlePass: true })).report;
+  assert.strictEqual(single.stats.certain_pass, undefined);
+  assert.deepStrictEqual(single.findings, report.findings);
+});
