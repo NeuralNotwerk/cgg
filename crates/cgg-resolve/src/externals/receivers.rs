@@ -1157,7 +1157,12 @@ impl Follow<'_, '_> {
         span: Span,
         depth: u32,
     ) -> Option<Value> {
-        if chain.links.is_empty() || !has_operator_rows(self.rv.lang) {
+        let lang = self.rv.lang;
+        if !chain
+            .links
+            .iter()
+            .any(|l| matches!(l, Link::Member(m) if is_same_type_member(lang, m)))
+        {
             return None;
         }
         let (mut o, _, ty) = self.typed_operand(chain, at, span, depth)?;
@@ -1179,6 +1184,14 @@ impl Follow<'_, '_> {
         let lang = self.rv.lang;
         for k in (0..=chain.links.len()).rev() {
             let suffix = &chain.links[k..];
+            // A suffix opens with a member some row says returns its own
+            // type; any other split cannot match, and following its
+            // prefix is wasted work.
+            if let Some(first) = suffix.first()
+                && !matches!(first, Link::Member(m) if is_same_type_member(lang, m))
+            {
+                continue;
+            }
             let prefix = Chain {
                 new: chain.new,
                 head: chain.head.clone(),
@@ -1217,6 +1230,14 @@ impl Follow<'_, '_> {
         }
         None
     }
+}
+
+/// Whether a `RECEIVER_TYPE_PRESERVING_OPERATORS` row of `lang` lists
+/// `member` as returning its own type.
+fn is_same_type_member(lang: &str, member: &str) -> bool {
+    RECEIVER_TYPE_PRESERVING_OPERATORS
+        .iter()
+        .any(|r| r.lang == lang && r.same_type_members.contains(&member))
 }
 
 /// Whether `RECEIVER_TYPE_PRESERVING_OPERATORS` has a row for `lang`.
