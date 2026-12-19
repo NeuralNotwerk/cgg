@@ -979,6 +979,11 @@ const HOST_NOT_CALLEES: &[&str] = &[
 /// Read SQL text handed to a database API with the same token grammar the
 /// SQL plugin parses files with. A JDBC/ODBC escape (`{call p(?)}`,
 /// `{? = call f(?)}`) is read as the `CALL` inside it.
+/// Statement verbs that define, change or remove schema objects.
+const DDL_VERBS: &[&str] = &[
+    "CREATE", "ALTER", "DROP", "COMMENT", "GRANT", "REVOKE", "TRUNCATE", "RENAME",
+];
+
 pub fn read_text(text: &str) -> TextReading {
     use std::cell::RefCell;
     thread_local! {
@@ -1012,6 +1017,10 @@ pub fn read_text(text: &str) -> TextReading {
     let toks = tokens(&tree, text.as_bytes());
     let mut out = TextReading::default();
     let mut at_start = true;
+    // Byte ranges of definition statements (`CREATE FUNCTION …`, `ALTER
+    // TABLE … DEFAULT f()`, `DROP FUNCTION f(int)`): what they name is
+    // defined, dropped or stored, never called by the host.
+    let mut ddl: Vec<(usize, usize)> = Vec::new();
     for t in &toks {
         if t.punct(";") {
             at_start = true;
@@ -1019,9 +1028,21 @@ pub fn read_text(text: &str) -> TextReading {
         }
         if at_start && t.kind == Kind::Word {
             let v = t.text.to_ascii_uppercase();
+            if DDL_VERBS.contains(&v.as_str()) {
+                ddl.push((t.start as usize, usize::MAX));
+            } else if let Some(last) = ddl.last_mut()
+                && last.1 == usize::MAX
+            {
+                last.1 = t.start as usize;
+            }
             if !out.verbs.contains(&v) {
                 out.verbs.push(v);
             }
+        } else if at_start
+            && let Some(last) = ddl.last_mut()
+            && last.1 == usize::MAX
+        {
+            last.1 = t.start as usize;
         }
         at_start = false;
     }
@@ -1030,7 +1051,9 @@ pub fn read_text(text: &str) -> TextReading {
     let builtins = cgg_core::stdlib::stdlib_names("sql");
     for r in facts.references {
         let up = r.name.to_ascii_uppercase();
-        if HOST_NOT_CALLEES.contains(&up.as_str())
+        let at = r.site_byte as usize;
+        if ddl.iter().any(|(a, b)| at >= *a && at < *b)
+            || HOST_NOT_CALLEES.contains(&up.as_str())
             || r.name.starts_with(['?', ':', '%'])
             || r.receiver_hint.is_empty()
                 && builtins.is_some_and(|b| b.contains(up.as_str()))
@@ -1055,6 +1078,25 @@ pub fn read_text(text: &str) -> TextReading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_text_reads_verbs_and_called_routines_only() {
+        let r = read_text("SELECT score(a), count(*) FROM t; CALL app.refresh(1)");
+        assert_eq!(r.verbs, vec!["SELECT", "CALL"]);
+        assert_eq!(
+            r.calls,
+            vec![
+                (None, "score".to_string()),
+                (Some("app".to_string()), "refresh".to_string())
+            ]
+        );
+        let r = read_text(
+            "CREATE FUNCTION f(a int) RETURNS int AS $$ SELECT g(a) $$ LANGUAGE sql; DROP FUNCTION h(int)",
+        );
+        assert!(r.calls.is_empty(), "{:?}", r.calls);
+        let r = read_text("{call p(?)}");
+        assert_eq!(r.calls, vec![(None, "p".to_string())]);
+    }
     use std::path::PathBuf;
     use tree_sitter::Parser;
 
