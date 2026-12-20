@@ -424,6 +424,9 @@ class Report {
   function pos_82() {
     return \DB::statement('DROP TABLE tmp');
   }
+  function neg_81($q) {
+    return $q->orderByRaw('created_at');
+  }
   function neg_80() {
     return DB::table('users')->where('id', 1)->get();
   }

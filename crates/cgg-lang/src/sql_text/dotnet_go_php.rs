@@ -1057,10 +1057,16 @@ pub(super) fn procedure_form(cx: &Cx, node: Node, b: &Built) -> Option<Reading> 
 /// condition or a join written as SQL (`Where("age > ?", n)`); every other
 /// row's fragment is taken as written.
 pub(super) fn fragment_admits(cx: &Cx, callee: &str, b: &Built) -> bool {
-    if lang(cx) != Some(Lang::Go) {
+    let Some(l) = lang(cx) else {
+        return true;
+    };
+    let t = b.text.trim();
+    if !fragment_is_sql(t) {
+        return false;
+    }
+    if l != Lang::Go {
         return true;
     }
-    let t = b.text.trim();
     match callee {
         "Join" | "Joins" => {
             let up = t.to_ascii_uppercase();
@@ -1089,6 +1095,29 @@ pub(super) fn fragment_admits(cx: &Cx, callee: &str, b: &Built) -> bool {
         }
         _ => true,
     }
+}
+
+/// A fragment is SQL text only when it holds white space, an operator or
+/// parenthesis, or is a lone SQL keyword: a bare name (`id`,
+/// `users.name`) is a column, not SQL text.
+fn fragment_is_sql(t: &str) -> bool {
+    const LONE_KEYWORDS: &[&str] = &[
+        "NULL",
+        "TRUE",
+        "FALSE",
+        "DEFAULT",
+        "CURRENT_TIMESTAMP",
+        "CURRENT_DATE",
+        "CURRENT_TIME",
+        "LOCALTIMESTAMP",
+    ];
+    !t.is_empty()
+        && (t.contains(char::is_whitespace)
+            || t.contains([
+                '=', '<', '>', '!', '+', '-', '*', '/', '%', '(', ')', ',', '?', ':',
+                '|', '&', '\'', '"', '`', HOLE,
+            ])
+            || LONE_KEYWORDS.contains(&t.to_ascii_uppercase().as_str()))
 }
 
 /// The command a call runs (`cmd.ExecuteReader()`): its text is the last
