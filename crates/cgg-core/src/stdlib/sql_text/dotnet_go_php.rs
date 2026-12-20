@@ -28,9 +28,9 @@
 //! the library's own documentation fixes what the function runs; each
 //! family's comment gives the reason. A function documented for any
 //! statement, or for statements that return no rows (DDL included), has
-//! none: ADO.NET `ExecuteNonQuery`, Dapper `Execute`, EF Core
-//! `ExecuteSql*`, Go `Exec`, PDO `query`/`exec`, Laravel `statement`,
-//! Doctrine `executeStatement`.
+//! none: ADO.NET `ExecuteNonQuery` and `ExecuteScalar`, Dapper `Execute`,
+//! EF Core `ExecuteSql*`, Go `Exec`, PDO `query`/`exec`, Laravel
+//! `statement`, Doctrine `executeStatement`.
 
 use super::SqlGroup::{Read, Write};
 use super::SqlShape::{Any, Construct, Member, Property, Receiver};
@@ -102,13 +102,13 @@ const fn formattable(callee: &'static str) -> SqlCall {
 /// The ADO.NET command's text and the calls that run it, shared by every
 /// provider: the commands, then (after `;`) the data adapters.
 ///
-/// Groups: `ExecuteReader` "executes commands that return rows",
-/// `ExecuteScalar` returns "the first column of the first row in the
-/// result set" and `ExecuteXmlReader` returns the rows as XML (read); a
-/// data adapter's constructor text is its `SelectCommand` (read).
-/// `ExecuteNonQuery` runs "catalog operations … or changes the data"
-/// (none), as does a command constructed or assigned its text, which any
-/// `Execute…` may run (none).
+/// Groups: `ExecuteReader` "executes commands that return rows" and
+/// `ExecuteXmlReader` returns the rows as XML (read); a data adapter's
+/// constructor text is its `SelectCommand` (read). `ExecuteNonQuery` runs
+/// "catalog operations … or changes the data", and `ExecuteScalar`, whose
+/// documented example is an `INSERT` returning the new identity, any
+/// statement (none); so does a command constructed or assigned its text,
+/// which any `Execute…` may run (none).
 macro_rules! ado_net {
     ($($ctor:literal),* ; $($adapter:literal),* $(,)?) => {
         &[
@@ -125,8 +125,8 @@ macro_rules! ado_net {
             run_assigned("ExecuteReaderAsync").with_group(Read),
             run_assigned("ExecuteNonQuery"),
             run_assigned("ExecuteNonQueryAsync"),
-            run_assigned("ExecuteScalar").with_group(Read),
-            run_assigned("ExecuteScalarAsync").with_group(Read),
+            run_assigned("ExecuteScalar"),
+            run_assigned("ExecuteScalarAsync"),
             run_assigned("ExecuteXmlReader").with_group(Read),
             run_assigned("ExecuteXmlReaderAsync").with_group(Read),
         ]
@@ -137,9 +137,10 @@ macro_rules! ado_net {
 /// the receiver is the extension's `this`, the text the first argument.
 ///
 /// Groups: the `Query*` family "executes a query" and maps its rows
-/// (`QueryMultiple`: several result sets), `ExecuteScalar` returns the
-/// first cell and `ExecuteReader` a data reader over the rows (read);
-/// `Execute` runs any command and returns the affected-row count (none).
+/// (`QueryMultiple`: several result sets) and `ExecuteReader` returns a
+/// data reader over the rows (read); `Execute` runs any command and
+/// returns the affected-row count, and `ExecuteScalar` the first cell of
+/// any command, an `INSERT … RETURNING` as often as a `SELECT` (none).
 const DAPPER: &[SqlCall] = &[
     stmt_kw("Query", &["sql"], true).with_group(Read),
     stmt_kw("QueryAsync", &["sql"], true).with_group(Read),
@@ -156,8 +157,8 @@ const DAPPER: &[SqlCall] = &[
     stmt_kw("QueryUnbufferedAsync", &["sql"], true).with_group(Read),
     stmt_kw("Execute", &["sql"], true),
     stmt_kw("ExecuteAsync", &["sql"], true),
-    stmt_kw("ExecuteScalar", &["sql"], true).with_group(Read),
-    stmt_kw("ExecuteScalarAsync", &["sql"], true).with_group(Read),
+    stmt_kw("ExecuteScalar", &["sql"], true),
+    stmt_kw("ExecuteScalarAsync", &["sql"], true),
     stmt_kw("ExecuteReader", &["sql"], true).with_group(Read),
     stmt_kw("ExecuteReaderAsync", &["sql"], true).with_group(Read),
     construct("CommandDefinition"),
@@ -317,9 +318,9 @@ pub(super) const APIS: &[SqlTextApi] = &[
     },
     // PetaPoco/NPoco take a whole statement, or the clauses after an
     // implied `SELECT` (`db.Query<T>("WHERE id = @0")`).
-    // Groups: `Query`, `Fetch`, `Single…`, `First…`, `Page` and
-    // `ExecuteScalar` return rows or a value, a fragment completing a
-    // `SELECT` (read); `Execute` runs any statement (none).
+    // Groups: `Query`, `Fetch`, `Single…`, `First…` and `Page` return
+    // rows, a fragment completing a `SELECT` (read); `Execute` and
+    // `ExecuteScalar` run any statement (none).
     SqlTextApi {
         languages: CS,
         library: "PetaPoco",
@@ -340,7 +341,7 @@ pub(super) const APIS: &[SqlTextApi] = &[
             fragment("FirstOrDefault", Member).with_group(Read),
             stmt("Page", Member, false).with_group(Read),
             stmt("Execute", Member, true),
-            stmt("ExecuteScalar", Member, true).with_group(Read),
+            stmt("ExecuteScalar", Member, true),
         ],
     },
     SqlTextApi {

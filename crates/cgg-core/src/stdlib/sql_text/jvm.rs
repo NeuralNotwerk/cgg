@@ -143,15 +143,17 @@ const SPRING_JDBC: &[SqlCall] = &[
 
 /// `java.sql.Statement`/`Connection`. Groups: `executeQuery` "executes
 /// the given SQL statement, which returns a single ResultSet" (read);
-/// `executeUpdate`/`executeLargeUpdate` run an update and return its row
-/// count (write; the Javadoc also admits DDL, which written text shows,
-/// and the text wins); `prepareCall` creates "a CallableStatement object
-/// for calling database stored procedures" (proc). `prepareStatement`,
-/// `addBatch`, `nativeSQL` and `execute` take any statement (none).
+/// `prepareCall` creates "a CallableStatement object for calling database
+/// stored procedures" (proc). `executeUpdate`/`executeLargeUpdate` run
+/// "an INSERT, UPDATE, or DELETE statement or an SQL statement that
+/// returns nothing, such as an SQL DDL statement" (none: in the corpus,
+/// computed text handed to `executeUpdate` was DDL at 6 of 7 sites);
+/// `prepareStatement`, `addBatch`, `nativeSQL` and `execute` take any
+/// statement (none).
 const JDBC: &[SqlCall] = &[
     stmt("executeQuery", Member, true).with_group(Read),
-    stmt("executeUpdate", Member, true).with_group(Write),
-    stmt("executeLargeUpdate", Member, true).with_group(Write),
+    stmt("executeUpdate", Member, true),
+    stmt("executeLargeUpdate", Member, true),
     stmt("prepareStatement", Member, true),
     stmt("prepareCall", Member, true).with_group(Proc),
     stmt("addBatch", Member, true),
@@ -167,9 +169,10 @@ pub(super) const APIS: &[SqlTextApi] = &[
     // `java.sql` too names `groovy.sql` for `sql.execute(…)`.
     // Groups: `rows`/`eachRow`/`firstRow` return or iterate result rows
     // and `query` "performs the given SQL query" over its `ResultSet`
-    // (read); `executeUpdate` returns the updated row count and
-    // `executeInsert` the keys an insert generated (write); `call` and
-    // `callProcedure` call a stored procedure (proc); `execute` and
+    // (read); `executeInsert` returns the keys an insert generated
+    // (write); `call` and `callProcedure` call a stored procedure (proc);
+    // `executeUpdate` returns "the number of rows updated or 0 for SQL
+    // statements that return nothing" (DDL included), and `execute` and
     // `withBatch` take any statement (none). ----
     SqlTextApi {
         languages: JVM,
@@ -181,7 +184,7 @@ pub(super) const APIS: &[SqlTextApi] = &[
             stmt("eachRow", Member, true).with_group(Read),
             stmt("firstRow", Member, true).with_group(Read),
             stmt("execute", Member, true),
-            stmt("executeUpdate", Member, true).with_group(Write),
+            stmt("executeUpdate", Member, true),
             stmt("executeInsert", Member, true).with_group(Write),
             stmt("query", Member, true).with_group(Read),
             stmt("call", Member, true).with_group(Proc),
@@ -191,7 +194,7 @@ pub(super) const APIS: &[SqlTextApi] = &[
             second("eachRow").with_group(Read),
             second("firstRow").with_group(Read),
             second("execute"),
-            second("executeUpdate").with_group(Write),
+            second("executeUpdate"),
             second("executeInsert").with_group(Write),
         ],
     },

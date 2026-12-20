@@ -79,12 +79,11 @@ const FILES: &[(&str, &str)] = &[
         r#"import java.sql.*;
 class Jdbc {
   void gi_read_1(Statement st, String sql) throws Exception { st.executeQuery(sql); }
-  void gi_write_1(Statement st, String sql) throws Exception { st.executeUpdate(sql); }
-  void gi_write_2(Statement st, String sql) throws Exception { st.executeLargeUpdate(sql); }
+  void g_none_7(Statement st, String sql) throws Exception { st.executeUpdate(sql); }
+  void g_none_8(Statement st, String sql) throws Exception { st.executeLargeUpdate(sql); }
   void gi_proc_1(Connection c, String sql) throws Exception { c.prepareCall(sql); }
   void g_none_1(Connection c, String sql) throws Exception { c.prepareStatement(sql); }
   void g_none_2(Statement stmt, String sql) throws Exception { stmt.execute(sql); }
-  void g_read_1(Statement st) throws Exception { st.executeUpdate("SELECT 1"); }
   void conflict_jvm(Statement st) throws Exception { st.executeQuery("DELETE FROM t"); }
 }
 "#,
@@ -99,6 +98,7 @@ class Spring {
   void gi_write_3(String sql) { jdbcTemplate.update(sql); }
   void gi_write_4(String sql) { jdbcTemplate.batchUpdate(sql); }
   void g_none_3(String sql) { jdbcTemplate.execute(sql); }
+  void g_schema_1() { jdbcTemplate.update("CREATE TABLE t (a INT)"); }
 }
 "#,
     ),
@@ -145,7 +145,7 @@ interface Mapper {
         "kotlin/K.kt",
         r#"import java.sql.Statement
 fun gi_read_20(st: Statement, sql: String) { st.executeQuery(sql) }
-fun gi_write_20(st: Statement, sql: String) { st.executeUpdate(sql) }
+fun g_none_20(st: Statement, sql: String) { st.executeUpdate(sql) }
 "#,
     ),
     (
@@ -153,7 +153,7 @@ fun gi_write_20(st: Statement, sql: String) { st.executeUpdate(sql) }
         r#"import java.sql.Statement
 object S {
   def gi_read_30(st: Statement, sql: String) = st.executeQuery(sql)
-  def gi_write_30(st: Statement, sql: String) = st.executeUpdate(sql)
+  def g_none_30(st: Statement, sql: String) = st.executeUpdate(sql)
 }
 "#,
     ),
@@ -164,6 +164,7 @@ class G {
   def gi_read_40(Sql db, String q) { db.rows(q) }
   def gi_write_40(Sql db, String q) { db.executeInsert(q) }
   def g_none_40(Sql db, String q) { db.execute(q) }
+  def g_none_41(Sql db, String q) { db.executeUpdate(q) }
 }
 "#,
     ),
@@ -172,7 +173,7 @@ class G {
         r#"using System.Data.SqlClient;
 class Ado {
   void gi_read_50(SqlConnection c, string q) { var cmd = c.CreateCommand(); cmd.CommandText = q; cmd.ExecuteReader(); }
-  void gi_read_51(SqlConnection c, string q) { var cmd = c.CreateCommand(); cmd.CommandText = q; cmd.ExecuteScalar(); }
+  void g_none_54(SqlConnection c, string q) { var cmd = c.CreateCommand(); cmd.CommandText = q; cmd.ExecuteScalar(); }
   void g_none_50(SqlConnection c, string q) { var cmd = c.CreateCommand(); cmd.CommandText = q; cmd.ExecuteNonQuery(); }
   void gi_read_52(SqlConnection c, string q) { var a = new SqlDataAdapter(q, c); }
   void g_none_51(SqlConnection c, string q) { var k = new SqlCommand(q, c); }
@@ -187,6 +188,7 @@ class Dap {
   void gi_read_53(IDbConnection db, string sql) { db.Query<int>(sql); }
   void gi_read_54(IDbConnection db, string sql) { db.QuerySingleOrDefault<int>(sql); }
   void g_none_52(IDbConnection db, string sql) { db.Execute(sql); }
+  void g_none_55(IDbConnection db, string sql) { db.ExecuteScalar<int>(sql); }
   void conflict_dotnet(IDbConnection db) { db.Query<int>("DELETE FROM t"); }
 }
 "#,
@@ -406,7 +408,7 @@ fn text_wins_and_the_conflict_is_recorded() {
     // (caller, the text's group, the name's group the text overrode)
     for (caller, group, api) in [
         ("conflict_jvm", "write", "read"),
-        ("g_read_1", "read", "write"),
+        ("g_schema_1", "schema", "write"),
         ("conflict_dotnet", "write", "read"),
         ("conflict_go", "write", "read"),
         ("conflict_php", "schema", "read"),
