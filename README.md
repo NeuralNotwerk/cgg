@@ -543,7 +543,7 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 | Go | package imports | params, `var T`, `New*()` | Interface methods, func literals | `.go` |
 | Java | import, import static | params, `Type var`, `new Foo()` | Local variable types; Lombok and record members as synthetic call targets, named by the `lombok.config` chain's accessor, `noIsPrefix` and builder-class defaults; `@Delegate` fields expanded into the delegate type's public methods | `.java`, JSP `.jsp` `.jspf` `.jspx` `.tag` `.tagx` |
 | Apex | none (classes are global) | params, `Type var`, `new Foo()` | Local variable types | `.cls` (not LaTeX), `.trigger` |
-| SQL (procedural) | none (schemas are global) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER`; `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) | `.sql` `.db2` `.sqlsp` |
+| SQL (procedural) | none (schemas are global) | — | Db2 SQL PL, PL/pgSQL, T-SQL, MySQL `CREATE PROCEDURE`/`FUNCTION`/`TRIGGER`; `CALL`, `EXEC`, `PERFORM`, function calls; `dynamic-sql` attribute (`:parameter` when built from a parameter); top-level script calls under `--module-scope-calls`; reached from C/C++ `EXEC SQL CALL` (`embedded-sql` FFI edge) and from a labelled SQL call in any host language that names the procedure or function (`host-sql` FFI edge, names compared ignoring case; see [SQL labelling](#sql-labelling)) | `.sql` `.db2` `.sqlsp` |
 | Kotlin | import, as alias | params, `val x: T`, `Foo()` | Class-as-constructor | `.kt` `.kts` |
 | Lean 4 | import, open | — | def/theorem/abbrev/instance, structures/inductives, tactic lemma refs; macro/typeclass edges need the kernel | `.lean` |
 | C | `#include` transitive (depth 8) | — | Macros as callables; embedded SQL (`EXEC SQL CALL p` → the SQL procedure, `PREPARE` → `dynamic-sql`) | `.c` `.h` `.sqc` `.pgc` |
@@ -1944,7 +1944,10 @@ SQLite and Oracle builtins (`pg_advisory_xact_lock`, `JSON_EXTRACT`,
 
 Covered in 0.20.0, per language (the tables are
 `cgg_core::stdlib::SQL_TEXT_APIS` and the `cgg_core::stdlib::sql_text`
-submodules):
+submodules). Each row is checked by fixtures in
+`crates/cgg/tests/sql_text*.rs`; a library listed here was not
+necessarily seen in a corpus repo. Precision was sampled per language on
+the corpus (the 0.20.0 CHANGELOG entry); recall was not measured:
 
 | Language | Libraries |
 | --- | --- |
@@ -2715,7 +2718,11 @@ know](#adding-a-framework-cgg-does-not-know).
   that import it (`imported-receiver`), through operators that keep its
   type (`operator-result-receiver`) and through `with` targets and library
   factories, checked by `crates/cgg/tests/externals_imported.rs` and
-  `externals_receivers.rs`, likewise not re-measured per language); Apex is
+  `externals_receivers.rs`, likewise not re-measured per language; 0.20.0's
+  `sql` kind, which turns a bucket site at a labelled SQL call into a `sql`
+  site and adds `EXEC SQL` and unclaimed SQL-text sites, is checked by
+  `crates/cgg/tests/externals.rs` and the `sql_text*.rs` fixtures, and was
+  not re-measured per language either); Apex is
   not attributed at all (it has no import mechanism). A program or library
   name built at run time is `<dynamic>`, and
   dependency manifests are never read for attribution (Rust `Cargo.toml`

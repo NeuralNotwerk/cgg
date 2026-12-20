@@ -248,7 +248,11 @@ Python/JS/TS repos, each run twice per binary in alternating order:
 120: 1,501.7 s → 2,262.5 s (+50.7%, median per repo +36.6%); +53% in the
 90 repos where the pass ran, none in the 30 where it did not.
 
-Release comparison against v0.19.5: filled in at release.
+Release comparison against v0.19.5 (`scripts/release.sh`, all 500 corpus
+repos, paired, `--jobs 1`): 676.8 s → 684.9 s (+1.2%), median per repo
++0.1%. One repo exceeded the runway in that run, app-ocamlorg-dream
+(9.4 s → 12.5 s), and re-timed in three alternating pairs it was noise
+(0.19.5 16.9–18.1 s, 0.20.0 16.9–17.1 s on a busier machine).
 
 ### Corpus
 
@@ -276,7 +280,15 @@ the repos above, plus sql-db2samples and sql-tsqlt):
   finding is in the report; forced on the 30 runs whose first pass did
   not call for it, the pass added nothing.
 
-Release comparison against v0.19.5: filled in at release.
+Release comparison against v0.19.5 (all 500 corpus repos): the default
+graph changed in the same 10 repos and by the same 126 `host-sql` edges
+as above, and nowhere else; callables, unresolved sites and entries are
+unchanged in every repo. Dead-code findings changed in 13 repos, all
+fewer: 7 of the 10 with new `host-sql` edges (−1 to −33, sql-db2samples
+the most), and 6 (app-alarik-vapor, app-apisix-openresty,
+app-tigerbeetle-zig, app-trailblaze-koog, erlang-otp, hcl-terraform-aws;
+−1 to −7) where the findings were in Bash files now named as tests
+(`*_tests.sh`, `test_*.sh`), which are withheld without `--include-tests`.
 
 ### Compatibility
 
