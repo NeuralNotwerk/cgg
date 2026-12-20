@@ -290,7 +290,10 @@ pub fn render_text(report: &ExternalsReport, out: &mut dyn Write) -> io::Result<
 
 /// A `sql` library's sites by statement group:
 /// `groups   read ×12 · write ×3 (1 inferred) · none ×2`.
-fn sql_groups(sites: &[cgg_core::externals::ExternalSite], out: &mut dyn Write) -> io::Result<()> {
+fn sql_groups(
+    sites: &[cgg_core::externals::ExternalSite],
+    out: &mut dyn Write,
+) -> io::Result<()> {
     use cgg_core::stdlib::SqlGroup;
     let mut parts = Vec::new();
     for g in SqlGroup::ALL {

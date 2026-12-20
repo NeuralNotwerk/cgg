@@ -1097,7 +1097,8 @@ fn statement_groups(toks: &[Tok]) -> Vec<cgg_core::stdlib::SqlGroup> {
         }
         let start = i;
         let schema = toks[i].kind == Kind::Word
-            && sql_verb_group(&toks[i].text.to_ascii_uppercase()) == Some(SqlGroup::Schema);
+            && sql_verb_group(&toks[i].text.to_ascii_uppercase())
+                == Some(SqlGroup::Schema);
         let mut block = 0u32;
         let mut dollar: Option<&str> = None;
         while i < toks.len() {
@@ -1236,14 +1237,23 @@ mod tests {
         assert_eq!(g("SELECT * FROM t"), vec![Read]);
         assert_eq!(g("insert into t values (?)"), vec![Write]);
         assert_eq!(g("UPDATE t SET a = 1; DELETE FROM u"), vec![Write]);
-        assert_eq!(g("CREATE TABLE t (a int); INSERT INTO t VALUES (1)"), vec![Write, Schema]);
+        assert_eq!(
+            g("CREATE TABLE t (a int); INSERT INTO t VALUES (1)"),
+            vec![Write, Schema]
+        );
         assert_eq!(g("WITH x AS (SELECT 1) SELECT * FROM x"), vec![Read]);
-        assert_eq!(g("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x"), vec![Write]);
+        assert_eq!(
+            g("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x"),
+            vec![Write]
+        );
         assert_eq!(
             g("WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d"),
             vec![Read, Write]
         );
-        assert_eq!(g("WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT n FROM r) SELECT n FROM r"), vec![Read]);
+        assert_eq!(
+            g("WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT n FROM r) SELECT n FROM r"),
+            vec![Read]
+        );
         assert_eq!(g("COPY t FROM STDIN"), vec![Write]);
         assert_eq!(g("COPY (SELECT a FROM t) TO STDOUT"), vec![Read]);
         assert!(g("COPY INTO t FROM @stage").is_empty());
@@ -1263,7 +1273,9 @@ mod tests {
         assert_eq!(g("LOAD DATA INFILE 'f' INTO TABLE t"), vec![Write]);
         assert_eq!(g("(SELECT 1) UNION (SELECT 2)"), vec![Read]);
         assert_eq!(
-            g("CREATE FUNCTION f() RETURNS int AS $$ BEGIN UPDATE t SET a = 1; RETURN 1; END $$ LANGUAGE plpgsql"),
+            g(
+                "CREATE FUNCTION f() RETURNS int AS $$ BEGIN UPDATE t SET a = 1; RETURN 1; END $$ LANGUAGE plpgsql"
+            ),
             vec![Schema]
         );
         assert_eq!(

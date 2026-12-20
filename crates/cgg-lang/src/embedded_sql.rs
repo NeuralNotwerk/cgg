@@ -174,8 +174,8 @@ fn call_target(sql: &str) -> Option<(Option<String>, String)> {
 fn groups_of(verb: &str, sql: &str) -> Vec<cgg_core::stdlib::SqlGroup> {
     match verb {
         "FETCH" => vec![cgg_core::stdlib::SqlGroup::Read],
-        "OPEN" | "CLOSE" | "CONNECT" | "DISCONNECT" | "PREPARE" | "EXECUTE" | "DESCRIBE"
-        | "ALLOCATE" | "DEALLOCATE" | "FREE" | "SET" => Vec::new(),
+        "OPEN" | "CLOSE" | "CONNECT" | "DISCONNECT" | "PREPARE" | "EXECUTE"
+        | "DESCRIBE" | "ALLOCATE" | "DEALLOCATE" | "FREE" | "SET" => Vec::new(),
         _ => crate::plugins::sql::read_text(sql).groups,
     }
 }
@@ -220,7 +220,11 @@ pub fn annotate(src: &[u8], facts: &mut FileFacts) {
                 detail,
             });
             let mut attrs = vec![format!("{}{LIBRARY}", crate::sql_text::ATTR_PREFIX)];
-            attrs.extend(groups.iter().map(|g| crate::sql_text::group_attr(*g, false)));
+            attrs.extend(
+                groups
+                    .iter()
+                    .map(|g| crate::sql_text::group_attr(*g, false)),
+            );
             crate::sql_text::mark(facts, s.start, attrs);
         }
         if let Some((schema, name)) = call_target(&s.sql) {

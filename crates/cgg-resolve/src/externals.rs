@@ -2991,88 +2991,58 @@ pub fn inventory(
         // Set around recording a `sql` site whose statement groups the
         // spec does not select (`--externals=sql:write`): withheld.
         let sql_withheld = std::cell::Cell::new(false);
-        let mut record =
-            |a: Attributed,
-             caller: Option<CallableId>,
-             line: u32,
-             byte: u32,
-             libs: &mut BTreeMap<(ExternalKind, String, String), LibAcc>,
-             unattributed: &mut BTreeMap<(String, String), UnattributedGroup>,
-             cov: &mut LanguageCoverage| {
-                accounted += 1;
-                totals.sites += 1;
-                *totals.by_kind.entry(a.kind.slug().into()).or_default() += 1;
-                cov.sites += 1;
-                if a.kind == ExternalKind::Unattributed {
-                    cov.unattributed += 1;
-                } else {
-                    cov.attributed += 1;
-                }
-                if !spec.shows(a.kind) || a.kind == ExternalKind::Sql && sql_withheld.get() {
-                    *totals.withheld.entry(a.kind.slug().into()).or_default() += 1;
-                    return;
-                }
-                *totals
-                    .by_confidence
-                    .entry(conf_slug(a.confidence).into())
-                    .or_default() += 1;
-                let site = ExternalSite {
-                    caller,
-                    caller_qualified_name: caller_qn(caller),
-                    path: path.clone(),
-                    line,
-                    symbol: a.symbol.clone(),
-                    evidence: a.evidence,
-                    confidence: a.confidence,
-                    sql: None,
-                };
-                if a.kind == ExternalKind::Unattributed {
-                    let g = unattributed
-                        .entry((a.language.clone(), a.symbol.clone()))
-                        .or_insert_with(|| UnattributedGroup {
-                            language: a.language.clone(),
-                            name: a.symbol.clone(),
-                            ..Default::default()
-                        });
-                    g.sites += 1;
-                    if g.sample.len() < 5 {
-                        g.sample.push(site);
-                    }
-                    leaves.push(LeafSite {
-                        kind: a.kind,
-                        library: a.language.clone(),
-                        symbol: a.symbol,
-                        caller,
-                        file: rec.file,
-                        line,
-                        byte,
-                        confidence: a.confidence,
+        let mut record = |a: Attributed,
+                          caller: Option<CallableId>,
+                          line: u32,
+                          byte: u32,
+                          libs: &mut BTreeMap<(ExternalKind, String, String), LibAcc>,
+                          unattributed: &mut BTreeMap<
+            (String, String),
+            UnattributedGroup,
+        >,
+                          cov: &mut LanguageCoverage| {
+            accounted += 1;
+            totals.sites += 1;
+            *totals.by_kind.entry(a.kind.slug().into()).or_default() += 1;
+            cov.sites += 1;
+            if a.kind == ExternalKind::Unattributed {
+                cov.unattributed += 1;
+            } else {
+                cov.attributed += 1;
+            }
+            if !spec.shows(a.kind) || a.kind == ExternalKind::Sql && sql_withheld.get() {
+                *totals.withheld.entry(a.kind.slug().into()).or_default() += 1;
+                return;
+            }
+            *totals
+                .by_confidence
+                .entry(conf_slug(a.confidence).into())
+                .or_default() += 1;
+            let site = ExternalSite {
+                caller,
+                caller_qualified_name: caller_qn(caller),
+                path: path.clone(),
+                line,
+                symbol: a.symbol.clone(),
+                evidence: a.evidence,
+                confidence: a.confidence,
+                sql: None,
+            };
+            if a.kind == ExternalKind::Unattributed {
+                let g = unattributed
+                    .entry((a.language.clone(), a.symbol.clone()))
+                    .or_insert_with(|| UnattributedGroup {
+                        language: a.language.clone(),
+                        name: a.symbol.clone(),
+                        ..Default::default()
                     });
-                    return;
+                g.sites += 1;
+                if g.sample.len() < 5 {
+                    g.sample.push(site);
                 }
-                let acc = libs
-                    .entry((a.kind, a.language.clone(), a.library.clone()))
-                    .or_default();
-                acc.outside_tests |= !file_test
-                    && caller
-                        .and_then(|id| graph.callables.get(&id))
-                        .is_none_or(|c| c.test_role.is_none());
-                if !a.module.is_empty() {
-                    acc.modules.insert(a.module.clone());
-                }
-                *acc.symbols.entry(a.symbol.clone()).or_default() += 1;
-                let ck = (
-                    site.caller_qualified_name.clone(),
-                    path.clone(),
-                    caller
-                        .and_then(|id| graph.callables.get(&id))
-                        .map_or(0, |c| c.start_line),
-                );
-                acc.callers.entry(ck).or_insert((caller, 0)).1 += 1;
-                acc.sites.push(site);
                 leaves.push(LeafSite {
                     kind: a.kind,
-                    library: a.library,
+                    library: a.language.clone(),
                     symbol: a.symbol,
                     caller,
                     file: rec.file,
@@ -3080,7 +3050,39 @@ pub fn inventory(
                     byte,
                     confidence: a.confidence,
                 });
-            };
+                return;
+            }
+            let acc = libs
+                .entry((a.kind, a.language.clone(), a.library.clone()))
+                .or_default();
+            acc.outside_tests |= !file_test
+                && caller
+                    .and_then(|id| graph.callables.get(&id))
+                    .is_none_or(|c| c.test_role.is_none());
+            if !a.module.is_empty() {
+                acc.modules.insert(a.module.clone());
+            }
+            *acc.symbols.entry(a.symbol.clone()).or_default() += 1;
+            let ck = (
+                site.caller_qualified_name.clone(),
+                path.clone(),
+                caller
+                    .and_then(|id| graph.callables.get(&id))
+                    .map_or(0, |c| c.start_line),
+            );
+            acc.callers.entry(ck).or_insert((caller, 0)).1 += 1;
+            acc.sites.push(site);
+            leaves.push(LeafSite {
+                kind: a.kind,
+                library: a.library,
+                symbol: a.symbol,
+                caller,
+                file: rec.file,
+                line,
+                byte,
+                confidence: a.confidence,
+            });
+        };
         // Receivers to follow back: only a file that records bindings or
         // had a receiver rewritten has any.
         let recv = (receivers::follows(&lang)
@@ -3324,7 +3326,9 @@ pub fn inventory(
             for attr in &c.attributes {
                 // cgg's own labels (`sql-call:<library>`, `dynamic-sql`, `sql-read`) are
                 // no library's decorator.
-                if stdlib::is_language_marker(&lang, attr) || cgg_lang::sql_text::is_label(attr) {
+                if stdlib::is_language_marker(&lang, attr)
+                    || cgg_lang::sql_text::is_label(attr)
+                {
                     continue;
                 }
                 let body = attr

@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::Confidence;
-use crate::stdlib::SqlGroup;
 use crate::ids::CallableId;
+use crate::stdlib::SqlGroup;
 
 /// Schema identifier of the JSON report.
 pub const EXTERNALS_SCHEMA: &str = "cgg.externals.v1";
@@ -231,7 +231,8 @@ impl ExternalsSpec {
     /// Whether a `sql` site of these statement groups is shown.
     pub fn shows_sql(&self, groups: &[SqlGroup]) -> bool {
         self.shows(ExternalKind::Sql)
-            && (self.sql_groups.is_empty() || groups.iter().any(|g| self.sql_groups.contains(g)))
+            && (self.sql_groups.is_empty()
+                || groups.iter().any(|g| self.sql_groups.contains(g)))
     }
 
     /// The selected kinds, in canonical order.
