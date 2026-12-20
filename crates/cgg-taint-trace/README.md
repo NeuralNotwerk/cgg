@@ -151,6 +151,46 @@ A rules file can define its own in place of a source string:
 method; a definition needs a base and a member or call, and may not reuse
 a built-in name. Findings name it `receiver:NAME`.
 
+### SQL sinks
+
+`--sink sql` is the SQL text of every call cgg labels as sending SQL (its
+`sql-call:<library>` label): the rows of cgg's own table of database APIs
+(`cgg_core::stdlib::SQL_TEXT_APIS`), read exactly as cgg reads them, in a
+file that imports the library (an `execute` in a file importing no SQL
+library is not a sink). Only the argument the API takes its text from is a
+sink: `cur.execute(sql, params)` checks `sql`, `pool.query({ text, values })`
+checks `text`, `knex.raw(sql, bindings)` checks `sql`, a procedure call
+checks the procedure's name. Bound parameters are never a sink, and a
+tagged template whose holes the library binds (`` prisma.$queryRaw`…${x}` ``,
+`` sql`…${x}` ``) has no text argument at all, while
+`$queryRawUnsafe(text)` does. A variable holding a statement object the
+SQL library built (`stmt = select(T).where(T.id == x)`, `stmt = sa.delete(t)`,
+and calls chained on such a variable) is not text either, so
+`session.execute(stmt)` is no sink.
+
+```bash
+cgg-taint-trace graph.json --source 'request\.args\.get$' --sink sql
+cgg-taint-trace graph.json --source 'request\.args\.get$' --sink sql:write,schema
+```
+
+Each call has cgg's statement groups (`read`, `write`, `schema`, `proc`,
+`transaction`), read off the text's literal part, or, when the text is
+built at run time, from the API function's name where its documentation
+fixes it (`executemany` writes, `$queryRawUnsafe` reads), marked inferred.
+`sql:<group>,…` keeps the calls holding one of the groups listed (an
+inferred group counts); a call with no group (text computed with nothing
+to read, `PRAGMA`, `SET`, a fragment) is a sink only under `sql` or
+`sql:none`. `sql` alone takes every call. `sql` and `sql:…` are sinks only
+(a source, sanitizer or model selector reading `sql` is a regex as
+before, and a model selector may not name the SQL sink set); they take no
+`@port` or `?` filter. A rules file names them the same way
+(`"sinks": ["sql:write,schema"]`).
+
+A finding at such a sink carries `sql`: `library` (as cgg's label names
+it), `callee`, `groups` and `groups_inferred` (omitted when false), and its
+`sink` step says which call it reached. Other findings carry no `sql`.
+Before 0.20.1 `--sink sql` was the regex `sql` over call names.
+
 `--rules FILE` adds a JSON rules file (`{"rules": [...], "transforms":
 [...], "tito": [...], "models": [...]}`) of named rules, each with its own
 sources, sinks and sanitizers. A rule may carry a `provenance` string, which

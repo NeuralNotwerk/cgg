@@ -40,8 +40,8 @@ use cgg_core::graph::Graph;
 
 pub use analysis::{
     TaintCertainOutcome, TaintCertainPass, TaintFinding, TaintModel, TaintReport,
-    TaintSanitizedFlow, TaintSite, TaintStats, TaintStep, TaintStepSite, TaintTruncation,
-    render_text,
+    TaintSanitizedFlow, TaintSite, TaintSqlSink, TaintStats, TaintStep, TaintStepSite,
+    TaintTruncation, render_text,
 };
 
 /// The `schema` of the report [`TaintReport`] serializes to.
@@ -112,7 +112,9 @@ pub struct TraceOptions {
     /// Source selectors (`pattern[@port]`, `global:`/`literal:`/`public:`
     /// prefixes, `receiver:NAME`).
     pub sources: Vec<String>,
-    /// Sink selectors (`pattern[@#N|@name|@*]`).
+    /// Sink selectors (`pattern[@#N|@name|@*]`), or `sql` /
+    /// `sql:<group>,…` for the SQL text of the calls cgg labels as sending
+    /// SQL.
     pub sinks: Vec<String>,
     /// Sanitizer selectors; need a rule to apply to.
     pub sanitizers: Vec<String>,
