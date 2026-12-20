@@ -28,6 +28,20 @@ impl LanguagePlugin for SwiftPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "swift");
+        // A `#if` inside a type body breaks the grammar's reading of the
+        // type (the initializers it guards came out at file scope, bare
+        // `init`): re-read a copy with the directives blanked, offsets
+        // unchanged (`conditionals`).
+        let reparsed = super::conditionals::reparse_without_conditionals(
+            tree,
+            source,
+            &tree_sitter_swift::LANGUAGE.into(),
+            super::conditionals::SWIFT,
+        );
+        let (tree, source) = match &reparsed {
+            Some((t, s)) => (t, s.as_slice()),
+            None => (tree, source),
+        };
         let mut w = SwiftWalker {
             ctx: *ctx,
             source,
@@ -704,6 +718,45 @@ mod tests {
             &tree,
             src.as_bytes(),
         )
+    }
+
+    /// REGRESSION: a `#if` inside a type body made the grammar close the
+    /// body at the directive, so the initializers it guarded came out at
+    /// file scope as a bare `init` with no type.
+    #[test]
+    fn initializers_under_a_conditional_keep_their_type() {
+        let src = "struct Box {}\n\
+                   extension Box where T == Int {\n\
+                   \x20   #if canImport(CoreGraphics)\n\
+                   \x20       public init(a: Int) { x = 1 }\n\
+                   \x20       public init(b: Int) { x = 2 }\n\
+                   \x20   #else\n\
+                   \x20       public init(b: Int) { x = 3 }\n\
+                   \x20   #endif\n\
+                   }\n\
+                   struct Model {\n\
+                   \x20   public init() {}\n\
+                   \x20   #if compiler(>=6.3) && !os(tvOS)\n\
+                   \x20       public var size: Int { 1 }\n\
+                   \x20   #endif\n\
+                   }\n";
+        let f = extract(src);
+        let inits: Vec<(&str, u32)> = f
+            .definitions
+            .iter()
+            .filter(|d| d.simple_name == "init")
+            .map(|d| (d.qualified_name.as_str(), d.start_line))
+            .collect();
+        assert_eq!(
+            inits,
+            [
+                ("Box.init", 4),
+                ("Box.init", 5),
+                ("Box.init", 7),
+                ("Model.init", 11)
+            ],
+            "{inits:?}"
+        );
     }
 
     #[test]
