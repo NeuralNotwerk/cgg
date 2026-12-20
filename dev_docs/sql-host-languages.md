@@ -86,6 +86,38 @@ that reach a stored procedure directly.
 - **Groovy** adds `groovy.sql.Sql`: `execute/rows/eachRow/firstRow/executeUpdate`
   and **`call("{call p(?)}")`**, with GString SQL.
 
+**Status (0.20.0, JVM wave):** implemented for Java, Kotlin, Scala and
+Groovy (`cgg_core::stdlib::sql_text::jvm`, reader
+`cgg_lang::sql_text::jvm`). Every row applies to all four languages.
+Rows: JDBC, Spring JDBC (+ `JdbcClient`, R2DBC `DatabaseClient`,
+`SimpleJdbcCall`), Spring Data JPA (`@Query` only with
+`nativeQuery = true`, `@Procedure`), Spring Data JDBC/R2DBC `@Query`,
+JPA/Hibernate (`createNativeQuery`, `createSQLQuery`,
+`createStoredProcedureQuery`, `@NamedNativeQuery`,
+`@NamedStoredProcedureQuery`, `@SQLInsert/@SQLUpdate/@SQLDelete`),
+MyBatis annotations, JDBI (calls and `@SqlQuery`/`@SqlUpdate`/…), jOOQ
+(plain-SQL calls, `DSL.sql/field/condition/table` fragments), Android
+`SQLiteDatabase`, Room `@Query`, raw R2DBC, the Vert.x SQL client, Spark
+`sql`, Exposed `exec`, doobie/Slick/ScalikeJDBC/Skunk/Anorm/Quill
+interpolators (holes bound; Slick `#$x` splices, so dynamic), Anorm and
+ScalikeJDBC `SQL("…")`, and `groovy.sql.Sql` (a GString literal's holes
+are bound parameters, not dynamic). An annotation labels the declaration
+it sits on. Names that other objects share (`query`, `update`,
+`execute`, jOOQ `fetch`) take computed text only through a receiver
+named like a `JdbcTemplate` or `Statement`; otherwise only literal SQL.
+A member constant (`Sql.FIND_ALL`) is fixed text, not dynamic. A member row called through a class name
+(GORM `Book.executeQuery("…")`, HQL) is not labelled, and an argument
+declared with a type that holds no text (`PreparedStatementCreator psc`)
+is not SQL text; `groovy.sql`'s `(Map, String)` overloads read the
+second argument. A fragment (jOOQ `DSL.table/field/condition/sql`, and every
+language's fragment rows) counts only with whitespace, an operator, a
+hole or a SQL keyword in it: `DSL.table("locks")` is a name, not SQL. Java
+parameters are read from the enclosing method or lambda (Java has no
+locals table). Not read: Groovy command calls (`sql.execute q`),
+MyBatis-Plus wrapper fragments, doobie `Query[A,B]("…")`/`Update`
+constructors, Hibernate `@Formula`/`@Where`, and SQLDelight/MyBatis XML
+query files (out of scope). Apex stays in `SQL_NA` (SOQL is not SQL).
+
 ### C# / F#
 
 | Library | Entry points | SQL text |

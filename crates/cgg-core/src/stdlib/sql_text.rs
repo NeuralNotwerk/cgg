@@ -35,7 +35,7 @@ pub enum SqlShape {
     /// A construction (`new SqlCommand("…", c)`, `QSqlQuery("…")`).
     Construct,
     /// An annotation or decorator (`@Query("…")`): the annotated
-    /// declaration is the host. Reader: pending (JVM wave).
+    /// declaration is the host (`cgg_lang::sql_text::jvm`).
     Annotation,
     /// An assignment to a member of this name (`cmd.CommandText = "…"`).
     Property,
@@ -46,7 +46,9 @@ pub enum SqlShape {
 pub enum SqlText {
     /// A statement: the argument passed under one of `keywords`, else the
     /// positional argument `index`; when that argument is an object
-    /// literal, its value under one of `fields` (`{ text: "…" }`).
+    /// literal, its value under one of `fields` (`{ text: "…" }`). For an
+    /// `Annotation`, `fields` instead names boolean elements that must be
+    /// written `true` (`nativeQuery`).
     Arg {
         index: u8,
         keywords: &'static [&'static str],
@@ -183,8 +185,17 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 
 use SqlShape::{Any, Member};
 
+mod jvm;
 mod native;
 mod scripting;
+
+/// Every table of rows: the core's, then one per later wave.
+const TABLES: &[&[SqlTextApi]] = &[
+    SQL_TEXT_APIS,
+    jvm::APIS,
+    native::NATIVE_APIS,
+    scripting::SCRIPTING_APIS,
+];
 
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
@@ -234,7 +245,9 @@ const KNEX_FRAGMENTS: &[SqlCall] = &[
     fragment("fromRaw", Member),
 ];
 
-/// Every SQL-carrying API cgg reads, per language and library.
+/// Every SQL-carrying API cgg reads, per language and library; later
+/// waves' rows are in the submodules (`TABLES`), read through
+/// [`sql_text_apis`].
 pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
     // ---- Python ----
     SqlTextApi {
@@ -694,6 +707,48 @@ pub const SQL_STATEMENT_KEYWORDS: &[&str] = &[
     "INSTALL",
 ];
 
+/// Words that make a fragment SQL when it has no space, operator or hole
+/// (`DSL.condition("TRUE")`); any `SQL_STATEMENT_KEYWORDS` word counts too.
+/// A bare name (`DSL.table("users")`, `Arel.sql("id")`) is not SQL text.
+pub const SQL_FRAGMENT_KEYWORDS: &[&str] = &[
+    "WHERE",
+    "AND",
+    "OR",
+    "NOT",
+    "NULL",
+    "TRUE",
+    "FALSE",
+    "FROM",
+    "JOIN",
+    "ON",
+    "AS",
+    "IN",
+    "IS",
+    "LIKE",
+    "ILIKE",
+    "BETWEEN",
+    "ORDER",
+    "GROUP",
+    "BY",
+    "LIMIT",
+    "OFFSET",
+    "HAVING",
+    "DISTINCT",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "ASC",
+    "DESC",
+    "EXISTS",
+    "UNION",
+    "DEFAULT",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_DATE",
+    "NOW",
+];
+
 /// Statement keywords that also open English prose.
 pub const SQL_PROSE_KEYWORDS: &[&str] = &[
     "SET", "SHOW", "USE", "DO", "START", "BEGIN", "VALUES", "DESCRIBE", "LOCK",
@@ -741,15 +796,12 @@ pub const SQL_NA: &[(&str, &str)] = &[
 /// Languages the survey (`dev_docs/sql-host-languages.md`) gives SQL
 /// clients that have no rows yet: later waves add their rows and remove
 /// them here.
-pub const SQL_PENDING: &[&str] = &[
-    "java", "kotlin", "scala", "groovy", "csharp", "fsharp", "go", "php",
-];
+pub const SQL_PENDING: &[&str] = &["csharp", "fsharp", "go", "php"];
 
 /// The rows for one language.
 pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi> + '_ {
-    SQL_TEXT_APIS
+    TABLES
         .iter()
-        .chain(native::NATIVE_APIS)
-        .chain(scripting::SCRIPTING_APIS)
+        .flat_map(|t| t.iter())
         .filter(move |a| a.languages.contains(&language))
 }

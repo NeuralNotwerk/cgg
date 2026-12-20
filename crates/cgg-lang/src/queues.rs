@@ -199,7 +199,7 @@ fn node_text<'s>(n: Node, src: &'s [u8]) -> &'s str {
     std::str::from_utf8(&src[n.byte_range()]).unwrap_or("")
 }
 
-fn is_annotation(n: Node) -> bool {
+pub(crate) fn is_annotation(n: Node) -> bool {
     match n.kind() {
         "annotation" | "marker_annotation" | "decorator" => true,
         // C#'s; Python's `attribute` is a member access.
@@ -248,7 +248,7 @@ fn clean_name(t: &str) -> Option<&str> {
 }
 
 /// An annotation's or decorator's name, last segment.
-fn annotation_name<'s>(node: Node, src: &'s [u8]) -> Option<&'s str> {
+pub(crate) fn annotation_name<'s>(node: Node, src: &'s [u8]) -> Option<&'s str> {
     if let Some(n) = node.child_by_field_name("name") {
         return clean_name(node_text(n, src));
     }
