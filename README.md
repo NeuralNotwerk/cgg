@@ -185,7 +185,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--lang` | (all) | Comma-separated language filter |
 | `--include-external` | off | Surface third-party calls as deduplicated leaf "exit nodes" (edges tagged `ext`) |
 | `--include-stdlib` | off | Surface standard-library calls as deduplicated leaf "exit nodes" (edges tagged `std`) |
-| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `sql`, `unattributed`; bare `--externals` shows `third-party,system,native,process,sql` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a handle from a library the tree loads, a literal program or library name); a computed program or library is named `<dynamic>`; manifests are not read. See [External dependencies](#external-dependencies---externals) |
+| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `sql`, `unattributed`; bare `--externals` shows `third-party,system,native,process,sql` and counts the rest as withheld. `sql:<group>` (`read`, `write`, `schema`, `proc`, `transaction`; `sql:write,sql:schema`) shows only the `sql` sites of those statement groups. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a handle from a library the tree loads, a literal program or library name); a computed program or library is named `<dynamic>`; manifests are not read. See [External dependencies](#external-dependencies---externals) |
 | `--externals-format` | text | `text` (ranked, agent-readable) or `json` (`cgg.externals.v1`). Sets the sidecar extension: `.externals.txt` / `.externals.json` |
 | `--externals-report` | sidecar | Force the externals report to a specific file. Without `-o`, `text` goes to stderr and `json` needs this flag or `--no-graph` |
 | `--dynamic-dispatch` | off | Emit interface/trait declaration → implementation fan-out edges, and base-member → override edges for class inheritance (tagged `dyn`, low confidence). `--dead-code` turns it on |
@@ -1347,6 +1347,14 @@ flowchart LR
 | **dot** | Graphviz rendering for large graphs |
 | **graphml** | Import into yEd, Gephi, or other graph analysis tools |
 
+A mermaid label that several nodes would share (every Go `main`, a method
+name in sibling packages, overloads) is followed by ` @ ` and the shortest
+path tail that tells them apart, plus `:line` within one file and `#k`
+when even the line is shared: `main @ gen/main.go`. Unique names are
+unchanged. The caveats mermaid writes as `%%` comments (synthesized entry
+nodes, a rollup, unreferenced findings) are the `notices` array of a
+`-t json` document, absent when there are none.
+
 ### Edge labels
 
 A mermaid arrow's label carries, in order and only when present: `?`
@@ -1452,7 +1460,8 @@ cgg ./src --rollup-by module
 cgg ./src --rollup-by file --rollup 20k
 ```
 
-Measured on `cgg ./crates` (0.17.0; not re-measured for 0.17.1):
+Measured on `cgg ./crates` (0.17.0, with the token estimate of that
+release; not re-measured since):
 
 | `--rollup-by` | Nodes | Edges | Est. tokens |
 | ------------- | ----- | ----- | ----------- |
@@ -1466,9 +1475,12 @@ Measured on `cgg ./crates` (0.17.0; not re-measured for 0.17.1):
 
 A budget escalates through those rungs in that order and stops at the
 first that fits. `package` is the nearest ancestor directory holding a
-build manifest (`Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`
-and friends) — the only level that reads the filesystem, falling back to
-`dir:1` where it finds none.
+build manifest (`Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`,
+`Package.swift` and 28 more, `PACKAGE_MANIFESTS` in
+`crates/cgg/src/package_manifest.rs`) — the only level that reads the
+filesystem, falling back to `dir:1` where it finds none, which the run
+reports. The root package is named after the name its manifest declares,
+else `.`.
 
 **What a group node claims.** A group edge means *at least one* call
 exists between the two groups, and carries how many call sites it stands
@@ -1490,49 +1502,36 @@ than by path — they all share one sentinel path, so a path-based level
 would collapse every entry in the tree into a single node and destroy
 what an entry node exists to say. Folding on the framework keeps that,
 states the count (`⟨412 framework entries — INFERRED⟩`), and folds only
-the per-route multiplicity. A framework with a single entry passes
-through whole. This matters for the budget: Spring Batch folds 10,850
+the per-route multiplicity. A framework with a single entry is a group
+too, keeping its route as its name, and a test harness is tagged by the
+cases it runs. This matters for the budget: Spring Batch folds 10,850
 callables to two language groups, but its `spring-batch` rule alone mints
 470 entry nodes, and exempting them would put an unreachable floor under
 any budget.
 
 **The budget is an estimate.** No tokenizer ships in the binary — cgg is
 offline, deterministic and single-binary, and a BPE vocabulary is none of
-those at the size it would add. The count is
-`max(words × 2.5, bytes ÷ 1.8)`.
+those at the size it would add. Since 0.20.1 the estimate
+(`crates/cgg/src/tokens.rs`) splits the text the way `o200k_base`'s
+pre-tokenizer does and charges each piece from a table fitted offline to
+what `o200k_base` charged for pieces of that shape over 516 cgg outputs
+(all four formats, four granularities), scaled 6% up. The budget is
+compared against the size of the format being written, so a JSON document
+may still fold further than the mermaid of the same graph, but no longer
+because the estimate misreads it. Estimate ÷ real `o200k_base` tokens,
+documents of 200 tokens or more:
 
-The divisor is measured rather than a rule of thumb. Mermaid is far
-denser than prose because of its `::`-dense qualified names; tokenizing
-cgg's **hashed** output — what `-t json`, `-t dot`, `-t graphml` and
-`--node-ids hash` produce — for three trees at four granularities gives
-**1.76–2.14 bytes per token** (mermaid, 0.13.3):
+| format | min | median | max | 0.20.0 min / median / max |
+| ------ | --- | ------ | --- | ------------------------- |
+| json | 1.06 | 1.09 | 1.15 | 1.55 / 1.63 / 1.96 |
+| mermaid | 0.97 | 1.08 | 1.20 | 1.00 / 1.30 / 2.05 |
+| dot | 1.00 | 1.11 | 1.19 | 1.08 / 1.30 / 1.72 |
 
-| target | bytes/token | | target | bytes/token |
-| ------ | ----------- | - | ------ | ----------- |
-| `cgg/crates` full | 2.12 | | `ripgrep` full | 2.14 |
-| `cgg/crates` type | 1.85 | | `ripgrep` type | 1.92 |
-| `cgg/crates` file | 1.86 | | `redis` full | 1.86 |
-| `cgg/crates` package | 2.10 | | `redis` file | 1.76 |
-
-Numbering the nodes, mermaid's default since 0.8.2, raises that ratio:
-the same four granularities on `cgg/crates` give **2.14–2.49** bytes per
-token, because a base36 hash tokenizes at roughly one token per two
-characters while `N7` is one token outright. The divisor is unchanged, so
-default mermaid output now carries *more* slack than the figure below
-describes — the estimate errs further in the safe direction, at the cost
-of occasionally folding one rung earlier than it needs to. Retuning it
-per-scheme is deferred: one divisor serves every renderer, and lowering
-it to suit numbering would push the hashed formats toward under-counting,
-which is the failure that matters.
-
-1.8 was set at the bottom of the hashed range on purpose: the estimate should be
-a **bound with slack**, not a midpoint. The range has since drifted under it at
-one point — `redis` at file level now measures 1.76, so a hashed rendering of
-that shape can come out ~2% over its budget. Erring high costs one extra rung of
-folding; erring low hands back an artifact over the budget, which is the failure
-the flag exists to prevent. The calibration is against one BPE family
-(`o200k_base`) and is a proxy, not the tokenizer any given model charges — treat
-the budget as a bound with slack, not an exact count.
+Erring high costs at most one rung of extra folding; erring low hands back
+an artifact over the budget, which is the failure the flag exists to
+prevent. The worst under-count seen is 3%. `o200k_base` is a proxy, not
+the tokenizer any given model charges — treat the budget as a bound with
+slack, not an exact count.
 
 A rollup is never silent: it is announced on stderr (**not** suppressed by
 `-q`), in a comment header inside the graph itself so it survives
@@ -1694,13 +1693,18 @@ never changes an in-tree edge
 | `system` | The OS interface: syscall instructions, POSIX/Win32 APIs, OS-binding modules (`libc`, `golang.org/x/sys`) |
 | `native` | FFI and dynamic loading: `DllImport`, `#[link]` blocks, `foreign import`, OCaml `external`, cgo, `dlopen`, `ctypes.CDLL`, `System.loadLibrary`, and calls through a loaded handle (`dlsym`, `GetProcAddress`, `lib.f()`), each hung off the declaring or calling function |
 | `process` | Programs the code runs: shell commands, `subprocess`, `exec.Command`, `Runtime.exec`, `Process.Start`, `system()`, backticks, `execute_process`, `fork`; named by the program run (`<dynamic>` when computed, `<fork>` for a bare fork) |
-| `sql` | Calls that send SQL to a database ([SQL labelling](#sql-labelling)): named by the database API's library and the statement's first verb (`<sql>::sqlite3::SELECT`, `<sql>::psycopg2::CALL`, `<sql>::pg::<dynamic>` for text built at run time with no literal head); each site carries `sql: {verbs, procedures, dynamic, parameter}`. The call's own library site becomes this one, so it is still counted once |
+| `sql` | Calls that send SQL to a database ([SQL labelling](#sql-labelling)): named by the database API's library and the statement's first verb (`<sql>::sqlite3::SELECT`, `<sql>::psycopg2::CALL`, `<sql>::pg::<dynamic>` for text built at run time with no literal head); each site carries `sql: {verbs, procedures, dynamic, parameter, groups}`, plus `groups_inferred` when the groups came from the API's name and `conflicting_api_group` when the text overrode it. The call's own library site becomes this one, so it is still counted once |
 | `unattributed` | Calls that leave the tree with no evidence naming the library |
 
 Bare `--externals` shows `third-party,system,native,process,sql`;
 `--externals=all` adds `stdlib` and `unattributed`. A kind not shown is
 counted as **withheld**, never dropped: every call site that leaves the
-tree is accounted for exactly once.
+tree is accounted for exactly once. `--externals=sql:write,sql:schema`
+shows only the `sql` sites of those [statement
+groups](#sql-labelling) (an inferred group counts) and counts the other
+`sql` sites as withheld; `sql` alone shows every group and the ungrouped
+sites. The text report adds a `groups` line per SQL library
+(`groups   read ×12 · write ×3 (1 inferred) · none ×2`).
 
 **Attribution is evidence, not guesswork.** Each call carries what it
 rests on and a confidence: the import it is written through
@@ -1905,6 +1909,29 @@ calls them. `EXEC SQL` statements of C/C++ embedded-SQL hosts are
 labelled `sql-call:embedded-sql`. Under `--externals` each labelled call
 is a `sql` site (see the kinds above).
 
+**Statement groups.** The function also carries the statement groups its
+SQL holds, read off the text (`cgg_core::stdlib::SqlGroup`,
+`SQL_VERB_GROUPS`): `sql-read` (`SELECT`, `VALUES`, `TABLE`, `SHOW`,
+`DESCRIBE`, `COPY … TO`), `sql-write` (`INSERT`, `UPDATE`, `DELETE`,
+`MERGE`, `REPLACE`, `UPSERT`, `TRUNCATE`, `COPY … FROM`, `LOAD DATA`),
+`sql-schema` (`CREATE`, `ALTER`, `DROP`, `COMMENT`, `GRANT`, `REVOKE`),
+`sql-proc` (`CALL`, `EXEC p`, `EXECUTE p`) and `sql-transaction`
+(`COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`, `BEGIN`/`START`/`SET
+TRANSACTION`). A `WITH` statement takes its main statement's group, plus
+`write` for a data-modifying CTE; text holding several statements gets
+every group it holds; `PRAGMA`, `SET`, `EXPLAIN`, `VACUUM`, `COPY INTO`, a
+`BEGIN … END` block and other verbs whose meaning is not fixed get none.
+When the text is built at run time, the database function's name supplies
+the group where its own documentation fixes the statement kind and the
+corpus agrees (Python `executemany` writes; asyncpg `fetch*`, pandas
+`read_sql*`, ADO.NET `ExecuteReader`, Dapper `Query*`, Go `database/sql`
+`Query`, Laravel `DB::select` read; JDBC `prepareCall` calls a
+procedure), labelled `sql-<group>:api`. A function that runs any
+statement, or that also runs DDL (JDBC `executeUpdate`, Go `Exec`), or
+that "returns rows" but often runs `INSERT … RETURNING` (Go `QueryRow`,
+sqlx `query_as`, JDBI `createQuery`), has no API group. When the text
+names a grouped statement, the text wins over the name.
+
 Some calls carry their SQL somewhere other than an argument, and are
 read where it sits:
 
@@ -1995,7 +2022,8 @@ entering the tree — the mirror image of the exit nodes
 ```mermaid
 %% cgg: <framework-entry> nodes are SYNTHESIZED. No call to them exists
 %% in your source; they represent control entering from a framework.
-%% BEST EFFORT — see the coverage table for what cgg did and did not recognise.
+%% BEST EFFORT — a framework cgg has no rules for gets no entry node, so a
+%% missing entry is not proof that nothing calls in.
 flowchart LR
   N0["&lt;framework-entry&gt;::network::flask::route('/users') ⟨framework entry callback⟩"]
   N1["svc.list_users"]
@@ -2500,7 +2528,14 @@ they give way (`stats.certain_pass`; slower where it runs),
 the report lists
 the `languages` it traced (`--list-languages` prints the ones supported),
 and `--report-sanitized` adds the flows a sanitizer stopped, naming the
-sanitizer and its site, without changing the findings. Selectors, rules
+sanitizer and its site, without changing the findings. `--sink sql`
+sinks the SQL text argument of every database call cgg
+[labels](#sql-labelling), read from cgg's own table of SQL APIs; bound
+parameters are never a sink. `--sink sql:write,schema` restricts it to
+statement groups (`read`, `write`, `schema`, `proc`, `transaction`;
+`none` for calls with no group), and such a finding names the library,
+call and groups. Through 0.20.0 `--sink sql` was a regex matching any
+callee containing `sql`; write `--sink '(?:sql)'` for that. Selectors, rules
 files, the report and the analysis's limits are in
 [`crates/cgg-taint-trace/README.md`](crates/cgg-taint-trace/README.md).
 It is path-insensitive and bounded, and every report lists its limits: a
@@ -2722,7 +2757,8 @@ know](#adding-a-framework-cgg-does-not-know).
   `sql` kind, which turns a bucket site at a labelled SQL call into a `sql`
   site and adds `EXEC SQL` and unclaimed SQL-text sites, is checked by
   `crates/cgg/tests/externals.rs` and the `sql_text*.rs` fixtures, and was
-  not re-measured per language either); Apex is
+  not re-measured per language either, nor were 0.20.1's statement
+  groups, which were sampled for precision only); Apex is
   not attributed at all (it has no import mechanism). A program or library
   name built at run time is `<dynamic>`, and
   dependency manifests are never read for attribution (Rust `Cargo.toml`
