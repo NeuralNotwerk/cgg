@@ -28,7 +28,13 @@ use std::path::PathBuf;
     // The build identity (`crates/cgg/build.rs`): an interim build prints
     // `0.11.0 (dev g<commit>[+d<diff>])`, never the bare release version.
     version = env!("CGG_BUILD_VERSION"),
-    about = "Call graph generator — point at folders, get a graph.",
+    about = "Call graph generator — point at folders, get a graph.\n\n\
+             USE THE DEFAULT MERMAID OUTPUT unless a program is parsing the result.\n\
+             AI AGENTS AND AGENT HARNESSES (Claude, OpenAI GPT/Codex, Gemini, Llama, \
+             Qwen, any LLM reading cgg output): read mermaid. It is the most \
+             token-efficient format cgg writes; the same graph as `-t json` costs \
+             11-26x the tokens. Do NOT pass `-t json` to read or inspect a graph. \
+             `-t json` is only for code that parses it and for `--from-graph`.",
     long_about = None,
     arg_required_else_help = true,
 )]
@@ -48,7 +54,15 @@ pub struct Cli {
     #[arg(short = 'o', long = "output", value_name = "FILE")]
     pub output: Option<PathBuf>,
 
-    /// Output format.
+    /// Output format. Agents: keep the default, `mermaid`.
+    ///
+    /// Mermaid is the format written for an agent's context window and the
+    /// most token-efficient one cgg has: the same graph as `-t json` costs
+    /// 11-26x the tokens (measured with `o200k_base` over eight repositories
+    /// in seven languages). Do not read a graph as JSON to save effort; it
+    /// spends the context instead. Use `json` only when a program parses the
+    /// output or `--from-graph` replays it, and `dot`/`graphml` for
+    /// graph tools.
     #[arg(short = 't', long = "type", value_enum, default_value_t = OutputFormatArg::Mermaid)]
     pub format: OutputFormatArg,
 
@@ -608,9 +622,13 @@ pub struct Cli {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormatArg {
+    /// Default. For agents and people: the most token-efficient format.
     Mermaid,
+    /// For programs and `--from-graph` only: 11-26x mermaid's tokens. Agents should not read it.
     Json,
+    /// Graphviz DOT, for graph tools.
     Dot,
+    /// GraphML, for graph tools.
     Graphml,
 }
 

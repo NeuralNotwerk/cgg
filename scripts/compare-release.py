@@ -22,9 +22,18 @@ quoted as one. What IS exact and comparable: latency, node counts, edge
 counts, entry counts, dead-code finding counts, and the confidence
 histogram — all deterministic, all directly measured on both builds.
 
-Latency method: one discarded warm-up per repo, then the two builds
-alternate A,B,A,B and the MINIMUM of each build's samples is taken.
-Minimum rather than mean because interference only ever adds time.
+Latency method: one discarded warm-up per repo, then two timed runs, and
+the MINIMUM is taken (interference only ever adds time).
+
+A binary is measured ONCE per repo state, never again: each build's
+latency, counts and dead-code findings are cached in
+$CGG_AB_CACHE/compare (default target/ab-cache/compare), keyed by the
+binary's identity (an official build's `cgg X.Y.Z`, else its sha256) and
+the repo's git HEAD + `git status`. The baseline release was measured by
+the previous release, so a release times only its own new build. The two
+sides' samples may come from different days; a per-repo delta is a
+signal to look at, not a paired measurement. COMPARE_NO_CACHE=1 bypasses
+the cache (it still writes it).
 
 Usage: compare-release.py OLD_BIN NEW_BIN [--out report.json] [--limit N]
 """
@@ -32,6 +41,8 @@ Usage: compare-release.py OLD_BIN NEW_BIN [--out report.json] [--limit N]
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -43,6 +54,34 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import corpus_guard
+
+_spec = importlib.util.spec_from_file_location(
+    "graph_ab", Path(__file__).resolve().parent / "graph-ab.py"
+)
+_graph_ab = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_graph_ab)
+repo_state = _graph_ab.repo_state
+CACHE = Path(_graph_ab.CACHE) / "compare"
+NO_CACHE = bool(os.environ.get("COMPARE_NO_CACHE"))
+
+
+def binary_ident(binary: Path) -> str:
+    """`cgg-X.Y.Z` for an official build (bare version), else the sha256."""
+    try:
+        v = subprocess.run(
+            [str(binary), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        ).stdout.strip()
+    except Exception:  # noqa: BLE001
+        v = ""
+    m = re.fullmatch(r"cgg (\d+\.\d+\.\d+)", v)
+    if m:
+        return f"cgg-{m.group(1)}"
+    return "sha-" + hashlib.sha256(binary.read_bytes()).hexdigest()[:20]
+
 
 CORPUS = Path(os.environ.get("CGG_BENCH_DIR", "/storage/cgg-test_repos"))
 ROOT = Path(__file__).resolve().parent.parent
@@ -181,6 +220,8 @@ def main() -> None:
     if old.read_bytes() == new.read_bytes():
         sys.exit("the two binaries are byte-identical — nothing to compare")
 
+    old_ident, new_ident = binary_ident(old), binary_ident(new)
+    print(f"old: {old_ident}  new: {new_ident}  cache: {CACHE}", flush=True)
     tags = ctags_langs()
     repos = sorted(d for d in CORPUS.iterdir() if d.is_dir())
     if args.repos:
@@ -194,31 +235,50 @@ def main() -> None:
         if time.monotonic() - STARTED > TOTAL_BUDGET:
             print(f"  BUDGET EXHAUSTED — skipped {name}", file=sys.stderr, flush=True)
             return {"repo": name, "skipped": "budget"}
-        run(old, repo, [])  # warm the page cache; discarded
-        ta1, sa1 = run(old, repo, [])
-        tb1, sb1 = run(new, repo, [])
-        ta2, _ = run(old, repo, [])
-        tb2, _ = run(new, repo, [])
-        _, da = run(old, repo, ["--dead-code"])
-        _, db = run(new, repo, ["--dead-code"])
-        # `--skip-minified` on the new binary only: the flag does not exist
-        # on every baseline, and the point is to watch what it costs and
-        # saves relative to this same build's default — not to compare two
-        # releases' skips to each other. Untimed, because one sample under
-        # whatever concurrency `--jobs` picked is not a latency number;
-        # counts are deterministic and are.
-        _, ds = run(new, repo, ["--skip-minified"])
-        ga, gb = parse(sa1), parse(sb1)
-        ma, mb = DEAD.search(da), DEAD.search(db)
+        state = repo_state(str(repo))
+
+        def side(binary: Path, ident: str, skipmin: bool) -> dict:
+            path = CACHE / ident / f"{name}-{state}.json" if state else None
+            if path and not NO_CACHE and path.exists():
+                rec = json.loads(path.read_text())
+                if not skipmin or "skipmin" in rec:
+                    rec["cached"] = True
+                    return rec
+            run(binary, repo, [])  # warm the page cache; discarded
+            t1, s1 = run(binary, repo, [])
+            t2, _ = run(binary, repo, [])
+            _, d = run(binary, repo, ["--dead-code"])
+            m = DEAD.search(d)
+            rec = {
+                "ms": min(t1, t2),
+                "stats": parse(s1),
+                "dead": (int(m.group(1)) + int(m.group(2))) if m else 0,
+            }
+            # `--skip-minified` on the new binary only: the flag does not
+            # exist on every baseline, and the point is to watch what it
+            # costs and saves relative to this same build's default. Untimed;
+            # counts are deterministic.
+            if skipmin:
+                _, ds = run(binary, repo, ["--skip-minified"])
+                rec["skipmin"] = parse(ds)
+            if path and rec["ms"] == rec["ms"]:  # never cache a timeout (nan)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(rec))
+            return rec
+
+        a = side(old, old_ident, False)
+        b = side(new, new_ident, True)
         row = {
             "repo": name,
-            "old_ms": min(ta1, ta2),
-            "new_ms": min(tb1, tb2),
-            "old": ga,
-            "new": gb,
-            "old_dead": (int(ma.group(1)) + int(ma.group(2))) if ma else 0,
-            "new_dead": (int(mb.group(1)) + int(mb.group(2))) if mb else 0,
-            "new_skipmin": parse(ds),
+            "old_ms": a["ms"],
+            "new_ms": b["ms"],
+            "old": a["stats"],
+            "new": b["stats"],
+            "old_dead": a["dead"],
+            "new_dead": b["dead"],
+            "new_skipmin": b["skipmin"],
+            "old_cached": bool(a.get("cached")),
+            "new_cached": bool(b.get("cached")),
         }
         if name in tags:
             lang, kinds, sub = tags[name]
@@ -227,10 +287,9 @@ def main() -> None:
 
     # cgg itself only parallelises parse/extract, and measured 114-212%
     # CPU on a 64-core box — so running several repos at once uses
-    # hardware that would otherwise sit idle. Timing is still the MINIMUM
-    # of two samples per binary, and the two binaries are measured under
-    # identical concurrency, so contention biases both equally. Keep
-    # `--jobs 1` for numbers being published.
+    # hardware that would otherwise sit idle. Timing is the MINIMUM of two
+    # samples; a build measured under contention keeps that sample in the
+    # cache, so keep `--jobs 1` for numbers being published.
     rows = []
     skipped: list[str] = []
     done = 0
@@ -257,7 +316,12 @@ def main() -> None:
 
     if args.out:
         Path(args.out).write_text(json.dumps(rows, indent=1))
-    print(f"\ndone: {len(rows)} repos", flush=True)
+    print(
+        f"\ndone: {len(rows)} repos "
+        f"(old from cache: {sum(r['old_cached'] for r in rows)}, "
+        f"new from cache: {sum(r['new_cached'] for r in rows)})",
+        flush=True,
+    )
     if skipped:
         # Named, never averaged in: a repo past the budget is excluded.
         print(

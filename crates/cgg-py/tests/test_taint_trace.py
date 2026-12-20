@@ -238,7 +238,11 @@ def test_sql_sinks_by_statement_group(tmp_path: Path) -> None:
     every = g.taint_trace(sources=SOURCES, sinks=["sql"])["report"]["findings"]
     assert sorted(f["line"] for f in every) == [6, 8]
     by_line = {f["line"]: f["sql"] for f in every}
-    assert by_line[6] == {"library": "sqlite3", "callee": "execute", "groups": ["write"]}
+    assert by_line[6] == {
+        "library": "sqlite3",
+        "callee": "execute",
+        "groups": ["write"],
+    }
     assert by_line[8]["groups_inferred"] is True
     reads = g.taint_trace(sources=SOURCES, sinks=["sql:read"])["report"]["findings"]
     assert reads == []

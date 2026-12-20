@@ -74,6 +74,11 @@ Almost every useful invocation is a combination of these two:
   matches — use it when the question is "what are all the ways this gets
   called?" rather than "what's near it?".
 
+**Read mermaid, never JSON.** Mermaid is the default and the most
+token-efficient format cgg writes; the same graph as `-t json` costs
+11–26× the tokens. Use `-t json` only when a program (`jq`, a CI gate,
+`--from-graph`) parses it, never to read a graph into your context.
+
 Default output is mermaid to stdout. For anything bigger than ~50
 nodes, write to a file and Read it back rather than letting it flood
 the shell:

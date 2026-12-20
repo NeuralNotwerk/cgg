@@ -56,8 +56,10 @@ cd crates/cgg-node && node --test tests/*.test.js
 # to scan the whole corpus without --full-corpus-release-scan, which only
 # scripts/release.sh passes (see "Full-corpus scans are release-only"). Results are cached in target/ab-cache by
 # binary sha256 + repo git state, so a binary is never rerun on an
-# unchanged repo; GRAPH_AB_NO_CACHE=1 bypasses it. Timing is never cached:
-# compare-release.py always runs both binaries, paired.
+# unchanged repo; GRAPH_AB_NO_CACHE=1 bypasses it. compare-release.py caches
+# timing too (target/ab-cache/compare, keyed by `cgg-X.Y.Z` for an official
+# build, else sha256, + repo state): a binary already measured on a repo is
+# never rerun, so a release times only its new build (COMPARE_NO_CACHE=1).
 python3 scripts/graph-ab.py OLD_BIN NEW_BIN OUTDIR --repos a,b
 
 # What one opt-in flag costs: the same binary with and without it, paired,
@@ -203,7 +205,7 @@ before anyone noticed, and the *released* binary hangs on it too.
 
 `--jobs 0` (the default) means **half the physical cores**, clamped (`cgg_core::cpu::default_jobs`) — not one thread per logical CPU. Extraction is allocation-heavy, so SMT siblings contend rather than add; the binary uses mimalloc for the same reason.
 
-Measure, never estimate. `scripts/perf-compare.sh` does paired A/B against a baseline ref (the CHANGELOG `### Performance` block), and `scripts/release.sh` runs the paired corpus comparison `scripts/compare-release.py` against its `--baseline`; published numbers are taken at `--jobs 1`. A cautionary example is in the tree: 0.6.x was reported as a "+4–6.8% corpus-wide regression" against 0.5.0 on the strength of a 9-repo sample. Re-measured across 29 repositories it is **not** corpus-wide — median per-repo delta +0.0%, total +2.7%, 10 of 29 faster — and the effect traces to one repository (`c-jq`) whose file-size skew defeats the work split. See the `### Performance` blocks in CHANGELOG.md for the full numbers.
+Measure, never estimate. `scripts/perf-compare.sh` does paired A/B against a baseline ref (the CHANGELOG `### Performance` block), and `scripts/release.sh` runs the corpus comparison `scripts/compare-release.py` against its `--baseline`, whose own timings come from the cache the previous release left (never re-timed); published numbers are taken at `--jobs 1`. A cautionary example is in the tree: 0.6.x was reported as a "+4–6.8% corpus-wide regression" against 0.5.0 on the strength of a 9-repo sample. Re-measured across 29 repositories it is **not** corpus-wide — median per-repo delta +0.0%, total +2.7%, 10 of 29 faster — and the effect traces to one repository (`c-jq`) whose file-size skew defeats the work split. See the `### Performance` blocks in CHANGELOG.md for the full numbers.
 
 **More work versus unintended cost.** A slowdown that pays for more output is expected; one that buys nothing is a bug. Tell them apart before judging a number against the runway, and judge over the full corpus, never a few repos. Three measurements separate them:
 

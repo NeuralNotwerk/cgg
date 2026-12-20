@@ -110,6 +110,14 @@ edges, and Swift and F# members inside `#if` keep their owner.
 
 ### Changed
 
+- **`cgg -h`/`--help` tells agents to read mermaid.** The help header now
+  says to use the default mermaid output unless a program parses the
+  result, and addresses AI agents and agent harnesses (Claude, OpenAI,
+  Gemini, any LLM) directly: the same graph as `-t json` costs 11–26× the
+  tokens (`o200k_base`, eight repositories in seven languages: 18.7× in
+  all), so `-t json` is for code that parses it and for `--from-graph`.
+  The `-t` help, its value list, the README flag table and the skill say
+  the same.
 - **`--rollup` token estimate.** The estimate
   (`max(words × 2.5, bytes ÷ 1.8)`) read JSON at 1.55–1.96× its real
   `o200k_base` size and mermaid at 1.00–2.05×, so under one budget a JSON
@@ -245,6 +253,10 @@ edges, and Swift and F# members inside `#if` keep their owner.
   records were double-counted, a rolled-up document gains
   `metrics.before_rollup`, and a document with a caveat gains `notices`
   (one with framework-entry nodes, on by default, always has one).
+- **The stderr summary line** (`N callables, E edges (X cross-file), U
+  unresolved`) counts the final graph too: edges after the reference-edge
+  gate and dedup, unresolved calls once each. Scripts comparing it with a
+  0.20.0 run see drops in nearly every repo with the graph unchanged.
 - **`cgg.externals.v1`** gains `groups`, `groups_inferred` and
   `conflicting_api_group` on `sql` objects, and the `sql:<group>` kind
   tokens; reports without them are unchanged.
@@ -269,7 +281,13 @@ is unchanged; with `--sink sql`, over 82 Python/JS/TS repos, 1,131.8 s →
 of files that name a SQL library. The rollup and format changes were not
 timed separately; un-rolled mermaid output grows 0–10% in tokens.
 
-Release comparison against v0.20.0: filled in at release.
+Release comparison against v0.20.0 (`scripts/compare-release.py`, all
+500 corpus repos, `--jobs 1`, minimum of two runs): 586.7 s → 604.3 s
+(+3.0%), median per repo +1.8%, 172 repos faster. One repo is past the
+max(10%, 1 s) runway, ql-codeql (22.1 s → 24.8 s, +12%; it holds Swift
+test files the `#if` re-parse now reads). From this release on,
+`compare-release.py` caches each binary's timings, so a release no longer
+re-times the previous one.
 
 ### Corpus
 
@@ -302,7 +320,17 @@ over the repos above):
   repeated mermaid label remains and no `--rollup 100k` output exceeds
   100k real tokens.
 
-Release comparison against v0.20.0: filled in at release.
+Release comparison against v0.20.0 over all 500 repos: the default graph
+changes only in Swift and F# repos holding `#if` (graph-ab over all 25:
+15 change, +1,806 edges and +24 callables, mostly members renamed when
+their owner returns; swift-alamofire +675, app-kaset-foundationmodels
++947, fsharp-paket +116, ql-codeql +33), framework entries +112 in two
+of them, and dead findings in nine of them (1,849,735 → 1,849,655).
+Nothing else changes. The stderr summary line's edge and unresolved counts
+now come from the final graph (see Compatibility), so they fall in nearly
+every repo against 0.20.0 (edges −80,551, unresolved −2,940,012 in all)
+with the graph itself unchanged: app-grace-orleans reports 43,702 edges
+where 0.20.0 reported 69,612, and both write the same 43,702.
 
 ## [0.20.0] - 2026-12-20
 
