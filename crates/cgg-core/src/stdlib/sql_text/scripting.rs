@@ -58,7 +58,7 @@
 //!   none.
 
 use super::{SqlCall, SqlGroup, SqlShape, SqlText, SqlTextApi};
-use SqlGroup::{Read, Write};
+use SqlGroup::Read;
 use SqlShape::{Any, Member, Receiver};
 
 /// A statement at positional argument `index`.

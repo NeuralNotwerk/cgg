@@ -785,3 +785,24 @@ pub const STORED_PROCEDURE_MARKER: &str = "CommandType.StoredProcedure";
 /// (ent's generated queries import it beside their own builder).
 pub const SQL_IMPORTS_NOT_THE_LIBRARY: &[(&str, &str)] =
     &[("database/sql", "database/sql/driver")];
+
+/// Modules under a SQL library that hold only its error types
+/// (`asyncpg.exceptions`, `psycopg.errors`, `psycopg2.errorcodes`,
+/// `sqlalchemy.exc`): importing one brings no client API, so it does not
+/// gate the library's rows. Compared with each path segment below the
+/// row's `detect` prefix, ignoring case.
+pub const SQL_ERROR_MODULES: &[&str] = &[
+    "exceptions",
+    "exception",
+    "errors",
+    "error",
+    "errorcodes",
+    "exc",
+];
+
+/// Suffixes of error type names (`UndefinedColumnError`, `SQLException`,
+/// `DataTruncation` is not one): an import taking only such names out of
+/// a library (`from asyncpg import UndefinedColumnError`,
+/// `import java.sql.SQLException;`, `use sqlx::Error;`,
+/// `import { DatabaseError } from 'pg'`) brings no client API.
+pub const SQL_ERROR_NAME_SUFFIXES: &[&str] = &["Error", "Exception", "Warning"];

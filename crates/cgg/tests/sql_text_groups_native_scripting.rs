@@ -349,12 +349,10 @@ fn the_text_wins_over_the_api_name() {
     let s = &by["g_write_13"];
     assert_eq!(s["groups"], serde_json::json!(["write"]), "{s}");
     assert!(s.get("conflicting_api_group").is_none(), "{s}");
-    for name in ["g_write_42"] {
-        let s = by.get(name).unwrap_or_else(|| panic!("{name}: {by:?}"));
-        assert_eq!(s["groups"], serde_json::json!(["write"]), "{name}");
-        assert!(s.get("groups_inferred").is_none(), "{name}: {s}");
-        assert_eq!(s["conflicting_api_group"], "read", "{name}");
-    }
+    let s = by.get("g_write_42").unwrap_or_else(|| panic!("{by:?}"));
+    assert_eq!(s["groups"], serde_json::json!(["write"]), "{s}");
+    assert!(s.get("groups_inferred").is_none(), "{s}");
+    assert_eq!(s["conflicting_api_group"], "read", "{s}");
     for name in ["gi_read_40", "gi_write_40"] {
         let s = &by[name];
         assert_eq!(s["groups_inferred"], true, "{name}: {s}");

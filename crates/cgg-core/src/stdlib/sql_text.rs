@@ -336,7 +336,10 @@ mod dotnet_go_php;
 mod jvm;
 mod native;
 mod scripting;
-pub use dotnet_go_php::{SQL_IMPORTS_NOT_THE_LIBRARY, STORED_PROCEDURE_MARKER};
+pub use dotnet_go_php::{
+    SQL_ERROR_MODULES, SQL_ERROR_NAME_SUFFIXES, SQL_IMPORTS_NOT_THE_LIBRARY,
+    STORED_PROCEDURE_MARKER,
+};
 
 /// Every table of rows: the core's, then one per later wave.
 const TABLES: &[&[SqlTextApi]] = &[
@@ -376,6 +379,9 @@ const PY_ASYNC: &[SqlCall] = &[
 
 /// sqlite3, node-sqlite3 and the `sqlite` wrapper: `run`/`all`/`get`/
 /// `each` take non-SQL arguments elsewhere, so they need literal text.
+/// No groups: `get`/`all`/`each` "run the SQL query … and call the
+/// callback" with its rows, any statement, `run` retrieves no result data,
+/// and `exec` "runs all SQL queries in the supplied string".
 const JS_SQLITE: &[SqlCall] = &[
     stmt("exec", Member, true),
     stmt("prepare", Member, true),

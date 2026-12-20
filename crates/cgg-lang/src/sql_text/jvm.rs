@@ -76,6 +76,7 @@ fn string_literal(cx: &Cx, n: Node, site: usize) -> Built {
         text: strip_quotes(&out),
         holes,
         param,
+        call_result: false,
     }
 }
 
@@ -93,6 +94,7 @@ fn constant() -> Built {
         text: HOLE.to_string(),
         holes: false,
         param: false,
+        call_result: false,
     }
 }
 
