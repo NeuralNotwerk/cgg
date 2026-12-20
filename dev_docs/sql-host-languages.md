@@ -1,13 +1,17 @@
 # SQL from host languages: survey and plan
 
-Status: wave 1 implemented for 0.20.0 (2026-12-19): the table, the
-reader, the default-graph labels and `host-sql` edges, the `--externals`
-`sql` kind, Python and JavaScript/TypeScript rows, and C/C++ embedded SQL
-labels; wave `scripting` added Elixir, Erlang, Haskell, OCaml, Clojure,
-R, Julia, Lua, Perl, PowerShell, Bash and Zig (see their survey section).
-The other languages are pending (`SQL_PENDING`). Tracked in
-BACKLOG.md under *SQL from host languages*. See [Implementation](#implementation-wave-1-0200)
-for what was built and how a later wave adds a language.
+Status: shipped in 0.20.0 (2026-12-20). Every host language the survey
+gives SQL clients has rows (Python, JavaScript, TypeScript, Java, Kotlin,
+Scala, Groovy, C#, F#, Go, PHP, Ruby, Rust, C, C++, Objective-C, Swift,
+Dart, Elixir, Erlang, Haskell, OCaml, Clojure, R, Julia, Lua, Perl,
+PowerShell, Bash, Zig), C/C++ embedded SQL is labelled
+`sql-call:embedded-sql`, and the other languages are in `SQL_NA` with a
+reason (`SQL_PENDING` is empty). The default graph carries the labels and
+the `host-sql` edges; `--externals` adds the `sql` kind. Deferred to later
+releases (BACKLOG.md, *SQL from host languages*): SQL query files,
+cgg-taint-trace SQL sinks from the table, and table read/write edges. See
+[Implementation](#implementation-wave-1-0200) for how it is built and how
+a language is added, and [Follow-ups](#follow-ups) for the known gaps.
 
 ## What cgg has today
 
@@ -130,6 +134,24 @@ query files (out of scope). Apex stays in `SQL_NA` (SOQL is not SQL).
 - **F#** adds FSharp.Data.SqlClient `SqlCommandProvider<"…">` (SQL as a
   type argument), Npgsql.FSharp `Sql.query "…"`, SQLProvider and Donald.
 
+Status (0.20.0): every row above has rows, per ADO.NET provider (the
+generic `ado.net` row, gated on `System.Data` or a `.CommandText` /
+`CreateCommand()` marker, catches commands built from a `DbConnection`),
+plus ClickHouse.Client. The command shapes are `Construct` (`new
+XCommand("…", c)`, `new XDataAdapter(…)`, Dapper's `new
+CommandDefinition(…)`, an initializer's `CommandText = …`) and
+`Property` + `Assigned` (the last `cmd.CommandText = …` before an `Execute…` call on
+the same receiver, `+=` appended, is that call's text; an assignment no
+such call follows in its function is a site of its own). A bare name with
+`CommandType.StoredProcedure` in the function, or Dapper's `commandType:`,
+is the procedure form. EF Core `FromSqlInterpolated`/`ExecuteSqlInterpolated`
+read their `FormattableString` with the holes as bound parameters (never
+`dynamic-sql`); `FromSqlRaw`/`ExecuteSqlRaw` with holes are dynamic. F#
+reads curried and piped applications (`conn |> Sql.query "…"`), a type
+provider's static argument (also the `new P<"…">(c)` the grammar misreads
+as a comparison) and `cmd.CommandText <- "…"`. SQLProvider has no SQL
+text (it generates types from a schema): no row.
+
 ### Go
 
 | Library | Entry points | SQL text |
@@ -140,6 +162,21 @@ query files (out of scope). Apex stays in `SQL_NA` (SOQL is not SQL).
 | GORM, bun | `db.Raw`, `db.Exec`, `Where("…")`, `NewRaw` | arg 0 |
 | squirrel, goqu | `sq.Expr("…")`, `goqu.L("…")` | arg 0 |
 | sqlc | `query.sql` files with `-- name: X :one` (generated Go `X`) | SQL file |
+
+Status (0.20.0): database/sql, sqlx, pgx/pgxpool, GORM, bun, xorm,
+beego ORM, squirrel and goqu have rows. A first argument that names a
+context (`ctx`, `…Ctx`, `r.Context()`, `context.X()`) shifts the reading
+by one, so one row covers `Query` and `QueryContext`. GORM/bun/xorm
+`Where`/`Or`/`Not`/`Having`/`And` fragments count only when written as a
+condition (a `?`, a comparison, or a SQL operator word) and `Join(s)`
+only as a join (`db.Where(&User{…})`, `Joins("Company")` are ORM
+builders). Text is followed through `+`, `+=`, `fmt.Sprintf` and package
+`const`s. Files importing only `database/sql/driver` (ent's generated
+queries) are not database/sql callers (`SQL_IMPORTS_NOT_THE_LIBRARY`).
+A call run through a prepared statement (`stmt.Query(id)`, a receiver
+named `…stmt`/`…Statement` or bound to a `Prepare…` call; PHP
+`$stmt->executeStatement([…])` too) is no site: `Prepare` carries the
+text. sqlc is SQL query files: out of scope.
 
 ### Rust
 
@@ -176,6 +213,18 @@ Status: rows in 0.20.0. pg, mysql2, sqlite3 and Sequel need their `require`; Act
 | Doctrine | DBAL `executeQuery/executeStatement/fetchAllAssociative`, ORM `createNativeQuery` | arg 0 |
 | WordPress | `$wpdb->query/get_results/get_var/get_row/prepare` | arg 0 |
 | pgsql, SQLite3, CodeIgniter, Yii, Drupal | `pg_query`, `SQLite3::query/exec`, `$this->db->query`, `createCommand`, `$database->query` | arg 0/1 |
+
+Status (0.20.0): every row above has rows, plus Doctrine Migrations
+`addSql`. Built-in classes have no import, so PDO, mysqli, pgsql, SQLite3
+and `$wpdb` are gated by markers (`new PDO(`, `PDO $x`, `$wpdb`, …); Yii
+by `yii\db` or `Yii::$app->db` (never a bare `->createCommand(`, which
+console frameworks also declare). Text is followed through `.`, `.=`,
+`"…{$x}…"`, heredoc/nowdoc, `sprintf` and class constants; a parameter in
+the text is `dynamic-sql:parameter` (PHP has no locals table, so the
+enclosing function's parameter list is read). `$wpdb->prepare("…", $x)`
+is read as its statement with bound placeholders (it is no site of
+its own: it sends nothing), so
+`$wpdb->query($wpdb->prepare(…))` is not dynamic.
 
 ### C, C++, Objective-C
 
@@ -457,3 +506,38 @@ SqlTextApi {
 5. A/B only the corpus repos that import the new libraries (old vs new
    `graph-ab.py`, attributes diffed separately), plus a control of the
    language's repos without them for the gate's cost.
+
+## Follow-ups
+
+Known gaps left by the 0.20.0 waves (also in BACKLOG.md):
+
+- **Spawned clients**: a database client run from another language
+  (`subprocess.run(["psql", "-c", "…"])`, `exec.Command("psql", …)`) is
+  not labelled; the spawn tables run only under `--externals`, so the
+  default graph would need its own read of them.
+- **OCaml and R holes**: `%{x}` in OCaml `[%string …]` and `{x}` in
+  `glue_sql` make the call `dynamic-sql` without checking whether `x` is
+  a parameter, so they never give `dynamic-sql:parameter`.
+- **ActiveRecord without a marker**: a controller calling
+  `User.where("name = ?", n)` in a file that never names ActiveRecord is
+  not labelled; it needs the model's base (`< ApplicationRecord`)
+  followed from the receiver.
+- **Two Ruby heredocs on one line** (`execute(<<~A, <<~B)`): the first
+  body is read for both.
+- **Swift/Dart prepare-then-step** through a statement out-parameter:
+  `sqlite3_prepare_v2(db, q, -1, &stmt, nil)` is the site and
+  `sqlite3_step(stmt)` is no row, so nothing is lost; recorded only so
+  the shape is not re-investigated.
+- **Swift FMDB through an in-tree `extension FMDatabase` wrapper**: the
+  graph binds the wrapper, so `--externals=sql` lists no site, though the
+  function still carries `sql-call:FMDB`.
+- **Groovy command calls** without parentheses (`sql.execute q`, a
+  `command_chain`) are not read.
+- **Class-level JVM annotations** (`@NamedNativeQuery`, `@SQLDelete` on
+  an entity) label the class only when the class is itself a callable.
+- **Go `QueryRow("")`** with an empty literal is read as computed text
+  (`<dynamic>`); seen only in CodeQL test fixtures.
+- **Two SQL libraries in one file sharing a callee** (`execute`): the
+  first row in table order wins; following the receiver would decide.
+- **No corpus use**: R, Julia, Zig, Objective-C, Qt SQL, libpqxx, SOCI
+  and SQLiteCpp rows are checked by fixtures only.
