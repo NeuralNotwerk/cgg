@@ -332,10 +332,11 @@ cgg . --externals -o /tmp/ext.mmd           # graph + library leaves + /tmp/ext.
 cgg . --externals=process,native --no-graph # just the text report, on stderr
 cgg . --externals --filter '^<external>::requests::' -n 0   # every path into one library
 cgg . --externals --rollup-by module        # module map, libraries included
+cgg . --externals=sql:write,sql:schema --no-graph  # only SQL that writes or changes schema
 ```
 
-The report lists each library (third-party, system, native, process;
-`--externals=all` adds stdlib and unattributed) with its import sites,
+The report lists each library (third-party, system, native, process,
+sql; `--externals=all` adds stdlib and unattributed) with its import sites,
 symbols, boundary callers and example branches from an entry point. The
 graph keeps only callables with a path to an external call, ending in
 `<kind>::<library>::<symbol>` leaves (`<external>` for third-party, then
@@ -350,6 +351,12 @@ read from a literal (a shell's `-c` string and wrappers such as `sudo` or
 `xargs` name the program inside), `<dynamic>` when built at run time
 (the symbol keeps the module, `child_process.exec`, `os.system`), and
 `<fork>` for a fork that runs no new program (`<process>::<fork>::os.fork`).
+A `sql` library is the database API (`<sql>::sqlite3::SELECT`, named by
+the statement's first verb), and each site names its statement groups
+(`read`, `write`, `schema`, `proc`, `transaction`), read off the SQL text
+or, when the text is built at run time, from the API's name
+(`groups_inferred`). The same groups label the calling function in the
+default graph: `sql-read`, `sql-write`, … (`sql-read:api` when inferred).
 
 ## Framework entry points (on by default)
 
@@ -418,7 +425,10 @@ input through prompt injection).
    a JSON rule and model catalog); its report lists its own limits. A
    selector can require a literal argument (`'^os\.getenv$?#0=^QUERY_STRING$'`),
    each trace step has a typed `kind` (`source` … `sink`), and
-   `--report-sanitized` lists the flows a sanitizer stopped.
+   `--report-sanitized` lists the flows a sanitizer stopped. For SQL
+   injection use `--sink sql` (every labelled database call's statement
+   text; bound parameters excluded) or `--sink sql:write,schema`;
+   `--sink sql` is no longer a regex (`'(?:sql)'` is the old meaning).
 2. **Coverage is partial.** Every run prints a coverage table on stderr
    naming which frameworks were recognised and which were *seen and not
    enumerated*. Read it before reporting a count. "3 network entries" on
@@ -513,11 +523,13 @@ an entry: a framework entry point, an exported API, a declared root in
   instead of narrowing it, which is the right move when you want the
   whole shape rather than one neighbourhood. It is safe to leave on: a
   graph already under budget comes back byte-identical.
-- **The budget is an estimate**, `max(words x 2.5, bytes / 1.8)` — no
-  tokenizer ships in the binary. The divisor is measured against cgg's
-  own output (1.78-2.25 bytes/token) and set at the low end, so the
-  estimate runs 10-25% *high*. Treat it as a bound with slack, not an
-  exact count.
+- **The budget is an estimate** — no tokenizer ships in the binary. It
+  mimics `o200k_base` (pre-tokenizer split, fitted cost per piece, 6%
+  added), and runs a few percent high: JSON 1.06-1.15x the real count,
+  mermaid 0.97-1.20x. Treat it as a bound with slack, not an exact count.
+- **Repeated labels carry their file.** When several nodes share a name,
+  mermaid writes `name @ path/tail` (plus `:line`, `#k`) so you can tell
+  them apart; unique names are bare.
 
 ## Choosing hop depth
 
