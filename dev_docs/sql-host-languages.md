@@ -522,6 +522,37 @@ SqlTextApi {
    `graph-ab.py`, attributes diffed separately), plus a control of the
    language's repos without them for the gate's cost.
 
+## Gate and statement objects (0.20.1)
+
+**Client imports only.** An import gates a library's rows only when it
+brings the client API: an import naming the library's error module
+(`cgg_core::stdlib::SQL_ERROR_MODULES`: `asyncpg.exceptions`,
+`psycopg.errors`) or only error types
+(`SQL_ERROR_NAME_SUFFIXES`: `from asyncpg import UndefinedColumnError`,
+`from pymysql.err import OperationalError`, `import
+java.sql.SQLException;`, `use Doctrine\DBAL\Exception;`, `import {
+PostgresError } from 'postgres'`) does not (`sql_text::brings_client`).
+Such a file handles a library's errors, usually through an ORM
+(SQLAlchemy over asyncpg); its `session.execute(stmt)` is not the
+driver's. The cost: a file that reaches the driver through an in-tree
+wrapper and imports only its errors loses the label (5 callables over
+the 218 corpus repos).
+
+**Statement objects.** A variable whose last binding (no `+=` after it)
+is a call, other than string formatting, rooted in a name an import of
+one of the file's SQL libraries binds, or in a variable holding such a
+value (`stmt = select(T).where(c == x)`, `q = sa.delete(t)` then `q =
+q.returning(t.c.id)`, `create_sql = text("…")`), holds a statement
+object, not SQL text: the call it is handed is no site, in the default
+labels and in `text_arg_sites` alike (`Cx::library_statement`). The
+reading is Python and JS/TS (where the call kinds are read); a helper's
+or a formatter's result stays computed text. A broader rule, any
+variable bound to a call no reader turns into text, was measured and
+rejected: over the same repos it dropped 270 labelled callables, most
+of them real computed SQL (C `zSql = sqlite3MPrintf(…)`, PHP
+`$sql = $qb->getSQL()`/Yii `getQueryBuilder()->addColumn(…)`, Go and
+Lua builders, Python `statement = create_schema_sql(schema)`).
+
 ## Statement groups (0.20.1)
 
 User decisions (2026-12-20): every labelled call is put in one or more
