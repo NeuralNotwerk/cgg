@@ -192,3 +192,21 @@ test("certainPass opts in to the certain-edges pass", () => {
   assert.deepStrictEqual(opted.stats.certain_pass, { ran: false, reason: "first-pass-complete" });
   assert.deepStrictEqual(opted.findings, report.findings);
 });
+
+test("sql sinks select the SQL text of labelled calls by statement group", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cgg-taint-"));
+  fs.writeFileSync(
+    path.join(dir, "db.py"),
+    'import sqlite3\nfrom flask import request\n\ndef handler(cur):\n    q = request.args.get("q")\n    cur.execute("DELETE FROM t WHERE id = " + q)\n    cur.execute("SELECT * FROM t WHERE id = ?", (q,))\n',
+  );
+  const g = cgg.analyzeSync(dir);
+  const every = JSON.parse(g.taintTraceJson({ sources: OPTS.sources, sinks: ["sql"] })).report;
+  assert.strictEqual(every.findings.length, 1);
+  assert.deepStrictEqual(every.findings[0].sql, {
+    library: "sqlite3",
+    callee: "execute",
+    groups: ["write"],
+  });
+  const reads = JSON.parse(g.taintTraceJson({ sources: OPTS.sources, sinks: ["sql:read"] })).report;
+  assert.deepStrictEqual(reads.findings, []);
+});

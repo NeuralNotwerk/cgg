@@ -1197,6 +1197,11 @@ fn run_taint_trace<'py>(
 /// directory cgg ran in), or for mermaid the tree to reanalyze. Returns
 /// `{"report": <cgg.taint.v1 dict>, "format": "json"|"mermaid",
 /// "notes": [...]}`. The same engine as the `cgg-taint-trace` binary.
+///
+/// A sink `"sql"` (or `"sql:write,schema"`, a statement-group list) is the
+/// SQL text argument of every call cgg labels as sending SQL; such a
+/// finding carries `"sql"` (`library`, `callee`, `groups`,
+/// `groups_inferred`).
 #[pyfunction]
 #[pyo3(signature = (
     graph = None,

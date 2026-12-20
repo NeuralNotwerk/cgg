@@ -218,3 +218,29 @@ def test_certain_pass_is_opt_in(tmp_path: Path) -> None:
     graph.write_text(g.to_json())
     module = cgg.taint_trace(str(graph), **opts, certain_pass=True)["report"]
     assert module["stats"]["certain_pass"]["ran"] is False
+
+
+SQL_APP = """\
+import sqlite3
+from flask import request
+
+def handler(cur):
+    q = request.args.get("q")
+    cur.execute("DELETE FROM t WHERE id = " + q)
+    cur.execute("SELECT * FROM t WHERE id = ?", (q,))
+    cur.executemany(q, [])
+"""
+
+
+def test_sql_sinks_by_statement_group(tmp_path: Path) -> None:
+    (tmp_path / "db.py").write_text(SQL_APP)
+    g = cgg.analyze([str(tmp_path)])
+    every = g.taint_trace(sources=SOURCES, sinks=["sql"])["report"]["findings"]
+    assert sorted(f["line"] for f in every) == [6, 8]
+    by_line = {f["line"]: f["sql"] for f in every}
+    assert by_line[6] == {"library": "sqlite3", "callee": "execute", "groups": ["write"]}
+    assert by_line[8]["groups_inferred"] is True
+    reads = g.taint_trace(sources=SOURCES, sinks=["sql:read"])["report"]["findings"]
+    assert reads == []
+    with pytest.raises(cgg.CggError, match="invalid SQL sink"):
+        g.taint_trace(sources=SOURCES, sinks=["sql:writes"])

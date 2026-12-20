@@ -382,6 +382,11 @@ export interface TaintTraceOptions {
    */
   root?: string
   sources?: Array<string>
+  /**
+   * Sink selectors; `"sql"` or `"sql:write,schema"` selects the SQL
+   * text argument of every call cgg labels as sending SQL (of those
+   * statement groups), and such a finding carries `sql`.
+   */
   sinks?: Array<string>
   sanitizers?: Array<string>
   /** Path of a JSON rules file. */

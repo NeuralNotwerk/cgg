@@ -57,7 +57,10 @@ struct Cli {
 
     /// Sink selector: a regex, `@#N`, `@name` or `@*` for the argument
     /// that must not be tainted, optionally `?#N=REGEX`/`?NAME=REGEX`.
-    /// Repeatable.
+    /// `sql` is the SQL text argument of every call cgg labels as sending
+    /// SQL (bound parameters never), `sql:write,schema` only the calls of
+    /// those statement groups (read, write, schema, proc, transaction;
+    /// none for calls with no group). Repeatable.
     #[arg(long = "sink", value_name = "SELECTOR")]
     sinks: Vec<String>,
 

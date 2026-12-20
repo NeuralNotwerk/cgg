@@ -529,7 +529,7 @@ impl RuleSet {
                 bail!("invalid taint-in-taint-out port {:?}", spec.to);
             };
             set.tito.push(TitoModel {
-                selector: Selector::parse(&spec.selector, false)?,
+                selector: model_selector(&spec.selector)?,
                 to,
                 languages: ALL_LANGUAGES,
                 provenance: None,
@@ -548,7 +548,7 @@ impl RuleSet {
                 ),
                 None => None,
             };
-            let selector = Selector::parse(&spec.selector, false)?;
+            let selector = model_selector(&spec.selector)?;
             set.catalog.push(TaintModel {
                 kind: spec.kind.id(),
                 selector: spec.selector.clone(),
@@ -723,6 +723,12 @@ impl RuleSet {
         Ok(set)
     }
 
+    /// Whether some rule selects `sql` sinks, so the files' SQL calls are
+    /// read.
+    pub(super) fn has_sql_sinks(&self) -> bool {
+        self.sinks.iter().any(|use_| use_.selector.sql.is_some())
+    }
+
     pub(super) fn has_sanitizers(&self) -> bool {
         !self.sanitizers.is_empty()
     }
@@ -794,6 +800,19 @@ fn add_receiver_use(
         table[slot].uses.push(entry);
     }
     Ok(())
+}
+
+/// A TITO or neutral model's selector: a call selector, never the `sql`
+/// sink set.
+fn model_selector(raw: &str) -> Result<Selector> {
+    let selector = Selector::parse(raw, false)?;
+    if selector.sql.is_some() {
+        bail!(
+            "invalid model selector {raw:?}: `sql` names the SQL sink set, not a call; \
+             write a regex over call names"
+        );
+    }
+    Ok(selector)
 }
 
 fn add_use(
@@ -887,6 +906,8 @@ struct StepData {
     kind: StepKind,
     binding: Option<Binding>,
     operation: String,
+    /// On a `sql` sink step: the SQL call reached.
+    sql: Option<Rc<super::sql::SqlSite>>,
 }
 
 /// How a call hop's callee was found (`TaintStep::binding`).
@@ -1046,7 +1067,9 @@ fn witness_root(witness: &Witness) -> Option<(Rc<str>, u32)> {
 /// witness holds, before consecutive duplicates fold and before the
 /// trace is cut to [`MAX_TRACE_STEPS`]; a witness too large to walk in
 /// full is not judged certain.
-fn materialize(witness: &Witness) -> (Vec<TaintStep>, bool) {
+fn materialize(
+    witness: &Witness,
+) -> (Vec<TaintStep>, bool, Option<Rc<super::sql::SqlSite>>) {
     enum Item<'w> {
         Visit(&'w WitnessNode),
         Emit(&'w StepData),
@@ -1056,9 +1079,13 @@ fn materialize(witness: &Witness) -> (Vec<TaintStep>, bool) {
         witness.as_deref().map(Item::Visit).into_iter().collect();
     let mut budget = 16_384usize;
     let mut certain = true;
+    let mut sql = None;
     while let Some(item) = stack.pop() {
         match item {
             Item::Emit(step) => {
+                if step.sql.is_some() {
+                    sql.clone_from(&step.sql);
+                }
                 certain &= match step.binding {
                     None | Some(Binding::Registry | Binding::Tracer) => true,
                     Some(Binding::Graph(_, cause)) => cause.is_none(),
@@ -1112,7 +1139,7 @@ fn materialize(witness: &Witness) -> (Vec<TaintStep>, bool) {
         steps.truncate(MAX_TRACE_STEPS - 1);
         steps.extend(last);
     }
-    (steps, certain)
+    (steps, certain, sql)
 }
 
 /// Sorted label set; each label keeps the first witness that produced it.
@@ -2531,6 +2558,25 @@ fn ancestors(key: &str) -> Vec<&str> {
     out
 }
 
+/// The labels of `value` an option field `field` (`.text`, `["text"]`)
+/// may hold: the field and what is below it, the value's own labels and an
+/// unknown key's; the whole value when `field` is `None`.
+fn field_taint(value: &Value, field: Option<&str>) -> Taint {
+    let Some(field) = field else {
+        return value.all();
+    };
+    let mut out = value.taint.clone();
+    for (path, taint) in &value.fields {
+        if path == "[*]"
+            || path == field
+            || (path.starts_with(field) && is_boundary(path, field.len()))
+        {
+            out.union(taint);
+        }
+    }
+    out
+}
+
 fn is_boundary(text: &str, at: usize) -> bool {
     matches!(text.as_bytes().get(at), Some(b'.') | Some(b'['))
 }
@@ -3114,6 +3160,9 @@ struct Engine<'a> {
     call_sinks: Vec<u16>,
     global_sinks: Vec<u16>,
     literal_sinks: Vec<u16>,
+    /// `sql` sink selectors: checked at the calls a file's `sql_sites`
+    /// hold, never by name.
+    sql_sinks: Vec<u16>,
     param_sources: HashMap<CallableId, Vec<(usize, u16)>>,
     /// Receiver sources of each handler method they apply to.
     receiver_seeds: HashMap<CallableId, ReceiverSeeds>,
@@ -3396,6 +3445,17 @@ impl UnionFind {
 }
 
 impl<'a> Engine<'a> {
+    /// Whether some `sql` sink selector takes the SQL call `site`.
+    fn admits_sql(&self, site: &super::sql::SqlSite) -> bool {
+        self.sql_sinks.iter().any(|s| {
+            self.rules.sinks[usize::from(*s)]
+                .selector
+                .sql
+                .as_ref()
+                .is_some_and(|f| f.admits(&site.groups))
+        })
+    }
+
     /// Whether a value of `kind` dispatches one of the targets of the
     /// guessed edges `function` holds: only such a class, handed to the
     /// function, can make one of its guesses this call's.
@@ -3448,9 +3508,12 @@ impl<'a> Engine<'a> {
         let mut call_sinks = Vec::new();
         let mut global_sinks = Vec::new();
         let mut literal_sinks = Vec::new();
+        let mut sql_sinks = Vec::new();
         for (index, sink) in rules.sinks.iter().enumerate() {
             let index = index as u16;
-            if sink.selector.global {
+            if sink.selector.sql.is_some() {
+                sql_sinks.push(index);
+            } else if sink.selector.global {
                 global_sinks.push(index);
             } else if sink.selector.literal {
                 literal_sinks.push(index);
@@ -3528,6 +3591,7 @@ impl<'a> Engine<'a> {
             call_sinks,
             global_sinks,
             literal_sinks,
+            sql_sinks,
             param_sources,
             return_sinks,
             reference_cache: RefCell::new(HashMap::new()),
@@ -3700,7 +3764,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let rule_spec = &self.rules.rules[usize::from(rule)];
-        let (trace, certain_path) = materialize(witness);
+        let (trace, certain_path, sql) = materialize(witness);
         self.findings.borrow_mut().push(TaintFinding {
             rule: rule_spec.id.clone(),
             provenance: rule_spec.provenance.clone(),
@@ -3710,6 +3774,7 @@ impl<'a> Engine<'a> {
             path: path.to_string(),
             line,
             certain_path,
+            sql: sql.map(|site| site.report()),
             trace,
         });
     }
@@ -3740,7 +3805,7 @@ impl<'a> Engine<'a> {
         }
         let rule_spec = &self.rules.rules[usize::from(rule)];
         let selector = &self.rules.sanitizers[usize::from(sanitizer)].selector.raw;
-        let (trace, _) = materialize(witness);
+        let (trace, _, _) = materialize(witness);
         let operation = sanitizer_operation(selector);
         let sanitizer_site = trace
             .iter()
@@ -4007,6 +4072,13 @@ impl<'a> Engine<'a> {
                         if self.call_sinks.iter().any(|s| {
                             self.rules.sinks[usize::from(*s)].selector.matches(names())
                         }) {
+                            is_sink = true;
+                        }
+                        if let Some(site) = file
+                            .sql_sites
+                            .get(&(candidate.start_byte(), candidate.end_byte()))
+                            && self.admits_sql(site)
+                        {
                             is_sink = true;
                         }
                     }
@@ -4438,6 +4510,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             kind,
             binding: None,
             operation,
+            sql: None,
         })
     }
 
@@ -4517,6 +4590,7 @@ impl<'e, 'a> Frame<'e, 'a> {
             kind,
             binding: Some(binding),
             operation,
+            sql: None,
         })
     }
 
@@ -8335,6 +8409,15 @@ impl<'e, 'a> Frame<'e, 'a> {
             }
         }
 
+        if !self.e.sql_sinks.is_empty()
+            && let Some(site) = self
+                .file
+                .sql_sites
+                .get(&(call.start_byte(), call.end_byte()))
+        {
+            self.sql_sink_entries(site, &args, line, &mut entries);
+        }
+
         let transform = self
             .e
             .rules
@@ -8897,6 +8980,71 @@ impl<'e, 'a> Frame<'e, 'a> {
                         matches!(spec.name.as_str(), "self" | "cls")
                     })));
                 Some((specs, offset))
+            }
+        }
+    }
+
+    /// Sink entries for the SQL call `site`: the labels its text argument
+    /// carries, for every `sql` selector taking the site's groups. Only the
+    /// argument the text is read from is checked (under its option field
+    /// when it is one), so the bound parameters passed beside it never are.
+    fn sql_sink_entries(
+        &self,
+        site: &Rc<super::sql::SqlSite>,
+        args: &CallArgs,
+        line: u32,
+        entries: &mut Vec<Entry>,
+    ) {
+        let mut tainted: Option<Vec<(usize, Taint)>> = None;
+        for &sink in &self.e.sql_sinks {
+            let selector = &self.e.rules.sinks[usize::from(sink)].selector;
+            if !selector
+                .sql
+                .as_ref()
+                .is_some_and(|f| f.admits(&site.groups))
+            {
+                continue;
+            }
+            let tainted = tainted.get_or_insert_with(|| {
+                self.port_positions(&site.port, args, &[])
+                    .into_iter()
+                    .filter_map(|position| {
+                        let arg = args.at(position)?;
+                        let taint = field_taint(&arg.value, site.field.as_deref());
+                        (!taint.is_empty()).then_some((position, taint))
+                    })
+                    .collect()
+            });
+            if tainted.is_empty() {
+                return;
+            }
+            let step = Rc::new(StepData {
+                callable: self.name.clone(),
+                path: self.path.clone(),
+                line,
+                kind: StepKind::Sink,
+                binding: None,
+                operation: format!(
+                    "reached SQL sink {} ({})",
+                    selector.raw,
+                    site.describe()
+                ),
+                sql: Some(site.clone()),
+            });
+            let witness = witness_step(&None, &step);
+            for (position, taint) in tainted.iter() {
+                for (rule, partner) in &self.e.rules.sinks[usize::from(sink)].uses {
+                    entries.push(Entry {
+                        rule: *rule,
+                        partner: *partner,
+                        sink,
+                        position: *position,
+                        taint: taint.clone(),
+                        ops: 0,
+                        mode: self.direct_mode(*rule),
+                        witness: witness.clone(),
+                    });
+                }
             }
         }
     }

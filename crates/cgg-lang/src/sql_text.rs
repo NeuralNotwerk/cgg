@@ -543,6 +543,84 @@ impl Cx<'_> {
         site: usize,
         depth: u8,
     ) -> Option<Built> {
+        let found = self.bindings_in(scope, name, before);
+        // The last plain assignment, then the `+=`s after it.
+        let at = found.iter().rposition(|(_, _, a)| !a)?;
+        let mut b = self.eval(found[at].1, site, depth + 1)?;
+        for (_, r, _) in &found[at + 1..] {
+            let part = self
+                .eval(*r, site, depth + 1)
+                .unwrap_or_else(|| Built::hole(self.names_param(*r, site)));
+            b = b.join(part);
+        }
+        Some(b)
+    }
+
+    /// Whether `name` at `before` holds a statement object a SQL library
+    /// built (`stmt = select(T).where(c == x)`, `stmt = sa.delete(t)`,
+    /// `q = stmt.limit(n)` over such a `stmt`): its last plain assignment,
+    /// in the nearest function holding it, else at module level, with no
+    /// `+=` after it, is a call other than string formatting whose callee
+    /// is rooted in a name the file imports from one of `libraries`, or in
+    /// a variable holding such an object (`depth` hops). A call result is
+    /// no SQL text (the rule the walk applies to a call written as the
+    /// argument); a library's own builder is the case where that is known,
+    /// while a helper's or a request's result may well be text.
+    fn holds_library_statement(
+        &self,
+        name: &str,
+        before: usize,
+        site: usize,
+        libraries: &[&str],
+        depth: u8,
+    ) -> bool {
+        let scopes = enclosing_function(self.root, before)
+            .map(|f| (f, before))
+            .into_iter()
+            .chain([(self.root, usize::MAX)]);
+        for (scope, until) in scopes {
+            let found = self.bindings_in(scope, name, until);
+            let Some(at) = found.iter().rposition(|(_, _, a)| !a) else {
+                continue;
+            };
+            if at + 1 != found.len() {
+                return false;
+            }
+            let value = unwrap(found[at].1);
+            if !matches!(value.kind(), "call" | "call_expression")
+                || self.eval(value, site, 1).is_some()
+            {
+                return false;
+            }
+            let Some(root) = callee_root(value) else {
+                return false;
+            };
+            let head = text(root, self.src);
+            if libraries.contains(&head) {
+                return true;
+            }
+            // `stmt = stmt.where(…)`: the binding before this one, since
+            // the value is read before its own assignment.
+            return depth > 0
+                && self.holds_library_statement(
+                    head,
+                    root.start_byte(),
+                    site,
+                    libraries,
+                    depth - 1,
+                );
+        }
+        false
+    }
+
+    /// The assignments of `name` in `scope` before `before`, outside nested
+    /// functions, in source order: (start byte, value, is `+=`).
+    fn bindings_in<'t>(
+        &self,
+        scope: Node<'t>,
+        name: &str,
+        before: usize,
+    ) -> Vec<(usize, Node<'t>, bool)> {
         // (start byte, value, is `+=`)
         let mut found: Vec<(usize, Node, bool)> = Vec::new();
         let mut stack = vec![scope];
@@ -599,16 +677,7 @@ impl Cx<'_> {
             stack.extend(x.named_children(&mut c));
         }
         found.sort_by_key(|(b, _, _)| *b);
-        // The last plain assignment, then the `+=`s after it.
-        let at = found.iter().rposition(|(_, _, a)| !a)?;
-        let mut b = self.eval(found[at].1, site, depth + 1)?;
-        for (_, r, _) in &found[at + 1..] {
-            let part = self
-                .eval(*r, site, depth + 1)
-                .unwrap_or_else(|| Built::hole(self.names_param(*r, site)));
-            b = b.join(part);
-        }
-        Some(b)
+        found
     }
 }
 
@@ -630,6 +699,31 @@ impl Cx<'_> {
         }
         arg_node(self.lang, node, self.src, own, index, keywords, fields)
     }
+}
+
+/// A name a binding can carry (`sa`, `select`, `$queryRaw`).
+fn is_plain_name(n: &str) -> bool {
+    n.chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+/// The identifier a call's callee chain starts from: `sa` of
+/// `sa.delete(t).where(c)`, `select` of `select(T)`, `stmt` of
+/// `stmt.limit(1)`.
+fn callee_root(call: Node) -> Option<Node> {
+    let mut n = call;
+    for _ in 0..32 {
+        n = match n.kind() {
+            "call" | "call_expression" => n.child_by_field_name("function")?,
+            "attribute" | "member_expression" => n.child_by_field_name("object")?,
+            "parenthesized_expression" | "await" | "await_expression" => {
+                n.named_child(0)?
+            }
+            _ if is_identifier(n) => return Some(n),
+            _ => return None,
+        };
+    }
+    None
 }
 
 /// The nearest function-like ancestor holding byte `at`.
@@ -746,6 +840,10 @@ struct Site {
     inferred: bool,
     /// The API name's group, when the text names a statement outside it.
     conflict: Option<SqlGroup>,
+    /// The argument node the text is read from (byte range); `None` for a
+    /// template whose holes the library binds, an annotation or an
+    /// assignment ([`TextArgSite::text`]).
+    text: Option<(usize, usize)>,
 }
 
 impl Site {
@@ -787,6 +885,7 @@ impl Site {
             groups,
             inferred,
             conflict,
+            text: None,
         }
     }
 }
@@ -974,11 +1073,122 @@ pub fn collect(
     if apis.is_empty() {
         return;
     }
+    let sites = walk(tree, src, apis, &facts.language, &facts.locals, None);
+    record(sites, facts);
+}
+
+/// One labelled call and where its SQL text is: the sink a taint tracer
+/// (`cgg-taint-trace`'s `sql` sinks) checks. The same calls, readings and
+/// groups [`collect`] labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextArgSite {
+    /// First byte of the call (the `sql-text` view ref's `site_byte`).
+    pub byte: usize,
+    pub line: u32,
+    pub library: &'static str,
+    pub callee: String,
+    /// Statement groups, canonical order: the text's, or the API name's
+    /// (`inferred`).
+    pub groups: Vec<SqlGroup>,
+    pub inferred: bool,
+    pub conflict: Option<SqlGroup>,
+    /// Some part of the text is built at run time.
+    pub dynamic: bool,
+    /// The argument node the text is read from, as a byte range: the
+    /// statement (`execute(sql, params)`: `sql`), a fragment, a procedure's
+    /// name, or the value of an option field (`query({ text })`). `None`
+    /// when no argument carries text built from values: a tagged template
+    /// (`` $queryRaw`…${x}` ``), whose holes the library binds as
+    /// parameters, an annotation or an assignment. Bound parameters are
+    /// never part of it.
+    pub text: Option<(usize, usize)>,
+}
+
+/// The calls [`collect`] would label in a file of `language`, with the
+/// argument each reads its SQL text from. `locals` (`cgg_lang::locals`)
+/// decide parameters and may be empty; `imports` are the file's, which
+/// name the libraries whose statement objects are no text
+/// ([`TextArgSite::text`]).
+pub fn text_arg_sites(
+    tree: &tree_sitter::Tree,
+    src: &[u8],
+    language: &str,
+    apis: &[&'static SqlTextApi],
+    locals: &[LocalBinding],
+    imports: &[ImportRecord],
+) -> Vec<TextArgSite> {
+    if apis.is_empty() {
+        return Vec::new();
+    }
+    // The names an import of one of the file's SQL libraries binds:
+    // `sa` of `import sqlalchemy as sa`, `select` of `from sqlalchemy
+    // import select`.
+    let mut libraries: Vec<&str> = imports
+        .iter()
+        .filter(|i| {
+            apis.iter()
+                .any(|a| a.detect.iter().any(|p| import_matches(&i.path, p)))
+        })
+        .flat_map(|i| {
+            // The alias holds the names bound: `sa`, or a list such as
+            // `select, text as t` (a Python `from` import, a JS named
+            // import) or `* as db`; none binds the module's last segment.
+            let names: Vec<&str> = if i.alias.trim().is_empty() {
+                vec![
+                    i.path
+                        .trim()
+                        .trim_matches(['"', '\'', '`'])
+                        .rsplit(['.', '/', ':'])
+                        .next()
+                        .unwrap_or(""),
+                ]
+            } else {
+                i.alias
+                    .split(',')
+                    .map(|item| {
+                        let item = item.trim().trim_matches(['{', '}', '(', ')', ' ']);
+                        item.rsplit(" as ").next().unwrap_or(item).trim()
+                    })
+                    .collect()
+            };
+            names
+                .into_iter()
+                .filter(|n| !n.is_empty() && *n != "*" && is_plain_name(n))
+        })
+        .collect();
+    libraries.sort_unstable();
+    libraries.dedup();
+    walk(tree, src, apis, language, locals, Some(&libraries))
+        .into_iter()
+        .map(|s| TextArgSite {
+            byte: s.byte,
+            line: s.line,
+            library: s.library,
+            callee: s.callee,
+            groups: s.groups,
+            inferred: s.inferred,
+            conflict: s.conflict,
+            dynamic: s.dynamic,
+            text: s.text,
+        })
+        .collect()
+}
+
+/// Every call of `apis` in the file, read; with `text_args` (the names
+/// bound to the file's SQL libraries), each with its text argument.
+fn walk(
+    tree: &tree_sitter::Tree,
+    src: &[u8],
+    apis: &[&'static SqlTextApi],
+    lang: &str,
+    locals: &[LocalBinding],
+    text_args: Option<&[&str]>,
+) -> Vec<Site> {
     let cx = Cx {
-        lang: &facts.language,
+        lang,
         src,
         root: tree.root_node(),
-        locals: &facts.locals,
+        locals,
     };
     let own_reader = scripting::reads(cx.lang);
     let mut sites: Vec<Site> = Vec::new();
@@ -1094,14 +1304,64 @@ pub fn collect(
                         .as_ref()
                         .and_then(|c| c.claim.clone())
                         .unwrap_or_else(|| call.callee.to_string());
-                    sites.push(Site::new(at, api.library, callee, r, call.group));
+                    let mut site = Site::new(at, api.library, callee, r, call.group);
+                    if let Some(libraries) = text_args {
+                        site.text =
+                            text_arg(&cx, node, call, tagged, own_args, libraries);
+                    }
+                    sites.push(site);
                     break 'apis;
                 }
             }
         }
     }
     sites.sort_by_key(|s| s.byte);
-    record(sites, facts);
+    sites
+}
+
+/// The argument node a row read its text from ([`TextArgSite::text`]).
+fn text_arg<'t>(
+    cx: &Cx,
+    node: Node<'t>,
+    call: &SqlCall,
+    tagged: bool,
+    own: Option<&[(Option<String>, Node<'t>)]>,
+    libraries: &[&str],
+) -> Option<(usize, usize)> {
+    if tagged {
+        return None;
+    }
+    let v = match call.text {
+        SqlText::Arg {
+            index,
+            keywords,
+            fields,
+        } => cx.arg(node, own, index, keywords, fields),
+        SqlText::Fragment { index, keywords }
+        | SqlText::Procedure { index, keywords } => {
+            cx.arg(node, own, index, keywords, &[])
+        }
+        SqlText::Template { .. } | SqlText::Assigned => None,
+    }?;
+    // A variable holding a statement object a SQL library built
+    // (`stmt = select(T).where(c == x)`) is no text; a parameter is text
+    // whatever it holds.
+    let bare = unwrap(v);
+    if is_identifier(bare) && !libraries.is_empty() {
+        let name = text(bare, cx.src);
+        if !cx.is_param(name, node.start_byte())
+            && cx.holds_library_statement(
+                name,
+                bare.start_byte(),
+                node.start_byte(),
+                libraries,
+                4,
+            )
+        {
+            return None;
+        }
+    }
+    Some((v.start_byte(), v.end_byte()))
 }
 
 /// Attributes and view refs of the labelled calls.
@@ -1260,6 +1520,65 @@ mod tests {
         assert!(!starts_with_statement("hello world"));
         assert!(!starts_with_statement("x"));
         assert!(starts_with_statement("SHOW TABLES"));
+    }
+
+    /// The text argument of each labelled call: the statement, never the
+    /// bound parameters, and none for a variable holding a statement object.
+    #[test]
+    fn text_arg_sites_point_at_the_statement() {
+        let src = "import sqlite3\n\
+                   def f(cur, q, rows):\n    \
+                   cur.execute(\"DELETE FROM t WHERE id = \" + q, (1,))\n    \
+                   cur.executemany(q, rows)\n    \
+                   stmt = build(q)\n    \
+                   cur.execute(stmt)\n    \
+                   obj = sqlite3.Row(q).keys()\n    \
+                   cur.execute(obj)\n    \
+                   sql = \"SELECT {} FROM t\".format(q)\n    \
+                   cur.execute(sql)\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_python::LANGUAGE.into())
+            .unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let apis: Vec<&'static SqlTextApi> = sql_text_apis("python")
+            .filter(|a| a.library == "sqlite3")
+            .collect();
+        let imports = [ImportRecord {
+            kind: "import".into(),
+            path: "sqlite3".into(),
+            alias: String::new(),
+            site_line: 1,
+            site_byte: 0,
+            scope: None,
+        }];
+        let sites = text_arg_sites(&tree, src.as_bytes(), "python", &apis, &[], &imports);
+        let texts: Vec<(u32, Option<&str>, Vec<SqlGroup>, bool)> = sites
+            .iter()
+            .map(|s| {
+                (
+                    s.line,
+                    s.text.map(|(a, b)| &src[a..b]),
+                    s.groups.clone(),
+                    s.inferred,
+                )
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                (
+                    3,
+                    Some("\"DELETE FROM t WHERE id = \" + q"),
+                    vec![SqlGroup::Write],
+                    false
+                ),
+                (4, Some("q"), vec![SqlGroup::Write], true),
+                (6, Some("stmt"), vec![], false),
+                (8, None, vec![], false),
+                (10, Some("sql"), vec![SqlGroup::Read], false),
+            ]
+        );
     }
 
     #[test]
