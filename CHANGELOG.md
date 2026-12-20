@@ -258,9 +258,17 @@ the repos above, plus sql-db2samples and sql-tsqlt):
 - Edges: only `host-sql` edges were added (126, listed above). No edge
   was dropped or changed; callables, unresolved sites and dead-code
   findings are identical apart from the Bash test-role change.
-- Attributes: about 14,100 functions gained `sql-call:<library>` (table
-  above), with `dynamic-sql` on 3,844 and `dynamic-sql:parameter` on
-  1,322 of them. `.sql` graphs of sql-db2samples and sql-tsqlt are
+- Attributes, measured once with the final build against 0.19.5 over
+  all 218 corpus repos that use a SQL library (`scripts/graph-ab.py`, 0
+  repos excluded): 14,169 functions gained `sql-call:<library>`,
+  `dynamic-sql` 3,857 and `dynamic-sql:parameter` 1,320; no attribute
+  was removed. By language: Python 3,107, Java 2,419, Go 1,348,
+  TypeScript 1,343, PHP 1,217, C 793, Rust 616, C# 533, Ruby 378,
+  Clojure 330, Scala 298, OCaml 282, C++ 277, Kotlin 276, Elixir 251,
+  Perl 161, Swift 132, Erlang 102, JavaScript 91, F# 71, Groovy 52,
+  Dart 30, Lua 24, Haskell 23, Bash 13, PowerShell 2. The same run: 126
+  `host-sql` edges in 10 repos (52 `high`, 74 `medium`), no edge
+  dropped or changed, and 32 Bash helper functions given a test role. `.sql` graphs of sql-db2samples and sql-tsqlt are
   unchanged apart from the `host-sql` edges into them.
 - `--certain-pass` over 120 repos: findings 58,962 → 59,602. Every
   0.19.5 finding and every `--skip-uncertain all --no-name-fanout`
