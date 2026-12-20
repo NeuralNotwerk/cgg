@@ -45,6 +45,7 @@ use cgg_core::stdlib::{
     SqlText, SqlTextApi, sql_text_apis,
 };
 use cgg_core::{FileFacts, LocalBinding};
+use std::borrow::Cow;
 use tree_sitter::Node;
 
 use crate::channels::{import_has_prefix, is_call};
@@ -52,6 +53,7 @@ use crate::embedded_sql::CALL_KIND;
 use crate::plugins::registrar;
 use crate::queues::{OPTION_KINDS, args_of, split_keyed, unwrap};
 
+mod dotnet_go_php;
 mod jvm;
 mod native;
 mod scripting;
@@ -113,6 +115,9 @@ fn required_and_called(text: &str, prefix: &str) -> bool {
 fn import_matches(path: &str, prefix: &str) -> bool {
     let p = path.trim().trim_matches(['"', '\'', '`', '<', '>']);
     import_has_prefix(p, prefix)
+        && !cgg_core::stdlib::SQL_IMPORTS_NOT_THE_LIBRARY
+            .iter()
+            .any(|(pre, not)| *pre == prefix && import_has_prefix(p, not))
 }
 
 fn text<'s>(n: Node, src: &'s [u8]) -> &'s str {
@@ -333,6 +338,9 @@ impl Cx<'_> {
         if let Some(b) = native::eval(self, n, site, depth) {
             return b;
         }
+        if let Some(b) = dotnet_go_php::eval(self, n, site, depth) {
+            return b;
+        }
         match n.kind() {
             "string" | "template_string" => Some(self.string_node(n, site)),
             "concatenated_string" => {
@@ -541,6 +549,26 @@ impl Cx<'_> {
     }
 }
 
+impl Cx<'_> {
+    /// The argument a row reads its text from, through the language's own
+    /// reading where it has one.
+    fn arg<'t>(
+        &self,
+        node: Node<'t>,
+        own: Option<&[(Option<String>, Node<'t>)]>,
+        index: u8,
+        keywords: &[&str],
+        fields: &[&str],
+    ) -> Option<Node<'t>> {
+        if own.is_none()
+            && let Some(v) = dotnet_go_php::arg_node(self, node, index, keywords)
+        {
+            return v;
+        }
+        arg_node(self.lang, node, self.src, own, index, keywords, fields)
+    }
+}
+
 /// The nearest function-like ancestor holding byte `at`.
 fn enclosing_function(root: Node, at: usize) -> Option<Node> {
     let mut n = root.descendant_for_byte_range(at, at)?;
@@ -667,7 +695,10 @@ fn read_call<'t>(
             let (b, spliced) = match own {
                 Some(a) => (cx.eval(a.first()?.1, site, 0)?, false),
                 None => {
-                    let t = template_of(node)?;
+                    let Some(t) = template_of(node) else {
+                        // A call taking a `FormattableString` (C#).
+                        return dotnet_go_php::read_formattable(cx, node, tagged);
+                    };
                     // Slick's `#$x` splices text; every other hole is bound.
                     (cx.string_node(t, site), jvm::spliced(t, cx.src))
                 }
@@ -694,7 +725,7 @@ fn read_call<'t>(
             keywords,
             fields,
         } => {
-            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, fields)?;
+            let v = cx.arg(node, own, index, keywords, fields)?;
             // A statement the library prepared is the SQL site, not this call.
             if native::prepared(cx, library, v, site) {
                 return None;
@@ -702,9 +733,10 @@ fn read_call<'t>(
             let b = native::adjust(cx, library, call.callee, v, cx.eval(v, site, 0)?);
             if b.literal_head() {
                 let sql = b.sql();
-                if !starts_with_statement(&sql)
-                    || !native::text_ok(cx.lang, call.callee, &sql, false)
-                {
+                if !starts_with_statement(&sql) {
+                    return dotnet_go_php::procedure_form(cx, node, &b);
+                }
+                if !native::text_ok(cx.lang, call.callee, &sql, false) {
                     return None;
                 }
                 let r = crate::plugins::sql::read_text(&sql);
@@ -717,12 +749,13 @@ fn read_call<'t>(
             }
         }
         SqlText::Fragment { index, keywords } => {
-            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, &[])?;
+            let v = cx.arg(node, own, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
             let sql = b.sql();
             if !b.literal_head()
                 || !is_fragment_sql(&sql)
                 || !native::text_ok(cx.lang, call.callee, &sql, true)
+                || !dotnet_go_php::fragment_admits(cx, call.callee, &b)
             {
                 return None;
             }
@@ -734,7 +767,7 @@ fn read_call<'t>(
             ))
         }
         SqlText::Procedure { index, keywords } => {
-            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, &[])?;
+            let v = cx.arg(node, own, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
             if b.holes {
                 return Some(Reading::statement(
@@ -763,7 +796,7 @@ fn read_call<'t>(
                 false,
             ))
         }
-        SqlText::Assigned => None,
+        SqlText::Assigned => dotnet_go_php::read_assigned(cx, node, call),
     }
 }
 
@@ -819,6 +852,9 @@ pub fn collect(
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         crate::push_named_children(&mut stack, node, &mut cursor);
+        if dotnet_go_php::property_site(&cx, node, apis, &mut sites) {
+            continue;
+        }
         // `@Query("…")`: the annotated declaration is the host.
         if !own_reader && let Some(s) = jvm::annotation_site(&cx, node, apis) {
             sites.push(s);
@@ -843,11 +879,18 @@ pub fn collect(
             Some(c) => c.construct,
             None => {
                 // `native` names the call shapes the generic walk does
-                // not read (Rust macros, Objective-C messages, …).
+                // not read (Rust macros, Objective-C messages, …), and
+                // `dotnet_go_php` C# constructions and F# applications.
                 let (construct, call) =
                     native::site(cx.lang, node).unwrap_or_else(|| {
-                        let c = node.kind() == "new_expression";
-                        (c, c || interpolator.is_some() || is_call(node))
+                        let c = node.kind() == "new_expression"
+                            || dotnet_go_php::is_construct(&cx, node);
+                        (
+                            c,
+                            c || interpolator.is_some()
+                                || is_call(node)
+                                || dotnet_go_php::is_call(&cx, node),
+                        )
                     });
                 if !call {
                     continue;
@@ -856,10 +899,13 @@ pub fn collect(
             }
         };
         let Some((last, receiver)) = (match &own {
-            Some(c) => Some((c.callee.as_str(), c.receiver.as_str())),
-            None => interpolator.map(|i| (i, "")).or_else(|| {
-                native::callee_parts(cx.lang, node, src)
-                    .unwrap_or_else(|| callee_parts(node, src))
+            Some(c) => Some((c.callee.as_str(), Cow::Borrowed(c.receiver.as_str()))),
+            None => interpolator.map(|i| (i, Cow::Borrowed(""))).or_else(|| {
+                dotnet_go_php::callee_parts(&cx, node).or_else(|| {
+                    native::callee_parts(cx.lang, node, src)
+                        .unwrap_or_else(|| callee_parts(node, src))
+                        .map(|(l, r)| (l, Cow::Borrowed(r)))
+                })
             }),
         }) else {
             continue;
@@ -884,8 +930,8 @@ pub fn collect(
         let own_args = own.as_ref().map(|c| c.args.as_slice());
         'apis: for api in apis {
             for call in api.calls.iter().filter(|c| c.callee == last) {
-                if !shape_admits(call.shape, receiver, tagged, construct)
-                    || jvm::static_receiver(api, call, receiver)
+                if !shape_admits(call.shape, &receiver, tagged, construct)
+                    || jvm::static_receiver(api, call, &receiver)
                     || !native::admits(cx.lang, api.library, call.callee, node, src)
                 {
                     continue;

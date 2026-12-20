@@ -185,9 +185,11 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 
 use SqlShape::{Any, Member};
 
+mod dotnet_go_php;
 mod jvm;
 mod native;
 mod scripting;
+pub use dotnet_go_php::{SQL_IMPORTS_NOT_THE_LIBRARY, STORED_PROCEDURE_MARKER};
 
 /// Every table of rows: the core's, then one per later wave.
 const TABLES: &[&[SqlTextApi]] = &[
@@ -195,6 +197,7 @@ const TABLES: &[&[SqlTextApi]] = &[
     jvm::APIS,
     native::NATIVE_APIS,
     scripting::SCRIPTING_APIS,
+    dotnet_go_php::APIS,
 ];
 
 const PY: &[&str] = &["python"];
@@ -746,6 +749,8 @@ pub const SQL_FRAGMENT_KEYWORDS: &[&str] = &[
     "DEFAULT",
     "CURRENT_TIMESTAMP",
     "CURRENT_DATE",
+    "CURRENT_TIME",
+    "LOCALTIMESTAMP",
     "NOW",
 ];
 
@@ -796,7 +801,7 @@ pub const SQL_NA: &[(&str, &str)] = &[
 /// Languages the survey (`dev_docs/sql-host-languages.md`) gives SQL
 /// clients that have no rows yet: later waves add their rows and remove
 /// them here.
-pub const SQL_PENDING: &[&str] = &["csharp", "fsharp", "go", "php"];
+pub const SQL_PENDING: &[&str] = &[];
 
 /// The rows for one language.
 pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi> + '_ {
@@ -804,4 +809,21 @@ pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi
         .iter()
         .flat_map(|t| t.iter())
         .filter(move |a| a.languages.contains(&language))
+}
+
+/// Built-in functions of the common SQL dialects beyond `stdlib/sql.txt`
+/// (`stdlib/sql_dialects.txt`), uppercase: read only for SQL text handed
+/// to a database API from host code.
+pub fn is_sql_dialect_builtin(upper: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::OnceLock;
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| {
+        include_str!("sql_dialects.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect()
+    })
+    .contains(upper)
 }
