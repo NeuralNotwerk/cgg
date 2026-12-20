@@ -3,8 +3,9 @@
 Status: wave 1 implemented for 0.20.0 (2026-12-19): the table, the
 reader, the default-graph labels and `host-sql` edges, the `--externals`
 `sql` kind, Python and JavaScript/TypeScript rows, and C/C++ embedded SQL
-labels. C#, F#, Go and PHP rows followed in wave 2
-(`stdlib/sql_text/dotnet_go_php.rs`, `cgg_lang::sql_text::dotnet_go_php`).
+labels; wave `scripting` added Elixir, Erlang, Haskell, OCaml, Clojure,
+R, Julia, Lua, Perl, PowerShell, Bash and Zig (see their survey section); wave `dotnet-go-php` added C#, F#, Go
+and PHP (`stdlib/sql_text/dotnet_go_php.rs`, `cgg_lang::sql_text::dotnet_go_php`).
 The other languages are pending (`SQL_PENDING`). Tracked in
 BACKLOG.md under *SQL from host languages*. See [Implementation](#implementation-wave-1-0200)
 for what was built and how a later wave adds a language.
@@ -137,9 +138,14 @@ only as a join (`db.Where(&User{…})`, `Joins("Company")` are ORM
 builders). Text is followed through `+`, `+=`, `fmt.Sprintf` and package
 `const`s. Files importing only `database/sql/driver` (ent's generated
 queries) are not database/sql callers (`SQL_IMPORTS_NOT_THE_LIBRARY`).
-sqlc is SQL query files: out of scope.
+A call run through a prepared statement (`stmt.Query(id)`, a receiver
+named `…stmt`/`…Statement` or bound to a `Prepare…` call; PHP
+`$stmt->executeStatement([…])` too) is no site: `Prepare` carries the
+text. sqlc is SQL query files: out of scope.
 
 ### Rust
+
+Status: rows in 0.20.0 (`stdlib/sql_text/native.rs`). Evidence: a `use` of the crate or a path through it written in the file (`sqlx::query!`). A one-argument rusqlite/duckdb `execute` or tokio-postgres `query`/`execute` is diesel's `RunQueryDsl` handed a connection and is not read. Macros read their first string literal; `format!`/`formatdoc!`/`indoc!`/`concat!` holes are computed.
 
 | Library | Entry points | SQL text |
 | --- | --- | --- |
@@ -151,6 +157,8 @@ sqlc is SQL query files: out of scope.
 | mysql, mysql_async, tiberius | `query_drop/exec/query`, `Query::new` | arg 0 |
 
 ### Ruby
+
+Status: rows in 0.20.0. pg, mysql2, sqlite3 and Sequel need their `require`; ActiveRecord, which Rails loads without one, needs a `require` of `active_record`/`rails` or a marker in the file (`ActiveRecord`, `ApplicationRecord`, `find_by_sql`, `count_by_sql`), so a controller calling `Model.where("…")` without naming ActiveRecord is not read. A `where` fragment needs an operator or placeholder (`=`, `<`, `>`, `?`, `(`, `:`, `LIKE`, `IN`, `IS`, …); a hash argument is never SQL. Heredocs (`<<~SQL`), `#{}` holes, `%`/`format` and `.squish`/`.freeze` are read.
 
 | Library | Entry points | SQL text |
 | --- | --- | --- |
@@ -179,10 +187,13 @@ console frameworks also declare). Text is followed through `.`, `.=`,
 `"…{$x}…"`, heredoc/nowdoc, `sprintf` and class constants; a parameter in
 the text is `dynamic-sql:parameter` (PHP has no locals table, so the
 enclosing function's parameter list is read). `$wpdb->prepare("…", $x)`
-is read as its statement with bound placeholders (it is no site of its own: it sends nothing), so
+is read as its statement with bound placeholders (it is no site of
+its own: it sends nothing), so
 `$wpdb->query($wpdb->prepare(…))` is not dynamic.
 
 ### C, C++, Objective-C
+
+Status: rows in 0.20.0, embedded SQL unchanged. Evidence: an `#include`/`#import` of the library's header, or a call of one of its distinctive functions written in the file (`sqlite3_exec`, `PQexec`, `mysql_query`, `SQLExecDirect`, which covers a file that gets the header through one of its own). Adjacent literals, casts, `#define` constants, `sqlite3_mprintf`/`sprintf`/`stringWithFormat:` holes and C++ `std::string`/`QString` wrappers are read. Qt SQL, libpqxx, SOCI and SQLiteCpp have no corpus use (fixtures only).
 
 | Library | Entry points | SQL text |
 | --- | --- | --- |
@@ -195,6 +206,8 @@ is read as its statement with bound placeholders (it is no site of its own: it s
 | Objective-C: FMDB | `[db executeQuery:@"…"]`, `executeUpdate:` | first keyword arg |
 
 ### Swift, Dart
+
+Status: rows in 0.20.0. Swift string interpolation is a hole, except in PostgresNIO `query`, SQLKit `raw` and GRDB `literal:`, where an interpolation is a bound parameter unless written `unsafeRaw:`/`raw:`/`sql:`. Dart `$x`/`${…}` are holes; sqlite3's `select` is read only with a literal (drift's `select(table)` shares the name).
 
 | Language | Library | Entry points |
 | --- | --- | --- |
@@ -217,6 +230,67 @@ is read as its statement with bound placeholders (it is no site of its own: it s
 | PowerShell | `Invoke-Sqlcmd -Query`/`-InputFile`; dbatools `Invoke-DbaQuery`; PSSQLite `Invoke-SqliteQuery`; .NET `SqlCommand` |
 | Bash | CLI clients via the spawn tables: `psql -c`/`-f`, `mysql -e`, `sqlite3 db "…"`, `sqlcmd -Q`, `bq query` |
 | Zig | zig-sqlite `db.exec/prepare` (comptime strings) |
+
+Status (wave `scripting`, 0.20.0): every library above has rows in
+`cgg_core::stdlib::sql_text::scripting` except HugSQL/YeSQL `.sql` files
+(SQL query files are out of scope) and DBIx::Class `\[…]` literal SQL
+(no call site to label). The readers are `cgg_lang::sql_text::scripting`
+(per-language call shapes and string evaluation) and its `shell` module
+(Bash clients, PowerShell commands and ADO.NET). What each reads:
+
+- Elixir: `Repo.query/query!/query_many` (receiver `Repo` or a module
+  ending `.Repo`), `SQL.query/stream` through `alias Ecto.Adapters.SQL`,
+  `fragment("…")` (a `FRAGMENT`) under `import Ecto.Query`, Postgrex,
+  MyXQL and Exqlite qualified calls; `~s`/`~S` sigils, `#{…}`
+  interpolation and `<>`, module attributes (`@q "…"`) and `=` bindings.
+- Erlang: `epgsql:squery/equery/parse`, `mysql:query`, `odbc:sql_query/
+  param_query/select_count`, `esqlite3:q/exec/prepare`; strings,
+  binaries, `++`, iolists, `Var = …` in the clause, `io_lib:format`.
+- Haskell: the `*-simple` `query/query_/execute/execute_/…` (bare or
+  qualified), `[sql|…|]` and hasql `[TH.…Statement|…|]` quasi-quotes,
+  persistent `rawSql/rawExecute`, IHP `sqlQuery/sqlExec`; `where` and
+  `let` bindings, outer clauses' `where` too; `<>`/`++`.
+- OCaml: Caqti arrows applied to text (`(t ->. u) "…"`, `"…" |> t ->! u`,
+  `@:-`), `Caqti_request.exec/find/collect`, `[%rapper … {sql|…|sql}]`,
+  `[%string {sql|…%{x}…|sql}]` (holes), `Sqlite3.exec/prepare`,
+  postgresql-ocaml `conn#exec`; `^` and `Printf.sprintf`.
+- Clojure: next.jdbc, clojure.java.jdbc and Korma with a string or a
+  `["…" args]` vector; the namespace must be the library or the alias
+  its `:require` gives it (`lib/query` through another namespace is not
+  read); `str`/`format`, `let` bindings and `def`s.
+- R: DBI (`statement =` or argument 2), RODBC `sqlQuery`, `sqldf`,
+  `glue_sql` (a `{x}` makes it dynamic), dbplyr `sql()` (a fragment);
+  `paste`/`paste0`/`sprintf`, `<-`/`=` bindings.
+- Julia: `DBInterface.execute/prepare`, `LibPQ.execute/prepare`;
+  `$x` interpolation, `*`, `string(…)`.
+- Lua: LuaSQL `:execute`, lsqlite3 `:exec/prepare/nrows/rows/urows`,
+  resty.mysql and pgmoon `:query`, Lapis `db.query/db.select`; `[[…]]`,
+  `..`, `string.format`, `local` bindings.
+- Perl: DBI methods through any receiver, Mojo::Pg/Mojo::SQLite/
+  Mojo::mysql `->query`; `qq{}`/`q{}`, heredocs, interpolation, `.`/
+  `.=`, `sprintf`, `my` bindings; `my $x = shift` and `@_` are
+  parameters.
+- PowerShell: `Invoke-Sqlcmd -Query` (or positional), `-InputFile` (a
+  `SCRIPT`), `Invoke-DbaQuery -Query`, `Invoke-SqliteQuery -Query`,
+  `New-Object …SqlCommand(…)`/`-ArgumentList`, `[…SqlCommand]::new(…)`,
+  `$c.CommandText = …`; command names ignore case; expandable strings,
+  here-strings, `+`, `-f`.
+- Bash: `psql`, `mysql`, `mariadb`, `sqlite3`, `sqlcmd`, `bq query`,
+  `clickhouse[-client]`, `duckdb`, directly or behind a wrapper (`sudo`,
+  `docker exec`, `kubectl exec`, `gosu`, `env`, …): the statement flag
+  (`-c`/`--command`, `-e`/`--execute`, `-Q`, `--query`, `-c"…"`,
+  `--command=…`), the second operand of `sqlite3`/`duckdb`, a here-doc,
+  here-string or `echo … |` feeding it (client meta-command lines such as
+  `\set` dropped); `-f`/`< file` is a `SCRIPT`. A top-level command has
+  no callable: the label shows only under `--externals` (`<toplevel>`).
+  A client spawned from another language (`subprocess.run(["psql", …])`)
+  is not labelled; the spawn tables run only under `--externals`.
+- Zig: zig-sqlite `db.exec/execDynamic/execAlloc/prepare/…/one/oneAlloc`
+  (`\\` multiline strings, `++`, `const` bindings).
+
+A call the graph binds in the tree (Erlang/OTP's own `odbc` module) keeps
+its labels but is no `sql` site of its own under `--externals`, as for
+every language.
 
 N/A: Apex (SOQL/SOSL is not SQL; `[SELECT …]` and `Database.query` would
 need their own reader), the hardware, build, interface and markup

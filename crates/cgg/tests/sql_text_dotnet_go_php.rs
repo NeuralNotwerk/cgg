@@ -345,6 +345,11 @@ func pos_66(db *gorm.DB) {
 	db.Where("age > ?", 20).Find(&users)
 }
 
+func pos_68(db *gorm.DB) {
+	stmt := db.Model(&User{})
+	stmt = stmt.Where("age > ?", 20)
+}
+
 func neg_65(db *gorm.DB) {
 	db.Where(&User{Name: "x"}).Find(&users)
 	db.Joins("Company").Find(&users)

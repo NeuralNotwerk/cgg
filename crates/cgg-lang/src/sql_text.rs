@@ -45,6 +45,7 @@ use cgg_core::stdlib::{
     sql_text_apis,
 };
 use cgg_core::{FileFacts, LocalBinding};
+use std::borrow::Cow;
 use tree_sitter::Node;
 
 use crate::channels::{import_has_prefix, is_call};
@@ -53,6 +54,8 @@ use crate::plugins::registrar;
 use crate::queues::{OPTION_KINDS, args_of, split_keyed, unwrap};
 
 mod dotnet_go_php;
+mod native;
+mod scripting;
 
 /// `ViewRef::kind` of a labelled call.
 pub const TEXT_KIND: &str = "sql-text";
@@ -109,7 +112,7 @@ fn required_and_called(text: &str, prefix: &str) -> bool {
 /// An import path naming the library: `pg`, `pg/lib`, `node:sqlite`,
 /// `psycopg2.extras`, a JS path written with quotes.
 fn import_matches(path: &str, prefix: &str) -> bool {
-    let p = path.trim().trim_matches(['"', '\'', '`']);
+    let p = path.trim().trim_matches(['"', '\'', '`', '<', '>']);
     import_has_prefix(p, prefix)
         && !cgg_core::stdlib::SQL_IMPORTS_NOT_THE_LIBRARY
             .iter()
@@ -199,11 +202,11 @@ pub fn starts_with_statement(t: &str) -> bool {
 
 /// Scope of a file's walk.
 struct Cx<'a> {
+    /// The file's language.
+    lang: &'a str,
     src: &'a [u8],
     root: Node<'a>,
     locals: &'a [LocalBinding],
-    /// The file's plugin id.
-    lang: &'a str,
 }
 
 /// Function-like node kinds (Python, JS/TS): a local is looked up in the
@@ -218,11 +221,27 @@ const FUNCTION_KINDS: &[&str] = &[
     "generator_function_declaration",
     "generator_function",
     "lambda",
+    // Ruby
+    "method",
+    "singleton_method",
+    // Rust
+    "function_item",
+    "closure_expression",
+    // C++
+    "lambda_expression",
+    // Swift
+    "lambda_literal",
+    "init_declaration",
+    // Dart (the signature is a sibling of the body)
+    "function_body",
 ];
 
 /// Python, JS/TS identifier kinds.
 fn is_identifier(n: Node) -> bool {
-    matches!(n.kind(), "identifier")
+    matches!(
+        n.kind(),
+        "identifier" | "simple_identifier" | "identifier_dollar_escaped"
+    )
 }
 
 impl Cx<'_> {
@@ -232,7 +251,7 @@ impl Cx<'_> {
                 && b.name == name
                 && (b.start_byte as usize) <= site
                 && site < b.end_byte as usize
-        })
+        }) || native::is_param(self, name, site)
     }
 
     /// Whether some identifier inside `n` is a parameter in scope at `site`.
@@ -280,7 +299,13 @@ impl Cx<'_> {
 
     /// The text a node evaluates to, or `None` when it is not string-like.
     fn eval(&self, n: Node, site: usize, depth: u8) -> Option<Built> {
+        if scripting::reads(self.lang) {
+            return scripting::eval(self, n, site, depth);
+        }
         let n = unwrap(n);
+        if let Some(b) = native::eval(self, n, site, depth) {
+            return b;
+        }
         if let Some(b) = dotnet_go_php::eval(self, n, site, depth) {
             return b;
         }
@@ -359,23 +384,27 @@ impl Cx<'_> {
                     _ => None,
                 }
             }
-            "identifier" => {
-                let name = text(n, self.src);
-                if self.is_param(name, site) {
-                    return Some(Built::hole(true));
-                }
-                if depth < MAX_DEPTH
-                    && let Some(b) = self.assigned(name, n.start_byte(), site, depth)
-                {
-                    return Some(b);
-                }
-                Some(Built::hole(false))
-            }
+            "identifier" => Some(self.ident(n, site, depth)),
             "attribute" | "member_expression" | "subscript" | "subscript_expression" => {
                 Some(Built::hole(false))
             }
             _ => None,
         }
+    }
+
+    /// An identifier: a parameter (computed), the text its last assignment
+    /// holds, else computed.
+    fn ident(&self, n: Node, site: usize, depth: u8) -> Built {
+        let name = text(n, self.src);
+        if self.is_param(name, site) {
+            return Built::hole(true);
+        }
+        if depth < MAX_DEPTH
+            && let Some(b) = self.assigned(name, n.start_byte(), site, depth)
+        {
+            return b;
+        }
+        Built::hole(false)
     }
 
     /// The value the last assignment of `name` before `before`, in the
@@ -418,26 +447,29 @@ impl Cx<'_> {
             if x.id() != scope.id() && FUNCTION_KINDS.contains(&x.kind()) {
                 continue;
             }
-            let (l, r, append) = match x.kind() {
-                "assignment" | "assignment_expression" => (
-                    x.child_by_field_name("left"),
-                    x.child_by_field_name("right"),
-                    false,
-                ),
-                "variable_declarator" => (
-                    x.child_by_field_name("name"),
-                    x.child_by_field_name("value"),
-                    false,
-                ),
-                "augmented_assignment" | "augmented_assignment_expression" => (
-                    x.child_by_field_name("left"),
-                    x.child_by_field_name("right"),
-                    true,
-                ),
-                _ => (None, None, false),
+            let (l, r, append) = match native::assignment(self.lang, x, self.src) {
+                Some((l, r, a)) => (Some(l), Some(r), a),
+                None => match x.kind() {
+                    "assignment" | "assignment_expression" => (
+                        x.child_by_field_name("left"),
+                        x.child_by_field_name("right"),
+                        false,
+                    ),
+                    "variable_declarator" => (
+                        x.child_by_field_name("name"),
+                        x.child_by_field_name("value"),
+                        false,
+                    ),
+                    "augmented_assignment" | "augmented_assignment_expression" => (
+                        x.child_by_field_name("left"),
+                        x.child_by_field_name("right"),
+                        true,
+                    ),
+                    _ => (None, None, false),
+                },
             };
             if let (Some(l), Some(r)) = (l, r)
-                && is_identifier(l)
+                && (is_identifier(l) || native::is_name(self.lang, l))
                 && text(l, self.src) == name
                 && r.end_byte() <= before
             {
@@ -466,14 +498,17 @@ impl Cx<'_> {
     fn arg<'t>(
         &self,
         node: Node<'t>,
+        own: Option<&[(Option<String>, Node<'t>)]>,
         index: u8,
         keywords: &[&str],
         fields: &[&str],
     ) -> Option<Node<'t>> {
-        if let Some(v) = dotnet_go_php::arg_node(self, node, index, keywords) {
+        if own.is_none()
+            && let Some(v) = dotnet_go_php::arg_node(self, node, index, keywords)
+        {
             return v;
         }
-        arg_node(node, self.src, index, keywords, fields)
+        arg_node(self.lang, node, self.src, own, index, keywords, fields)
     }
 }
 
@@ -535,13 +570,18 @@ fn shape_admits(shape: SqlShape, receiver: &str, tagged: bool, construct: bool) 
 
 /// The argument a row reads its text from.
 fn arg_node<'t>(
+    lang: &str,
     node: Node<'t>,
     src: &[u8],
+    own: Option<&[(Option<String>, Node<'t>)]>,
     index: u8,
     keywords: &[&str],
     fields: &[&str],
 ) -> Option<Node<'t>> {
-    let args = args_of(node, src);
+    let args = match own {
+        Some(a) => a.to_vec(),
+        None => native::args(lang, node, src).unwrap_or_else(|| args_of(node, src)),
+    };
     for (k, v) in &args {
         if let Some(k) = k
             && keywords.iter().any(|w| w == k)
@@ -573,7 +613,7 @@ struct Site {
     byte: usize,
     line: u32,
     library: &'static str,
-    callee: &'static str,
+    callee: String,
     verbs: Vec<String>,
     calls: Vec<(Option<String>, String)>,
     dynamic: bool,
@@ -581,17 +621,29 @@ struct Site {
 }
 
 /// What a row makes of a call, if it counts.
-fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Reading> {
+fn read_call<'t>(
+    cx: &Cx,
+    node: Node<'t>,
+    library: &str,
+    call: &SqlCall,
+    tagged: bool,
+    own: Option<&[(Option<String>, Node<'t>)]>,
+) -> Option<Reading> {
     let site = node.start_byte();
     match call.text {
         SqlText::Template { fragment } => {
-            let Some(t) =
-                registrar::arguments_of(node).filter(|a| a.kind() == "template_string")
-            else {
-                // A call taking a `FormattableString` (C#).
-                return dotnet_go_php::read_formattable(cx, node, tagged);
+            let b = match own {
+                Some(a) => cx.eval(a.first()?.1, site, 0)?,
+                None => {
+                    let Some(t) = registrar::arguments_of(node)
+                        .filter(|a| a.kind() == "template_string")
+                    else {
+                        // A call taking a `FormattableString` (C#).
+                        return dotnet_go_php::read_formattable(cx, node, tagged);
+                    };
+                    cx.string_node(t, site)
+                }
             };
-            let b = cx.string_node(t, site);
             let sql = b.sql();
             if starts_with_statement(&sql) {
                 let r = crate::plugins::sql::read_text(&sql);
@@ -613,12 +665,19 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
             keywords,
             fields,
         } => {
-            let v = cx.arg(node, index, keywords, fields)?;
-            let b = cx.eval(v, site, 0)?;
+            let v = cx.arg(node, own, index, keywords, fields)?;
+            // A statement the library prepared is the SQL site, not this call.
+            if native::prepared(cx, library, v, site) {
+                return None;
+            }
+            let b = native::adjust(cx, library, call.callee, v, cx.eval(v, site, 0)?);
             if b.literal_head() {
                 let sql = b.sql();
                 if !starts_with_statement(&sql) {
                     return dotnet_go_php::procedure_form(cx, node, &b);
+                }
+                if !native::text_ok(cx.lang, call.callee, &sql, false) {
+                    return None;
                 }
                 let r = crate::plugins::sql::read_text(&sql);
                 Some(Reading::statement(r.verbs, r.calls, b.holes, b.param))
@@ -629,9 +688,12 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
             }
         }
         SqlText::Fragment { index, keywords } => {
-            let v = cx.arg(node, index, keywords, &[])?;
+            let v = cx.arg(node, own, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
-            if !b.literal_head() || !dotnet_go_php::fragment_admits(cx, call.callee, &b) {
+            if !b.literal_head()
+                || !native::text_ok(cx.lang, call.callee, &b.sql(), true)
+                || !dotnet_go_php::fragment_admits(cx, call.callee, &b)
+            {
                 return None;
             }
             Some(Reading::statement(
@@ -642,7 +704,7 @@ fn read_call(cx: &Cx, node: Node, call: &SqlCall, tagged: bool) -> Option<Readin
             ))
         }
         SqlText::Procedure { index, keywords } => {
-            let v = cx.arg(node, index, keywords, &[])?;
+            let v = cx.arg(node, own, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
             if b.holes {
                 return Some(Reading::statement(
@@ -709,11 +771,12 @@ pub fn collect(
         return;
     }
     let cx = Cx {
+        lang: &facts.language,
         src,
         root: tree.root_node(),
         locals: &facts.locals,
-        lang: &facts.language,
     };
+    let own_reader = scripting::reads(cx.lang);
     let mut sites: Vec<Site> = Vec::new();
     let mut cursor = tree.root_node().walk();
     let mut stack = vec![tree.root_node()];
@@ -722,16 +785,42 @@ pub fn collect(
         if dotnet_go_php::property_site(&cx, node, apis, &mut sites) {
             continue;
         }
-        let construct =
-            node.kind() == "new_expression" || dotnet_go_php::is_construct(&cx, node);
-        if !(construct || is_call(node) || dotnet_go_php::is_call(&cx, node)) {
-            continue;
-        }
-        let Some((last, receiver)) =
-            dotnet_go_php::callee_parts(&cx, node).or_else(|| {
-                callee_parts(node, src).map(|(l, r)| (l, std::borrow::Cow::Borrowed(r)))
-            })
-        else {
+        // A language with its own call reader (`scripting`) names the
+        // callee, receiver and arguments itself.
+        let own = if own_reader {
+            match scripting::call(&cx, node, apis) {
+                Some(c) => Some(c),
+                None => continue,
+            }
+        } else {
+            None
+        };
+        let construct = match &own {
+            Some(c) => c.construct,
+            None => {
+                // `native` names the call shapes the generic walk does
+                // not read (Rust macros, Objective-C messages, …), and
+                // `dotnet_go_php` C# constructions and F# applications.
+                let (construct, call) =
+                    native::site(cx.lang, node).unwrap_or_else(|| {
+                        let c = node.kind() == "new_expression"
+                            || dotnet_go_php::is_construct(&cx, node);
+                        (c, c || is_call(node) || dotnet_go_php::is_call(&cx, node))
+                    });
+                if !call {
+                    continue;
+                }
+                construct
+            }
+        };
+        let Some((last, receiver)) = (match &own {
+            Some(c) => Some((c.callee.as_str(), Cow::Borrowed(c.receiver.as_str()))),
+            None => dotnet_go_php::callee_parts(&cx, node).or_else(|| {
+                native::callee_parts(cx.lang, node, src)
+                    .unwrap_or_else(|| callee_parts(node, src))
+                    .map(|(l, r)| (l, Cow::Borrowed(r)))
+            }),
+        }) else {
             continue;
         };
         if last.is_empty() {
@@ -743,19 +832,39 @@ pub fn collect(
         {
             continue;
         }
-        let tagged =
-            registrar::arguments_of(node).is_some_and(|a| a.kind() == "template_string");
+        let tagged = match &own {
+            Some(c) => c.tagged,
+            None => registrar::arguments_of(node)
+                .is_some_and(|a| a.kind() == "template_string"),
+        };
+        let own_args = own.as_ref().map(|c| c.args.as_slice());
         'apis: for api in apis {
             for call in api.calls.iter().filter(|c| c.callee == last) {
-                if !shape_admits(call.shape, &receiver, tagged, construct) {
+                if !shape_admits(call.shape, &receiver, tagged, construct)
+                    || !native::admits(cx.lang, api.library, call.callee, node, src)
+                {
                     continue;
                 }
-                if let Some(r) = read_call(&cx, node, call, tagged) {
+                let reading = match &own {
+                    // A script file the client runs (`psql -f f.sql`).
+                    Some(c) if c.script_file => Some(Reading::statement(
+                        vec![scripting::SCRIPT_VERB.into()],
+                        vec![],
+                        false,
+                        false,
+                    )),
+                    _ => read_call(&cx, node, api.library, call, tagged, own_args),
+                };
+                if let Some(r) = reading {
+                    let at = own.as_ref().map_or(node, |c| c.site);
                     sites.push(Site {
-                        byte: node.start_byte(),
-                        line: node.start_position().row as u32 + 1,
+                        byte: at.start_byte(),
+                        line: at.start_position().row as u32 + 1,
                         library: api.library,
-                        callee: call.callee,
+                        callee: own
+                            .as_ref()
+                            .and_then(|c| c.claim.clone())
+                            .unwrap_or_else(|| call.callee.to_string()),
                         verbs: r.verbs,
                         calls: r.calls,
                         dynamic: r.dynamic,

@@ -901,7 +901,18 @@ fn prepared_receiver(cx: &Cx, l: Lang, node: Node) -> bool {
     }) else {
         return false;
     };
-    if last.starts_with("Prepare") || last == "prepare" || recv.is_empty() {
+    // Only the calls a statement runs (a query builder held in a `stmt`
+    // variable keeps its `Where` fragments).
+    let runs = match l {
+        Lang::Go => ["Query", "QueryRow", "Exec", "Get", "Select"]
+            .iter()
+            .any(|r| {
+                last.strip_prefix(r)
+                    .is_some_and(|t| matches!(t, "" | "x" | "Context" | "xContext"))
+            }),
+        _ => last.starts_with("execute") || last.starts_with("fetch"),
+    };
+    if !runs || recv.is_empty() {
         return false;
     }
     let tail = recv
@@ -1266,7 +1277,7 @@ pub(super) fn property_site(
             byte: site,
             line: node.start_position().row as u32 + 1,
             library: api.library,
-            callee: prop.callee,
+            callee: prop.callee.to_string(),
             verbs: r.verbs,
             calls: r.calls,
             dynamic: r.dynamic,

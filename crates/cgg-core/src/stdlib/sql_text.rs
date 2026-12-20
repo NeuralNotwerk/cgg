@@ -184,6 +184,8 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 use SqlShape::{Any, Member};
 
 mod dotnet_go_php;
+mod native;
+mod scripting;
 pub use dotnet_go_php::{SQL_IMPORTS_NOT_THE_LIBRARY, STORED_PROCEDURE_MARKER};
 
 const PY: &[&str] = &["python"];
@@ -740,37 +742,16 @@ pub const SQL_NA: &[(&str, &str)] = &[
 
 /// Languages the survey (`dev_docs/sql-host-languages.md`) gives SQL
 /// clients that have no rows yet: later waves add their rows and remove
-/// them here. C and C++ already read embedded SQL (`EXEC SQL`,
-/// `cgg_lang::embedded_sql`); their client APIs (SQLite C API, libpq,
-/// Qt SQL, …) are pending.
-pub const SQL_PENDING: &[&str] = &[
-    "java",
-    "kotlin",
-    "scala",
-    "groovy",
-    "ruby",
-    "rust",
-    "c",
-    "cpp",
-    "objc",
-    "swift",
-    "dart",
-    "elixir",
-    "erlang",
-    "haskell",
-    "ocaml",
-    "clojure",
-    "r",
-    "julia",
-    "lua",
-    "perl",
-    "powershell",
-    "bash",
-    "zig",
-];
+/// them here.
+pub const SQL_PENDING: &[&str] = &["java", "kotlin", "scala", "groovy"];
 
 /// Every table of rows: wave 1's, then each later wave's module.
-const SQL_TEXT_TABLES: &[&[SqlTextApi]] = &[SQL_TEXT_APIS, dotnet_go_php::APIS];
+const SQL_TEXT_TABLES: &[&[SqlTextApi]] = &[
+    SQL_TEXT_APIS,
+    native::NATIVE_APIS,
+    scripting::SCRIPTING_APIS,
+    dotnet_go_php::APIS,
+];
 
 /// The rows for one language.
 pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi> + '_ {
