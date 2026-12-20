@@ -15,7 +15,14 @@
 //! the library's own documentation fixes what the function runs; each
 //! family's comment gives the reason. A function documented for any
 //! statement, or for statements that return no rows (DDL included), has
-//! none.
+//! none. "Returns rows" is not "read": a function that returns rows also
+//! runs `INSERT … RETURNING`. A row keeps a group only where the corpus
+//! agrees (0.20.1, the 218 corpus repos that use a SQL library; every
+//! language sharing the row): at most 5% and at most 2 of its literal-text
+//! sites name a statement outside the group, or, with fewer than 5 such
+//! sites, where the documentation names the statement kind (SELECT, an
+//! insert/update/delete), not merely the result. The measured shares
+//! are given per family.
 
 use super::SqlGroup::{Proc, Read, Write};
 use super::{SqlCall, SqlShape, SqlText, SqlTextApi, fragment, proc_name, stmt, tag};
@@ -120,6 +127,11 @@ const JOOQ_DSL: &[&str] = &["DSL", ""];
 /// statement" and `JdbcClient`/`DatabaseClient.sql` takes any statement
 /// (none); `SimpleJdbcCall.withProcedureName`/`withFunctionName` call a
 /// stored procedure or function (proc).
+///
+/// Measured: `query` 16, `queryForList` 24, `queryForMap` 12,
+/// `queryForObject` 81 literal sites, none outside read; `batchUpdate` 6,
+/// all write. `update` had 4 `CREATE` among 98 (4.1%, over 2 sites): no
+/// group.
 const SPRING_JDBC: &[SqlCall] = &[
     stmt("queryForObject", Member, true).with_group(Read),
     stmt("queryForList", Member, true).with_group(Read),
@@ -130,10 +142,10 @@ const SPRING_JDBC: &[SqlCall] = &[
     stmt("queryForInt", Member, true).with_group(Read),
     stmt("batchUpdate", Member, true).with_group(Write),
     on("query", JDBC_TEMPLATES).with_group(Read),
-    on("update", JDBC_TEMPLATES).with_group(Write),
+    on("update", JDBC_TEMPLATES),
     on("execute", JDBC_TEMPLATES),
     stmt("query", Member, false).with_group(Read),
-    stmt("update", Member, false).with_group(Write),
+    stmt("update", Member, false),
     stmt("execute", Member, false),
     // `JdbcClient`, `DatabaseClient` (R2DBC).
     stmt("sql", Member, true),
@@ -142,8 +154,10 @@ const SPRING_JDBC: &[SqlCall] = &[
 ];
 
 /// `java.sql.Statement`/`Connection`. Groups: `executeQuery` "executes
-/// the given SQL statement, which returns a single ResultSet" (read);
-/// `prepareCall` creates "a CallableStatement object for calling database
+/// the given SQL statement, which returns a single ResultSet", yet 5 of
+/// its 572 literal sites in the corpus ran DDL or an INSERT (0.9%, over 2
+/// sites: Hive JDBC accepts them), so no group; `prepareCall` (59, all
+/// proc) creates "a CallableStatement object for calling database
 /// stored procedures" (proc). `executeUpdate`/`executeLargeUpdate` run
 /// "an INSERT, UPDATE, or DELETE statement or an SQL statement that
 /// returns nothing, such as an SQL DDL statement" (none: in the corpus,
@@ -151,7 +165,7 @@ const SPRING_JDBC: &[SqlCall] = &[
 /// `prepareStatement`, `addBatch`, `nativeSQL` and `execute` take any
 /// statement (none).
 const JDBC: &[SqlCall] = &[
-    stmt("executeQuery", Member, true).with_group(Read),
+    stmt("executeQuery", Member, true),
     stmt("executeUpdate", Member, true),
     stmt("executeLargeUpdate", Member, true),
     stmt("prepareStatement", Member, true),
@@ -169,8 +183,9 @@ pub(super) const APIS: &[SqlTextApi] = &[
     // `java.sql` too names `groovy.sql` for `sql.execute(…)`.
     // Groups: `rows`/`eachRow`/`firstRow` return or iterate result rows
     // and `query` "performs the given SQL query" over its `ResultSet`
-    // (read); `executeInsert` returns the keys an insert generated
-    // (write); `call` and `callProcedure` call a stored procedure (proc);
+    // (read; 5 literal sites, all read); `executeInsert` runs "the given
+    // SQL statement (typically an INSERT statement)" and returns generated
+    // keys: typically is not always, and no literal site (none); `call` and `callProcedure` call a stored procedure (proc);
     // `executeUpdate` returns "the number of rows updated or 0 for SQL
     // statements that return nothing" (DDL included), and `execute` and
     // `withBatch` take any statement (none). ----
@@ -185,7 +200,7 @@ pub(super) const APIS: &[SqlTextApi] = &[
             stmt("firstRow", Member, true).with_group(Read),
             stmt("execute", Member, true),
             stmt("executeUpdate", Member, true),
-            stmt("executeInsert", Member, true).with_group(Write),
+            stmt("executeInsert", Member, true),
             stmt("query", Member, true).with_group(Read),
             stmt("call", Member, true).with_group(Proc),
             stmt("withBatch", Member, false),
@@ -195,7 +210,7 @@ pub(super) const APIS: &[SqlTextApi] = &[
             second("firstRow").with_group(Read),
             second("execute"),
             second("executeUpdate"),
-            second("executeInsert").with_group(Write),
+            second("executeInsert"),
         ],
     },
     SqlTextApi {
@@ -266,25 +281,26 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "jdbi",
         detect: &["org.jdbi", "org.skife.jdbi"],
         markers: &[],
-        // Groups: a `Query` (`createQuery`, `Handle.select`, `@SqlQuery`)
-        // returns result rows (read); an `Update` (`createUpdate`,
-        // `@SqlUpdate`) and a `PreparedBatch` (`prepareBatch`,
-        // `@SqlBatch`) change rows and return counts (write); a `Call`
-        // (`createCall`, `@SqlCall`) calls a stored procedure (proc);
-        // `createScript`/`@SqlScript` and `execute` run any statements
-        // (none).
+        // Groups: none. A `Query` (`createQuery`, `Handle.select`,
+        // `@SqlQuery`) returns result rows, but 9 of the 50 literal
+        // `createQuery` sites were `INSERT/UPDATE … RETURNING` (18%); an
+        // `Update` (`createUpdate`, `@SqlUpdate`) ran `CREATE` at 2 of 6,
+        // and a `PreparedBatch` is documented as any statement run in a
+        // batch; `createCall` ran `CREATE EXTENSION` and a `WITH … SELECT`
+        // at both its literal sites; `createScript`/`@SqlScript` and
+        // `execute` run any statements.
         calls: &[
-            stmt("createQuery", Member, true).with_group(Read),
-            stmt("createUpdate", Member, true).with_group(Write),
-            stmt("createCall", Member, true).with_group(Proc),
+            stmt("createQuery", Member, true),
+            stmt("createUpdate", Member, true),
+            stmt("createCall", Member, true),
             stmt("createScript", Member, true),
-            stmt("prepareBatch", Member, true).with_group(Write),
-            stmt("select", Member, false).with_group(Read),
+            stmt("prepareBatch", Member, true),
+            stmt("select", Member, false),
             stmt("execute", Member, false),
-            ann("SqlQuery", &["value"], &[]).with_group(Read),
-            ann("SqlUpdate", &["value"], &[]).with_group(Write),
-            ann("SqlBatch", &["value"], &[]).with_group(Write),
-            ann("SqlCall", &["value"], &[]).with_group(Proc),
+            ann("SqlQuery", &["value"], &[]),
+            ann("SqlUpdate", &["value"], &[]),
+            ann("SqlBatch", &["value"], &[]),
+            ann("SqlCall", &["value"], &[]),
             ann("SqlScript", &["value"], &[]),
         ],
     },
@@ -428,10 +444,11 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "slick",
         detect: &["slick"],
         markers: &[],
-        // Groups: `sqlu` is the interpolator "for DML statements which
-        // produce a row count instead of a result set" (write); `sql`
-        // takes any statement (none).
-        calls: &[tag("sql", false), tag("sqlu", false).with_group(Write)],
+        // Groups: none. `sqlu` is the interpolator "for DML statements
+        // which produce a row count instead of a result set", yet 7 of its
+        // 10 literal sites ran `ALTER`/`CREATE` (migrations); `sql` takes
+        // any statement.
+        calls: &[tag("sql", false), tag("sqlu", false)],
     },
     SqlTextApi {
         languages: JVM,

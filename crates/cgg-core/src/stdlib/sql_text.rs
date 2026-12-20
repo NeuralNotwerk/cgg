@@ -87,8 +87,14 @@ pub struct SqlCall {
     /// objects (SQLAlchemy `execute(select(…))`).
     pub computed: bool,
     /// The statement group the function's own name fixes, where the
-    /// library's documentation does (`executeQuery` reads, `executemany`
-    /// writes). Used only when the text names no statement (it is built
+    /// library's documentation does (Spring `queryForList` reads,
+    /// `executemany` writes) and the corpus agrees: "returns rows" is not
+    /// "read", since such a function also runs `INSERT … RETURNING`. A row
+    /// keeps a group only when at most 5% and at most 2 of its
+    /// literal-text sites over the corpus repos that use a SQL library name
+    /// a statement outside it, or, with fewer than 5 such sites, when the
+    /// documentation names the statement kind, not merely the result
+    /// (0.20.1; shares in each table's comments). Used only when the text names no statement (it is built
     /// at run time, or a fragment), and then marked inferred; when the
     /// text names one, the text wins and a disagreement is recorded.
     /// `None` for a function that runs any statement (`execute`).
@@ -330,7 +336,10 @@ mod dotnet_go_php;
 mod jvm;
 mod native;
 mod scripting;
-pub use dotnet_go_php::{SQL_IMPORTS_NOT_THE_LIBRARY, STORED_PROCEDURE_MARKER};
+pub use dotnet_go_php::{
+    SQL_ERROR_MODULES, SQL_ERROR_NAME_SUFFIXES, SQL_IMPORTS_NOT_THE_LIBRARY,
+    STORED_PROCEDURE_MARKER,
+};
 
 /// Every table of rows: the core's, then one per later wave.
 const TABLES: &[&[SqlTextApi]] = &[
@@ -344,14 +353,18 @@ const TABLES: &[&[SqlTextApi]] = &[
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
 
-/// Python DB-API 2.0 cursors and connections (PEP 249).
+/// Python DB-API 2.0 cursors and connections (PEP 249). `executemany`
+/// (write): 67 literal sites over the corpus, every one a data change
+/// (one statement per parameter row; DDL takes no parameters).
 const DB_API: &[SqlCall] = &[
     stmt("execute", Member, true),
     stmt("executemany", Member, true).with_group(Write),
     proc_name("callproc", &["procname"]),
 ];
 
-/// asyncpg, aiosqlite, aiomysql, aiopg connections and pools.
+/// asyncpg, aiosqlite, aiomysql, aiopg connections and pools. asyncpg
+/// `fetch`/`fetchrow`/`fetchval` (read): 17 literal sites, none outside
+/// read.
 const PY_ASYNC: &[SqlCall] = &[
     stmt("execute", Member, true),
     stmt("executemany", Member, true).with_group(Write),
@@ -366,6 +379,9 @@ const PY_ASYNC: &[SqlCall] = &[
 
 /// sqlite3, node-sqlite3 and the `sqlite` wrapper: `run`/`all`/`get`/
 /// `each` take non-SQL arguments elsewhere, so they need literal text.
+/// No groups: `get`/`all`/`each` "run the SQL query … and call the
+/// callback" with its rows, any statement, `run` retrieves no result data,
+/// and `exec` "runs all SQL queries in the supplied string".
 const JS_SQLITE: &[SqlCall] = &[
     stmt("exec", Member, true),
     stmt("prepare", Member, true),
@@ -597,11 +613,14 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt_kw("execute", &["query"], true),
-            stmt_kw("execute_many", &["query"], true).with_group(Write),
-            stmt_kw("fetch_all", &["query"], true).with_group(Read),
-            stmt_kw("fetch_one", &["query"], true).with_group(Read),
-            stmt_kw("fetch_val", &["query"], true).with_group(Read),
-            stmt_kw("iterate", &["query"], false).with_group(Read),
+            // No groups: `fetch_*`/`iterate` return the rows and
+            // `execute_many` runs one statement per value set, of any
+            // kind, and no literal site in the corpus says otherwise.
+            stmt_kw("execute_many", &["query"], true),
+            stmt_kw("fetch_all", &["query"], true),
+            stmt_kw("fetch_one", &["query"], true),
+            stmt_kw("fetch_val", &["query"], true),
+            stmt_kw("iterate", &["query"], false),
         ],
     },
     // ---- JavaScript / TypeScript ----
@@ -717,13 +736,18 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
             "$queryRawUnsafe",
             "$executeRawUnsafe",
         ],
+        // `$queryRaw*` "returns actual database records (for example,
+        // SELECT)" (read: 23 literal sites, one a `WITH … SELECT` that
+        // also writes); `$executeRaw*` "returns the number of affected
+        // rows (UPDATE, DELETE)", yet 1 of its 12 literal sites was a
+        // SELECT (8%): none.
         calls: &[
             tag("$queryRaw", false).with_group(Read),
-            tag("$executeRaw", false).with_group(Write),
+            tag("$executeRaw", false),
             stmt("$queryRaw", Member, false).with_group(Read),
-            stmt("$executeRaw", Member, false).with_group(Write),
+            stmt("$executeRaw", Member, false),
             stmt("$queryRawUnsafe", Member, true).with_group(Read),
-            stmt("$executeRawUnsafe", Member, true).with_group(Write),
+            stmt("$executeRawUnsafe", Member, true),
         ],
     },
     // `` sql`…` `` tagged templates: a whole statement (postgres.js,

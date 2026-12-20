@@ -1183,6 +1183,7 @@ fn with_holes(
         text: out,
         holes: has,
         param,
+        call_result: false,
     }
 }
 
