@@ -10,7 +10,14 @@
 //! for them `SqlText::Arg::fields` names boolean elements that must be
 //! written `true` (`@Query(value = "…", nativeQuery = true)`: JPQL is not
 //! SQL).
+//!
+//! Statement groups (`SqlCall::group`, `.with_group`) are set only where
+//! the library's own documentation fixes what the function runs; each
+//! family's comment gives the reason. A function documented for any
+//! statement, or for statements that return no rows (DDL included), has
+//! none.
 
+use super::SqlGroup::{Proc, Read, Write};
 use super::{SqlCall, SqlShape, SqlText, SqlTextApi, fragment, proc_name, stmt, tag};
 use SqlShape::{Annotation, Any, Member, Receiver};
 
@@ -105,33 +112,48 @@ const JDBC_STATEMENTS: &[&str] = &["stmt", "statement", "st", "smt"];
 /// The DSL's static methods: through `DSL` or statically imported (bare).
 const JOOQ_DSL: &[&str] = &["DSL", ""];
 
+/// Spring `JdbcOperations`/`NamedParameterJdbcOperations`. Groups:
+/// `query*` and `queryFor*` "query given SQL" and map its result rows
+/// (read); `update` issues "a single SQL update operation (such as an
+/// insert, update or delete statement)" and `batchUpdate` "multiple SQL
+/// updates" (write); `execute` is documented as "typically a DDL
+/// statement" and `JdbcClient`/`DatabaseClient.sql` takes any statement
+/// (none); `SimpleJdbcCall.withProcedureName`/`withFunctionName` call a
+/// stored procedure or function (proc).
 const SPRING_JDBC: &[SqlCall] = &[
-    stmt("queryForObject", Member, true),
-    stmt("queryForList", Member, true),
-    stmt("queryForMap", Member, true),
-    stmt("queryForRowSet", Member, true),
-    stmt("queryForStream", Member, true),
-    stmt("queryForLong", Member, true),
-    stmt("queryForInt", Member, true),
-    stmt("batchUpdate", Member, true),
-    on("query", JDBC_TEMPLATES),
-    on("update", JDBC_TEMPLATES),
+    stmt("queryForObject", Member, true).with_group(Read),
+    stmt("queryForList", Member, true).with_group(Read),
+    stmt("queryForMap", Member, true).with_group(Read),
+    stmt("queryForRowSet", Member, true).with_group(Read),
+    stmt("queryForStream", Member, true).with_group(Read),
+    stmt("queryForLong", Member, true).with_group(Read),
+    stmt("queryForInt", Member, true).with_group(Read),
+    stmt("batchUpdate", Member, true).with_group(Write),
+    on("query", JDBC_TEMPLATES).with_group(Read),
+    on("update", JDBC_TEMPLATES).with_group(Write),
     on("execute", JDBC_TEMPLATES),
-    stmt("query", Member, false),
-    stmt("update", Member, false),
+    stmt("query", Member, false).with_group(Read),
+    stmt("update", Member, false).with_group(Write),
     stmt("execute", Member, false),
     // `JdbcClient`, `DatabaseClient` (R2DBC).
     stmt("sql", Member, true),
-    proc_name("withProcedureName", &[]),
-    proc_name("withFunctionName", &[]),
+    proc_name("withProcedureName", &[]).with_group(Proc),
+    proc_name("withFunctionName", &[]).with_group(Proc),
 ];
 
+/// `java.sql.Statement`/`Connection`. Groups: `executeQuery` "executes
+/// the given SQL statement, which returns a single ResultSet" (read);
+/// `executeUpdate`/`executeLargeUpdate` run an update and return its row
+/// count (write; the Javadoc also admits DDL, which written text shows,
+/// and the text wins); `prepareCall` creates "a CallableStatement object
+/// for calling database stored procedures" (proc). `prepareStatement`,
+/// `addBatch`, `nativeSQL` and `execute` take any statement (none).
 const JDBC: &[SqlCall] = &[
-    stmt("executeQuery", Member, true),
-    stmt("executeUpdate", Member, true),
-    stmt("executeLargeUpdate", Member, true),
+    stmt("executeQuery", Member, true).with_group(Read),
+    stmt("executeUpdate", Member, true).with_group(Write),
+    stmt("executeLargeUpdate", Member, true).with_group(Write),
     stmt("prepareStatement", Member, true),
-    stmt("prepareCall", Member, true),
+    stmt("prepareCall", Member, true).with_group(Proc),
     stmt("addBatch", Member, true),
     stmt("nativeSQL", Member, true),
     on("execute", JDBC_STATEMENTS),
@@ -142,29 +164,35 @@ const JDBC: &[SqlCall] = &[
 pub(super) const APIS: &[SqlTextApi] = &[
     // ---- Groovy: `groovy.sql.Sql`; a GString's holes are bound
     // parameters (`cgg_lang::sql_text::jvm`). First, so a script importing
-    // `java.sql` too names `groovy.sql` for `sql.execute(…)`. ----
+    // `java.sql` too names `groovy.sql` for `sql.execute(…)`.
+    // Groups: `rows`/`eachRow`/`firstRow` return or iterate result rows
+    // and `query` "performs the given SQL query" over its `ResultSet`
+    // (read); `executeUpdate` returns the updated row count and
+    // `executeInsert` the keys an insert generated (write); `call` and
+    // `callProcedure` call a stored procedure (proc); `execute` and
+    // `withBatch` take any statement (none). ----
     SqlTextApi {
         languages: JVM,
         library: "groovy.sql",
         detect: &["groovy.sql"],
         markers: &[],
         calls: &[
-            stmt("rows", Member, true),
-            stmt("eachRow", Member, true),
-            stmt("firstRow", Member, true),
+            stmt("rows", Member, true).with_group(Read),
+            stmt("eachRow", Member, true).with_group(Read),
+            stmt("firstRow", Member, true).with_group(Read),
             stmt("execute", Member, true),
-            stmt("executeUpdate", Member, true),
-            stmt("executeInsert", Member, true),
-            stmt("query", Member, true),
-            stmt("call", Member, true),
+            stmt("executeUpdate", Member, true).with_group(Write),
+            stmt("executeInsert", Member, true).with_group(Write),
+            stmt("query", Member, true).with_group(Read),
+            stmt("call", Member, true).with_group(Proc),
             stmt("withBatch", Member, false),
-            proc_any("callProcedure"),
-            second("rows"),
-            second("eachRow"),
-            second("firstRow"),
+            proc_any("callProcedure").with_group(Proc),
+            second("rows").with_group(Read),
+            second("eachRow").with_group(Read),
+            second("firstRow").with_group(Read),
             second("execute"),
-            second("executeUpdate"),
-            second("executeInsert"),
+            second("executeUpdate").with_group(Write),
+            second("executeInsert").with_group(Write),
         ],
     },
     SqlTextApi {
@@ -175,6 +203,9 @@ pub(super) const APIS: &[SqlTextApi] = &[
         calls: SPRING_JDBC,
     },
     // Spring Data JPA: `@Query` is JPQL unless `nativeQuery = true`.
+    // Groups: `@Query` runs any statement (a write needs `@Modifying`,
+    // which the annotation reader does not read: none); `@Procedure`
+    // calls a stored procedure (proc).
     SqlTextApi {
         languages: JVM,
         library: "spring-data-jpa",
@@ -182,7 +213,7 @@ pub(super) const APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             ann("Query", &["value"], &["nativeQuery"]),
-            ann_proc("Procedure", &["value", "procedureName"]),
+            ann_proc("Procedure", &["value", "procedureName"]).with_group(Proc),
         ],
     },
     // Spring Data JDBC and R2DBC: `@Query` is SQL.
@@ -201,11 +232,16 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "room",
         detect: &["androidx.room", "android.arch.persistence.room"],
         markers: &[],
+        // Groups: `@Query` takes a SELECT, INSERT, UPDATE or DELETE
+        // (none); a `@DatabaseView`'s value is the view's query (read);
+        // `SupportSQLiteDatabase.query` returns a `Cursor` over the rows
+        // (read); `execSQL` runs "a single SQL statement that is not a
+        // SELECT", DDL included (none).
         calls: &[
             ann("Query", &["value"], &[]),
-            ann("DatabaseView", &["value", "viewName"], &[]),
+            ann("DatabaseView", &["value", "viewName"], &[]).with_group(Read),
             stmt("execSQL", Member, true),
-            stmt("query", Member, false),
+            stmt("query", Member, false).with_group(Read),
         ],
     },
     SqlTextApi {
@@ -213,11 +249,13 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "mybatis",
         detect: &["org.apache.ibatis"],
         markers: &[],
+        // Groups: each annotation is the mapped statement of its kind
+        // (`@Select` read; `@Insert`, `@Update`, `@Delete` write).
         calls: &[
-            ann("Select", &["value"], &[]),
-            ann("Insert", &["value"], &[]),
-            ann("Update", &["value"], &[]),
-            ann("Delete", &["value"], &[]),
+            ann("Select", &["value"], &[]).with_group(Read),
+            ann("Insert", &["value"], &[]).with_group(Write),
+            ann("Update", &["value"], &[]).with_group(Write),
+            ann("Delete", &["value"], &[]).with_group(Write),
         ],
     },
     SqlTextApi {
@@ -225,18 +263,25 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "jdbi",
         detect: &["org.jdbi", "org.skife.jdbi"],
         markers: &[],
+        // Groups: a `Query` (`createQuery`, `Handle.select`, `@SqlQuery`)
+        // returns result rows (read); an `Update` (`createUpdate`,
+        // `@SqlUpdate`) and a `PreparedBatch` (`prepareBatch`,
+        // `@SqlBatch`) change rows and return counts (write); a `Call`
+        // (`createCall`, `@SqlCall`) calls a stored procedure (proc);
+        // `createScript`/`@SqlScript` and `execute` run any statements
+        // (none).
         calls: &[
-            stmt("createQuery", Member, true),
-            stmt("createUpdate", Member, true),
-            stmt("createCall", Member, true),
+            stmt("createQuery", Member, true).with_group(Read),
+            stmt("createUpdate", Member, true).with_group(Write),
+            stmt("createCall", Member, true).with_group(Proc),
             stmt("createScript", Member, true),
-            stmt("prepareBatch", Member, true),
-            stmt("select", Member, false),
+            stmt("prepareBatch", Member, true).with_group(Write),
+            stmt("select", Member, false).with_group(Read),
             stmt("execute", Member, false),
-            ann("SqlQuery", &["value"], &[]),
-            ann("SqlUpdate", &["value"], &[]),
-            ann("SqlBatch", &["value"], &[]),
-            ann("SqlCall", &["value"], &[]),
+            ann("SqlQuery", &["value"], &[]).with_group(Read),
+            ann("SqlUpdate", &["value"], &[]).with_group(Write),
+            ann("SqlBatch", &["value"], &[]).with_group(Write),
+            ann("SqlCall", &["value"], &[]).with_group(Proc),
             ann("SqlScript", &["value"], &[]),
         ],
     },
@@ -245,17 +290,20 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "jooq",
         detect: &["org.jooq"],
         markers: &[],
+        // Groups: `DSLContext.fetch*` and `DSL.resultQuery` run "a new
+        // query holding plain SQL" and return its records (read);
+        // `execute`, `query` and the `DSL` fragments take any SQL (none).
         calls: &[
-            stmt("fetch", Member, false),
-            stmt("fetchOne", Member, false),
-            stmt("fetchSingle", Member, false),
-            stmt("fetchOptional", Member, false),
-            stmt("fetchValue", Member, false),
-            stmt("fetchLazy", Member, false),
-            stmt("fetchMany", Member, false),
-            stmt("fetchStream", Member, false),
+            stmt("fetch", Member, false).with_group(Read),
+            stmt("fetchOne", Member, false).with_group(Read),
+            stmt("fetchSingle", Member, false).with_group(Read),
+            stmt("fetchOptional", Member, false).with_group(Read),
+            stmt("fetchValue", Member, false).with_group(Read),
+            stmt("fetchLazy", Member, false).with_group(Read),
+            stmt("fetchMany", Member, false).with_group(Read),
+            stmt("fetchStream", Member, false).with_group(Read),
             stmt("execute", Member, false),
-            stmt("resultQuery", Any, false),
+            stmt("resultQuery", Any, false).with_group(Read),
             stmt("query", Any, false),
             fragment("sql", Receiver(JOOQ_DSL)),
             fragment("field", Receiver(JOOQ_DSL)),
@@ -268,18 +316,24 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "jpa",
         detect: &["javax.persistence", "jakarta.persistence", "org.hibernate"],
         markers: &[],
+        // Groups: Hibernate's `createNativeMutationQuery` takes a native
+        // DML (insert, update, delete) statement (write); stored
+        // procedure queries and calls (proc); `@SQLInsert`, `@SQLUpdate`,
+        // `@SQLDelete`, `@SQLDeleteAll` are an entity's custom DML
+        // (write). `createNativeQuery`, `createSQLQuery` and
+        // `@NamedNativeQuery` take any statement (none).
         calls: &[
             stmt("createNativeQuery", Member, true),
             stmt("createSQLQuery", Member, true),
-            stmt("createNativeMutationQuery", Member, true),
-            proc_name("createStoredProcedureQuery", &[]),
-            proc_name("createStoredProcedureCall", &[]),
+            stmt("createNativeMutationQuery", Member, true).with_group(Write),
+            proc_name("createStoredProcedureQuery", &[]).with_group(Proc),
+            proc_name("createStoredProcedureCall", &[]).with_group(Proc),
             ann("NamedNativeQuery", &["query"], &[]),
-            ann_proc("NamedStoredProcedureQuery", &["procedureName"]),
-            ann("SQLInsert", &["sql"], &[]),
-            ann("SQLUpdate", &["sql"], &[]),
-            ann("SQLDelete", &["sql"], &[]),
-            ann("SQLDeleteAll", &["sql"], &[]),
+            ann_proc("NamedStoredProcedureQuery", &["procedureName"]).with_group(Proc),
+            ann("SQLInsert", &["sql"], &[]).with_group(Write),
+            ann("SQLUpdate", &["sql"], &[]).with_group(Write),
+            ann("SQLDelete", &["sql"], &[]).with_group(Write),
+            ann("SQLDeleteAll", &["sql"], &[]).with_group(Write),
         ],
     },
     SqlTextApi {
@@ -287,14 +341,20 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "android-sqlite",
         detect: &["android.database.sqlite", "androidx.sqlite"],
         markers: &[],
+        // Groups: `rawQuery` "runs the provided SQL and returns a Cursor
+        // over the result set" (read); `execSQL` runs "a single SQL
+        // statement that is NOT a SELECT", DDL included, and
+        // `compileStatement` any statement (none).
         calls: &[
-            stmt("rawQuery", Member, true),
+            stmt("rawQuery", Member, true).with_group(Read),
             stmt("execSQL", Member, true),
             stmt("compileStatement", Member, true),
         ],
     },
     SqlTextApi {
         languages: JVM,
+        // R2DBC, Vert.x, Spark, Exposed, doobie, ScalikeJDBC, skunk, Anorm
+        // and Quill run any statement through one call (no groups).
         library: "r2dbc",
         detect: &["io.r2dbc"],
         markers: &[],
@@ -365,7 +425,10 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "slick",
         detect: &["slick"],
         markers: &[],
-        calls: &[tag("sql", false), tag("sqlu", false)],
+        // Groups: `sqlu` is the interpolator "for DML statements which
+        // produce a row count instead of a result set" (write); `sql`
+        // takes any statement (none).
+        calls: &[tag("sql", false), tag("sqlu", false).with_group(Write)],
     },
     SqlTextApi {
         languages: JVM,
