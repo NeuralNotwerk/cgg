@@ -181,12 +181,47 @@ impl Built {
     }
     /// Starts with literal text (not a hole, not empty).
     fn literal_head(&self) -> bool {
-        let t = skip_sql_noise(&self.text);
+        let text = line_escapes(&self.text);
+        let t = skip_sql_noise(&text);
         !t.is_empty() && !t.starts_with(HOLE)
     }
+    /// The SQL text, holes as `?` and line-break escapes (`\n`, `\r`)
+    /// as line breaks.
     fn sql(&self) -> String {
-        self.text.replace(HOLE, "?")
+        line_escapes(&self.text.replace(HOLE, "?")).into_owned()
     }
+}
+
+/// Text with the `\n`/`\r` escapes a reader kept as written (the generic
+/// and JVM readers take a literal's source text) read as line breaks: a
+/// `--` comment ends at one, so the statement after it is read
+/// (`"WITH t AS (\n -- c\n SELECT …"`). An escaped backslash stays
+/// two characters. Nothing else changes: an escape inside a quoted SQL
+/// string never moves a statement word.
+fn line_escapes(t: &str) -> std::borrow::Cow<'_, str> {
+    if !t.contains('\\') {
+        return t.into();
+    }
+    let mut out = String::with_capacity(t.len());
+    let mut it = t.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.peek() {
+            Some('n' | 'r') => {
+                it.next();
+                out.push('\n');
+            }
+            Some('\\') => {
+                it.next();
+                out.push_str("\\\\");
+            }
+            _ => out.push('\\'),
+        }
+    }
+    out.into()
 }
 
 /// Leading whitespace and SQL comments skipped.
@@ -718,7 +753,10 @@ impl Site {
     /// `at`, read as `r`. The text's groups win; the API name's group is
     /// used, marked inferred, only when the text names no statement
     /// (computed text, a fragment, a script file), and recorded as the
-    /// conflict when the text names statements outside it.
+    /// conflict only when the text's statements have a group and the API
+    /// group is not among them. Text naming only ungrouped statements
+    /// (`PRAGMA`, `SET`, `EXPLAIN`) has no group and no conflict: the text
+    /// is known, so the name is not a fallback, and it does not disagree.
     fn new(
         at: Node,
         library: &'static str,
@@ -732,7 +770,9 @@ impl Site {
                 .any(|v| v != FRAGMENT_VERB && v != scripting::SCRIPT_VERB);
         let (groups, inferred, conflict) = match api {
             Some(g) if !statement => (vec![g], true, None),
-            Some(g) if !r.groups.contains(&g) => (r.groups, false, Some(g)),
+            Some(g) if !r.groups.is_empty() && !r.groups.contains(&g) => {
+                (r.groups, false, Some(g))
+            }
             _ => (r.groups, false, None),
         };
         Site {

@@ -516,6 +516,30 @@ pub(super) fn powershell_call<'t>(
     }
 }
 
+/// A PowerShell expandable string's backtick escapes decoded: `` `n ``
+/// and `` `r `` are line breaks (a `--` comment in the SQL text ends at
+/// one), `` `t `` a space, `` `x `` the character itself.
+fn backtick_escapes(t: &str) -> String {
+    if !t.contains('`') {
+        return t.to_string();
+    }
+    let mut out = String::with_capacity(t.len());
+    let mut it = t.chars();
+    while let Some(c) = it.next() {
+        if c != '`' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n' | 'r') => out.push('\n'),
+            Some('t') => out.push(' '),
+            Some(o) => out.push(o),
+            None => out.push('`'),
+        }
+    }
+    out
+}
+
 pub(super) fn eval_powershell(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Built> {
     let src = cx.src;
     let n = ps_peel(n);
@@ -525,14 +549,10 @@ pub(super) fn eval_powershell(cx: &Cx, n: Node, site: usize, depth: u8) -> Optio
             let (open, close) = if t.starts_with('@') { (3, 3) } else { (1, 1) };
             let from = (n.start_byte() + open).min(n.end_byte());
             let to = n.end_byte().saturating_sub(close).max(from);
-            Some(with_holes(
-                cx,
-                n,
-                from,
-                to,
-                &["variable", "sub_expression"],
-                site,
-            ))
+            let mut b =
+                with_holes(cx, n, from, to, &["variable", "sub_expression"], site);
+            b.text = backtick_escapes(&b.text);
+            Some(b)
         }
         "verbatim_string_characters" | "verbatim_here_string_characters" => {
             let t = text(n, src);
