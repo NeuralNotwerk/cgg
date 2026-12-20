@@ -352,6 +352,9 @@ pub struct Cli {
     /// naming a library). Bare `--externals` is
     /// `third-party,system,native,process,sql`;
     /// the other kinds are counted as withheld, never hidden.
+    /// `sql:<group>` (`read`, `write`, `schema`, `proc`, `transaction`;
+    /// repeatable: `sql:write,sql:schema`) shows only the `sql` sites of
+    /// those statement groups.
     ///
     /// The graph keeps every callable and edge of the run and gains one
     /// leaf per library symbol, so `--filter`, `-n 0` and `--rollup-by

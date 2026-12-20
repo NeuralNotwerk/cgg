@@ -197,6 +197,9 @@ pub fn render_text(report: &ExternalsReport, out: &mut dyn Write) -> io::Result<
                 write!(out, " · … {more} more")?;
             }
             writeln!(out)?;
+            if l.kind == ExternalKind::Sql {
+                sql_groups(&l.sites, out)?;
+            }
             for (i, c) in l.callers.iter().take(CALLERS).enumerate() {
                 let label = if i == 0 { "callers " } else { "        " };
                 if c.callable.is_some() {
@@ -283,6 +286,37 @@ pub fn render_text(report: &ExternalsReport, out: &mut dyn Write) -> io::Result<
         "  every kind, as json        cgg <path> --externals=all --externals-format json --no-graph"
     )?;
     Ok(())
+}
+
+/// A `sql` library's sites by statement group:
+/// `groups   read ×12 · write ×3 (1 inferred) · none ×2`.
+fn sql_groups(sites: &[cgg_core::externals::ExternalSite], out: &mut dyn Write) -> io::Result<()> {
+    use cgg_core::stdlib::SqlGroup;
+    let mut parts = Vec::new();
+    for g in SqlGroup::ALL {
+        let of: Vec<_> = sites
+            .iter()
+            .filter_map(|s| s.sql.as_ref())
+            .filter(|q| q.groups.contains(&g))
+            .collect();
+        if of.is_empty() {
+            continue;
+        }
+        let inferred = of.iter().filter(|q| q.inferred).count() as u64;
+        let mut p = format!("{} ×{}", g.slug(), n(of.len() as u64));
+        if inferred > 0 {
+            p.push_str(&format!(" ({} inferred)", n(inferred)));
+        }
+        parts.push(p);
+    }
+    let none = sites
+        .iter()
+        .filter(|s| s.sql.as_ref().is_none_or(|q| q.groups.is_empty()))
+        .count() as u64;
+    if none > 0 {
+        parts.push(format!("none ×{}", n(none)));
+    }
+    writeln!(out, "  groups   {}", parts.join(" · "))
 }
 
 fn regex_escape(s: &str) -> String {

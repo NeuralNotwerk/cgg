@@ -32,6 +32,7 @@ const fn at(callee: &'static str, shape: SqlShape, index: u8, computed: bool) ->
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -55,6 +56,7 @@ const fn kw(
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 

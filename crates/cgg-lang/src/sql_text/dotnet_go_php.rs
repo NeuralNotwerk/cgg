@@ -1015,7 +1015,7 @@ pub(super) fn read_formattable(cx: &Cx, node: Node, tagged: bool) -> Option<Read
         return None;
     }
     let r = crate::plugins::sql::read_text(&sql);
-    Some(Reading::statement(r.verbs, r.calls, false, false))
+    Some(Reading::text(r, false, false))
 }
 
 /// A literal that is no statement but a name, handed to a command or a
@@ -1121,7 +1121,7 @@ fn reading(cx: &Cx, node: Node, b: &Built, computed: bool) -> Option<Reading> {
             return procedure_form(cx, node, b);
         }
         let r = crate::plugins::sql::read_text(&sql);
-        Some(Reading::statement(r.verbs, r.calls, b.holes, b.param))
+        Some(Reading::text(r, b.holes, b.param))
     } else if computed {
         Some(Reading::statement(vec![], vec![], true, b.param))
     } else {
@@ -1278,16 +1278,13 @@ pub(super) fn property_site(
         .eval(value, site, 0)
         .unwrap_or_else(|| Built::hole(names_param(cx, value, site)));
     if let Some(r) = reading(cx, node, &b, prop.computed) {
-        sites.push(Site {
-            byte: site,
-            line: node.start_position().row as u32 + 1,
-            library: api.library,
-            callee: prop.callee.to_string(),
-            verbs: r.verbs,
-            calls: r.calls,
-            dynamic: r.dynamic,
-            param: r.param,
-        });
+        sites.push(Site::new(
+            node,
+            api.library,
+            prop.callee.to_string(),
+            r,
+            prop.group,
+        ));
     }
     true
 }

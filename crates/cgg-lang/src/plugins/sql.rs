@@ -953,6 +953,11 @@ pub struct TextReading {
     /// `SELECT f(x)`), as `(schema, name)`; builtins and system
     /// procedures left out.
     pub calls: Vec<(Option<String>, String)>,
+    /// The statement groups the text holds (`cgg_core::stdlib::SqlGroup`),
+    /// in canonical order: each statement's verb through
+    /// `stdlib::sql_verb_group`, the context verbs (`WITH`, `COPY`,
+    /// `BEGIN`, …; `stdlib::SQL_CONTEXT_VERBS`) by the words after them.
+    pub groups: Vec<cgg_core::stdlib::SqlGroup>,
 }
 
 /// Words a host string's SQL puts before `(` that call nothing, beyond the
@@ -1046,6 +1051,7 @@ pub fn read_text(text: &str) -> TextReading {
         }
         at_start = false;
     }
+    out.groups = statement_groups(&toks);
     let mut facts = FileFacts::new(FileId::new(0), std::path::PathBuf::new(), "sql");
     extract_tokens(&toks, text.as_bytes(), &mut facts);
     let builtins = cgg_core::stdlib::stdlib_names("sql");
@@ -1076,9 +1082,197 @@ pub fn read_text(text: &str) -> TextReading {
     out
 }
 
+/// The statement groups of host SQL text, one statement at a time. A
+/// statement ends at a `;` outside a dollar-quoted body and, in a schema
+/// statement (`CREATE TRIGGER … BEGIN …; END`), outside `BEGIN`/`CASE` …
+/// `END`, so a routine's body is part of the statement defining it.
+fn statement_groups(toks: &[Tok]) -> Vec<cgg_core::stdlib::SqlGroup> {
+    use cgg_core::stdlib::{SqlGroup, sql_verb_group};
+    let mut out: Vec<SqlGroup> = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if toks[i].punct(";") {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let schema = toks[i].kind == Kind::Word
+            && sql_verb_group(&toks[i].text.to_ascii_uppercase()) == Some(SqlGroup::Schema);
+        let mut block = 0u32;
+        let mut dollar: Option<&str> = None;
+        while i < toks.len() {
+            let t = &toks[i];
+            if let Some(d) = dollar {
+                if t.kind == Kind::Word && t.text == d {
+                    dollar = None;
+                }
+            } else if t.dollar_quote() {
+                dollar = Some(t.text);
+            } else if schema && (t.is("BEGIN") || t.is("CASE")) {
+                block += 1;
+            } else if schema && t.is("END") {
+                block = block.saturating_sub(1);
+            } else if block == 0 && t.punct(";") {
+                break;
+            }
+            i += 1;
+        }
+        statement_group(&toks[start..i], &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The groups of one statement (see `stdlib::SQL_CONTEXT_VERBS`).
+fn statement_group(stmt: &[Tok], out: &mut Vec<cgg_core::stdlib::SqlGroup>) {
+    use cgg_core::stdlib::{SqlGroup, sql_verb_group};
+    // `(SELECT …) UNION (SELECT …)`.
+    let stmt = &stmt[stmt.iter().take_while(|t| t.punct("(")).count()..];
+    let Some(first) = stmt.first().filter(|t| t.kind == Kind::Word) else {
+        return;
+    };
+    let next = stmt.get(1);
+    let next_is = |w: &[&str]| next.is_some_and(|t| w.iter().any(|w| t.is(w)));
+    let verb = first.text.to_ascii_uppercase();
+    let group = match verb.as_str() {
+        "WITH" => {
+            // The main statement after the CTE list; a CTE whose body
+            // changes rows (`WITH d AS (DELETE … RETURNING *)`) writes.
+            const MAIN: &[&str] = &[
+                "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "VALUES", "TABLE",
+            ];
+            const WRITES: &[&str] = &["INSERT", "UPDATE", "DELETE", "MERGE"];
+            let mut depth = 0u32;
+            let mut main = None;
+            for (k, t) in stmt.iter().enumerate().skip(1) {
+                if t.punct("(") {
+                    if depth == 0
+                        && stmt
+                            .get(k + 1)
+                            .is_some_and(|n| WRITES.iter().any(|w| n.is(w)))
+                    {
+                        out.push(SqlGroup::Write);
+                    }
+                    depth += 1;
+                } else if t.punct(")") {
+                    depth = depth.saturating_sub(1);
+                } else if depth == 0 && MAIN.iter().any(|w| t.is(w)) {
+                    main = sql_verb_group(&t.text.to_ascii_uppercase());
+                    break;
+                }
+            }
+            main
+        }
+        // `COPY t FROM …` loads rows, `COPY t TO …` / `COPY (SELECT …) TO`
+        // reads them; `COPY INTO` (Snowflake) goes either way.
+        "COPY" if !next_is(&["INTO"]) => {
+            let mut depth = 0u32;
+            let mut g = None;
+            for t in &stmt[1..] {
+                if t.punct("(") {
+                    depth += 1;
+                } else if t.punct(")") {
+                    depth = depth.saturating_sub(1);
+                } else if depth == 0 && t.is("FROM") {
+                    g = Some(SqlGroup::Write);
+                    break;
+                } else if depth == 0 && t.is("TO") {
+                    g = Some(SqlGroup::Read);
+                    break;
+                }
+            }
+            g
+        }
+        "BEGIN"
+            if next.is_none()
+                || next_is(&[
+                    "TRANSACTION",
+                    "WORK",
+                    "TRAN",
+                    "DEFERRED",
+                    "IMMEDIATE",
+                    "EXCLUSIVE",
+                    "ISOLATION",
+                    "READ",
+                    "DISTRIBUTED",
+                ]) =>
+        {
+            Some(SqlGroup::Transaction)
+        }
+        // A block (`BEGIN UPDATE …; END`): its first statement.
+        "BEGIN" => return statement_group(&stmt[1..], out),
+        "START" | "SET" if next_is(&["TRANSACTION"]) => Some(SqlGroup::Transaction),
+        "LOAD" if next_is(&["DATA"]) => Some(SqlGroup::Write),
+        // T-SQL `EXEC p`; `EXEC (@sql)` runs text, not a procedure.
+        "EXEC" if next.is_some_and(|t| t.ident().is_some()) => Some(SqlGroup::Proc),
+        // `EXECUTE p @x` (T-SQL); not `EXECUTE IMMEDIATE` or a prepared
+        // plan run with arguments (`EXECUTE plan(1)`, PostgreSQL).
+        "EXECUTE" if next.is_some_and(|t| t.ident().is_some() && !t.is("IMMEDIATE")) => {
+            let mut k = 1;
+            while stmt.get(k + 1).is_some_and(|t| t.punct("."))
+                && stmt.get(k + 2).is_some_and(|t| t.ident().is_some())
+            {
+                k += 2;
+            }
+            (!stmt.get(k + 1).is_some_and(|t| t.punct("("))).then_some(SqlGroup::Proc)
+        }
+        v if cgg_core::stdlib::SQL_CONTEXT_VERBS.contains(&v) => None,
+        v => sql_verb_group(v),
+    };
+    if let Some(g) = group {
+        out.push(g);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_text_statement_groups() {
+        use cgg_core::stdlib::SqlGroup::*;
+        let g = |s: &str| read_text(s).groups;
+        assert_eq!(g("SELECT * FROM t"), vec![Read]);
+        assert_eq!(g("insert into t values (?)"), vec![Write]);
+        assert_eq!(g("UPDATE t SET a = 1; DELETE FROM u"), vec![Write]);
+        assert_eq!(g("CREATE TABLE t (a int); INSERT INTO t VALUES (1)"), vec![Write, Schema]);
+        assert_eq!(g("WITH x AS (SELECT 1) SELECT * FROM x"), vec![Read]);
+        assert_eq!(g("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x"), vec![Write]);
+        assert_eq!(
+            g("WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d"),
+            vec![Read, Write]
+        );
+        assert_eq!(g("WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT n FROM r) SELECT n FROM r"), vec![Read]);
+        assert_eq!(g("COPY t FROM STDIN"), vec![Write]);
+        assert_eq!(g("COPY (SELECT a FROM t) TO STDOUT"), vec![Read]);
+        assert!(g("COPY INTO t FROM @stage").is_empty());
+        assert_eq!(g("BEGIN"), vec![Transaction]);
+        assert_eq!(g("BEGIN TRANSACTION; COMMIT"), vec![Transaction]);
+        assert!(g("BEGIN UPDATE t SET a = 1; END").contains(&Write));
+        assert_eq!(g("START TRANSACTION"), vec![Transaction]);
+        assert_eq!(g("CALL app.refresh(?)"), vec![Proc]);
+        assert_eq!(g("{call p(?)}"), vec![Proc]);
+        assert_eq!(g("EXEC dbo.p @a = 1"), vec![Proc]);
+        assert!(g("EXEC (@sql)").is_empty());
+        assert_eq!(g("EXECUTE dbo.p"), vec![Proc]);
+        assert!(g("EXECUTE plan(1)").is_empty());
+        assert!(g("EXECUTE IMMEDIATE x").is_empty());
+        assert!(g("PRAGMA journal_mode=WAL").is_empty());
+        assert!(g("SET search_path TO x").is_empty());
+        assert_eq!(g("LOAD DATA INFILE 'f' INTO TABLE t"), vec![Write]);
+        assert_eq!(g("(SELECT 1) UNION (SELECT 2)"), vec![Read]);
+        assert_eq!(
+            g("CREATE FUNCTION f() RETURNS int AS $$ BEGIN UPDATE t SET a = 1; RETURN 1; END $$ LANGUAGE plpgsql"),
+            vec![Schema]
+        );
+        assert_eq!(
+            g("CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE u SET a = 1; END"),
+            vec![Schema]
+        );
+        assert_eq!(g("TRUNCATE t"), vec![Write]);
+        assert_eq!(g("GRANT SELECT ON t TO r"), vec![Schema]);
+    }
 
     #[test]
     fn host_text_reads_verbs_and_called_routines_only() {

@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::Confidence;
+use crate::stdlib::SqlGroup;
 use crate::ids::CallableId;
 
 /// Schema identifier of the JSON report.
@@ -143,12 +144,16 @@ impl std::fmt::Display for ExternalKind {
 #[serde(try_from = "SpecRepr", into = "SpecRepr")]
 pub struct ExternalsSpec {
     kinds: Vec<ExternalKind>,
+    /// The statement groups a `sql` site must hold one of to be shown
+    /// (`sql:write`); empty = every `sql` site.
+    sql_groups: Vec<SqlGroup>,
 }
 
 impl Default for ExternalsSpec {
     fn default() -> Self {
         Self {
             kinds: ExternalKind::DEFAULT.to_vec(),
+            sql_groups: Vec::new(),
         }
     }
 }
@@ -158,27 +163,48 @@ impl ExternalsSpec {
     pub fn all() -> Self {
         Self {
             kinds: ExternalKind::ALL.to_vec(),
+            sql_groups: Vec::new(),
         }
     }
 
     /// Parse the command-line value: `all`, `default`, or a comma list
-    /// of kind slugs.
+    /// of kind slugs, where `sql:<group>` (`sql:write`, `sql:schema`)
+    /// selects the `sql` sites of that statement group; `sql` alone
+    /// selects every `sql` site and wins over `sql:<group>`.
     pub fn parse(s: &str) -> Result<Self, String> {
         let s = s.trim();
         if s.is_empty() || s == "default" {
             return Ok(Self::default());
         }
         let mut kinds = Vec::new();
+        let mut groups = Vec::new();
+        let mut every_sql = false;
         for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             if part == "all" {
                 return Ok(Self::all());
             }
-            let k = ExternalKind::from_slug(part).ok_or_else(|| {
-                format!(
-                    "unknown externals kind `{part}` (expected all, or a comma list of: {})",
-                    ExternalKind::ALL.map(|k| k.slug()).join(", ")
-                )
-            })?;
+            let k = if let Some(g) = part.strip_prefix("sql:") {
+                let g = SqlGroup::from_slug(g.trim()).ok_or_else(|| {
+                    format!(
+                        "unknown SQL statement group `{g}` (expected one of: {})",
+                        SqlGroup::ALL.map(|g| g.slug()).join(", ")
+                    )
+                })?;
+                if !groups.contains(&g) {
+                    groups.push(g);
+                }
+                ExternalKind::Sql
+            } else {
+                let k = ExternalKind::from_slug(part).ok_or_else(|| {
+                    format!(
+                        "unknown externals kind `{part}` (expected all, or a comma list of: {}; `sql:<group>` for one statement group: {})",
+                        ExternalKind::ALL.map(|k| k.slug()).join(", "),
+                        SqlGroup::ALL.map(|g| g.slug()).join(", ")
+                    )
+                })?;
+                every_sql |= k == ExternalKind::Sql;
+                k
+            };
             if !kinds.contains(&k) {
                 kinds.push(k);
             }
@@ -187,7 +213,14 @@ impl ExternalsSpec {
             return Ok(Self::default());
         }
         kinds.sort();
-        Ok(Self { kinds })
+        if every_sql {
+            groups.clear();
+        }
+        groups.sort();
+        Ok(Self {
+            kinds,
+            sql_groups: groups,
+        })
     }
 
     /// Whether a kind is shown (as opposed to withheld).
@@ -195,9 +228,21 @@ impl ExternalsSpec {
         self.kinds.contains(&k)
     }
 
+    /// Whether a `sql` site of these statement groups is shown.
+    pub fn shows_sql(&self, groups: &[SqlGroup]) -> bool {
+        self.shows(ExternalKind::Sql)
+            && (self.sql_groups.is_empty() || groups.iter().any(|g| self.sql_groups.contains(g)))
+    }
+
     /// The selected kinds, in canonical order.
     pub fn kinds(&self) -> &[ExternalKind] {
         &self.kinds
+    }
+
+    /// The statement groups `sql` sites are restricted to, in canonical
+    /// order; empty = every `sql` site.
+    pub fn sql_groups(&self) -> &[SqlGroup] {
+        &self.sql_groups
     }
 }
 
@@ -226,7 +271,15 @@ impl TryFrom<SpecRepr> for ExternalsSpec {
 
 impl From<ExternalsSpec> for SpecRepr {
     fn from(s: ExternalsSpec) -> Self {
-        SpecRepr::List(s.kinds.iter().map(|k| k.slug().to_string()).collect())
+        let mut out = Vec::new();
+        for k in &s.kinds {
+            if *k == ExternalKind::Sql && !s.sql_groups.is_empty() {
+                out.extend(s.sql_groups.iter().map(|g| format!("sql:{}", g.slug())));
+            } else {
+                out.push(k.slug().to_string());
+            }
+        }
+        SpecRepr::List(out)
     }
 }
 
@@ -607,6 +660,27 @@ pub struct SqlStatement {
     /// The run-time part names a parameter of the calling function.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parameter: bool,
+    /// The statement groups (`read`, `write`, `schema`, `proc`,
+    /// `transaction`), canonical order: the text's, or, when the text
+    /// names no statement, the group the API function's name fixes
+    /// (`groups_inferred`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SqlGroup>,
+    /// `groups` came from the API function's name, not the SQL text.
+    #[serde(
+        default,
+        rename = "groups_inferred",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub inferred: bool,
+    /// The group the API function's name fixes when the text names
+    /// statements outside it (the text wins).
+    #[serde(
+        default,
+        rename = "conflicting_api_group",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub conflict: Option<SqlGroup>,
 }
 
 /// Unattributed sites of one name in one language.
@@ -639,6 +713,24 @@ mod tests {
         assert!(j.shows(ExternalKind::Stdlib) && !j.shows(ExternalKind::Process));
         let back = serde_json::to_string(&j).unwrap();
         assert_eq!(back, r#"["stdlib"]"#);
+    }
+
+    #[test]
+    fn spec_selects_sql_groups() {
+        let s = ExternalsSpec::parse("sql:write,sql:schema,process").unwrap();
+        assert_eq!(s.kinds(), &[ExternalKind::Process, ExternalKind::Sql]);
+        assert_eq!(s.sql_groups(), &[SqlGroup::Write, SqlGroup::Schema]);
+        assert!(s.shows_sql(&[SqlGroup::Read, SqlGroup::Write]));
+        assert!(!s.shows_sql(&[SqlGroup::Read]));
+        assert!(!s.shows_sql(&[]));
+        let back = serde_json::to_string(&s).unwrap();
+        assert_eq!(back, r#"["process","sql:write","sql:schema"]"#);
+        let again: ExternalsSpec = serde_json::from_str(&back).unwrap();
+        assert_eq!(again, s);
+        let every = ExternalsSpec::parse("sql:read,sql").unwrap();
+        assert!(every.sql_groups().is_empty() && every.shows_sql(&[]));
+        assert!(ExternalsSpec::default().shows_sql(&[]));
+        assert!(ExternalsSpec::parse("sql:writes").is_err());
     }
 
     #[test]

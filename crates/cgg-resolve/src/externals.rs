@@ -2988,6 +2988,9 @@ pub fn inventory(
             });
         }
         let file_spans = spans.get(&rec.file).map(Vec::as_slice).unwrap_or(&[]);
+        // Set around recording a `sql` site whose statement groups the
+        // spec does not select (`--externals=sql:write`): withheld.
+        let sql_withheld = std::cell::Cell::new(false);
         let mut record =
             |a: Attributed,
              caller: Option<CallableId>,
@@ -3005,7 +3008,7 @@ pub fn inventory(
                 } else {
                     cov.attributed += 1;
                 }
-                if !spec.shows(a.kind) {
+                if !spec.shows(a.kind) || a.kind == ExternalKind::Sql && sql_withheld.get() {
                     *totals.withheld.entry(a.kind.slug().into()).or_default() += 1;
                     return;
                 }
@@ -3224,6 +3227,10 @@ pub fn inventory(
                         }
                     }
                 }
+                let sql_shown = sql_info
+                    .as_ref()
+                    .is_none_or(|(_, info)| spec.shows_sql(&info.groups));
+                sql_withheld.set(!sql_shown);
                 record(
                     a,
                     caller,
@@ -3233,7 +3240,9 @@ pub fn inventory(
                     &mut unattributed,
                     &mut cov.0,
                 );
+                sql_withheld.set(false);
                 if let Some((lib, info)) = sql_info
+                    && sql_shown
                     && spec.shows(ExternalKind::Sql)
                 {
                     attach_sql(&mut libs, &lang, &lib, info);
@@ -3260,6 +3269,8 @@ pub fn inventory(
             };
             let (lib, info, a) = sql_attributed(base, t);
             let caller = enclosing(file_spans, *byte);
+            let sql_shown = spec.shows_sql(&info.groups);
+            sql_withheld.set(!sql_shown);
             record(
                 a,
                 caller,
@@ -3269,7 +3280,8 @@ pub fn inventory(
                 &mut unattributed,
                 &mut cov.0,
             );
-            if spec.shows(ExternalKind::Sql) {
+            sql_withheld.set(false);
+            if sql_shown {
                 attach_sql(&mut libs, &lang, &lib, info);
             }
         }
@@ -3310,12 +3322,9 @@ pub fn inventory(
                 continue;
             };
             for attr in &c.attributes {
-                // cgg's own labels (`sql-call:<library>`, `dynamic-sql`) are
+                // cgg's own labels (`sql-call:<library>`, `dynamic-sql`, `sql-read`) are
                 // no library's decorator.
-                if stdlib::is_language_marker(&lang, attr)
-                    || attr.starts_with(cgg_lang::sql_text::ATTR_PREFIX)
-                    || attr.starts_with(cgg_lang::sql_text::DYNAMIC_ATTR)
-                {
+                if stdlib::is_language_marker(&lang, attr) || cgg_lang::sql_text::is_label(attr) {
                     continue;
                 }
                 let body = attr
@@ -3748,6 +3757,9 @@ fn sql_attributed(
         procedures: t.procedures.clone(),
         dynamic: t.dynamic,
         parameter: t.parameter,
+        groups: t.groups.clone(),
+        inferred: t.inferred,
+        conflict: t.conflict,
     };
     (
         t.library.clone(),

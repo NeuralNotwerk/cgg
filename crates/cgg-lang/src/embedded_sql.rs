@@ -167,6 +167,19 @@ fn call_target(sql: &str) -> Option<(Option<String>, String)> {
     })
 }
 
+/// The statement groups of one `EXEC SQL` statement: `FETCH` reads a
+/// cursor; `OPEN`/`CLOSE` a cursor, `CONNECT`, and `PREPARE`/`EXECUTE`
+/// (a statement prepared elsewhere) have none; anything else is read as
+/// host SQL text is (`plugins::sql::read_text`).
+fn groups_of(verb: &str, sql: &str) -> Vec<cgg_core::stdlib::SqlGroup> {
+    match verb {
+        "FETCH" => vec![cgg_core::stdlib::SqlGroup::Read],
+        "OPEN" | "CLOSE" | "CONNECT" | "DISCONNECT" | "PREPARE" | "EXECUTE" | "DESCRIBE"
+        | "ALLOCATE" | "DEALLOCATE" | "FREE" | "SET" => Vec::new(),
+        _ => crate::plugins::sql::read_text(sql).groups,
+    }
+}
+
 /// Record the file's `CALL`s and mark functions running dynamic SQL.
 pub fn annotate(src: &[u8], facts: &mut FileFacts) {
     let line_of = |b: usize| src[..b].iter().filter(|c| **c == b'\n').count() as u32 + 1;
@@ -194,6 +207,11 @@ pub fn annotate(src: &[u8], facts: &mut FileFacts) {
             if dynamic {
                 detail.push_str("\ndynamic=1");
             }
+            let groups = groups_of(&verb, &s.sql);
+            for g in &groups {
+                detail.push_str("\ngroup=");
+                detail.push_str(g.slug());
+            }
             facts.view_refs.push(ViewRef {
                 kind: crate::sql_text::TEXT_KIND.into(),
                 name: LIBRARY.into(),
@@ -201,11 +219,9 @@ pub fn annotate(src: &[u8], facts: &mut FileFacts) {
                 site_byte: s.start as u32,
                 detail,
             });
-            crate::sql_text::mark(
-                facts,
-                s.start,
-                vec![format!("{}{LIBRARY}", crate::sql_text::ATTR_PREFIX)],
-            );
+            let mut attrs = vec![format!("{}{LIBRARY}", crate::sql_text::ATTR_PREFIX)];
+            attrs.extend(groups.iter().map(|g| crate::sql_text::group_attr(*g, false)));
+            crate::sql_text::mark(facts, s.start, attrs);
         }
         if let Some((schema, name)) = call_target(&s.sql) {
             facts.view_refs.push(ViewRef {
