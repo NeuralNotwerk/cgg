@@ -681,6 +681,7 @@ impl Graph {
         report_sanitized = false,
         no_name_fanout = false,
         skip_uncertain = None,
+        certain_pass = false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn taint_trace<'py>(
@@ -697,6 +698,7 @@ impl Graph {
         report_sanitized: bool,
         no_name_fanout: bool,
         skip_uncertain: Option<Vec<String>>,
+        certain_pass: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let graph = cgg_taint_trace::GraphSource::Graph(Box::new((*self.inner).clone()));
         run_taint_trace(
@@ -715,6 +717,7 @@ impl Graph {
                 report_sanitized,
                 no_name_fanout,
                 skip_uncertain: skip_uncertain.unwrap_or_default(),
+                certain_pass,
             },
         )
     }
@@ -1130,6 +1133,8 @@ struct TaintScope {
     /// Follow no graph edge cgg marks with these uncertainty causes
     /// (`skip_uncertain=`).
     skip_uncertain: Vec<String>,
+    /// Opt in to the certain-edges pass (`certain_pass=`).
+    certain_pass: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1165,6 +1170,7 @@ fn run_taint_trace<'py>(
         report_sanitized: scope.report_sanitized,
         no_name_fanout: scope.no_name_fanout,
         skip_uncertain: scope.skip_uncertain,
+        certain_pass: scope.certain_pass,
         ..cgg_taint_trace::TraceOptions::new(graph)
     };
     let outcome = py
@@ -1208,6 +1214,7 @@ fn run_taint_trace<'py>(
     report_sanitized = false,
     no_name_fanout = false,
     skip_uncertain = None,
+    certain_pass = false,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn taint_trace<'py>(
@@ -1226,6 +1233,7 @@ fn taint_trace<'py>(
     report_sanitized: bool,
     no_name_fanout: bool,
     skip_uncertain: Option<Vec<String>>,
+    certain_pass: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let source = match (graph, graph_text) {
         (Some(p), None) => cgg_taint_trace::GraphSource::Path(p),
@@ -1252,6 +1260,7 @@ fn taint_trace<'py>(
             report_sanitized,
             no_name_fanout,
             skip_uncertain: skip_uncertain.unwrap_or_default(),
+            certain_pass,
         },
     )
 }

@@ -8,6 +8,13 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+pub mod sql_text;
+pub use sql_text::{
+    SQL_FRAGMENT_KEYWORDS, SQL_IMPORTS_NOT_THE_LIBRARY, SQL_NA, SQL_PENDING,
+    SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SQL_TEXT_APIS, STORED_PROCEDURE_MARKER,
+    SqlCall, SqlShape, SqlText, SqlTextApi, is_sql_dialect_builtin, sql_text_apis,
+};
+
 /// Perl: modules whose `use M 'Base', …` names the using package's base
 /// classes (the core `parent` / `base` pragmas, and `Mojo::Base`, whose
 /// first string argument is the base). Arguments starting with `-` are

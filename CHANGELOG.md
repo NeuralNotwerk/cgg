@@ -8,6 +8,293 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.20.0] - 2026-12-20
+
+Every call that sends SQL to a database is now labelled in the default
+graph, in the 30 host languages that have SQL clients: the function making
+the call carries `sql-call:<library>`, and a stored procedure the SQL
+calls that the tree defines in a `.sql` file is an edge from it. What the
+SQL says (its verbs and procedures) is under `--externals`, as a new
+`sql` kind. cgg-taint-trace gains an opt-in second pass over certain edges
+only, and `--externals` symbols keep the name an import takes out of a
+module, which renames symbols in existing reports.
+
+### Added
+
+- **SQL labelling (default graph).** The innermost function holding a
+  database API call that is handed SQL text gets `sql-call:<library>`
+  (`sql-call:sqlite3`, `sql-call:jdbc`, `sql-call:Dapper`, …), plus
+  `dynamic-sql` when the text is built at run time and
+  `dynamic-sql:parameter` when the built part names one of the function's
+  parameters: the attributes SQL procedures already carried. A call counts
+  only when the file imports or includes the library (or, where a library
+  has no import, names one of its distinctive markers: `new PDO(`,
+  `$wpdb`, `sqlite3_exec`, ActiveRecord's `find_by_sql`) and the text
+  reads as SQL: a literal, a concatenation of literals and constants, a
+  template, f-string, heredoc or format call, starting with a statement
+  keyword; a stored procedure's name (`callproc("p")`,
+  `CommandType.StoredProcedure`, `SimpleJdbcCall`); or, for an API whose
+  argument is always SQL, computed text. ORM builders with no SQL text
+  (`session.query(User)`, `Model.objects.filter(…)`,
+  `db.Where(&User{…})`), `execute("x")` on an unrelated object and prose
+  (`"Select a file."`) are not labelled. The tables are
+  `cgg_core::stdlib::SQL_TEXT_APIS` and one module per language group
+  under `cgg_core::stdlib::sql_text`, read by `cgg_lang::sql_text`.
+  - **Where the text sits.** An annotation labels the method it sits on
+    (Spring Data `@Query(…, nativeQuery = true)`, `@Procedure`, MyBatis
+    `@Select`, JDBI `@SqlQuery`, Room `@Query`, Hibernate `@SQLInsert`,
+    `@NamedNativeQuery`; JPQL and HQL are not SQL and stay unlabelled). A
+    C#/PowerShell command object is read at the `Execute…` call that runs
+    it (`new SqlCommand("…", c)`, an initializer's `CommandText = …`, the
+    last `cmd.CommandText = …` before the call). Shell database clients
+    are labelled: `psql`, `mysql`, `mariadb`, `sqlite3`, `sqlcmd`,
+    `bq query`, `clickhouse-client` and `duckdb`, directly or behind
+    `sudo`/`docker exec`/`kubectl exec`/`gosu`, with the statement from a
+    flag, a here-document, a here-string or an `echo … |` pipe (`-f file`
+    and `< file.sql` read as `SCRIPT`), and PowerShell `Invoke-Sqlcmd`,
+    `Invoke-DbaQuery` and `Invoke-SqliteQuery`. A shell command at a
+    script's top level has no function to label and shows only under
+    `--externals`, at `<toplevel>`.
+  - **Prepared statements.** The prepare call (`prepareStatement("…")`,
+    `Prepare("…")`, `$pdo->prepare("…")`, `conn.prep("…")`) carries the
+    text; a run call through the statement it returned
+    (`ps.executeQuery()`, `stmt.Query(x)`, `$stmt->execute([…])`,
+    `conn.exec_drop(&stmt, …)`) is no second site and never
+    `dynamic-sql`. C text built in a buffer (`strcpy`, `strcat`,
+    `sprintf`) is read as that text.
+  - **Fragments.** A query-builder fragment (jOOQ `DSL.field/table/
+    condition/sql`, knex `*Raw`, Sequelize `literal`, Ecto `fragment`,
+    ActiveRecord `where("…")`, Laravel `…Raw`, GORM/bun/xorm `Where`,
+    a fragment-capable tagged template or interpolator) counts only when
+    its text holds white space, an operator or punctuation, a hole, or a
+    SQL keyword: `DSL.table("locks")`, `fragment("step")` and
+    `orderByRaw('created_at')` name a table or column and are not SQL.
+  - **Bound versus spliced.** Interpolation the library binds as
+    parameters is not `dynamic-sql`: Scala `sql"…"` interpolators (doobie,
+    Slick, ScalikeJDBC, Skunk, Anorm, Quill), EF Core
+    `FromSqlInterpolated`/`ExecuteSqlInterpolated`, a Groovy GString
+    literal handed to `groovy.sql.Sql`, Swift PostgresNIO `query`, SQLKit
+    `raw` and GRDB `literal:`. Slick `#$x` and Swift `\(unsafeRaw: x)`
+    splice text and are. A JVM argument declared with a type that holds no
+    text (`PreparedStatementCreator psc`, a `Boolean`) is not SQL text, and
+    a JVM member call through a class name (GORM's
+    `Book.executeQuery("…")`, which is HQL) is not labelled.
+
+  | Languages | Libraries | Functions labelled |
+  | --- | --- | ---: |
+  | Python, JavaScript, TypeScript | sqlite3, psycopg2/psycopg, PyMySQL, MySQLdb, mysql-connector, oracledb, pyodbc, DuckDB, asyncpg, aiosqlite, aiomysql, aiopg, SQLAlchemy, Django, pandas, PySpark, Peewee, records, databases; pg, pg-promise, mysql/mysql2, better-sqlite3, sqlite3, `node:sqlite`, `bun:sqlite`, libSQL, Knex, Sequelize, TypeORM, Prisma, postgres.js, Drizzle, Kysely, Slonik, Vercel/Neon Postgres, mssql, DuckDB | 4,550 |
+  | C, C++ (`EXEC SQL`) | embedded SQL, `sql-call:embedded-sql` | 663 |
+  | Java, Kotlin, Scala, Groovy | JDBC, Spring JDBC and Spring Data, JPA/Hibernate native queries, MyBatis, JDBI, jOOQ, Android SQLite, Room, R2DBC, Vert.x, Spark, Exposed, doobie, Slick, ScalikeJDBC, Skunk, Anorm, Quill, `groovy.sql.Sql` | 3,027 |
+  | C#, F# | ADO.NET providers, Dapper, EF Core and EF6, NHibernate, PetaPoco, SqlKata, Npgsql.FSharp, Donald, FSharp.Data.SqlClient | 613 |
+  | Go | database/sql, sqlx, pgx, GORM, bun, xorm, beego ORM, squirrel, goqu | 1,343 |
+  | PHP | PDO, mysqli, pgsql, SQLite3, Laravel, Doctrine DBAL/ORM/Migrations, WordPress `$wpdb`, Yii, Drupal, CodeIgniter | 1,219 |
+  | Rust | sqlx, diesel, rusqlite, duckdb, tokio-postgres, sea-orm, mysql, mysql_async, tiberius | 616 |
+  | Ruby | ActiveRecord, pg, mysql2, sqlite3, Sequel | 424 |
+  | C, C++, Objective-C | SQLite, libpq, MySQL and ODBC C APIs; Qt SQL, libpqxx, SOCI, SQLiteCpp; FMDB | 402 (C 387, C++ 15) |
+  | Swift, Dart | SQLite, GRDB, SQLite.swift, FMDB, PostgresNIO, SQLKit; sqflite, drift, sqlite3, postgres, mysql1 | 187 (Swift 157, Dart 30) |
+  | Elixir, Erlang, Haskell, OCaml, Clojure, R, Julia, Lua, Perl, PowerShell, Bash, Zig | Ecto, Postgrex, MyXQL, Exqlite; epgsql, mysql-otp, `odbc`, esqlite; the `*-simple` libraries, persistent, IHP, hasql; Caqti, ppx_rapper, ocaml-sqlite3, postgresql-ocaml; next.jdbc, clojure.java.jdbc, Korma; DBI, RODBC, sqldf, `glue_sql`, dbplyr; DBInterface.jl, LibPQ.jl; LuaSQL, lsqlite3, lua-resty-mysql, pgmoon, Lapis; Perl DBI, Mojo::Pg/SQLite/mysql; `Invoke-Sqlcmd` and kin, ADO.NET; the shell clients; zig-sqlite | 1,075 |
+
+  Counts are corpus functions that gained `sql-call:<library>`, each
+  wave measured over the corpus repos that use its libraries (C and C++
+  embedded SQL: sql-db2samples). The libraries with the most labelled
+  functions: jdbc 1,425, SQLAlchemy 1,382, sqlite3 735, embedded-sql 663,
+  database/sql 654, laravel 561, sqlx (Rust) 542, PySpark 476, TypeORM
+  442, activerecord 422, jdbi 335, gorm 310. No Objective-C, Qt SQL,
+  libpqxx, SOCI, SQLiteCpp, R, Julia or Zig code in the corpus calls these
+  libraries; those rows are checked by fixtures only. Apex (SOQL is not
+  SQL) and the languages with no SQL client are listed, with the reason,
+  in `cgg_core::stdlib::SQL_NA`.
+
+  **Precision**, read site by site against the source line: Python/JS/TS
+  100 of a random 100; Java, Kotlin, Scala, Ruby, Rust, C (outside
+  `EXEC SQL`), Swift and Dart 60 of 60 each; C# 60 of 60; F# 20 of 20;
+  Bash, Clojure, Elixir, OCaml (Caqti) and Perl 50 of 50 each; every site
+  for C++ (11), Groovy (68), Haskell (23), Lua (18), OCaml sqlite3 and
+  ppx_rapper (13) and PowerShell (7); Go 58 of 60 and PHP 60 of 60 after
+  fixes (two Go `QueryRow("")` CodeQL test fixtures are read as computed
+  text). Every false positive found in sampling was fixed before release:
+  GORM HQL statics in Groovy (20 sites), a diesel chain read as
+  tokio-postgres and drift's `select(table)` read as Dart sqlite3 (4), a
+  Clojure call through another namespace, Mojo::SQLite labelled
+  Mojo::Pg, ent's generated `driver.Query`, a WordPress `prepare`
+  fragment, a bare `->createCommand(` that labelled Laravel/Symfony
+  console code as Yii, and zod's `z.literal(X)` read as Sequelize.
+- **Host code reaches in-tree SQL procedures (default graph).** A
+  procedure or function the SQL text calls (`CALL p`, `EXEC p`,
+  `{call p(?)}`, `callproc("p")`, `SELECT f(x)`, a stored-procedure
+  command) that the tree defines in a `.sql` file is an edge from the
+  host function, `Via::Ffi("host-sql")`, resolver `ffi-linker` (names
+  compared ignoring case; copies narrow to the nearest at `medium`).
+  Builtins, system schemas and the PostgreSQL, MySQL, SQL Server, SQLite
+  and Oracle builtins of `stdlib/sql_dialects.txt`
+  (`pg_advisory_xact_lock`, `JSON_EXTRACT`, `GETUTCDATE`) bind nothing.
+  Corpus: 126 edges (Java 45 in 4 repos; C 26 and Perl 17 in
+  sql-db2samples, from ODBC and DBI `CALL` statements to the DB2
+  procedures; C# 24 in 3 repos; Rust sqlx/diesel calls of PL/pgSQL
+  functions 14 in app-dickgrowerbot-teloxide, app-axum-cratesio and
+  app-lemmy-actix).
+- **`--externals` kind `sql`.** Each labelled call is a `sql` site of the
+  API's library named by the statement's first verb
+  (`<sql>::sqlite3::SELECT`, `<sql>::jdbc::CALL`, `<sql>::pg::<dynamic>`
+  for text with no literal head), carrying `sql: {verbs, procedures,
+  dynamic, parameter}` (`ExternalKind::Sql`, `ExternalSite::sql`,
+  `SqlStatement`). The call's library site becomes this site (its
+  evidence kept, else `sql-api`), so every call that leaves the tree is
+  still counted once; an `EXEC SQL` statement or shell client command no
+  bucket holds is a site of its own.
+- **cgg-taint-trace `--certain-pass` (opt-in).** The tracer's bounded
+  abstractions (`types`, `inline_depth`, `inline_budget`, `loop_passes`,
+  …) are shared by every flow of a run, so a run following many uncertain
+  edges could spend them on guessed paths and drop a flow over certain
+  edges: a library caller saw SQL sinks and SSRF sources appear only
+  under `--skip-uncertain`. With `--certain-pass`
+  (`TraceOptions::certain_pass`, cgg-py `certain_pass=`, cgg-node
+  `certainPass`), when the first pass hits a lossy cap the graph's edges
+  can cause (any but the parse-time `unsupported_construct` and
+  `missing_graph_callable`) or does not converge, the engine runs again
+  over the edges cgg marks with no uncertainty cause and with no by-name
+  method fan-out (registry inference kept), and the findings join. A flow
+  both passes found is reported once, with the certain pass's trace; a
+  flow only the certain pass found is added. The report is a superset of
+  a `--skip-uncertain all --no-name-fanout` run's. `stats.certain_pass`
+  (`TaintCertainPass`) says whether it ran and why (`first-pass-incomplete`,
+  `first-pass-complete`, `first-pass-certain`) and, when it ran, its
+  findings, added findings, certain traces, convergence and truncations;
+  the text report adds a `Certain-edges pass` line. Over 120 Python,
+  JavaScript and TypeScript corpus repos it ran in 90 and added 640
+  findings in 22 (189 at sink sites never reported before, in 12) for
+  +51% total time, which is why it is off by default.
+- **cgg-taint-trace: `certain_path` on every finding.** True when every
+  call hop of the flow is a graph edge with no uncertainty cause or a
+  `registry`/`tracer` binding, never a by-name hop, judged over the whole
+  witness (`TaintFinding::certain_path`).
+
+### Changed
+
+- **`--externals` symbols keep the name an import takes out of a
+  module. Symbol names in existing `--externals` reports change.**
+  0.19.5 wrote a call through a from-style import under the module
+  alone, so two names out of one module were one symbol:
+  `from Crypto.Cipher import AES, DES` made both `DES.new(…)` and
+  `AES.new(…)` `Cipher.new`. Now they are `Cipher.DES.new` and
+  `Cipher.AES.new`, and the chained `DES.new(…).encrypt` is
+  `Cipher.DES(…).encrypt`. A renamed import is written under the name the
+  module exports it as (`from os.path import join as pj; pj(…)` is
+  `path.join`; `import { Class as SchemaClass }` is `Class`). The same
+  holds for JS/TS named imports and destructured `require`s and for
+  receivers followed back to such a name; a JS/TS default import keeps its
+  local name and is never written `default`. Over 321 corpus repos that
+  use these forms: Python 86,610 sites gained the imported name and 2,501
+  were renamed to the exported name; TypeScript 110,979 and 3,113;
+  JavaScript 4,124 and 348. Site counts and libraries are unchanged in
+  these languages, and Java, Kotlin, Scala, Groovy, Clojure and Zig
+  reports are unchanged (their imports already name the member, or the
+  calls are bare).
+- **`--externals`: name lists in Dart, Haskell, Erlang, Perl and Fortran
+  imports attribute bare calls.** Dart `show A, B` without a prefix,
+  Haskell `import M (f)`, Erlang `-import(m, [f/1])`, Perl
+  `use M qw(f)` and Fortran `use m, only: f` now attribute a bare call
+  through a listed name to that module (`selective-import`). Before it
+  was `unattributed`, or matched by name to the standard-library screen
+  (Perl `min`/`uniq` as `CORE`, Haskell `encode` as `Prelude`). A Haskell
+  qualified-only import still binds no bare name, and a hiding list or a
+  Perl `:tag` binds nothing. Sites moved from `unattributed` to a
+  library: Fortran 6,419, Perl 2,611, Haskell 1,293, Dart 570, Erlang 62;
+  the import replaced a name-screen guess at 3,216 Perl, 2,113 Haskell,
+  389 Fortran, 213 Dart and 4 Erlang sites. 4 Dart chain sites through a
+  `show`n function (`pow(…).toInt`) are now `unattributed`, as every
+  other from-import already was.
+- **`--externals`: a database call is a `sql` site.** A call that was a
+  `third-party` or `stdlib` site named by its method chain
+  (`connect(…).cursor(…).execute`) is now a `sql` site named by its verb
+  (`SELECT`) or `<dynamic>`. Bare `--externals` now shows
+  `third-party,system,native,process,sql`, so a standard-library database
+  call (Python `sqlite3`) that bare `--externals` withheld as `stdlib` is
+  shown.
+
+### Fixed
+
+- **Shell scripts named as tests are test code.** A Bash script named
+  `*_tests.sh`, `test_*.sh`, `*_test.bash`, `*_tests.bash` or
+  `test_*.bash` gets a file-name test role, as `*_test.sh`, `*.bats` and
+  `setup_suite.bash` already did (a root-level `cluster_tests.sh` had
+  none). In the 23 corpus repos holding such files, 125 Bash files changed
+  role (109 from none, 16 from `directory` to `file-name`) and 16
+  low-confidence dead-code findings moved to test scope. No edge changed
+  (46 repos).
+
+### Performance
+
+On the changed paths, before release; each wave was measured on the
+corpus repos that use its libraries plus a control of the same languages'
+repos without one, paired against the build without it, `--jobs 1`,
+median of 3 runs (5 for re-timed outliers):
+
+| Wave | Repos | Before | After | Change |
+| --- | ---: | ---: | ---: | --- |
+| Python, JS/TS (default graph) | 12 SQL-heavy | 259.3 s | 263.4 s | +1.6%; largest app-superset-fab +0.81 s (+2.0%) |
+| Python, JS/TS (`--externals=all`) | 6 | 77.8 s | 78.6 s | +1.0% |
+| Python, JS/TS control | 9 | 8.09 s | 8.19 s | median +0.0% |
+| Java, Kotlin, Scala, Groovy | 36 + 5 control | 425.7 s | 425.0 s | −0.2%, median −0.03%; largest +4.2 s (+5.1%) on the largest Scala repo (4,303 files) |
+| C#, F#, Go, PHP | 61 incl. 6 control | 477.0 s | 484.6 s | +1.6%, median +0.0%; largest an EF Core C# app +3.5 s (+8.7%) |
+| Ruby, Rust, C, C++, ObjC, Swift, Dart | 45 + 8 control | 398.8 s | 393.6 s | −1.3%, median +0.01%; largest repeatable app-sqlitevec-sqlite +0.15 s on 0.62 s |
+| Functional and scripting | 47 | 345.7 s | 347.6 s | +0.5%, median +0.0%; largest app-coolify-livewire +2.4 s (+8.3%) |
+| Functional and scripting control | 11 | 26.3 s | 25.1 s | noise |
+
+No repo exceeds the max(10%, 1 s) runway; the cost sits where the labels
+are. cgg-taint-trace without `--certain-pass` is unchanged (10 of the 120
+Python/JS/TS repos, each run twice per binary in alternating order:
+55.1 s → 54.8 s). With `--certain-pass`, paired against 0.19.5 over all
+120: 1,501.7 s → 2,262.5 s (+50.7%, median per repo +36.6%); +53% in the
+90 repos where the pass ran, none in the 30 where it did not.
+
+Release comparison against v0.19.5: filled in at release.
+
+### Corpus
+
+On the changed paths, before release (`scripts/graph-ab.py` per wave over
+the repos above, plus sql-db2samples and sql-tsqlt):
+
+- Edges: only `host-sql` edges were added (126, listed above). No edge
+  was dropped or changed; callables, unresolved sites and dead-code
+  findings are identical apart from the Bash test-role change.
+- Attributes, measured once with the final build against 0.19.5 over
+  all 218 corpus repos that use a SQL library (`scripts/graph-ab.py`, 0
+  repos excluded): 14,169 functions gained `sql-call:<library>`,
+  `dynamic-sql` 3,857 and `dynamic-sql:parameter` 1,320; no attribute
+  was removed. By language: Python 3,107, Java 2,419, Go 1,348,
+  TypeScript 1,343, PHP 1,217, C 793, Rust 616, C# 533, Ruby 378,
+  Clojure 330, Scala 298, OCaml 282, C++ 277, Kotlin 276, Elixir 251,
+  Perl 161, Swift 132, Erlang 102, JavaScript 91, F# 71, Groovy 52,
+  Dart 30, Lua 24, Haskell 23, Bash 13, PowerShell 2. The same run: 126
+  `host-sql` edges in 10 repos (52 `high`, 74 `medium`), no edge
+  dropped or changed, and 32 Bash helper functions given a test role.
+  `.sql` graphs of sql-db2samples and sql-tsqlt are unchanged apart from
+  the `host-sql` edges into them.
+- `--certain-pass` over 120 repos: findings 58,962 → 59,602. Every
+  0.19.5 finding and every `--skip-uncertain all --no-name-fanout`
+  finding is in the report; forced on the 30 runs whose first pass did
+  not call for it, the pass added nothing.
+
+Release comparison against v0.19.5: filled in at release.
+
+### Compatibility
+
+- **The default graph gains attributes and edges, and loses none.**
+  Callables that send SQL carry `sql-call:<library>`, `dynamic-sql` and
+  `dynamic-sql:parameter`; host functions gain `Via::Ffi("host-sql")`
+  edges to in-tree SQL procedures. Bash scripts named as tests move to
+  test scope, which moves their dead-code findings.
+- **`--externals` reports change**: symbols gain the imported name,
+  name-list imports attribute bare calls, database calls are `sql` sites
+  named by verb, and bare `--externals` shows the new `sql` kind.
+  `cgg.externals.v1` gains the kind `sql`, the `sql` object on a site and
+  the evidence `sql-api`.
+- **cgg-taint-trace**: every finding gains `certain_path`; otherwise a
+  report without `--certain-pass` equals 0.19.5's (checked byte for byte
+  on 10 corpus repos). `TraceOptions` gains `certain_pass` (off by
+  default) and `TaintStats` the optional `certain_pass`.
+
 ## [0.19.5] - 2026-12-19
 
 Requests from a library caller: a taint trace now says how sure cgg was

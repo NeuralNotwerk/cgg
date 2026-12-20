@@ -332,7 +332,7 @@ test("externals inventory matches the CLI", { skip: !haveBin }, async () => {
   const plain = await cgg.analyze(TREE);
   assert.strictEqual(plain.externalsJson(), null);
   const bare = await cgg.analyze(TREE, { externals: true });
-  assert.deepStrictEqual(JSON.parse(bare.externalsJson()).kinds, ["third-party", "system", "native", "process"]);
+  assert.deepStrictEqual(JSON.parse(bare.externalsJson()).kinds, ["third-party", "system", "native", "process", "sql"]);
 });
 
 test("pathFrom/pathTo keep one witness and refuse a filter", async () => {

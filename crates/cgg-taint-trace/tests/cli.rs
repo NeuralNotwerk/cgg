@@ -315,3 +315,49 @@ fn report_sanitized_adds_flows_and_keeps_findings() {
     assert_eq!(flows[0]["sanitizer"], r"^run_query$@#1");
     assert!(flows[0]["sanitizer_site"]["line"].is_u64(), "{sanitized}");
 }
+
+/// By default there is no certain pass and no `certain_pass` block;
+/// `--certain-pass` reports it, and the hidden `--force-certain-pass` runs
+/// it on a complete first pass.
+#[test]
+fn certain_pass_and_forced_certain_pass_flags() {
+    let (dir, text) = fixture(OutputFormat::Json, false);
+    let graph = dir.path().join("graph.json");
+    fs::write(&graph, text).unwrap();
+    let report = |extra: &[&str]| -> serde_json::Value {
+        let out = tracer(dir.path())
+            .args(["-t", "json", "--no-fail"])
+            .args(extra)
+            .arg(&graph)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        serde_json::from_slice(&out).unwrap()
+    };
+    let default = report(&[]);
+    assert!(default["stats"].get("certain_pass").is_none());
+    assert_eq!(default["findings"][0]["certain_path"], true);
+    let opted = report(&["--certain-pass"]);
+    assert_eq!(opted["stats"]["certain_pass"]["ran"], false);
+    assert_eq!(
+        opted["stats"]["certain_pass"]["reason"],
+        "first-pass-complete"
+    );
+    assert_eq!(opted["findings"], default["findings"]);
+    let forced = report(&["--force-certain-pass"]);
+    assert_eq!(forced["stats"]["certain_pass"]["reason"], "forced");
+    assert_eq!(forced["stats"]["certain_pass"]["added_findings"], 0);
+    let help = Command::cargo_bin("cgg-taint-trace")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let help = String::from_utf8(help).unwrap();
+    assert!(help.contains("--certain-pass"));
+    assert!(!help.contains("--force-certain-pass"));
+}

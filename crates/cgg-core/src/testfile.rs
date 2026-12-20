@@ -172,6 +172,9 @@ pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason>
         }
         "kotlin" => name.ends_with("Test.kt") || name.ends_with("Tests.kt"),
         "csharp" => name.ends_with("Test.cs") || name.ends_with("Tests.cs"),
+        // RSpec and minitest. minitest/test-unit's `test_*.rb` is a
+        // convention only under `test/`, which the directory rule reads:
+        // `app/notifiers/test_notifier.rb` is a Rails class.
         "ruby" => lower.ends_with("_spec.rb") || lower.ends_with("_test.rb"),
         "php" => name.ends_with("Test.php"),
         "swift" => name.ends_with("Tests.swift") || name.ends_with("Test.swift"),
@@ -219,10 +222,19 @@ pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason>
             .any(|s| lower.ends_with(s)),
         // `terraform test`.
         "hcl" => lower.ends_with(".tftest.hcl"),
-        // shUnit2; bats-core runs `*.bats` and its `setup_suite.bash`.
+        // shUnit2's `*_test.sh` and the `test_*.sh`/`*_tests.sh` suites
+        // shell projects run (`.bash` alike); bats-core runs `*.bats` and
+        // its `setup_suite.bash`.
         "bash" => {
-            lower.ends_with("_test.sh")
-                || lower.ends_with(".bats")
+            let script = lower
+                .strip_suffix(".sh")
+                .or_else(|| lower.strip_suffix(".bash"));
+            script.is_some_and(|stem| {
+                ["_test", "_tests"]
+                    .iter()
+                    .any(|s| stem.len() > s.len() && stem.ends_with(s))
+                    || stem.len() > "test_".len() && stem.starts_with("test_")
+            }) || lower.ends_with(".bats")
                 || lower == "setup_suite.bash"
         }
         "zig" => lower.ends_with("_test.zig"),
@@ -319,6 +331,9 @@ mod tests {
             ("src/app/core_test.clj", "clojure"),
             ("main.tftest.hcl", "hcl"),
             ("lib/util_test.sh", "bash"),
+            ("cluster_tests.sh", "bash"),
+            ("scripts/test_install.sh", "bash"),
+            ("lib/util_test.bash", "bash"),
             ("libexec/pyenv.bats", "bash"),
             ("suite/setup_suite.bash", "bash"),
             ("src/parse_test.zig", "zig"),
@@ -337,6 +352,13 @@ mod tests {
             ("R/latest.R", "r"),
             ("main.tf", "hcl"),
             ("src/Contest.hs", "haskell"),
+            ("scripts/latest.sh", "bash"),
+            ("scripts/test.sh", "bash"),
+            ("scripts/run_tests_now.sh", "bash"),
+            ("_test.sh", "bash"),
+            ("_tests.sh", "bash"),
+            ("lib/attest.rb", "ruby"),
+            ("app/notifiers/test_notifier.rb", "ruby"),
         ] {
             assert_eq!(c(p, l), None, "{p}");
         }

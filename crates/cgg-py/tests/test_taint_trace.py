@@ -194,3 +194,27 @@ def test_graph_hops_carry_edge_grade_and_can_skip_uncertain(tmp_path: Path) -> N
     skipped = g.taint_trace(**opts, skip_uncertain=["name-only"])["report"]
     assert skipped["findings"] == []
     assert skipped["stats"]["skipped_uncertain_edges"] == 1
+
+
+def test_certain_pass_is_opt_in(tmp_path: Path) -> None:
+    (tmp_path / "plugins.py").write_text(NAME_ONLY_PLUGINS)
+    (tmp_path / "views.py").write_text(NAME_ONLY_VIEWS)
+    g = cgg.analyze([str(tmp_path)])
+    opts = {
+        "root": str(tmp_path),
+        "sources": [r"source$@return"],
+        "sinks": [r"^os\.system$@*"],
+    }
+    report = g.taint_trace(**opts)["report"]
+    assert "certain_pass" not in report["stats"]
+    assert report["findings"][0]["certain_path"] is False
+    opted = g.taint_trace(**opts, certain_pass=True)["report"]
+    assert opted["stats"]["certain_pass"] == {
+        "ran": False,
+        "reason": "first-pass-complete",
+    }
+    assert opted["findings"] == report["findings"]
+    graph = tmp_path / "graph.json"
+    graph.write_text(g.to_json())
+    module = cgg.taint_trace(str(graph), **opts, certain_pass=True)["report"]
+    assert module["stats"]["certain_pass"]["ran"] is False

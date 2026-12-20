@@ -163,7 +163,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--rollup-by` | (off) | Granularity to fold to: `callable`, `type`, `module`, `file`, `package`, `dir:N`, `language`. Applied exactly on its own; with `--rollup` it is a floor the budget may coarsen past |
 | `--from-graph` | (none) | Re-query a graph saved by an earlier `-t json` run instead of analyzing source. `--filter`, `-n`, `--exclude-*` and `--rollup` all apply to it |
 | `--fanout-cap` | 5 | Max same-named candidates for a duck-typed method call before the fan-out is dropped. Drops are recorded as `fanout-cap-exceeded` with the candidate count — never silently. A single candidate is still a guess (the receiver may be a third-party object); `0` means never guess: no duck-typed edge without type evidence, every suppressed guess audited. Prefer it for reachability audits, where a false edge costs more than a missing one |
-| `--include-tests` | off | Show dead-code findings that live in test scope. Test code is always analyzed and always counts as a caller |
+| `--include-tests` | off | Show dead-code findings that live in test scope. Test code is always analyzed and always counts as a caller. A file is test code by its language's naming convention (`*_test.go`, `test_*.py`, `*.test.ts`, `*_spec.rb`, `*.Tests.ps1`, `*_spec.lua`, `t/*.t`, `test-*.R`, `*_test.sh`/`*_tests.sh`/`test_*.sh`/`*.bats`, …) or a test directory (`test/`, `tests/`, `spec/`, …) |
 | `--ignore-file` | (none) | Path to an additional ignore file (gitignore syntax). Its patterns are anchored at the file's own directory when that directory holds the analysis root, otherwise at the root, and it wins over an in-tree `!whitelist`. **0.18.1 and earlier matched a file kept outside the tree against each path as the root was typed, so what it hid depended on how the root was spelled.** |
 | `--skip-minified` | off | Skip minified JS/CSS: `name.min.{js,mjs,cjs,css}`, or any file with one of those extensions averaging over 2,000 B/line on the first 8 KB. Bundled output has no callable structure worth graphing and dominates wall time on a mixed-language tree — but it is real source that parses, so the default walk analyzes it and dropping it is your call, not cgg's. Skips are audited as `skip_reason: minified` and counted in the run summary |
 | `--allow-dir` | (none) | Analyze a directory the built-in deny list would skip (`vendor`, `build`, `dist`, `target`, …). Repeatable; exact directory-name match, below the analysis root only: the directories the tree sits in are never denied. **0.18.1 and earlier also matched directories above the root, so a root inside any denied directory (`~/build/proj`, a checkout under some `target/`) analyzed nothing.** `.git` cannot be enabled. Every other layer (gitignore, `.cggignore`, size, binary, minified) still applies |
@@ -185,7 +185,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--lang` | (all) | Comma-separated language filter |
 | `--include-external` | off | Surface third-party calls as deduplicated leaf "exit nodes" (edges tagged `ext`) |
 | `--include-stdlib` | off | Surface standard-library calls as deduplicated leaf "exit nodes" (edges tagged `std`) |
-| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `unattributed`; bare `--externals` shows `third-party,system,native,process` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a handle from a library the tree loads, a literal program or library name); a computed program or library is named `<dynamic>`; manifests are not read. See [External dependencies](#external-dependencies---externals) |
+| `--externals` | off | Inventory every library the tree reaches outside itself, and add the calls into it to the full graph — one leaf per library symbol. `KINDS` is `all` or a comma list of `third-party`, `stdlib`, `system`, `native`, `process`, `sql`, `unattributed`; bare `--externals` shows `third-party,system,native,process,sql` and counts the rest as withheld. Attribution comes only from evidence in the tree (the import a call goes through, a receiver type, an FFI declaration, a handle from a library the tree loads, a literal program or library name); a computed program or library is named `<dynamic>`; manifests are not read. See [External dependencies](#external-dependencies---externals) |
 | `--externals-format` | text | `text` (ranked, agent-readable) or `json` (`cgg.externals.v1`). Sets the sidecar extension: `.externals.txt` / `.externals.json` |
 | `--externals-report` | sidecar | Force the externals report to a specific file. Without `-o`, `text` goes to stderr and `json` needs this flag or `--no-graph` |
 | `--dynamic-dispatch` | off | Emit interface/trait declaration → implementation fan-out edges, and base-member → override edges for class inheritance (tagged `dyn`, low confidence). `--dead-code` turns it on |
@@ -1694,9 +1694,10 @@ never changes an in-tree edge
 | `system` | The OS interface: syscall instructions, POSIX/Win32 APIs, OS-binding modules (`libc`, `golang.org/x/sys`) |
 | `native` | FFI and dynamic loading: `DllImport`, `#[link]` blocks, `foreign import`, OCaml `external`, cgo, `dlopen`, `ctypes.CDLL`, `System.loadLibrary`, and calls through a loaded handle (`dlsym`, `GetProcAddress`, `lib.f()`), each hung off the declaring or calling function |
 | `process` | Programs the code runs: shell commands, `subprocess`, `exec.Command`, `Runtime.exec`, `Process.Start`, `system()`, backticks, `execute_process`, `fork`; named by the program run (`<dynamic>` when computed, `<fork>` for a bare fork) |
+| `sql` | Calls that send SQL to a database ([SQL labelling](#sql-labelling)): named by the database API's library and the statement's first verb (`<sql>::sqlite3::SELECT`, `<sql>::psycopg2::CALL`, `<sql>::pg::<dynamic>` for text built at run time with no literal head); each site carries `sql: {verbs, procedures, dynamic, parameter}`. The call's own library site becomes this one, so it is still counted once |
 | `unattributed` | Calls that leave the tree with no evidence naming the library |
 
-Bare `--externals` shows `third-party,system,native,process`;
+Bare `--externals` shows `third-party,system,native,process,sql`;
 `--externals=all` adds `stdlib` and `unattributed`. A kind not shown is
 counted as **withheld**, never dropped: every call site that leaves the
 tree is accounted for exactly once.
@@ -1749,6 +1750,19 @@ library. In C# that still includes fluent chains
 for attribution: a library appears because the code imports or calls it.
 (Since 0.19.0, Rust `Cargo.toml` dependency tables are read, but only to
 keep call resolution inside a crate's dependency closure.)
+
+**A symbol keeps the name an import takes out of a module.** A call
+through such a name is written under the module path and that name, as
+the module exports it: `from Crypto.Cipher import AES, DES` makes
+`DES.new(…)` `Cipher.DES.new` and `AES.new(…)` `Cipher.AES.new` (never one
+`Cipher.new` for both), `from os.path import join as pj` makes `pj(…)`
+`path.join`, and `import { Cipher } from 'lib/ciphers'` makes
+`Cipher.create()` `ciphers.Cipher.create`. The same holds for JS/TS
+destructured `require`s, Dart `show` lists without a prefix, and the name
+lists of Haskell (`import M (f)`), Erlang (`-import(m, [f/1])`), Perl
+(`use M qw(f)`) and Fortran (`use m, only: f`) imports, whose bare names
+are attributed to their module. (0.19.5 and earlier wrote the module
+alone, so two names out of one module shared a symbol.)
 
 Each library also lists the in-tree callables handed to its calls as
 values (`hub.register(on_tick)`, `handoffs`; `handed` in the text
@@ -1851,6 +1865,113 @@ Apex and SQL have no import mechanism; a QL `import` no `.qll` in the tree
 answers is a `third-party` library named by its first segment), and the
 per-language status lives in
 [`dev_docs/matrix/17-external-dependencies.md`](dev_docs/matrix/17-external-dependencies.md).
+
+## SQL labelling
+
+Every call that sends SQL to a database is labelled in the default graph,
+with no flag: the function holding the call (a closure's calls belong to
+the function around it) carries `sql-call:<library>` (`sql-call:sqlite3`,
+`sql-call:pg`, `sql-call:prisma`), and `dynamic-sql` when the text is built
+at run time (`dynamic-sql:parameter` when the built part names one of the
+function's parameters), the same attributes SQL procedures already carry.
+
+A call counts when all of these hold (`cgg_core::stdlib::SQL_TEXT_APIS`,
+read by `cgg_lang::sql_text`):
+
+- the file imports the library (`import sqlite3`, `require('pg')`), or
+  names one of its marker methods (Prisma's `$queryRaw` family);
+- the callee is one of that library's SQL calls, in the receiver shape it
+  takes (`cur.execute(…)`, `pool.query(…)`, `` sql`…` ``, `text("…")`);
+- the text reads as SQL: a literal, a concatenation of literals and
+  constants the file assigns, or a template or f-string (holes read as
+  `?`) that starts with a statement keyword (`SELECT`, `WITH`, `INSERT`,
+  `CALL`, `PRAGMA`, …); a query-builder fragment (`whereRaw("id = ?")`,
+  Drizzle's `` sql`lower(${x})` ``); a stored procedure's name
+  (`callproc("p")`, mssql `request.execute("p")`); or, for an API whose
+  first argument is always SQL, text computed at run time.
+
+`execute("x")` on an object of an unrelated library, prose (`"Select a
+file."`) and ORM builders with no SQL text (`session.query(User)`,
+`Model.objects.filter(…)`, SQLAlchemy `session.execute(select(User))`)
+are not labelled.
+
+The SQL is read with the same token grammar as `.sql` files. A procedure
+or function it calls (`CALL p`, `EXEC p`, `{call p(?)}`, `callproc("p")`,
+`SELECT f(x)`) that the tree defines in SQL is an edge from the host
+function, `Via::Ffi("host-sql")` (names compared ignoring case; builtins
+and system schemas bind nothing; copies narrow to the nearest at
+`medium`), so a migration's functions are reached from the code that
+calls them. `EXEC SQL` statements of C/C++ embedded-SQL hosts are
+labelled `sql-call:embedded-sql`. Under `--externals` each labelled call
+is a `sql` site (see the kinds above).
+
+Some calls carry their SQL somewhere other than an argument, and are
+read where it sits:
+
+- **Annotations** (`@Query("…", nativeQuery = true)`, MyBatis `@Select`,
+  JDBI `@SqlQuery`, Room `@Query`, Hibernate `@SQLInsert`) label the
+  method they sit on; JPQL and HQL are not SQL and are not labelled.
+- **Command objects** (C# `new SqlCommand("…", c)`, an initializer's
+  `CommandText = …`, a later `cmd.CommandText = "…"`, PowerShell
+  `New-Object …SqlCommand`) are read at the `Execute…` call that runs
+  them; a bare name with `CommandType.StoredProcedure` is a procedure.
+- **Prepared statements**: the `prepare`/`prepareStatement`/`Prepare`
+  call carries the text, and a run call through the statement it
+  returned (`ps.executeQuery()`, Go `stmt.Query(x)`, PHP
+  `$stmt->execute([…])`, Rust `conn.exec_drop(&stmt, …)`) is no second
+  site and never `dynamic-sql`.
+- **Shell database clients** (`psql -c`, `mysql -e`, `sqlite3 db "…"`,
+  `sqlcmd -Q`, `bq query`, `duckdb`, `clickhouse-client`, directly or
+  behind `sudo`/`docker exec`/`kubectl exec`, with the statement from a
+  flag, a here-document, a here-string or an `echo … |` pipe; `-f file`
+  and `< file.sql` read as `SCRIPT`), and PowerShell `Invoke-Sqlcmd`,
+  `Invoke-DbaQuery` and `Invoke-SqliteQuery`. A command at a script's top
+  level has no function to label and shows only under `--externals`.
+
+A query-builder fragment (jOOQ `DSL.field("…")`, knex `whereRaw`,
+Sequelize `literal`, Ecto `fragment`, ActiveRecord `where("…")`, GORM
+`Where("…")`) counts only when its text holds white space, an operator or
+punctuation, a hole, or a SQL keyword: `DSL.table("locks")` or
+`orderByRaw('created_at')` names a table or column and is not labelled.
+An argument declared with a type that holds no text (a JVM
+`PreparedStatementCreator psc`) is not SQL text. Interpolation that the
+library binds as parameters (Scala `sql"…"` interpolators, EF Core
+`FromSqlInterpolated`, a Groovy GString handed to `groovy.sql.Sql`,
+PostgresNIO and SQLKit) is not `dynamic-sql`; one that splices text
+(Slick `#$x`, a Swift `\(unsafeRaw: x)`) is. PostgreSQL, MySQL, SQL Server,
+SQLite and Oracle builtins (`pg_advisory_xact_lock`, `JSON_EXTRACT`,
+`GETUTCDATE`) are never procedures.
+
+Covered in 0.20.0, per language (the tables are
+`cgg_core::stdlib::SQL_TEXT_APIS` and the `cgg_core::stdlib::sql_text`
+submodules):
+
+| Language | Libraries |
+| --- | --- |
+| Python | sqlite3, psycopg2/psycopg, PyMySQL, MySQLdb, mysql-connector, oracledb/cx_Oracle, pyodbc, DuckDB, asyncpg, aiosqlite, aiomysql, aiopg, SQLAlchemy, Django, pandas, PySpark, Peewee, records, databases |
+| JavaScript, TypeScript | pg, pg-promise, mysql, mysql2, better-sqlite3, sqlite3/sqlite, `node:sqlite`, `bun:sqlite`, libSQL, Knex, Sequelize, TypeORM, Prisma, postgres.js, Drizzle, Kysely, Slonik, Vercel and Neon Postgres, mssql, DuckDB |
+| Java, Kotlin, Scala, Groovy | JDBC, Spring JDBC and Spring Data (`nativeQuery` `@Query`, `@Procedure`), JPA/Hibernate native queries, MyBatis annotations, JDBI, jOOQ plain SQL, Android `SQLiteDatabase`, Room, R2DBC, Vert.x SQL client, Spark `sql`, Exposed `exec`, doobie, Slick, ScalikeJDBC, Skunk, Anorm, Quill, `groovy.sql.Sql` |
+| C#, F# | ADO.NET (SqlClient, Npgsql, MySqlConnector/MySql.Data, Microsoft.Data.Sqlite/System.Data.SQLite, Oracle, ClickHouse.Client, any `DbCommand`), Dapper, EF Core and EF6 raw SQL, NHibernate, PetaPoco, SqlKata; F# Npgsql.FSharp, Donald, FSharp.Data.SqlClient `SqlCommandProvider<"…">` |
+| Go | database/sql, sqlx, pgx/pgxpool, GORM, bun, xorm, beego ORM, squirrel, goqu |
+| PHP | PDO, mysqli, pgsql, SQLite3, Laravel `DB::` and `…Raw`, Doctrine DBAL, ORM native queries and Migrations `addSql`, WordPress `$wpdb`, Yii, Drupal, CodeIgniter |
+| Ruby | ActiveRecord (`find_by_sql`, `connection.execute`/`exec_query`/…, `where("…")`, `Arel.sql`), pg, mysql2, sqlite3, Sequel |
+| Rust | sqlx (`query!` and kin, `query`, `raw_sql`, `QueryBuilder`), diesel (`sql_query`, `dsl::sql`), rusqlite, duckdb, tokio-postgres/postgres, sea-orm, mysql, mysql_async, tiberius |
+| C, C++, Objective-C | SQLite, libpq, MySQL and ODBC C APIs; Qt SQL, libpqxx, SOCI, SQLiteCpp (C++); FMDB (Objective-C); `EXEC SQL` embedded SQL (`sql-call:embedded-sql`) |
+| Swift | SQLite C API, GRDB, SQLite.swift, FMDB, PostgresNIO, SQLKit |
+| Dart | sqflite, drift, sqlite3, postgres, mysql1 |
+| Elixir, Erlang | Ecto, Postgrex, MyXQL, Exqlite; epgsql, mysql-otp, `odbc`, esqlite |
+| Haskell, OCaml | postgresql-, sqlite- and mysql-simple, persistent `rawSql`, IHP `sqlQuery`, hasql; Caqti, ppx_rapper, ocaml-sqlite3, postgresql-ocaml |
+| Clojure | next.jdbc, clojure.java.jdbc, Korma `exec-raw` |
+| R, Julia | DBI, RODBC, sqldf, `glue_sql`, dbplyr `sql()`; DBInterface.jl, LibPQ.jl |
+| Lua, Perl | LuaSQL, lsqlite3, lua-resty-mysql, pgmoon, Lapis `db.query`; DBI, Mojo::Pg, Mojo::SQLite, Mojo::mysql |
+| PowerShell, Bash, Zig | `Invoke-Sqlcmd`, `Invoke-DbaQuery`, `Invoke-SqliteQuery`, ADO.NET; the shell clients above; zig-sqlite |
+
+The languages with no SQL client, or whose query language is not SQL
+(Apex's SOQL), are listed with the reason in `cgg_core::stdlib::SQL_NA`.
+Not read: SQL query files (SQLDelight `.sq`, sqlc `query.sql`,
+HugSQL/YeSQL, MyBatis mapper XML), Groovy command calls without
+parentheses (`sql.execute q`), and a database client spawned from another
+language (`subprocess.run(["psql", "-c", …])`).
 
 ## Framework entry points
 
@@ -2369,6 +2490,10 @@ JavaScript/TypeScript `process.env.X` reads as it does Python
 `argument`, `call-return`, `sink`, …) beside its text, a hop over a
 graph edge carries that edge's `confidence` and `uncertain` cause
 (`--skip-uncertain name-only,candidates` or `all` leaves such edges out),
+each finding says whether its flow used only certain edges
+(`certain_path`), `--certain-pass` opts in to a second pass over certain
+edges only that adds the flows the run's bounded abstractions cost when
+they give way (`stats.certain_pass`; slower where it runs),
 the report lists
 the `languages` it traced (`--list-languages` prints the ones supported),
 and `--report-sanitized` adds the flows a sanitizer stopped, naming the

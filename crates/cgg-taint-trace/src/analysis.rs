@@ -100,6 +100,15 @@ pub(crate) struct FileScope {
     no_name_fanout: bool,
     /// Graph edges not followed (`--skip-uncertain`).
     skip_uncertain: UncertainSkip,
+    /// Run the certain-edges pass when the first one needs it
+    /// (`--certain-pass`).
+    certain_pass: bool,
+    /// Run the certain-edges pass even when the first pass is complete
+    /// (`TraceOptions::force_certain_pass`, test-only).
+    force_certain_pass: bool,
+    /// A fixed fixed-point budget (`TraceOptions::unit_pass_budget`,
+    /// test-only).
+    unit_pass_budget: Option<usize>,
 }
 
 impl FileScope {
@@ -122,7 +131,24 @@ impl FileScope {
             include_minified,
             no_name_fanout: false,
             skip_uncertain: UncertainSkip::default(),
+            certain_pass: false,
+            force_certain_pass: false,
+            unit_pass_budget: None,
         })
+    }
+
+    /// Turns the certain-edges pass on (`--certain-pass`), or, with
+    /// `force`, runs it whether or not the first one needs it.
+    pub(crate) fn with_passes(
+        mut self,
+        certain_pass: bool,
+        force_certain_pass: bool,
+        unit_pass_budget: Option<usize>,
+    ) -> Self {
+        self.certain_pass = certain_pass;
+        self.force_certain_pass = force_certain_pass;
+        self.unit_pass_budget = unit_pass_budget;
+        self
     }
 
     /// Turns the by-name method fan-out off (`--no-name-fanout`).
@@ -232,6 +258,10 @@ pub struct TaintStats {
     /// cause the run's `skip_uncertain` names.
     #[serde(skip_serializing_if = "is_zero")]
     pub skipped_uncertain_edges: usize,
+    /// The certain-edges pass: whether it ran and what it added. Absent
+    /// unless the run asked for the pass (`certain_pass`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certain_pass: Option<TaintCertainPass>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -273,7 +303,56 @@ pub struct TaintFinding {
     pub callable: String,
     pub path: String,
     pub line: u32,
+    /// True when every call hop of the flow is certain: a graph edge cgg
+    /// marks with no uncertainty cause (`TaintStep::uncertain` absent), or
+    /// a `registry` or `tracer` binding; never a by-name (`name`) hop.
+    /// Judged over the whole flow, steps a long trace leaves out included.
+    /// A finding of the certain pass ([`TaintCertainPass`]) always is.
+    pub certain_path: bool,
     pub trace: Vec<TaintStep>,
+}
+
+/// The second, certain-edges pass ([`TaintStats::certain_pass`]): the
+/// engine run again over the graph edges cgg marks with no uncertainty
+/// cause, with no by-name method fan-out, when the run asked for it
+/// (`certain_pass`) and the first pass gave up facts. Its findings join the first pass's: a flow both found (same rule,
+/// source and sink selectors, callable, path, line and source site, the
+/// trace's first step) is reported with this pass's trace, and a flow
+/// only it found is added.
+#[derive(Clone, Debug, Serialize)]
+pub struct TaintCertainPass {
+    /// Whether the pass ran.
+    pub ran: bool,
+    /// Why it ran or did not: `first-pass-incomplete` (a lossy cap the
+    /// graph's edges can cause gave way, or the fixed point ran out of
+    /// passes), `first-pass-complete`, `first-pass-certain` (the first pass
+    /// already followed only certain edges with no by-name fan-out), or
+    /// `forced` (a test-only switch).
+    pub reason: &'static str,
+    /// What the pass did; absent when it did not run.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TaintCertainOutcome>,
+}
+
+/// What a certain-edges pass that ran did ([`TaintCertainPass::outcome`]).
+#[derive(Clone, Debug, Serialize)]
+pub struct TaintCertainOutcome {
+    /// Findings the pass made.
+    pub findings: usize,
+    /// Of those, the ones the first pass did not make: added to the report.
+    pub added_findings: usize,
+    /// Of those, the ones the first pass made too: reported with this
+    /// pass's trace instead.
+    pub certain_traces: usize,
+    /// Graph edges this pass left out as uncertain.
+    pub skipped_uncertain_edges: usize,
+    pub sliced_callables: usize,
+    pub iterations: usize,
+    pub converged: bool,
+    /// The pass's own completeness: converged, and no lossy cap gave way.
+    pub complete: bool,
+    /// The bounded abstractions that gave way in this pass.
+    pub truncations: Vec<TaintTruncation>,
 }
 
 /// A flow from a source to a sink that a sanitizer stopped: what a finding
@@ -427,6 +506,15 @@ pub fn render_text(report: &TaintReport, out: &mut dyn Write) -> io::Result<()> 
                 )?;
             }
         }
+    }
+    if let Some(pass) = &report.stats.certain_pass
+        && let Some(outcome) = &pass.outcome
+    {
+        writeln!(
+            out,
+            "\nCertain-edges pass ({}): {} finding(s), {} added, {} reported with its trace",
+            pass.reason, outcome.findings, outcome.added_findings, outcome.certain_traces
+        )?;
     }
     writeln!(out, "\nCoverage: {}", report.limitations.join("; "))
 }
@@ -1094,67 +1182,21 @@ pub(crate) fn analyze(
         }
     }
 
-    let (mut edges_by_caller, skipped_uncertain_edges) =
-        edge_index_skipping(graph, &scope.skip_uncertain);
-    let graph_edge_counts: HashMap<CallableId, usize> = edges_by_caller
-        .iter()
-        .map(|(caller, edges)| (*caller, edges.len()))
-        .collect();
-    let dynamic_stats = augment_dynamic_edges(
+    let first = trace_pass(
         graph,
         &files,
         &functions,
-        &|name| rules.is_sink_callable(name),
-        !scope.no_name_fanout,
-        &mut edges_by_caller,
-    );
-    // The edges the tracer added after cgg's own (it only appends), so a
-    // hop through one is told apart from a graph edge.
-    let inferred: HashSet<engine::InferredEdge> = edges_by_caller
-        .iter()
-        .flat_map(|(caller, edges)| {
-            let from = graph_edge_counts.get(caller).copied().unwrap_or(0);
-            edges[from.min(edges.len())..]
-                .iter()
-                .map(move |edge| (*caller, edge.site, edge.dst))
-        })
-        .collect();
-    let outcome = engine::run(
-        graph,
-        &files,
-        &functions,
-        &edges_by_caller,
         &rules,
-        &inferred,
+        &scope.skip_uncertain,
+        !scope.no_name_fanout,
+        scope.unit_pass_budget,
     );
-    let models = rules.model_catalog();
-
-    let truncations: Vec<TaintTruncation> = engine::take_cap_events()
-        .into_parts()
-        .into_iter()
-        .zip(engine::CAPS)
-        .filter(|((events, _, _), _)| *events > 0)
-        .map(
-            |((events, callables, sites), (cap, lossy))| TaintTruncation {
-                cap,
-                lossy,
-                events,
-                callables: callables.into_iter().map(|name| name.to_string()).collect(),
-                sites: sites
-                    .into_iter()
-                    .map(|site| TaintSite {
-                        path: site.path.to_string(),
-                        line: site.line,
-                        byte: site.byte,
-                    })
-                    .collect(),
-            },
-        )
-        .collect();
+    let truncations = truncations_from(engine::take_cap_events());
     let lossy = truncations.iter().any(|truncation| truncation.lossy);
     // The sanitized-flow pass is a second run whose sanitizers mark what
-    // they stop instead of dropping it. The findings and every count
-    // above come from the first run alone, so asking for it changes none.
+    // they stop instead of dropping it, over the first pass's edges. The
+    // findings and every count above come from the first run alone, so
+    // asking for it changes none.
     let sanitized = if !report_sanitized {
         None
     } else if !rules.has_sanitizers() {
@@ -1165,14 +1207,87 @@ pub(crate) fn analyze(
             graph,
             &files,
             &functions,
-            &edges_by_caller,
+            &first.edges,
             &rules,
-            &inferred,
+            &first.inferred,
+            scope.unit_pass_budget,
         );
         rules.mark_sanitized = false;
         engine::take_cap_events();
         Some(marked.sanitized)
     };
+    let models = rules.model_catalog();
+    let dynamic_stats = first.dynamic_stats;
+    let skipped_uncertain_edges = first.skipped_uncertain_edges;
+    let outcome = first.outcome;
+    let mut findings = outcome.findings;
+    // The certain-edges pass. A lossy cap the first pass hit may have been
+    // spent on flows through uncertain edges and dropped a flow over
+    // certain ones; running again without them recovers it. The caps a
+    // parse notes (an unsupported construct, a function the graph lacks)
+    // do not depend on the edges and do not call for it.
+    let edge_bound_loss = !outcome.converged
+        || truncations
+            .iter()
+            .any(|truncation| truncation.lossy && !PARSE_CAPS.contains(&truncation.cap));
+    let already_certain = scope.skip_uncertain.skips_all() && scope.no_name_fanout;
+    let certain_pass = if !(scope.certain_pass || scope.force_certain_pass) {
+        None
+    } else {
+        let reason = if already_certain {
+            "first-pass-certain"
+        } else if edge_bound_loss {
+            "first-pass-incomplete"
+        } else if scope.force_certain_pass {
+            "forced"
+        } else {
+            "first-pass-complete"
+        };
+        if matches!(reason, "first-pass-incomplete" | "forced") {
+            let second = trace_pass(
+                graph,
+                &files,
+                &functions,
+                &rules,
+                &UncertainSkip::all(),
+                false,
+                scope.unit_pass_budget,
+            );
+            let second_truncations = truncations_from(engine::take_cap_events());
+            let second_lossy = second_truncations.iter().any(|t| t.lossy);
+            let made = second.outcome.findings.len();
+            let (added, replaced) = merge_certain(&mut findings, second.outcome.findings);
+            Some(TaintCertainPass {
+                ran: true,
+                reason,
+                outcome: Some(TaintCertainOutcome {
+                    findings: made,
+                    added_findings: added,
+                    certain_traces: replaced,
+                    skipped_uncertain_edges: second.skipped_uncertain_edges,
+                    sliced_callables: second.outcome.sliced_callables,
+                    iterations: second.outcome.iterations,
+                    converged: second.outcome.converged,
+                    complete: second.outcome.converged && !second_lossy,
+                    truncations: second_truncations,
+                }),
+            })
+        } else {
+            Some(TaintCertainPass {
+                ran: false,
+                reason,
+                outcome: None,
+            })
+        }
+    };
+    // `truncations` lists the first pass's caps (and the parse's), as a
+    // run without the pass does; the certain pass's are in its own block.
+    let complete = outcome.converged
+        && !lossy
+        && certain_pass
+            .as_ref()
+            .and_then(|pass| pass.outcome.as_ref())
+            .is_none_or(|outcome| outcome.complete);
     let python_callables = functions
         .keys()
         .filter(|id| graph.callables[*id].language == "python")
@@ -1249,11 +1364,16 @@ pub(crate) fn analyze(
             "INCOMPLETE: the fixed point ran out of its pass budget, so flows may be missing",
         );
     }
+    if certain_pass.as_ref().is_some_and(|pass| pass.ran) {
+        limitations.push(
+            "a second pass over certain edges only (no edge cgg marks with an uncertainty cause, no by-name fan-out) added its findings (stats.certain_pass); flows through uncertain edges the first pass dropped stay missing",
+        );
+    }
     Ok(TaintReport {
         schema: "cgg.taint.v1",
         language: report_language,
         languages,
-        findings: outcome.findings,
+        findings,
         sanitized,
         models,
         stats: TaintStats {
@@ -1266,7 +1386,7 @@ pub(crate) fn analyze(
             skipped_language_files,
             iterations: outcome.iterations,
             converged: outcome.converged,
-            complete: outcome.converged && !lossy,
+            complete,
             truncations,
             registrar_specs: dynamic_stats.registrar_specs,
             registered_callables: dynamic_stats.registered_callables,
@@ -1276,9 +1396,171 @@ pub(crate) fn analyze(
             inferred_method_edges: dynamic_stats.inferred_method_edges,
             skipped_uncertain_edges,
             inferred_dispatch_edges: dynamic_stats.inferred_dispatch_edges,
+            certain_pass,
         },
         limitations,
     })
+}
+
+/// The caps a parse notes, before any pass: they do not depend on the
+/// graph's edges, so a second pass over fewer edges cannot recover what
+/// they lost.
+const PARSE_CAPS: [&str; 2] = ["unsupported_construct", "missing_graph_callable"];
+
+/// One engine run over one edge index, with what building the index did.
+struct Pass {
+    outcome: engine::Outcome,
+    edges: HashMap<CallableId, Vec<EdgeEntry>>,
+    inferred: HashSet<engine::InferredEdge>,
+    dynamic_stats: DynamicEdgeStats,
+    skipped_uncertain_edges: usize,
+}
+
+/// Builds the edge index (`skip` left out, the tracer's inferred edges
+/// added, by-name method fan-out only with `name_fanout`) and runs the
+/// engine over it. The caps it notes stay recorded for the caller to take.
+fn trace_pass(
+    graph: &Graph,
+    files: &HashMap<FileId, ParsedFile>,
+    functions: &HashMap<CallableId, Function>,
+    rules: &engine::RuleSet,
+    skip: &UncertainSkip,
+    name_fanout: bool,
+    unit_pass_budget: Option<usize>,
+) -> Pass {
+    let (mut edges, skipped_uncertain_edges) = edge_index_skipping(graph, skip);
+    let graph_edge_counts: HashMap<CallableId, usize> = edges
+        .iter()
+        .map(|(caller, edges)| (*caller, edges.len()))
+        .collect();
+    let dynamic_stats = augment_dynamic_edges(
+        graph,
+        files,
+        functions,
+        &|name| rules.is_sink_callable(name),
+        name_fanout,
+        &mut edges,
+    );
+    // The edges the tracer added after cgg's own (it only appends), so a
+    // hop through one is told apart from a graph edge.
+    let inferred: HashSet<engine::InferredEdge> = edges
+        .iter()
+        .flat_map(|(caller, edges)| {
+            let from = graph_edge_counts.get(caller).copied().unwrap_or(0);
+            edges[from.min(edges.len())..]
+                .iter()
+                .map(move |edge| (*caller, edge.site, edge.dst))
+        })
+        .collect();
+    let outcome = engine::run(
+        graph,
+        files,
+        functions,
+        &edges,
+        rules,
+        &inferred,
+        unit_pass_budget,
+    );
+    Pass {
+        outcome,
+        edges,
+        inferred,
+        dynamic_stats,
+        skipped_uncertain_edges,
+    }
+}
+
+/// The caps that gave way, in [`engine::CAPS`] order.
+fn truncations_from(events: engine::CapEvents) -> Vec<TaintTruncation> {
+    events
+        .into_parts()
+        .into_iter()
+        .zip(engine::CAPS)
+        .filter(|((events, _, _), _)| *events > 0)
+        .map(
+            |((events, callables, sites), (cap, lossy))| TaintTruncation {
+                cap,
+                lossy,
+                events,
+                callables: callables.into_iter().map(|name| name.to_string()).collect(),
+                sites: sites
+                    .into_iter()
+                    .map(|site| TaintSite {
+                        path: site.path.to_string(),
+                        line: site.line,
+                        byte: site.byte,
+                    })
+                    .collect(),
+            },
+        )
+        .collect()
+}
+
+/// What makes two findings one flow across passes: the rule, the source
+/// and sink selectors, the callable, path and line of the sink, and the
+/// source site (the trace's first step). The trace between them is not
+/// part of it, so one flow found over different edges is one finding.
+type FlowKey = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    u32,
+    Option<(String, String, u32)>,
+);
+
+fn flow_key(finding: &TaintFinding) -> FlowKey {
+    (
+        finding.rule.clone(),
+        finding.source.clone(),
+        finding.sink.clone(),
+        finding.callable.clone(),
+        finding.path.clone(),
+        finding.line,
+        finding
+            .trace
+            .first()
+            .map(|step| (step.callable.clone(), step.path.clone(), step.line)),
+    )
+}
+
+/// Joins the certain pass's findings to the first pass's: a flow both
+/// found takes the certain pass's finding (its trace), one only the
+/// certain pass found is added, and the list is sorted again
+/// ([`engine::finding_order`], stable, so ties keep the first pass's order
+/// with additions after). Returns (added, replaced).
+fn merge_certain(
+    findings: &mut Vec<TaintFinding>,
+    certain: Vec<TaintFinding>,
+) -> (usize, usize) {
+    let mut by_key: HashMap<FlowKey, TaintFinding> = HashMap::new();
+    let mut order = Vec::new();
+    for finding in certain {
+        let key = flow_key(&finding);
+        if let std::collections::hash_map::Entry::Vacant(slot) = by_key.entry(key) {
+            order.push(slot.key().clone());
+            slot.insert(finding);
+        }
+    }
+    let mut replaced = 0;
+    for finding in findings.iter_mut() {
+        if let Some(certain) = by_key.remove(&flow_key(finding)) {
+            *finding = certain;
+            replaced += 1;
+        }
+    }
+    let mut added = 0;
+    for key in order {
+        if let Some(finding) = by_key.remove(&key) {
+            findings.push(finding);
+            added += 1;
+        }
+    }
+    if added > 0 {
+        findings.sort_by(engine::finding_order);
+    }
+    (added, replaced)
 }
 
 fn collect_functions(
@@ -1656,6 +1938,22 @@ impl UncertainSkip {
             }
         }
         Ok(skip)
+    }
+
+    /// Every cause: the certain pass's index.
+    fn all() -> Self {
+        Self {
+            all: true,
+            causes: Vec::new(),
+        }
+    }
+
+    /// Whether every cause is skipped (`all`, or each one named).
+    fn skips_all(&self) -> bool {
+        self.all
+            || UNCERTAINTY_CAUSES
+                .iter()
+                .all(|name| self.causes.iter().any(|cause| cause.as_str() == *name))
     }
 
     fn skips(&self, cause: Uncertainty) -> bool {

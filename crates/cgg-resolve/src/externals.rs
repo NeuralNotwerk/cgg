@@ -733,6 +733,10 @@ struct FileCtx<'a> {
     /// `from m import a as b` / `import { a as b }`: `b` → `a`, so a
     /// process API called under another name is still that API.
     renames: HashMap<String, String>,
+    /// A name a from-style import takes out of a module (`from m import
+    /// a as b`, `import { a as b } from 'm'`, Dart `show a`): the local
+    /// name → the name the module exports it under (`b` → `a`).
+    members: HashMap<String, String>,
 }
 
 struct Pass {
@@ -998,6 +1002,7 @@ impl Pass {
             c_headers: Vec::new(),
             default_imports: HashSet::new(),
             renames: HashMap::new(),
+            members: HashMap::new(),
             refs: facts
                 .references
                 .iter()
@@ -1087,12 +1092,52 @@ impl Pass {
                     module_binding,
                 });
         };
+        // Dart `import 'u' show A, B` with no prefix brings `A` and `B`
+        // into scope bare, as a Python from-import does; behind a prefix
+        // (`as p show A`) they are reached through `p` only.
+        let dart_prefixed: HashSet<u32> = if lang == "dart" {
+            facts
+                .imports
+                .iter()
+                .filter(|i| i.kind == "import" && !i.alias.trim().is_empty())
+                .map(|i| i.site_byte)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        // The exported name behind a local one a from-style import bound,
+        // when that import's binding is the one in force.
+        let note_member = |ctx: &mut FileCtx,
+                           local: &str,
+                           exported: &str,
+                           module: &str| {
+            let (local, exported) = (local.trim(), exported.trim());
+            if local.is_empty() || exported.is_empty() || ctx.members.contains_key(local)
+            {
+                return;
+            }
+            if ctx
+                .binds
+                .get(local)
+                .is_some_and(|b| !b.module_binding && b.module == module)
+            {
+                ctx.members.insert(local.to_string(), exported.to_string());
+            }
+        };
         let records = order
             .iter()
             .map(|&n| {
                 let i = &facts.imports[n];
+                let kind = if lang == "dart"
+                    && i.kind == "show"
+                    && !dart_prefixed.contains(&i.site_byte)
+                {
+                    "from-import"
+                } else {
+                    i.kind.as_str()
+                };
                 (
-                    i.kind.as_str(),
+                    kind,
                     i.path.as_str(),
                     i.alias.as_str(),
                     i.site_line,
@@ -1158,6 +1203,7 @@ impl Pass {
                             class,
                             false,
                         );
+                        note_member(&mut ctx, item, item, module);
                     }
                     // `from m import a as b`: the bound name is the last word.
                     for item in alias.split(',') {
@@ -1182,6 +1228,11 @@ impl Pass {
                                 class,
                                 false,
                             );
+                            // `a as b`: the first pass noted `b` as itself.
+                            if ctx.members.get(b).is_some_and(|m| m == b) {
+                                ctx.members.remove(b);
+                            }
+                            note_member(&mut ctx, b, a, module);
                         }
                     }
                 }
@@ -1474,6 +1525,51 @@ impl Pass {
                             }
                         }
                     }
+                }
+            }
+        }
+        // An import's name list (Haskell `import M (f)`, Erlang
+        // `-import(m, [f/1])`, Perl `use M qw(f)`, Fortran `use m, only:
+        // f`) takes each name out of its module, as a from-import does: a
+        // bare `f` is that module's. Not a hiding list, a qualified-only
+        // Haskell import or a Perl `:tag`.
+        for list in facts.import_lists.iter().filter(|l| !l.hiding) {
+            let Some((n, rec)) = facts
+                .imports
+                .iter()
+                .enumerate()
+                .find(|(_, i)| i.site_byte == list.site_byte && i.path == list.path)
+            else {
+                continue;
+            };
+            // A scoped import (Fortran's `use` inside a program unit)
+            // binds only where this view sees it.
+            let scoped = rec.scope.map(|_| n);
+            if scoped.is_some() && visible.is_some_and(|v| !v.contains(&n)) {
+                continue;
+            }
+            if rec.kind == "import qualified" || is_identity_kind(lang, &rec.kind) {
+                continue;
+            }
+            let module = list.path.trim();
+            if module.is_empty() {
+                continue;
+            }
+            let class = self.classify(lang, &rec.kind, module);
+            for name in &list.names {
+                if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+                    continue;
+                }
+                if !ctx.binds.contains_key(name.as_str()) {
+                    bind(
+                        &mut ctx,
+                        &mut scoped_names,
+                        scoped,
+                        name,
+                        module,
+                        class,
+                        false,
+                    );
                 }
             }
         }
@@ -2448,8 +2544,33 @@ impl Pass {
             }
             Some((kind, library, module, evidence)) => {
                 let q = constructed_type.unwrap_or(&qual);
-                let symbol =
-                    symbol_for(&library, &module, q, &head, &name, sep, evidence);
+                // A name taken out of a module (`from Crypto.Cipher import
+                // DES`, `import { C } from 'a/b'`) is part of the path the
+                // call goes through: `Cipher.DES.new`, never `Cipher.new`.
+                let via = imported_name_path(ctx, &head, &module, &qual, evidence, sep);
+                // `from os.path import join as pj`: the API is `join`.
+                let name = if qual.is_empty()
+                    && evidence == ExternalEvidence::SelectiveImport
+                {
+                    // A default import names no export of its own.
+                    match ctx.renames.get(&name) {
+                        Some(orig) if !matches!(orig.as_str(), "default" | "*" | "") => {
+                            orig.clone()
+                        }
+                        _ => name,
+                    }
+                } else {
+                    name
+                };
+                let symbol = symbol_for(
+                    &library,
+                    via.as_deref().unwrap_or(&module),
+                    q,
+                    &head,
+                    &name,
+                    sep,
+                    evidence,
+                );
                 mk(kind, library, module, symbol, evidence)
             }
             None => mk(
@@ -2461,6 +2582,57 @@ impl Pass {
             ),
         }
     }
+}
+
+/// The module path a qualified call goes through when its head is a name
+/// an import takes out of a module rather than the module itself: the
+/// module followed by the name as the module exports it (`Crypto.Cipher.DES`
+/// for `DES` of `from Crypto.Cipher import DES`, the original name for a
+/// renamed import). `None` when the head is the module, the import's
+/// module already ends with the name (`import a.b.C`), or the evidence
+/// does not read the head's binding.
+fn imported_name_path(
+    ctx: &FileCtx,
+    head: &str,
+    module: &str,
+    qual: &str,
+    evidence: ExternalEvidence,
+    sep: &str,
+) -> Option<String> {
+    if qual.is_empty() || head.is_empty() {
+        return None;
+    }
+    if !matches!(
+        evidence,
+        ExternalEvidence::QualifiedImport
+            | ExternalEvidence::TypedReceiver
+            | ExternalEvidence::ChainHead
+            | ExternalEvidence::ResolverRefusal
+    ) {
+        return None;
+    }
+    let b = ctx.binds.get(head)?;
+    if b.module_binding || b.module != module {
+        return None;
+    }
+    let orig = ctx.members.get(head)?.as_str();
+    // A default import names no export of its own.
+    if matches!(orig, "default" | "*" | "") {
+        return None;
+    }
+    let m = module.trim().trim_matches(['"', '\'']);
+    // A Zig `import-member` (`<file>#<members>`) writes its members already.
+    if m.contains('#') {
+        return None;
+    }
+    let last = m
+        .rsplit(['.', ':', '/', '\\'])
+        .find(|s| !s.is_empty())
+        .unwrap_or(m);
+    if last == orig {
+        return None;
+    }
+    Some(format!("{m}{sep}{orig}"))
 }
 
 /// The part of a followed value's module below its library, written
@@ -2849,6 +3021,7 @@ pub fn inventory(
                     symbol: a.symbol.clone(),
                     evidence: a.evidence,
                     confidence: a.confidence,
+                    sql: None,
                 };
                 if a.kind == ExternalKind::Unattributed {
                     let g = unattributed
@@ -2921,6 +3094,17 @@ pub fn inventory(
                 Class::System => Some(ExternalKind::System),
                 Class::External => Some(ExternalKind::ThirdParty),
             });
+        // Calls that send SQL (`cgg_lang::sql_text`, embedded `EXEC SQL`):
+        // a bucket site at one becomes a `sql` site of the API's library
+        // (one site, enriched, never counted twice); the rest are sites of
+        // their own below.
+        let sql_sites: Vec<(u32, u32, cgg_lang::sql_text::TextSite)> = f
+            .view_refs
+            .iter()
+            .filter(|v| v.kind == cgg_lang::sql_text::TEXT_KIND)
+            .map(|v| (v.site_byte, v.site_line, cgg_lang::sql_text::parse_site(v)))
+            .collect();
+        let mut sql_claimed: Vec<bool> = vec![false; sql_sites.len()];
         let mut bucket_bytes: HashSet<(u32, &str)> = HashSet::new();
         let mut claimed_handles: HashSet<u32> = HashSet::new();
         let mut bucket_lines: HashSet<(u32, String)> = HashSet::new();
@@ -2991,6 +3175,22 @@ pub fn inventory(
                     a.evidence = ExternalEvidence::LiteralArgument;
                     a.confidence = a.evidence.confidence();
                 }
+                // A database API call handed SQL text: the `sql` exit of its
+                // library, named by the statement's verb.
+                let mut sql_info = None;
+                if !sql_sites.is_empty() {
+                    let tail = process::name_tail(&c.name);
+                    if let Some(k) =
+                        sql_sites.iter().enumerate().position(|(k, (b, _, t))| {
+                            !sql_claimed[k] && *b == c.site_byte && t.callee == tail
+                        })
+                    {
+                        sql_claimed[k] = true;
+                        let (lib, info, a2) = sql_attributed(a, &sql_sites[k].2);
+                        a = a2;
+                        sql_info = Some((lib, info));
+                    }
+                }
                 // In-tree callables passed to this call as values: handed
                 // to the library it is attributed to.
                 if a.kind != ExternalKind::Unattributed
@@ -3033,6 +3233,44 @@ pub fn inventory(
                     &mut unattributed,
                     &mut cov.0,
                 );
+                if let Some((lib, info)) = sql_info
+                    && spec.shows(ExternalKind::Sql)
+                {
+                    attach_sql(&mut libs, &lang, &lib, info);
+                }
+            }
+        }
+        // SQL sites no bucket site carried (an `EXEC SQL` statement, a call
+        // the resolver left in no bucket), unless the graph bound the call
+        // in the tree: a `sql` site of their own.
+        for (k, (byte, line, t)) in sql_sites.iter().enumerate() {
+            if sql_claimed[k]
+                || in_tree_calls.contains(&(rec.file, *line, t.callee.clone()))
+            {
+                continue;
+            }
+            let base = Attributed {
+                kind: ExternalKind::Unattributed,
+                language: lang.clone(),
+                library: String::new(),
+                module: String::new(),
+                symbol: t.callee.clone(),
+                evidence: ExternalEvidence::None,
+                confidence: Confidence::Low,
+            };
+            let (lib, info, a) = sql_attributed(base, t);
+            let caller = enclosing(file_spans, *byte);
+            record(
+                a,
+                caller,
+                *line,
+                *byte,
+                &mut libs,
+                &mut unattributed,
+                &mut cov.0,
+            );
+            if spec.shows(ExternalKind::Sql) {
+                attach_sql(&mut libs, &lang, &lib, info);
             }
         }
         // Java `native` / Kotlin `external` methods: implemented outside
@@ -3072,7 +3310,12 @@ pub fn inventory(
                 continue;
             };
             for attr in &c.attributes {
-                if stdlib::is_language_marker(&lang, attr) {
+                // cgg's own labels (`sql-call:<library>`, `dynamic-sql`) are
+                // no library's decorator.
+                if stdlib::is_language_marker(&lang, attr)
+                    || attr.starts_with(cgg_lang::sql_text::ATTR_PREFIX)
+                    || attr.starts_with(cgg_lang::sql_text::DYNAMIC_ATTR)
+                {
                     continue;
                 }
                 let body = attr
@@ -3470,6 +3713,69 @@ fn merge_php_case(
         {
             l.library = c.clone();
         }
+    }
+}
+
+/// A site's attribution as a call sending SQL: kind `sql`, the API's
+/// library, the first verb (`<dynamic>` when none is literal) as its
+/// symbol. Evidence that already named a library is kept; otherwise it is
+/// the API table's (`sql-api`).
+fn sql_attributed(
+    a: Attributed,
+    t: &cgg_lang::sql_text::TextSite,
+) -> (String, cgg_core::externals::SqlStatement, Attributed) {
+    let (evidence, confidence) = match a.kind {
+        ExternalKind::ThirdParty | ExternalKind::Stdlib | ExternalKind::System => {
+            (a.evidence, a.confidence)
+        }
+        _ => (
+            ExternalEvidence::SqlApi,
+            ExternalEvidence::SqlApi.confidence(),
+        ),
+    };
+    let symbol = t
+        .verbs
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DYNAMIC.to_string());
+    let module = if a.module.is_empty() {
+        t.library.clone()
+    } else {
+        a.module.clone()
+    };
+    let info = cgg_core::externals::SqlStatement {
+        verbs: t.verbs.clone(),
+        procedures: t.procedures.clone(),
+        dynamic: t.dynamic,
+        parameter: t.parameter,
+    };
+    (
+        t.library.clone(),
+        info,
+        Attributed {
+            kind: ExternalKind::Sql,
+            language: a.language,
+            library: t.library.clone(),
+            module,
+            symbol,
+            evidence,
+            confidence,
+        },
+    )
+}
+
+/// Hang the statement on the `sql` site just recorded (when it is shown).
+fn attach_sql(
+    libs: &mut BTreeMap<(ExternalKind, String, String), LibAcc>,
+    lang: &str,
+    lib: &str,
+    info: cgg_core::externals::SqlStatement,
+) {
+    if let Some(site) = libs
+        .get_mut(&(ExternalKind::Sql, lang.to_string(), lib.to_string()))
+        .and_then(|acc| acc.sites.last_mut())
+    {
+        site.sql = Some(info);
     }
 }
 

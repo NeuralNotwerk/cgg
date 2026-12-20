@@ -178,6 +178,7 @@ class Graph:
         report_sanitized: bool = False,
         no_name_fanout: bool = False,
         skip_uncertain: list[str] | None = None,
+        certain_pass: bool = False,
     ) -> dict[str, Any]:
         """Trace Python, JavaScript and TypeScript taint over this graph. Returns ``{"report": <cgg.taint.v1>,
         "format": "in-memory", "notes": [...]}``."""
@@ -256,6 +257,7 @@ def taint_trace(
     report_sanitized: bool = False,
     no_name_fanout: bool = False,
     skip_uncertain: list[str] | None = None,
+    certain_pass: bool = False,
 ) -> dict[str, Any]:
     """Trace Python, JavaScript and TypeScript taint over a graph cgg saved
     (``-t json`` or mermaid). ``languages`` keeps only the languages named
@@ -266,5 +268,8 @@ def taint_trace(
     no graph edge cgg marks with one of the uncertainty causes named
     (``"name-only"``, ``"candidates"``, … or ``"all"``). A ``graph`` step
     carries the edge's ``confidence`` and, below ``high``, ``uncertain``.
-    Returns ``{"report": <cgg.taint.v1>, "format": "json" | "mermaid",
-    "notes": [...]}``. The engine of the ``cgg-taint-trace`` binary."""
+    Each finding's ``certain_path`` says whether its flow used only certain
+    edges. ``certain_pass`` opts in to a second pass over certain edges only
+    when the first hits a lossy cap or does not converge, adding the flows
+    the caps cost (``report["stats"]["certain_pass"]``). Returns ``{"report": <cgg.taint.v1>,
+    "format": "json" | "mermaid", "notes": [...]}``. The engine of the ``cgg-taint-trace`` binary."""

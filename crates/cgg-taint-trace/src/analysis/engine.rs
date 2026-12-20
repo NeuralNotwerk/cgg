@@ -1039,7 +1039,14 @@ fn witness_root(witness: &Witness) -> Option<(Rc<str>, u32)> {
     fallback
 }
 
-fn materialize(witness: &Witness) -> Vec<TaintStep> {
+/// The trace a witness spells, and whether every call hop on it is
+/// certain: a graph edge cgg marks with no uncertainty cause, or a
+/// registry or tracer binding, never a by-name (`name`) hop
+/// ([`crate::TaintFinding::certain_path`]). Judged over every step the
+/// witness holds, before consecutive duplicates fold and before the
+/// trace is cut to [`MAX_TRACE_STEPS`]; a witness too large to walk in
+/// full is not judged certain.
+fn materialize(witness: &Witness) -> (Vec<TaintStep>, bool) {
     enum Item<'w> {
         Visit(&'w WitnessNode),
         Emit(&'w StepData),
@@ -1048,9 +1055,15 @@ fn materialize(witness: &Witness) -> Vec<TaintStep> {
     let mut stack: Vec<Item<'_>> =
         witness.as_deref().map(Item::Visit).into_iter().collect();
     let mut budget = 16_384usize;
+    let mut certain = true;
     while let Some(item) = stack.pop() {
         match item {
             Item::Emit(step) => {
+                certain &= match step.binding {
+                    None | Some(Binding::Registry | Binding::Tracer) => true,
+                    Some(Binding::Graph(_, cause)) => cause.is_none(),
+                    Some(Binding::Name) => false,
+                };
                 let duplicate = steps.last().is_some_and(|last| {
                     last.line == step.line
                         && last.operation == step.operation
@@ -1071,6 +1084,7 @@ fn materialize(witness: &Witness) -> Vec<TaintStep> {
             }
             Item::Visit(node) => {
                 if budget == 0 {
+                    certain = false;
                     continue;
                 }
                 budget -= 1;
@@ -1098,7 +1112,7 @@ fn materialize(witness: &Witness) -> Vec<TaintStep> {
         steps.truncate(MAX_TRACE_STEPS - 1);
         steps.extend(last);
     }
-    steps
+    (steps, certain)
 }
 
 /// Sorted label set; each label keeps the first witness that produced it.
@@ -3170,6 +3184,18 @@ fn guess_sites(
     out
 }
 
+/// The order a report lists its findings in: by place, then rule, sink,
+/// source and callable. A stable sort keeps ties in the order found.
+pub(super) fn finding_order(a: &TaintFinding, b: &TaintFinding) -> std::cmp::Ordering {
+    a.path
+        .cmp(&b.path)
+        .then_with(|| a.line.cmp(&b.line))
+        .then_with(|| a.rule.cmp(&b.rule))
+        .then_with(|| a.sink.cmp(&b.sink))
+        .then_with(|| a.source.cmp(&b.source))
+        .then_with(|| a.callable.cmp(&b.callable))
+}
+
 pub(super) fn run(
     graph: &Graph,
     files: &HashMap<FileId, ParsedFile>,
@@ -3177,6 +3203,7 @@ pub(super) fn run(
     edges: &HashMap<CallableId, Vec<EdgeEntry>>,
     rules: &RuleSet,
     inferred: &HashSet<InferredEdge>,
+    unit_pass_budget: Option<usize>,
 ) -> Outcome {
     let mut engine = Engine::new(graph, files, functions, edges, rules);
     engine.inferred = inferred;
@@ -3188,10 +3215,15 @@ pub(super) fn run(
         .count();
     let mut queue: VecDeque<Unit> = engine.bottom_up(&units).into();
     let mut queued: HashSet<Unit> = queue.iter().copied().collect();
-    let budget = units
-        .len()
-        .saturating_mul(MAX_UNIT_PASSES)
-        .saturating_add(16);
+    // A fixed budget replaces the per-unit one only in tests
+    // (`TraceOptions::unit_pass_budget`), to make a run fall short of its
+    // fixed point on a small fixture.
+    let budget = unit_pass_budget.unwrap_or_else(|| {
+        units
+            .len()
+            .saturating_mul(MAX_UNIT_PASSES)
+            .saturating_add(16)
+    });
     let mut iterations = 0;
     let mut converged = true;
     while let Some(unit) = queue.pop_front() {
@@ -3238,15 +3270,7 @@ pub(super) fn run(
         }
     }
     let mut findings = engine.findings.into_inner();
-    findings.sort_by(|a, b| {
-        a.path
-            .cmp(&b.path)
-            .then_with(|| a.line.cmp(&b.line))
-            .then_with(|| a.rule.cmp(&b.rule))
-            .then_with(|| a.sink.cmp(&b.sink))
-            .then_with(|| a.source.cmp(&b.source))
-            .then_with(|| a.callable.cmp(&b.callable))
-    });
+    findings.sort_by(finding_order);
     let mut sanitized = engine.sanitized.into_inner();
     sanitized.sort_by(|a, b| {
         a.path
@@ -3676,6 +3700,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let rule_spec = &self.rules.rules[usize::from(rule)];
+        let (trace, certain_path) = materialize(witness);
         self.findings.borrow_mut().push(TaintFinding {
             rule: rule_spec.id.clone(),
             provenance: rule_spec.provenance.clone(),
@@ -3684,7 +3709,8 @@ impl<'a> Engine<'a> {
             callable: callable.to_string(),
             path: path.to_string(),
             line,
-            trace: materialize(witness),
+            certain_path,
+            trace,
         });
     }
 
@@ -3714,7 +3740,7 @@ impl<'a> Engine<'a> {
         }
         let rule_spec = &self.rules.rules[usize::from(rule)];
         let selector = &self.rules.sanitizers[usize::from(sanitizer)].selector.raw;
-        let trace = materialize(witness);
+        let (trace, _) = materialize(witness);
         let operation = sanitizer_operation(selector);
         let sanitizer_site = trace
             .iter()

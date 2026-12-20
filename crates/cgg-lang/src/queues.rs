@@ -199,7 +199,7 @@ fn node_text<'s>(n: Node, src: &'s [u8]) -> &'s str {
     std::str::from_utf8(&src[n.byte_range()]).unwrap_or("")
 }
 
-fn is_annotation(n: Node) -> bool {
+pub(crate) fn is_annotation(n: Node) -> bool {
     match n.kind() {
         "annotation" | "marker_annotation" | "decorator" => true,
         // C#'s; Python's `attribute` is a member access.
@@ -248,7 +248,7 @@ fn clean_name(t: &str) -> Option<&str> {
 }
 
 /// An annotation's or decorator's name, last segment.
-fn annotation_name<'s>(node: Node, src: &'s [u8]) -> Option<&'s str> {
+pub(crate) fn annotation_name<'s>(node: Node, src: &'s [u8]) -> Option<&'s str> {
     if let Some(n) = node.child_by_field_name("name") {
         return clean_name(node_text(n, src));
     }
@@ -305,11 +305,12 @@ const KEYED_KINDS: &[&str] = &[
 ];
 
 /// Containers whose pairs a keyword may sit in (an options object).
-const OPTION_KINDS: &[&str] = &["object", "dictionary", "hash", "literal_value"];
+pub(crate) const OPTION_KINDS: &[&str] =
+    &["object", "dictionary", "hash", "literal_value"];
 
 /// The arguments of a call: `(keyword, value)` pairs, positional ones
 /// with no keyword.
-fn args_of<'t>(node: Node<'t>, src: &[u8]) -> Vec<(Option<String>, Node<'t>)> {
+pub(crate) fn args_of<'t>(node: Node<'t>, src: &[u8]) -> Vec<(Option<String>, Node<'t>)> {
     let Some(list) = arg_list(node) else {
         return Vec::new();
     };
@@ -324,7 +325,7 @@ fn args_of<'t>(node: Node<'t>, src: &[u8]) -> Vec<(Option<String>, Node<'t>)> {
     out
 }
 
-fn split_keyed<'t>(a: Node<'t>, src: &[u8]) -> (Option<String>, Node<'t>) {
+pub(crate) fn split_keyed<'t>(a: Node<'t>, src: &[u8]) -> (Option<String>, Node<'t>) {
     if KEYED_KINDS.contains(&a.kind()) && a.named_child_count() >= 2 {
         let mut c = a.walk();
         let parts: Vec<Node> = a.named_children(&mut c).collect();
@@ -353,7 +354,7 @@ fn split_keyed<'t>(a: Node<'t>, src: &[u8]) -> (Option<String>, Node<'t>) {
 
 /// A value with its wrappers removed: argument nodes, parentheses,
 /// `&x`, `await x`.
-fn unwrap(mut n: Node) -> Node {
+pub(crate) fn unwrap(mut n: Node) -> Node {
     for _ in 0..4 {
         let single = n.named_child_count() == 1;
         if single

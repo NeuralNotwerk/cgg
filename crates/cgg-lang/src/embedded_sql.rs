@@ -19,6 +19,10 @@ use cgg_core::{FileFacts, ViewRef};
 
 pub const CALL_KIND: &str = "sql-call";
 
+/// The library an `EXEC SQL` statement is labelled with
+/// (`sql-call:embedded-sql`).
+pub const LIBRARY: &str = "embedded-sql";
+
 /// Whether `path` names an embedded-SQL host file.
 pub fn is_embedded_sql_path(path: &std::path::Path) -> bool {
     path.extension()
@@ -168,6 +172,41 @@ pub fn annotate(src: &[u8], facts: &mut FileFacts) {
     let line_of = |b: usize| src[..b].iter().filter(|c| **c == b'\n').count() as u32 + 1;
     for s in statements(src) {
         let upper = s.sql.to_ascii_uppercase();
+        // Every statement that runs against the database labels its host
+        // function, as `cgg_lang::sql_text` does for host-language calls;
+        // declarations and preprocessor directives send nothing.
+        let verb = upper.split_whitespace().next().unwrap_or("").to_string();
+        let declarative = matches!(verb.as_str(), "INCLUDE" | "WHENEVER" | "DECLARE")
+            || upper.starts_with("BEGIN DECLARE")
+            || upper.starts_with("END DECLARE");
+        if !declarative && !verb.is_empty() {
+            let dynamic =
+                upper.starts_with("PREPARE ") || upper.starts_with("EXECUTE IMMEDIATE");
+            let mut detail = format!("call=EXEC SQL\nverb={verb}");
+            if let Some((schema, name)) = call_target(&s.sql) {
+                detail.push_str("\nproc=");
+                if let Some(sc) = schema {
+                    detail.push_str(&sc);
+                    detail.push('.');
+                }
+                detail.push_str(&name);
+            }
+            if dynamic {
+                detail.push_str("\ndynamic=1");
+            }
+            facts.view_refs.push(ViewRef {
+                kind: crate::sql_text::TEXT_KIND.into(),
+                name: LIBRARY.into(),
+                site_line: line_of(s.start),
+                site_byte: s.start as u32,
+                detail,
+            });
+            crate::sql_text::mark(
+                facts,
+                s.start,
+                vec![format!("{}{LIBRARY}", crate::sql_text::ATTR_PREFIX)],
+            );
+        }
         if let Some((schema, name)) = call_target(&s.sql) {
             facts.view_refs.push(ViewRef {
                 kind: CALL_KIND.into(),

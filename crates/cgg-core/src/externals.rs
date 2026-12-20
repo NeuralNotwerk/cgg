@@ -64,6 +64,14 @@ pub enum ExternalKind {
     /// runs no new program (`fork()`, `os.fork()`, `pcntl_fork()`), whose
     /// symbol is the fork API.
     Process,
+    /// A call that sends SQL to a database (`cgg_lang::sql_text`,
+    /// `cgg_core::stdlib::SQL_TEXT_APIS`): the library is the database
+    /// API's (`sqlite3`, `pg`, `embedded-sql`), the symbol the statement's
+    /// first verb (`SELECT`, `CALL`, `FRAGMENT`), or `<dynamic>` when the
+    /// text is built at run time with no literal head. The site carries
+    /// the verbs, the procedures called and whether the text is dynamic
+    /// ([`ExternalSite::sql`]).
+    Sql,
     /// Left the tree, but no evidence names the library.
     #[default]
     Unattributed,
@@ -71,21 +79,23 @@ pub enum ExternalKind {
 
 impl ExternalKind {
     /// Every kind, in report order.
-    pub const ALL: [ExternalKind; 6] = [
+    pub const ALL: [ExternalKind; 7] = [
         ExternalKind::ThirdParty,
         ExternalKind::System,
         ExternalKind::Native,
         ExternalKind::Process,
+        ExternalKind::Sql,
         ExternalKind::Stdlib,
         ExternalKind::Unattributed,
     ];
 
     /// What a bare `--externals` selects.
-    pub const DEFAULT: [ExternalKind; 4] = [
+    pub const DEFAULT: [ExternalKind; 5] = [
         ExternalKind::ThirdParty,
         ExternalKind::System,
         ExternalKind::Native,
         ExternalKind::Process,
+        ExternalKind::Sql,
     ];
 
     /// The stable slug used on the command line and in JSON.
@@ -96,6 +106,7 @@ impl ExternalKind {
             ExternalKind::System => "system",
             ExternalKind::Native => "native",
             ExternalKind::Process => "process",
+            ExternalKind::Sql => "sql",
             ExternalKind::Unattributed => "unattributed",
         }
     }
@@ -114,6 +125,7 @@ impl ExternalKind {
             ExternalKind::System => "<system>",
             ExternalKind::Native => "<native>",
             ExternalKind::Process => "<process>",
+            ExternalKind::Sql => "<sql>",
             ExternalKind::Unattributed => "<unattributed>",
         }
     }
@@ -290,6 +302,11 @@ pub enum ExternalEvidence {
     HarnessGlobal,
     /// The only external wildcard import that could supply the name.
     SoleWildcard,
+    /// A database API call the file's imports name (or one of its marker
+    /// methods, Prisma's `$queryRaw`) handed SQL text or a procedure name
+    /// (`cgg_core::stdlib::SQL_TEXT_APIS`), where no stronger evidence
+    /// attributed the call.
+    SqlApi,
     /// Nothing: the call left the tree, the library is unknown.
     None,
 }
@@ -314,7 +331,8 @@ impl ExternalEvidence {
             | ExternalEvidence::NamePrefix
             | ExternalEvidence::UndefinedInstance
             | ExternalEvidence::StdlibScreen
-            | ExternalEvidence::HarnessGlobal => Confidence::Medium,
+            | ExternalEvidence::HarnessGlobal
+            | ExternalEvidence::SqlApi => Confidence::Medium,
             ExternalEvidence::SoleWildcard | ExternalEvidence::None => Confidence::Low,
         }
     }
@@ -339,6 +357,7 @@ impl ExternalEvidence {
             ExternalEvidence::UndefinedInstance => "undefined-instance",
             ExternalEvidence::StdlibScreen => "stdlib-screen",
             ExternalEvidence::HarnessGlobal => "harness-global",
+            ExternalEvidence::SqlApi => "sql-api",
             ExternalEvidence::SoleWildcard => "sole-wildcard",
             ExternalEvidence::None => "none",
         }
@@ -566,6 +585,28 @@ pub struct ExternalSite {
     pub symbol: String,
     pub evidence: ExternalEvidence,
     pub confidence: Confidence,
+    /// What the SQL a `sql` site sends says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql: Option<SqlStatement>,
+}
+
+/// The SQL a `sql` site sends (`--externals`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlStatement {
+    /// Each statement's first keyword, in order (`SELECT`, `CALL`;
+    /// `FRAGMENT` for a query-builder fragment).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verbs: Vec<String>,
+    /// Procedures and user functions the text calls, `schema.name` when
+    /// qualified; builtins and system procedures left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub procedures: Vec<String>,
+    /// The text is built at run time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
+    /// The run-time part names a parameter of the calling function.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parameter: bool,
 }
 
 /// Unattributed sites of one name in one language.
