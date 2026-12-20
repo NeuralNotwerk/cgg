@@ -19,42 +19,54 @@
 //! - Dart: an `import 'package:…'` of the package.
 //!
 //! Statement groups by API name (`SqlCall::group`, 0.20.1): only where the
-//! library's documentation fixes what the function runs. A function
-//! documented to return rows or a value read from them is `read`; one
-//! documented to run an insert, update or delete is `write`; a function
-//! that runs any statement, or "a statement that returns no rows" (DDL
-//! included), has none. The text, when it names a statement, wins.
+//! library's documentation fixes what the function runs, and the corpus
+//! agrees. "Returns rows" is not "read": a function that returns rows also
+//! runs `INSERT … RETURNING`. A row keeps a group when at most 5% and at
+//! most 2 of its literal-text sites over the 218 corpus repos that use a
+//! SQL library name a statement outside it, or, with fewer than 5 such
+//! sites, when its documentation names the statement kind (a SELECT, an
+//! insert/update/delete), not merely the result. A function that runs any
+//! statement, or "a statement that returns no rows" (DDL included), has
+//! none. The text, when it names a statement, wins. Measured literal
+//! sites (outside the group) in parentheses.
 //!
-//! - Ruby: ActiveRecord `find_by_sql`, `count_by_sql`, `select_all`,
-//!   `select_one`, `select_rows`, `select_value(s)` read; `exec_insert`,
-//!   `exec_update`, `exec_delete` write; `execute`, `exec_query` none.
-//!   Sequel `DB[…]`/`fetch` (a dataset of the rows) read, `run` none.
-//!   sqlite3 `get_first_row`/`get_first_value` read; `execute`, `query`
-//!   none. pg and mysql2 run any statement: none.
-//! - Rust: sqlx `query_as*`/`query_scalar*` (they map rows; they have no
-//!   `execute`) read, `query*`/`raw_sql` none; rusqlite and duckdb
-//!   `query_row*` read, `execute*`/`prepare*` none; tokio-postgres
-//!   `query*` read, `copy_in` (COPY FROM STDIN) write, `copy_out` (COPY TO
-//!   STDOUT) read, `execute`/`batch_execute`/`simple_query` none; mysql
-//!   `query`/`exec` and their `_first`/`_map`/`_fold` forms (they collect
-//!   the result set) read, `_drop`/`_iter`/`exec_batch` none; tiberius
-//!   `query` ("returning resulting rows") read, `execute` none; diesel,
-//!   sea-orm none.
-//! - C/C++: `sqlite3_get_table` read; `sqlite3_exec`, libpq, MySQL, ODBC
-//!   none. libpqxx `exec1`/`exec_n`/`exec_params1` (a stated number of
-//!   rows) and `query*`/`for_query` read, `exec`/`exec0` none; SQLiteCpp
-//!   `execAndGet` read, `exec` none; Qt `QSqlQueryModel::setQuery` (a
-//!   read-only model) read, `exec`/`prepare` none.
-//! - Objective-C/Swift: FMDB `executeQuery` read, `executeUpdate` ("any
-//!   SQL that does not return results", CREATE included) none; GRDB
-//!   `fetch*`/`SQLRequest` read, `execute` none; SQLite.swift `scalar`
-//!   read; PostgresNIO and SQLKit run any statement: none.
-//! - Dart: sqflite `rawQuery*` read, `rawInsert`/`rawUpdate`/`rawDelete`
-//!   write, `execute` none; drift `customSelect` read, `customInsert` and
-//!   `customUpdate` (an update or delete) write, `customStatement` none;
-//!   sqlite3/sqlite_async `select`/`get*` read; postgres `query` and
-//!   `mappedResultsQuery` (the returned rows) read, `execute` (rows
-//!   affected) none; mysql1 none.
+//! - Ruby: ActiveRecord `find_by_sql` (8, 0), `select_*` (16, 0) read,
+//!   `count_by_sql` (documented for a `COUNT(*)` SELECT) read;
+//!   `exec_insert`/`exec_update`/`exec_delete` ("executes insert/update/
+//!   delete sql statement") write; `execute`, `exec_query` none. Sequel
+//!   `DB[…]`/`fetch` ("fetches records for an arbitrary SQL statement"),
+//!   sqlite3 `get_first_row`/`get_first_value` (the first row of a result
+//!   set) none, as are `run`, `execute`, `query`. pg and mysql2 run any
+//!   statement: none.
+//! - Rust: sqlx `query_as!`/`query_as_unchecked!` (11, 0) read;
+//!   `query_as`/`query_as_with` (56, 8 `INSERT … RETURNING`),
+//!   `query_scalar` (43, 3) and `query_scalar!` (36, 10) none, like
+//!   `query*`/`raw_sql`; rusqlite and duckdb `query_row*` (5, 1) none;
+//!   tokio-postgres `query*` ("executes a statement, returning the
+//!   resulting rows": 1 site) none, `copy_in` ("executes a COPY FROM
+//!   STDIN statement") write, `copy_out` (COPY TO STDOUT) read;
+//!   mysql `query` (7, 0), `query_map` (10, 0), `query_fold` (6, 0) read,
+//!   `exec_first` (5, 2) none, `query_first`, `exec`, `exec_map` (fewer
+//!   than 5; "collects the result set") none, `_drop`/`_iter`/`exec_batch`
+//!   none; tiberius `query` ("executes SQL statements … returning
+//!   resulting rows") none; diesel, sea-orm none.
+//! - C/C++: none for `sqlite3_get_table` (a legacy interface over any
+//!   statement), libpq, MySQL, ODBC, libpqxx (`exec1`, `query*`: a stated
+//!   number of result rows, any statement), SQLiteCpp `execAndGet` (one
+//!   step of a statement, its first column) and Qt `setQuery`.
+//! - Objective-C/Swift: FMDB `executeQuery` ("execute select statement")
+//!   read, `executeUpdate` ("any SQL that does not return results",
+//!   CREATE included) none; GRDB `fetch*`/`SQLRequest` and SQLite.swift
+//!   `scalar` (rows or a value of any statement) none; PostgresNIO and
+//!   SQLKit run any statement: none.
+//! - Dart: sqflite `rawQuery*` (8, 0) read, `rawInsert`/`rawUpdate`/
+//!   `rawDelete` ("executes a raw SQL INSERT/UPDATE/DELETE query") write,
+//!   `execute` none; drift `customSelect` (6, 0) read, `customInsert` and
+//!   `customUpdate` (documented as an insert, an update or delete) write,
+//!   `customStatement` none; sqlite3 `select` ("prepares the sql select
+//!   statement") and sqlite_async `get*` ("a read-only (SELECT) query")
+//!   read; postgres `query`/`mappedResultsQuery` (rows of any query, no
+//!   literal site) and `execute` none; mysql1 none.
 
 use super::{SqlCall, SqlGroup, SqlShape, SqlText, SqlTextApi, fragment, stmt};
 use SqlGroup::{Read, Write};
@@ -115,7 +127,7 @@ const SQLITE_C: &[SqlCall] = &[
     at("sqlite3_prepare16", Any, 1, true),
     at("sqlite3_prepare16_v2", Any, 1, true),
     at("sqlite3_prepare16_v3", Any, 1, true),
-    at("sqlite3_get_table", Any, 1, true).with_group(Read),
+    at("sqlite3_get_table", Any, 1, true),
 ];
 
 /// rusqlite and duckdb-rs connections (`Connection::execute(sql, params)`;
@@ -125,8 +137,8 @@ const RUSQLITE: &[SqlCall] = &[
     at("execute_batch", Member, 0, true),
     at("prepare", Member, 0, true),
     at("prepare_cached", Member, 0, true),
-    at("query_row", Member, 0, false).with_group(Read),
-    at("query_row_and_then", Member, 0, false).with_group(Read),
+    at("query_row", Member, 0, false),
+    at("query_row_and_then", Member, 0, false),
 ];
 
 pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
@@ -169,8 +181,8 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
             at("execute_batch2", Member, 0, true),
             at("query", Member, 0, true),
             at("prepare", Member, 0, true),
-            at("get_first_row", Member, 0, true).with_group(Read),
-            at("get_first_value", Member, 0, true).with_group(Read),
+            at("get_first_row", Member, 0, true),
+            at("get_first_value", Member, 0, true),
         ],
     },
     // `DB["…"]` (the `[]` site), `DB.run`, `fetch`: literal text only,
@@ -182,8 +194,8 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         detect: &["sequel"],
         markers: &[],
         calls: &[
-            at("[]", Member, 0, false).with_group(Read),
-            at("fetch", Member, 0, false).with_group(Read),
+            at("[]", Member, 0, false),
+            at("fetch", Member, 0, false),
             at("run", Member, 0, false),
             fragment("lit", Receiver(&["Sequel"])),
         ],
@@ -231,21 +243,21 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
             // Macros: the token tree's first string literal.
             stmt("query!", Any, false),
             stmt("query_as!", Any, false).with_group(Read),
-            stmt("query_scalar!", Any, false).with_group(Read),
+            stmt("query_scalar!", Any, false),
             stmt("query_unchecked!", Any, false),
             stmt("query_as_unchecked!", Any, false).with_group(Read),
-            stmt("query_scalar_unchecked!", Any, false).with_group(Read),
+            stmt("query_scalar_unchecked!", Any, false),
             // Functions: through the crate path, or bare (imported) with
             // literal text, since `.query(…)` is also reqwest's.
             stmt("query", Receiver(&["sqlx"]), true),
-            stmt("query_as", Receiver(&["sqlx"]), true).with_group(Read),
-            stmt("query_scalar", Receiver(&["sqlx"]), true).with_group(Read),
+            stmt("query_as", Receiver(&["sqlx"]), true),
+            stmt("query_scalar", Receiver(&["sqlx"]), true),
             stmt("query_with", Receiver(&["sqlx"]), true),
-            stmt("query_as_with", Receiver(&["sqlx"]), true).with_group(Read),
+            stmt("query_as_with", Receiver(&["sqlx"]), true),
             stmt("raw_sql", Receiver(&["sqlx"]), true),
             stmt("query", Any, false),
-            stmt("query_as", Any, false).with_group(Read),
-            stmt("query_scalar", Any, false).with_group(Read),
+            stmt("query_as", Any, false),
+            stmt("query_scalar", Any, false),
             stmt("raw_sql", Any, false),
             stmt("new", Receiver(&["QueryBuilder"]), false),
         ],
@@ -282,11 +294,11 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         ],
         markers: &["tokio_postgres::", "deadpool_postgres::"],
         calls: &[
-            stmt("query", Member, true).with_group(Read),
-            stmt("query_one", Member, true).with_group(Read),
-            stmt("query_opt", Member, true).with_group(Read),
-            stmt("query_raw", Member, true).with_group(Read),
-            stmt("query_typed", Member, true).with_group(Read),
+            stmt("query", Member, true),
+            stmt("query_one", Member, true),
+            stmt("query_opt", Member, true),
+            stmt("query_raw", Member, true),
+            stmt("query_typed", Member, true),
             stmt("execute", Member, true),
             stmt("execute_raw", Member, true),
             stmt("prepare", Member, true),
@@ -317,15 +329,15 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         calls: &[
             stmt("query", Member, true).with_group(Read),
             stmt("query_drop", Member, true),
-            stmt("query_first", Member, true).with_group(Read),
+            stmt("query_first", Member, true),
             stmt("query_iter", Member, true),
             stmt("query_map", Member, true).with_group(Read),
             stmt("query_fold", Member, true).with_group(Read),
-            stmt("exec", Member, true).with_group(Read),
+            stmt("exec", Member, true),
             stmt("exec_drop", Member, true),
-            stmt("exec_first", Member, true).with_group(Read),
+            stmt("exec_first", Member, true),
             stmt("exec_iter", Member, true),
-            stmt("exec_map", Member, true).with_group(Read),
+            stmt("exec_map", Member, true),
             stmt("exec_batch", Member, true),
             stmt("prep", Member, true),
         ],
@@ -336,7 +348,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         detect: &["tiberius"],
         markers: &["tiberius::"],
         calls: &[
-            stmt("query", Member, true).with_group(Read),
+            stmt("query", Member, true),
             stmt("execute", Member, true),
             stmt("simple_query", Member, true),
             stmt("new", Receiver(&["Query"]), true),
@@ -401,7 +413,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
             stmt("QSqlQuery", Any, false),
             stmt("exec", Member, true),
             stmt("prepare", Member, true),
-            stmt("setQuery", Member, false).with_group(Read),
+            stmt("setQuery", Member, false),
         ],
     },
     SqlTextApi {
@@ -412,16 +424,16 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         calls: &[
             stmt("exec", Member, true),
             stmt("exec0", Member, true),
-            stmt("exec1", Member, true).with_group(Read),
-            stmt("exec_n", Member, true).with_group(Read),
+            stmt("exec1", Member, true),
+            stmt("exec_n", Member, true),
             stmt("exec_params", Member, true),
             stmt("exec_params0", Member, true),
-            stmt("exec_params1", Member, true).with_group(Read),
-            stmt("query", Member, true).with_group(Read),
-            stmt("query1", Member, true).with_group(Read),
-            stmt("query_n", Member, true).with_group(Read),
-            stmt("query_value", Member, true).with_group(Read),
-            stmt("for_query", Member, true).with_group(Read),
+            stmt("exec_params1", Member, true),
+            stmt("query", Member, true),
+            stmt("query1", Member, true),
+            stmt("query_n", Member, true),
+            stmt("query_value", Member, true),
+            stmt("for_query", Member, true),
             at("prepare", Member, 1, true),
         ],
     },
@@ -442,7 +454,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         calls: &[
             at("Statement", Any, 1, false),
             stmt("exec", Member, true),
-            stmt("execAndGet", Member, true).with_group(Read),
+            stmt("execAndGet", Member, true),
         ],
     },
     // FMDB: `[db executeQuery:@"…"]` (the first keyword's argument), and
@@ -466,11 +478,10 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             kw("execute", Member, &["sql", "literal"], KEYWORD_ONLY, true),
-            kw("fetchAll", Any, &["sql", "literal"], KEYWORD_ONLY, true).with_group(Read),
-            kw("fetchOne", Any, &["sql", "literal"], KEYWORD_ONLY, true).with_group(Read),
-            kw("fetchCursor", Any, &["sql", "literal"], KEYWORD_ONLY, true)
-                .with_group(Read),
-            kw("fetchSet", Any, &["sql", "literal"], KEYWORD_ONLY, true).with_group(Read),
+            kw("fetchAll", Any, &["sql", "literal"], KEYWORD_ONLY, true),
+            kw("fetchOne", Any, &["sql", "literal"], KEYWORD_ONLY, true),
+            kw("fetchCursor", Any, &["sql", "literal"], KEYWORD_ONLY, true),
+            kw("fetchSet", Any, &["sql", "literal"], KEYWORD_ONLY, true),
             kw(
                 "makeStatement",
                 Member,
@@ -485,7 +496,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
                 KEYWORD_ONLY,
                 true,
             ),
-            kw("SQLRequest", Any, &["sql", "literal"], 0, false).with_group(Read),
+            kw("SQLRequest", Any, &["sql", "literal"], 0, false),
             kw("SQL", Any, &["sql"], 0, false),
         ],
     },
@@ -499,7 +510,7 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         calls: &[
             stmt("run", Member, false),
             stmt("prepare", Member, false),
-            stmt("scalar", Member, false).with_group(Read),
+            stmt("scalar", Member, false),
             stmt("execute", Member, true),
         ],
     },
@@ -586,8 +597,8 @@ pub(super) const NATIVE_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt("execute", Member, true),
-            stmt("query", Member, true).with_group(Read),
-            stmt("mappedResultsQuery", Member, true).with_group(Read),
+            stmt("query", Member, true),
+            stmt("mappedResultsQuery", Member, true),
             stmt("prepare", Member, true),
         ],
     },

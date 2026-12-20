@@ -107,7 +107,7 @@ async function prismaHandler(req) {
   await prisma.$queryRaw`SELECT * FROM t WHERE n = ${n}`; // clean
   await prisma.$queryRawUnsafe("SELECT * FROM t WHERE n = '" + n + "'"); // hit:read
   await prisma.$executeRawUnsafe("DELETE FROM t WHERE n = $1", n); // clean
-  await prisma.$executeRawUnsafe(n); // hit:write:inferred
+  await prisma.$executeRawUnsafe(n); // hit:none
 }
 
 function sequelizeHandler(req) {

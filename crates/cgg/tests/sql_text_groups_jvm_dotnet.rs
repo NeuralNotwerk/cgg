@@ -78,13 +78,13 @@ const FILES: &[(&str, &str)] = &[
         "java/Jdbc.java",
         r#"import java.sql.*;
 class Jdbc {
-  void gi_read_1(Statement st, String sql) throws Exception { st.executeQuery(sql); }
+  void g_none_xread1(Statement st, String sql) throws Exception { st.executeQuery(sql); }
   void g_none_7(Statement st, String sql) throws Exception { st.executeUpdate(sql); }
   void g_none_8(Statement st, String sql) throws Exception { st.executeLargeUpdate(sql); }
   void gi_proc_1(Connection c, String sql) throws Exception { c.prepareCall(sql); }
   void g_none_1(Connection c, String sql) throws Exception { c.prepareStatement(sql); }
   void g_none_2(Statement stmt, String sql) throws Exception { stmt.execute(sql); }
-  void conflict_jvm(Statement st) throws Exception { st.executeQuery("DELETE FROM t"); }
+  void conflict_jvm(Connection c) throws Exception { c.prepareCall("DELETE FROM t"); }
 }
 "#,
     ),
@@ -95,10 +95,10 @@ class Spring {
   JdbcTemplate jdbcTemplate;
   void gi_read_2(String sql) { jdbcTemplate.queryForList(sql); }
   void gi_read_3(String sql) { jdbcTemplate.queryForObject(sql, Integer.class); }
-  void gi_write_3(String sql) { jdbcTemplate.update(sql); }
+  void g_none_xwrite3(String sql) { jdbcTemplate.update(sql); }
   void gi_write_4(String sql) { jdbcTemplate.batchUpdate(sql); }
   void g_none_3(String sql) { jdbcTemplate.execute(sql); }
-  void g_schema_1() { jdbcTemplate.update("CREATE TABLE t (a INT)"); }
+  void g_schema_1() { jdbcTemplate.batchUpdate("CREATE TABLE t (a INT)"); }
 }
 "#,
     ),
@@ -106,9 +106,9 @@ class Spring {
         "java/Jdbi.java",
         r#"import org.jdbi.v3.core.Handle;
 class Jdbi {
-  void gi_read_4(Handle h, String sql) { h.createQuery(sql); }
-  void gi_write_5(Handle h, String sql) { h.createUpdate(sql); }
-  void gi_proc_2(Handle h, String sql) { h.createCall(sql); }
+  void g_none_xread4(Handle h, String sql) { h.createQuery(sql); }
+  void g_none_xwrite5(Handle h, String sql) { h.createUpdate(sql); }
+  void g_none_xproc2(Handle h, String sql) { h.createCall(sql); }
   void g_none_4(Handle h, String sql) { h.createScript(sql); }
 }
 "#,
@@ -144,7 +144,7 @@ interface Mapper {
     (
         "kotlin/K.kt",
         r#"import java.sql.Statement
-fun gi_read_20(st: Statement, sql: String) { st.executeQuery(sql) }
+fun g_none_xread20(st: Statement, sql: String) { st.executeQuery(sql) }
 fun g_none_20(st: Statement, sql: String) { st.executeUpdate(sql) }
 "#,
     ),
@@ -152,7 +152,7 @@ fun g_none_20(st: Statement, sql: String) { st.executeUpdate(sql) }
         "scala/S.scala",
         r#"import java.sql.Statement
 object S {
-  def gi_read_30(st: Statement, sql: String) = st.executeQuery(sql)
+  def g_none_xread30(st: Statement, sql: String) = st.executeQuery(sql)
   def g_none_30(st: Statement, sql: String) = st.executeUpdate(sql)
 }
 "#,
@@ -162,7 +162,7 @@ object S {
         r#"import groovy.sql.Sql
 class G {
   def gi_read_40(Sql db, String q) { db.rows(q) }
-  def gi_write_40(Sql db, String q) { db.executeInsert(q) }
+  def g_none_xwrite40(Sql db, String q) { db.executeInsert(q) }
   def g_none_40(Sql db, String q) { db.execute(q) }
   def g_none_41(Sql db, String q) { db.executeUpdate(q) }
 }
@@ -212,7 +212,7 @@ import (
 )
 
 func gi_read_60(db *sql.DB, q string) { db.Query(q) }
-func gi_read_61(ctx context.Context, db *sql.DB, q string) { db.QueryRowContext(ctx, q) }
+func g_none_xread61(ctx context.Context, db *sql.DB, q string) { db.QueryRowContext(ctx, q) }
 func g_none_60(db *sql.DB, q string) { db.Exec(q) }
 func conflict_go(db *sql.DB) { db.Query("DELETE FROM t") }
 "#,
@@ -237,7 +237,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func gi_read_63(ctx context.Context, c *pgx.Conn, q string) { c.QueryRow(ctx, q) }
+func g_none_xread63(ctx context.Context, c *pgx.Conn, q string) { c.QueryRow(ctx, q) }
 func g_none_62(ctx context.Context, c *pgx.Conn, q string) { c.Exec(ctx, q) }
 "#,
     ),
@@ -272,7 +272,7 @@ function g_none_71($q) { global $wpdb; return $wpdb->query($q); }
         "php/dbal.php",
         r#"<?php
 use Doctrine\DBAL\Connection;
-function gi_read_72(Connection $c, $q) { return $c->executeQuery($q); }
+function g_none_xread72(Connection $c, $q) { return $c->executeQuery($q); }
 function gi_read_73(Connection $c, $q) { return $c->fetchAllAssociative($q); }
 function g_none_72(Connection $c, $q) { return $c->executeStatement($q); }
 "#,
@@ -407,7 +407,7 @@ fn text_wins_and_the_conflict_is_recorded() {
     }
     // (caller, the text's group, the name's group the text overrode)
     for (caller, group, api) in [
-        ("conflict_jvm", "write", "read"),
+        ("conflict_jvm", "write", "proc"),
         ("g_schema_1", "schema", "write"),
         ("conflict_dotnet", "write", "read"),
         ("conflict_go", "write", "read"),
@@ -419,7 +419,7 @@ fn text_wins_and_the_conflict_is_recorded() {
         assert_eq!(s["conflicting_api_group"], api, "{caller}: {s}");
     }
     // An inferred site per family says so.
-    for caller in ["gi_read_1", "gi_read_50", "gi_read_60", "gi_read_70"] {
+    for caller in ["gi_read_2", "gi_read_50", "gi_read_60", "gi_read_70"] {
         let s = &by[caller][0];
         assert_eq!(s["groups"], serde_json::json!(["read"]), "{caller}: {s}");
         assert_eq!(s["groups_inferred"], true, "{caller}: {s}");

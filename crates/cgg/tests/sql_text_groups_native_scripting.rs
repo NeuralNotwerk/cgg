@@ -90,26 +90,26 @@ const FILES: &[(&str, &str)] = &[
     (
         "rb/lite.rb",
         "require 'sqlite3'\n\
-         def gi_read_3(db, sql)\n  db.get_first_row(sql)\nend\n\
+         def g_none_xread3(db, sql)\n  db.get_first_row(sql)\nend\n\
          def g_none_2(db, sql)\n  db.execute(sql)\nend\n",
     ),
     // ---- Rust ----
     (
         "rs/sqlx_use.rs",
         "use sqlx::PgPool;\n\
-         async fn gi_read_10(pool: &PgPool, sql: &str) {\n    sqlx::query_as::<_, User>(sql).fetch_all(pool).await;\n}\n\
+         async fn g_none_xread10(pool: &PgPool, sql: &str) {\n    sqlx::query_as::<_, User>(sql).fetch_all(pool).await;\n}\n\
          async fn g_none_10(pool: &PgPool, sql: &str) {\n    sqlx::query(sql).execute(pool).await;\n}\n",
     ),
     (
         "rs/pg.rs",
         "use tokio_postgres::Client;\n\
-         async fn gi_read_11(client: &Client, sql: &str) {\n    client.query(sql, &[]).await;\n}\n\
+         async fn g_none_xread11(client: &Client, sql: &str) {\n    client.query(sql, &[]).await;\n}\n\
          async fn g_none_11(client: &Client, sql: &str) {\n    client.execute(sql, &[]).await;\n}\n",
     ),
     (
         "rs/my.rs",
         "use mysql::prelude::*;\n\
-         fn gi_read_12(conn: &mut Conn, sql: String) {\n    let r: Option<i32> = conn.query_first(sql).unwrap();\n}\n\
+         fn g_none_xread12(conn: &mut Conn, sql: String) {\n    let r: Option<i32> = conn.query_first(sql).unwrap();\n}\n\
          fn g_none_12(conn: &mut Conn, sql: String) {\n    conn.query_drop(sql);\n}\n",
     ),
     (
@@ -121,13 +121,13 @@ const FILES: &[(&str, &str)] = &[
     (
         "c/lite.c",
         "#include <sqlite3.h>\n\
-         void gi_read_20(sqlite3 *db, const char *sql) {\n    char **r; int n, m;\n    sqlite3_get_table(db, sql, &r, &n, &m, 0);\n}\n\
+         void g_none_xread20(sqlite3 *db, const char *sql) {\n    char **r; int n, m;\n    sqlite3_get_table(db, sql, &r, &n, &m, 0);\n}\n\
          void g_none_20(sqlite3 *db, const char *sql) {\n    sqlite3_exec(db, sql, 0, 0, 0);\n}\n",
     ),
     (
         "cpp/pqxx.cpp",
         "#include <pqxx/pqxx>\n\
-         void gi_read_21(pqxx::work &txn, std::string sql) {\n    txn.exec1(sql);\n}\n\
+         void g_none_xread21(pqxx::work &txn, std::string sql) {\n    txn.exec1(sql);\n}\n\
          void g_none_21(pqxx::work &txn, std::string sql) {\n    txn.exec(sql);\n}\n",
     ),
     // ---- Objective-C ----
@@ -143,7 +143,7 @@ const FILES: &[(&str, &str)] = &[
     (
         "swift/Grdb.swift",
         "import GRDB\n\
-         func gi_read_31(db: Database, q: String) throws {\n    let rows = try Row.fetchAll(db, sql: q)\n}\n\
+         func g_none_xread31(db: Database, q: String) throws {\n    let rows = try Row.fetchAll(db, sql: q)\n}\n\
          func g_none_31(db: Database, q: String) throws {\n    try db.execute(sql: q)\n}\n",
     ),
     // ---- Dart ----
@@ -174,8 +174,8 @@ const FILES: &[(&str, &str)] = &[
         "hs/Pg.hs",
         "module Pg where\n\
          import Database.PostgreSQL.Simple\n\
-         gi_read_51 conn q = query_ conn q\n\
-         gi_write_51 conn q rows = executeMany conn q rows\n\
+         g_none_xread51 conn q = query_ conn q\n\
+         g_none_xwrite51 conn q rows = executeMany conn q rows\n\
          g_none_51 conn q = execute_ conn q\n",
     ),
     // ---- OCaml ----
@@ -194,7 +194,7 @@ const FILES: &[(&str, &str)] = &[
     (
         "clj/nj.clj",
         "(ns app.nj (:require [next.jdbc :as jdbc]))\n\
-         (defn gi_write_54 [ds sql rows] (jdbc/execute-batch! ds sql rows {}))\n\
+         (defn g_none_xwrite54 [ds sql rows] (jdbc/execute-batch! ds sql rows {}))\n\
          (defn g_none_54 [ds sql] (jdbc/execute! ds [sql]))\n",
     ),
     // ---- R ----
@@ -209,14 +209,14 @@ const FILES: &[(&str, &str)] = &[
     (
         "jl/dbi.jl",
         "using SQLite, DBInterface\n\
-         function gi_write_57(db, q)\n    DBInterface.executemany(db, q)\nend\n\
+         function g_none_xwrite57(db, q)\n    DBInterface.executemany(db, q)\nend\n\
          function g_none_57(db, q)\n    DBInterface.execute(db, q)\nend\n",
     ),
     // ---- Lua ----
     (
         "lua/lsq.lua",
         "local sqlite3 = require(\"lsqlite3\")\n\
-         local function gi_read_58(db, q)\n  for row in db:nrows(q) do print(row) end\nend\n\
+         local function g_none_xread58(db, q)\n  for row in db:nrows(q) do print(row) end\nend\n\
          local function g_none_58(db, q)\n  db:exec(q)\nend\n",
     ),
     (
@@ -228,14 +228,14 @@ const FILES: &[(&str, &str)] = &[
     (
         "pl/dbi.pl",
         "use DBI;\n\
-         sub gi_read_60 {\n  my ($dbh, $q) = @_;\n  $dbh->selectall_arrayref($q);\n}\n\
+         sub g_none_xread60 {\n  my ($dbh, $q) = @_;\n  $dbh->selectall_arrayref($q);\n}\n\
          sub g_none_60 {\n  my ($dbh, $q) = @_;\n  $dbh->do($q);\n}\n",
     ),
     // ---- Zig ----
     (
         "zig/lite.zig",
         "const sqlite = @import(\"sqlite\");\n\
-         fn gi_read_61(db: *sqlite.Db, q: []const u8) !void {\n    const row = try db.oneDynamic(i32, q, .{}, .{});\n    _ = row;\n}\n\
+         fn g_none_xread61(db: *sqlite.Db, q: []const u8) !void {\n    const row = try db.oneDynamic(i32, q, .{}, .{});\n    _ = row;\n}\n\
          fn g_none_61(db: *sqlite.Db, q: []const u8) !void {\n    try db.execDynamic(q, .{}, .{});\n}\n",
     ),
 ];
@@ -345,7 +345,11 @@ fn the_text_wins_over_the_api_name() {
             by.insert(c, s["sql"].clone());
         }
     }
-    for name in ["g_write_13", "g_write_42"] {
+    // rusqlite `query_row` has no API group (0.20.1): no conflict.
+    let s = &by["g_write_13"];
+    assert_eq!(s["groups"], serde_json::json!(["write"]), "{s}");
+    assert!(s.get("conflicting_api_group").is_none(), "{s}");
+    for name in ["g_write_42"] {
         let s = by.get(name).unwrap_or_else(|| panic!("{name}: {by:?}"));
         assert_eq!(s["groups"], serde_json::json!(["write"]), "{name}");
         assert!(s.get("groups_inferred").is_none(), "{name}: {s}");

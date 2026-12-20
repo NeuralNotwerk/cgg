@@ -783,8 +783,8 @@ fn an_escaped_backslash_is_no_line_break() {
         tmp.path(),
         "q.py",
         "import sqlite3\n\
-         def g_none_1(conn):\n    conn.execute(\"SELECT 1 -- a\\\\nUPDATE t SET a = 1\")\n\
-         def g_write_1(conn):\n    conn.execute(\"SELECT 1 -- a\\nUPDATE t SET a = 1\")\n",
+         def g_none_1(conn):\n    conn.execute(\"SELECT 1; -- a\\\\nUPDATE t SET a = 1\")\n\
+         def g_write_1(conn):\n    conn.execute(\"SELECT 1; -- a\\nUPDATE t SET a = 1\")\n",
     );
     let g: Value =
         serde_json::from_slice(&cgg(tmp.path(), &["-t", "json", "-q"])).unwrap();
@@ -823,10 +823,11 @@ fn ungrouped_statements_record_no_conflict() {
     write(
         tmp.path(),
         "java/Q.java",
-        "import java.sql.Statement;\n\
+        "import org.springframework.jdbc.core.JdbcTemplate;\n\
          class Q {\n\
-         \x20   void g_none_3(Statement st) throws Exception { st.executeQuery(\"PRAGMA foreign_keys\"); }\n\
-         \x20   void g_schema_4(Statement st) throws Exception { st.executeQuery(\"CREATE TABLE t (a int)\"); }\n\
+         \x20   JdbcTemplate jdbc;\n\
+         \x20   void g_none_3() { jdbc.queryForList(\"PRAGMA foreign_keys\"); }\n\
+         \x20   void g_schema_4() { jdbc.queryForList(\"CREATE TABLE t (a int)\"); }\n\
          }\n",
     );
     let r: Value = serde_json::from_slice(&cgg(

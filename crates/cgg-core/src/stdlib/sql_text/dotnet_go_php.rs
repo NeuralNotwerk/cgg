@@ -28,6 +28,13 @@
 //! the library's own documentation fixes what the function runs; each
 //! family's comment gives the reason. A function documented for any
 //! statement, or for statements that return no rows (DDL included), has
+//! none. "Returns rows" is not "read": such a function also runs
+//! `INSERT … RETURNING`, so a row keeps a group only when at most 5% and
+//! at most 2 of its literal-text sites over the 218 corpus repos that use
+//! a SQL library name a statement outside it (0.20.1; a function and its
+//! `…Async`/`…Context` form, or a wrapper and the contract it embeds,
+//! counted together), or, with fewer than 5 such sites, when its
+//! documentation names the statement kind, not merely the result. Also
 //! none: ADO.NET `ExecuteNonQuery` and `ExecuteScalar`, Dapper `Execute`,
 //! EF Core `ExecuteSql*`, Go `Exec`, PDO `query`/`exec`, Laravel
 //! `statement`, Doctrine `executeStatement`.
@@ -108,7 +115,9 @@ const fn formattable(callee: &'static str) -> SqlCall {
 /// "catalog operations … or changes the data", and `ExecuteScalar`, whose
 /// documented example is an `INSERT` returning the new identity, any
 /// statement (none); so does a command constructed or assigned its text,
-/// which any `Execute…` may run (none).
+/// which any `Execute…` may run (none). Measured: `ExecuteReader(Async)`
+/// 65 literal sites (with Dapper's, 66), none outside read; data
+/// adapters 15, none.
 macro_rules! ado_net {
     ($($ctor:literal),* ; $($adapter:literal),* $(,)?) => {
         &[
@@ -141,6 +150,7 @@ macro_rules! ado_net {
 /// data reader over the rows (read); `Execute` runs any command and
 /// returns the affected-row count, and `ExecuteScalar` the first cell of
 /// any command, an `INSERT … RETURNING` as often as a `SELECT` (none).
+/// Measured: the `Query*` family 27 literal sites, 1 an `INSERT` (3.7%).
 const DAPPER: &[SqlCall] = &[
     stmt_kw("Query", &["sql"], true).with_group(Read),
     stmt_kw("QueryAsync", &["sql"], true).with_group(Read),
@@ -167,16 +177,20 @@ const DAPPER: &[SqlCall] = &[
 /// `database/sql` (`*sql.DB`, `*sql.Tx`, `*sql.Conn`); `sqlx` and bun
 /// embed it.
 ///
-/// Groups: `Query`/`QueryRow` (and `…Context`) execute "a query that
-/// returns rows" (read); `Exec` "executes a query without returning any
+/// Groups: `Query` (and `…Context`) executes "a query that typically
+/// returns rows" (read: 147 literal sites, with sqlx's and bun's 155, none
+/// outside read). `QueryRow` (and `…Context`) "executes a query that is
+/// expected to return at most one row", and 36 of its 306 literal sites
+/// were `INSERT/UPDATE … RETURNING` (12%, sqlc output among them): none.
+/// `Exec" "executes a query without returning any
 /// rows", DDL included, and `Prepare` any statement (none).
 const GO_DATABASE_SQL: &[SqlCall] = &[
     stmt("Query", Member, true).with_group(Read),
-    stmt("QueryRow", Member, true).with_group(Read),
+    stmt("QueryRow", Member, true),
     stmt("Exec", Member, true),
     stmt("Prepare", Member, true),
     stmt("QueryContext", Member, true).with_group(Read),
-    stmt("QueryRowContext", Member, true).with_group(Read),
+    stmt("QueryRowContext", Member, true),
     stmt("ExecContext", Member, true),
     stmt("PrepareContext", Member, true),
 ];
@@ -298,11 +312,11 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "EntityFramework",
         detect: &["System.Data.Entity"],
         markers: &[],
-        // Groups: EF6 `SqlQuery` "creates a raw SQL query that will
-        // return elements" (read); `ExecuteSqlCommand` runs any command
-        // (none).
+        // Groups: none. EF6 `SqlQuery` "creates a raw SQL query that will
+        // return elements" of any query (3 literal sites, too few to
+        // measure), and `ExecuteSqlCommand` runs any command.
         calls: &[
-            stmt("SqlQuery", Member, true).with_group(Read),
+            stmt("SqlQuery", Member, true),
             stmt("ExecuteSqlCommand", Member, true),
             stmt("ExecuteSqlCommandAsync", Member, true),
         ],
@@ -318,28 +332,28 @@ pub(super) const APIS: &[SqlTextApi] = &[
     },
     // PetaPoco/NPoco take a whole statement, or the clauses after an
     // implied `SELECT` (`db.Query<T>("WHERE id = @0")`).
-    // Groups: `Query`, `Fetch`, `Single…`, `First…` and `Page` return
-    // rows, a fragment completing a `SELECT` (read); `Execute` and
-    // `ExecuteScalar` run any statement (none).
+    // Groups: none. `Query`, `Fetch`, `Single…`, `First…` and `Page`
+    // "run an SQL query" and return its rows (no literal site in the
+    // corpus), and `Execute` and `ExecuteScalar` run any statement.
     SqlTextApi {
         languages: CS,
         library: "PetaPoco",
         detect: &["PetaPoco", "NPoco"],
         markers: &[],
         calls: &[
-            stmt("Query", Member, true).with_group(Read),
-            fragment("Query", Member).with_group(Read),
-            stmt("Fetch", Member, true).with_group(Read),
-            fragment("Fetch", Member).with_group(Read),
-            stmt("Single", Member, false).with_group(Read),
-            fragment("Single", Member).with_group(Read),
-            stmt("SingleOrDefault", Member, false).with_group(Read),
-            fragment("SingleOrDefault", Member).with_group(Read),
-            stmt("First", Member, false).with_group(Read),
-            fragment("First", Member).with_group(Read),
-            stmt("FirstOrDefault", Member, false).with_group(Read),
-            fragment("FirstOrDefault", Member).with_group(Read),
-            stmt("Page", Member, false).with_group(Read),
+            stmt("Query", Member, true),
+            fragment("Query", Member),
+            stmt("Fetch", Member, true),
+            fragment("Fetch", Member),
+            stmt("Single", Member, false),
+            fragment("Single", Member),
+            stmt("SingleOrDefault", Member, false),
+            fragment("SingleOrDefault", Member),
+            stmt("First", Member, false),
+            fragment("First", Member),
+            stmt("FirstOrDefault", Member, false),
+            fragment("FirstOrDefault", Member),
+            stmt("Page", Member, false),
             stmt("Execute", Member, true),
             stmt("ExecuteScalar", Member, true),
         ],
@@ -405,7 +419,8 @@ pub(super) const APIS: &[SqlTextApi] = &[
     },
     // ---- Go ----
     // pgx before database/sql: its `Query(ctx, q)` is read the same way.
-    // Groups as `database/sql`: `Query`/`QueryRow` return rows (read);
+    // Groups: none. pgx `Query` had 1 `INSERT … RETURNING` among 10
+    // literal sites (10%) and `QueryRow` 8 among 24 (33%);
     // `Exec` "executes sql", any statement, and `Prepare`/`Queue` take any
     // (none).
     SqlTextApi {
@@ -414,8 +429,8 @@ pub(super) const APIS: &[SqlTextApi] = &[
         detect: &["github.com/jackc/pgx"],
         markers: &[],
         calls: &[
-            stmt("Query", Member, true).with_group(Read),
-            stmt("QueryRow", Member, true).with_group(Read),
+            stmt("Query", Member, true),
+            stmt("QueryRow", Member, true),
             stmt("Exec", Member, true),
             stmt_at("Prepare", Member, 1, true),
             stmt("Queue", Member, true),
@@ -426,23 +441,24 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "sqlx",
         detect: &["github.com/jmoiron/sqlx"],
         markers: &[],
-        // Groups: `database/sql`'s, plus `Queryx`/`QueryRowx`,
-        // `NamedQuery`, `Select` ("using this DB… scans each row") and
-        // `Get` (one row) (read); `MustExec`/`NamedExec` like `Exec`, the
+        // Groups: `database/sql`'s (`Query` read, `QueryRow` none), plus
+        // `Queryx`, `NamedQuery` and `Select` ("using this DB… scans each
+        // row") as `Query` (read), `QueryRowx` and `Get` (one row) as
+        // `QueryRow` (none); `MustExec`/`NamedExec` like `Exec`, the
         // `Prepare…` forms, `In` and `Rebind` (none).
         calls: &[
             stmt("Query", Member, true).with_group(Read),
-            stmt("QueryRow", Member, true).with_group(Read),
+            stmt("QueryRow", Member, true),
             stmt("Exec", Member, true),
             stmt("Prepare", Member, true),
             stmt("QueryContext", Member, true).with_group(Read),
-            stmt("QueryRowContext", Member, true).with_group(Read),
+            stmt("QueryRowContext", Member, true),
             stmt("ExecContext", Member, true),
             stmt("PrepareContext", Member, true),
             stmt("Queryx", Member, true).with_group(Read),
-            stmt("QueryRowx", Member, true).with_group(Read),
+            stmt("QueryRowx", Member, true),
             stmt("QueryxContext", Member, true).with_group(Read),
-            stmt("QueryRowxContext", Member, true).with_group(Read),
+            stmt("QueryRowxContext", Member, true),
             stmt("MustExec", Member, true),
             stmt("MustExecContext", Member, true),
             stmt("NamedExec", Member, true),
@@ -454,9 +470,9 @@ pub(super) const APIS: &[SqlTextApi] = &[
             stmt("PrepareNamed", Member, true),
             stmt("PrepareNamedContext", Member, true),
             stmt_at("Select", Member, 1, true).with_group(Read),
-            stmt_at("Get", Member, 1, true).with_group(Read),
+            stmt_at("Get", Member, 1, true),
             stmt_at("SelectContext", Member, 1, true).with_group(Read),
-            stmt_at("GetContext", Member, 1, true).with_group(Read),
+            stmt_at("GetContext", Member, 1, true),
             stmt("In", Any, false),
             stmt("Rebind", Member, false),
         ],
@@ -485,16 +501,17 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "bun",
         detect: &["github.com/uptrace/bun"],
         markers: &[],
-        // Groups: the embedded `database/sql` `Query`/`QueryRow` (read);
+        // Groups: the embedded `database/sql` `Query` (read), `QueryRow`
+        // (none);
         // `NewRaw` scans any statement's result, `Exec` runs any, and a
         // condition belongs to any query (none).
         calls: &[
             stmt("NewRaw", Member, true),
             stmt("Query", Member, true).with_group(Read),
-            stmt("QueryRow", Member, true).with_group(Read),
+            stmt("QueryRow", Member, true),
             stmt("Exec", Member, false),
             stmt("QueryContext", Member, true).with_group(Read),
-            stmt("QueryRowContext", Member, true).with_group(Read),
+            stmt("QueryRowContext", Member, true),
             stmt("ExecContext", Member, true),
             cond("Where"),
             cond("WhereOr"),
@@ -611,14 +628,16 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "doctrine-dbal",
         detect: &["Doctrine\\DBAL"],
         markers: &[],
-        // Groups: `executeQuery` executes "an SQL query" and returns its
-        // `Result`, and the `fetch*`/`iterate*` helpers "prepare and
-        // execute an SQL query" and return its rows (read);
+        // Groups: the `fetch*`/`iterate*` helpers "prepare and execute an
+        // SQL query" and return its rows (read: 52 literal sites, none
+        // outside read); `executeQuery` executes "an SQL query" and
+        // returns its `Result`, but ran `CREATE`/`ALTER`/`UPDATE` at 4 of
+        // its 37 literal sites (11%): none;
         // `executeStatement` (and the older `executeUpdate`) are "for DML,
         // DDL, DCL … statements that don't yield a row set", and
         // `prepare`, `query` and `exec` take any statement (none).
         calls: &[
-            stmt("executeQuery", Member, true).with_group(Read),
+            stmt("executeQuery", Member, true),
             stmt("executeStatement", Member, true),
             stmt("executeUpdate", Member, true),
             stmt("fetchAllAssociative", Member, true).with_group(Read),
@@ -712,14 +731,14 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "SQLite3",
         detect: &["SQLite3"],
         markers: &["new SQLite3(", "new \\SQLite3(", "SQLite3 $"],
-        // Groups: `querySingle` "executes a query and returns a single
-        // result" (read); `query`, `exec` ("a result-less query") and
+        // Groups: none. `querySingle` "executes a query and returns a
+        // single result" of any statement, with no literal site; `query`, `exec` ("a result-less query") and
         // `prepare` take any statement (none).
         calls: &[
             stmt("query", Member, true),
             stmt("exec", Member, true),
             stmt("prepare", Member, true),
-            stmt("querySingle", Member, true).with_group(Read),
+            stmt("querySingle", Member, true),
         ],
     },
     SqlTextApi {

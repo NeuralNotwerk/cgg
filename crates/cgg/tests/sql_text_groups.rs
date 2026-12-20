@@ -106,7 +106,7 @@ def g_copy_read_1(cur):\n    cur.execute(\"COPY (SELECT a FROM t) TO STDOUT\")\n
 const JS: &str = "import { PrismaClient } from '@prisma/client';\nimport knex from 'knex';\n\
 async function g_read_10(prisma) { return prisma.$queryRaw`SELECT * FROM t WHERE id = ${1}`; }\n\
 async function gi_read_10(prisma, q) { return prisma.$queryRawUnsafe(q); }\n\
-async function gi_write_10(prisma, q) { return prisma.$executeRawUnsafe(q); }\n\
+async function g_none_11(prisma, q) { return prisma.$executeRawUnsafe(q); }\n\
 async function g_read_11(prisma) { return prisma.$executeRawUnsafe('SELECT 1'); }\n\
 function gi_read_11(db) { return db('t').selectRaw('count(*) as n'); }\n\
 function g_none_10(db) { return db('t').whereRaw('a = ?', [1]); }\n";

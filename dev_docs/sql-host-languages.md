@@ -552,17 +552,32 @@ text is built at run time; the text wins over the name.
   `CONNECT`, `PREPARE`, `EXECUTE` and `DESCRIBE` have none.
 
 **API groups.** `SqlCall::group` (`.with_group(SqlGroup::X)`) is set only
-where the function's own documentation fixes the meaning: Python
-`executemany` (PEP 249 forbids result sets) and `execute_many` write;
-asyncpg-style `fetch`/`fetchrow`/`fetchval`, `databases`
-`fetch_all`/`fetch_one`/`fetch_val`/`iterate`, Django `objects.raw`,
-pandas `read_sql`/`read_sql_query` read; Prisma `$queryRaw*` read and
-`$executeRaw*` write; Knex `selectRaw` read. Functions that run any
-statement (`execute`, `query`, `sql`, `exec`) have none. The API group is
-used only when the reading names no statement (computed text, a
-fragment, a script file), and is then **inferred**; when the text names
-statements outside it, the text wins and the API group is recorded as the
-**conflict**.
+where the function's own documentation fixes the meaning **and the corpus
+agrees**. "Returns rows" is not "read": a function that returns rows also
+runs `INSERT/UPDATE … RETURNING` (Go `QueryRow`, JDBI `createQuery`, sqlx
+`query_as`). A row keeps its group only when at most 5% and at most 2 of
+its literal-text sites over the corpus repos that use a SQL library name
+a statement outside it (for a `write` row, text that is read or schema
+only); with fewer than 5 literal sites, only when its documentation names
+the statement kind (a SELECT, an insert/update/delete), not merely the
+result. A function and its `…Async`/`…Context` form, or a wrapper and the
+contract it embeds (sqlx/bun over `database/sql`), are measured together.
+The measured shares are in each table's comments (0.20.1). Examples kept:
+Python `executemany` write (67 literal sites, all writes); asyncpg
+`fetch*`, pandas `read_sql*`, Django `objects.raw`, Prisma `$queryRaw*`,
+Knex `selectRaw`, Spring `query*`, Go `Query`, ADO.NET `ExecuteReader`,
+Dapper `Query*`, Laravel `DB::select`, Doctrine `fetch*` read. Removed:
+JDBC `executeQuery` (5 DDL/INSERT of 572), Spring `update` (4 `CREATE` of
+98), JDBI, Slick `sqlu`, Go `QueryRow` (36 of 306), pgx, sqlx
+`query_as`/`query_scalar`, Doctrine `executeQuery`, Prisma `$executeRaw*`
+(1 SELECT of 12), and the rows whose documentation only says they return
+rows. Functions that run any statement (`execute`, `query`, `sql`,
+`exec`) have none. The API group is used only when the reading names no
+statement (computed text, a fragment, a script file), and is then
+**inferred**; when the text names statements and none of their groups is
+the API group, the text wins and the API group is recorded as the
+**conflict**. Text naming only statements without a group (`PRAGMA`,
+`SET`, `EXPLAIN`) has no group and no conflict.
 
 **Where it shows.**
 
