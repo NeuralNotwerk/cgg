@@ -28,6 +28,19 @@ impl LanguagePlugin for FsharpPlugin {
         source: &[u8],
     ) -> FileFacts {
         let mut facts = FileFacts::new(file, path.to_path_buf(), "fsharp");
+        // `#if` between members or inside a type breaks the grammar's
+        // reading of what holds it: re-read a copy with the directives
+        // blanked, offsets unchanged (`conditionals`).
+        let reparsed = super::conditionals::reparse_without_conditionals(
+            tree,
+            source,
+            &self.ts_language(),
+            super::conditionals::FSHARP,
+        );
+        let (tree, source) = match &reparsed {
+            Some((t, s)) => (t, s.as_slice()),
+            None => (tree, source),
+        };
         let mut w = FsharpWalker {
             source,
             facts: &mut facts,

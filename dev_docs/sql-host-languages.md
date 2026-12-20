@@ -8,8 +8,10 @@ PowerShell, Bash, Zig), C/C++ embedded SQL is labelled
 `sql-call:embedded-sql`, and the other languages are in `SQL_NA` with a
 reason (`SQL_PENDING` is empty). The default graph carries the labels and
 the `host-sql` edges; `--externals` adds the `sql` kind. Deferred to later
-releases (BACKLOG.md, *SQL from host languages*): SQL query files,
-cgg-taint-trace SQL sinks from the table, and table read/write edges. See
+releases (BACKLOG.md, *SQL from host languages*): SQL query files and
+table read/write edges. cgg-taint-trace takes its SQL sinks from the table
+since 0.20.1 (`--sink sql`, `--sink sql:write,schema`; see item 8 under
+the design). See
 [Implementation](#implementation-wave-1-0200) for how it is built and how
 a language is added, and [Follow-ups](#follow-ups) for the known gaps.
 
@@ -400,8 +402,21 @@ that `execute("x")` on an unrelated object never counts.
 8. **Consumers.**
    - `--externals` can add the statement verb to a site (`psycopg2 ·
      execute · CALL`).
-   - cgg-taint-trace can take its SQL sink selectors from the same table,
-     instead of a hand-written regex.
+   - cgg-taint-trace takes its SQL sinks from the same table (0.20.1):
+     `--sink sql` (or `sql:<group>,…`, `none` for calls with no group) is
+     the text argument of every call `cgg_lang::sql_text` labels, read by
+     `cgg_lang::sql_text::text_arg_sites` (the same walk, file gate and
+     reading as the labels, plus the byte range of the argument the row
+     reads its text from: `Arg`, `Fragment` and `Procedure` rows; none for
+     a `Template` row, whose holes the library binds, nor `Annotation`/
+     `Assigned`). The tracer maps that range to the written argument
+     (positional, keyword, or an option object's field), so the bound
+     parameters beside it are never a sink. An identifier argument whose
+     last binding is a call rooted in a name the file imports from one of
+     its SQL libraries (`stmt = select(T).where(…)`, through chained
+     rebindings) holds a statement object and has no text range; the
+     labels themselves still read it as computed text (see Follow-ups).
+     Python, JavaScript and TypeScript (the tracer's languages).
    - Table read/write edges (writer → reader of one table, like
      `--shared-state-edges`) are possible later as an opt-in. They are not
      part of this.
@@ -506,6 +521,106 @@ SqlTextApi {
 5. A/B only the corpus repos that import the new libraries (old vs new
    `graph-ab.py`, attributes diffed separately), plus a control of the
    language's repos without them for the gate's cost.
+
+## Gate and statement objects (0.20.1)
+
+**Client imports only.** An import gates a library's rows only when it
+brings the client API: an import naming the library's error module
+(`cgg_core::stdlib::SQL_ERROR_MODULES`: `asyncpg.exceptions`,
+`psycopg.errors`) or only error types
+(`SQL_ERROR_NAME_SUFFIXES`: `from asyncpg import UndefinedColumnError`,
+`from pymysql.err import OperationalError`, `import
+java.sql.SQLException;`, `use Doctrine\DBAL\Exception;`, `import {
+PostgresError } from 'postgres'`) does not (`sql_text::brings_client`).
+Such a file handles a library's errors, usually through an ORM
+(SQLAlchemy over asyncpg); its `session.execute(stmt)` is not the
+driver's. The cost: a file that reaches the driver through an in-tree
+wrapper and imports only its errors loses the label (5 callables over
+the 218 corpus repos).
+
+**Statement objects.** A variable whose last binding (no `+=` after it)
+is a call, other than string formatting, rooted in a name an import of
+one of the file's SQL libraries binds, or in a variable holding such a
+value (`stmt = select(T).where(c == x)`, `q = sa.delete(t)` then `q =
+q.returning(t.c.id)`, `create_sql = text("…")`), holds a statement
+object, not SQL text: the call it is handed is no site, in the default
+labels and in `text_arg_sites` alike (`Cx::library_statement`). The
+reading is Python and JS/TS (where the call kinds are read); a helper's
+or a formatter's result stays computed text. A broader rule, any
+variable bound to a call no reader turns into text, was measured and
+rejected: over the same repos it dropped 270 labelled callables, most
+of them real computed SQL (C `zSql = sqlite3MPrintf(…)`, PHP
+`$sql = $qb->getSQL()`/Yii `getQueryBuilder()->addColumn(…)`, Go and
+Lua builders, Python `statement = create_schema_sql(schema)`).
+
+## Statement groups (0.20.1)
+
+User decisions (2026-12-20): every labelled call is put in one or more
+statement groups, shown in the default graph and under `--externals`;
+the API function's name supplies the group, marked inferred, when the
+text is built at run time; the text wins over the name.
+
+| Group | Verbs (`cgg_core::stdlib::SQL_VERB_GROUPS`) |
+| --- | --- |
+| `read` | `SELECT`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE`; `COPY … TO` |
+| `write` | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE`, `UPSERT`, `TRUNCATE`; `COPY … FROM`, `LOAD DATA` |
+| `schema` | `CREATE`, `ALTER`, `DROP`, `COMMENT`, `GRANT`, `REVOKE` |
+| `proc` | `CALL`, `EXEC p`, `EXECUTE p` (not `EXECUTE IMMEDIATE`, not `EXECUTE plan(…)`), procedure-name rows (`callproc`) |
+| `transaction` | `BEGIN` (alone or `TRANSACTION`/`WORK`/…), `START TRANSACTION`, `SET TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+
+- `WITH …` takes its main statement's group, plus `write` for a
+  data-modifying CTE (`WITH d AS (DELETE … RETURNING *) SELECT …` is
+  `read` and `write`). A `BEGIN … END` block takes its first statement's.
+- No group (configuration, maintenance, or dialect-dependent): `PRAGMA`,
+  `SET`, `USE`, `EXPLAIN`, `VACUUM`, `ANALYZE`, `REINDEX`, `CLUSTER`,
+  `REFRESH`, `ATTACH`, `DETACH`, `LISTEN`/`NOTIFY`, `PREPARE`,
+  `DEALLOCATE`, `DECLARE`, `LOCK`, `DO`, `INSTALL`, `COPY INTO`,
+  `FRAGMENT`, `SCRIPT`.
+- A statement ends at `;` outside a dollar-quoted body and, in a schema
+  statement, outside `BEGIN`/`CASE` … `END`: `CREATE FUNCTION … $$ BEGIN
+  UPDATE …; END $$` is `schema` only.
+- Embedded SQL (`EXEC SQL`): `FETCH` is `read`; `OPEN`, `CLOSE`,
+  `CONNECT`, `PREPARE`, `EXECUTE` and `DESCRIBE` have none.
+
+**API groups.** `SqlCall::group` (`.with_group(SqlGroup::X)`) is set only
+where the function's own documentation fixes the meaning **and the corpus
+agrees**. "Returns rows" is not "read": a function that returns rows also
+runs `INSERT/UPDATE … RETURNING` (Go `QueryRow`, JDBI `createQuery`, sqlx
+`query_as`). A row keeps its group only when at most 5% and at most 2 of
+its literal-text sites over the corpus repos that use a SQL library name
+a statement outside it (for a `write` row, text that is read or schema
+only); with fewer than 5 literal sites, only when its documentation names
+the statement kind (a SELECT, an insert/update/delete), not merely the
+result. A function and its `…Async`/`…Context` form, or a wrapper and the
+contract it embeds (sqlx/bun over `database/sql`), are measured together.
+The measured shares are in each table's comments (0.20.1). Examples kept:
+Python `executemany` write (67 literal sites, all writes); asyncpg
+`fetch*`, pandas `read_sql*`, Django `objects.raw`, Prisma `$queryRaw*`,
+Knex `selectRaw`, Spring `query*`, Go `Query`, ADO.NET `ExecuteReader`,
+Dapper `Query*`, Laravel `DB::select`, Doctrine `fetch*` read. Removed:
+JDBC `executeQuery` (5 DDL/INSERT of 572), Spring `update` (4 `CREATE` of
+98), JDBI, Slick `sqlu`, Go `QueryRow` (36 of 306), pgx, sqlx
+`query_as`/`query_scalar`, Doctrine `executeQuery`, Prisma `$executeRaw*`
+(1 SELECT of 12), and the rows whose documentation only says they return
+rows. Functions that run any statement (`execute`, `query`, `sql`,
+`exec`) have none. The API group is used only when the reading names no
+statement (computed text, a fragment, a script file), and is then
+**inferred**; when the text names statements and none of their groups is
+the API group, the text wins and the API group is recorded as the
+**conflict**. Text naming only statements without a group (`PRAGMA`,
+`SET`, `EXPLAIN`) has no group and no conflict.
+
+**Where it shows.**
+
+- Default graph: `sql-read`, `sql-write`, `sql-schema`, `sql-proc`,
+  `sql-transaction` on the innermost definition, `sql-<group>:api` when
+  inferred (dropped when the same function carries the plain label).
+- `sql-text` view ref: `group=`, `inferred=1`, `conflict=` lines
+  (`cgg_lang::sql_text::TextSite`).
+- `--externals`: `SqlStatement::groups` (`groups`), `inferred`
+  (`groups_inferred`), `conflict` (`conflicting_api_group`); the text
+  report's `groups` line per `sql` library; `--externals=sql:write,sql:schema`
+  shows only those groups' sites (the rest counted as withheld).
 
 ## Follow-ups
 

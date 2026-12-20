@@ -724,6 +724,9 @@ pub struct TaintTraceOptions {
     /// for a mermaid graph, the tree to reanalyze. Default `.`.
     pub root: Option<String>,
     pub sources: Option<Vec<String>>,
+    /// Sink selectors; `"sql"` or `"sql:write,schema"` selects the SQL
+    /// text argument of every call cgg labels as sending SQL (of those
+    /// statement groups), and such a finding carries `sql`.
     pub sinks: Option<Vec<String>>,
     pub sanitizers: Option<Vec<String>>,
     /// Path of a JSON rules file.

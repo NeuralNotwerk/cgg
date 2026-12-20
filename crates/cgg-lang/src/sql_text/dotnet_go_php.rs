@@ -100,7 +100,9 @@ fn unescape(raw: &str) -> String {
             continue;
         }
         match it.next() {
-            Some('n' | 'r' | 't') => out.push(' '),
+            // A line break ends a `--` comment in the SQL text.
+            Some('n' | 'r') => out.push('\n'),
+            Some('t') => out.push(' '),
             Some(o) => out.push(o),
             None => out.push('\\'),
         }
@@ -112,8 +114,22 @@ fn unescape(raw: &str) -> String {
 /// other named child is a hole.
 fn literal_parts(cx: &Cx, n: Node, site: usize) -> Built {
     let mut b = Built::default();
+    // The PHP grammar keeps a heredoc's line breaks in hidden tokens
+    // between its content nodes: put them back, or a `--` comment line
+    // runs on over every line after it.
+    let body = matches!(n.kind(), "heredoc_body" | "nowdoc_body");
+    let mut at = n.start_byte();
     let mut c = n.walk();
     for ch in n.named_children(&mut c) {
+        if body
+            && cx
+                .src
+                .get(at..ch.start_byte())
+                .is_some_and(|g| g.contains(&b'\n'))
+        {
+            b.text.push('\n');
+        }
+        at = ch.end_byte();
         match ch.kind() {
             "string_literal_content"
             | "raw_string_content"
@@ -1015,7 +1031,7 @@ pub(super) fn read_formattable(cx: &Cx, node: Node, tagged: bool) -> Option<Read
         return None;
     }
     let r = crate::plugins::sql::read_text(&sql);
-    Some(Reading::statement(r.verbs, r.calls, false, false))
+    Some(Reading::text(r, false, false))
 }
 
 /// A literal that is no statement but a name, handed to a command or a
@@ -1121,7 +1137,7 @@ fn reading(cx: &Cx, node: Node, b: &Built, computed: bool) -> Option<Reading> {
             return procedure_form(cx, node, b);
         }
         let r = crate::plugins::sql::read_text(&sql);
-        Some(Reading::statement(r.verbs, r.calls, b.holes, b.param))
+        Some(Reading::text(r, b.holes, b.param))
     } else if computed {
         Some(Reading::statement(vec![], vec![], true, b.param))
     } else {
@@ -1278,16 +1294,13 @@ pub(super) fn property_site(
         .eval(value, site, 0)
         .unwrap_or_else(|| Built::hole(names_param(cx, value, site)));
     if let Some(r) = reading(cx, node, &b, prop.computed) {
-        sites.push(Site {
-            byte: site,
-            line: node.start_position().row as u32 + 1,
-            library: api.library,
-            callee: prop.callee.to_string(),
-            verbs: r.verbs,
-            calls: r.calls,
-            dynamic: r.dynamic,
-            param: r.param,
-        });
+        sites.push(Site::new(
+            node,
+            api.library,
+            prop.callee.to_string(),
+            r,
+            prop.group,
+        ));
     }
     true
 }

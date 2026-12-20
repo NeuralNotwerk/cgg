@@ -23,7 +23,23 @@
 //! - PHP has no import for its builtin classes and functions (PDO, mysqli,
 //!   SQLite3, `pg_query`): those rows are gated by `markers` (`new PDO`,
 //!   `PDO::`, a `PDO $x` parameter, the function names).
+//!
+//! Statement groups (`SqlCall::group`, `.with_group`) are set only where
+//! the library's own documentation fixes what the function runs; each
+//! family's comment gives the reason. A function documented for any
+//! statement, or for statements that return no rows (DDL included), has
+//! none. "Returns rows" is not "read": such a function also runs
+//! `INSERT … RETURNING`, so a row keeps a group only when at most 5% and
+//! at most 2 of its literal-text sites over the 218 corpus repos that use
+//! a SQL library name a statement outside it (0.20.1; a function and its
+//! `…Async`/`…Context` form, or a wrapper and the contract it embeds,
+//! counted together), or, with fewer than 5 such sites, when its
+//! documentation names the statement kind, not merely the result. Also
+//! none: ADO.NET `ExecuteNonQuery` and `ExecuteScalar`, Dapper `Execute`,
+//! EF Core `ExecuteSql*`, Go `Exec`, PDO `query`/`exec`, Laravel
+//! `statement`, Doctrine `executeStatement`.
 
+use super::SqlGroup::{Read, Write};
 use super::SqlShape::{Any, Construct, Member, Property, Receiver};
 use super::{SqlCall, SqlShape, SqlText, SqlTextApi, fragment, stmt, stmt_kw};
 
@@ -48,6 +64,7 @@ const fn stmt_at(
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -58,6 +75,7 @@ const fn run_assigned(callee: &'static str) -> SqlCall {
         shape: Member,
         text: SqlText::Assigned,
         computed: true,
+        group: None,
     }
 }
 
@@ -72,6 +90,7 @@ const fn construct(callee: &'static str) -> SqlCall {
             fields: &[],
         },
         computed: true,
+        group: None,
     }
 }
 
@@ -83,66 +102,94 @@ const fn formattable(callee: &'static str) -> SqlCall {
         shape: Member,
         text: SqlText::Template { fragment: false },
         computed: false,
+        group: None,
     }
 }
 
 /// The ADO.NET command's text and the calls that run it, shared by every
-/// provider.
+/// provider: the commands, then (after `;`) the data adapters.
+///
+/// Groups: `ExecuteReader` "executes commands that return rows" and
+/// `ExecuteXmlReader` returns the rows as XML (read); a data adapter's
+/// constructor text is its `SelectCommand` (read). `ExecuteNonQuery` runs
+/// "catalog operations … or changes the data", and `ExecuteScalar`, whose
+/// documented example is an `INSERT` returning the new identity, any
+/// statement (none); so does a command constructed or assigned its text,
+/// which any `Execute…` may run (none). Measured: `ExecuteReader(Async)`
+/// 65 literal sites (with Dapper's, 66), none outside read; data
+/// adapters 15, none.
 macro_rules! ado_net {
-    ($($ctor:literal),* $(,)?) => {
+    ($($ctor:literal),* ; $($adapter:literal),* $(,)?) => {
         &[
             $(construct($ctor),)*
+            $(construct($adapter).with_group(Read),)*
             SqlCall {
                 callee: "CommandText",
                 shape: Property,
                 text: SqlText::Assigned,
                 computed: true,
+                group: None,
             },
-            run_assigned("ExecuteReader"),
-            run_assigned("ExecuteReaderAsync"),
+            run_assigned("ExecuteReader").with_group(Read),
+            run_assigned("ExecuteReaderAsync").with_group(Read),
             run_assigned("ExecuteNonQuery"),
             run_assigned("ExecuteNonQueryAsync"),
             run_assigned("ExecuteScalar"),
             run_assigned("ExecuteScalarAsync"),
-            run_assigned("ExecuteXmlReader"),
-            run_assigned("ExecuteXmlReaderAsync"),
+            run_assigned("ExecuteXmlReader").with_group(Read),
+            run_assigned("ExecuteXmlReaderAsync").with_group(Read),
         ]
     };
 }
 
 /// Dapper's extension methods on a connection (`conn.Query<T>(sql, …)`):
 /// the receiver is the extension's `this`, the text the first argument.
+///
+/// Groups: the `Query*` family "executes a query" and maps its rows
+/// (`QueryMultiple`: several result sets) and `ExecuteReader` returns a
+/// data reader over the rows (read); `Execute` runs any command and
+/// returns the affected-row count, and `ExecuteScalar` the first cell of
+/// any command, an `INSERT … RETURNING` as often as a `SELECT` (none).
+/// Measured: the `Query*` family 27 literal sites, 1 an `INSERT` (3.7%).
 const DAPPER: &[SqlCall] = &[
-    stmt_kw("Query", &["sql"], true),
-    stmt_kw("QueryAsync", &["sql"], true),
-    stmt_kw("QueryFirst", &["sql"], true),
-    stmt_kw("QueryFirstAsync", &["sql"], true),
-    stmt_kw("QueryFirstOrDefault", &["sql"], true),
-    stmt_kw("QueryFirstOrDefaultAsync", &["sql"], true),
-    stmt_kw("QuerySingle", &["sql"], true),
-    stmt_kw("QuerySingleAsync", &["sql"], true),
-    stmt_kw("QuerySingleOrDefault", &["sql"], true),
-    stmt_kw("QuerySingleOrDefaultAsync", &["sql"], true),
-    stmt_kw("QueryMultiple", &["sql"], true),
-    stmt_kw("QueryMultipleAsync", &["sql"], true),
-    stmt_kw("QueryUnbufferedAsync", &["sql"], true),
+    stmt_kw("Query", &["sql"], true).with_group(Read),
+    stmt_kw("QueryAsync", &["sql"], true).with_group(Read),
+    stmt_kw("QueryFirst", &["sql"], true).with_group(Read),
+    stmt_kw("QueryFirstAsync", &["sql"], true).with_group(Read),
+    stmt_kw("QueryFirstOrDefault", &["sql"], true).with_group(Read),
+    stmt_kw("QueryFirstOrDefaultAsync", &["sql"], true).with_group(Read),
+    stmt_kw("QuerySingle", &["sql"], true).with_group(Read),
+    stmt_kw("QuerySingleAsync", &["sql"], true).with_group(Read),
+    stmt_kw("QuerySingleOrDefault", &["sql"], true).with_group(Read),
+    stmt_kw("QuerySingleOrDefaultAsync", &["sql"], true).with_group(Read),
+    stmt_kw("QueryMultiple", &["sql"], true).with_group(Read),
+    stmt_kw("QueryMultipleAsync", &["sql"], true).with_group(Read),
+    stmt_kw("QueryUnbufferedAsync", &["sql"], true).with_group(Read),
     stmt_kw("Execute", &["sql"], true),
     stmt_kw("ExecuteAsync", &["sql"], true),
     stmt_kw("ExecuteScalar", &["sql"], true),
     stmt_kw("ExecuteScalarAsync", &["sql"], true),
-    stmt_kw("ExecuteReader", &["sql"], true),
-    stmt_kw("ExecuteReaderAsync", &["sql"], true),
+    stmt_kw("ExecuteReader", &["sql"], true).with_group(Read),
+    stmt_kw("ExecuteReaderAsync", &["sql"], true).with_group(Read),
     construct("CommandDefinition"),
 ];
 
 /// `database/sql` (`*sql.DB`, `*sql.Tx`, `*sql.Conn`); `sqlx` and bun
 /// embed it.
+///
+/// Groups: `Query` (and `…Context`) executes "a query that typically
+/// returns rows" (read: 147 literal sites, with sqlx's and bun's 155, none
+/// outside read). `QueryRow` (and `…Context`) "executes a query that is
+/// expected to return at most one row", and 36 of its 306 literal sites
+/// were `INSERT/UPDATE … RETURNING` (12%, sqlc output among them): none.
+/// `Exec" "executes a query without returning any
+/// rows", DDL included, and `Prepare` any statement (none).
 const GO_DATABASE_SQL: &[SqlCall] = &[
-    stmt("Query", Member, true),
+    stmt("Query", Member, true).with_group(Read),
     stmt("QueryRow", Member, true),
     stmt("Exec", Member, true),
     stmt("Prepare", Member, true),
-    stmt("QueryContext", Member, true),
+    stmt("QueryContext", Member, true).with_group(Read),
     stmt("QueryRowContext", Member, true),
     stmt("ExecContext", Member, true),
     stmt("PrepareContext", Member, true),
@@ -172,21 +219,21 @@ pub(super) const APIS: &[SqlTextApi] = &[
             "new SqlConnection(",
             "new SqlDataAdapter(",
         ],
-        calls: ado_net!["SqlCommand", "SqlDataAdapter"],
+        calls: ado_net!["SqlCommand"; "SqlDataAdapter"],
     },
     SqlTextApi {
         languages: CS,
         library: "Npgsql",
         detect: &["Npgsql"],
         markers: &["NpgsqlCommand", "NpgsqlConnection", "NpgsqlDataSource"],
-        calls: ado_net!["NpgsqlCommand", "NpgsqlBatchCommand", "NpgsqlDataAdapter"],
+        calls: ado_net!["NpgsqlCommand", "NpgsqlBatchCommand"; "NpgsqlDataAdapter"],
     },
     SqlTextApi {
         languages: CS,
         library: "MySqlConnector",
         detect: &["MySqlConnector", "MySql.Data"],
         markers: &["new MySqlCommand(", "new MySqlConnection("],
-        calls: ado_net!["MySqlCommand", "MySqlBatchCommand", "MySqlDataAdapter"],
+        calls: ado_net!["MySqlCommand", "MySqlBatchCommand"; "MySqlDataAdapter"],
     },
     SqlTextApi {
         languages: CS,
@@ -198,14 +245,14 @@ pub(super) const APIS: &[SqlTextApi] = &[
             "new SQLiteCommand(",
             "new SQLiteConnection(",
         ],
-        calls: ado_net!["SqliteCommand", "SQLiteCommand", "SQLiteDataAdapter"],
+        calls: ado_net!["SqliteCommand", "SQLiteCommand"; "SQLiteDataAdapter"],
     },
     SqlTextApi {
         languages: CS,
         library: "Oracle.ManagedDataAccess",
         detect: &["Oracle.ManagedDataAccess", "Oracle.DataAccess"],
         markers: &["new OracleCommand(", "new OracleConnection("],
-        calls: ado_net!["OracleCommand", "OracleDataAdapter"],
+        calls: ado_net!["OracleCommand"; "OracleDataAdapter"],
     },
     SqlTextApi {
         languages: CS,
@@ -216,7 +263,7 @@ pub(super) const APIS: &[SqlTextApi] = &[
             "Octonica.ClickHouseClient",
         ],
         markers: &[],
-        calls: ado_net!["ClickHouseCommand"],
+        calls: ado_net!["ClickHouseCommand";],
     },
     // ---- C#: data access libraries over ADO.NET ----
     SqlTextApi {
@@ -237,22 +284,27 @@ pub(super) const APIS: &[SqlTextApi] = &[
             "ExecuteSqlInterpolated",
             "SqlQueryRaw",
         ],
+        // Groups: `FromSql*` "creates a LINQ query based on a raw SQL
+        // query" over an entity set and `SqlQuery*` one returning a scalar
+        // or unmapped type (read); `ExecuteSql*` "executes the given SQL
+        // against the database and returns the number of rows affected",
+        // DDL and procedures included (none).
         calls: &[
-            stmt("FromSqlRaw", Member, true),
+            stmt("FromSqlRaw", Member, true).with_group(Read),
             stmt("ExecuteSqlRaw", Member, true),
             stmt("ExecuteSqlRawAsync", Member, true),
-            stmt("SqlQueryRaw", Member, true),
+            stmt("SqlQueryRaw", Member, true).with_group(Read),
             stmt("ExecuteSqlCommand", Member, true),
             stmt("ExecuteSqlCommandAsync", Member, true),
-            formattable("FromSqlInterpolated"),
-            formattable("FromSql"),
+            formattable("FromSqlInterpolated").with_group(Read),
+            formattable("FromSql").with_group(Read),
             formattable("ExecuteSqlInterpolated"),
             formattable("ExecuteSqlInterpolatedAsync"),
             formattable("ExecuteSql"),
             formattable("ExecuteSqlAsync"),
-            formattable("SqlQuery"),
+            formattable("SqlQuery").with_group(Read),
             // `Database.SqlQuery<T>(sql)` with text built elsewhere.
-            stmt("SqlQuery", Receiver(&["Database"]), true),
+            stmt("SqlQuery", Receiver(&["Database"]), true).with_group(Read),
         ],
     },
     SqlTextApi {
@@ -260,6 +312,9 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "EntityFramework",
         detect: &["System.Data.Entity"],
         markers: &[],
+        // Groups: none. EF6 `SqlQuery` "creates a raw SQL query that will
+        // return elements" of any query (3 literal sites, too few to
+        // measure), and `ExecuteSqlCommand` runs any command.
         calls: &[
             stmt("SqlQuery", Member, true),
             stmt("ExecuteSqlCommand", Member, true),
@@ -271,10 +326,15 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "NHibernate",
         detect: &["NHibernate"],
         markers: &[],
+        // `CreateSQLQuery` takes any statement (`List` or
+        // `ExecuteUpdate` later): no group.
         calls: &[stmt("CreateSQLQuery", Member, true)],
     },
     // PetaPoco/NPoco take a whole statement, or the clauses after an
     // implied `SELECT` (`db.Query<T>("WHERE id = @0")`).
+    // Groups: none. `Query`, `Fetch`, `Single…`, `First…` and `Page`
+    // "run an SQL query" and return its rows (no literal site in the
+    // corpus), and `Execute` and `ExecuteScalar` run any statement.
     SqlTextApi {
         languages: CS,
         library: "PetaPoco",
@@ -303,12 +363,16 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "SqlKata",
         detect: &["SqlKata"],
         markers: &[],
+        // Groups: `QueryFactory.Select` runs a query and returns its rows
+        // and `SelectRaw` writes a select list (read); `Statement` runs
+        // any statement, and the other raw clauses belong to a select,
+        // update or delete query alike (none).
         calls: &[
-            stmt("Select", Member, false),
+            stmt("Select", Member, false).with_group(Read),
             stmt("Statement", Member, false),
             fragment("WhereRaw", Member),
             fragment("OrWhereRaw", Member),
-            fragment("SelectRaw", Member),
+            fragment("SelectRaw", Member).with_group(Read),
             fragment("FromRaw", Member),
             fragment("OrderByRaw", Member),
             fragment("GroupByRaw", Member),
@@ -316,7 +380,8 @@ pub(super) const APIS: &[SqlTextApi] = &[
             fragment("OrHavingRaw", Member),
         ],
     },
-    // ---- F# ----
+    // ---- F#: `Sql.query`, `Db.newCommand` and the provider's text run
+    // with any execute function later (no groups). ----
     SqlTextApi {
         languages: FS,
         library: "Npgsql.FSharp",
@@ -350,15 +415,14 @@ pub(super) const APIS: &[SqlTextApi] = &[
             "System.Data.OleDb",
         ],
         markers: &[".CommandText", "CreateCommand()"],
-        calls: ado_net![
-            "OdbcCommand",
-            "OleDbCommand",
-            "OdbcDataAdapter",
-            "OleDbDataAdapter"
-        ],
+        calls: ado_net!["OdbcCommand", "OleDbCommand"; "OdbcDataAdapter", "OleDbDataAdapter"],
     },
     // ---- Go ----
     // pgx before database/sql: its `Query(ctx, q)` is read the same way.
+    // Groups: none. pgx `Query` had 1 `INSERT … RETURNING` among 10
+    // literal sites (10%) and `QueryRow` 8 among 24 (33%);
+    // `Exec` "executes sql", any statement, and `Prepare`/`Queue` take any
+    // (none).
     SqlTextApi {
         languages: GO,
         library: "pgx",
@@ -377,32 +441,37 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "sqlx",
         detect: &["github.com/jmoiron/sqlx"],
         markers: &[],
+        // Groups: `database/sql`'s (`Query` read, `QueryRow` none), plus
+        // `Queryx`, `NamedQuery` and `Select` ("using this DB… scans each
+        // row") as `Query` (read), `QueryRowx` and `Get` (one row) as
+        // `QueryRow` (none); `MustExec`/`NamedExec` like `Exec`, the
+        // `Prepare…` forms, `In` and `Rebind` (none).
         calls: &[
-            stmt("Query", Member, true),
+            stmt("Query", Member, true).with_group(Read),
             stmt("QueryRow", Member, true),
             stmt("Exec", Member, true),
             stmt("Prepare", Member, true),
-            stmt("QueryContext", Member, true),
+            stmt("QueryContext", Member, true).with_group(Read),
             stmt("QueryRowContext", Member, true),
             stmt("ExecContext", Member, true),
             stmt("PrepareContext", Member, true),
-            stmt("Queryx", Member, true),
+            stmt("Queryx", Member, true).with_group(Read),
             stmt("QueryRowx", Member, true),
-            stmt("QueryxContext", Member, true),
+            stmt("QueryxContext", Member, true).with_group(Read),
             stmt("QueryRowxContext", Member, true),
             stmt("MustExec", Member, true),
             stmt("MustExecContext", Member, true),
             stmt("NamedExec", Member, true),
             stmt("NamedExecContext", Member, true),
-            stmt("NamedQuery", Member, true),
-            stmt("NamedQueryContext", Member, true),
+            stmt("NamedQuery", Member, true).with_group(Read),
+            stmt("NamedQueryContext", Member, true).with_group(Read),
             stmt("Preparex", Member, true),
             stmt("PreparexContext", Member, true),
             stmt("PrepareNamed", Member, true),
             stmt("PrepareNamedContext", Member, true),
-            stmt_at("Select", Member, 1, true),
+            stmt_at("Select", Member, 1, true).with_group(Read),
             stmt_at("Get", Member, 1, true),
-            stmt_at("SelectContext", Member, 1, true),
+            stmt_at("SelectContext", Member, 1, true).with_group(Read),
             stmt_at("GetContext", Member, 1, true),
             stmt("In", Any, false),
             stmt("Rebind", Member, false),
@@ -413,6 +482,9 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "gorm",
         detect: &["gorm.io/gorm", "github.com/jinzhu/gorm"],
         markers: &[],
+        // No groups: `Raw` is documented with `SELECT … Scan` and also
+        // with `UPDATE … RETURNING`; `Exec` runs any statement; a
+        // condition belongs to a select, update or delete alike.
         calls: &[
             stmt("Raw", Member, true),
             stmt("Exec", Member, true),
@@ -429,12 +501,16 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "bun",
         detect: &["github.com/uptrace/bun"],
         markers: &[],
+        // Groups: the embedded `database/sql` `Query` (read), `QueryRow`
+        // (none);
+        // `NewRaw` scans any statement's result, `Exec` runs any, and a
+        // condition belongs to any query (none).
         calls: &[
             stmt("NewRaw", Member, true),
-            stmt("Query", Member, true),
+            stmt("Query", Member, true).with_group(Read),
             stmt("QueryRow", Member, true),
             stmt("Exec", Member, false),
-            stmt("QueryContext", Member, true),
+            stmt("QueryContext", Member, true).with_group(Read),
             stmt("QueryRowContext", Member, true),
             stmt("ExecContext", Member, true),
             cond("Where"),
@@ -449,12 +525,15 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "xorm",
         detect: &["xorm.io/xorm", "github.com/go-xorm/xorm", "xorm.io/builder"],
         markers: &[],
+        // Groups: `Query`, `QueryString`, `QueryInterface` run a query and
+        // return its rows as maps (read); `SQL` sets the text of any
+        // later operation and `Exec` runs any statement (none).
         calls: &[
             stmt("SQL", Member, true),
             stmt("Exec", Member, true),
-            stmt("Query", Member, true),
-            stmt("QueryString", Member, true),
-            stmt("QueryInterface", Member, true),
+            stmt("Query", Member, true).with_group(Read),
+            stmt("QueryString", Member, true).with_group(Read),
+            stmt("QueryInterface", Member, true).with_group(Read),
             cond("Where"),
             cond("And"),
             cond("Or"),
@@ -465,6 +544,8 @@ pub(super) const APIS: &[SqlTextApi] = &[
     },
     SqlTextApi {
         languages: GO,
+        // beego `Raw`, squirrel and goqu fragments: any statement (no
+        // groups).
         library: "beego-orm",
         detect: &[
             "github.com/beego/beego/v2/client/orm",
@@ -509,26 +590,32 @@ pub(super) const APIS: &[SqlTextApi] = &[
             "DB",
         ],
         markers: &["DB::"],
+        // Groups: `select`, `selectOne`, `scalar` and `cursor` "run a
+        // select statement" and `selectRaw` writes a select list (read);
+        // `insert`, `update` and `delete` "run an insert / update /
+        // delete statement" (write); `statement`, `affectingStatement`,
+        // `unprepared`, `raw` and the other raw clauses take any SQL
+        // (none).
         calls: &[
-            stmt("select", Receiver(&["DB"]), true),
-            stmt("selectOne", Receiver(&["DB"]), true),
-            stmt("scalar", Receiver(&["DB"]), true),
-            stmt("cursor", Receiver(&["DB"]), true),
-            stmt("insert", Receiver(&["DB"]), true),
-            stmt("update", Receiver(&["DB"]), true),
-            stmt("delete", Receiver(&["DB"]), true),
+            stmt("select", Receiver(&["DB"]), true).with_group(Read),
+            stmt("selectOne", Receiver(&["DB"]), true).with_group(Read),
+            stmt("scalar", Receiver(&["DB"]), true).with_group(Read),
+            stmt("cursor", Receiver(&["DB"]), true).with_group(Read),
+            stmt("insert", Receiver(&["DB"]), true).with_group(Write),
+            stmt("update", Receiver(&["DB"]), true).with_group(Write),
+            stmt("delete", Receiver(&["DB"]), true).with_group(Write),
             stmt("statement", Receiver(&["DB"]), true),
             stmt("affectingStatement", Receiver(&["DB"]), true),
             stmt("unprepared", Receiver(&["DB"]), true),
             fragment("raw", Receiver(&["DB"])),
             // `DB::connection('x')->select('…')`.
-            stmt("select", Member, false),
-            stmt("selectOne", Member, false),
+            stmt("select", Member, false).with_group(Read),
+            stmt("selectOne", Member, false).with_group(Read),
             stmt("statement", Member, false),
             stmt("unprepared", Member, false),
             fragment("whereRaw", Any),
             fragment("orWhereRaw", Any),
-            fragment("selectRaw", Any),
+            fragment("selectRaw", Any).with_group(Read),
             fragment("orderByRaw", Any),
             fragment("groupByRaw", Any),
             fragment("havingRaw", Any),
@@ -541,20 +628,28 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "doctrine-dbal",
         detect: &["Doctrine\\DBAL"],
         markers: &[],
+        // Groups: the `fetch*`/`iterate*` helpers "prepare and execute an
+        // SQL query" and return its rows (read: 52 literal sites, none
+        // outside read); `executeQuery` executes "an SQL query" and
+        // returns its `Result`, but ran `CREATE`/`ALTER`/`UPDATE` at 4 of
+        // its 37 literal sites (11%): none;
+        // `executeStatement` (and the older `executeUpdate`) are "for DML,
+        // DDL, DCL … statements that don't yield a row set", and
+        // `prepare`, `query` and `exec` take any statement (none).
         calls: &[
             stmt("executeQuery", Member, true),
             stmt("executeStatement", Member, true),
             stmt("executeUpdate", Member, true),
-            stmt("fetchAllAssociative", Member, true),
-            stmt("fetchAssociative", Member, true),
-            stmt("fetchAllNumeric", Member, true),
-            stmt("fetchNumeric", Member, true),
-            stmt("fetchOne", Member, true),
-            stmt("fetchFirstColumn", Member, true),
-            stmt("fetchAllKeyValue", Member, true),
-            stmt("fetchAllAssociativeIndexed", Member, true),
-            stmt("iterateAssociative", Member, true),
-            stmt("iterateNumeric", Member, true),
+            stmt("fetchAllAssociative", Member, true).with_group(Read),
+            stmt("fetchAssociative", Member, true).with_group(Read),
+            stmt("fetchAllNumeric", Member, true).with_group(Read),
+            stmt("fetchNumeric", Member, true).with_group(Read),
+            stmt("fetchOne", Member, true).with_group(Read),
+            stmt("fetchFirstColumn", Member, true).with_group(Read),
+            stmt("fetchAllKeyValue", Member, true).with_group(Read),
+            stmt("fetchAllAssociativeIndexed", Member, true).with_group(Read),
+            stmt("iterateAssociative", Member, true).with_group(Read),
+            stmt("iterateNumeric", Member, true).with_group(Read),
             stmt("prepare", Member, true),
             stmt("query", Member, true),
             stmt("exec", Member, true),
@@ -562,6 +657,9 @@ pub(super) const APIS: &[SqlTextApi] = &[
     },
     SqlTextApi {
         languages: PHP,
+        // Doctrine ORM `createNativeQuery`, Doctrine Migrations `addSql`,
+        // Yii `createCommand`, Drupal `query`, CodeIgniter `query`, PDO,
+        // mysqli and pgsql: any statement (no groups).
         library: "doctrine-orm",
         detect: &["Doctrine\\ORM"],
         markers: &[],
@@ -579,12 +677,15 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "wpdb",
         detect: &[],
         markers: &["$wpdb"],
+        // Groups: `get_results`, `get_row`, `get_var` and `get_col`
+        // retrieve rows, a row, a value or a column (read); `query` runs
+        // "any query" (none).
         calls: &[
             stmt("query", Receiver(&["$wpdb", "wpdb"]), true),
-            stmt("get_results", Receiver(&["$wpdb", "wpdb"]), true),
-            stmt("get_var", Receiver(&["$wpdb", "wpdb"]), true),
-            stmt("get_row", Receiver(&["$wpdb", "wpdb"]), true),
-            stmt("get_col", Receiver(&["$wpdb", "wpdb"]), true),
+            stmt("get_results", Receiver(&["$wpdb", "wpdb"]), true).with_group(Read),
+            stmt("get_var", Receiver(&["$wpdb", "wpdb"]), true).with_group(Read),
+            stmt("get_row", Receiver(&["$wpdb", "wpdb"]), true).with_group(Read),
+            stmt("get_col", Receiver(&["$wpdb", "wpdb"]), true).with_group(Read),
         ],
     },
     SqlTextApi {
@@ -630,6 +731,9 @@ pub(super) const APIS: &[SqlTextApi] = &[
         library: "SQLite3",
         detect: &["SQLite3"],
         markers: &["new SQLite3(", "new \\SQLite3(", "SQLite3 $"],
+        // Groups: none. `querySingle` "executes a query and returns a
+        // single result" of any statement, with no literal site; `query`, `exec` ("a result-less query") and
+        // `prepare` take any statement (none).
         calls: &[
             stmt("query", Member, true),
             stmt("exec", Member, true),
@@ -681,3 +785,24 @@ pub const STORED_PROCEDURE_MARKER: &str = "CommandType.StoredProcedure";
 /// (ent's generated queries import it beside their own builder).
 pub const SQL_IMPORTS_NOT_THE_LIBRARY: &[(&str, &str)] =
     &[("database/sql", "database/sql/driver")];
+
+/// Modules under a SQL library that hold only its error types
+/// (`asyncpg.exceptions`, `psycopg.errors`, `psycopg2.errorcodes`,
+/// `sqlalchemy.exc`): importing one brings no client API, so it does not
+/// gate the library's rows. Compared with each path segment below the
+/// row's `detect` prefix, ignoring case.
+pub const SQL_ERROR_MODULES: &[&str] = &[
+    "exceptions",
+    "exception",
+    "errors",
+    "error",
+    "errorcodes",
+    "exc",
+];
+
+/// Suffixes of error type names (`UndefinedColumnError`, `SQLException`,
+/// `DataTruncation` is not one): an import taking only such names out of
+/// a library (`from asyncpg import UndefinedColumnError`,
+/// `import java.sql.SQLException;`, `use sqlx::Error;`,
+/// `import { DatabaseError } from 'pg'`) brings no client API.
+pub const SQL_ERROR_NAME_SUFFIXES: &[&str] = &["Error", "Exception", "Warning"];

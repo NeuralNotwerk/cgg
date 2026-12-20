@@ -102,7 +102,12 @@ pub(super) fn call<'t>(
         "haskell" => haskell_call(node, src),
         "ocaml" => ocaml_call(node, src),
         "clojure" => clojure_call(node, src).filter(|c| {
-            c.receiver.is_empty() || clojure_ns_admits(src, &c.receiver, apis)
+            !clojure_in_comment(node, src)
+                && if c.receiver.is_empty() {
+                    clojure_bare_admits(src, &c.callee, apis)
+                } else {
+                    clojure_ns_admits(src, &c.receiver, apis)
+                }
         }),
         "r" => r_call(node, src),
         "julia" => julia_call(node, src),
@@ -360,6 +365,139 @@ fn clojure_ns_admits(src: &[u8], ns: &str, apis: &[&'static SqlTextApi]) -> bool
             false
         })
     })
+}
+
+/// Whether `node` sits in a `(comment …)` form or a `#_` discarded form,
+/// which Clojure never evaluates.
+fn clojure_in_comment(node: Node, src: &[u8]) -> bool {
+    let mut n = node.parent();
+    while let Some(p) = n {
+        if p.kind() == "dis_expr" {
+            return true;
+        }
+        if p.kind() == "list_lit"
+            && let Some(head) = clojure_forms(p).first()
+            && head.kind() == "sym_lit"
+            && head
+                .child_by_field_name("name")
+                .is_some_and(|h| text(h, src) == "comment")
+            && head
+                .child_by_field_name("namespace")
+                .is_none_or(|ns| text(ns, src) == "clojure.core")
+        {
+            return true;
+        }
+        n = p.parent();
+    }
+    false
+}
+
+/// Whether a bare call of `name` reaches a gated library: the file
+/// `:refer`s the name from it (`[next.jdbc :refer [execute!]]`, or an
+/// `:only` list of a `:use`), or refers all of it (`:refer :all`, a
+/// `:use` with no `:only`). A function of the file's own, or of another
+/// namespace, named like a library function is not that library's call.
+fn clojure_bare_admits(src: &[u8], name: &str, apis: &[&'static SqlTextApi]) -> bool {
+    let file = String::from_utf8_lossy(src);
+    let bytes = file.as_bytes();
+    apis.iter().flat_map(|a| a.detect.iter()).any(|d| {
+        file.match_indices(*d).any(|(at, _)| {
+            let before = bytes[..at].last().copied().unwrap_or(b' ');
+            if before.is_ascii_alphanumeric() || matches!(before, b'-' | b'.' | b'/') {
+                return false;
+            }
+            // A sub-namespace (`next.jdbc.sql`) counts; a longer name does not.
+            let mut end = at + d.len();
+            if bytes
+                .get(end)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'-')
+            {
+                return false;
+            }
+            while bytes.get(end).is_some_and(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_')
+            }) {
+                end += 1;
+            }
+            // The rest of the libspec: up to the bracket closing it.
+            let mut depth = 0i32;
+            let mut stop = end;
+            while stop < bytes.len() && stop - end < 400 {
+                match bytes[stop] {
+                    b'[' | b'(' | b'{' => depth += 1,
+                    b']' | b')' | b'}' => {
+                        depth -= 1;
+                        if depth < 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                stop += 1;
+            }
+            let spec = &file[end..stop];
+            let words: Vec<&str> = spec
+                .split(|c: char| {
+                    c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | ',')
+                })
+                .filter(|w| !w.is_empty())
+                .collect();
+            let listed = |key: &str| {
+                spec.find(key).is_some_and(|k| {
+                    let rest = &spec[k + key.len()..];
+                    let rest = rest.trim_start();
+                    if let Some(r) = rest.strip_prefix(":all") {
+                        return !r.starts_with(|c: char| c.is_alphanumeric() || c == '-');
+                    }
+                    rest.strip_prefix('[').is_some_and(|r| {
+                        r[..r.find(']').unwrap_or(r.len())]
+                            .split_whitespace()
+                            .any(|w| w == name)
+                    })
+                })
+            };
+            if words.contains(&":refer") {
+                return listed(":refer");
+            }
+            if clojure_in_use_form(bytes, at) {
+                return if words.contains(&":only") {
+                    listed(":only")
+                } else {
+                    true
+                };
+            }
+            false
+        })
+    })
+}
+
+/// Whether the text at `at` sits in a `(:use …)` or `(use …)` form.
+fn clojure_in_use_form(bytes: &[u8], at: usize) -> bool {
+    let mut depth = 0i32;
+    let mut i = at;
+    while i > 0 && at - i < 2000 {
+        i -= 1;
+        match bytes[i] {
+            b']' | b')' | b'}' => depth += 1,
+            // An enclosing vector or map (a libspec): keep looking out.
+            b'[' | b'{' => depth = (depth - 1).max(0),
+            b'(' => {
+                if depth == 0 {
+                    let head: Vec<u8> = bytes[i + 1..]
+                        .iter()
+                        .copied()
+                        .take_while(|c| {
+                            !c.is_ascii_whitespace() && !matches!(c, b'[' | b'(' | b'\'')
+                        })
+                        .collect();
+                    return head == b":use" || head == b"use";
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn r_call<'t>(node: Node<'t>, src: &[u8]) -> Option<LangCall<'t>> {
@@ -1045,6 +1183,7 @@ fn with_holes(
         text: out,
         holes: has,
         param,
+        call_result: false,
     }
 }
 

@@ -9,6 +9,9 @@ mod flow;
 mod javascript;
 mod python;
 mod receivers;
+mod sql;
+
+pub use sql::TaintSqlSink;
 
 pub(crate) use engine::STEP_KINDS;
 
@@ -309,6 +312,10 @@ pub struct TaintFinding {
     /// Judged over the whole flow, steps a long trace leaves out included.
     /// A finding of the certain pass ([`TaintCertainPass`]) always is.
     pub certain_path: bool,
+    /// For a `sql` sink: the SQL call reached, its library and statement
+    /// groups. Absent for every other sink.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sql: Option<TaintSqlSink>,
     pub trace: Vec<TaintStep>,
 }
 
@@ -445,6 +452,24 @@ pub fn render_text(report: &TaintReport, out: &mut dyn Write) -> io::Result<()> 
             finding.sink,
             finding.callable
         )?;
+        if let Some(sql) = &finding.sql {
+            writeln!(
+                out,
+                "  SQL call: {} {}, {}{}",
+                sql.library,
+                sql.callee,
+                if sql.groups.is_empty() {
+                    "no statement group".to_string()
+                } else {
+                    sql.groups.join(", ")
+                },
+                if sql.groups_inferred {
+                    " (inferred from the function's name)"
+                } else {
+                    ""
+                }
+            )?;
+        }
         for step in &finding.trace {
             writeln!(
                 out,
@@ -576,10 +601,27 @@ struct Selector {
     /// `?#N=REGEX` / `?NAME=REGEX`: the call matches only when that
     /// argument is a string literal the regex matches.
     args: Option<ArgFilter>,
+    /// `sql` / `sql:<group>,…` (sinks only): the SQL text argument of
+    /// every call cgg labels as sending SQL, of the groups selected
+    /// (`sql::SqlFilter`). It matches no call name.
+    sql: Option<sql::SqlFilter>,
 }
 
 impl Selector {
     fn parse(raw: &str, source: bool) -> Result<Self> {
+        if !source && let Some(filter) = sql::SqlFilter::parse(raw)? {
+            return Ok(Self {
+                raw: raw.to_string(),
+                pattern: NamePattern::Exact("".into()),
+                port: Port::Any,
+                global: false,
+                literal: false,
+                public: false,
+                receiver: None,
+                args: None,
+                sql: Some(filter),
+            });
+        }
         if let Some(name) = raw.strip_prefix("receiver:") {
             if !source {
                 bail!(
@@ -650,6 +692,7 @@ impl Selector {
             public,
             receiver: None,
             args,
+            sql: None,
         })
     }
 
@@ -664,6 +707,7 @@ impl Selector {
             public: false,
             receiver: Some(std::rc::Rc::new(spec)),
             args: None,
+            sql: None,
         }
     }
 
@@ -684,6 +728,7 @@ impl Selector {
         !self.global
             && !self.literal
             && self.receiver.is_none()
+            && self.sql.is_none()
             && names.into_iter().any(|name| self.pattern.is_match(name))
     }
 
@@ -691,6 +736,7 @@ impl Selector {
         !self.global
             && !self.literal
             && self.receiver.is_none()
+            && self.sql.is_none()
             && self.pattern.is_match(name)
     }
 
@@ -926,6 +972,9 @@ struct ParsedFile {
     path: String,
     source: Vec<u8>,
     tree: Tree,
+    /// The calls cgg labels as sending SQL, by the call's byte span; read
+    /// only when a `sql` sink is selected (empty otherwise).
+    sql_sites: HashMap<(usize, usize), std::rc::Rc<sql::SqlSite>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1040,6 +1089,7 @@ pub(crate) fn analyze(
     let mut rules =
         engine::RuleSet::load(source_specs, sink_specs, sanitizer_specs, rules)?;
 
+    let want_sql = rules.has_sql_sinks();
     let registry = PluginRegistry::with_v1_plugins();
     let pool = ParserPool::new(&registry);
     let mut files = HashMap::new();
@@ -1098,6 +1148,18 @@ pub(crate) fn analyze(
             }
         }
         defs_by_file.insert(file.id, defs);
+        let sql_sites = if want_sql {
+            sql::file_sites(
+                &registry,
+                language,
+                file.id,
+                &file.path,
+                &parsed.tree,
+                &source,
+            )
+        } else {
+            HashMap::new()
+        };
         files.insert(
             file.id,
             ParsedFile {
@@ -1105,6 +1167,7 @@ pub(crate) fn analyze(
                 path: file.path.display().to_string(),
                 source,
                 tree: parsed.tree,
+                sql_sites,
             },
         );
     }

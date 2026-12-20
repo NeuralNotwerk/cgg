@@ -596,6 +596,7 @@ fn define(cx: &Cx, name: &str, site: usize, depth: u8) -> Option<Built> {
             text: c_literals(raw),
             holes: false,
             param: false,
+            call_result: false,
         })
     } else if !raw.is_empty()
         && raw.chars().all(|c| c.is_alphanumeric() || c == '_')
@@ -728,6 +729,7 @@ fn call_text(cx: &Cx, n: Node, site: usize, depth: u8) -> Option<Built> {
                 holes: b.holes || !rest.is_empty(),
                 param: b.param || rest.iter().any(|(_, v)| cx.names_param(*v, site)),
                 text: b.text,
+                call_result: false,
             });
         }
         // `sqlite3_snprintf(n, buf, fmt, …)` writes its format third.

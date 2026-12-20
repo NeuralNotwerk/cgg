@@ -541,6 +541,47 @@ Left for later releases:
 - **OCaml `open M.N` then `AES.ECB.encrypt`** is attributed to a library
   named `AES` (pre-existing).
 
+### Follow-ups from 0.20.1 (SQL statement groups, rollup; 2026-12-20)
+
+- **JSON metrics after `--filter`/`-n`.** `-t json` after a query keeps
+  the whole run's `metrics` (callables, edges, histogram), while the
+  document holds only the neighbourhood. Re-read them off the filtered
+  graph as `edge_metrics` does for a rolled-up one, keeping the run's in
+  a `before_query`-style field.
+- **Recover driver calls behind an error-only import.** The 0.20.1 import
+  gate (`sql_text::brings_client`) drops a library when a file imports
+  only its errors module or error types; over the 218 SQL corpus repos
+  that lost 5 real driver calls reached through an ORM or wrapper (a
+  DB-API `cursor` parameter, `getConnection()->prepare('SELECT …')`,
+  `createStatement().executeUpdate("DROP …")`). A typed-receiver reading
+  (`FileFacts::receiver_bindings`, or the declared type of the receiver)
+  could admit them without re-admitting SQLAlchemy sessions.
+- **API-group corpus rule: absolute cap or share only.** A row keeps its
+  API group only when at most 5% and at most 2 of its literal-text sites
+  name a statement outside it. The 2-site cap removed JDBC `executeQuery`
+  (5 of 572, 0.9%: DDL and `INSERT` through it) and Spring `update` (4 of
+  98, 4.1%: `CREATE`); a share-only rule would keep both. Kept the cap for
+  0.20.1 (fewer false labels); revisit with a per-row reading of the
+  outliers.
+- **Statement objects outside Python and JS/TS.** `Cx::library_statement`
+  reads only the call shapes of those languages. jOOQ `Query`, Ecto
+  queries and similar objects handed to a text API in other languages
+  would still read as computed text; none was seen in the corpus sites
+  read.
+- **C# raw interpolated strings as SQL text.** A raw interpolated string
+  handed to `Database.SqlQuery<T>(…)` is read as computed text, so its
+  group comes from the API name (`:api`) instead of the text; the group
+  is right either way.
+- **Spring Data JPA `@Modifying`.** A native `@Query` has no API group
+  because the annotation reader does not read `@Modifying`, which marks a
+  write.
+- **cgg-taint-trace SQL sinks inside driver callbacks.** mysql
+  `connection.query(…)` inside a `pool.getConnection(cb)` callback is not
+  traced (a closure limitation of the tracer, the same with a regex sink).
+- **Rolled-up JSON lists no unresolved records.** A rolled-up document
+  carries `metrics.unresolved_calls` but not the records, which name
+  callables the groups replaced; decide whether to map them onto groups.
+
 ### Requests from a library caller (2026-12-18, against 0.19.2; minor release)
 
 - **`--externals`: a chain through a member of another type keeps the

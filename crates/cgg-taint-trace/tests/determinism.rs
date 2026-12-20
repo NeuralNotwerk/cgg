@@ -95,3 +95,49 @@ fn the_report_does_not_depend_on_the_graph_worker_count() {
         assert_eq!(report_json(dir.path(), graph_at(dir.path(), jobs)), first);
     }
 }
+
+/// `sql` sinks read each file's SQL calls into a map keyed by the call's
+/// span; the report must not depend on that map's order or on the worker
+/// count the graph was built with.
+#[test]
+fn sql_sink_reports_are_byte_identical() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("db.py"),
+        "import sqlite3\nfrom flask import request\n\n\
+         def a(cur):\n    q = request.args.get('q')\n    \
+         cur.execute('SELECT * FROM t WHERE x = ' + q)\n    \
+         cur.execute('DELETE FROM t WHERE x = ' + q)\n    \
+         cur.executemany(q, [])\n    cur.execute('SELECT 1 WHERE x = ?', (q,))\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("db.js"),
+        "const { Pool } = require('pg');\nconst pool = new Pool();\n\
+         function handler(req) {\n  pool.query('UPDATE t SET a = ' + req.query.a);\n  \
+         pool.query({ text: `DROP TABLE ${req.query.t}` });\n}\nmodule.exports = { handler };\n",
+    )
+    .unwrap();
+    let run = |graph: cgg::Graph| {
+        let outcome = cgg_taint_trace::trace(&TraceOptions {
+            root: dir.path().to_path_buf(),
+            graph: GraphSource::Graph(Box::new(graph)),
+            sources: vec![r"request\.args\.get$".into(), "public:handler$@*".into()],
+            sinks: vec!["sql".into(), "sql:write,schema".into()],
+            ..TraceOptions::new(GraphSource::Text(String::new()))
+        })
+        .expect("trace");
+        serde_json::to_string_pretty(&outcome.report).unwrap()
+    };
+    let first = run(graph_at(dir.path(), 1));
+    let report: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert!(
+        report["findings"].as_array().map_or(0, Vec::len) >= 6,
+        "{first}"
+    );
+    for jobs in [1, 2, 4, 8] {
+        for _ in 0..4 {
+            assert_eq!(run(graph_at(dir.path(), jobs)), first);
+        }
+    }
+}

@@ -86,6 +86,146 @@ pub struct SqlCall {
     /// (`run`, `all`, `get`) and for APIs that also take query-builder
     /// objects (SQLAlchemy `execute(select(…))`).
     pub computed: bool,
+    /// The statement group the function's own name fixes, where the
+    /// library's documentation does (Spring `queryForList` reads,
+    /// `executemany` writes) and the corpus agrees: "returns rows" is not
+    /// "read", since such a function also runs `INSERT … RETURNING`. A row
+    /// keeps a group only when at most 5% and at most 2 of its
+    /// literal-text sites over the corpus repos that use a SQL library name
+    /// a statement outside it, or, with fewer than 5 such sites, when the
+    /// documentation names the statement kind, not merely the result
+    /// (0.20.1; shares in each table's comments). Used only when the text names no statement (it is built
+    /// at run time, or a fragment), and then marked inferred; when the
+    /// text names one, the text wins and a disagreement is recorded.
+    /// `None` for a function that runs any statement (`execute`).
+    pub group: Option<SqlGroup>,
+}
+
+impl SqlCall {
+    /// The same call with the group its name fixes ([`SqlCall::group`]).
+    pub const fn with_group(self, group: SqlGroup) -> SqlCall {
+        SqlCall {
+            group: Some(group),
+            ..self
+        }
+    }
+}
+
+/// What a SQL statement does, coarsely: the statement group a labelled
+/// call is put in (`sql-read`, `sql-write`, … on the calling function;
+/// `groups` on an `--externals` `sql` site).
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SqlGroup {
+    /// Reads rows or metadata (`SELECT`, `SHOW`).
+    Read,
+    /// Changes rows (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`).
+    Write,
+    /// Changes the schema or privileges (`CREATE`, `ALTER`, `DROP`,
+    /// `GRANT`).
+    Schema,
+    /// Calls a stored procedure (`CALL p`, `EXEC p`, `callproc("p")`).
+    Proc,
+    /// Transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`).
+    Transaction,
+}
+
+impl SqlGroup {
+    /// Every group, in canonical order.
+    pub const ALL: [SqlGroup; 5] = [
+        SqlGroup::Read,
+        SqlGroup::Write,
+        SqlGroup::Schema,
+        SqlGroup::Proc,
+        SqlGroup::Transaction,
+    ];
+
+    /// The stable slug used in labels, view-ref details, JSON and on the
+    /// command line.
+    pub fn slug(self) -> &'static str {
+        match self {
+            SqlGroup::Read => "read",
+            SqlGroup::Write => "write",
+            SqlGroup::Schema => "schema",
+            SqlGroup::Proc => "proc",
+            SqlGroup::Transaction => "transaction",
+        }
+    }
+
+    /// Parse a slug.
+    pub fn from_slug(s: &str) -> Option<SqlGroup> {
+        SqlGroup::ALL.into_iter().find(|g| g.slug() == s)
+    }
+}
+
+impl std::fmt::Display for SqlGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.slug())
+    }
+}
+
+/// Statement verbs whose group the verb alone fixes. Verbs that need the
+/// words after them are in [`SQL_CONTEXT_VERBS`]; every other verb
+/// (`PRAGMA`, `SET`, `EXPLAIN`, `VACUUM`, `USE`, `DO`, `DECLARE`, `LOCK`,
+/// …) has no group: what it does is configuration, maintenance or
+/// depends on the dialect.
+///
+/// `TRUNCATE` is a write: it removes every row and leaves the table's
+/// definition as it was (some dialects file it under DDL).
+pub const SQL_VERB_GROUPS: &[(&str, SqlGroup)] = &[
+    ("SELECT", SqlGroup::Read),
+    ("VALUES", SqlGroup::Read),
+    ("TABLE", SqlGroup::Read),
+    ("SHOW", SqlGroup::Read),
+    ("DESCRIBE", SqlGroup::Read),
+    ("INSERT", SqlGroup::Write),
+    ("UPDATE", SqlGroup::Write),
+    ("DELETE", SqlGroup::Write),
+    ("MERGE", SqlGroup::Write),
+    ("REPLACE", SqlGroup::Write),
+    ("UPSERT", SqlGroup::Write),
+    ("TRUNCATE", SqlGroup::Write),
+    ("CREATE", SqlGroup::Schema),
+    ("ALTER", SqlGroup::Schema),
+    ("DROP", SqlGroup::Schema),
+    ("COMMENT", SqlGroup::Schema),
+    ("GRANT", SqlGroup::Schema),
+    ("REVOKE", SqlGroup::Schema),
+    ("CALL", SqlGroup::Proc),
+    ("COMMIT", SqlGroup::Transaction),
+    ("ROLLBACK", SqlGroup::Transaction),
+    ("SAVEPOINT", SqlGroup::Transaction),
+    ("RELEASE", SqlGroup::Transaction),
+];
+
+/// Verbs whose group the words after them decide, read by
+/// `cgg_lang::plugins::sql::read_text`: `WITH` (its main statement, plus
+/// `write` for a data-modifying CTE), `COPY` (`FROM` writes, `TO` reads,
+/// `COPY INTO` none), `BEGIN` (a transaction, or a block: none), `START
+/// TRANSACTION`, `SET TRANSACTION`, `LOAD DATA` (write), `EXEC p` and
+/// `EXECUTE p` (proc; `EXEC (@sql)`, `EXECUTE IMMEDIATE` and `EXECUTE
+/// plan(…)` none).
+pub const SQL_CONTEXT_VERBS: &[&str] = &[
+    "WITH", "COPY", "BEGIN", "START", "SET", "LOAD", "EXEC", "EXECUTE",
+];
+
+/// The group a statement verb (uppercase) fixes by itself.
+pub fn sql_verb_group(verb: &str) -> Option<SqlGroup> {
+    SQL_VERB_GROUPS
+        .iter()
+        .find(|(v, _)| *v == verb)
+        .map(|(_, g)| *g)
 }
 
 /// One library: the import evidence and its calls.
@@ -115,6 +255,7 @@ const fn stmt(callee: &'static str, shape: SqlShape, computed: bool) -> SqlCall 
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -132,6 +273,7 @@ const fn stmt_kw(
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -150,6 +292,7 @@ const fn stmt_obj(
             fields,
         },
         computed,
+        group: None,
     }
 }
 
@@ -159,6 +302,7 @@ const fn proc_name(callee: &'static str, keywords: &'static [&'static str]) -> S
         shape: SqlShape::Member,
         text: SqlText::Procedure { index: 0, keywords },
         computed: true,
+        group: None,
     }
 }
 
@@ -171,6 +315,7 @@ const fn fragment(callee: &'static str, shape: SqlShape) -> SqlCall {
             keywords: &[],
         },
         computed: false,
+        group: None,
     }
 }
 
@@ -180,16 +325,21 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
         shape: SqlShape::Tag,
         text: SqlText::Template { fragment },
         computed: false,
+        group: None,
     }
 }
 
+use SqlGroup::{Read, Write};
 use SqlShape::{Any, Member};
 
 mod dotnet_go_php;
 mod jvm;
 mod native;
 mod scripting;
-pub use dotnet_go_php::{SQL_IMPORTS_NOT_THE_LIBRARY, STORED_PROCEDURE_MARKER};
+pub use dotnet_go_php::{
+    SQL_ERROR_MODULES, SQL_ERROR_NAME_SUFFIXES, SQL_IMPORTS_NOT_THE_LIBRARY,
+    STORED_PROCEDURE_MARKER,
+};
 
 /// Every table of rows: the core's, then one per later wave.
 const TABLES: &[&[SqlTextApi]] = &[
@@ -203,21 +353,25 @@ const TABLES: &[&[SqlTextApi]] = &[
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
 
-/// Python DB-API 2.0 cursors and connections (PEP 249).
+/// Python DB-API 2.0 cursors and connections (PEP 249). `executemany`
+/// (write): 67 literal sites over the corpus, every one a data change
+/// (one statement per parameter row; DDL takes no parameters).
 const DB_API: &[SqlCall] = &[
     stmt("execute", Member, true),
-    stmt("executemany", Member, true),
+    stmt("executemany", Member, true).with_group(Write),
     proc_name("callproc", &["procname"]),
 ];
 
-/// asyncpg, aiosqlite, aiomysql, aiopg connections and pools.
+/// asyncpg, aiosqlite, aiomysql, aiopg connections and pools. asyncpg
+/// `fetch`/`fetchrow`/`fetchval` (read): 17 literal sites, none outside
+/// read.
 const PY_ASYNC: &[SqlCall] = &[
     stmt("execute", Member, true),
-    stmt("executemany", Member, true),
+    stmt("executemany", Member, true).with_group(Write),
     stmt("executescript", Member, true),
-    stmt("fetch", Member, true),
-    stmt("fetchrow", Member, true),
-    stmt("fetchval", Member, true),
+    stmt("fetch", Member, true).with_group(Read),
+    stmt("fetchrow", Member, true).with_group(Read),
+    stmt("fetchval", Member, true).with_group(Read),
     stmt("prepare", Member, true),
     stmt("cursor", Member, false),
     proc_name("callproc", &["procname"]),
@@ -225,6 +379,9 @@ const PY_ASYNC: &[SqlCall] = &[
 
 /// sqlite3, node-sqlite3 and the `sqlite` wrapper: `run`/`all`/`get`/
 /// `each` take non-SQL arguments elsewhere, so they need literal text.
+/// No groups: `get`/`all`/`each` "run the SQL query … and call the
+/// callback" with its rows, any statement, `run` retrieves no result data,
+/// and `exec` "runs all SQL queries in the supplied string".
 const JS_SQLITE: &[SqlCall] = &[
     stmt("exec", Member, true),
     stmt("prepare", Member, true),
@@ -241,7 +398,7 @@ const KNEX_FRAGMENTS: &[SqlCall] = &[
     fragment("andWhereRaw", Member),
     fragment("havingRaw", Member),
     fragment("orHavingRaw", Member),
-    fragment("selectRaw", Member),
+    fragment("selectRaw", Member).with_group(Read),
     fragment("orderByRaw", Member),
     fragment("groupByRaw", Member),
     fragment("joinRaw", Member),
@@ -260,7 +417,7 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt("execute", Member, true),
-            stmt("executemany", Member, true),
+            stmt("executemany", Member, true).with_group(Write),
             stmt("executescript", Member, true),
         ],
     },
@@ -271,7 +428,7 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt("execute", Member, true),
-            stmt("executemany", Member, true),
+            stmt("executemany", Member, true).with_group(Write),
             proc_name("callproc", &["procname"]),
             stmt("execute_values", Any, true),
             stmt("execute_batch", Any, true),
@@ -285,7 +442,7 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt("execute", Member, true),
-            stmt("executemany", Member, true),
+            stmt("executemany", Member, true).with_group(Write),
             stmt("SQL", Any, false),
         ],
     },
@@ -317,7 +474,7 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt("execute", Member, true),
-            stmt("executemany", Member, true),
+            stmt("executemany", Member, true).with_group(Write),
             proc_name("callproc", &["name"]),
             proc_name("callfunc", &["name"]),
         ],
@@ -336,7 +493,7 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt("execute", Member, true),
-            stmt("executemany", Member, true),
+            stmt("executemany", Member, true).with_group(Write),
             stmt("sql", Member, true),
             stmt("query", Member, true),
         ],
@@ -389,9 +546,9 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt("execute", Member, true),
-            stmt("executemany", Member, true),
+            stmt("executemany", Member, true).with_group(Write),
             proc_name("callproc", &["procname"]),
-            stmt("raw", SqlShape::Receiver(&["objects"]), true),
+            stmt("raw", SqlShape::Receiver(&["objects"]), true).with_group(Read),
             stmt("RawSQL", Any, false),
         ],
     },
@@ -410,6 +567,7 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
                     fields: &[],
                 },
                 computed: true,
+                group: Some(Read),
             },
             SqlCall {
                 callee: "read_sql_query",
@@ -420,6 +578,7 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
                     fields: &[],
                 },
                 computed: true,
+                group: Some(Read),
             },
         ],
     },
@@ -454,6 +613,9 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             stmt_kw("execute", &["query"], true),
+            // No groups: `fetch_*`/`iterate` return the rows and
+            // `execute_many` runs one statement per value set, of any
+            // kind, and no literal site in the corpus says otherwise.
             stmt_kw("execute_many", &["query"], true),
             stmt_kw("fetch_all", &["query"], true),
             stmt_kw("fetch_one", &["query"], true),
@@ -574,12 +736,17 @@ pub const SQL_TEXT_APIS: &[SqlTextApi] = &[
             "$queryRawUnsafe",
             "$executeRawUnsafe",
         ],
+        // `$queryRaw*` "returns actual database records (for example,
+        // SELECT)" (read: 23 literal sites, one a `WITH … SELECT` that
+        // also writes); `$executeRaw*` "returns the number of affected
+        // rows (UPDATE, DELETE)", yet 1 of its 12 literal sites was a
+        // SELECT (8%): none.
         calls: &[
-            tag("$queryRaw", false),
+            tag("$queryRaw", false).with_group(Read),
             tag("$executeRaw", false),
-            stmt("$queryRaw", Member, false),
+            stmt("$queryRaw", Member, false).with_group(Read),
             stmt("$executeRaw", Member, false),
-            stmt("$queryRawUnsafe", Member, true),
+            stmt("$queryRawUnsafe", Member, true).with_group(Read),
             stmt("$executeRawUnsafe", Member, true),
         ],
     },

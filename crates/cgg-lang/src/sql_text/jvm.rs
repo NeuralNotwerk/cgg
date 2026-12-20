@@ -76,6 +76,7 @@ fn string_literal(cx: &Cx, n: Node, site: usize) -> Built {
         text: strip_quotes(&out),
         holes,
         param,
+        call_result: false,
     }
 }
 
@@ -93,6 +94,7 @@ fn constant() -> Built {
         text: HOLE.to_string(),
         holes: false,
         param: false,
+        call_result: false,
     }
 }
 
@@ -425,17 +427,16 @@ pub(super) fn annotation_site(
             .iter()
             .filter(|c| c.shape == SqlShape::Annotation && c.callee == name)
         {
-            if let Some(r) = read_annotation(cx, node, api.library, call) {
-                return Some(Site {
-                    byte: node.start_byte(),
-                    line: node.start_position().row as u32 + 1,
-                    library: api.library,
-                    callee: call.callee.to_string(),
-                    verbs: r.verbs,
-                    calls: r.calls,
-                    dynamic: false,
-                    param: false,
-                });
+            if let Some(mut r) = read_annotation(cx, node, api.library, call) {
+                r.dynamic = false;
+                r.param = false;
+                return Some(Site::new(
+                    node,
+                    api.library,
+                    call.callee.to_string(),
+                    r,
+                    call.group,
+                ));
             }
         }
     }
@@ -476,7 +477,7 @@ fn read_annotation(
                     return None;
                 }
                 let r = crate::plugins::sql::read_text(&sql);
-                Some(Reading::statement(r.verbs, r.calls, false, false))
+                Some(Reading::text(r, false, false))
             } else if !b.holes && !b.text.is_empty() {
                 // A constant named, not written (`@Select(Sql.FIND)`).
                 Some(Reading::statement(vec![], vec![], false, false))

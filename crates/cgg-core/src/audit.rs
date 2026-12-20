@@ -566,6 +566,10 @@ pub enum AuditEvent {
         /// The budget could not be met even at the coarsest granularity,
         /// so the artifact is over it.
         over_budget: bool,
+        /// At `package` level, the files no package manifest covers,
+        /// grouped by their top-level directory instead (`dir:1`).
+        #[serde(default, skip_serializing_if = "is_zero_u64")]
+        package_fallback_files: u64,
     },
     /// A graph was loaded from a previous run's JSON instead of analyzed.
     ///
@@ -617,6 +621,11 @@ pub struct RunMetrics {
     pub cycles: Vec<Vec<CallableId>>,
     pub longest_path_len: u32,
     pub confidence_histogram: ConfidenceHistogram,
+    /// On a rolled-up graph only: the metrics of the analysis it folds.
+    /// The graph counts above (`callables`, `edges`, the histogram and
+    /// their per-language split) are then the rolled-up graph's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_rollup: Option<Box<RunMetrics>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -808,6 +817,10 @@ impl<W: io::Write + Send> AuditWriter for JsonAuditWriter<W> {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 #[cfg(test)]

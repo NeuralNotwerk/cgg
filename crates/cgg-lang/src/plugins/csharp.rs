@@ -117,8 +117,12 @@ impl LanguagePlugin for CSharpPlugin {
         // A tree the grammar could not parse because `#if`/`#else` split a
         // statement or a declaration is re-read from a copy with the
         // directives blanked out (byte offsets and lines unchanged).
-        let reparsed =
-            reparse_without_conditionals(tree, rewritten.as_deref().unwrap_or(source));
+        let reparsed = super::conditionals::reparse_without_conditionals(
+            tree,
+            rewritten.as_deref().unwrap_or(source),
+            &tree_sitter_c_sharp::LANGUAGE.into(),
+            super::conditionals::CSHARP,
+        );
         let (tree, source) = match &reparsed {
             Some((t, s)) => (t, s.as_slice()),
             None => (tree, source),
@@ -1513,87 +1517,6 @@ fn rewrite_extension_blocks(source: &[u8], blocks: &[ExtensionBlock]) -> Vec<u8>
         }
     }
     out
-}
-
-/// Re-parse a C# file whose tree has errors after blanking its
-/// conditional-compilation directives — first keeping every branch, then,
-/// if that still does not parse, keeping only the first branch of each
-/// `#if` group. Returns `None` when the original tree is error-free, has
-/// no `#if`, or neither copy parses cleanly (the original stands).
-fn reparse_without_conditionals(tree: &Tree, source: &[u8]) -> Option<(Tree, Vec<u8>)> {
-    if !tree.root_node().has_error() {
-        return None;
-    }
-    let parse = |src: &[u8]| {
-        let mut p = tree_sitter::Parser::new();
-        p.set_language(&tree_sitter_c_sharp::LANGUAGE.into()).ok()?;
-        p.parse(src, None).filter(|t| !t.root_node().has_error())
-    };
-    for first_branch_only in [false, true] {
-        let masked = mask_conditionals(source, first_branch_only)?;
-        if let Some(t) = parse(&masked) {
-            return Some((t, masked));
-        }
-    }
-    None
-}
-
-/// The directive word of a preprocessor line (`#if`, `# endif`), if any.
-fn directive(line: &[u8]) -> Option<&[u8]> {
-    let t = line.trim_ascii_start();
-    let rest = t.strip_prefix(b"#")?.trim_ascii_start();
-    let end = rest
-        .iter()
-        .position(|b| !b.is_ascii_alphabetic())
-        .unwrap_or(rest.len());
-    Some(&rest[..end])
-}
-
-/// A copy of `source` with every `#if`/`#elif`/`#else`/`#endif` line
-/// replaced by spaces; with `first_branch_only`, the lines of every
-/// `#elif`/`#else` branch too. Newlines are kept, so every byte offset
-/// and line number is the original's. `None` when there is no `#if`.
-fn mask_conditionals(source: &[u8], first_branch_only: bool) -> Option<Vec<u8>> {
-    let mut out = source.to_vec();
-    // Per open `#if` group: whether it has reached an `#elif`/`#else`.
-    let mut groups: Vec<bool> = Vec::new();
-    let mut saw_if = false;
-    let mut start = 0usize;
-    while start < source.len() {
-        let end = source[start..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(source.len(), |i| start + i);
-        let line = &source[start..end];
-        let skipping = first_branch_only && groups.iter().any(|&in_else| in_else);
-        let blank = match directive(line) {
-            Some(b"if") => {
-                saw_if = true;
-                groups.push(false);
-                true
-            }
-            Some(b"elif") | Some(b"else") => {
-                if let Some(g) = groups.last_mut() {
-                    *g = true;
-                }
-                true
-            }
-            Some(b"endif") => {
-                groups.pop();
-                true
-            }
-            _ => skipping,
-        };
-        if blank {
-            for b in &mut out[start..end] {
-                if *b != b'\r' {
-                    *b = b' ';
-                }
-            }
-        }
-        start = end + 1;
-    }
-    saw_if.then_some(out)
 }
 
 fn has_modifier(node: Node, kw: &str) -> bool {

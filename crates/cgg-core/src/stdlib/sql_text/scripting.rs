@@ -11,8 +11,54 @@
 //! the command: `cgg_lang` hands the row the argument holding the SQL
 //! (`-c`, `-e`, a here-document), or labels a script file run by the
 //! client (`-f`, `< f.sql`) with the verb `SCRIPT`.
+//!
+//! Statement groups by API name (`SqlCall::group`, 0.20.1), only where the
+//! library's documentation fixes what the function runs and the corpus
+//! agrees. "Returns rows" is not "read": a function that returns rows also
+//! runs `INSERT … RETURNING`. A row keeps a group when at most 5% and at
+//! most 2 of its literal-text sites over the 218 corpus repos that use a
+//! SQL library name a statement outside it, or, with fewer than 5 such
+//! sites, when its documentation names the statement kind (a SELECT, an
+//! insert/update/delete), not merely the result; a statement run once per
+//! parameter row is not documented as a write either. A function that runs
+//! any statement, or one "not expected to return results" (DDL included),
+//! has none. The text, when it names a statement, wins. Measured literal
+//! sites (outside the group) in parentheses.
+//!
+//! - Elixir (Ecto `query`, Postgrex, MyXQL, Exqlite), Erlang epgsql,
+//!   mysql and esqlite, OCaml sqlite3 and postgresql, R RODBC, sqldf
+//!   (updates through a statement list are documented) and glue, Julia
+//!   `execute` and `executemany`, Lua luasql, resty.mysql, pgmoon and
+//!   lapis `query`, Perl `do` and Mojo `query`, PowerShell
+//!   (`Invoke-Sqlcmd`, dbatools, PSSQLite, ADO.NET) and the Bash clients
+//!   run any statement: none.
+//! - Erlang odbc `select_count` (12, 0; a SELECT) read.
+//! - Haskell: none. `*-simple` `query` (10, 1 `WITH … INSERT`) and its
+//!   `query_`/`fold*`/`forEach*` forms are documented for "a SELECT or
+//!   other SQL query that is expected to return results", `executeMany`
+//!   and `returning` for "INSERT, UPDATE, or other" statements;
+//!   persistent `rawSql`/`rawQuery` and IHP `sqlQuery*` run a raw
+//!   statement and return its rows; hasql statements are literal and
+//!   often `INSERT … RETURNING`.
+//! - OCaml Caqti `->!` (50, 0), `->?` (16, 0), `->*` (16, 0) and the same
+//!   multiplicities `find`/`find_opt`/`collect` read; `->.`/`exec` (no
+//!   rows) and `@:-` (multiplicity from the type) none.
+//! - Clojure: `next.jdbc.sql/query` (28, 0) and clojure.java.jdbc `query`
+//!   (75, 2 `DELETE`) with `db-query-with-resultset` read; next.jdbc
+//!   `execute-batch!` (any statement per parameter group), `execute!`,
+//!   `plan`, `db-do-*` none.
+//! - R DBI: `dbGetQuery`, `dbSendQuery` (documented for SELECT queries
+//!   only: `dbSendStatement` for the rest) and `dbGetQueryArrow` read;
+//!   `dbExecute`/`dbSendStatement` none.
+//! - Lua lapis `db.select` (prefixes SELECT) read; lsqlite3 `nrows`/
+//!   `rows`/`urows` (iterators over the rows of any statement) none.
+//! - Perl DBI `selectall_*`/`selectrow_*`/`selectcol_*` ("combines
+//!   prepare, execute and fetch… into a single call") none.
+//! - Zig zig-sqlite `one*` (one row of any statement), `exec*`/`prepare*`
+//!   none.
 
-use super::{SqlCall, SqlShape, SqlText, SqlTextApi};
+use super::{SqlCall, SqlGroup, SqlShape, SqlText, SqlTextApi};
+use SqlGroup::Read;
 use SqlShape::{Any, Member, Receiver};
 
 /// A statement at positional argument `index`.
@@ -26,6 +72,7 @@ const fn at(callee: &'static str, shape: SqlShape, index: u8, computed: bool) ->
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -46,6 +93,7 @@ const fn kw(
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -58,6 +106,7 @@ const fn frag(callee: &'static str, shape: SqlShape, index: u8) -> SqlCall {
             keywords: &[],
         },
         computed: false,
+        group: None,
     }
 }
 
@@ -67,6 +116,7 @@ const fn quoter(callee: &'static str) -> SqlCall {
         shape: SqlShape::Tag,
         text: SqlText::Template { fragment: false },
         computed: false,
+        group: None,
     }
 }
 
@@ -231,7 +281,7 @@ pub(super) const SCRIPTING_APIS: &[SqlTextApi] = &[
         calls: &[
             at("sql_query", Receiver(&["odbc"]), 1, true),
             at("param_query", Receiver(&["odbc"]), 1, true),
-            at("select_count", Receiver(&["odbc"]), 1, true),
+            at("select_count", Receiver(&["odbc"]), 1, true).with_group(Read),
         ],
     },
     // esqlite3 took the statement first before 0.5 and second since:
@@ -333,15 +383,15 @@ pub(super) const SCRIPTING_APIS: &[SqlTextApi] = &[
         markers: &[],
         calls: &[
             at("->.", Any, 0, true),
-            at("->!", Any, 0, true),
-            at("->?", Any, 0, true),
-            at("->*", Any, 0, true),
+            at("->!", Any, 0, true).with_group(Read),
+            at("->?", Any, 0, true).with_group(Read),
+            at("->*", Any, 0, true).with_group(Read),
             at("@:-", Any, 0, true),
             at("@@:-", Any, 0, true),
             at("exec", Receiver(&["Caqti_request"]), 2, true),
-            at("find", Receiver(&["Caqti_request"]), 2, true),
-            at("find_opt", Receiver(&["Caqti_request"]), 2, true),
-            at("collect", Receiver(&["Caqti_request"]), 2, true),
+            at("find", Receiver(&["Caqti_request"]), 2, true).with_group(Read),
+            at("find_opt", Receiver(&["Caqti_request"]), 2, true).with_group(Read),
+            at("collect", Receiver(&["Caqti_request"]), 2, true).with_group(Read),
         ],
     },
     // ppx_rapper: `[%rapper get_one {sql| … |sql}]`.
@@ -390,7 +440,7 @@ pub(super) const SCRIPTING_APIS: &[SqlTextApi] = &[
             at("execute-batch!", Any, 1, true),
             at("plan", Any, 1, true),
             at("prepare", Any, 1, true),
-            at("query", Any, 1, true),
+            at("query", Any, 1, true).with_group(Read),
         ],
     },
     SqlTextApi {
@@ -399,12 +449,12 @@ pub(super) const SCRIPTING_APIS: &[SqlTextApi] = &[
         detect: &["clojure.java.jdbc"],
         markers: &[],
         calls: &[
-            at("query", Any, 1, true),
+            at("query", Any, 1, true).with_group(Read),
             at("execute!", Any, 1, true),
             at("db-do-commands", Any, 1, true),
             at("db-do-prepared", Any, 1, true),
             at("db-do-prepared-return-keys", Any, 1, true),
-            at("db-query-with-resultset", Any, 1, true),
+            at("db-query-with-resultset", Any, 1, true).with_group(Read),
         ],
     },
     SqlTextApi {
@@ -434,11 +484,11 @@ pub(super) const SCRIPTING_APIS: &[SqlTextApi] = &[
         ],
         markers: &["DBI::"],
         calls: &[
-            kw("dbGetQuery", Any, 1, &["statement"], true),
+            kw("dbGetQuery", Any, 1, &["statement"], true).with_group(Read),
             kw("dbExecute", Any, 1, &["statement"], true),
-            kw("dbSendQuery", Any, 1, &["statement"], true),
+            kw("dbSendQuery", Any, 1, &["statement"], true).with_group(Read),
             kw("dbSendStatement", Any, 1, &["statement"], true),
-            kw("dbGetQueryArrow", Any, 1, &["statement"], true),
+            kw("dbGetQueryArrow", Any, 1, &["statement"], true).with_group(Read),
         ],
     },
     SqlTextApi {
@@ -535,7 +585,10 @@ pub(super) const SCRIPTING_APIS: &[SqlTextApi] = &[
         library: "lapis.db",
         detect: &["lapis.db"],
         markers: &[],
-        calls: &[at("query", Member, 0, true), frag("select", Member, 0)],
+        calls: &[
+            at("query", Member, 0, true),
+            frag("select", Member, 0).with_group(Read),
+        ],
     },
     // ---- Perl ----
     SqlTextApi {

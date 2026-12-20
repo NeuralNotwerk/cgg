@@ -8,6 +8,302 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.20.1] - 2026-12-20
+
+Every call cgg labels as sending SQL now says what kind of statement it
+sends: the calling function carries `sql-read`, `sql-write`, `sql-schema`,
+`sql-proc` or `sql-transaction` in the default graph, read off the SQL
+text, or `sql-<group>:api` from the database function's name when the text
+is built at run time. `--externals` reports and filters SQL calls by those
+groups, and cgg-taint-trace gains SQL sinks that select by them. **`--sink
+sql` in cgg-taint-trace changes meaning** (see Compatibility). `--rollup`
+estimates tokens close to a real tokenizer, so a JSON document no longer
+folds several levels further than the same graph's mermaid. Repeated
+mermaid labels name their file, JSON metrics agree with the document's own
+edges, and Swift and F# members inside `#if` keep their owner.
+
+### Added
+
+- **SQL statement groups (default graph).** Each labelled SQL call is put
+  in one or more statement groups, read off its text by the SQL reader
+  (`cgg_core::stdlib::SqlGroup`, verb table `SQL_VERB_GROUPS`):
+
+  | Group | Verbs |
+  | --- | --- |
+  | `read` | `SELECT`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE`; `COPY … TO` |
+  | `write` | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE`, `UPSERT`, `TRUNCATE`; `COPY … FROM`, `LOAD DATA` |
+  | `schema` | `CREATE`, `ALTER`, `DROP`, `COMMENT`, `GRANT`, `REVOKE` |
+  | `proc` | `CALL`; `EXEC p`, `EXECUTE p` |
+  | `transaction` | `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`; `BEGIN [TRANSACTION]`, `START TRANSACTION`, `SET TRANSACTION` |
+
+  A `WITH` statement takes its main statement's group, plus `write` for a
+  data-modifying CTE (`WITH d AS (DELETE …) SELECT …`). Text holding
+  several statements gets every group it holds. A verb whose meaning is
+  not fixed gets no group rather than a guess: `PRAGMA`, `SET`, `EXPLAIN`,
+  `VACUUM`, `USE`, `DO`, `DECLARE`, `LOCK`, `COPY INTO`, a `BEGIN … END`
+  block, `EXEC (…)`. The innermost function holding the call carries
+  `sql-read`, `sql-write`, `sql-schema`, `sql-proc` or `sql-transaction`
+  beside its `sql-call:<library>`. Attributes only: no SQL change adds or
+  drops an edge.
+- **Groups from the API's name (`sql-<group>:api`).** When the text is
+  built at run time and has no statement to read, the database function
+  supplies the group where its own documentation fixes the statement
+  kind (`SqlCall::group`, set with `.with_group`), and the label is marked
+  inferred: `sql-read:api`, `sql-write:api`, `sql-proc:api` (dropped when
+  the same function also carries the plain label). Kept: Python
+  `executemany` (write), asyncpg `fetch*` and pandas `read_sql*` (read),
+  Prisma `$queryRaw*`, Spring `JdbcTemplate.query*`, JDBC `prepareCall`
+  (proc), Android `rawQuery`, MyBatis `@Select`/`@Insert`/`@Update`/
+  `@Delete`, ADO.NET `ExecuteReader`, Dapper `Query*`, EF Core
+  `FromSql*`/`SqlQuery*`, Go `database/sql` `Query`, xorm `Query*`,
+  Laravel `DB::select`/`selectOne`, Doctrine `fetch*`, ActiveRecord
+  `find_by_sql`/`select_*`, Caqti `->*`, R DBI `dbGetQuery`, Perl DBI
+  `select*` and others listed per row in the `cgg_core::stdlib::sql_text`
+  tables. An API name keeps its group only where the corpus agrees: over
+  the 218 corpus repos that use a SQL library, at most 5% and at most 2 of
+  its literal-text sites name a statement outside the group (fewer than 5
+  sites: only when its documentation names the statement kind, not merely
+  that it returns rows). "Returns rows" is not "read": Go `QueryRow` ran
+  `INSERT/UPDATE … RETURNING` at 36 of 306 sites, JDBI `createQuery` at 9
+  of 50, sqlx `query_as` at 8 of 56, and Doctrine `executeQuery` ran DDL
+  at 4 of 37, so those, JDBC `executeQuery` (5 of 572) and Spring `update`
+  (4 of 98, `CREATE`) have no API group; 121 of the 298 API groups first
+  written were removed this way. A function that runs any statement, or
+  one documented for statements that return no rows, DDL included (JDBC
+  `executeUpdate`, ADO.NET `ExecuteNonQuery`/`ExecuteScalar`, Dapper
+  `Execute`, EF Core `ExecuteSql*`, Go `Exec`, PDO `query`/`exec`,
+  `Invoke-Sqlcmd`, the shell clients), has none. When the text names a
+  grouped statement and the API name's group is not among its groups, the
+  text wins.
+- **`--externals`: statement groups and a group filter.** A `sql` site
+  carries `groups`, `groups_inferred` (the groups came from the API name)
+  and `conflicting_api_group` (the API name's group the text overrode;
+  only when the text yields a group), each omitted when empty. The text
+  report adds a `groups` line per SQL library
+  (`groups   read ×12 · write ×3 (1 inferred) · none ×2`).
+  `--externals=sql:write,sql:schema` shows only the `sql` sites of those
+  groups, inferred groups included, and counts the rest as withheld; `sql`
+  alone shows every group and the ungrouped sites. The same spelling works
+  in the Python (`externals="sql:write"`) and Node
+  (`externals: ["sql:write"]`) modules and the C ABI's `"externals"`
+  option. Leaves stay `<sql>::<library>::<VERB>`.
+- **cgg-taint-trace: SQL sinks.** `--sink sql` sinks the SQL text argument
+  of every call cgg labels `sql-call:<library>` in Python, JavaScript and
+  TypeScript, read from cgg's own table of SQL APIs and per-file import
+  gate rather than a hand-written regex. Only the argument the API takes
+  its statement from is a sink (`execute(sql, params)` checks `sql`,
+  `pool.query({ text, values })` checks `text`); bound parameters never
+  are, and a tagged template whose holes the library binds
+  (`` prisma.$queryRaw`…` ``, `` sql`…` ``) has no sink, while
+  `$queryRawUnsafe(text)` does. `--sink sql:write,schema` keeps the calls
+  of those statement groups (inferred groups count), `sql:none` the calls
+  with no group. The same selectors work in a rules file
+  (`"sinks": ["sql:write"]`), in cgg-py (`sinks=`) and in cgg-node
+  (`sinks`). A finding at such a sink carries
+  `sql: {library, callee, groups, groups_inferred}` (`TaintSqlSink`), and
+  the text report adds a `SQL call:` line.
+- **JSON `notices`.** A `-t json` document carries a top-level `notices`
+  array holding what mermaid writes as `%%` comments: the ROLLED UP
+  notice, the SYNTHESIZED/BEST EFFORT entry-node caveat and the
+  unreferenced caveat (`cgg_format::notices`, one list for both formats).
+  Absent when there is nothing to say.
+
+### Changed
+
+- **`--rollup` token estimate.** The estimate
+  (`max(words × 2.5, bytes ÷ 1.8)`) read JSON at 1.55–1.96× its real
+  `o200k_base` size and mermaid at 1.00–2.05×, so under one budget a JSON
+  document folded several levels further than mermaid. The budget still
+  measures each format's own rendered size; the estimate (`tokens.rs`)
+  now splits the text the way `o200k_base`'s pre-tokenizer does and
+  charges each piece from a table fitted offline over 516 cgg outputs,
+  plus 6%. Estimate ÷ real tokens, documents of 200 tokens or more (min /
+  median / max): JSON 1.06 / 1.09 / 1.15 (was 1.55 / 1.63 / 1.96),
+  mermaid 0.97 / 1.08 / 1.20 (was 1.00 / 1.30 / 2.05), dot 1.00 / 1.11 /
+  1.19 (was 1.08 / 1.30 / 1.72). On a TypeScript tree a downstream
+  consumer reported, `--rollup 100k -t json` now lands on `file` (66k
+  real tokens) instead of `package` (12 nodes, 7k). No `--rollup 100k`
+  output over the benchmark rows and four reviewed trees exceeds 100k
+  real tokens.
+- **Repeated mermaid labels say which node they are.** A qualified name
+  several nodes share (every Go `main`, a method name in sibling
+  packages, overloads) is followed by ` @ ` and the shortest path tail no
+  other node of that name ends with, plus `:line` within one file and
+  `#k` when even the line is shared: `main @ gen/main.go`. Unique names
+  are unchanged (`cgg_format::labels`). cgg-taint-trace reads the location
+  back when it maps a diagram onto a reanalysis. Over the benchmark rows
+  and four reviewed trees, repeated labels went to none (Go: 7,986 of
+  71,359; erlang-otp: 14,493 of 17,271). Un-rolled mermaid grows 0–10% in
+  `o200k_base` tokens (TypeScript +10%, Go +3.9%, Swift +2%, Python
+  +0.5%).
+- **`--rollup-by package`.** 33 manifest names count (was 14), adding
+  `Package.swift`, `deno.json[c]`, `setup.cfg`, `build.sbt`, `*.gemspec`,
+  `rebar.config`, `*.fsproj`/`*.vbproj`, `*.cabal`, `dune-project`,
+  `Project.toml`, `*.nimble`, `*.rockspec`, `project.clj`, `deps.edn`,
+  `build.zig.zon`, `Makefile.PL` and an R `DESCRIPTION`
+  (`package_manifest.rs`, `PACKAGE_MANIFESTS`). The root package is named
+  after the name its manifest declares (Swift package, npm name, Go module
+  path), else `.`, never the checkout directory's name. Files no manifest
+  covers are still grouped by top-level directory, and the run says so (a
+  stderr note, and `package_fallback_files` on the audit's `rolled_up`
+  event).
+- **A lone framework entry folds like the others.** A framework with one
+  entry node passed through a rollup unfolded and read as
+  `⟨framework entry callback⟩`; every entry group is now a group, keeping
+  its route as its name, and a test harness is tagged by the cases it
+  runs (`⟨test harness, 2334 cases — INFERRED⟩`).
+- **The mermaid header no longer points at stderr.** It said "see the
+  coverage table", which is printed to stderr and never travels with the
+  file; it now says that a framework cgg has no rules for gets no entry
+  node. `%%` comments are written unescaped (`<framework-entry>`); labels
+  stay escaped.
+
+### Fixed
+
+- **Clojure: a bare call is a SQL library's only when the file refers
+  it.** 0.20.0 labelled a file's own `query`/`execute!` functions and
+  function-valued parameters as next.jdbc or clojure.java.jdbc calls. A
+  bare call now counts only when the file `:refer`s the name from the
+  library (`:refer [f]`, `:refer :all`, `:use`), and calls inside
+  `(comment …)` and `#_` forms are not labelled. Corpus: 6 functions lose
+  a wrong `sql-call:` and 29 wrong `--externals` sites are gone; every one
+  was read at the source.
+- **The SQL import gate admits only client imports.** A file importing
+  only a driver's error module or error types (`asyncpg.exceptions`,
+  `psycopg.errors`, `from pymysql.err import OperationalError`,
+  `java.sql.SQLException`; `stdlib::SQL_ERROR_MODULES`,
+  `SQL_ERROR_NAME_SUFFIXES`) no longer labels its calls as that driver's,
+  in every language. Of the 67 corpus functions that lost a label, 62 were
+  SQLAlchemy sessions or in-tree wrappers mislabelled as asyncpg, psycopg,
+  pymysql or sqlite3; 5 lose a real driver call reached through an ORM or
+  wrapper in a file that imports only the driver's errors.
+- **Statement objects are not SQL text.** A variable holding a statement
+  object a SQL library built (`stmt = select(T).where(…)`,
+  `q = text("…")`, `q = q.returning(…)`) is not a `dynamic-sql` site, in
+  the default labels and cgg-taint-trace's `sql` sinks alike (Python,
+  JS/TS).
+- **Line breaks in PHP heredocs and escaped text.** A heredoc's lines, and
+  `\n`/`\r` escapes in any host language (PowerShell `` `n ``), are read
+  as line breaks, so a `--` comment no longer hides the statement after
+  it. Before, 19 languages missed `sql-read` on an escaped
+  `-- comment\n SELECT …`, and a PHP heredoc
+  `WITH RECURSIVE … SELECT` with `{$x}` holes got no group.
+- **No conflict for ungrouped statements.** Text naming only `PRAGMA`,
+  `SET`, `EXPLAIN` or other ungrouped statements records no conflicting
+  API group and never falls back to the API's group (86 `--externals`
+  sites in 22 corpus repos).
+- **node-sqlite3 loaded as `require('sqlite3').verbose()`** is gated, so
+  `db.get`/`all`/`each`/`run` with literal SQL are labelled.
+- **Swift and F# members inside `#if` keep their owner.** Both grammars
+  lose the enclosing type at a conditional-compilation directive, so
+  `init`s and methods under `#if` came out as top-level `init`. Both
+  plugins now re-parse a file that fails with its directive lines blanked
+  (offsets unchanged; first branch only if that still fails), as the C#
+  plugin already did (`plugins/conditionals.rs`, shared by the three).
+  Swift owners are restored on every Swift corpus repo checked
+  (swift-alamofire +675 edges, kaset +947); F# (fsharp-paket) +8
+  callables and +103 edges, module paths restored.
+- **JSON `metrics` agree with the document's own edges.** The confidence
+  histogram, `edges` and per-language `edges` were summed as each
+  resolver returned, so they counted reference edges the
+  `--reference-edges` gate later dropped and never counted framework-entry
+  and dispatch edges (a TypeScript tree reported 3,503 `high` beside
+  2,528 in the graph, and no `low` beside 1,050). They are now read off
+  the final graph after edge dedup (`edge_metrics`), and per-language
+  `edges` is counted under the caller's language, so the buckets sum to
+  the total.
+- **A rolled-up JSON document describes itself.** Its `metrics` counts the
+  rolled-up graph; `metrics.before_rollup` keeps the analysis's counts
+  (unresolved, external and stdlib counts and timings describe the
+  analysis in both).
+- **`unresolved_calls` counts the records listed.** A call recorded by two
+  passes (the generic `no-candidate-in-file` and a specific reason) was
+  listed once in `-t json` but counted twice (TypeScript: 1,575 listed,
+  1,902 counted). Run counters, per-language counts and per-file audit
+  records now keep one record per call, the specific reason preferred, and
+  FFI-pass records reach the per-file audit records.
+
+### Compatibility
+
+- **cgg-taint-trace `--sink sql` changes meaning.** Through 0.20.0
+  `--sink sql` was the regex `sql` over call names (any callee containing
+  "sql"); it now selects the labelled SQL calls' text arguments. Write
+  `--sink '(?:sql)'` for the old meaning. The same applies to `sql` and
+  `sql:…` in rules files and in cgg-py/cgg-node `sinks`. Reports that
+  request no `sql` sink are byte-identical to 0.20.0's.
+- **The default graph gains attributes**: `sql-<group>` and
+  `sql-<group>:api` on functions labelled `sql-call:`. It loses wrong
+  `sql-call:`/`dynamic-sql` labels (Clojure bare calls, error-only
+  imports, statement objects). Swift and F# graphs change where members
+  under `#if` regain their owner (new callables and edges).
+- **Mermaid output changes** where labels repeat (an `@ path` suffix) and in
+  the header's third and fourth lines; `--rollup` may settle on a
+  different level than 0.20.0 for the same budget, since the estimate
+  changed.
+- **`-t json`**: `metrics` is read off the final graph (different numbers
+  from 0.20.0 for the same tree), `unresolved_calls` counts change where
+  records were double-counted, a rolled-up document gains
+  `metrics.before_rollup`, and a document with a caveat gains `notices`
+  (one with framework-entry nodes, on by default, always has one).
+- **`cgg.externals.v1`** gains `groups`, `groups_inferred` and
+  `conflicting_api_group` on `sql` objects, and the `sql:<group>` kind
+  tokens; reports without them are unchanged.
+
+### Performance
+
+On the changed paths, before release (development measurements). Each
+branch was paired against the build without it, `--jobs 1`, median of 3
+runs, over the corpus repos that use the libraries it touches:
+
+| Change | Repos | Before | After | Change |
+| --- | ---: | ---: | ---: | --- |
+| Statement groups (core) | 218 SQL | 1,608.8 s | 1,586.8 s | −1.4% (noise), median 0% |
+| API groups: JVM, .NET, Go, PHP | 98 | 880.8 s | 880.1 s | −0.07%, median −0.01% |
+| API groups: native, scripting | 77 | 768.9 s | 769.7 s | +0.1%, median 0% |
+| Group precision follow-ups | 218 SQL | 1,577.9 s | 1,579.1 s | +0.08%, median 0% |
+
+No repo exceeded the max(10%, 1 s) runway in any of them (largest core
+change erlang-otp +2.06 s, +4.6%). cgg-taint-trace without a `sql` sink
+is unchanged; with `--sink sql`, over 82 Python/JS/TS repos, 1,131.8 s →
+1,197.4 s (+5.8%, median per repo +0.06 s), the reparse and extraction
+of files that name a SQL library. The rollup and format changes were not
+timed separately; un-rolled mermaid output grows 0–10% in tokens.
+
+Release comparison against v0.20.0: filled in at release.
+
+### Corpus
+
+On the changed paths, before release (`scripts/graph-ab.py` per branch
+over the repos above):
+
+- SQL: edges identical in all 218 SQL repos at every step. Measured over
+  those repos with the final group table (before the import-gate and
+  statement-object fixes below), 11,634 of the 14,163 functions labelled
+  `sql-call:` carry a statement group: `sql-read` 5,835, `sql-write`
+  4,162, `sql-schema` 3,197, `sql-transaction` 500, `sql-proc` 172, and
+  inferred `sql-read:api` 255, `sql-write:api` 3, `sql-proc:api` 1.
+  Requiring corpus agreement for API groups removed `sql-read:api` 117
+  and `sql-write:api` 23 labels in 20 repos; the line-break fix added
+  `sql-read` 3 and `sql-write` 1, all correct. The import-gate,
+  statement-object and node-sqlite3 fixes then changed 70 functions'
+  labels (62 of 67 removals read correct, 5 lost real calls as above).
+- Precision, read at the source line: 30-site samples per text group
+  (read, write, schema, transaction) and every `proc` site, 134 of 134;
+  inferred labels of the native and scripting waves 27 of 29 (the other
+  2 were the Clojure mislabels fixed above).
+- cgg-taint-trace `--sink sql` over 82 Python/JS/TS repos with
+  parameter-name sources: 3,479 findings at SQL sinks; 83 of the 87
+  distinct sink calls judged in the first measurement were the statement
+  text, and the follow-ups removed the 4 wrong ones (SQLAlchemy
+  statements labelled asyncpg/psycopg) and one real test sink, and added
+  one CodeQL `$ Alert` line. Every call flagged in CodeQL's JavaScript
+  CWE-089 query tests is one of their `$ Alert` lines.
+- Rollup and formats: over the benchmark rows and four reviewed trees, no
+  repeated mermaid label remains and no `--rollup 100k` output exceeds
+  100k real tokens.
+
+Release comparison against v0.20.0: filled in at release.
+
 ## [0.20.0] - 2026-12-20
 
 Every call that sends SQL to a database is now labelled in the default

@@ -1,13 +1,20 @@
 //! Mermaid (flowchart) formatter.
 //!
-//! Task 5 ships the minimum viable writer so the end-to-end pipeline
-//! has a visible output. Task 9 upgrades this with subgraphs per
-//! language, edge styles for `via` / `confidence`, and escape rules
-//! for mermaid-reserved characters.
+//! One flat `flowchart LR`: a node per callable (or rolled-up group),
+//! labelled with its qualified name and a `⟨…⟩` tag for synthesized,
+//! grouped or unreferenced nodes; a name that repeats in the document is
+//! followed by ` @ ` and the path tail that tells it apart
+//! ([`crate::labels`]). One arrow per caller, callee and `via` kind, its
+//! label carrying the call count (`Nx`), the `via` tag, the `?` mark of
+//! an arrow with no `high` call, and under `--locations` the call sites.
+//! The caveats the document needs ride at its head as `%%` comments
+//! ([`crate::notices`]). Labels are escaped for mermaid
+//! ([`mermaid_escape`]); comments are not rendered and are written raw.
 
 use std::io;
 
 use cgg_core::Graph;
+use cgg_core::frameworks::TrustKind;
 use cgg_core::graph::{Confidence, Via};
 use cgg_core::ids::CallableId;
 
@@ -88,73 +95,14 @@ impl GraphFormatter for MermaidFormatter {
     }
 
     fn render(&self, graph: &Graph, out: &mut dyn io::Write) -> io::Result<()> {
-        let any_entry = graph
-            .callables
-            .values()
-            .any(|n| n.framework_entry.is_some());
-        if any_entry {
-            // An entry node asserts a caller that appears nowhere in the
-            // source, so the header has to survive copy-paste of the
-            // block — a diagram has no fields to inspect.
-            writeln!(
-                out,
-                "%% cgg: &lt;framework-entry&gt; nodes are SYNTHESIZED. No call to them exists"
-            )?;
-            writeln!(
-                out,
-                "%% in your source; they represent control entering from a framework."
-            )?;
-            writeln!(
-                out,
-                "%% BEST EFFORT — see the coverage table for what cgg did and did not recognise."
-            )?;
-        }
-        // A rolled-up graph is a well-formed graph of something that is
-        // not what was analyzed, and nothing in its shape says so — the
-        // group keys read as perfectly ordinary module paths. The banner
-        // rides in a comment for the same reason the entry-node one does:
-        // this block gets pasted into places its stderr does not follow.
-        if let Some(meta) = graph.callables.values().find_map(|n| n.rollup.as_ref()) {
-            // Counts describe the whole diagram, not only the folded
-            // part: some nodes pass through ungrouped (framework entries
-            // are never folded), and a banner that counted only groups
-            // would disagree with the run summary on stderr for reasons
-            // no reader of the diagram could reconstruct.
-            let nodes = graph.callables.len();
-            let members: usize = graph
-                .callables
-                .values()
-                .map(|n| n.rollup.as_ref().map_or(1, |r| r.members as usize))
-                .sum();
-            writeln!(
-                out,
-                "%% cgg: ROLLED UP to `{}` — {nodes} node(s) standing for {members} \
-                 callable(s).",
-                meta.level
-            )?;
-            writeln!(
-                out,
-                "%% Each arrow means at least one call between the two groups; `Nx` is how"
-            )?;
-            writeln!(
-                out,
-                "%% many call sites it stands for. This is not the full call graph."
-            )?;
+        // The caveats ride in comments, because this block gets pasted
+        // into places its stderr does not follow (`notices`).
+        for notice in crate::notices::notices(graph, false) {
+            for line in notice {
+                writeln!(out, "%% {line}")?;
+            }
         }
         let any_unreferenced = graph.callables.values().any(|n| n.unreferenced.is_some());
-        if any_unreferenced {
-            // A mark in a diagram gets pasted into places its evidence
-            // does not follow, so the caveat rides along in a comment
-            // that survives copy-paste of the block.
-            writeln!(
-                out,
-                "%% cgg: nodes tagged `unreferenced` are BEST-EFFORT findings —"
-            )?;
-            writeln!(
-                out,
-                "%% cgg could not find a caller, which is not proof none exists."
-            )?;
-        }
         writeln!(out, "flowchart LR")?;
 
         // Nodes. Mermaid ids need to be word-safe, so the id is never
@@ -162,8 +110,32 @@ impl GraphFormatter for MermaidFormatter {
         // `C<base36 hash>` under `--node-ids hash`. Either way the
         // qualified name is the display label.
         let namer = NodeNamer::new(graph, self.node_ids, "C", "N");
+        // A rolled-up test harness is one node standing for every case it
+        // runs, so its tag counts the cases (its folded entry edges), not
+        // its one member. Only read when the graph is rolled up.
+        let mut harness_cases: std::collections::HashMap<CallableId, u32> =
+            std::collections::HashMap::new();
+        if graph
+            .callables
+            .values()
+            .any(|n| n.rollup.is_some() && n.framework_entry == Some(TrustKind::Test))
+        {
+            for e in &graph.edges {
+                if matches!(e.via, Via::FrameworkEntry(_)) {
+                    *harness_cases.entry(e.src).or_default() += e.weight;
+                }
+            }
+        }
+        let locations = crate::labels::disambiguating_locations(graph);
         for (id, node) in &graph.callables {
-            let label = mermaid_escape(&node.qualified_name);
+            let label = match locations.get(id) {
+                Some(loc) => mermaid_escape(&format!(
+                    "{}{}{loc}",
+                    node.qualified_name,
+                    crate::labels::LOCATION_SEPARATOR
+                )),
+                None => mermaid_escape(&node.qualified_name),
+            };
             // The tag is part of the label rather than only a style, so
             // it survives renderers that drop classDef and readers who
             // only see the text.
@@ -182,6 +154,11 @@ impl GraphFormatter for MermaidFormatter {
                 // the handlers rather than the entries — the count is of
                 // the boundary crossings, and the reader needs to know
                 // the node is still an inferred one.
+                if node.framework_entry == Some(TrustKind::Test) {
+                    let n = harness_cases.get(id).copied().unwrap_or(0);
+                    let noun = if n == 1 { "case" } else { "cases" };
+                    return format!(" ⟨test harness, {n} {noun} — INFERRED⟩");
+                }
                 if node.framework_entry.is_some() {
                     let noun = if r.members == 1 { "entry" } else { "entries" };
                     return format!(" ⟨{} framework {noun} — INFERRED⟩", r.members);
@@ -518,11 +495,11 @@ mod tests {
         let mut buf = Vec::new();
         MermaidFormatter::new().render(&g, &mut buf).unwrap();
         let s = String::from_utf8(buf).unwrap();
-        assert!(s.contains("N0[\"crate::a\"]"), "got:\n{s}");
-        assert!(s.contains("N1[\"crate::a\"]"), "got:\n{s}");
-        // Two nodes, and the edge still runs between them rather than
+        // Two nodes, each label telling its node apart (same file, so
+        // by line), and the edge still runs between them rather than
         // becoming a self-loop on a merged node.
-        assert_eq!(s.matches("[\"crate::a\"]").count(), 2, "got:\n{s}");
+        assert!(s.contains("N0[\"crate::a @ t.rs:1\"]"), "got:\n{s}");
+        assert!(s.contains("N1[\"crate::a @ t.rs:2\"]"), "got:\n{s}");
         assert!(s.contains("N0 --> N1"), "got:\n{s}");
     }
 
