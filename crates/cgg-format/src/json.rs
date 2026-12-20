@@ -51,6 +51,11 @@ pub const ACCEPTED_GRAPH_SCHEMAS: &[&str] = &["cgg.graph.v2", "cgg.graph.v1"];
 struct Document<'a> {
     schema: &'static str,
     cgg_version: &'static str,
+    /// What the document says about itself — the caveats mermaid writes
+    /// as `%%` comments (`crate::notices`), one string each. Absent when
+    /// there are none, so an ordinary graph's document is unchanged.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<String>,
     #[serde(flatten)]
     graph: &'a Graph,
 }
@@ -73,6 +78,10 @@ impl GraphFormatter for JsonFormatter {
         let doc = Document {
             schema: GRAPH_SCHEMA,
             cgg_version: cgg_core::version::CGG_VERSION,
+            notices: crate::notices::notices(graph, true)
+                .into_iter()
+                .map(|lines| lines.join(" "))
+                .collect(),
             graph,
         };
         serde_json::to_writer_pretty(out, &doc).map_err(io::Error::other)

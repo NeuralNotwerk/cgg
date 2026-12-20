@@ -33,10 +33,12 @@ mod deadcode;
 pub mod externals_report;
 mod options;
 mod outcome;
+mod package_manifest;
 mod query;
 mod replay;
 mod since;
 mod stable_ids;
+mod tokens;
 
 use stable_ids::StableIds;
 
@@ -1477,20 +1479,9 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     let mut intra_top_level: Vec<cgg_resolve::factories::TopLevelBinding> = Vec::new();
     for (file, lang, edges, classified, top_level) in linked {
         intra_top_level.extend(top_level);
-        let lang_bucket = metrics.by_language.entry(lang.clone()).or_default();
-        lang_bucket.edges += edges.len() as u64;
-        for e in &edges {
-            match e.confidence {
-                cgg_core::graph::Confidence::High => {
-                    metrics.confidence_histogram.high += 1
-                }
-                cgg_core::graph::Confidence::Medium => {
-                    metrics.confidence_histogram.medium += 1
-                }
-                cgg_core::graph::Confidence::Low => metrics.confidence_histogram.low += 1,
-            }
-        }
-        metrics.edges += edges.len() as u64;
+        // Edge counts and the confidence histogram are read off the final
+        // graph (`edge_metrics`), not added up here: later passes drop,
+        // demote and add edges.
         graph.edges.extend(edges);
 
         let lang_bucket = metrics.by_language.entry(lang).or_default();
@@ -1541,16 +1532,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             &components,
         )
     };
-    for e in &cf_out.edges {
-        match e.confidence {
-            cgg_core::graph::Confidence::High => metrics.confidence_histogram.high += 1,
-            cgg_core::graph::Confidence::Medium => {
-                metrics.confidence_histogram.medium += 1
-            }
-            cgg_core::graph::Confidence::Low => metrics.confidence_histogram.low += 1,
-        }
-    }
-    metrics.edges += cf_out.edges.len() as u64;
     graph.edges.extend(cf_out.edges);
     if !cf_out.demoted.is_empty() {
         let demoted: std::collections::HashSet<_> =
@@ -1561,9 +1542,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
             {
                 e.confidence = cgg_core::graph::Confidence::Medium;
                 e.uncertain = Some(cgg_core::graph::Uncertainty::GuessedType);
-                metrics.confidence_histogram.high =
-                    metrics.confidence_histogram.high.saturating_sub(1);
-                metrics.confidence_histogram.medium += 1;
             }
         }
     }
@@ -1827,17 +1805,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         .extend(cgg_resolve::frameworks::aspnet::view_edges(
             &graph, &all_facts,
         ));
-    for e in &ffi_out.edges {
-        match e.confidence {
-            cgg_core::graph::Confidence::High => metrics.confidence_histogram.high += 1,
-            cgg_core::graph::Confidence::Medium => {
-                metrics.confidence_histogram.medium += 1
-            }
-            cgg_core::graph::Confidence::Low => metrics.confidence_histogram.low += 1,
+    graph.edges.extend(ffi_out.edges);
+    // Into the per-file records too, as the cross-file pass's are: the
+    // run's counts are read off both, and must agree.
+    for u in &ffi_out.unresolved {
+        if let Some(rec) = rec_idx.get(&u.file).map(|&i| &mut file_records[i]) {
+            rec.unresolved_calls.push(u.clone());
         }
     }
-    metrics.edges += ffi_out.edges.len() as u64;
-    graph.edges.extend(ffi_out.edges);
     metrics.unresolved_calls += ffi_out.unresolved.len() as u64;
     graph.unresolved.extend(ffi_out.unresolved);
 
@@ -1847,16 +1822,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
         let _s = cgg_core::profile::span("resolve::descriptor");
         cgg_resolve::descriptor::link_descriptors(&graph, &all_facts)
     };
-    for e in &desc_edges {
-        match e.confidence {
-            cgg_core::graph::Confidence::High => metrics.confidence_histogram.high += 1,
-            cgg_core::graph::Confidence::Medium => {
-                metrics.confidence_histogram.medium += 1
-            }
-            cgg_core::graph::Confidence::Low => metrics.confidence_histogram.low += 1,
-        }
-    }
-    metrics.edges += desc_edges.len() as u64;
     graph.edges.extend(desc_edges);
 
     // Reference edges (function-as-value, Issue 4) are captured during
@@ -2058,64 +2023,45 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     // Two passes can record the same site — the intra-file linker with
     // the generic "no candidate in this file", a later pass with the
-    // actual cause. Keep one record per site, preferring the specific
+    // actual cause. Keep one record per call, preferring the specific
     // reason: the whole point of the reason field is to say *why*, and
     // `no-candidate-in-file` on a name cgg has parsed and indexed reads
     // as "this name does not exist", which is the opposite of the truth.
-    {
-        use cgg_core::audit::UnresolvedReason as UR;
-        let specific = |r: &UR| !matches!(r, UR::NoCandidateInFile | UR::Other(_));
-        // Per call, not per site: a chained call's two calls share a site.
-        // Keyed by borrowed leaf names: no allocation per record.
-        let keep: Vec<bool> = {
-            let mut best: std::collections::HashMap<(FileId, u32, &str), usize> =
-                std::collections::HashMap::new();
-            for (i, c) in graph.unresolved.iter().enumerate() {
-                let key = (c.file, c.site_byte, leaf_of(&c.name));
-                match best.get(&key) {
-                    Some(&j)
-                        if specific(&graph.unresolved[j].reason)
-                            || !specific(&c.reason) => {}
-                    _ => {
-                        best.insert(key, i);
-                    }
-                }
-            }
-            let mut keep = vec![false; graph.unresolved.len()];
-            for i in best.into_values() {
-                keep[i] = true;
-            }
-            keep
-        };
-        let mut i = 0;
-        graph.unresolved.retain(|_| {
-            let k = keep[i];
-            i += 1;
-            k
-        });
+    // The per-file audit buckets get the same treatment, and the run
+    // counters are taken from the result: they counted every record, so
+    // `-t json` listed fewer unresolved calls than its own `metrics` (and
+    // the stderr summary) claimed.
+    keep_one_record_per_call(&mut graph.unresolved);
+    for rec in &mut file_records {
+        keep_one_record_per_call(&mut rec.unresolved_calls);
+    }
+    metrics.unresolved_calls = graph.unresolved.len() as u64;
+    for b in metrics.by_language.values_mut() {
+        b.unresolved = 0;
+    }
+    for u in &graph.unresolved {
+        if let Some(f) = graph.files.get(&u.file) {
+            metrics
+                .by_language
+                .entry(f.language.clone())
+                .or_default()
+                .unresolved += 1;
+        }
     }
 
     // A HAML view's call of an application helper binds through Rails'
     // convention, not the source: `low`.
     {
-        let (high, medium) = cgg_resolve::frameworks::haml::cap_helper_edges(&mut graph);
-        metrics.confidence_histogram.high -= high;
-        metrics.confidence_histogram.medium -= medium;
-        metrics.confidence_histogram.low += high + medium;
+        cgg_resolve::frameworks::haml::cap_helper_edges(&mut graph);
         // An EEx template's calls bind through a scope Phoenix's
         // conventions imply: never `high`.
-        let capped = cgg_resolve::frameworks::haml::cap_template_edges(&mut graph);
-        metrics.confidence_histogram.high -= capped;
-        metrics.confidence_histogram.medium += capped;
+        cgg_resolve::frameworks::haml::cap_template_edges(&mut graph);
     }
 
     // A call after `return`/`throw` never runs: its edge is not
     // structurally certain. Regions exist only under `--dead-code`.
     {
-        let moved =
-            cgg_resolve::unreachable::cap_unreachable_edges(&mut graph, &all_facts);
-        metrics.confidence_histogram.high -= moved;
-        metrics.confidence_histogram.medium += moved;
+        cgg_resolve::unreachable::cap_unreachable_edges(&mut graph, &all_facts);
     }
 
     // `--externals`: attribute every call that left the tree, from the
@@ -2280,8 +2226,14 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
     // Account any synthesized nodes/edges (exit nodes, dispatch fan-out)
     // in the run metrics so the audit and summary stay consistent with
     // the emitted graph. A no-op when no synthesis ran.
-    metrics.callables = graph.callables.len() as u64;
-    metrics.edges = graph.edges.len() as u64;
+    // Deduplicate edges (same src+dst+site_byte, keep highest
+    // confidence) before the counts are taken, so they describe the
+    // edges the artifact carries.
+    {
+        let _s = cgg_core::profile::span("post::dedup-edges");
+        dedup_edges(&mut graph);
+    }
+    edge_metrics(&mut metrics, &graph);
     // Inter-file edges of the full graph — computed here (pre-query) so
     // the summary's `cross-file` count is consistent with `edges` even
     // for a `--filter`'d run. (`--filter`/`-n` later narrows what's
@@ -2387,11 +2339,6 @@ fn analyze_in_pool(opts: &RunOptions) -> Result<RunOutcome> {
 
     // --- Phase 4: emit ----------------------------------------------------
     let _phase_post_emit = cgg_core::profile::span("post::emit");
-    // Deduplicate edges (same src+dst+site_byte, keep highest confidence).
-    {
-        let _s = cgg_core::profile::span("post::dedup-edges");
-        dedup_edges(&mut graph);
-    }
 
     // `--since` augments `--filter` with the qualified names of every
     // callable whose body overlaps a changed line range from the diff.
@@ -2920,6 +2867,7 @@ pub(crate) fn apply_rollup(
             })
             .collect(),
         over_budget: fitted.over_budget,
+        package_fallback_files: chosen.package_fallback_files as u64,
     });
 
     // `always`, not `line`. Every other advisory here is suppressible
@@ -2940,6 +2888,17 @@ pub(crate) fn apply_rollup(
             None => String::new(),
         },
     )));
+    if chosen.package_fallback_files > 0 {
+        // The level named on the command line is not the shape of every
+        // group: say which files were grouped by something else.
+        transcript.push(Emission::always(format!(
+            "note: --rollup `package`: {} file(s) have no package manifest \
+             (Cargo.toml, package.json, go.mod, Package.swift, …) between \
+             them and the analysis root, and are grouped by their top-level \
+             directory instead\n",
+            chosen.package_fallback_files
+        )));
+    }
     if fitted.over_budget {
         transcript.push(Emission::always(format!(
             "warning: --rollup {} could not be met. `{}` is the smallest \
@@ -4576,6 +4535,87 @@ fn debug_check_graph(graph: &Graph, stage: &str) {
                 .join("\n  ")
         );
     }
+}
+
+/// Set the run counters that describe the graph itself — callables,
+/// edges, the confidence histogram and the per-language callable and
+/// edge counts — from `graph` as it stands.
+///
+/// They used to be added up as each resolver returned its edges, which
+/// counted edges a later pass removed (reference edges outside
+/// `--reference-edges`, facade narrowing, duplicate sites) and missed
+/// the ones minted after (framework-entry and dispatch edges, all `low`):
+/// on one TypeScript tree the histogram read 3,503 high where the graph
+/// held 2,528, and no low edge at all beside 1,050. A per-language edge
+/// is counted under its caller's language, so the buckets sum to the
+/// total. Also what a rolled-up graph's metrics are re-read with.
+pub(crate) fn edge_metrics(metrics: &mut cgg_core::audit::RunMetrics, graph: &Graph) {
+    use cgg_core::graph::Confidence;
+    metrics.callables = graph.callables.len() as u64;
+    metrics.edges = graph.edges.len() as u64;
+    let mut hist = cgg_core::audit::ConfidenceHistogram::default();
+    for b in metrics.by_language.values_mut() {
+        b.callables = 0;
+        b.edges = 0;
+    }
+    for c in graph.callables.values() {
+        metrics
+            .by_language
+            .entry(c.language.clone())
+            .or_default()
+            .callables += 1;
+    }
+    for e in &graph.edges {
+        match e.confidence {
+            Confidence::High => hist.high += 1,
+            Confidence::Medium => hist.medium += 1,
+            Confidence::Low => hist.low += 1,
+        }
+        if let Some(src) = graph.callables.get(&e.src) {
+            metrics
+                .by_language
+                .entry(src.language.clone())
+                .or_default()
+                .edges += 1;
+        }
+    }
+    metrics.confidence_histogram = hist;
+}
+
+/// Keep one unresolved record per call — `(file, site byte, called
+/// name's last segment)`, since a chained call's two calls share a site —
+/// preferring a record whose reason is specific over the generic
+/// `no-candidate-in-file`/`other`. Order is kept.
+fn keep_one_record_per_call(records: &mut Vec<cgg_core::audit::AuditUnresolvedCall>) {
+    use cgg_core::audit::UnresolvedReason as UR;
+    fn leaf(name: &str) -> &str {
+        name.rsplit(['.', ':']).next().unwrap_or(name)
+    }
+    let specific = |r: &UR| !matches!(r, UR::NoCandidateInFile | UR::Other(_));
+    // Keyed by borrowed leaf names: no allocation per record.
+    let keep: Vec<bool> = {
+        let mut best: HashMap<(FileId, u32, &str), usize> = HashMap::new();
+        for (i, c) in records.iter().enumerate() {
+            let key = (c.file, c.site_byte, leaf(&c.name));
+            match best.get(&key) {
+                Some(&j) if specific(&records[j].reason) || !specific(&c.reason) => {}
+                _ => {
+                    best.insert(key, i);
+                }
+            }
+        }
+        let mut keep = vec![false; records.len()];
+        for i in best.into_values() {
+            keep[i] = true;
+        }
+        keep
+    };
+    let mut i = 0;
+    records.retain(|_| {
+        let k = keep[i];
+        i += 1;
+        k
+    });
 }
 
 /// Deduplicate edges: keep only one edge per (src, dst, site_byte)

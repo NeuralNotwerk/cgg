@@ -1328,10 +1328,7 @@ fn no_entry_nodes_restores_the_previous_default_graph() {
     assert!(with.contains("framework-entry"));
     let (without, err) = run(tmp.path(), &["--no-entry-nodes"]);
     assert!(!without.contains("framework-entry"), "{without}");
-    assert!(
-        !without.contains("%% cgg: &lt;framework-entry&gt;"),
-        "{without}"
-    );
+    assert!(!without.contains("%% cgg: <framework-entry>"), "{without}");
     assert!(!err.contains("framework coverage"), "{err}");
 }
 

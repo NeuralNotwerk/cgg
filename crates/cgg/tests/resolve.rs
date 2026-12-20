@@ -604,7 +604,11 @@ fn c_include_header_resolves() {
         g.lines()
             .filter_map(|l| {
                 let l = l.trim();
-                if l.starts_with(['C', 'N']) && l.contains(&format!("[\"{qn}\"]")) {
+                // A repeated name carries ` @ <file>` (mermaid labels).
+                if l.starts_with(['C', 'N'])
+                    && (l.contains(&format!("[\"{qn}\"]"))
+                        || l.contains(&format!("[\"{qn} @ ")))
+                {
                     Some(l.split('[').next()?.trim().to_string())
                 } else {
                     None
@@ -1140,7 +1144,11 @@ fn cpp_typed_call_reaches_every_definition_not_only_the_last() {
         g.lines()
             .filter_map(|l| {
                 let l = l.trim();
-                if l.starts_with(['C', 'N']) && l.contains(&format!("[\"{qn}\"]")) {
+                // A repeated name carries ` @ <file>` (mermaid labels).
+                if l.starts_with(['C', 'N'])
+                    && (l.contains(&format!("[\"{qn}\"]"))
+                        || l.contains(&format!("[\"{qn} @ ")))
+                {
                     Some(l.split('[').next()?.trim().to_string())
                 } else {
                     None
@@ -1502,7 +1510,11 @@ fn js_esm_import_resolves() {
         g.lines()
             .filter_map(|l| {
                 let l = l.trim();
-                if l.starts_with(['C', 'N']) && l.contains(&format!("[\"{qn}\"]")) {
+                // A repeated name carries ` @ <file>` (mermaid labels).
+                if l.starts_with(['C', 'N'])
+                    && (l.contains(&format!("[\"{qn}\"]"))
+                        || l.contains(&format!("[\"{qn} @ ")))
+                {
                     Some(l.split('[').next()?.trim().to_string())
                 } else {
                     None
@@ -1549,7 +1561,11 @@ fn ts_namespace_import_resolves() {
         g.lines()
             .filter_map(|l| {
                 let l = l.trim();
-                if l.starts_with(['C', 'N']) && l.contains(&format!("[\"{qn}\"]")) {
+                // A repeated name carries ` @ <file>` (mermaid labels).
+                if l.starts_with(['C', 'N'])
+                    && (l.contains(&format!("[\"{qn}\"]"))
+                        || l.contains(&format!("[\"{qn} @ ")))
+                {
                     Some(l.split('[').next()?.trim().to_string())
                 } else {
                     None
@@ -1587,7 +1603,11 @@ fn java_cross_file_import_resolves() {
         g.lines()
             .filter_map(|l| {
                 let l = l.trim();
-                if l.starts_with(['C', 'N']) && l.contains(&format!("[\"{qn}\"]")) {
+                // A repeated name carries ` @ <file>` (mermaid labels).
+                if l.starts_with(['C', 'N'])
+                    && (l.contains(&format!("[\"{qn}\"]"))
+                        || l.contains(&format!("[\"{qn} @ ")))
+                {
                     Some(l.split('[').next()?.trim().to_string())
                 } else {
                     None
@@ -1659,7 +1679,11 @@ fn bash_source_resolves() {
         g.lines()
             .filter_map(|l| {
                 let l = l.trim();
-                if l.starts_with(['C', 'N']) && l.contains(&format!("[\"{qn}\"]")) {
+                // A repeated name carries ` @ <file>` (mermaid labels).
+                if l.starts_with(['C', 'N'])
+                    && (l.contains(&format!("[\"{qn}\"]"))
+                        || l.contains(&format!("[\"{qn} @ ")))
+                {
                     Some(l.split('[').next()?.trim().to_string())
                 } else {
                     None
