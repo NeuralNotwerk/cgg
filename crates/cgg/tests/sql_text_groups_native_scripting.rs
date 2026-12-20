@@ -362,3 +362,57 @@ fn the_text_wins_over_the_api_name() {
         by["g_none_40"]
     );
 }
+
+/// A bare Clojure call counts only when the file refers the name from the
+/// library (`:refer [query]`, `:refer :all`, `:use`); a function of the
+/// file's own named like a library one does not, and neither does a call
+/// in a `(comment …)` or `#_` form.
+#[test]
+fn clojure_bare_calls_need_a_refer() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "clj/local.clj",
+        "(ns app.local (:require [next.jdbc :as jdbc]))\n\
+         (defn query [db q] (jdbc/execute! db [q]))\n\
+         (defn neg_c1 [db] (query db \"SELECT 1\"))\n\
+         (defn neg_c2 [ds] (comment (jdbc/execute! ds [\"DELETE FROM t\"])) nil)\n\
+         (defn neg_c3 [ds] #_(jdbc/execute! ds [\"DELETE FROM t\"]) nil)\n\
+         (defn pos_c0 [ds] (jdbc/execute! ds [\"DELETE FROM t\"]))\n",
+    );
+    write(
+        tmp.path(),
+        "clj/refer.clj",
+        "(ns app.refer (:require [next.jdbc.sql :refer [insert! query]]))\n\
+         (defn pos_c1 [db] (query db [\"SELECT 1\"]))\n\
+         (defn neg_c4 [db] (execute! db [\"SELECT 1\"]))\n",
+    );
+    write(
+        tmp.path(),
+        "clj/all.clj",
+        "(ns app.all (:require [clojure.java.jdbc :refer :all]))\n\
+         (defn pos_c2 [db] (query db [\"SELECT 1\"]))\n",
+    );
+    write(
+        tmp.path(),
+        "clj/use.clj",
+        "(ns app.use (:use [clojure.java.jdbc]))\n\
+         (defn pos_c3 [db] (query db [\"SELECT 1\"]))\n",
+    );
+    let g: Value =
+        serde_json::from_slice(&cgg(tmp.path(), &["-t", "json", "-q"])).unwrap();
+    let attrs = attributes(&g);
+    let labelled = |n: &str| {
+        attrs
+            .get(n)
+            .unwrap_or_else(|| panic!("{n} not extracted: {attrs:?}"))
+            .iter()
+            .any(|a| a.starts_with("sql-call:"))
+    };
+    for n in ["pos_c0", "pos_c1", "pos_c2", "pos_c3"] {
+        assert!(labelled(n), "{n}: {:?}", attrs[n]);
+    }
+    for n in ["neg_c1", "neg_c2", "neg_c3", "neg_c4"] {
+        assert!(!labelled(n), "{n}: {:?}", attrs[n]);
+    }
+}
