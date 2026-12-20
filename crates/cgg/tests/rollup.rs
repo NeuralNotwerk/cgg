@@ -540,3 +540,142 @@ fn the_rollup_budget_follows_the_node_id_scheme() {
         "the hashed graph exceeds {budget} and must fold:\n{hash_err}"
     );
 }
+
+/// The counts a JSON document's `metrics` gives must be counts of the
+/// document's own edges (REGRESSION: the histogram was summed as each
+/// resolver returned, so it counted edges later passes dropped and
+/// missed every entry and dispatch edge: 3,503 `high` beside 2,528 in
+/// the graph on one tree), and a rolled-up document's must be the
+/// rolled-up graph's, with the analysis's under `before_rollup`.
+#[test]
+fn json_metrics_agree_with_the_documents_own_edges() {
+    let tmp = fixture();
+    write(
+        tmp.path(),
+        "app.py",
+        "from flask import Flask\napp = Flask(__name__)\n\n\
+         @app.route('/x')\ndef x():\n    return helper()\n\ndef helper():\n    return 1\n",
+    );
+    let check = |doc: &serde_json::Value| {
+        let edges = doc["edges"].as_array().unwrap();
+        let count =
+            |c: &str| edges.iter().filter(|e| e["confidence"] == c).count() as u64;
+        let m = &doc["metrics"];
+        assert_eq!(m["edges"].as_u64(), Some(edges.len() as u64), "{m}");
+        assert_eq!(
+            m["callables"].as_u64(),
+            Some(doc["callables"].as_object().unwrap().len() as u64)
+        );
+        let h = &m["confidence_histogram"];
+        for c in ["high", "medium", "low"] {
+            assert_eq!(h[c].as_u64(), Some(count(c)), "{c}: {h}");
+        }
+        let by_lang: u64 = m["by_language"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|b| b["edges"].as_u64().unwrap())
+            .sum();
+        assert_eq!(by_lang, edges.len() as u64, "{m}");
+        // The records listed (none in a rolled-up document) are the
+        // records counted.
+        if doc["metrics"].get("before_rollup").is_none() {
+            let u = doc["unresolved"].as_array().unwrap();
+            assert_eq!(m["unresolved_calls"].as_u64(), Some(u.len() as u64), "{m}");
+        }
+    };
+    let (full, _) = run(tmp.path(), &["-t", "json"]);
+    let full: serde_json::Value = serde_json::from_str(&full).unwrap();
+    assert!(full["metrics"]["confidence_histogram"]["low"].as_u64() > Some(0));
+    check(&full);
+    assert!(
+        full.get("notices").is_some(),
+        "an entry node needs its notice"
+    );
+    let (rolled, _) = run(tmp.path(), &["-t", "json", "--rollup-by", "file"]);
+    let rolled: serde_json::Value = serde_json::from_str(&rolled).unwrap();
+    check(&rolled);
+    assert_eq!(
+        rolled["metrics"]["before_rollup"]["edges"], full["metrics"]["edges"],
+        "the analysis's counts are kept"
+    );
+    let notices = rolled["notices"].as_array().unwrap();
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("ROLLED UP")),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("SYNTHESIZED")),
+        "{notices:?}"
+    );
+}
+
+/// The root package is named after its manifest, never the checkout
+/// directory (whose name is the clone's, not the project's), and a file
+/// no manifest covers is reported.
+#[test]
+fn the_root_package_is_named_by_its_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "Package.swift",
+        "let package = Package(\n    name: \"Widgets\",\n)\n",
+    );
+    write(
+        tmp.path(),
+        "Sources/W/a.swift",
+        "func a() { b() }\nfunc b() {}\n",
+    );
+    let (g, err) = run(tmp.path(), &["-t", "json", "--rollup-by", "package"]);
+    let doc: serde_json::Value = serde_json::from_str(&g).unwrap();
+    let names: Vec<&str> = doc["callables"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|c| c["qualified_name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"Widgets"), "{names:?}");
+    let dir = tmp.path().file_name().unwrap().to_str().unwrap();
+    assert!(!names.contains(&dir), "{names:?}");
+    assert!(!err.contains("no package manifest"), "{err}");
+
+    // With no manifest at the root, a file outside every package is
+    // grouped by its top-level directory, and the run says so.
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "lib/Cargo.toml", "[package]\nname = \"lib\"\n");
+    write(
+        tmp.path(),
+        "lib/src/lib.rs",
+        "pub fn a() { b() }\npub fn b() {}\n",
+    );
+    write(tmp.path(), "tools/gen.py", "def gen():\n    return 1\n");
+    let (_, err) = run(tmp.path(), &["-t", "json", "--rollup-by", "package"]);
+    assert!(err.contains("1 file(s) have no package manifest"), "{err}");
+}
+
+/// A test harness folded on its own is still a group, tagged with how
+/// many cases it runs (REGRESSION: it passed through and read as one
+/// ordinary entry callback).
+#[test]
+fn a_lone_test_harness_is_a_group_counting_its_cases() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "go.mod", "module example.com/m\n");
+    write(
+        tmp.path(),
+        "m.go",
+        "package m\n\nfunc Add(a, b int) int { return a + b }\n",
+    );
+    write(
+        tmp.path(),
+        "m_test.go",
+        "package m\n\nimport \"testing\"\n\n\
+         func TestA(t *testing.T) { Add(1, 2) }\nfunc TestB(t *testing.T) { Add(2, 3) }\n",
+    );
+    let (g, _) = run(tmp.path(), &["--rollup-by", "file"]);
+    assert!(g.contains("⟨test harness, 2 cases — INFERRED⟩"), "{g}");
+    assert!(!g.contains("framework entry callback"), "{g}");
+}

@@ -359,9 +359,10 @@ handler would otherwise have in-degree zero — which is a claim
 `<framework-entry>` node for each recognised entry point:
 
 ```text
-%% cgg: &lt;framework-entry&gt; nodes are SYNTHESIZED. No call to them exists
+%% cgg: <framework-entry> nodes are SYNTHESIZED. No call to them exists
 %% in your source; they represent control entering from a framework.
-%% BEST EFFORT — see the coverage table for what cgg did and did not recognise.
+%% BEST EFFORT — a framework cgg has no rules for gets no entry node, so a
+%% missing entry is not proof that nothing calls in.
 flowchart LR
   N0["svc.list_users"]
   N1["app.list_users"]

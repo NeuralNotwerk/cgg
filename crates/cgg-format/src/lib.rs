@@ -10,9 +10,11 @@
 pub mod dot;
 pub mod graphml;
 pub mod json;
+pub mod labels;
 mod locations;
 pub mod mermaid;
 pub mod node_ids;
+pub mod notices;
 
 pub use dot::DotFormatter;
 pub use graphml::GraphmlFormatter;

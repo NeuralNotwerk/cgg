@@ -58,31 +58,6 @@ use cgg_core::ids::{CallableId, FileId, ResolverId};
 
 use crate::stable_ids::StableIds;
 
-/// Manifest filenames that mark a directory as a package root, for
-/// [`RollupLevel::Package`].
-///
-/// Deliberately a list of *filenames*, not a language mapping: the
-/// question "what package is this file in?" is answered by the nearest
-/// ancestor directory carrying a build manifest, whatever language wrote
-/// it, and a polyglot monorepo answers it correctly for every language
-/// at once.
-const PACKAGE_MANIFESTS: &[&str] = &[
-    "Cargo.toml",
-    "package.json",
-    "go.mod",
-    "pyproject.toml",
-    "setup.py",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "composer.json",
-    "Gemfile",
-    "mix.exs",
-    "pubspec.yaml",
-    "CMakeLists.txt",
-    "*.csproj",
-];
-
 /// How coarse a rolled-up graph should be.
 ///
 /// Ordered finest to coarsest as written, which is the order
@@ -105,7 +80,8 @@ pub enum RollupLevel {
     /// One node per source file.
     File,
     /// One node per package: the nearest ancestor directory holding a
-    /// build manifest. See [`PACKAGE_MANIFESTS`].
+    /// build manifest. See
+    /// [`crate::package_manifest::PACKAGE_MANIFESTS`].
     Package,
     /// One node per directory, cut at `N` path segments below the
     /// analysis root. `dir:1` is usually the top-level layout.
@@ -237,56 +213,13 @@ pub fn parse_budget(s: &str) -> Result<u64, String> {
     Ok((v * mult).round() as u64)
 }
 
-/// Estimated token count of a rendered artifact.
-///
-/// Two estimators, and the answer is the larger:
-///
-/// * `words * 2.5` — the usual prose rule of thumb.
-/// * `bytes / 1.8` — what cgg's own output actually costs.
-///
-/// # Where 1.8 comes from
-///
-/// Measured, not guessed. Rendering cgg's graphs of three trees at four
-/// granularities and tokenizing the results gives 1.78–2.25 bytes per
-/// token, tightly clustered:
-///
-/// ```text
-/// target                bytes/token
-/// cgg/crates  full             2.17
-/// cgg/crates  type             1.86
-/// cgg/crates  file             1.87
-/// cgg/crates  package          2.25
-/// ripgrep     full             2.19
-/// ripgrep     type             1.85
-/// redis       full             1.91
-/// redis       file             1.78
-/// ```
-///
-/// Mermaid is far denser than prose because 40% of it is
-/// `C8xlv8ubomr`-style base36 ids and `::`-dense qualified names, none of
-/// which tokenize like English. The divisor is set at the bottom of the
-/// measured range so the estimate is a *bound* rather than a midpoint:
-/// erring 10–25% high costs a caller one rung of extra folding, while
-/// erring low hands back an artifact over the budget they asked for,
-/// which is the whole failure the flag exists to prevent.
-///
-/// An earlier revision used `bytes / 3.5` — the usual rule of thumb for
-/// code — and under-counted by roughly half across every tree measured.
-/// A `--rollup 40k` run returned about 65–80k real tokens. The word term
-/// never binds at these densities; it stays because it costs nothing and
-/// bounds a pathological whitespace-sparse document.
-///
-/// It is still an estimate, and the calibration is against one BPE
-/// family (`o200k_base`), which is a proxy rather than the tokenizer any
-/// particular model charges. No tokenizer ships in this binary and none
-/// will: cgg is offline, deterministic and single-binary, and a real BPE
-/// vocabulary is none of those things at the size it would add. Treat
-/// the budget as a bound with slack, not an exact count.
+/// Estimated token count of a rendered artifact: what a BPE tokenizer
+/// of the `o200k_base` family charges for it, a few percent high. Each
+/// format is measured in its own tokens, so the same budget folds JSON
+/// and mermaid to the rungs their real sizes call for. How and how well:
+/// [`crate::tokens`].
 pub fn estimate_tokens(rendered: &str) -> u64 {
-    let words = rendered.split_whitespace().count() as u64;
-    let bytes = rendered.len() as u64;
-    // bytes / 1.8, in integer arithmetic.
-    std::cmp::max(words * 5 / 2, bytes * 5 / 9)
+    crate::tokens::estimate(rendered)
 }
 
 /// One rung the budget search tried.
@@ -296,6 +229,9 @@ pub struct Attempt {
     pub nodes: usize,
     pub edges: usize,
     pub tokens: u64,
+    /// At `package` level, the files no package manifest covers, grouped
+    /// by their top-level directory instead. Zero at every other level.
+    pub package_fallback_files: usize,
 }
 
 /// What [`fit`] decided, and why.
@@ -356,10 +292,10 @@ pub fn fit(
     // No budget: `--rollup-by` alone is an instruction, not a search.
     let Some(budget) = budget else {
         let level = floor.unwrap_or(RollupLevel::Callable);
-        let out = if level.is_rollup() {
-            apply(graph, level, ids, roots)
+        let (out, fallback) = if level.is_rollup() {
+            apply_counted(graph, level, ids, roots)
         } else {
-            graph.clone()
+            (graph.clone(), 0)
         };
         let text = render(&out);
         attempts.push(Attempt {
@@ -367,6 +303,7 @@ pub fn fit(
             nodes: out.callables.len(),
             edges: out.edges.len(),
             tokens: estimate_tokens(&text),
+            package_fallback_files: fallback,
         });
         return Fitted {
             graph: out,
@@ -388,6 +325,7 @@ pub fn fit(
             nodes: graph.callables.len(),
             edges: graph.edges.len(),
             tokens,
+            package_fallback_files: 0,
         });
         if tokens <= budget {
             return Fitted {
@@ -407,7 +345,7 @@ pub fn fit(
     // Smallest rung seen so far, for the case where none of them fit.
     let mut best: Option<(Graph, RollupLevel, u64)> = None;
     for level in rungs {
-        let out = apply(graph, level, ids, roots);
+        let (out, fallback) = apply_counted(graph, level, ids, roots);
         let text = render(&out);
         let tokens = estimate_tokens(&text);
         attempts.push(Attempt {
@@ -415,6 +353,7 @@ pub fn fit(
             nodes: out.callables.len(),
             edges: out.edges.len(),
             tokens,
+            package_fallback_files: fallback,
         });
         if tokens <= budget {
             return Fitted {
@@ -466,6 +405,17 @@ pub fn apply(
     ids: &mut StableIds,
     roots: &[crate::stable_ids::IdRoot],
 ) -> Graph {
+    apply_counted(graph, level, ids, roots).0
+}
+
+/// [`apply`], plus the number of files the `package` level could not
+/// place under a manifest and grouped by top-level directory instead.
+fn apply_counted(
+    graph: &Graph,
+    level: RollupLevel,
+    ids: &mut StableIds,
+    roots: &[crate::stable_ids::IdRoot],
+) -> (Graph, usize) {
     assert!(level.is_rollup(), "callable level is not a grouping");
     let level_name = level.as_str();
     let mut pkg = PackageProbe::default();
@@ -558,21 +508,6 @@ pub fn apply(
         let ms = &members[g];
         let first = &graph.callables[&ms[0]];
 
-        // A group that folded exactly one node, and folded nothing about
-        // it — a framework-entry node alone in its group — passes
-        // through as itself. Wrapping it in a group node would rename a
-        // real node after its own key and drop the `framework_entry`
-        // marker that makes it legible.
-        if ms.len() == 1 && first.framework_entry.is_some() {
-            let mut node = first.clone();
-            let fid = ensure_file(&mut out, graph, node.file);
-            node.file = fid;
-            group_ids.push(node.id);
-            group_file_ids.push(fid);
-            out.add_callable(node);
-            continue;
-        }
-
         let mut langs: Vec<String> = ms
             .iter()
             .map(|m| graph.callables[m].language.clone())
@@ -627,14 +562,24 @@ pub fn apply(
         };
 
         let id = ids.rollup_group(&level_name, key);
-        let simple = key
+        // A framework with one entry folds nothing, so its group keeps
+        // the entry's own name — its route — rather than a key that says
+        // less. It is still a group: it carries `rollup` like every other
+        // node of a rolled-up graph, so a reader sees one shape, and a
+        // test harness (one node standing for many cases) reads as one.
+        let name = if ms.len() == 1 && first.framework_entry.is_some() {
+            &first.qualified_name
+        } else {
+            key
+        };
+        let simple = name
             .rsplit(['/', ':', '.'])
             .next()
-            .unwrap_or(key)
+            .unwrap_or(name)
             .to_string();
         out.add_callable(CallableNode {
             id,
-            qualified_name: key.clone(),
+            qualified_name: name.clone(),
             simple_name: simple,
             // Inheriting the first member's kind labelled a directory a
             // `method` whenever the first callable in it happened to be
@@ -701,10 +646,20 @@ pub fn apply(
         });
     }
 
-    // Whole-run counters describe the analysis, not this view of it, and
-    // survive a rollup exactly as they survive `prune`.
-    out.metrics = graph.metrics.clone();
-    out
+    // The counts that describe a graph — callables, edges, the confidence
+    // histogram and their per-language split — are this graph's, or a
+    // rolled-up JSON document would contradict its own edges (it reported
+    // the 3,503 high edges of the analysis beside 40 group edges). The
+    // run's other counters (files, unresolved, external and stdlib calls,
+    // timings) describe the analysis and are kept; the analysis's own
+    // graph counts stay under `before_rollup`.
+    let mut metrics = graph.metrics.clone();
+    metrics.before_rollup = None;
+    let mut rolled = metrics.clone();
+    crate::edge_metrics(&mut rolled, &out);
+    rolled.before_rollup = Some(Box::new(metrics));
+    out.metrics = rolled;
+    (out, pkg.fell_back.len())
 }
 
 fn conf_rank(c: Confidence) -> u8 {
@@ -965,14 +920,19 @@ fn owner_path(qn: &str) -> String {
 /// This is the one level that reads the filesystem — a `metadata` call
 /// per candidate directory, cached, never a write. It is also the one
 /// level that can fail: `--from-graph` replays a graph whose tree may
-/// not exist on this machine, and a checkout that has moved answers
-/// nothing. The fallback is `dir:1`, and [`Self::fell_back`] lets the
-/// caller say so instead of silently handing back a differently-shaped
-/// graph than the flag named.
+/// not exist on this machine, a checkout that has moved answers nothing,
+/// and a tree may simply carry no manifest cgg knows. A file with no
+/// manifest between it and its root falls back to its top-level
+/// directory (`dir:1`), and [`Self::fell_back`] counts those files so the
+/// caller can say so instead of silently handing back a differently
+/// shaped graph than the flag named.
 #[derive(Debug, Default)]
 struct PackageProbe {
     cache: HashMap<PathBuf, Option<PathBuf>>,
-    fell_back: bool,
+    /// The group name of each root package, by root directory.
+    root_names: HashMap<PathBuf, String>,
+    /// Files grouped by the `dir:1` fallback, each once.
+    fell_back: std::collections::HashSet<PathBuf>,
 }
 
 impl PackageProbe {
@@ -981,32 +941,29 @@ impl PackageProbe {
         // Inside the file's own root only: a manifest above it is not the
         // tree's, and was reached under some spellings of the root and not
         // others (`.` has no parent to climb to).
-        let root = roots
-            .iter()
-            .find(|r| path.starts_with(&r.display))
-            .map(|r| r.display.as_path());
-        match self.nearest_manifest_dir(dir, root) {
-            Some(found) if root == Some(found.as_path()) => {
-                // The root itself is the package named like its directory,
-                // as `cgg proj` and `cgg /abs/proj` always named it.
-                let name = roots
-                    .iter()
-                    .find(|r| r.display == found)
-                    .map_or("", |r| r.name.as_str());
-                if name.is_empty() {
-                    ".".into()
-                } else {
-                    name.to_string()
-                }
+        let root = roots.iter().find(|r| path.starts_with(&r.display));
+        match self.nearest_manifest_dir(dir, root.map(|r| r.display.as_path())) {
+            Some(found) if root.is_some_and(|r| r.display == found) => {
+                let r = root.expect("matched above");
+                self.root_names
+                    .entry(found.clone())
+                    .or_insert_with(|| root_package_name(&found, r))
+                    .clone()
             }
             Some(found) => {
                 let rel = crate::stable_ids::id_path(&found, roots);
                 if rel.is_empty() { ".".into() } else { rel }
             }
             None => {
-                self.fell_back = true;
+                self.fell_back.insert(path.to_path_buf());
                 let rel = crate::stable_ids::id_path(path, roots);
-                rel.split('/').next().unwrap_or(".").to_string()
+                match rel.split_once('/') {
+                    Some((top, _)) => top.to_string(),
+                    // A file at the root itself has no top-level
+                    // directory: it is in the root's bucket, not one of
+                    // its own named after the file.
+                    None => ".".to_string(),
+                }
             }
         }
     }
@@ -1020,16 +977,9 @@ impl PackageProbe {
             return hit.clone();
         }
         let inside = root.is_some_and(|r| dir.starts_with(r));
-        // The empty directory is the working directory (a root given as
-        // `.`), which `read_dir` and `join` do not read as such.
-        let probe = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
         let answer = if !inside {
             None
-        } else if has_manifest(probe) {
+        } else if crate::package_manifest::has_manifest(probe_dir(dir)) {
             Some(dir.to_path_buf())
         } else if root == Some(dir) {
             None
@@ -1044,17 +994,40 @@ impl PackageProbe {
     }
 }
 
-fn has_manifest(dir: &Path) -> bool {
-    PACKAGE_MANIFESTS.iter().any(|m| {
-        if let Some(ext) = m.strip_prefix("*.") {
-            std::fs::read_dir(dir).is_ok_and(|rd| {
-                rd.flatten()
-                    .any(|e| e.path().extension().is_some_and(|x| x == ext))
-            })
+/// The empty directory is the working directory (a root given as `.`),
+/// which `read_dir` and `join` do not read as such.
+fn probe_dir(dir: &Path) -> &Path {
+    if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    }
+}
+
+/// The group name of a root that is itself a package: the name its
+/// manifest declares, else `.`.
+///
+/// Never the root directory's own name. That is a fact about where the
+/// checkout sits — a temporary clone's hash, a CI workspace — and two
+/// runs over one tree in two places would name one package two ways. A
+/// declared name that is also a directory below the root would merge two
+/// groups under one key, so it yields to `.` too. With several roots the
+/// ids already carry each root's directory name (`IdRoot::prefix`), and
+/// `.` would merge the roots, so an undeclared root keeps that prefix.
+fn root_package_name(dir: &Path, root: &crate::stable_ids::IdRoot) -> String {
+    let dir = probe_dir(dir);
+    let fallback = || {
+        let p = root.prefix.trim_end_matches('/');
+        if p.is_empty() {
+            ".".to_string()
         } else {
-            dir.join(m).is_file()
+            p.to_string()
         }
-    })
+    };
+    match crate::package_manifest::declared_name(dir) {
+        Some(name) if !dir.join(&name).exists() => format!("{}{name}", root.prefix),
+        _ => fallback(),
+    }
 }
 
 #[cfg(test)]
@@ -1125,31 +1098,13 @@ mod tests {
     }
 
     #[test]
-    fn the_byte_term_is_calibrated_to_measured_density() {
-        // REGRESSION: the divisor was 3.5 (the usual code rule of thumb)
-        // and under-counted cgg's own mermaid by about half, so a
-        // `--rollup 40k` run returned 65-80k real tokens. Measured
-        // density is 1.78-2.25 bytes/token; the divisor sits at the
-        // bottom of that range so the estimate bounds rather than
-        // splits it.
-        let s = "x".repeat(1800);
-        assert_eq!(
-            estimate_tokens(&s),
-            1000,
-            "1800 bytes of one word must estimate as 1800/1.8"
-        );
-    }
-
-    #[test]
-    fn the_word_estimator_alone_would_understate_mermaid() {
-        // Node ids are pure byte cost and no word cost, which is the
-        // asymmetry `estimate_tokens` exists to survive.
+    fn hashed_ids_are_not_under_counted() {
+        // REGRESSION (0.10): a `bytes / 3.5` estimate under-counted cgg's
+        // id-dense output by about half, so a `--rollup 40k` run returned
+        // 65-80k real tokens. `o200k_base` charges 9,000 tokens for this.
         let ids = "  C8xlv8ubomr --> Cxmpa2intfx\n".repeat(500);
-        let words = ids.split_whitespace().count() as u64 * 5 / 2;
-        assert!(
-            estimate_tokens(&ids) > words,
-            "byte estimator must win on id-dense text"
-        );
+        let t = estimate_tokens(&ids);
+        assert!((9_000..=10_000).contains(&t), "{t}");
     }
 
     fn fixture() -> Graph {
@@ -1452,13 +1407,15 @@ mod tests {
 
         // A framework with one entry has nothing to gain from folding,
         // so it keeps its full route rather than being renamed after a
-        // key that says less.
+        // key that says less — but it is a group like every other node
+        // (REGRESSION: a lone test harness passed through un-grouped and
+        // read as an ordinary entry callback in a rolled-up diagram).
         let celery = out
             .callables
             .values()
             .find(|c| c.qualified_name.contains("celery"))
             .expect("celery entry");
-        assert!(celery.rollup.is_none(), "a lone entry is not a group");
+        assert_eq!(celery.rollup.as_ref().map(|r| r.members), Some(1));
         assert_eq!(celery.framework_entry, Some(TrustKind::Queue));
     }
 

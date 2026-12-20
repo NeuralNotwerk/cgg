@@ -141,13 +141,36 @@ pub(crate) fn load(text: &str, root: &Path, jobs: usize) -> Result<LoadedGraph> 
             .or_default()
             .push(*id);
     }
-    let ids = |node: &str| -> &[CallableId] {
-        diagram
-            .nodes
-            .get(node)
-            .and_then(|label| by_label.get(label))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+    // A repeated name carries the path tail (and line) that tells its
+    // node apart: `main @ cmd/gen/main.go`.
+    let ids = |node: &str| -> Vec<CallableId> {
+        let Some(label) = diagram.nodes.get(node) else {
+            return Vec::new();
+        };
+        if let Some(found) = by_label.get(label) {
+            return found.clone();
+        }
+        let (name, Some((tail, line))) = cgg_format::labels::split_location(label) else {
+            return Vec::new();
+        };
+        by_label
+            .get(name)
+            .map(|cands| {
+                cands
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        let c = &graph.callables[id];
+                        graph.files.get(&c.file).is_some_and(|f| {
+                            cgg_format::labels::path_ends_with(
+                                &f.path.to_string_lossy(),
+                                tail,
+                            )
+                        }) && line.is_none_or(|l| c.start_line == l)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     };
 
     let mut keep: HashSet<usize> = HashSet::new();
@@ -160,7 +183,7 @@ pub(crate) fn load(text: &str, root: &Path, jobs: usize) -> Result<LoadedGraph> 
         let mut hit = false;
         for s in ids(&arrow.src) {
             for t in ids(&arrow.dst) {
-                for &i in by_pair.get(&(*s, *t)).map(Vec::as_slice).unwrap_or(&[]) {
+                for &i in by_pair.get(&(s, t)).map(Vec::as_slice).unwrap_or(&[]) {
                     let e = &graph.edges[i];
                     if arrow.lines.is_empty() || arrow.lines.contains(&e.site_line) {
                         keep.insert(i);
