@@ -200,6 +200,9 @@ class Jooq {
   Object pos_51() { return DSL.field("DATE_TRUNC('MONTH', {0})", Date.class, x); }
   void neg_50(Select<?> q) { ctx.fetch(q); }
   void neg_51(Record r) { r.field("name"); }
+  Object neg_52() { return DSL.table("schema.users"); }
+  Object pos_52() { return DSL.condition("TRUE"); }
+  Object pos_53() { return DSL.field("count(*)"); }
 }
 "#,
     ),

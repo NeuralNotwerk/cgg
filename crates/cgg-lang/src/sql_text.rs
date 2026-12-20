@@ -41,8 +41,8 @@
 
 use cgg_core::facts::{ImportRecord, ViewRef};
 use cgg_core::stdlib::{
-    SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SqlCall, SqlShape, SqlText, SqlTextApi,
-    sql_text_apis,
+    SQL_FRAGMENT_KEYWORDS, SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SqlCall, SqlShape,
+    SqlText, SqlTextApi, sql_text_apis,
 };
 use cgg_core::{FileFacts, LocalBinding};
 use tree_sitter::Node;
@@ -53,6 +53,7 @@ use crate::plugins::registrar;
 use crate::queues::{OPTION_KINDS, args_of, split_keyed, unwrap};
 
 mod jvm;
+mod native;
 mod scripting;
 
 /// `ViewRef::kind` of a labelled call.
@@ -110,7 +111,7 @@ fn required_and_called(text: &str, prefix: &str) -> bool {
 /// An import path naming the library: `pg`, `pg/lib`, `node:sqlite`,
 /// `psycopg2.extras`, a JS path written with quotes.
 fn import_matches(path: &str, prefix: &str) -> bool {
-    let p = path.trim().trim_matches(['"', '\'', '`']);
+    let p = path.trim().trim_matches(['"', '\'', '`', '<', '>']);
     import_has_prefix(p, prefix)
 }
 
@@ -195,15 +196,34 @@ pub fn starts_with_statement(t: &str) -> bool {
     word == word.to_ascii_lowercase() && !t.trim_end().ends_with(['.', '!', ':'])
 }
 
+/// Whether a fragment's text is SQL: it holds whitespace, an operator or
+/// punctuation, a hole, or a SQL keyword. A bare name (`table("users")`,
+/// `schema.users`) is not.
+fn is_fragment_sql(t: &str) -> bool {
+    let t = t.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.chars().any(|c| {
+        c.is_whitespace() || c == HOLE || "=<>!+-*/%|&,()?:'\"[]@$#;~^".contains(c)
+    }) {
+        return true;
+    }
+    t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map(|w| w.to_ascii_uppercase())
+        .any(|w| {
+            SQL_FRAGMENT_KEYWORDS.contains(&w.as_str())
+                || SQL_STATEMENT_KEYWORDS.contains(&w.as_str())
+        })
+}
+
 /// Scope of a file's walk.
 struct Cx<'a> {
+    /// The file's language.
+    lang: &'a str,
     src: &'a [u8],
     root: Node<'a>,
     locals: &'a [LocalBinding],
-    /// The file's language (its rows' first).
-    lang: &'static str,
-    /// A Java, Kotlin, Scala or Groovy file: declared types are read.
-    jvm: bool,
 }
 
 /// Function-like node kinds (Python, JS/TS): a local is looked up in the
@@ -224,13 +244,29 @@ const FUNCTION_KINDS: &[&str] = &[
     "compact_constructor_declaration",
     "secondary_constructor",
     "anonymous_function",
+    // Ruby
+    "method",
+    "singleton_method",
+    // Rust
+    "function_item",
+    "closure_expression",
+    // C++ (and Java)
+    "lambda_expression",
+    // Swift
+    "lambda_literal",
+    "init_declaration",
+    // Dart (the signature is a sibling of the body)
+    "function_body",
 ];
 
 /// Identifier kinds (Kotlin's `simple_identifier`, and `$x` in a template).
 fn is_identifier(n: Node) -> bool {
     matches!(
         n.kind(),
-        "identifier" | "simple_identifier" | "interpolated_identifier"
+        "identifier"
+            | "simple_identifier"
+            | "interpolated_identifier"
+            | "identifier_dollar_escaped"
     )
 }
 
@@ -242,6 +278,7 @@ impl Cx<'_> {
                 && (b.start_byte as usize) <= site
                 && site < b.end_byte as usize
         }) || jvm::declared_param(self.root, name, site, self.src)
+            || native::is_param(self, name, site)
     }
 
     /// Whether some identifier inside `n` is a parameter in scope at `site`.
@@ -293,6 +330,9 @@ impl Cx<'_> {
             return scripting::eval(self, n, site, depth);
         }
         let n = unwrap(n);
+        if let Some(b) = native::eval(self, n, site, depth) {
+            return b;
+        }
         match n.kind() {
             "string" | "template_string" => Some(self.string_node(n, site)),
             "concatenated_string" => {
@@ -374,25 +414,35 @@ impl Cx<'_> {
                 }
             }
             "identifier" | "simple_identifier" => {
-                let name = text(n, self.src);
-                if self.jvm && jvm::typed_not_text(self.root, name, site, self.src) {
+                // A JVM argument declared with a type that holds no text
+                // (`PreparedStatementCreator psc`) is no SQL text.
+                if jvm::JVM.contains(&self.lang)
+                    && jvm::typed_not_text(self.root, text(n, self.src), site, self.src)
+                {
                     return None;
                 }
-                if self.is_param(name, site) {
-                    return Some(Built::hole(true));
-                }
-                if depth < MAX_DEPTH
-                    && let Some(b) = self.assigned(name, n.start_byte(), site, depth)
-                {
-                    return Some(b);
-                }
-                Some(Built::hole(false))
+                Some(self.ident(n, site, depth))
             }
             "attribute" | "member_expression" | "subscript" | "subscript_expression" => {
                 Some(Built::hole(false))
             }
             _ => jvm::eval(self, n, site, depth),
         }
+    }
+
+    /// An identifier: a parameter (computed), the text its last assignment
+    /// holds, else computed.
+    fn ident(&self, n: Node, site: usize, depth: u8) -> Built {
+        let name = text(n, self.src);
+        if self.is_param(name, site) {
+            return Built::hole(true);
+        }
+        if depth < MAX_DEPTH
+            && let Some(b) = self.assigned(name, n.start_byte(), site, depth)
+        {
+            return b;
+        }
+        Built::hole(false)
     }
 
     /// The value the last assignment of `name` before `before`, in the
@@ -435,37 +485,40 @@ impl Cx<'_> {
             if x.id() != scope.id() && FUNCTION_KINDS.contains(&x.kind()) {
                 continue;
             }
-            let (l, r, append) = match x.kind() {
-                // Python, JS/TS (`+=` is its own kind there); Kotlin's
-                // `assignment` and Java's `+=` are read by `jvm::assignment`.
-                "assignment" | "assignment_expression"
-                    if x.child_by_field_name("left").is_some() =>
-                {
-                    let append =
-                        matches!(jvm::assignment(x, self.src), Some((_, _, true)));
-                    (
+            let (l, r, append) = match native::assignment(self.lang, x, self.src) {
+                Some((l, r, a)) => (Some(l), Some(r), a),
+                None => match x.kind() {
+                    // Python, JS/TS (`+=` is its own kind there); Kotlin's
+                    // `assignment` and Java's `+=` are read by `jvm::assignment`.
+                    "assignment" | "assignment_expression"
+                        if x.child_by_field_name("left").is_some() =>
+                    {
+                        let append =
+                            matches!(jvm::assignment(x, self.src), Some((_, _, true)));
+                        (
+                            x.child_by_field_name("left"),
+                            x.child_by_field_name("right"),
+                            append,
+                        )
+                    }
+                    "variable_declarator" => (
+                        x.child_by_field_name("name"),
+                        x.child_by_field_name("value"),
+                        false,
+                    ),
+                    "augmented_assignment" | "augmented_assignment_expression" => (
                         x.child_by_field_name("left"),
                         x.child_by_field_name("right"),
-                        append,
-                    )
-                }
-                "variable_declarator" => (
-                    x.child_by_field_name("name"),
-                    x.child_by_field_name("value"),
-                    false,
-                ),
-                "augmented_assignment" | "augmented_assignment_expression" => (
-                    x.child_by_field_name("left"),
-                    x.child_by_field_name("right"),
-                    true,
-                ),
-                _ => match jvm::assignment(x, self.src) {
-                    Some((l, r, append)) => (Some(l), Some(r), append),
-                    None => (None, None, false),
+                        true,
+                    ),
+                    _ => match jvm::assignment(x, self.src) {
+                        Some((l, r, append)) => (Some(l), Some(r), append),
+                        None => (None, None, false),
+                    },
                 },
             };
             if let (Some(l), Some(r)) = (l, r)
-                && is_identifier(l)
+                && (is_identifier(l) || native::is_name(self.lang, l))
                 && text(l, self.src) == name
                 && r.end_byte() <= before
             {
@@ -549,6 +602,7 @@ fn shape_admits(shape: SqlShape, receiver: &str, tagged: bool, construct: bool) 
 
 /// The argument a row reads its text from.
 fn arg_node<'t>(
+    lang: &str,
     node: Node<'t>,
     src: &[u8],
     own: Option<&[(Option<String>, Node<'t>)]>,
@@ -558,7 +612,7 @@ fn arg_node<'t>(
 ) -> Option<Node<'t>> {
     let args = match own {
         Some(a) => a.to_vec(),
-        None => args_of(node, src),
+        None => native::args(lang, node, src).unwrap_or_else(|| args_of(node, src)),
     };
     for (k, v) in &args {
         if let Some(k) = k
@@ -602,6 +656,7 @@ struct Site {
 fn read_call<'t>(
     cx: &Cx,
     node: Node<'t>,
+    library: &str,
     call: &SqlCall,
     tagged: bool,
     own: Option<&[(Option<String>, Node<'t>)]>,
@@ -622,7 +677,7 @@ fn read_call<'t>(
             if starts_with_statement(&sql) {
                 let r = crate::plugins::sql::read_text(&sql);
                 Some(Reading::statement(r.verbs, r.calls, spliced, param))
-            } else if fragment && !sql.trim().is_empty() {
+            } else if fragment && is_fragment_sql(&sql) {
                 Some(Reading::statement(
                     vec![FRAGMENT_VERB.into()],
                     vec![],
@@ -639,11 +694,17 @@ fn read_call<'t>(
             keywords,
             fields,
         } => {
-            let v = arg_node(node, cx.src, own, index, keywords, fields)?;
-            let b = cx.eval(v, site, 0)?;
+            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, fields)?;
+            // A statement the library prepared is the SQL site, not this call.
+            if native::prepared(cx, library, v, site) {
+                return None;
+            }
+            let b = native::adjust(cx, library, call.callee, v, cx.eval(v, site, 0)?);
             if b.literal_head() {
                 let sql = b.sql();
-                if !starts_with_statement(&sql) {
+                if !starts_with_statement(&sql)
+                    || !native::text_ok(cx.lang, call.callee, &sql, false)
+                {
                     return None;
                 }
                 let r = crate::plugins::sql::read_text(&sql);
@@ -656,9 +717,13 @@ fn read_call<'t>(
             }
         }
         SqlText::Fragment { index, keywords } => {
-            let v = arg_node(node, cx.src, own, index, keywords, &[])?;
+            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
-            if !b.literal_head() {
+            let sql = b.sql();
+            if !b.literal_head()
+                || !is_fragment_sql(&sql)
+                || !native::text_ok(cx.lang, call.callee, &sql, true)
+            {
                 return None;
             }
             Some(Reading::statement(
@@ -669,7 +734,7 @@ fn read_call<'t>(
             ))
         }
         SqlText::Procedure { index, keywords } => {
-            let v = arg_node(node, cx.src, own, index, keywords, &[])?;
+            let v = arg_node(cx.lang, node, cx.src, own, index, keywords, &[])?;
             let b = cx.eval(v, site, 0)?;
             if b.holes {
                 return Some(Reading::statement(
@@ -743,11 +808,10 @@ pub fn collect(
         return;
     }
     let cx = Cx {
+        lang: &facts.language,
         src,
         root: tree.root_node(),
         locals: &facts.locals,
-        lang: apis[0].languages[0],
-        jvm: jvm::JVM.contains(&facts.language.as_str()),
     };
     let own_reader = scripting::reads(cx.lang);
     let mut sites: Vec<Site> = Vec::new();
@@ -770,22 +834,33 @@ pub fn collect(
         } else {
             None
         };
-        let construct = own
-            .as_ref()
-            .map_or(node.kind() == "new_expression", |c| c.construct);
         let interpolator = if own.is_none() {
             jvm::interpolator(node, src)
         } else {
             None
         };
-        if own.is_none() && !(construct || interpolator.is_some() || is_call(node)) {
-            continue;
-        }
+        let construct = match &own {
+            Some(c) => c.construct,
+            None => {
+                // `native` names the call shapes the generic walk does
+                // not read (Rust macros, Objective-C messages, …).
+                let (construct, call) =
+                    native::site(cx.lang, node).unwrap_or_else(|| {
+                        let c = node.kind() == "new_expression";
+                        (c, c || interpolator.is_some() || is_call(node))
+                    });
+                if !call {
+                    continue;
+                }
+                construct
+            }
+        };
         let Some((last, receiver)) = (match &own {
             Some(c) => Some((c.callee.as_str(), c.receiver.as_str())),
-            None => interpolator
-                .map(|i| (i, ""))
-                .or_else(|| callee_parts(node, src)),
+            None => interpolator.map(|i| (i, "")).or_else(|| {
+                native::callee_parts(cx.lang, node, src)
+                    .unwrap_or_else(|| callee_parts(node, src))
+            }),
         }) else {
             continue;
         };
@@ -811,6 +886,7 @@ pub fn collect(
             for call in api.calls.iter().filter(|c| c.callee == last) {
                 if !shape_admits(call.shape, receiver, tagged, construct)
                     || jvm::static_receiver(api, call, receiver)
+                    || !native::admits(cx.lang, api.library, call.callee, node, src)
                 {
                     continue;
                 }
@@ -822,13 +898,15 @@ pub fn collect(
                         false,
                         false,
                     )),
-                    _ => read_call(&cx, node, call, tagged, own_args).map(|mut r| {
-                        if jvm::gstring_binds(api, node, src) {
-                            r.dynamic = false;
-                            r.param = false;
-                        }
-                        r
-                    }),
+                    _ => read_call(&cx, node, api.library, call, tagged, own_args).map(
+                        |mut r| {
+                            if jvm::gstring_binds(api, node, src) {
+                                r.dynamic = false;
+                                r.param = false;
+                            }
+                            r
+                        },
+                    ),
                 };
                 if let Some(r) = reading {
                     let at = own.as_ref().map_or(node, |c| c.site);

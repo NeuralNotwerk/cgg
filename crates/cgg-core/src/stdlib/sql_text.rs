@@ -186,10 +186,16 @@ const fn tag(callee: &'static str, fragment: bool) -> SqlCall {
 use SqlShape::{Any, Member};
 
 mod jvm;
+mod native;
 mod scripting;
 
 /// Every table of rows: the core's, then one per later wave.
-const TABLES: &[&[SqlTextApi]] = &[SQL_TEXT_APIS, jvm::APIS, scripting::SCRIPTING_APIS];
+const TABLES: &[&[SqlTextApi]] = &[
+    SQL_TEXT_APIS,
+    jvm::APIS,
+    native::NATIVE_APIS,
+    scripting::SCRIPTING_APIS,
+];
 
 const PY: &[&str] = &["python"];
 const JS: &[&str] = &["javascript", "typescript"];
@@ -701,6 +707,48 @@ pub const SQL_STATEMENT_KEYWORDS: &[&str] = &[
     "INSTALL",
 ];
 
+/// Words that make a fragment SQL when it has no space, operator or hole
+/// (`DSL.condition("TRUE")`); any `SQL_STATEMENT_KEYWORDS` word counts too.
+/// A bare name (`DSL.table("users")`, `Arel.sql("id")`) is not SQL text.
+pub const SQL_FRAGMENT_KEYWORDS: &[&str] = &[
+    "WHERE",
+    "AND",
+    "OR",
+    "NOT",
+    "NULL",
+    "TRUE",
+    "FALSE",
+    "FROM",
+    "JOIN",
+    "ON",
+    "AS",
+    "IN",
+    "IS",
+    "LIKE",
+    "ILIKE",
+    "BETWEEN",
+    "ORDER",
+    "GROUP",
+    "BY",
+    "LIMIT",
+    "OFFSET",
+    "HAVING",
+    "DISTINCT",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "ASC",
+    "DESC",
+    "EXISTS",
+    "UNION",
+    "DEFAULT",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_DATE",
+    "NOW",
+];
+
 /// Statement keywords that also open English prose.
 pub const SQL_PROSE_KEYWORDS: &[&str] = &[
     "SET", "SHOW", "USE", "DO", "START", "BEGIN", "VALUES", "DESCRIBE", "LOCK",
@@ -747,12 +795,8 @@ pub const SQL_NA: &[(&str, &str)] = &[
 
 /// Languages the survey (`dev_docs/sql-host-languages.md`) gives SQL
 /// clients that have no rows yet: later waves add their rows and remove
-/// them here. C and C++ already read embedded SQL (`EXEC SQL`,
-/// `cgg_lang::embedded_sql`); their client APIs (SQLite C API, libpq,
-/// Qt SQL, …) are pending.
-pub const SQL_PENDING: &[&str] = &[
-    "csharp", "fsharp", "go", "php", "ruby", "rust", "c", "cpp", "objc", "swift", "dart",
-];
+/// them here.
+pub const SQL_PENDING: &[&str] = &["csharp", "fsharp", "go", "php"];
 
 /// The rows for one language.
 pub fn sql_text_apis(language: &str) -> impl Iterator<Item = &'static SqlTextApi> + '_ {

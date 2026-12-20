@@ -425,7 +425,7 @@ pub(super) fn annotation_site(
             .iter()
             .filter(|c| c.shape == SqlShape::Annotation && c.callee == name)
         {
-            if let Some(r) = read_annotation(cx, node, call) {
+            if let Some(r) = read_annotation(cx, node, api.library, call) {
                 return Some(Site {
                     byte: node.start_byte(),
                     line: node.start_position().row as u32 + 1,
@@ -445,6 +445,7 @@ pub(super) fn annotation_site(
 fn read_annotation(
     cx: &Cx,
     node: Node,
+    library: &str,
     call: &cgg_core::stdlib::SqlCall,
 ) -> Option<Reading> {
     match call.text {
@@ -484,7 +485,7 @@ fn read_annotation(
             }
         }
         SqlText::Procedure { .. } => {
-            read_call(cx, node, call, false, None).map(|mut r| {
+            read_call(cx, node, library, call, false, None).map(|mut r| {
                 r.dynamic = false;
                 r.param = false;
                 r
