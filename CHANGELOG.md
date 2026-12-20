@@ -268,8 +268,9 @@ the repos above, plus sql-db2samples and sql-tsqlt):
   Perl 161, Swift 132, Erlang 102, JavaScript 91, F# 71, Groovy 52,
   Dart 30, Lua 24, Haskell 23, Bash 13, PowerShell 2. The same run: 126
   `host-sql` edges in 10 repos (52 `high`, 74 `medium`), no edge
-  dropped or changed, and 32 Bash helper functions given a test role. `.sql` graphs of sql-db2samples and sql-tsqlt are
-  unchanged apart from the `host-sql` edges into them.
+  dropped or changed, and 32 Bash helper functions given a test role.
+  `.sql` graphs of sql-db2samples and sql-tsqlt are unchanged apart from
+  the `host-sql` edges into them.
 - `--certain-pass` over 120 repos: findings 58,962 → 59,602. Every
   0.19.5 finding and every `--skip-uncertain all --no-name-fanout`
   finding is in the report; forced on the 30 runs whose first pass did
