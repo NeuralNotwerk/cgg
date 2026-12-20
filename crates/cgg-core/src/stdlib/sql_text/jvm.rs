@@ -32,6 +32,7 @@ const fn ann(
             fields: require,
         },
         computed: false,
+        group: None,
     }
 }
 
@@ -42,6 +43,7 @@ const fn ann_proc(callee: &'static str, keywords: &'static [&'static str]) -> Sq
         shape: Annotation,
         text: SqlText::Procedure { index: 0, keywords },
         computed: false,
+        group: None,
     }
 }
 
@@ -63,6 +65,7 @@ const fn second(callee: &'static str) -> SqlCall {
             fields: &[],
         },
         computed: true,
+        group: None,
     }
 }
 
@@ -76,6 +79,7 @@ const fn proc_any(callee: &'static str) -> SqlCall {
             keywords: &[],
         },
         computed: true,
+        group: None,
     }
 }
 

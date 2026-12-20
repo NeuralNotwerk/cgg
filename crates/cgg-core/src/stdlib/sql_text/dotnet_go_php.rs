@@ -48,6 +48,7 @@ const fn stmt_at(
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -58,6 +59,7 @@ const fn run_assigned(callee: &'static str) -> SqlCall {
         shape: Member,
         text: SqlText::Assigned,
         computed: true,
+        group: None,
     }
 }
 
@@ -72,6 +74,7 @@ const fn construct(callee: &'static str) -> SqlCall {
             fields: &[],
         },
         computed: true,
+        group: None,
     }
 }
 
@@ -83,6 +86,7 @@ const fn formattable(callee: &'static str) -> SqlCall {
         shape: Member,
         text: SqlText::Template { fragment: false },
         computed: false,
+        group: None,
     }
 }
 
@@ -97,6 +101,7 @@ macro_rules! ado_net {
                 shape: Property,
                 text: SqlText::Assigned,
                 computed: true,
+                group: None,
             },
             run_assigned("ExecuteReader"),
             run_assigned("ExecuteReaderAsync"),

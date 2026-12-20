@@ -26,6 +26,7 @@ const fn at(callee: &'static str, shape: SqlShape, index: u8, computed: bool) ->
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -46,6 +47,7 @@ const fn kw(
             fields: &[],
         },
         computed,
+        group: None,
     }
 }
 
@@ -58,6 +60,7 @@ const fn frag(callee: &'static str, shape: SqlShape, index: u8) -> SqlCall {
             keywords: &[],
         },
         computed: false,
+        group: None,
     }
 }
 
@@ -67,6 +70,7 @@ const fn quoter(callee: &'static str) -> SqlCall {
         shape: SqlShape::Tag,
         text: SqlText::Template { fragment: false },
         computed: false,
+        group: None,
     }
 }
 

@@ -10,9 +10,10 @@ use std::sync::OnceLock;
 
 pub mod sql_text;
 pub use sql_text::{
-    SQL_FRAGMENT_KEYWORDS, SQL_IMPORTS_NOT_THE_LIBRARY, SQL_NA, SQL_PENDING,
-    SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SQL_TEXT_APIS, STORED_PROCEDURE_MARKER,
-    SqlCall, SqlShape, SqlText, SqlTextApi, is_sql_dialect_builtin, sql_text_apis,
+    SQL_CONTEXT_VERBS, SQL_FRAGMENT_KEYWORDS, SQL_IMPORTS_NOT_THE_LIBRARY, SQL_NA,
+    SQL_PENDING, SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SQL_TEXT_APIS,
+    SQL_VERB_GROUPS, STORED_PROCEDURE_MARKER, SqlCall, SqlGroup, SqlShape, SqlText,
+    SqlTextApi, is_sql_dialect_builtin, sql_text_apis, sql_verb_group,
 };
 
 /// Perl: modules whose `use M 'Base', …` names the using package's base

@@ -41,8 +41,8 @@
 
 use cgg_core::facts::{ImportRecord, ViewRef};
 use cgg_core::stdlib::{
-    SQL_FRAGMENT_KEYWORDS, SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS, SqlCall, SqlShape,
-    SqlText, SqlTextApi, sql_text_apis,
+    SQL_CONTEXT_VERBS, SQL_FRAGMENT_KEYWORDS, SQL_PROSE_KEYWORDS, SQL_STATEMENT_KEYWORDS,
+    SqlCall, SqlGroup, SqlShape, SqlText, SqlTextApi, sql_text_apis, sql_verb_group,
 };
 use cgg_core::{FileFacts, LocalBinding};
 use std::borrow::Cow;
@@ -66,6 +66,34 @@ pub const DYNAMIC_ATTR: &str = "dynamic-sql";
 pub const DYNAMIC_PARAM_ATTR: &str = "dynamic-sql:parameter";
 /// The verb of a fragment (`whereRaw("…")`).
 pub const FRAGMENT_VERB: &str = "FRAGMENT";
+/// The host definition's statement-group label: `sql-<group>`
+/// (`sql-read`, `sql-write`, `sql-schema`, `sql-proc`,
+/// `sql-transaction`), read off the SQL text.
+pub const GROUP_ATTR_PREFIX: &str = "sql-";
+/// Suffix of a group label the API function's name supplied
+/// (`sql-write:api`), the text naming no statement.
+pub const INFERRED_SUFFIX: &str = ":api";
+
+/// The label a group puts on the calling definition.
+pub fn group_attr(g: SqlGroup, inferred: bool) -> String {
+    let mut a = format!("{GROUP_ATTR_PREFIX}{}", g.slug());
+    if inferred {
+        a.push_str(INFERRED_SUFFIX);
+    }
+    a
+}
+
+/// Whether an attribute is one of cgg's SQL labels (`sql-call:<library>`,
+/// `dynamic-sql`, `dynamic-sql:parameter`, a statement-group label).
+pub fn is_label(attr: &str) -> bool {
+    attr.starts_with(ATTR_PREFIX)
+        || attr.starts_with(DYNAMIC_ATTR)
+        || attr
+            .strip_prefix(GROUP_ATTR_PREFIX)
+            .map(|r| r.strip_suffix(INFERRED_SUFFIX).unwrap_or(r))
+            .and_then(SqlGroup::from_slug)
+            .is_some()
+}
 
 /// A hole in reconstructed text: read as `?`.
 const HOLE: char = '\u{1}';
@@ -678,6 +706,49 @@ struct Site {
     calls: Vec<(Option<String>, String)>,
     dynamic: bool,
     param: bool,
+    /// The statement groups: the text's, or the API name's (`inferred`).
+    groups: Vec<SqlGroup>,
+    inferred: bool,
+    /// The API name's group, when the text names a statement outside it.
+    conflict: Option<SqlGroup>,
+}
+
+impl Site {
+    /// A labelled call of `call` (its API group, `SqlCall::group`) at
+    /// `at`, read as `r`. The text's groups win; the API name's group is
+    /// used, marked inferred, only when the text names no statement
+    /// (computed text, a fragment, a script file), and recorded as the
+    /// conflict when the text names statements outside it.
+    fn new(
+        at: Node,
+        library: &'static str,
+        callee: String,
+        r: Reading,
+        api: Option<SqlGroup>,
+    ) -> Site {
+        let statement = !r.groups.is_empty()
+            || r.verbs
+                .iter()
+                .any(|v| v != FRAGMENT_VERB && v != scripting::SCRIPT_VERB);
+        let (groups, inferred, conflict) = match api {
+            Some(g) if !statement => (vec![g], true, None),
+            Some(g) if !r.groups.contains(&g) => (r.groups, false, Some(g)),
+            _ => (r.groups, false, None),
+        };
+        Site {
+            byte: at.start_byte(),
+            line: at.start_position().row as u32 + 1,
+            library,
+            callee,
+            verbs: r.verbs,
+            calls: r.calls,
+            dynamic: r.dynamic,
+            param: r.param,
+            groups,
+            inferred,
+            conflict,
+        }
+    }
 }
 
 /// What a row makes of a call, if it counts.
@@ -707,7 +778,7 @@ fn read_call<'t>(
             let sql = b.sql();
             if starts_with_statement(&sql) {
                 let r = crate::plugins::sql::read_text(&sql);
-                Some(Reading::statement(r.verbs, r.calls, spliced, param))
+                Some(Reading::text(r, spliced, param))
             } else if fragment && is_fragment_sql(&sql) {
                 Some(Reading::statement(
                     vec![FRAGMENT_VERB.into()],
@@ -740,7 +811,7 @@ fn read_call<'t>(
                     return None;
                 }
                 let r = crate::plugins::sql::read_text(&sql);
-                Some(Reading::statement(r.verbs, r.calls, b.holes, b.param))
+                Some(Reading::text(r, b.holes, b.param))
             } else if call.computed {
                 // A constant named, not written (`Sql.FIND`), is fixed.
                 Some(Reading::statement(vec![], vec![], b.holes, b.param))
@@ -812,20 +883,43 @@ struct Reading {
     calls: Vec<(Option<String>, String)>,
     dynamic: bool,
     param: bool,
+    /// The statement groups the text holds.
+    groups: Vec<SqlGroup>,
 }
 
 impl Reading {
+    /// A reading made without the SQL reader (`CALL` of a procedure-name
+    /// form, a `FRAGMENT`, computed text): its groups are the verbs'.
     fn statement(
         verbs: Vec<String>,
         calls: Vec<(Option<String>, String)>,
         dynamic: bool,
         param: bool,
     ) -> Self {
+        let mut groups: Vec<SqlGroup> = verbs
+            .iter()
+            .filter(|v| !SQL_CONTEXT_VERBS.contains(&v.as_str()))
+            .filter_map(|v| sql_verb_group(v))
+            .collect();
+        groups.sort();
+        groups.dedup();
         Reading {
             verbs,
             calls,
             dynamic,
             param,
+            groups,
+        }
+    }
+
+    /// What the SQL reader made of the text.
+    fn text(r: crate::plugins::sql::TextReading, dynamic: bool, param: bool) -> Self {
+        Reading {
+            verbs: r.verbs,
+            calls: r.calls,
+            dynamic,
+            param,
+            groups: r.groups,
         }
     }
 }
@@ -956,19 +1050,11 @@ pub fn collect(
                 };
                 if let Some(r) = reading {
                     let at = own.as_ref().map_or(node, |c| c.site);
-                    sites.push(Site {
-                        byte: at.start_byte(),
-                        line: at.start_position().row as u32 + 1,
-                        library: api.library,
-                        callee: own
-                            .as_ref()
-                            .and_then(|c| c.claim.clone())
-                            .unwrap_or_else(|| call.callee.to_string()),
-                        verbs: r.verbs,
-                        calls: r.calls,
-                        dynamic: r.dynamic,
-                        param: r.param,
-                    });
+                    let callee = own
+                        .as_ref()
+                        .and_then(|c| c.claim.clone())
+                        .unwrap_or_else(|| call.callee.to_string());
+                    sites.push(Site::new(at, api.library, callee, r, call.group));
                     break 'apis;
                 }
             }
@@ -1012,6 +1098,17 @@ fn record(sites: Vec<Site>, facts: &mut FileFacts) {
                 "\ndynamic=1"
             });
         }
+        for g in &s.groups {
+            detail.push_str("\ngroup=");
+            detail.push_str(g.slug());
+        }
+        if s.inferred {
+            detail.push_str("\ninferred=1");
+        }
+        if let Some(g) = s.conflict {
+            detail.push_str("\nconflict=");
+            detail.push_str(g.slug());
+        }
         facts.view_refs.push(ViewRef {
             kind: TEXT_KIND.into(),
             name: s.library.to_string(),
@@ -1026,7 +1123,27 @@ fn record(sites: Vec<Site>, facts: &mut FileFacts) {
                 attrs.push(DYNAMIC_PARAM_ATTR.into());
             }
         }
+        attrs.extend(s.groups.iter().map(|g| group_attr(*g, s.inferred)));
         mark(facts, s.byte, attrs);
+    }
+    settle_inferred(facts);
+}
+
+/// A definition carrying both `sql-<g>` and `sql-<g>:api` keeps only the
+/// label read off the text.
+fn settle_inferred(facts: &mut FileFacts) {
+    for d in &mut facts.definitions {
+        if !d.attributes.iter().any(|a| a.ends_with(INFERRED_SUFFIX)) {
+            continue;
+        }
+        let plain: Vec<String> = d
+            .attributes
+            .iter()
+            .filter(|a| a.starts_with(GROUP_ATTR_PREFIX) && is_label(a))
+            .filter(|a| !a.ends_with(INFERRED_SUFFIX))
+            .map(|a| format!("{a}{INFERRED_SUFFIX}"))
+            .collect();
+        d.attributes.retain(|a| !plain.contains(a));
     }
 }
 
@@ -1055,6 +1172,12 @@ pub struct TextSite {
     pub procedures: Vec<String>,
     pub dynamic: bool,
     pub parameter: bool,
+    /// Statement groups, canonical order.
+    pub groups: Vec<SqlGroup>,
+    /// The groups came from the API function's name, not the text.
+    pub inferred: bool,
+    /// The API name's group, which the text overrode.
+    pub conflict: Option<SqlGroup>,
 }
 
 /// Read a `sql-text` view ref.
@@ -1072,6 +1195,9 @@ pub fn parse_site(v: &ViewRef) -> TextSite {
                 s.dynamic = true;
                 s.parameter = c == "parameter";
             }
+            Some(("group", c)) => s.groups.extend(SqlGroup::from_slug(c)),
+            Some(("inferred", _)) => s.inferred = true,
+            Some(("conflict", c)) => s.conflict = SqlGroup::from_slug(c),
             _ => {}
         }
     }
