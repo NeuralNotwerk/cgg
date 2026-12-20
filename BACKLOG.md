@@ -474,8 +474,9 @@ many known vulnerabilities each one hides from the tracer.
 
 ### SQL from host languages (user, 2026-12-19; minor release)
 
-Status: in progress for 0.20.0 (host-language SQL text and procedure
-forms, every survey language). Left for later releases:
+Status: shipped in 0.20.0 (host-language SQL text and procedure forms,
+every survey language; `dev_docs/sql-host-languages.md`, *Follow-ups*).
+Left for later releases:
 
 - **SQL query files**: SQLDelight `.sq`, drift `.drift`, sqlc
   `query.sql`, HugSQL/YeSQL `-- :name`, MyBatis mapper XML. Each labelled
@@ -487,6 +488,27 @@ forms, every survey language). Left for later releases:
   `--shared-state-edges`.
 - **Two SQL libraries in one file sharing a callee** (`execute`): the
   first row in table order wins; follow the receiver to decide.
+- **Database clients spawned from another language**
+  (`subprocess.run(["psql", "-c", "…"])`, `exec.Command("psql", …)`) are
+  not labelled: the spawn tables run only under `--externals`, so the
+  default graph needs its own read of them.
+- **`dynamic-sql:parameter` for OCaml `[%string …]` `%{x}` and R
+  `glue_sql` `{x}` holes**: they give `dynamic-sql` without checking
+  whether `x` is a parameter.
+- **ActiveRecord in a file that never names it** (a controller calling
+  `User.where("name = ?", n)`): follow the receiver to a model class
+  whose base is `ApplicationRecord`/`ActiveRecord::Base`.
+- **Ruby: two heredocs on one line** (`execute(<<~A, <<~B)`) read the
+  first body for both.
+- **Swift FMDB through an in-tree `extension FMDatabase` wrapper**: the
+  graph binds the wrapper, so `--externals=sql` lists no site for it (the
+  function still carries `sql-call:FMDB`).
+- **Groovy command calls** without parentheses (`sql.execute q`, a
+  `command_chain`) are not read for SQL.
+- **Class-level JVM SQL annotations** (`@NamedNativeQuery`, `@SQLDelete`
+  on an entity) label the class only when it is itself a callable.
+- **Go `QueryRow("")`**: an empty literal is read as computed text
+  (`<dynamic>`); seen only in CodeQL test fixtures.
 
 - **Label every call that sends SQL to a database, SQLite included, as a
   SQL database call.** A table `SQL_TEXT_APIS` (language, library

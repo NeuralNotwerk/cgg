@@ -1,14 +1,17 @@
 # SQL from host languages: survey and plan
 
-Status: wave 1 implemented for 0.20.0 (2026-12-19): the table, the
-reader, the default-graph labels and `host-sql` edges, the `--externals`
-`sql` kind, Python and JavaScript/TypeScript rows, and C/C++ embedded SQL
-labels; wave `scripting` added Elixir, Erlang, Haskell, OCaml, Clojure,
-R, Julia, Lua, Perl, PowerShell, Bash and Zig (see their survey section); wave `dotnet-go-php` added C#, F#, Go
-and PHP (`stdlib/sql_text/dotnet_go_php.rs`, `cgg_lang::sql_text::dotnet_go_php`).
-The other languages are pending (`SQL_PENDING`). Tracked in
-BACKLOG.md under *SQL from host languages*. See [Implementation](#implementation-wave-1-0200)
-for what was built and how a later wave adds a language.
+Status: shipped in 0.20.0 (2026-12-20). Every host language the survey
+gives SQL clients has rows (Python, JavaScript, TypeScript, Java, Kotlin,
+Scala, Groovy, C#, F#, Go, PHP, Ruby, Rust, C, C++, Objective-C, Swift,
+Dart, Elixir, Erlang, Haskell, OCaml, Clojure, R, Julia, Lua, Perl,
+PowerShell, Bash, Zig), C/C++ embedded SQL is labelled
+`sql-call:embedded-sql`, and the other languages are in `SQL_NA` with a
+reason (`SQL_PENDING` is empty). The default graph carries the labels and
+the `host-sql` edges; `--externals` adds the `sql` kind. Deferred to later
+releases (BACKLOG.md, *SQL from host languages*): SQL query files,
+cgg-taint-trace SQL sinks from the table, and table read/write edges. See
+[Implementation](#implementation-wave-1-0200) for how it is built and how
+a language is added, and [Follow-ups](#follow-ups) for the known gaps.
 
 ## What cgg has today
 
@@ -136,8 +139,8 @@ generic `ado.net` row, gated on `System.Data` or a `.CommandText` /
 `CreateCommand()` marker, catches commands built from a `DbConnection`),
 plus ClickHouse.Client. The command shapes are `Construct` (`new
 XCommand("…", c)`, `new XDataAdapter(…)`, Dapper's `new
-CommandDefinition(…)`, an initializer's `CommandText = …`) and `Property`
-+ `Assigned` (the last `cmd.CommandText = …` before an `Execute…` call on
+CommandDefinition(…)`, an initializer's `CommandText = …`) and
+`Property` + `Assigned` (the last `cmd.CommandText = …` before an `Execute…` call on
 the same receiver, `+=` appended, is that call's text; an assignment no
 such call follows in its function is a site of its own). A bare name with
 `CommandType.StoredProcedure` in the function, or Dapper's `commandType:`,
@@ -503,3 +506,38 @@ SqlTextApi {
 5. A/B only the corpus repos that import the new libraries (old vs new
    `graph-ab.py`, attributes diffed separately), plus a control of the
    language's repos without them for the gate's cost.
+
+## Follow-ups
+
+Known gaps left by the 0.20.0 waves (also in BACKLOG.md):
+
+- **Spawned clients**: a database client run from another language
+  (`subprocess.run(["psql", "-c", "…"])`, `exec.Command("psql", …)`) is
+  not labelled; the spawn tables run only under `--externals`, so the
+  default graph would need its own read of them.
+- **OCaml and R holes**: `%{x}` in OCaml `[%string …]` and `{x}` in
+  `glue_sql` make the call `dynamic-sql` without checking whether `x` is
+  a parameter, so they never give `dynamic-sql:parameter`.
+- **ActiveRecord without a marker**: a controller calling
+  `User.where("name = ?", n)` in a file that never names ActiveRecord is
+  not labelled; it needs the model's base (`< ApplicationRecord`)
+  followed from the receiver.
+- **Two Ruby heredocs on one line** (`execute(<<~A, <<~B)`): the first
+  body is read for both.
+- **Swift/Dart prepare-then-step** through a statement out-parameter:
+  `sqlite3_prepare_v2(db, q, -1, &stmt, nil)` is the site and
+  `sqlite3_step(stmt)` is no row, so nothing is lost; recorded only so
+  the shape is not re-investigated.
+- **Swift FMDB through an in-tree `extension FMDatabase` wrapper**: the
+  graph binds the wrapper, so `--externals=sql` lists no site, though the
+  function still carries `sql-call:FMDB`.
+- **Groovy command calls** without parentheses (`sql.execute q`, a
+  `command_chain`) are not read.
+- **Class-level JVM annotations** (`@NamedNativeQuery`, `@SQLDelete` on
+  an entity) label the class only when the class is itself a callable.
+- **Go `QueryRow("")`** with an empty literal is read as computed text
+  (`<dynamic>`); seen only in CodeQL test fixtures.
+- **Two SQL libraries in one file sharing a callee** (`execute`): the
+  first row in table order wins; following the receiver would decide.
+- **No corpus use**: R, Julia, Zig, Objective-C, Qt SQL, libpqxx, SOCI
+  and SQLiteCpp rows are checked by fixtures only.

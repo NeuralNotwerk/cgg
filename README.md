@@ -1905,16 +1905,73 @@ calls them. `EXEC SQL` statements of C/C++ embedded-SQL hosts are
 labelled `sql-call:embedded-sql`. Under `--externals` each labelled call
 is a `sql` site (see the kinds above).
 
-Covered in 0.20.0: Python (sqlite3, psycopg2/psycopg, PyMySQL, MySQLdb,
-mysql-connector, oracledb/cx_Oracle, pyodbc, DuckDB, asyncpg, aiosqlite,
-aiomysql, aiopg, SQLAlchemy, Django, pandas, PySpark, Peewee, records,
-databases) and JavaScript/TypeScript (pg, pg-promise, mysql, mysql2,
-better-sqlite3, sqlite3/sqlite, `node:sqlite`, `bun:sqlite`, libSQL, Knex,
-Sequelize, TypeORM, Prisma, postgres.js, Drizzle, Kysely, Slonik, Vercel
-and Neon Postgres, mssql, DuckDB), plus C/C++ embedded SQL. The other
-languages with SQL clients are listed as pending in
-`cgg_core::stdlib::SQL_PENDING`; those with none, with the reason, in
-`SQL_NA`.
+Some calls carry their SQL somewhere other than an argument, and are
+read where it sits:
+
+- **Annotations** (`@Query("…", nativeQuery = true)`, MyBatis `@Select`,
+  JDBI `@SqlQuery`, Room `@Query`, Hibernate `@SQLInsert`) label the
+  method they sit on; JPQL and HQL are not SQL and are not labelled.
+- **Command objects** (C# `new SqlCommand("…", c)`, an initializer's
+  `CommandText = …`, a later `cmd.CommandText = "…"`, PowerShell
+  `New-Object …SqlCommand`) are read at the `Execute…` call that runs
+  them; a bare name with `CommandType.StoredProcedure` is a procedure.
+- **Prepared statements**: the `prepare`/`prepareStatement`/`Prepare`
+  call carries the text, and a run call through the statement it
+  returned (`ps.executeQuery()`, Go `stmt.Query(x)`, PHP
+  `$stmt->execute([…])`, Rust `conn.exec_drop(&stmt, …)`) is no second
+  site and never `dynamic-sql`.
+- **Shell database clients** (`psql -c`, `mysql -e`, `sqlite3 db "…"`,
+  `sqlcmd -Q`, `bq query`, `duckdb`, `clickhouse-client`, directly or
+  behind `sudo`/`docker exec`/`kubectl exec`, with the statement from a
+  flag, a here-document, a here-string or an `echo … |` pipe; `-f file`
+  and `< file.sql` read as `SCRIPT`), and PowerShell `Invoke-Sqlcmd`,
+  `Invoke-DbaQuery` and `Invoke-SqliteQuery`. A command at a script's top
+  level has no function to label and shows only under `--externals`.
+
+A query-builder fragment (jOOQ `DSL.field("…")`, knex `whereRaw`,
+Sequelize `literal`, Ecto `fragment`, ActiveRecord `where("…")`, GORM
+`Where("…")`) counts only when its text holds white space, an operator or
+punctuation, a hole, or a SQL keyword: `DSL.table("locks")` or
+`orderByRaw('created_at')` names a table or column and is not labelled.
+An argument declared with a type that holds no text (a JVM
+`PreparedStatementCreator psc`) is not SQL text. Interpolation that the
+library binds as parameters (Scala `sql"…"` interpolators, EF Core
+`FromSqlInterpolated`, a Groovy GString handed to `groovy.sql.Sql`,
+PostgresNIO and SQLKit) is not `dynamic-sql`; one that splices text
+(Slick `#$x`, a Swift `\(unsafeRaw: x)`) is. PostgreSQL, MySQL, SQL Server,
+SQLite and Oracle builtins (`pg_advisory_xact_lock`, `JSON_EXTRACT`,
+`GETUTCDATE`) are never procedures.
+
+Covered in 0.20.0, per language (the tables are
+`cgg_core::stdlib::SQL_TEXT_APIS` and the `cgg_core::stdlib::sql_text`
+submodules):
+
+| Language | Libraries |
+| --- | --- |
+| Python | sqlite3, psycopg2/psycopg, PyMySQL, MySQLdb, mysql-connector, oracledb/cx_Oracle, pyodbc, DuckDB, asyncpg, aiosqlite, aiomysql, aiopg, SQLAlchemy, Django, pandas, PySpark, Peewee, records, databases |
+| JavaScript, TypeScript | pg, pg-promise, mysql, mysql2, better-sqlite3, sqlite3/sqlite, `node:sqlite`, `bun:sqlite`, libSQL, Knex, Sequelize, TypeORM, Prisma, postgres.js, Drizzle, Kysely, Slonik, Vercel and Neon Postgres, mssql, DuckDB |
+| Java, Kotlin, Scala, Groovy | JDBC, Spring JDBC and Spring Data (`nativeQuery` `@Query`, `@Procedure`), JPA/Hibernate native queries, MyBatis annotations, JDBI, jOOQ plain SQL, Android `SQLiteDatabase`, Room, R2DBC, Vert.x SQL client, Spark `sql`, Exposed `exec`, doobie, Slick, ScalikeJDBC, Skunk, Anorm, Quill, `groovy.sql.Sql` |
+| C#, F# | ADO.NET (SqlClient, Npgsql, MySqlConnector/MySql.Data, Microsoft.Data.Sqlite/System.Data.SQLite, Oracle, ClickHouse.Client, any `DbCommand`), Dapper, EF Core and EF6 raw SQL, NHibernate, PetaPoco, SqlKata; F# Npgsql.FSharp, Donald, FSharp.Data.SqlClient `SqlCommandProvider<"…">` |
+| Go | database/sql, sqlx, pgx/pgxpool, GORM, bun, xorm, beego ORM, squirrel, goqu |
+| PHP | PDO, mysqli, pgsql, SQLite3, Laravel `DB::` and `…Raw`, Doctrine DBAL, ORM native queries and Migrations `addSql`, WordPress `$wpdb`, Yii, Drupal, CodeIgniter |
+| Ruby | ActiveRecord (`find_by_sql`, `connection.execute`/`exec_query`/…, `where("…")`, `Arel.sql`), pg, mysql2, sqlite3, Sequel |
+| Rust | sqlx (`query!` and kin, `query`, `raw_sql`, `QueryBuilder`), diesel (`sql_query`, `dsl::sql`), rusqlite, duckdb, tokio-postgres/postgres, sea-orm, mysql, mysql_async, tiberius |
+| C, C++, Objective-C | SQLite, libpq, MySQL and ODBC C APIs; Qt SQL, libpqxx, SOCI, SQLiteCpp (C++); FMDB (Objective-C); `EXEC SQL` embedded SQL (`sql-call:embedded-sql`) |
+| Swift | SQLite C API, GRDB, SQLite.swift, FMDB, PostgresNIO, SQLKit |
+| Dart | sqflite, drift, sqlite3, postgres, mysql1 |
+| Elixir, Erlang | Ecto, Postgrex, MyXQL, Exqlite; epgsql, mysql-otp, `odbc`, esqlite |
+| Haskell, OCaml | postgresql-, sqlite- and mysql-simple, persistent `rawSql`, IHP `sqlQuery`, hasql; Caqti, ppx_rapper, ocaml-sqlite3, postgresql-ocaml |
+| Clojure | next.jdbc, clojure.java.jdbc, Korma `exec-raw` |
+| R, Julia | DBI, RODBC, sqldf, `glue_sql`, dbplyr `sql()`; DBInterface.jl, LibPQ.jl |
+| Lua, Perl | LuaSQL, lsqlite3, lua-resty-mysql, pgmoon, Lapis `db.query`; DBI, Mojo::Pg, Mojo::SQLite, Mojo::mysql |
+| PowerShell, Bash, Zig | `Invoke-Sqlcmd`, `Invoke-DbaQuery`, `Invoke-SqliteQuery`, ADO.NET; the shell clients above; zig-sqlite |
+
+The languages with no SQL client, or whose query language is not SQL
+(Apex's SOQL), are listed with the reason in `cgg_core::stdlib::SQL_NA`.
+Not read: SQL query files (SQLDelight `.sq`, sqlc `query.sql`,
+HugSQL/YeSQL, MyBatis mapper XML), Groovy command calls without
+parentheses (`sql.execute q`), and a database client spawned from another
+language (`subprocess.run(["psql", "-c", …])`).
 
 ## Framework entry points
 
