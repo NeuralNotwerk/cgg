@@ -507,6 +507,60 @@ SqlTextApi {
    `graph-ab.py`, attributes diffed separately), plus a control of the
    language's repos without them for the gate's cost.
 
+## Statement groups (0.20.1)
+
+User decisions (2026-12-20): every labelled call is put in one or more
+statement groups, shown in the default graph and under `--externals`;
+the API function's name supplies the group, marked inferred, when the
+text is built at run time; the text wins over the name.
+
+| Group | Verbs (`cgg_core::stdlib::SQL_VERB_GROUPS`) |
+| --- | --- |
+| `read` | `SELECT`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE`; `COPY … TO` |
+| `write` | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE`, `UPSERT`, `TRUNCATE`; `COPY … FROM`, `LOAD DATA` |
+| `schema` | `CREATE`, `ALTER`, `DROP`, `COMMENT`, `GRANT`, `REVOKE` |
+| `proc` | `CALL`, `EXEC p`, `EXECUTE p` (not `EXECUTE IMMEDIATE`, not `EXECUTE plan(…)`), procedure-name rows (`callproc`) |
+| `transaction` | `BEGIN` (alone or `TRANSACTION`/`WORK`/…), `START TRANSACTION`, `SET TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+
+- `WITH …` takes its main statement's group, plus `write` for a
+  data-modifying CTE (`WITH d AS (DELETE … RETURNING *) SELECT …` is
+  `read` and `write`). A `BEGIN … END` block takes its first statement's.
+- No group (configuration, maintenance, or dialect-dependent): `PRAGMA`,
+  `SET`, `USE`, `EXPLAIN`, `VACUUM`, `ANALYZE`, `REINDEX`, `CLUSTER`,
+  `REFRESH`, `ATTACH`, `DETACH`, `LISTEN`/`NOTIFY`, `PREPARE`,
+  `DEALLOCATE`, `DECLARE`, `LOCK`, `DO`, `INSTALL`, `COPY INTO`,
+  `FRAGMENT`, `SCRIPT`.
+- A statement ends at `;` outside a dollar-quoted body and, in a schema
+  statement, outside `BEGIN`/`CASE` … `END`: `CREATE FUNCTION … $$ BEGIN
+  UPDATE …; END $$` is `schema` only.
+- Embedded SQL (`EXEC SQL`): `FETCH` is `read`; `OPEN`, `CLOSE`,
+  `CONNECT`, `PREPARE`, `EXECUTE` and `DESCRIBE` have none.
+
+**API groups.** `SqlCall::group` (`.with_group(SqlGroup::X)`) is set only
+where the function's own documentation fixes the meaning: Python
+`executemany` (PEP 249 forbids result sets) and `execute_many` write;
+asyncpg-style `fetch`/`fetchrow`/`fetchval`, `databases`
+`fetch_all`/`fetch_one`/`fetch_val`/`iterate`, Django `objects.raw`,
+pandas `read_sql`/`read_sql_query` read; Prisma `$queryRaw*` read and
+`$executeRaw*` write; Knex `selectRaw` read. Functions that run any
+statement (`execute`, `query`, `sql`, `exec`) have none. The API group is
+used only when the reading names no statement (computed text, a
+fragment, a script file), and is then **inferred**; when the text names
+statements outside it, the text wins and the API group is recorded as the
+**conflict**.
+
+**Where it shows.**
+
+- Default graph: `sql-read`, `sql-write`, `sql-schema`, `sql-proc`,
+  `sql-transaction` on the innermost definition, `sql-<group>:api` when
+  inferred (dropped when the same function carries the plain label).
+- `sql-text` view ref: `group=`, `inferred=1`, `conflict=` lines
+  (`cgg_lang::sql_text::TextSite`).
+- `--externals`: `SqlStatement::groups` (`groups`), `inferred`
+  (`groups_inferred`), `conflict` (`conflicting_api_group`); the text
+  report's `groups` line per `sql` library; `--externals=sql:write,sql:schema`
+  shows only those groups' sites (the rest counted as withheld).
+
 ## Follow-ups
 
 Known gaps left by the 0.20.0 waves (also in BACKLOG.md):
