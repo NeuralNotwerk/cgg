@@ -8,8 +8,10 @@ PowerShell, Bash, Zig), C/C++ embedded SQL is labelled
 `sql-call:embedded-sql`, and the other languages are in `SQL_NA` with a
 reason (`SQL_PENDING` is empty). The default graph carries the labels and
 the `host-sql` edges; `--externals` adds the `sql` kind. Deferred to later
-releases (BACKLOG.md, *SQL from host languages*): SQL query files,
-cgg-taint-trace SQL sinks from the table, and table read/write edges. See
+releases (BACKLOG.md, *SQL from host languages*): SQL query files and
+table read/write edges. cgg-taint-trace takes its SQL sinks from the table
+since 0.20.1 (`--sink sql`, `--sink sql:write,schema`; see item 8 under
+the design). See
 [Implementation](#implementation-wave-1-0200) for how it is built and how
 a language is added, and [Follow-ups](#follow-ups) for the known gaps.
 
@@ -400,8 +402,21 @@ that `execute("x")` on an unrelated object never counts.
 8. **Consumers.**
    - `--externals` can add the statement verb to a site (`psycopg2 ·
      execute · CALL`).
-   - cgg-taint-trace can take its SQL sink selectors from the same table,
-     instead of a hand-written regex.
+   - cgg-taint-trace takes its SQL sinks from the same table (0.20.1):
+     `--sink sql` (or `sql:<group>,…`, `none` for calls with no group) is
+     the text argument of every call `cgg_lang::sql_text` labels, read by
+     `cgg_lang::sql_text::text_arg_sites` (the same walk, file gate and
+     reading as the labels, plus the byte range of the argument the row
+     reads its text from: `Arg`, `Fragment` and `Procedure` rows; none for
+     a `Template` row, whose holes the library binds, nor `Annotation`/
+     `Assigned`). The tracer maps that range to the written argument
+     (positional, keyword, or an option object's field), so the bound
+     parameters beside it are never a sink. An identifier argument whose
+     last binding is a call rooted in a name the file imports from one of
+     its SQL libraries (`stmt = select(T).where(…)`, through chained
+     rebindings) holds a statement object and has no text range; the
+     labels themselves still read it as computed text (see Follow-ups).
+     Python, JavaScript and TypeScript (the tracer's languages).
    - Table read/write edges (writer → reader of one table, like
      `--shared-state-edges`) are possible later as an opt-in. They are not
      part of this.
