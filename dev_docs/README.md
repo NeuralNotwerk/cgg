@@ -19,6 +19,7 @@ last. `BACKLOG.md` is ordered the same way.
 
 | Path | Contents |
 | --- | --- |
+| [architecture.md](architecture.md) | The detailed pipeline reference (moved from `CLAUDE.md`): every crate, plugin special case, resolver phase, framework and channel matcher, the externals pass and the taint tracer. Kept current to `main` |
 | [PARITY_MATRIX.md](PARITY_MATRIX.md) | Combined overview matrix, top 30 gaps, legend, coverage notes |
 | [languages/](languages/) | 49 language catalogues, one per registered plugin (`rust.md`, `python.md`, …, `apex.md`, `sql.md` and `ql.md`). Each has sections 01–16 matching the categories below, plus a summary scorecard |
 | [frameworks/adding-detections.md](frameworks/adding-detections.md) | Contributor guide: which mechanism to use for a new framework or protocol, recipes, collision and namespace guards, validation |

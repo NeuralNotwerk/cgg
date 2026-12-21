@@ -12,8 +12,9 @@ Read first:
 
 - `skills/cgg-frameworks/SKILL.md`: the six entry shapes and how to
   write a rule, from a user's point of view.
-- `CLAUDE.md`, the `frameworks::detect` paragraph of *Architecture*: the
-  authoritative description of every matcher and guard named below.
+- [`../architecture.md`](../architecture.md), section *6. Framework entries
+  and channels*: the authoritative description of every matcher and guard
+  named below.
 
 ## 1. Pick the mechanism
 
@@ -416,8 +417,8 @@ as a Socket.IO handler.
    sample of added edges and **every dropped edge** against the source.
    A drop must be a correction (a link that was wrong), never a casualty
    of a guard written too wide.
-5. **Docs.** The `frameworks::detect` paragraph of `CLAUDE.md` names
-   every table, guard and collector: add yours in the same voice. Add a
+5. **Docs.** Section 6 of `dev_docs/architecture.md` names every table,
+   guard and collector: add yours in the same voice. Add a
    CHANGELOG entry and run `python3 scripts/docs-check.py`.
 6. **Credit.** If the work answers someone's issue or builds on their
    pull request, credit them in the CHANGELOG and with a
