@@ -306,6 +306,11 @@ object SJdbc {
   }
   def pos_85(c: Connection) = c.prepareStatement("""SELECT a
      |FROM t""".stripMargin)
+  // Infix, without parentheses: `c prepareStatement "…"`.
+  def pos_87(c: Connection) = c prepareStatement "DELETE FROM t"
+  def param_85(c: Connection, w: String) = c prepareStatement ("SELECT * FROM t WHERE " + w)
+  def neg_85(c: Connection) = c prepareStatement "hello there"
+  def neg_86(c: Connection) = c + "SELECT 1"
 }
 "#,
     ),
@@ -315,6 +320,7 @@ object SJdbc {
         r#"import org.apache.spark.sql.SparkSession
 object Spark {
   def pos_86(spark: SparkSession) = spark.sql("SELECT 1")
+  def pos_88(spark: SparkSession) = spark sql "SELECT 1"
 }
 "#,
     ),
@@ -336,6 +342,15 @@ class Gsql {
   def pos_93(Sql sql) { Map p = [a: 1]; sql.rows(p, "SELECT * FROM t WHERE a = :a") }
   def param_91(Sql sql, String w) { Map p = [a: 1]; sql.executeUpdate(p, "DELETE FROM t WHERE b = " + w) }
   def neg_92() { Book.executeUpdate("delete from Book") }
+  // Command expressions: the same calls without parentheses.
+  def pos_94(Sql sql) { sql.execute "INSERT INTO t VALUES (1)" }
+  def pos_95(Sql sql) { sql.eachRow "SELECT * FROM t", { r -> println r } }
+  def pos_96(Sql sql, String w) { sql.rows "SELECT * FROM t WHERE a = ${w}" }
+  def pos_97(Sql sql) { sql?.firstRow 'SELECT 1' }
+  def param_92(Sql sql, String w) { sql.executeUpdate "DELETE FROM t WHERE b = " + w }
+  def neg_93() { Book.executeQuery "select b from Book b" }
+  def neg_94(Sql sql) { sql.execute "hello there" }
+  def neg_95() { println "SELECT 1" }
 }
 "#,
     ),

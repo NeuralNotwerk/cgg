@@ -9,7 +9,7 @@ use tree_sitter::Node;
 use super::{
     Built, Cx, HOLE, Reading, Site, read_call, starts_with_statement, strip_quotes, text,
 };
-use crate::queues::{annotation_name, args_of, is_annotation, unwrap};
+use crate::queues::{annotation_name, args_of, is_annotation, split_keyed, unwrap};
 
 /// The languages every row of `cgg_core::stdlib::sql_text::jvm` covers.
 pub(super) const JVM: &[&str] = &["java", "kotlin", "scala", "groovy"];
@@ -340,9 +340,106 @@ fn operator<'s>(x: Node, src: &'s [u8]) -> &'s str {
         .map_or("", |o| text(o, src).trim())
 }
 
+/// A JVM call written without parentheses: Groovy's command expression
+/// (`sql.execute "…"`, a `command_chain` whose `receiver` is the callee
+/// and whose `argument`s are the arguments) and Scala's alphanumeric
+/// infix call (`st execute "…"`, an `infix_expression` whose operator is
+/// a name). Kotlin calls a function infix only when it is declared
+/// `infix`, which no JVM SQL API is; Java has no such form.
+pub(super) fn is_command(lang: &str, node: Node) -> bool {
+    match (lang, node.kind()) {
+        ("groovy", "command_chain") => node.child_by_field_name("receiver").is_some(),
+        ("scala", "infix_expression") => scala_infix_name(node).is_some(),
+        _ => false,
+    }
+}
+
+/// The name operator of a Scala infix call (`st execute "…"`: `execute`);
+/// `None` for a symbolic operator (`a + b`).
+fn scala_infix_name(node: Node) -> Option<Node> {
+    if node.kind() != "infix_expression" {
+        return None;
+    }
+    node.child_by_field_name("operator")
+        .filter(|o| o.kind() == "identifier")
+        .filter(|_| node.child_by_field_name("left").is_some())
+}
+
+/// The arguments of a paren-less call ([`is_command`]): a Groovy command's
+/// `argument`s, or a Scala infix call's right operand (a tuple's
+/// elements, `st m (a, b)`).
+pub(super) fn command_args<'t>(
+    lang: &str,
+    node: Node<'t>,
+    src: &[u8],
+) -> Option<Vec<(Option<String>, Node<'t>)>> {
+    if !is_command(lang, node) {
+        return None;
+    }
+    let mut c = node.walk();
+    let args: Vec<Node> = if node.kind() == "command_chain" {
+        node.children_by_field_name("argument", &mut c).collect()
+    } else {
+        let right = node.child_by_field_name("right")?;
+        if right.kind() == "tuple_expression" {
+            right.named_children(&mut c).collect()
+        } else {
+            vec![right]
+        }
+    };
+    Some(
+        args.into_iter()
+            .filter(|a| !a.kind().contains("comment"))
+            .map(|a| split_keyed(a, src))
+            .collect(),
+    )
+}
+
+/// The arguments of a JVM call, written with parentheses or not.
+pub(super) fn call_args<'t>(
+    lang: &str,
+    node: Node<'t>,
+    src: &[u8],
+) -> Vec<(Option<String>, Node<'t>)> {
+    command_args(lang, node, src).unwrap_or_else(|| args_of(node, src))
+}
+
+/// Where Groovy records a member call: its method's name (`sql.execute`,
+/// `execute`), the `site_byte` of the plugin's reference
+/// (`plugins::groovy`'s `push_call`), so the `--externals` pass finds the
+/// labelled call at the bucket site it reads. A call through no member
+/// access is recorded where it starts.
+pub(super) fn groovy_site<'t>(lang: &str, node: Node<'t>) -> Option<Node<'t>> {
+    if lang != "groovy" {
+        return None;
+    }
+    let callee = match node.kind() {
+        "command_chain" => node.child_by_field_name("receiver")?,
+        "method_invocation" => node.child_by_field_name("function")?,
+        _ => return None,
+    };
+    if !matches!(
+        callee.kind(),
+        "field_access"
+            | "safe_navigation_expression"
+            | "safe_chain_dot_expression"
+            | "spread_dot_expression"
+    ) {
+        return None;
+    }
+    callee
+        .child_by_field_name("field")
+        .or_else(|| callee.child_by_field_name("property"))
+}
+
 /// Java's `x.m(…)`: the grammar's callee field is the bare name, so the
-/// receiver is read from `object`.
+/// receiver is read from `object`. A Scala infix call (`st execute "…"`)
+/// is `execute` through `st`.
 pub(super) fn callee_parts<'s>(node: Node, src: &'s [u8]) -> Option<(&'s str, &'s str)> {
+    if let Some(op) = scala_infix_name(node) {
+        let left = node.child_by_field_name("left")?;
+        return Some((text(op, src).trim(), text(left, src).trim()));
+    }
     if node.kind() != "method_invocation"
         || node.child_by_field_name("function").is_some()
     {
@@ -402,11 +499,16 @@ pub(super) fn static_receiver(api: &SqlTextApi, call: &SqlCall, receiver: &str) 
         && receiver.chars().any(|c| c.is_ascii_lowercase())
 }
 
-pub(super) fn gstring_binds(api: &SqlTextApi, node: Node, src: &[u8]) -> bool {
+pub(super) fn gstring_binds(
+    api: &SqlTextApi,
+    lang: &str,
+    node: Node,
+    src: &[u8],
+) -> bool {
     if api.library != "groovy.sql" {
         return false;
     }
-    args_of(node, src)
+    call_args(lang, node, src)
         .first()
         .is_some_and(|(k, v)| k.is_none() && unwrap(*v).kind() == "string_literal")
 }

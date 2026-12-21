@@ -8,6 +8,19 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.20.2] - unreleased
+
+- SQL calls written without parentheses are labelled like the same call
+  with them: a Groovy command expression (`sql.execute "INSERT …"`,
+  `stmt.executeQuery "SELECT 1"`) and a Scala infix call
+  (`st execute "…"`, `spark sql "…"`) now carry `sql-call:<library>`
+  and their statement groups, under the same import, statement-keyword
+  and static-receiver gates. Ruby, Elixir, Lua, Haskell, OCaml, F#,
+  PowerShell, Bash and Clojure already did; Perl and Kotlin have no such
+  form for a SQL API. Under `--externals`, a Groovy SQL call (with
+  parentheses too) was counted twice, once as a `sql` site and once as
+  the `groovy.sql`/`java.sql` site it is; it is now one `sql` site.
+
 ## [0.20.1] - 2026-12-20
 
 Every call cgg labels as sending SQL now says what kind of statement it
