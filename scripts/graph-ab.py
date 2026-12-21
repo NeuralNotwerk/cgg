@@ -129,7 +129,7 @@ def bin_sha(bin_):
 
 _key_cache: dict = {}
 _VERSION = re.compile(
-    r"cgg (\d+)\.(\d+)\.(\d+)(?: \(dev (g[0-9a-f]+(?:\+d[0-9a-f]+)?)\))?"
+    r"cgg (\d+)\.(\d+)\.(\d+)(?: \(dev (g[0-9a-f]+(?:\+d[0-9a-f]+)?(?:~[a-z0-9_-]+)?)\))?"
 )
 # The first release whose --version tells a dev build from an official one.
 _STAMPED_SINCE = (0, 11, 0)
