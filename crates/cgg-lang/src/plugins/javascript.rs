@@ -339,6 +339,9 @@ pub(crate) struct JsWalker<'a> {
     /// (`tool({ async execute() {} })`): the handler record is the
     /// method's definition, so the walk does not record it twice.
     minted_methods: std::collections::HashSet<u32>,
+    /// Key paths already minted for options-object handlers in this file
+    /// (`registrar::options_key_path`).
+    minted_paths: std::collections::HashSet<String>,
     /// Indices into `facts.imports` of the `x = require('m')`
     /// assignments recorded: scoped after the walk to the local `x` they
     /// write, if any ([`scope_assigned_requires`]).
@@ -371,6 +374,7 @@ impl<'a> JsWalker<'a> {
             constructed_mutable: std::collections::HashSet::new(),
             registrar_aliases: std::collections::HashMap::new(),
             minted_methods: std::collections::HashSet::new(),
+            minted_paths: std::collections::HashSet::new(),
             assigned_requires: Vec::new(),
             assigned_names: std::collections::HashSet::new(),
             expando_names: std::collections::HashSet::new(),
@@ -1084,6 +1088,26 @@ impl<'a> JsWalker<'a> {
                 for field in ["consequence", "alternative"] {
                     if let Some(b) = v.child_by_field_name(field) {
                         self.value_ref_in(b, depth + 1);
+                    }
+                }
+            }
+            // `new CronJob(spec, function hourly() { … })`: a named
+            // function written as the value is handed over, the same as
+            // one named by an identifier.
+            // The reference sits just before the function (the `(` or `,`
+            // of the call, in the enclosing scope): on the name's own
+            // token it would be the function referring to itself.
+            "function_expression" | "function" | "generator_function" => {
+                if let Some(n) = v.child_by_field_name("name") {
+                    let name = self.text(n).to_string();
+                    if !name.is_empty() {
+                        self.facts.references.push(RefRecord {
+                            name,
+                            site_line: (v.start_position().row as u32) + 1,
+                            site_byte: (v.start_byte() as u32).saturating_sub(1),
+                            value_ref: true,
+                            ..Default::default()
+                        });
                     }
                 }
             }
@@ -2487,12 +2511,39 @@ impl<'a> JsWalker<'a> {
             // A handler under an options-object key is named by its key
             // path (`methods.tasks.insert`, `serve.fetch`): what the
             // framework calls it by, where a position name says nothing.
+            // A key path minted already in this file (`route.handler` of
+            // two `server.route({ handler })` calls) is told apart by its
+            // line, so two registrations never share a node.
             let simple = own_name.clone().unwrap_or_else(|| {
-                super::registrar::options_key_path(closure, node, self.source, &context)
-                    .unwrap_or_else(|| format!("handler_at_{line}"))
+                match super::registrar::options_key_path(
+                    closure,
+                    node,
+                    self.source,
+                    &context,
+                ) {
+                    Some(path) if self.minted_paths.insert(path.clone()) => path,
+                    Some(path) => format!("{path}_at_{line}"),
+                    None => format!("handler_at_{line}"),
+                }
             });
+            // An object method (`reducers: { reset(state) {} }`) keeps its
+            // own name as its simple name, so a call by that name
+            // (`slice.actions.reset()`) still finds it; the key path is
+            // its qualified name.
+            let simple = if own_name.is_none() && closure.kind() == "method_definition" {
+                let qn_name = simple;
+                let short = closure
+                    .child_by_field_name("name")
+                    .map(|n| super::registrar::unquote(self.text(n)))
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| qn_name.clone());
+                (short, qn_name)
+            } else {
+                (simple.clone(), simple)
+            };
+            let (simple, qn_name) = simple;
             if own_name.is_none() {
-                let qn = self.qn(&simple);
+                let qn = self.qn(&qn_name);
                 let (sl, el) = line_range(closure);
                 self.facts.definitions.push(DefRecord {
                     simple_name: simple.clone(),

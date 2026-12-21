@@ -1668,6 +1668,14 @@ fn grpc_handlers(rpcs: &BTreeMap<String, Vec<CallableId>>, key: &str) -> Vec<Cal
         .unwrap_or_default()
 }
 
+/// Whether `c` is a closure cgg minted for a registration
+/// (`handler_at_<line>`, or an options-object handler named by its key
+/// path), which names no class of its own.
+pub(crate) fn is_minted_closure(c: &cgg_core::graph::CallableNode) -> bool {
+    c.simple_name.starts_with("handler_at_")
+        || (c.synthetic && c.kind == cgg_core::graph::CallableKind::Closure)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1891,12 +1899,4 @@ mod tests {
         assert_eq!(channel_space("mcp", "list_tools"), None);
         assert_eq!(channel_space("mcp", "ServerHandler"), None);
     }
-}
-
-/// Whether `c` is a closure cgg minted for a registration
-/// (`handler_at_<line>`, or an options-object handler named by its key
-/// path), which names no class of its own.
-pub(crate) fn is_minted_closure(c: &cgg_core::graph::CallableNode) -> bool {
-    c.simple_name.starts_with("handler_at_")
-        || (c.synthetic && c.kind == cgg_core::graph::CallableKind::Closure)
 }

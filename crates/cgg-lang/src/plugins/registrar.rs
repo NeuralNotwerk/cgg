@@ -695,9 +695,9 @@ const CALL_CONSTRUCTS: &[&str] = &["python", "kotlin", "swift", "scala", "dart"]
 
 /// The type an expression constructs in place, as written without type
 /// arguments: JS/TS `new X()`, Java/C# `new X()`, Java `X.class`, Go
-/// `X{}`, a
-/// capitalised bare call in [`CALL_CONSTRUCTS`] languages, Ruby `X.new`
-/// and Rust `X::new()`. PHP's `new C()` is read separately, as an
+/// `X{}`, PHP `X::class`, a capitalised bare call in
+/// [`CALL_CONSTRUCTS`] languages, Ruby `X.new` and Rust `X::new()`.
+/// PHP's `new C()` is read separately, as an
 /// invokable (`php_new_class`). `None` for anything else, and for an
 /// anonymous class (`new X() { … }`, `new class { … }`).
 fn constructed_type(
@@ -723,8 +723,19 @@ fn constructed_type(
             node.child_by_field_name("type")?
         }
         // PHP `X::class` (Laravel's `Route::get('/x', Invokable::class)`,
-        // `Route::resource('photos', PhotoController::class)`): the class.
+        // `Route::resource('photos', PhotoController::class)`): the class,
+        // after the path or name. A lone `X::class` first argument
+        // (`->resource(X::class)` of a test client, `->middleware(X::class)`)
+        // names no handler.
         "class_constant_access_expression" if lang == "php" => {
+            let first_argument = node.parent().is_some_and(|p| {
+                p.kind() == "argument"
+                    && p.parent().is_some_and(|a| a.kind() == "arguments")
+                    && p.prev_named_sibling().is_none()
+            });
+            if first_argument {
+                return None;
+            }
             let text = node.utf8_text(source).ok()?.trim();
             let base = text.strip_suffix("::class")?.trim();
             let name = last_segment(base.trim_start_matches('\\'));
@@ -1079,13 +1090,44 @@ pub(crate) fn capture(
     }
     // A module-level function handing one of its own parameters to this
     // registrar is a registrar wrapper: its callers register through it.
-    if let Some((wrapper, params)) = enclosing_wrapper(ctx, call, source)
-        && out.iter().any(|r| {
-            r.receiver_hint == VALUE_REF_HINT
-                && r.receiver_module.is_none()
-                && r.slot != cgg_core::QUALIFIER_SLOT
-                && params.contains(&r.name)
+    // Not a call of the parameter itself (`handler(ctx, msg)` where some
+    // rule's verb is `handler`).
+    // A parameter forwarded as the first argument is a key far more
+    // often than a handler (`cache.get(key)`, `agent.post(url)`): a
+    // wrapper forwards its callback after the path or name.
+    // It is handed over as an argument of its own (`app.get(p, h)`,
+    // `add_url_rule(p, view_func=f)`), not inside one (`axios.get(url,
+    // { params: { id } })`).
+    let forwarded = |name: &str| -> bool {
+        let Some(args) = arguments_of(call) else {
+            return false;
+        };
+        let mut c = args.walk();
+        args.named_children(&mut c).skip(1).any(|a| {
+            let v = match a.kind() {
+                "keyword_argument" => a.child_by_field_name("value"),
+                "argument" => a.named_child(0),
+                _ => Some(a),
+            };
+            v.and_then(|v| v.utf8_text(source).ok())
+                .is_some_and(|t| t.trim() == name)
         })
+    };
+    let bare_value = |r: &RefRecord| {
+        r.receiver_hint == VALUE_REF_HINT
+            && r.receiver_module.is_none()
+            && r.slot != cgg_core::QUALIFIER_SLOT
+    };
+    if matches!(ctx.language, "python" | "javascript" | "typescript" | "go")
+        && out.iter().any(bare_value)
+        && let Some((wrapper, params)) = enclosing_wrapper(ctx, call, source)
+        && !params.iter().any(|p| {
+            p == last_segment(context)
+                || context.split(['.', ':']).next() == Some(p.as_str())
+        })
+        && out
+            .iter()
+            .any(|r| bare_value(r) && params.contains(&r.name) && forwarded(&r.name))
         && !admits(ctx, &wrapper)
     {
         captured.wrappers.push(cgg_core::ViewRef {
@@ -1098,7 +1140,6 @@ pub(crate) fn capture(
     }
     captured
 }
-
 
 /// The module-level function a registrar call sits in, with its
 /// parameter names, in the languages whose wrappers are followed
@@ -1145,7 +1186,10 @@ fn enclosing_wrapper(
                 }
                 break (cur, text(cur.child_by_field_name("name")?)?);
             }
-            ("javascript" | "typescript", "arrow_function" | "function_expression" | "function") => {
+            (
+                "javascript" | "typescript",
+                "arrow_function" | "function_expression" | "function",
+            ) => {
                 // `const addRoute = (p, h) => app.get(p, h)` at module level.
                 let decl = cur.parent().filter(|p| p.kind() == "variable_declarator")?;
                 let list = decl.parent()?;
@@ -1157,7 +1201,9 @@ fn enclosing_wrapper(
                 }
                 break (cur, text(decl.child_by_field_name("name")?)?);
             }
-            ("javascript" | "typescript", "method_definition" | "class_body") => return None,
+            ("javascript" | "typescript", "method_definition" | "class_body") => {
+                return None;
+            }
             ("go", "function_declaration") => {
                 break (cur, text(cur.child_by_field_name("name")?)?);
             }
@@ -1173,13 +1219,22 @@ fn enclosing_wrapper(
     for p in params.named_children(&mut c) {
         match p.kind() {
             "identifier" => names.extend(text(p)),
-            // Go `h, g http.HandlerFunc`: every name before the type.
+            // Go `h, g http.HandlerFunc`: every name before the type, when
+            // the type is a function or names a handler (not
+            // `ctx context.Context`, `id string`, `db *gorm.DB`).
             "parameter_declaration" => {
+                let handler_typed = p.child_by_field_name("type").is_some_and(|t| {
+                    t.kind() == "function_type"
+                        || t.utf8_text(source).is_ok_and(|ty| {
+                            let last = last_segment(ty.trim_start_matches('*'));
+                            last.contains("Handler") || last.contains("Func")
+                        })
+                });
+                if !handler_typed {
+                    continue;
+                }
                 let mut pc = p.walk();
-                names.extend(
-                    p.children_by_field_name("name", &mut pc)
-                        .filter_map(|n| text(n)),
-                );
+                names.extend(p.children_by_field_name("name", &mut pc).filter_map(&text));
             }
             // Python `h: Callable`, `h=None`; JS/TS `h: Handler`, `h = f`.
             _ => {
@@ -1592,14 +1647,17 @@ fn collect_value_refs(
         return;
     }
 
-    // An object constructed in place and handed over (`app.use("/m", new
-    // MessageService())`, `.tools(new X())`, `RegisterActivity(&Acts{})`,
-    // `register(Handler())`, `Handler.new`): the framework calls the
-    // object's entry methods. The type is recorded as a qualifier
+    // An object constructed in place and handed to a registrar
+    // (`app.use("/m", new MessageService())`, `.tools(new X())`,
+    // `RegisterActivity(&Acts{})`, `register(Handler())`, `Handler.new`):
+    // the framework calls the object's entry methods. Not in an ordinary
+    // call's arguments (`capture_value_refs`), where it is data. The type is recorded as a qualifier
     // (`cgg_core::QUALIFIER_SLOT`), read only as an owner whose methods a
     // rule names, never as a callable of its name (a constructor runs
     // once, at registration).
-    if let Some(ty) = constructed_type(ctx, arg, source) {
+    if admits(ctx, context)
+        && let Some(ty) = constructed_type(ctx, arg, source)
+    {
         out.push(RefRecord {
             slot: cgg_core::QUALIFIER_SLOT.to_string(),
             ..value_record(&ty, line, arg.start_byte() as u32, context, route)
@@ -1652,7 +1710,12 @@ fn collect_value_refs(
                 receiver_hint: STRING_REF_HINT.to_string(),
                 ..value_record(&s, line, value.start_byte() as u32, context, route)
             });
-        } else {
+        } else if matches!(
+            value.kind(),
+            "array_creation_expression" | "class_constant_access_expression"
+        ) {
+            // `[C::class, 'm']`, `C::class`. A variable (`'message' =>
+            // $message`) is data, never a function of its name.
             collect_value_refs(ctx, value, source, context, route, line, out, fac, depth);
         }
         return;

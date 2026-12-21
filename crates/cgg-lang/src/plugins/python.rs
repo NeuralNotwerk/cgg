@@ -751,7 +751,9 @@ impl<'a> Walker<'a> {
             .filter(|d| d.kind() == "decorator")
             .collect();
         for d in decos {
-            let Some(expr) = d.named_child(0) else { continue };
+            let Some(expr) = d.named_child(0) else {
+                continue;
+            };
             let (callee, call) = match expr.kind() {
                 "call" => match expr.child_by_field_name("function") {
                     Some(f) => (f, Some(expr)),
