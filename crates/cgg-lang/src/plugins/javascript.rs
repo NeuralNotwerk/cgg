@@ -1101,7 +1101,16 @@ impl<'a> JsWalker<'a> {
                     .or_else(|| call.child_by_field_name("constructor"))
                     .map(|f| self.text(f).to_string())
                     .unwrap_or_default();
-                if super::registrar::admits(&self.ctx, &callee)
+                // A curried test modifier's table (`it.each([{ send: f }])`)
+                // is data capture skips: its values are read here.
+                let modifier = cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY
+                    .contains(&super::registrar::last_segment(&callee))
+                    && call.parent().is_some_and(|p| {
+                        p.kind() == "call_expression"
+                            && p.child_by_field_name("function")
+                                .is_some_and(|f| f.id() == call.id())
+                    });
+                if (!modifier && super::registrar::admits(&self.ctx, &callee))
                     || super::registrar::curried_inner_admits(
                         &self.ctx,
                         call,

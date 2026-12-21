@@ -367,6 +367,21 @@ fn curried_modifiers_subtests_e2e_specs_and_config_named_setup() {
         "import { defineConfig } from \"vitest/config\";\n\
          export default defineConfig({ test: { globalSetup: \"./global-setup.ts\" } });\n",
     );
+    write(
+        tmp.path(),
+        "src/notify.ts",
+        "export function sendFiled() { return 1; }\n",
+    );
+    write(
+        tmp.path(),
+        "test/table.test.ts",
+        "import { it } from \"vitest\";\nimport { sendFiled } from \"../src/notify\";\n\
+         it.each([{ send: sendFiled }])(\"sends\", ({ send }) => { send(); });\n",
+    );
+    // The table's values are data the case receives: credited, never
+    // entered.
+    assert!(!targets(tmp.path()).contains("sendFiled"));
+    assert!(!dead(tmp.path()).contains("sendFiled"));
     let e = entries(tmp.path());
     let at = |file: &str, line: u32| {
         e.iter().any(|(n, t)| {
@@ -391,9 +406,10 @@ fn curried_modifiers_subtests_e2e_specs_and_config_named_setup() {
             >= 2,
         "{e:?}"
     );
-    // Four curried cases, the e2e spec's two blocks and the setup module.
+    // Four curried cases, the table case, the e2e spec's two blocks and
+    // the setup module.
     let vitest = e.iter().filter(|(n, _)| n == "test::vitest").count();
-    assert_eq!(vitest, 7, "{e:?}");
+    assert_eq!(vitest, 8, "{e:?}");
     assert!(e.iter().any(|(_, t)| t == "globalSetup"), "{e:?}");
 }
 

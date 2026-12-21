@@ -1378,8 +1378,14 @@ pub(crate) fn capture(
         args.named_children(&mut c).count()
     };
 
+    // A curried test modifier's own arguments are its table or condition
+    // (`it.each([{ send: f }])(…)`, `test.skipIf(c)(…)`), never handlers:
+    // only the outer call's are.
+    let modifier = cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY
+        .contains(&last_segment(context.trim()))
+        && curried_outer(call).is_some();
     let mut cursor = args.walk();
-    for arg in args.named_children(&mut cursor) {
+    for arg in args.named_children(&mut cursor).filter(|_| !modifier) {
         let line = (arg.start_position().row as u32) + 1;
         let byte = arg.start_byte() as u32;
 
