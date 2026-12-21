@@ -2608,6 +2608,10 @@ fn is_minted_name(name: &str) -> bool {
     name.starts_with("handler_at_")
         || name.starts_with("closure_at_")
         || name.starts_with("async_at_")
+        // An options-object handler minted under its key path
+        // (`serve.fetch`, `cgg_lang` `registrar::options_key_path`): a
+        // handler value a registrar names is otherwise one segment.
+        || name.contains('.')
 }
 
 /// Registrar-shaped references for one language, bucketed by verb.
@@ -4101,7 +4105,10 @@ fn match_methods(
     otp_modules: &HashSet<FileId>,
     out: &mut Vec<FrameworkEntry>,
 ) {
-    if rule.methods.is_empty() || !rule.base_types.is_empty() {
+    if rule.methods.is_empty()
+        || !rule.base_types.is_empty()
+        || rules::methods_only_through_registrars(&rule.id, &rule.language)
+    {
         return;
     }
     let need_default_export: Option<Vec<String>> =
@@ -5410,8 +5417,8 @@ fn match_registrars(
             // mw)`) runs once at setup to register the routes inside it;
             // only the group's other arguments serve requests.
             if is_value
-                && (r.name.starts_with("handler_at_")
-                    || r.name.starts_with("closure_at_"))
+                && is_minted_name(&r.name)
+                && !r.name.starts_with("async_at_")
                 && rules::builder_verbs(&rule.id, &rule.language)
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(verb))
@@ -5838,10 +5845,7 @@ fn match_registrars(
                 // A handler written in place is shape C, not B: the
                 // graph already reaches its body, and the node exists
                 // only to name the route.
-                let shape = if r.name.starts_with("handler_at_")
-                    || r.name.starts_with("closure_at_")
-                    || r.name.starts_with("async_at_")
-                {
+                let shape = if is_minted_name(&r.name) {
                     EntryShape::Closure
                 } else {
                     EntryShape::Registrar
@@ -6657,6 +6661,17 @@ impl NameIndex {
                     .collect()
             })
             .unwrap_or_default();
+        // A handler written at the site itself (a closure minted where the
+        // registration hands it over) is that definition, whatever else
+        // the file names alike.
+        if let Some(id) = local.iter().find(|id| {
+            graph
+                .callables
+                .get(*id)
+                .is_some_and(|c| c.start_byte == site)
+        }) {
+            return Some(*id);
+        }
         if local.len() < 2 {
             return self.by_simple(name, from);
         }

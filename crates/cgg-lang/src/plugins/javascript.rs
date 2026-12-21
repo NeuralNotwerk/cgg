@@ -949,7 +949,13 @@ impl<'a> JsWalker<'a> {
                     .or_else(|| call.child_by_field_name("constructor"))
                     .map(|f| self.text(f).to_string())
                     .unwrap_or_default();
-                if super::registrar::admits(&self.ctx, &callee) {
+                if super::registrar::admits(&self.ctx, &callee)
+                    || super::registrar::curried_inner_admits(
+                        &self.ctx,
+                        call,
+                        self.source,
+                    )
+                {
                     return;
                 }
                 let mut c = node.walk();
@@ -2407,11 +2413,19 @@ impl<'a> JsWalker<'a> {
         else {
             return;
         };
-        let context = self.registrar_context(self.text(func).to_string());
+        // A curried registration (`app.get("/x")(async (req) => …)`): the
+        // outer call hands over the closures, under the inner call's verb
+        // and route.
+        let curried = (func.kind() == "call_expression")
+            .then(|| func.child_by_field_name("function"))
+            .flatten();
+        let context =
+            self.registrar_context(self.text(curried.unwrap_or(func)).to_string());
         // `Cypress.Commands.add("login", fn)`: the command `cy.login()`
         // runs, named for the exact link `cgg_resolve::frameworks::cypress`
         // makes, its inline function minted like a handler's.
-        let cypress = cgg_core::stdlib::cypress_command_verb(&context).is_some();
+        let cypress = curried.is_none()
+            && cgg_core::stdlib::cypress_command_verb(&context).is_some();
         if cypress {
             self.record_cypress_command(node);
         }
@@ -2424,16 +2438,19 @@ impl<'a> JsWalker<'a> {
                 || !super::registrar::named_registration_ok(
                     self.ctx.language,
                     &context,
-                    node,
+                    curried.and(Some(func)).unwrap_or(node),
                     self.source,
                 ))
         {
             return;
         }
-        let Some(route) = super::registrar::is_registration_shape(node, self.source)
+        let Some(mut route) = super::registrar::is_registration_shape(node, self.source)
         else {
             return;
         };
+        if curried.is_some() {
+            route = super::registrar::route_of(func, self.source);
+        }
         if cypress && route.is_empty() {
             return;
         }
@@ -2462,9 +2479,13 @@ impl<'a> JsWalker<'a> {
             .flatten()
             .map(|n| self.text(n).to_string())
             .filter(|n| !n.is_empty());
-            let simple = own_name
-                .clone()
-                .unwrap_or_else(|| format!("handler_at_{line}"));
+            // A handler under an options-object key is named by its key
+            // path (`methods.tasks.insert`, `serve.fetch`): what the
+            // framework calls it by, where a position name says nothing.
+            let simple = own_name.clone().unwrap_or_else(|| {
+                super::registrar::options_key_path(closure, node, self.source, &context)
+                    .unwrap_or_else(|| format!("handler_at_{line}"))
+            });
             if own_name.is_none() {
                 let qn = self.qn(&simple);
                 let (sl, el) = line_range(closure);

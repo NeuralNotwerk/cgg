@@ -1105,6 +1105,8 @@ array_map(function ($x) { return $x; }, []);
             ("Err", "handle"),
             ("$o", "later"),
             ("Util", "each"),
+            // `call_user_func` calls its callable argument (by name).
+            ("", "dyn"),
         ];
         for (recv, name) in want {
             assert!(

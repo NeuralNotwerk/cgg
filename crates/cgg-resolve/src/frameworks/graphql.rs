@@ -453,7 +453,7 @@ pub fn entries(
             let Some(c) = target.and_then(|t| graph.callables.get(&t)) else {
                 continue;
             };
-            let shape = if c.simple_name.starts_with("handler_at_") {
+            let shape = if crate::frameworks::channels::is_minted_closure(c) {
                 EntryShape::Closure
             } else {
                 EntryShape::Registrar
