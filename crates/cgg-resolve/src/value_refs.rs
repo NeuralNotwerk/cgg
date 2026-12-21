@@ -258,9 +258,26 @@ pub fn prune(all_facts: &mut [FileFacts]) {
         // names is the last segment.
         let ocaml = f.language == "ocaml";
         let imports = std::mem::take(&mut f.imports);
+        // JS/TS: a bare value naming a renamed import (`import { helper as
+        // h }`) names `helper`, which the resolver binds through the import
+        // as it would a call `h()`.
+        let renamed: HashSet<&str> =
+            if matches!(f.language.as_str(), "javascript" | "typescript") {
+                imports
+                    .iter()
+                    .filter(|i| i.kind == "from-import")
+                    .flat_map(|i| i.alias.split(','))
+                    .filter_map(|item| item.trim().split_once(" as "))
+                    .filter(|(orig, _)| known.contains(orig.trim()))
+                    .map(|(_, local)| local.trim())
+                    .collect()
+            } else {
+                HashSet::new()
+            };
         f.references.retain(|r| {
             !r.value_ref
-                || (known.contains(leaf(r))
+                || ((known.contains(leaf(r))
+                    || (r.receiver_hint.is_empty() && renamed.contains(r.name.as_str())))
                     && (!zig || zig_value_in_scope(r, &defs, &imports))
                     && (!objc
                         || !r.receiver_hint.is_empty()

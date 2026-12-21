@@ -610,6 +610,7 @@ impl<'a> JsWalker<'a> {
         }
         match node.kind() {
             "function_declaration" | "generator_function_declaration" => {
+                self.record_harness_config(node);
                 self.record_function(node);
                 self.walk_children(node);
                 return;
@@ -684,6 +685,7 @@ impl<'a> JsWalker<'a> {
                 return;
             }
             "lexical_declaration" | "variable_declaration" => {
+                self.record_harness_config(node);
                 self.try_record_named_fn(node);
                 self.try_record_require(node);
                 self.record_local_types(node);
@@ -741,6 +743,7 @@ impl<'a> JsWalker<'a> {
                 // Handle `exports.foo = function() {}` and
                 // `module.exports.foo = function() {}` patterns (CJS).
                 self.try_record_exports_assign(node);
+                self.record_harness_config(node);
                 self.try_record_require_assign(node);
                 self.try_record_cjs_export(node);
                 self.walk_children(node);
@@ -765,6 +768,9 @@ impl<'a> JsWalker<'a> {
                 return;
             }
             "return_statement" | "pair" | "array" => {
+                if node.kind() == "pair" {
+                    self.record_harness_config(node);
+                }
                 // return function name() {...} OR { key: function name() {...} }
                 // OR ['$http', function Ctrl($http) {...}] (AngularJS DI)
                 self.extract_named_fn_child(node);
@@ -774,6 +780,143 @@ impl<'a> JsWalker<'a> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    /// Test-runner configuration naming code the runner calls, recorded
+    /// as a registration under the configuration key (test files only,
+    /// config files included):
+    ///
+    /// - `globalSetup: "./setup.ts"` / `globalTeardown` (Jest, Vitest,
+    ///   Playwright) names a module (shape F; Jest's `<rootDir>/` is the
+    ///   config's directory);
+    /// - Mocha's root-hook plugin: `mochaHooks = { beforeEach() {…} }`
+    ///   names its methods, and an exported `mochaGlobalSetup` /
+    ///   `mochaGlobalTeardown` function itself.
+    fn record_harness_config(&mut self, node: Node) {
+        if !self.ctx.test_file {
+            return;
+        }
+        // (key, value) pairs this node binds.
+        let mut bound: Vec<(String, Node)> = Vec::new();
+        match node.kind() {
+            "pair" => {
+                if let (Some(k), Some(v)) = (
+                    node.child_by_field_name("key"),
+                    node.child_by_field_name("value"),
+                ) {
+                    let key = super::registrar::unquote(self.text(k));
+                    bound.push((key, v));
+                }
+            }
+            "lexical_declaration" | "variable_declaration" => {
+                let mut c = node.walk();
+                for d in node.named_children(&mut c) {
+                    if let (Some(n), Some(v)) = (
+                        d.child_by_field_name("name"),
+                        d.child_by_field_name("value"),
+                    ) {
+                        bound.push((self.text(n).to_string(), v));
+                    }
+                }
+            }
+            "function_declaration" | "generator_function_declaration" => {
+                if let Some(n) = node.child_by_field_name("name") {
+                    bound.push((self.text(n).to_string(), node));
+                }
+            }
+            "expression_statement" => {
+                if let Some(a) = node
+                    .named_child(0)
+                    .filter(|a| a.kind() == "assignment_expression")
+                    && let (Some(l), Some(v)) = (
+                        a.child_by_field_name("left"),
+                        a.child_by_field_name("right"),
+                    )
+                    && l.kind() == "member_expression"
+                    && let Some(p) = l.child_by_field_name("property")
+                {
+                    bound.push((self.text(p).to_string(), v));
+                }
+            }
+            _ => {}
+        }
+        for (key, value) in bound {
+            let line = (value.start_position().row as u32) + 1;
+            match key.as_str() {
+                "globalSetup" | "globalTeardown" if node.kind() == "pair" => {
+                    let strings: Vec<Node> = if value.kind() == "array" {
+                        let mut c = value.walk();
+                        value.named_children(&mut c).collect()
+                    } else {
+                        vec![value]
+                    };
+                    for s in strings {
+                        if s.kind() != "string" {
+                            continue;
+                        }
+                        let raw = super::registrar::unquote(self.text(s));
+                        let path = match raw.strip_prefix("<rootDir>/") {
+                            Some(rest) => format!("./{rest}"),
+                            None => raw,
+                        };
+                        if !(path.starts_with("./") || path.starts_with("../")) {
+                            continue;
+                        }
+                        self.facts.references.push(RefRecord {
+                            name: path,
+                            receiver_hint: cgg_core::STRING_REF_HINT.to_string(),
+                            site_line: (s.start_position().row as u32) + 1,
+                            site_byte: s.start_byte() as u32,
+                            context: key.clone(),
+                            ..RefRecord::default()
+                        });
+                    }
+                }
+                "mochaHooks" if value.kind() == "object" => {
+                    let mut c = value.walk();
+                    for m in value.named_children(&mut c) {
+                        let name = match m.kind() {
+                            "method_definition" => m.child_by_field_name("name"),
+                            "pair" => m
+                                .child_by_field_name("value")
+                                .filter(|v| v.kind() == "identifier"),
+                            "shorthand_property_identifier" => Some(m),
+                            _ => None,
+                        };
+                        let Some(name) = name else { continue };
+                        self.facts.references.push(RefRecord {
+                            name: self.text(name).to_string(),
+                            receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                            site_line: (m.start_position().row as u32) + 1,
+                            site_byte: m.start_byte() as u32,
+                            context: key.clone(),
+                            ..RefRecord::default()
+                        });
+                    }
+                }
+                "mochaGlobalSetup" | "mochaGlobalTeardown"
+                    if node.kind() != "pair"
+                        && matches!(
+                            value.kind(),
+                            "function_declaration"
+                                | "generator_function_declaration"
+                                | "arrow_function"
+                                | "function_expression"
+                                | "function"
+                        ) =>
+                {
+                    self.facts.references.push(RefRecord {
+                        name: key.clone(),
+                        receiver_hint: cgg_core::VALUE_REF_HINT.to_string(),
+                        site_line: line,
+                        site_byte: value.start_byte() as u32,
+                        context: key.clone(),
+                        ..RefRecord::default()
+                    });
+                }
+                _ => {}
+            }
+        }
     }
 
     /// `const t = new Svc()`, `let t: Svc = …`, `var t = new Svc()`: a
@@ -958,7 +1101,16 @@ impl<'a> JsWalker<'a> {
                     .or_else(|| call.child_by_field_name("constructor"))
                     .map(|f| self.text(f).to_string())
                     .unwrap_or_default();
-                if super::registrar::admits(&self.ctx, &callee)
+                // A curried test modifier's table (`it.each([{ send: f }])`)
+                // is data capture skips: its values are read here.
+                let modifier = cgg_core::frameworks::rules::HARNESS_CHAINED_ONLY
+                    .contains(&super::registrar::last_segment(&callee))
+                    && call.parent().is_some_and(|p| {
+                        p.kind() == "call_expression"
+                            && p.child_by_field_name("function")
+                                .is_some_and(|f| f.id() == call.id())
+                    });
+                if (!modifier && super::registrar::admits(&self.ctx, &callee))
                     || super::registrar::curried_inner_admits(
                         &self.ctx,
                         call,
@@ -2477,8 +2629,13 @@ impl<'a> JsWalker<'a> {
         else {
             return;
         };
+        // A curried test modifier (`test.each(table)("adds %i", fn)`) has
+        // no route of its own: the outer call's description is the route.
         if curried.is_some() {
-            route = super::registrar::route_of(func, self.source);
+            let inner = super::registrar::route_of(func, self.source);
+            if !inner.is_empty() {
+                route = inner;
+            }
         }
         if cypress && route.is_empty() {
             return;
@@ -2490,7 +2647,16 @@ impl<'a> JsWalker<'a> {
         // argument position alone left that whole runtime enumerating
         // nothing.
         let closures = super::registrar::inline_closures(node);
+        let call_route = route;
         for closure in closures {
+            // A closure in a route object (`server.route({ path, handler:
+            // () => … })`) is routed by the object's own path.
+            let route = if call_route.is_empty() {
+                super::registrar::enclosing_object_route(closure, node, self.source)
+                    .unwrap_or_default()
+            } else {
+                call_route.clone()
+            };
             if closure.kind() == "method_definition" {
                 self.minted_methods.insert(closure.start_byte() as u32);
             }

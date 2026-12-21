@@ -78,10 +78,13 @@ const JS_TEST_CONFIG_PREFIXES: &[&str] = &[
 /// The JS/TS test-file infixes before the extension: `a.test.ts` and
 /// `a.spec.ts` (Jest, Vitest, Playwright, Mocha), Cypress's `a.cy.ts`,
 /// Vitest's benchmarks (`a.bench.ts`, `a.benchmark.ts`) and type tests
-/// (`a.test-d.ts`, `a.spec-d.ts`).
+/// (`a.test-d.ts`, `a.spec-d.ts`), and the NestJS CLI's end-to-end suites
+/// (`app.e2e-spec.ts`).
 const JS_TEST_INFIXES: &[&str] = &[
     ".test.",
     ".spec.",
+    ".e2e-spec.",
+    ".e2e-test.",
     ".cy.",
     ".bench.",
     ".benchmark.",
@@ -161,6 +164,8 @@ pub fn classify_test_file(path: &Path, language: &str) -> Option<TestFileReason>
                 JS_TEST_INFIXES.iter().any(|i| {
                     stem.ends_with(&i[..i.len() - 1]) && stem.len() > i.len() - 1
                 })
+                // Deno's `deno test` default: `{*_,*.}test.{ts,js,…}`.
+                || stem.strip_suffix("_test").is_some_and(|h| !h.is_empty())
             }) || JS_TEST_CONFIG_PREFIXES.iter().any(|p| name.starts_with(p))
         }
         "java" => {
@@ -384,6 +389,16 @@ mod tests {
             Some(TestFileReason::FileName)
         );
         assert_eq!(c("src/attest.ts", "typescript"), None);
+        assert_eq!(
+            c("src/app.e2e-spec.ts", "typescript"),
+            Some(TestFileReason::FileName)
+        );
+        assert_eq!(c("src/e2e-spec.ts", "typescript"), None);
+        assert_eq!(
+            c("http/server_test.ts", "typescript"),
+            Some(TestFileReason::FileName)
+        );
+        assert_eq!(c("src/_test.ts", "typescript"), None);
     }
 
     #[test]

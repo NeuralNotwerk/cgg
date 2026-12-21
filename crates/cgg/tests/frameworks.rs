@@ -484,8 +484,10 @@ fn express_route_less_middleware_is_an_entry_only_where_express_is_imported() {
     let (g, _) = run(tmp.path(), &[]);
     assert!(g.contains("network::express::allowMethodOverride"), "{g}");
     assert!(g.contains("network::express::guard"), "{g}");
-    // A factory call is not the middleware it returns.
-    assert!(!g.contains("network::express::auth"), "{g}");
+    // A factory call builds the middleware it returns: the factory is the
+    // entry (shape B′, as for a routed `app.get("/x", make())`), since
+    // the returned closure's calls are the factory's.
+    assert!(g.contains("network::express::auth"), "{g}");
     // A file without Express: `app.use(plugin)` is i18next's.
     assert!(!g.contains("network::express::plugin"), "{g}");
 }
