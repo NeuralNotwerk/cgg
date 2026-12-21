@@ -182,6 +182,25 @@ fn csharp_partial_parts_share_their_bases() {
          namespace App.Other\n{\n    public partial class Counter\n    {\n\
          \x20       protected void OnInitialized() {}\n    }\n}\n",
     );
+    // File-scoped namespaces: two unrelated classes of one simple name,
+    // one a gRPC service, are not parts of one type.
+    write(
+        tmp.path(),
+        "Basket.API/BasketService.cs",
+        "using Grpc.Core;\nnamespace Shop.Basket.API.Grpc;\n\
+         public class BasketService : Basket.BasketBase\n{\n\
+         \x20   public override Task<Reply> GetBasket(Req r, ServerCallContext c) => null;\n}\n",
+    );
+    write(
+        tmp.path(),
+        "WebApp/BasketService.cs",
+        "using Grpc.Core;\nnamespace Shop.WebApp.Services;\n\
+         public class BasketService\n{\n\
+         \x20   public Task GetBasketAsync() => null;\n}\n",
+    );
+    let grpc = rooted_by(tmp.path(), "grpc-dotnet");
+    assert!(grpc.iter().any(|q| q.ends_with("BasketService.GetBasket")), "{grpc:?}");
+    assert!(!grpc.iter().any(|q| q.ends_with("GetBasketAsync")), "{grpc:?}");
     let ef = rooted_by(tmp.path(), "ef-core");
     for live in [
         "App.Migrations.Init.Up",
@@ -314,4 +333,45 @@ fn typescript_generic_union_base_matches() {
     for live in ["Foo.run", "Bar.run"] {
         assert!(got.iter().any(|q| q.ends_with(live)), "{live}: {got:?}");
     }
+}
+
+#[test]
+fn kotlin_local_declared_as_a_typealias_types_its_receiver() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        tmp.path(),
+        "src/A.kt",
+        "package app\n\nclass Real {\n    fun go() {}\n}\n\n\
+         class Other {\n    fun go() {}\n}\n\n\
+         typealias R = Real\n\nfun make(): R = Real()\n\n\
+         fun useLocal() {\n    val r: R = make()\n    r.go()\n}\n",
+    );
+    let out = cgg()
+        .args(["-t", "json", "--jobs", "1"])
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.get_output().stdout).expect("json graph");
+    let name = |id: &serde_json::Value| -> String {
+        doc["callables"]
+            .get(id.as_str().unwrap_or_default())
+            .and_then(|c| c["qualified_name"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let edges: BTreeSet<(String, String)> = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (name(&e["src"]), name(&e["dst"])))
+        .collect();
+    assert!(
+        edges.contains(&("app.useLocal".into(), "app.Real.go".into())),
+        "{edges:?}"
+    );
+    assert!(
+        !edges.contains(&("app.useLocal".into(), "app.Other.go".into())),
+        "{edges:?}"
+    );
 }

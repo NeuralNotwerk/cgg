@@ -2873,8 +2873,8 @@ impl BaseTypeIndex {
             out
         };
         let parts = split_type_parts(facts, language);
-        let with_parts = |full: &str, own: Vec<String>| -> Vec<String> {
-            let Some(all) = parts.get(full) else {
+        let with_parts = |f: &FileFacts, full: &str, own: Vec<String>| -> Vec<String> {
+            let Some(all) = parts.get(&part_key(f, full)) else {
                 return own;
             };
             let mut out = own;
@@ -2905,7 +2905,7 @@ impl BaseTypeIndex {
                 // A member of one part of a type split across
                 // declarations (a Swift `extension`, a C# `partial` part)
                 // implements the bases every part names.
-                let declared = with_parts(full, expand_in(f, &d.base_types));
+                let declared = with_parts(f, full, expand_in(f, &d.base_types));
                 if declared.is_empty() {
                     continue;
                 }
@@ -3032,34 +3032,51 @@ fn class_records<'a>(
 }
 
 /// [`SPLIT_DECLARATION_LANGS`]: every base each part of a type names,
-/// by the type's full path, in input order. Empty elsewhere.
+/// by [`part_key`], in input order. Empty elsewhere.
 fn split_type_parts(facts: &[FileFacts], language: &str) -> HashMap<String, Vec<String>> {
     let mut parts: HashMap<String, Vec<String>> = HashMap::new();
     if !SPLIT_DECLARATION_LANGS.contains(&language) {
         return parts;
     }
-    let mut add = |full: &str, declared: &[String]| {
-        if full.is_empty() || declared.is_empty() {
+    let mut add = |key: &str, declared: &[String]| {
+        if declared.is_empty() {
             return;
         }
-        let slot = parts.entry(full.to_string()).or_default();
+        let slot = parts.entry(key.to_string()).or_default();
         for b in declared {
             if !slot.contains(b) {
                 slot.push(b.clone());
             }
         }
     };
-    for (_, full, declared) in class_records(facts, language) {
-        add(&full, &declared);
+    for (f, full, declared) in class_records(facts, language) {
+        if !full.is_empty() {
+            add(&part_key(f, &full), &declared);
+        }
     }
     for f in facts.iter().filter(|f| f.language == language) {
         for d in &f.definitions {
             if let Some((full, _)) = crate::names::split_last_segment(&d.qualified_name) {
-                add(full, &d.base_types);
+                if !full.is_empty() {
+                    add(&part_key(f, full), &d.base_types);
+                }
             }
         }
     }
     parts
+}
+
+/// The key the parts of one split type share: its full path, and in C#
+/// the namespaces its file declares, since a file-scoped `namespace X;`
+/// is not part of its members' qualified names and two unrelated
+/// `BasketService` classes of two projects would otherwise be one type.
+/// The parts of a `partial` class are declared in one namespace.
+fn part_key(f: &FileFacts, full: &str) -> String {
+    if f.language == "csharp" {
+        format!("{}|{full}", f.packages.join(","))
+    } else {
+        full.to_string()
+    }
 }
 
 /// Kotlin's `typealias A = B<…>`, as alias -> aliased type (type
@@ -3099,11 +3116,11 @@ fn add_class_records(
     facts: &[FileFacts],
     language: &str,
     expand_in: &dyn Fn(&FileFacts, &[String]) -> Vec<String>,
-    with_parts: &dyn Fn(&str, Vec<String>) -> Vec<String>,
+    with_parts: &dyn Fn(&FileFacts, &str, Vec<String>) -> Vec<String>,
     by_owner: &mut HashMap<String, Vec<OwnerBases>>,
 ) {
     for (f, full, written) in class_records(facts, language) {
-        let declared = with_parts(&full, expand_in(f, &written));
+        let declared = with_parts(f, &full, expand_in(f, &written));
         if declared.is_empty() {
             continue;
         }
