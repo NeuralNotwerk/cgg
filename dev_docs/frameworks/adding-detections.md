@@ -135,7 +135,8 @@ arm when your protocol has more than one.
 template), `DottedSuffix` (`proj.tasks.add` reaches `tasks.add`),
 `ScopeSuffix` (Ruby lexical scope), `Wildcard` (a `*` qualifier a side
 could not read; exact matches win), `DestinationPrefix` (STOMP),
-`SubjectWildcard` (NATS), `PathSuffix` (tRPC), `FieldName` (GraphQL).
+`SubjectWildcard` (NATS), `PathSuffix` (tRPC), `FieldName` (GraphQL),
+`FilePath` (shader loads).
 Pick the strictest one the protocol allows; each looser variant exists
 because a real protocol needs it, and each adds collision surface
 (section 7.5).
@@ -185,7 +186,8 @@ the baseline when changing a protocol: a large move needs explaining.
 - **Queues** (`QUEUE_APIS`): both sides are read by the collector, so no
   entry is needed. Each `QueueCall` is a produce or consume verb with a
   `QueueKey` (keyword, positional, routing key, the queue object's
-  constructor via `queue_ctors`, a struct field). Spaces and matching
+  constructor via `queue_ctors`, a function an argument names for
+  Temporal and RQ, a struct field). Spaces and matching
   come from `queue_space` and `queue_key_match`.
 - **HTTP** (`HTTP_CLIENTS`): a client call becomes `METHOD path` and
   reaches `network` entries whose route is `verb("path")`
@@ -250,6 +252,7 @@ Each mechanism has a test file; add yours to the matching one.
 | HTTP | `channels_http.rs` |
 | RPC bridges, Durable Functions, Lambda | `channels_rpc.rs`, `channels_bridges.rs`, `channels_mobile.rs` |
 | realtime, STOMP, tRPC, GraphQL | `channels_realtime.rs`, `channels_stomp.rs`, `channels_trpc.rs`, `channels_graphql.rs` |
+| GPU kernel launches, shader loads | `channels_gpu.rs`, `channels_shaders.rs` |
 | detect prefixes | `detect_prefixes.rs` (`every_detect_prefix_can_actually_fire`) |
 
 Every test writes files into a `TempDir`, runs the binary and asserts
@@ -274,8 +277,9 @@ test for every collision your rule is exposed to.
   (`WorkspaceVocab::declares_import`) unless the tree defines the rule's
   own markers there, which is the framework's own repository.
 - **The framework's own repository.** Its tests and benchmarks import
-  the package by relative path. Express, Koa, Fastify, hapi, restify and
-  polka need the rule's own evidence in test files
+  the package by relative path. Express, Koa, Fastify, hapi, restify,
+  polka, Hono, Elysia and about twenty server rules in other languages
+  need the rule's own evidence in test files
   (`rules::test_files_need_evidence`); `js-polka` lost its test-suite
   "routes" this way in 0.15.1, correctly.
 - **Implicit imports.** A base type or annotation the language imports
@@ -408,7 +412,7 @@ as a Socket.IO handler.
 3. **A real application.** Add one to `APPS` in `scripts/benchmark.sh`
    naming the rule id (`~id` when cgg only detects it), or list the
    rule in `APPS_UNVERIFIED` with the search that found no application.
-   Run `python3 scripts/framework-coverage.py`; it fails on a claim that
+   Run `python3 scripts/framework-coverage.py --app <app>`; it fails on a claim that
    does not fire and on a stale `~`. Then regenerate
    `dev_docs/frameworks/verified-versions.md` with
    `scripts/framework-versions.py`.
