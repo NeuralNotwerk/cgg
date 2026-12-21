@@ -8,8 +8,8 @@ When this runs:
   - Safe to run by hand from the repo root any time:
     `python3 scripts/docs-check.py`
 
-Sixteen check functions. The numbered discussion below runs 0-14; the
-unnumbered `check_framework_apps` is the sixteenth. Check 12 asserts
+Seventeen check functions. The numbered discussion below runs 0-15; the
+unnumbered `check_framework_apps` is the seventeenth. Check 12 asserts
 this count against the skills, so adding a check means updating any
 skill that states the number.
 
@@ -117,6 +117,14 @@ skill that states the number.
     0.8.4 shipped exactly that: every Cargo item bumped, every gate
     green, and the published root package demanding 0.8.3 bindings the
     registry no longer served at that version.
+
+15. Node option parity. Check 8 for the N-API module: every `RunOptions`
+    field must be a key of `AnalyzeOptions` in `crates/cgg-node/src/lib.rs`
+    that `build_options` actually reads, or be listed in
+    `NODE_DEFERRED_OPTIONS` below with a reason. Node went without
+    `fanoutCap` and `reportUnreferenced` until 0.20.2 because only Python
+    was checked, and napi ignores an unknown key, so a caller passing
+    either got the default and no error.
 
 Run from the repo root. Exits non-zero on any mismatch with a
 human-readable message naming the offending file.
@@ -672,14 +680,7 @@ PY_DEFERRED_OPTIONS = {
 
 def check_python_option_parity() -> None:
     """Check 8 — every graph-changing option is reachable from Python."""
-    opts_rs = (REPO_ROOT / "crates/cgg/src/options.rs").read_text()
-    # Fields of `pub struct RunOptions`, up to its closing brace.
-    m = re.search(r"pub struct RunOptions \{(.*?)\n\}", opts_rs, re.DOTALL)
-    if not m:
-        fail("crates/cgg/src/options.rs: could not find `pub struct RunOptions`")
-    fields = set(re.findall(r"^\s*pub ([a-z_0-9]+):", m.group(1), re.MULTILINE))
-    if not fields:
-        fail("crates/cgg/src/options.rs: parsed RunOptions but found no fields")
+    fields = _run_options_fields()
 
     py_rs = (REPO_ROOT / "crates/cgg-py/src/lib.rs").read_text()
     # Anchored on `fn analyze` rather than "the first signature in the
@@ -728,6 +729,80 @@ def check_python_option_parity() -> None:
         fail(
             f"PY_DEFERRED_OPTIONS lists {', '.join(contradictory)}, but cgg-py "
             "exposes it as a keyword (check 8) — drop it from the list"
+        )
+
+
+# Check 15's counterpart to PY_DEFERRED_OPTIONS: `RunOptions` fields the
+# Node module deliberately has no `AnalyzeOptions` key for, and why.
+NODE_DEFERRED_OPTIONS = {
+    "why_live": "returns proofs, not a graph — needs its own entry point",
+    "write_roots": "returns a TOML baseline, not a graph — ditto",
+    "framework_coverage": "controls a stderr table; Node reads g.notices",
+    "profile": "renders a stderr timing table from a process-global",
+}
+
+
+def _run_options_fields() -> set[str]:
+    """The field names of `pub struct RunOptions`."""
+    opts_rs = (REPO_ROOT / "crates/cgg/src/options.rs").read_text()
+    m = re.search(r"pub struct RunOptions \{(.*?)\n\}", opts_rs, re.DOTALL)
+    if not m:
+        fail("crates/cgg/src/options.rs: could not find `pub struct RunOptions`")
+    fields = set(re.findall(r"^\s*pub ([a-z_0-9]+):", m.group(1), re.MULTILINE))
+    if not fields:
+        fail("crates/cgg/src/options.rs: parsed RunOptions but found no fields")
+    return fields
+
+
+def check_node_option_parity() -> None:
+    """Check 15 — every graph-changing option is reachable from Node."""
+    fields = _run_options_fields()
+    node_rs = (REPO_ROOT / "crates/cgg-node/src/lib.rs").read_text()
+    m = re.search(r"pub struct AnalyzeOptions \{(.*?)\n\}", node_rs, re.DOTALL)
+    if not m:
+        fail("crates/cgg-node/src/lib.rs: could not find `pub struct AnalyzeOptions`")
+    keys = set(re.findall(r"^\s*pub ([a-z_0-9]+):", m.group(1), re.MULTILINE))
+    b = re.search(r"\nfn build_options\((.*?)\n\}\n", node_rs, re.DOTALL)
+    if not b:
+        fail("crates/cgg-node/src/lib.rs: could not find `fn build_options`")
+    # A key `build_options` never reads is a silent no-op: napi accepts
+    # it, and the caller gets the default.
+    unread = sorted(k for k in keys if f"o.{k}" not in b.group(1))
+    if unread:
+        fail(
+            "AnalyzeOptions key(s) that build_options never reads: "
+            f"{', '.join(unread)} (check 15) — route them or drop them"
+        )
+    # `paths` is the first argument of `analyze`, not an option key.
+    if re.search(r"pub async fn analyze\(\s*paths:", node_rs):
+        keys.add("paths")
+    # The same two un-negations as Python's.
+    if "entry_nodes" in keys:
+        keys.add("no_entry_nodes")
+    if "test_entries" in keys:
+        keys.add("no_test_entries")
+
+    missing = sorted(fields - keys - set(NODE_DEFERRED_OPTIONS))
+    if missing:
+        fail(
+            "RunOptions field(s) with no cgg-node AnalyzeOptions key: "
+            f"{', '.join(missing)} (check 15).\n"
+            "  Add the key in crates/cgg-node/src/lib.rs (AnalyzeOptions and\n"
+            "  build_options), regenerate index.d.ts, or add it to\n"
+            "  NODE_DEFERRED_OPTIONS in this script with a reason."
+        )
+    stale = sorted(set(NODE_DEFERRED_OPTIONS) - fields)
+    if stale:
+        fail(
+            "NODE_DEFERRED_OPTIONS names field(s) that no longer exist on "
+            f"RunOptions: {', '.join(stale)} (check 15)"
+        )
+    contradictory = sorted(set(NODE_DEFERRED_OPTIONS) & keys)
+    if contradictory:
+        fail(
+            f"NODE_DEFERRED_OPTIONS lists {', '.join(contradictory)}, but "
+            "cgg-node has an AnalyzeOptions key for it (check 15) — drop it "
+            "from the list"
         )
 
 
@@ -1047,6 +1122,7 @@ def main() -> None:
     check_attribute_claims()
     check_self_analysis_showcase()
     check_python_option_parity()
+    check_node_option_parity()
     check_deliberate_leaks()
     check_changelog()
     check_skill_publish_claims()

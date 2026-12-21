@@ -203,7 +203,10 @@ pub unsafe extern "C" fn cgg_analyze(
 ///
 /// `format` is `"mermaid"`, `"json"`, `"dot"` or `"graphml"`, or
 /// `"externals-json"` / `"externals-text"` for the inventory of a run whose
-/// options set `externals`. Rendering does not consume the handle, so
+/// options set `externals`, or `"unreferenced-json"` /
+/// `"unreferenced-text"` for the findings of a run whose options set
+/// `report_unreferenced` (the report the CLI writes in place of the
+/// graph). Rendering does not consume the handle, so
 /// every format is available from one analysis.
 ///
 /// Returns `NULL` on failure. Free the result with [`cgg_string_free`].
@@ -265,6 +268,36 @@ pub unsafe extern "C" fn cgg_graph_render(
             }
             return into_c_string(String::from_utf8_lossy(&buf).into_owned());
         }
+        // So does the `report_unreferenced` list, which the CLI writes in
+        // place of the graph: `unreferenced-text` is that report,
+        // `unreferenced-json` the same findings as `cgg.unreferenced.v1`.
+        if let Some(kind) = name.strip_prefix("unreferenced-") {
+            let Some(findings) = g.outcome.unreferenced() else {
+                unsafe {
+                    set_err(
+                        err,
+                        "no unreferenced report: analyze with \"report_unreferenced\": true"
+                            .into(),
+                    )
+                };
+                return ptr::null_mut();
+            };
+            return match kind {
+                "json" => into_c_string(cgg::unreferenced_report::json(findings)),
+                "text" => into_c_string(cgg::unreferenced_report::text(findings)),
+                other => {
+                    unsafe {
+                        set_err(
+                            err,
+                            format!(
+                                "unknown format \"unreferenced-{other}\" — expected unreferenced-json or unreferenced-text"
+                            ),
+                        )
+                    };
+                    ptr::null_mut()
+                }
+            };
+        }
         // Parsed here rather than as an int, so the C header cannot drift
         // out of step with the Rust enum's discriminants.
         let fmt = match name {
@@ -278,7 +311,8 @@ pub unsafe extern "C" fn cgg_graph_render(
                         err,
                         format!(
                             "unknown format {other:?} — expected one of \
-                             mermaid, json, dot, graphml, externals-json, externals-text"
+                             mermaid, json, dot, graphml, externals-json, externals-text, \
+                             unreferenced-json, unreferenced-text"
                         ),
                     )
                 };
@@ -430,6 +464,44 @@ mod tests {
             assert!(s.contains(needle), "{name} output missing {needle:?}");
         }
         unsafe { cgg_graph_free(g) };
+    }
+
+    /// `report_unreferenced` reaches C as two render formats, never a new
+    /// function, and asking for them on a run that did not set the
+    /// option is an error rather than an empty string.
+    #[test]
+    fn unreferenced_report_renders_as_a_format() {
+        let render = |g: *mut cgg_graph, name: &str| {
+            let f = CString::new(name).unwrap();
+            let mut err = ptr::null_mut();
+            let out = unsafe { cgg_graph_render(g, f.as_ptr(), &mut err) };
+            if out.is_null() {
+                Err(take(err))
+            } else {
+                Ok(take(out))
+            }
+        };
+        let (g, err) = analyze(r#"{"paths":["../cgg-walk"],"report_unreferenced":true}"#);
+        assert!(!g.is_null(), "analyze failed: {err:?}");
+        let text = render(g, "unreferenced-text").expect("text");
+        assert!(
+            text.starts_with("cgg unreferenced-callable report"),
+            "{text}"
+        );
+        let json = render(g, "unreferenced-json").expect("json");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["schema"], "cgg.unreferenced.v1");
+        assert!(v["unreferenced"].is_array() && v["explained"].is_array());
+        let listed = v["unreferenced"].as_array().unwrap().len()
+            + v["explained"].as_array().unwrap().len();
+        assert!(listed > 0, "cgg-walk has unreferenced callables: {json}");
+        assert!(render(g, "unreferenced-xml").is_err());
+        unsafe { cgg_graph_free(g) };
+
+        let (plain, _) = analyze(r#"{"paths":["../cgg-walk"]}"#);
+        let e = render(plain, "unreferenced-text").unwrap_err();
+        assert!(e.contains("report_unreferenced"), "{e}");
+        unsafe { cgg_graph_free(plain) };
     }
 
     /// The whole point of the JSON boundary: options actually apply.

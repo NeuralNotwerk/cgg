@@ -629,3 +629,50 @@ def test_externals_inventory_matches_the_cli(tree: Path) -> None:
     assert cgg.analyze(tree, externals=False).externals is None
     with pytest.raises(ValueError):
         cgg.analyze(tree, externals="thirdparty")
+
+
+def test_report_unreferenced_matches_the_cli(tree: Path) -> None:
+    """`report_unreferenced=True` makes the report the CLI writes in place
+    of the graph readable from Python, as text and as a dict, and leaves
+    the graph itself unchanged."""
+    g = cgg.analyze(tree, report_unreferenced=True)
+    text = g.unreferenced_text()
+    assert text is not None
+    cli = subprocess.run(
+        [str(_cli()), str(tree), "--report-unreferenced", "-q"],
+        check=True,
+        capture_output=True,
+    ).stdout.decode()
+    assert text == cli
+    doc = g.unreferenced
+    assert doc is not None and doc["schema"] == "cgg.unreferenced.v1"
+    names = {f["qualified_name"] for f in doc["unreferenced"]}
+    assert any(n.endswith("orphan_0") for n in names), names
+    assert all("root" in f for f in doc["explained"])
+    assert all("root" not in f for f in doc["unreferenced"])
+    plain = cgg.analyze(tree)
+    assert plain.unreferenced is None and plain.unreferenced_text() is None
+    assert g.to_mermaid() == plain.to_mermaid()
+
+
+def test_fanout_cap_zero_never_guesses(tree: Path) -> None:
+    """`fanout_cap=0` binds no duck-typed call by name, so it can only
+    remove edges, never add them."""
+    (tree / "jobs.py").write_text(
+        "class A:\n    def run_job(self):\n        return 1\n"
+        "class B:\n    def run_job(self):\n        return 2\n"
+    )
+    (tree / "duck.py").write_text(
+        "from jobs import A\n\ndef go(x):\n    return x.run_job()\n"
+    )
+    default = {(e.src, e.dst) for e in cgg.analyze(tree).edges}
+    capped = {(e.src, e.dst) for e in cgg.analyze(tree, fanout_cap=0).edges}
+    assert capped < default
+    assert (
+        cgg.analyze(tree, fanout_cap=0).to_mermaid()
+        == subprocess.run(
+            [str(_cli()), str(tree), "--fanout-cap", "0", "-q"],
+            check=True,
+            capture_output=True,
+        ).stdout.decode()
+    )

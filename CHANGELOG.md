@@ -8,6 +8,26 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.20.2] - unreleased
+
+### Fixed
+
+- **The Node module had no `fanoutCap` or `reportUnreferenced` option**, so
+  a caller passing either got the default with no error (napi ignores an
+  unknown key). Both are `AnalyzeOptions` keys now. `ignoreAttributes`
+  takes an array of patterns, as the CLI's repeatable `--ignore-attributes`
+  and Python's `ignore_attributes=` do; a single string still works.
+- **`report_unreferenced` had no visible result outside the CLI.** Python
+  accepted the keyword and returned nothing to read. The findings are now
+  exposed the way the externals inventory is: Python `Graph.unreferenced`
+  (a `cgg.unreferenced.v1` dict) and `Graph.unreferenced_text()` (the
+  CLI's report), Node `unreferencedJson()` and `unreferencedText()`, and
+  the C ABI's `unreferenced-json` and `unreferenced-text` render formats
+  (no new function). The graph itself is unchanged.
+- `scripts/docs-check.py` check 15 holds Node's `AnalyzeOptions` to
+  `RunOptions` as check 8 holds Python's keywords, with its own
+  `NODE_DEFERRED_OPTIONS`, and fails on a key `build_options` never reads.
+
 ## [0.20.1] - 2026-12-20
 
 Every call cgg labels as sending SQL now says what kind of statement it

@@ -357,3 +357,50 @@ test("pathFrom/pathTo keep one witness and refuse a filter", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("fanoutCap matches --fanout-cap and only removes edges", { skip: !haveBin }, async () => {
+  const capped = await cgg.analyze(MULTI, { fanoutCap: 0 });
+  assert.strictEqual(
+    stripMs(capped.toJson()),
+    stripMs(cli([MULTI, "-t", "json", "--fanout-cap", "0"])),
+  );
+  const key = (e) => `${e.src}->${e.dst}@${e.siteByte}`;
+  const all = new Set((await cgg.analyze(MULTI)).edges.map(key));
+  const kept = capped.edges.map(key);
+  assert.ok(kept.every((k) => all.has(k)), "fanoutCap 0 added an edge");
+  assert.ok(kept.length < all.size, "fanoutCap 0 changed nothing — the test is vacuous");
+});
+
+test("reportUnreferenced gives the CLI's report and leaves the graph alone", { skip: !haveBin }, async () => {
+  const g = await cgg.analyze(TREE, { reportUnreferenced: true });
+  assert.strictEqual(g.unreferencedText(), cli([TREE, "--report-unreferenced", "-q"]));
+  const doc = JSON.parse(g.unreferencedJson());
+  assert.strictEqual(doc.schema, "cgg.unreferenced.v1");
+  assert.ok(doc.unreferenced.length + doc.explained.length > 0);
+  assert.ok(doc.explained.every((f) => typeof f.root === "string"));
+  assert.ok(doc.unreferenced.every((f) => f.root === undefined));
+  const plain = await cgg.analyze(TREE);
+  assert.strictEqual(plain.unreferencedText(), null);
+  assert.strictEqual(plain.unreferencedJson(), null);
+  assert.strictEqual(g.toMermaid(), plain.toMermaid());
+  await assert.rejects(
+    cgg.analyze(MULTI, { reportUnreferenced: true, pathFrom: "a", pathTo: "b" }),
+    /report-unreferenced/,
+  );
+});
+
+test("ignoreAttributes takes a string or an array, as --ignore-attributes does", { skip: !haveBin }, async () => {
+  const dead = { deadCode: true, deadCodeConfidence: "low" };
+  const one = await cgg.analyze(MULTI, { ...dead, ignoreAttributes: "^test" });
+  const arr = await cgg.analyze(MULTI, { ...dead, ignoreAttributes: ["^test"] });
+  assert.strictEqual(one.toMermaid(), arr.toMermaid());
+  const two = await cgg.analyze(MULTI, { ...dead, ignoreAttributes: ["^test", "^cfg"] });
+  assert.strictEqual(
+    stripMs(two.toJson()),
+    stripMs(cli([MULTI, "-t", "json", "--dead-code", "--dead-code-confidence", "low",
+      "--ignore-attributes", "^test", "--ignore-attributes", "^cfg"])),
+  );
+  // napi checks the type while converting the arguments, before the
+  // promise exists, so this throws rather than rejects.
+  assert.throws(() => cgg.analyzeSync(MULTI, { ignoreAttributes: [1] }), /ignoreAttributes/);
+});

@@ -50,6 +50,15 @@ pub struct AnalyzeOptions {
     pub hops: Option<i32>,
     /// Path cap per match when `hops` is `0` (`--max-paths`). Default `1000`.
     pub max_paths: Option<u32>,
+    /// Most same-named candidates a duck-typed call may fan out to before
+    /// it is dropped (`--fanout-cap`). Default `5`; `0` never guesses by
+    /// name.
+    pub fanout_cap: Option<u32>,
+    /// List the callables nothing points at, one edge deep with no
+    /// cascade (`--report-unreferenced`). Off by default. The graph is
+    /// unchanged; read the list with `unreferencedText()` /
+    /// `unreferencedJson()`. Refused alongside `pathFrom`/`pathTo`.
+    pub report_unreferenced: Option<bool>,
     /// Drop callables whose qualified name contains one of these substrings
     /// (`--exclude-partial`). Default none.
     pub exclude_partial: Option<Vec<String>>,
@@ -101,8 +110,9 @@ pub struct AnalyzeOptions {
     /// patterns (`--ignore-names`). Default none.
     pub ignore_names: Option<Vec<String>>,
     /// Suppress dead-code findings on callables carrying an attribute
-    /// matching this pattern (`--ignore-attributes`). Default none.
-    pub ignore_attributes: Option<String>,
+    /// matching one of these patterns (`--ignore-attributes`): one pattern
+    /// as a string, or several as an array of strings. Default none.
+    pub ignore_attributes: Option<Either<String, Vec<String>>>,
     /// Declared-roots config for the dead-code pass (`--roots`). Default:
     /// the nearest `cgg-deadcode.toml` above the analyzed paths.
     pub roots: Option<String>,
@@ -379,6 +389,8 @@ fn build_options(
         path_to: o.path_to,
         hops: o.hops.unwrap_or(d.hops),
         max_paths: o.max_paths.unwrap_or(d.max_paths),
+        fanout_cap: o.fanout_cap.unwrap_or(d.fanout_cap),
+        report_unreferenced: o.report_unreferenced.unwrap_or(false),
         exclude_partial: o.exclude_partial.unwrap_or_default(),
         exclude_glob: o.exclude_glob.unwrap_or_default(),
         exclude_regex: o.exclude_regex.unwrap_or_default(),
@@ -398,7 +410,11 @@ fn build_options(
         dead_code: o.dead_code.unwrap_or(false),
         dead_code_confidence: confidence,
         ignore_names: o.ignore_names.unwrap_or_default(),
-        ignore_attributes: o.ignore_attributes.into_iter().collect(),
+        ignore_attributes: match o.ignore_attributes {
+            None => Vec::new(),
+            Some(Either::A(one)) => vec![one],
+            Some(Either::B(many)) => many,
+        },
         roots: o.roots.map(Into::into),
         since: o.since,
         rollup: match o.rollup.as_deref() {
@@ -652,6 +668,28 @@ impl Graph {
         let mut buf = Vec::new();
         cgg::externals_report::render_text(r, &mut buf).ok()?;
         String::from_utf8(buf).ok()
+    }
+
+    /// The `reportUnreferenced` findings as a `cgg.unreferenced.v1` JSON
+    /// string (`JSON.parse` it), or `null` when the run did not ask for
+    /// them. `unreferenced` lists the callables nothing points at and no
+    /// root rule explains, `explained` those a root rule does; each entry
+    /// is `{qualified_name, path, start_line}`, plus `root` when explained.
+    #[napi]
+    pub fn unreferenced_json(&self) -> Option<String> {
+        self.outcome
+            .unreferenced()
+            .map(cgg::unreferenced_report::json)
+    }
+
+    /// The `reportUnreferenced` findings as the text report the CLI
+    /// writes in place of the graph, or `null` when the run did not ask
+    /// for them.
+    #[napi]
+    pub fn unreferenced_text(&self) -> Option<String> {
+        self.outcome
+            .unreferenced()
+            .map(cgg::unreferenced_report::text)
     }
 
     /// Number of callables, without materializing them.

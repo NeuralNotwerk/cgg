@@ -65,6 +65,10 @@ g.files;                 // [{ id, path }] — match `callable.file` by id, not 
 g.metrics;               // whole-run counters
 g.notices;               // what the CLI would print to stderr
 g.jobs;                  // worker threads actually used
+g.externalsJson();       // string | null: the cgg.externals.v1 document (externals: …)
+g.externalsText();       // string | null: the ranked text report
+g.unreferencedJson();    // string | null: cgg.unreferenced.v1 (reportUnreferenced: true)
+g.unreferencedText();    // string | null: the report the CLI writes instead of the graph
 ```
 
 `analyze` returns a promise and runs the pipeline on a background thread
@@ -79,15 +83,16 @@ Rust, so they cannot drift from what the module actually exposes.
 ## Options
 
 Every option that changes the graph, apart from the two named under *Not
-in this release*, is a key on the second argument, with three renames from
-the CLI — `entryNodes: true` rather than `--no-entry-nodes`,
-`testEntries: true` rather than `--no-test-entries`, and `allowDirs: […]`
-for the repeatable `--allow-dir`. Same defaults; a keyword has no reason to
-be a double negative.
+in this release* (`--why-live` and `--write-roots`), is a key on the
+second argument, with three renames from the CLI — `entryNodes: true`
+rather than `--no-entry-nodes`, `testEntries: true` rather than
+`--no-test-entries`, and `allowDirs: […]` for the repeatable
+`--allow-dir`. Same defaults; a keyword has no reason to be a double
+negative.
 
 ```js
 {
-  filter, hops, maxPaths, pathFrom, pathTo,
+  filter, hops, maxPaths, pathFrom, pathTo, fanoutCap, reportUnreferenced,
   excludePartial, excludeGlob, excludeRegex,
   lang, jobs, ignoreFile, allowDirs, since, roots,
   skipMinified, includeExternal, includeStdlib, dynamicDispatch, referenceEdges,
@@ -98,6 +103,12 @@ be a double negative.
   fromGraph, externals,
 }
 ```
+
+`ignoreAttributes` takes one pattern as a string or several as an array
+(`ignoreAttributes: "^test"` or `ignoreAttributes: ["^test", "^bench"]`),
+as the CLI's repeatable `--ignore-attributes` does. `reportUnreferenced:
+true` leaves the graph alone and adds the list of callables nothing points
+at, read with `unreferencedText()` or `unreferencedJson()`.
 
 An out-of-range *value* is an error naming what was expected —
 `deadCodeConfidence: "nope"` fails with `must be "high", "medium" or
@@ -151,9 +162,8 @@ frameworks cgg recognised and which it saw but could not enumerate.
 
 `--why-live` proofs, the `--write-roots` baseline, the ranked dead-code
 report (each callable's `unreferenced` band is here; the report with its
-evidence is not), `--report-unreferenced`, `--fanout-cap` and the audit
-event stream are reachable from the Rust API but have no option key and no
-`Graph` getter here. Use the CLI for those.
+evidence is not) and the audit event stream are reachable from the Rust
+API but have no option key and no `Graph` getter here. Use the CLI for those.
 
 The framework-coverage table is *not* missing — as the section above says,
 it arrives rendered as one of the strings in `g.notices`. What is missing

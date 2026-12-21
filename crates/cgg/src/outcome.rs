@@ -156,13 +156,27 @@ impl RunOutcome {
             .filter_map(|e| e.text())
             .map(|t| t.trim_end_matches('\n'))
     }
+
+    /// The `report_unreferenced` findings, or `None` when the run did not
+    /// ask for them. Read off the transcript, where the CLI finds the
+    /// artifact too, so the two cannot disagree. Render them with
+    /// [`crate::unreferenced_report`].
+    pub fn unreferenced(&self) -> Option<&[UnreferencedFinding]> {
+        self.transcript.iter().find_map(|e| match e {
+            Emission::Unreferenced(f) => Some(f.as_slice()),
+            _ => None,
+        })
+    }
 }
 
 /// One callable that nothing in the analyzed tree points at.
 #[derive(Clone, Debug)]
 pub struct UnreferencedFinding {
+    /// The callable's qualified name.
     pub qualified_name: String,
+    /// Its file, as walked.
     pub path: String,
+    /// First line of its span, 1-based.
     pub start_line: u32,
     /// The root rule that explains it, when cgg has one. `None` is the
     /// finding; `Some` is the bucket that explains itself away.
