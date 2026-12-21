@@ -464,9 +464,8 @@ fn a_field_a_class_inherits_types_its_calls() {
     }
 }
 
-/// Java across files: `this.f` is a declaration (`high`); a bare `f` may
-/// be an untyped local Java records no table for, so it is a guess
-/// (`medium`) — but no longer the by-name fan-out.
+/// Java across files: `this.f` and a bare `f` no local or parameter binds
+/// both read the inherited field's declaration (`high`).
 #[test]
 fn java_inherited_field_through_this_and_bare() {
     let dir = TempDir::new().unwrap();
@@ -510,7 +509,7 @@ fn java_inherited_field_through_this_and_bare() {
             &es,
             "r.DatasetResource.get",
             "r.DelegatingDao.find",
-            Some("medium")
+            Some("high")
         ),
         "bare field: {es:?}"
     );

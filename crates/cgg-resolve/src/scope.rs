@@ -50,6 +50,10 @@ pub(crate) struct FileLocals {
     /// `Closure f` or an untyped `f`): the only bindings a bare call
     /// names there.
     callable_params: std::collections::HashSet<(String, u32)>,
+    /// A bare call never names a value binding (Java: `data = data();`
+    /// calls the method `data`; a local or parameter can only be called
+    /// through a member, `f.apply(x)`).
+    calls_never_values: bool,
 }
 
 /// Languages in which a bare call `f(…)` names a function even where a
@@ -253,6 +257,7 @@ impl FileLocals {
             fold_case: CASE_INSENSITIVE_LANGS.contains(&facts.language.as_str()),
             imported,
             callable_params,
+            calls_never_values: facts.language == "java",
         }
     }
 
@@ -303,7 +308,8 @@ impl FileLocals {
     /// (`const m = require('./m')`) is not a binding here (see
     /// [`Self::build`]).
     pub(crate) fn shadows_bare_call(&self, r: &RefRecord) -> bool {
-        r.receiver_hint.is_empty()
+        !self.calls_never_values
+            && r.receiver_hint.is_empty()
             && !r.dot_call
             && !r.macro_call
             && self.binding_decl_at(&r.name, r.site_byte).is_some_and(|b| {
