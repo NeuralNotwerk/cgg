@@ -5784,6 +5784,9 @@ fn drop_go_calls_through_locals(
 /// x = f()` or `ReturnType<typeof f>`, `await f()` under `await` or
 /// `Awaited<…>`), and whether the result is awaited.
 fn ts_call_marker(ty: &str) -> Option<(&str, bool)> {
+    let ty = ty
+        .strip_suffix(cgg_core::facts::TS_DECLARED_CALL_MARKER)
+        .unwrap_or(ty);
     let (rest, awaited) = match ty.strip_prefix("await ") {
         Some(r) => (r, true),
         None => (ty, false),
@@ -5827,13 +5830,22 @@ fn settle_ts_call_locals(facts: &mut FileFacts, ts: &TsClassIndex) {
         }
     }
     // Where the file imports `f` from, when it does.
+    // Where the file imports `f` from and the name the module exports it
+    // under (`None` for a default or namespace import, whose function's
+    // own name the import does not say).
     let import_of = |f: &str| {
         facts.imports.iter().find_map(|imp| {
-            let named = imp.alias.split(',').any(|a| {
+            if imp.kind != "from-import" {
+                return (imp.kind == "import" && imp.alias == f)
+                    .then_some((imp.path.as_str(), None));
+            }
+            imp.alias.split(',').find_map(|a| {
                 let a = a.trim();
-                a == f || a.rsplit_once(" as ").is_some_and(|(_, b)| b.trim() == f)
-            });
-            named.then_some(imp.path.as_str())
+                let (orig, local) = a
+                    .split_once(" as ")
+                    .map_or((a, a), |(o, l)| (o.trim(), l.trim()));
+                (local == f).then_some((imp.path.as_str(), Some(orig)))
+            })
         })
     };
     // A specifier naming tree code: relative, a path alias, or a
@@ -5862,12 +5874,25 @@ fn settle_ts_call_locals(facts: &mut FileFacts, ts: &TsClassIndex) {
             let ret = match own.get(f) {
                 Some(r) => *r,
                 None => match import_of(f) {
-                    Some(path) if !in_tree(path) => None,
-                    _ => ts.returns.get(f).and_then(|r| r.as_deref()),
+                    Some((path, Some(orig))) if in_tree(path) => {
+                        ts.returns.get(orig).and_then(|r| r.as_deref())
+                    }
+                    Some(_) => None,
+                    None => ts.returns.get(f).and_then(|r| r.as_deref()),
                 },
             };
             let ty = ret.and_then(|r| ts_return_class(facts, r, awaited));
-            Some(ty.unwrap_or_default())
+            // An annotation keeps its old, typeless reading.
+            let declared = lt
+                .type_name
+                .ends_with(cgg_core::facts::TS_DECLARED_CALL_MARKER);
+            Some(ty.unwrap_or_else(|| {
+                if declared {
+                    "ReturnType".to_string()
+                } else {
+                    String::new()
+                }
+            }))
         })
         .collect();
     let mut settled = settled.into_iter();

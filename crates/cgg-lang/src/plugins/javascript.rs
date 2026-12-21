@@ -327,6 +327,9 @@ fn module_level_scope(decl: Node) -> Option<Node> {
 /// `Awaited<T>` are `T`. `None` for anything else, a qualified operand
 /// (`typeof ns.f`) included.
 fn ts_computed_type(written: &str) -> Option<String> {
+    // Marks a call marker read off an annotation: unread, it keeps the
+    // annotation's old reading (the operator, which types nothing).
+    const DECLARED: &str = cgg_core::facts::TS_DECLARED_CALL_MARKER;
     let generic = |t: &str| -> Option<(String, String)> {
         let t = t.trim();
         let (outer, rest) = t.split_once('<')?;
@@ -347,11 +350,11 @@ fn ts_computed_type(written: &str) -> Option<String> {
     };
     let (outer, inner) = generic(written)?;
     match outer.as_str() {
-        "ReturnType" => typeof_operand(&inner).map(|f| format!("{f}()")),
+        "ReturnType" => typeof_operand(&inner).map(|f| format!("{f}(){DECLARED}")),
         "InstanceType" => typeof_operand(&inner),
         "Awaited" => match generic(&inner) {
             Some((o, i)) if o == "ReturnType" => {
-                typeof_operand(&i).map(|f| format!("await {f}()"))
+                typeof_operand(&i).map(|f| format!("await {f}(){DECLARED}"))
             }
             Some((o, i)) if o == "Promise" => {
                 let t = i.split('<').next().unwrap_or(&i).trim();
@@ -704,7 +707,7 @@ impl<'a> JsWalker<'a> {
         // (`cgg_resolve::type_hints::inherit_member_fields`).
         // A call marker (`f()`, from `ReturnType<typeof f>`) is settled per
         // method by the resolver; it names no class here.
-        for (f, t) in fields.iter().filter(|(_, t)| !t.ends_with(')')) {
+        for (f, t) in fields.iter().filter(|(_, t)| !t.contains("()")) {
             self.facts.field_types.push(cgg_core::FieldType {
                 owner: owner.to_string(),
                 field: f.clone(),
@@ -1373,16 +1376,32 @@ impl<'a> JsWalker<'a> {
     /// A TypeScript function's return type annotation as written, without
     /// the colon (`Promise<Store>` for `async function f(): Promise<Store>`);
     /// empty when none is written.
+    /// A return type naming one of the function's own type parameters
+    /// (`f<T>(): T`, `Promise<T>`) names no class and is left out.
     fn return_annotation(&self, func: Node) -> String {
-        func.child_by_field_name("return_type")
-            .map(|t| {
-                self.text(t)
-                    .trim()
-                    .trim_start_matches(':')
-                    .trim()
-                    .to_string()
+        let Some(ret) = func.child_by_field_name("return_type").map(|t| {
+            self.text(t)
+                .trim()
+                .trim_start_matches(':')
+                .trim()
+                .to_string()
+        }) else {
+            return String::new();
+        };
+        let params: Vec<&str> = func
+            .child_by_field_name("type_parameters")
+            .map(|tp| {
+                let mut c = tp.walk();
+                tp.named_children(&mut c)
+                    .filter_map(|p| p.child_by_field_name("name"))
+                    .map(|n| self.text(n))
+                    .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let names_param = ret
+            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .any(|w| params.contains(&w));
+        if names_param { String::new() } else { ret }
     }
 
     fn record_method(&mut self, node: Node) {

@@ -713,6 +713,13 @@ pub struct RefRecord {
     pub slot: String,
 }
 
+/// Ends a TypeScript call marker (`f() as ReturnType`) that the JS/TS
+/// plugin read off a computed annotation (`ReturnType<typeof f>`) rather
+/// than a bare call's value: the resolver reads `f`'s declared return type
+/// for it, and leaves it typed as the operator (`ReturnType`, which types
+/// nothing) when it cannot.
+pub const TS_DECLARED_CALL_MARKER: &str = " as ReturnType";
+
 /// Marks a [`RefRecord::arg_type`] that names a variable to be typed,
 /// not a type.
 pub const ARG_VAR_PREFIX: &str = "=";
