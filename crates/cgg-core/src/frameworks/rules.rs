@@ -7687,7 +7687,38 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Nuxt; server entries are the defineEventHandler(...) default exports of files under server/api, server/routes and server/middleware, and defineEventHandler is auto-imported so no import statement names it. Routes come from directory layout, and .vue single-file components are not parsed at all — enumerate server/api/**, server/routes/**, server/middleware/** and pages/** by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and so are route middleware (`defineNuxtRouteMiddleware`) and plugins (`defineNuxtPlugin`). The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Nitro, the server engine of Nuxt (and of standalone Nitro apps over
+    // h3): a file under `server/api`, `server/routes`, `server/middleware`
+    // (or the bare `api`, `routes`, … of a Nitro app) exports
+    // `defineEventHandler(…)`, auto-imported, so the registration
+    // directories are the evidence; the route is the file's path
+    // (`api/users/[id].get.ts` serves `GET /api/users/[id]`).
+    RuleSpec {
+        id: "nitro",
+        language: "javascript",
+        kind: TrustKind::Network,
+        detect: &["nitropack", "nitro", "h3", "nuxt", "@nuxt"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "defineEventHandler",
+            "eventHandler",
+            "defineCachedEventHandler",
+            "cachedEventHandler",
+            "defineWebSocketHandler",
+            "defineNitroPlugin",
+            "defineTask",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -7704,7 +7735,38 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Nuxt; server entries are the defineEventHandler(...) default exports of files under server/api, server/routes and server/middleware, and defineEventHandler is auto-imported so no import statement names it. Routes come from directory layout, and .vue single-file components are not parsed at all — enumerate server/api/**, server/routes/**, server/middleware/** and pages/** by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so Nuxt pages, layouts and components (pages/**, layouts/**, components/**) are invisible, and so are route middleware (`defineNuxtRouteMiddleware`) and plugins (`defineNuxtPlugin`). The server handlers of server/api, server/routes and server/middleware (`defineEventHandler(...)`) are enumerated under the `nitro` rule, routed by their file path.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Nitro, the server engine of Nuxt (and of standalone Nitro apps over
+    // h3): a file under `server/api`, `server/routes`, `server/middleware`
+    // (or the bare `api`, `routes`, … of a Nitro app) exports
+    // `defineEventHandler(…)`, auto-imported, so the registration
+    // directories are the evidence; the route is the file's path
+    // (`api/users/[id].get.ts` serves `GET /api/users/[id]`).
+    RuleSpec {
+        id: "nitro",
+        language: "typescript",
+        kind: TrustKind::Network,
+        detect: &["nitropack", "nitro", "h3", "nuxt", "@nuxt"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "defineEventHandler",
+            "eventHandler",
+            "defineCachedEventHandler",
+            "cachedEventHandler",
+            "defineWebSocketHandler",
+            "defineNitroPlugin",
+            "defineTask",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29122,6 +29184,60 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // Angular calls a component's or directive's `ng*` lifecycle hooks
+    // whether or not the class declares the interface (`implements
+    // OnInit` is optional), so the hooks match by name; the generic
+    // contract members (`transform`, `validate`, `writeValue`) stay with
+    // the base-typed `angular` row.
+    RuleSpec {
+        id: "angular-hooks",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["@angular/core"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: &[
+            "ngOnInit",
+            "ngOnDestroy",
+            "ngOnChanges",
+            "ngDoCheck",
+            "ngAfterContentInit",
+            "ngAfterContentChecked",
+            "ngAfterViewInit",
+            "ngAfterViewChecked",
+        ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // An Angular component's template calls its methods: event bindings
+    // (`(click)="save()"`), and the expressions change detection
+    // evaluates (`{{ label(x) }}`, `[disabled]="isBusy()"`, `@if
+    // (canEdit())`), read from the `templateUrl` file or the inline
+    // `template`, and the `host` bindings of a component or directive
+    // (`cgg_lang` `angular` markup). One node per event.
+    RuleSpec {
+        id: "angular-template",
+        language: "typescript",
+        kind: TrustKind::Ui,
+        detect: &["@angular/core"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "react",
         language: "typescript",
@@ -29148,6 +29264,26 @@ pub const SPECS: &[RuleSpec] = &[
             "UNSAFE_componentWillReceiveProps",
             "UNSAFE_componentWillUpdate",
         ],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // A class component's `render` is React's to call: matched on
+    // classes deriving `Component`/`PureComponent` (`React.Component`),
+    // where the file imports React.
+    RuleSpec {
+        id: "react-class",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["react", "react-dom"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Component", "PureComponent"],
+        methods: &["render", "getChildContext"],
         string_targets: false,
         node: false,
         gap: "",
@@ -29186,6 +29322,26 @@ pub const SPECS: &[RuleSpec] = &[
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
+    // A class component's `render` is React's to call: matched on
+    // classes deriving `Component`/`PureComponent` (`React.Component`),
+    // where the file imports React.
+    RuleSpec {
+        id: "react-class",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["react", "react-dom"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: NONE,
+        base_types: &["Component", "PureComponent"],
+        methods: &["render", "getChildContext"],
+        string_targets: false,
+        node: false,
+        gap: "",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
     RuleSpec {
         id: "react-hooks",
         language: "typescript",
@@ -29199,7 +29355,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "A JSX element naming a component (`<UserCard />`, `<UI.Button>`) is read as a call of that component, so a function component rendered anywhere in the tree has its caller; one rendered only by a router config, `React.lazy(() => import(…))` or a string-keyed registry still reads as unreferenced, and cgg has no entry rule for a root component (`createRoot(…).render(<App />)` is a call from module scope). Callbacks handed to hooks are not calls: the useEffect / useLayoutEffect / useCallback / useMemo / useImperativeHandle bodies, the reducer passed to useReducer, the updater passed to setState, and the subscribe/getSnapshot functions of useSyncExternalStore are all invoked by the renderer, never by a call site. So are event props — `onClick={handleSave}`, `onSubmit={...}` — which are property values React calls, not calls. Enumerate by hand: components no JSX renders, the useEffect bodies, and every `on*={...}` prop. Class-component lifecycle methods ARE enumerated, under the `react` rule.",
+        gap: "A JSX element naming a component (`<UserCard />`, `<UI.Button>`) is read as a call of that component, so a function component rendered anywhere in the tree has its caller; one rendered only by a router config, `React.lazy(() => import(…))` or a string-keyed registry still reads as unreferenced, and cgg has no entry rule for a root component (`createRoot(…).render(<App />)` is a call from module scope). Callbacks handed to hooks are not calls: the useEffect / useLayoutEffect / useCallback / useMemo / useImperativeHandle bodies, the reducer passed to useReducer, the updater passed to setState, and the subscribe/getSnapshot functions of useSyncExternalStore are all invoked by the renderer, never by a call site. So are event props — `onClick={handleSave}`, `onSubmit={...}` — which are property values React calls, not calls. Enumerate by hand: components no JSX renders, the useEffect bodies, and every `on*={...}` prop. Class-component lifecycle methods ARE enumerated, under the `react` rule, and the `render` of a class deriving `Component` or `PureComponent` under `react-class`.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29216,7 +29372,7 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "A JSX element naming a component (`<UserCard />`, `<UI.Button>`) is read as a call of that component, so a function component rendered anywhere in the tree has its caller; one rendered only by a router config, `React.lazy(() => import(…))` or a string-keyed registry still reads as unreferenced, and cgg has no entry rule for a root component (`createRoot(…).render(<App />)` is a call from module scope). Callbacks handed to hooks are not calls: the useEffect / useLayoutEffect / useCallback / useMemo / useImperativeHandle bodies, the reducer passed to useReducer, the updater passed to setState, and the subscribe/getSnapshot functions of useSyncExternalStore are all invoked by the renderer, never by a call site. So are event props — `onClick={handleSave}`, `onSubmit={...}` — which are property values React calls, not calls. Enumerate by hand: components no JSX renders, the useEffect bodies, and every `on*={...}` prop. Class-component lifecycle methods ARE enumerated, under the `react` rule.",
+        gap: "A JSX element naming a component (`<UserCard />`, `<UI.Button>`) is read as a call of that component, so a function component rendered anywhere in the tree has its caller; one rendered only by a router config, `React.lazy(() => import(…))` or a string-keyed registry still reads as unreferenced, and cgg has no entry rule for a root component (`createRoot(…).render(<App />)` is a call from module scope). Callbacks handed to hooks are not calls: the useEffect / useLayoutEffect / useCallback / useMemo / useImperativeHandle bodies, the reducer passed to useReducer, the updater passed to setState, and the subscribe/getSnapshot functions of useSyncExternalStore are all invoked by the renderer, never by a call site. So are event props — `onClick={handleSave}`, `onSubmit={...}` — which are property values React calls, not calls. Enumerate by hand: components no JSX renders, the useEffect bodies, and every `on*={...}` prop. Class-component lifecycle methods ARE enumerated, under the `react` rule, and the `render` of a class deriving `Component` or `PureComponent` under `react-class`.",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29277,7 +29433,70 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Vue components. `.vue` single-file components are not parsed at all, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are entirely invisible. In the `.ts`/`.js` files cgg does read, the Options-API hooks (beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeUnmount, unmounted, activated, deactivated, errorCaptured) and the `methods:` / `computed:` / `watch:` / `setup()` members are properties of an object literal handed to `defineComponent({...})` — the runtime calls them and no source call site exists. Composition-API callbacks passed to onMounted / onUnmounted / watch / watchEffect / computed are invoked by the reactivity system, and Vue Router's `beforeEnter` / `beforeRouteEnter` / navigation guards are invoked on navigation. Enumerate every .vue file and every defineComponent object by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.ts`/`.js` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Vue's lifecycle: an Options-API hook (`mounted() {}`, `setup()`,
+    // `data()`, `render()`) by name in a file importing Vue, and the callback a Composition-API hook or
+    // watcher is handed (`onMounted(() => …)`, `watch(src, onChange)`),
+    // called bare.
+    RuleSpec {
+        id: "vue-lifecycle",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["vue", "@vue", "vue-router", "vuex"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "onBeforeMount",
+            "onMounted",
+            "onBeforeUpdate",
+            "onUpdated",
+            "onBeforeUnmount",
+            "onUnmounted",
+            "onActivated",
+            "onDeactivated",
+            "onErrorCaptured",
+            "onServerPrefetch",
+            "onRenderTracked",
+            "onRenderTriggered",
+            "onBeforeRouteLeave",
+            "onBeforeRouteUpdate",
+            "watch",
+            "watchEffect",
+            "watchPostEffect",
+            "watchSyncEffect",
+        ],
+        base_types: NONE,
+        methods: &[
+            "setup",
+            "data",
+            "render",
+            "beforeCreate",
+            "created",
+            "beforeMount",
+            "mounted",
+            "beforeUpdate",
+            "updated",
+            "beforeUnmount",
+            "unmounted",
+            "beforeDestroy",
+            "destroyed",
+            "activated",
+            "deactivated",
+            "errorCaptured",
+            "serverPrefetch",
+            "renderTracked",
+            "renderTriggered",
+            "beforeRouteEnter",
+            "beforeRouteUpdate",
+            "beforeRouteLeave",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29294,7 +29513,70 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Vue components. `.vue` single-file components are not parsed at all, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are entirely invisible. In the `.js`/`.mjs` files cgg does read, the Options-API hooks (beforeCreate, created, beforeMount, mounted, beforeUpdate, updated, beforeUnmount, unmounted, activated, deactivated, errorCaptured) and the `methods:` / `computed:` / `watch:` / `setup()` members are properties of an object literal handed to `defineComponent({...})` — the runtime calls them and no source call site exists. Composition-API callbacks passed to onMounted / onUnmounted / watch / watchEffect / computed are invoked by the reactivity system, and Vue Router's `beforeEnter` / `beforeRouteEnter` / navigation guards are invoked on navigation. Enumerate every .vue file and every defineComponent object by hand.",
+        gap: "cgg does not parse `.vue` single-file components, so their `<script setup>` bodies, their template event bindings (`@click=\"onSave\"`, `v-on:submit=\"...\"`) and their lifecycle hooks are invisible. In the `.js`/`.mjs` files cgg does read, the Options-API hooks (`mounted() {}`, `setup()`, `data()`, `render()`, in a file importing Vue) and the callbacks handed to onMounted / onUnmounted / watch / watchEffect are enumerated under `vue-lifecycle`; a component object's `methods:` and `computed:` members (called from its template), `computed(...)` getters and Vue Router's `router.beforeEach` / `beforeEnter` guards are not. Enumerate every .vue file and every component's `methods` by hand.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Vue's lifecycle: an Options-API hook (`mounted() {}`, `setup()`,
+    // `data()`, `render()`) by name in a file importing Vue, and the callback a Composition-API hook or
+    // watcher is handed (`onMounted(() => …)`, `watch(src, onChange)`),
+    // called bare.
+    RuleSpec {
+        id: "vue-lifecycle",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["vue", "@vue", "vue-router", "vuex"],
+        detect_paths: NONE,
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "onBeforeMount",
+            "onMounted",
+            "onBeforeUpdate",
+            "onUpdated",
+            "onBeforeUnmount",
+            "onUnmounted",
+            "onActivated",
+            "onDeactivated",
+            "onErrorCaptured",
+            "onServerPrefetch",
+            "onRenderTracked",
+            "onRenderTriggered",
+            "onBeforeRouteLeave",
+            "onBeforeRouteUpdate",
+            "watch",
+            "watchEffect",
+            "watchPostEffect",
+            "watchSyncEffect",
+        ],
+        base_types: NONE,
+        methods: &[
+            "setup",
+            "data",
+            "render",
+            "beforeCreate",
+            "created",
+            "beforeMount",
+            "mounted",
+            "beforeUpdate",
+            "updated",
+            "beforeUnmount",
+            "unmounted",
+            "beforeDestroy",
+            "destroyed",
+            "activated",
+            "deactivated",
+            "errorCaptured",
+            "serverPrefetch",
+            "renderTracked",
+            "renderTriggered",
+            "beforeRouteEnter",
+            "beforeRouteUpdate",
+            "beforeRouteLeave",
+        ],
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29303,7 +29585,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "typescript",
         kind: TrustKind::Lifecycle,
         detect: &["svelte"],
-        detect_paths: NONE,
+        detect_paths: &["*.svelte.js", "*.svelte.ts"],
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
@@ -29311,7 +29593,32 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Svelte components. `.svelte` files are not parsed at all, so component markup, `<script>` bodies, `on:click={handler}` bindings, `$:` reactive statements and Svelte 5 `$effect(...)` / `$derived(...)` runes are invisible. In the `.ts`/`.js` files cgg does read, the callbacks handed to the lifecycle functions (onMount, onDestroy, beforeUpdate, afterUpdate, tick) run only because the Svelte runtime calls them; so do the subscribe/set/update closures of a custom store built from writable/readable/derived, and the `update`/`destroy` members returned by a `use:action` factory. Enumerate the .svelte files, every custom store factory and every action factory by hand. SvelteKit's route entry points are disclosed separately under the `sveltekit` rule.",
+        gap: "cgg does not parse `.svelte` files, so component markup, `<script>` bodies, `on:click={handler}` bindings, `$:` reactive statements and the runes written in components are invisible. In the `.ts`/`.js` files cgg does read, the callbacks handed to onMount, onDestroy, beforeUpdate and afterUpdate, and to `$effect` in a Svelte 5 `*.svelte.js` module, are enumerated under `svelte-lifecycle`; the subscribe/set/update closures of a custom store built from writable/readable/derived, and the `update`/`destroy` members returned by a `use:action` factory, are not. Enumerate the .svelte files, every custom store factory and every action factory by hand. SvelteKit's route entry points are disclosed separately under the `sveltekit` rule.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Svelte's lifecycle functions and the Svelte 5 `$effect` rune (in a
+    // `*.svelte.js` module, which imports nothing), called bare.
+    RuleSpec {
+        id: "svelte-lifecycle",
+        language: "typescript",
+        kind: TrustKind::Lifecycle,
+        detect: &["svelte"],
+        detect_paths: &["*.svelte.js", "*.svelte.ts"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "onMount",
+            "onDestroy",
+            "beforeUpdate",
+            "afterUpdate",
+            "$effect",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29320,7 +29627,7 @@ pub const SPECS: &[RuleSpec] = &[
         language: "javascript",
         kind: TrustKind::Lifecycle,
         detect: &["svelte"],
-        detect_paths: NONE,
+        detect_paths: &["*.svelte.js", "*.svelte.ts"],
         detect_calls: NONE,
         attributes: NONE,
         registrars: NONE,
@@ -29328,7 +29635,32 @@ pub const SPECS: &[RuleSpec] = &[
         methods: NONE,
         string_targets: false,
         node: true,
-        gap: "cgg has no entry rules for Svelte components. `.svelte` files are not parsed at all, so component markup, `<script>` bodies, `on:click={handler}` bindings, `$:` reactive statements and Svelte 5 `$effect(...)` / `$derived(...)` runes are invisible. In the `.js`/`.mjs` files cgg does read, the callbacks handed to the lifecycle functions (onMount, onDestroy, beforeUpdate, afterUpdate, tick) run only because the Svelte runtime calls them; so do the subscribe/set/update closures of a custom store built from writable/readable/derived, and the `update`/`destroy` members returned by a `use:action` factory. Enumerate the .svelte files, every custom store factory and every action factory by hand. SvelteKit's route entry points are disclosed separately under the `sveltekit` rule.",
+        gap: "cgg does not parse `.svelte` files, so component markup, `<script>` bodies, `on:click={handler}` bindings, `$:` reactive statements and the runes written in components are invisible. In the `.js`/`.mjs` files cgg does read, the callbacks handed to onMount, onDestroy, beforeUpdate and afterUpdate, and to `$effect` in a Svelte 5 `*.svelte.js` module, are enumerated under `svelte-lifecycle`; the subscribe/set/update closures of a custom store built from writable/readable/derived, and the `update`/`destroy` members returned by a `use:action` factory, are not. Enumerate the .svelte files, every custom store factory and every action factory by hand. SvelteKit's route entry points are disclosed separately under the `sveltekit` rule.",
+        observer_types: NONE,
+        handler_on_enclosing_owner: false,
+    },
+    // Svelte's lifecycle functions and the Svelte 5 `$effect` rune (in a
+    // `*.svelte.js` module, which imports nothing), called bare.
+    RuleSpec {
+        id: "svelte-lifecycle",
+        language: "javascript",
+        kind: TrustKind::Lifecycle,
+        detect: &["svelte"],
+        detect_paths: &["*.svelte.js", "*.svelte.ts"],
+        detect_calls: NONE,
+        attributes: NONE,
+        registrars: &[
+            "onMount",
+            "onDestroy",
+            "beforeUpdate",
+            "afterUpdate",
+            "$effect",
+        ],
+        base_types: NONE,
+        methods: NONE,
+        string_targets: false,
+        node: true,
+        gap: "",
         observer_types: NONE,
         handler_on_enclosing_owner: false,
     },
@@ -29592,15 +29924,20 @@ pub fn member_sources_for(id: &str, language: &str) -> &'static [MemberSource] {
     }
 }
 
-/// Class annotations the Java and Kotlin plugins record as
+/// Class annotations the Java, Kotlin and TypeScript plugins record as
 /// `FileFacts::attributed_containers` (with the class's bare name as the
 /// owner), by language: the class-level attributes of
 /// [`container_attributes_for`] and [`member_sources_for`] rows of those
-/// languages. Only these, so the class annotations of every other
+/// languages (TypeScript's: Angular's injectable decorators, read only in
+/// a file importing `@angular/core`). Only these, so the class annotations of every other
 /// framework stay out of detection's per-file markers.
 pub const CLASS_ANNOTATION_MARKERS: &[(&str, &[&str])] = &[
     ("java", &["XmlRegistry", "XmlType"]),
     ("kotlin", &["XmlRegistry", "XmlType"]),
+    (
+        "typescript",
+        &["Component", "Directive", "Injectable", "Pipe", "NgModule"],
+    ),
 ];
 
 /// Whether `annotation` (as written: `@a.b.XmlType(…)`) is one of
@@ -29658,6 +29995,11 @@ pub fn container_attributes_for(id: &str, language: &str) -> &'static [&'static 
         // `@XmlRegistry class ObjectFactory`: JAXB calls its factory
         // methods reflectively while unmarshalling.
         ("jaxb", "java" | "kotlin") => &["XmlRegistry"],
+        // Angular's injector constructs a decorated class; only its
+        // constructor (`container_constructors_only`) is the framework's.
+        ("angular", "typescript") => {
+            &["Component", "Directive", "Injectable", "Pipe", "NgModule"]
+        }
         _ => NONE,
     }
 }
@@ -29683,6 +30025,14 @@ pub const HARNESS_RECEIVERS: &[&str] = &["t", "tap", "QUnit", "hooks", "Deno", "
 pub const HARNESS_CHAINED_ONLY: &[&str] = &[
     "each", "for", "skipIf", "runIf", "if", "todoIf", "extend", "always", "failing",
 ];
+
+/// Rules whose [`container_attributes_for`] hand the framework only the
+/// container's constructor: Angular's dependency injection constructs an
+/// `@Injectable()`/`@Component()` class, and calls none of its other
+/// members.
+pub fn container_constructors_only(id: &str, language: &str) -> bool {
+    matches!((id, language), ("angular", "typescript"))
+}
 
 /// Whether a test harness injects its block verbs as globals, and how
 /// strongly a tree's evidence for it names the runner.
@@ -29789,6 +30139,7 @@ pub fn markup_kinds_for(id: &str, language: &str) -> &'static [&'static str] {
         ("xaml", "csharp") => &["xaml"],
         ("razor", "csharp") => &["razor"],
         ("godot-signal", "csharp") => &["tscn"],
+        ("angular-template", "typescript") => &["angular"],
         _ => NONE,
     }
 }
@@ -29928,9 +30279,41 @@ pub const FILE_ROUTERS: &[FileRouter] = &[
                 &[
                     (
                         "page",
-                        &["default", "generateMetadata", "generateStaticParams"],
+                        &[
+                            "default",
+                            "generateMetadata",
+                            "generateViewport",
+                            "generateStaticParams",
+                        ],
                     ),
+                    (
+                        "layout",
+                        &[
+                            "default",
+                            "generateMetadata",
+                            "generateViewport",
+                            "generateStaticParams",
+                        ],
+                    ),
+                    ("template", &["default"]),
+                    ("loading", &["default"]),
+                    ("error", &["default"]),
+                    ("global-error", &["default"]),
+                    ("not-found", &["default"]),
+                    ("forbidden", &["default"]),
+                    ("unauthorized", &["default"]),
+                    // A parallel route's fallback (`@modal/default.tsx`).
+                    ("default", &["default"]),
                     ("route", NEXT_ROUTE_METHODS),
+                    // Metadata files: `sitemap.ts`, `robots.ts`,
+                    // `opengraph-image.tsx`, … export what Next serves.
+                    ("sitemap", &["default", "generateSitemaps"]),
+                    ("robots", &["default"]),
+                    ("manifest", &["default"]),
+                    ("icon", &["default", "generateImageMetadata"]),
+                    ("apple-icon", &["default", "generateImageMetadata"]),
+                    ("opengraph-image", &["default", "generateImageMetadata"]),
+                    ("twitter-image", &["default", "generateImageMetadata"]),
                 ],
             ),
             (
@@ -29946,7 +30329,13 @@ pub const FILE_ROUTERS: &[FileRouter] = &[
                 )],
             ),
         ],
-        root_files: &[("middleware", &["middleware", "default"])],
+        root_files: &[
+            ("middleware", &["middleware", "default"]),
+            // Next 16 renames `middleware` to `proxy`.
+            ("proxy", &["proxy", "default"]),
+            ("instrumentation", &["register", "onRequestError"]),
+            ("instrumentation-client", &["onRouterTransitionStart"]),
+        ],
         config_files: &["next.config"],
         full_stem: false,
         flat_routes: false,
@@ -30505,6 +30894,17 @@ pub fn methods_only_through_registrars(id: &str, language: &str) -> bool {
     matches!((id, language), ("feathers", "javascript" | "typescript"))
 }
 
+/// Rules whose name-only `methods` match only in a file carrying the
+/// rule's own evidence: Vue's Options-API hooks (`mounted`, `created`,
+/// `updated`) are common words, and a Phoenix LiveView hook object writes
+/// `mounted() {}` too.
+pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
+    matches!(
+        (id, language),
+        ("vue-lifecycle", "javascript" | "typescript")
+    )
+}
+
 /// Rules whose registrars are package functions of the framework
 /// (`lambda.Start(h)`, `functions.HTTP("f", h)`): a call counts only
 /// written through an import of a `detect` prefix, never through a
@@ -30819,6 +31219,37 @@ pub fn detect_paths_need_import(id: &str, language: &str) -> bool {
 pub fn registrar_paths_for(id: &str, language: &str) -> &'static [&'static str] {
     match (id, language) {
         ("rails", "ruby") => &["config/routes.rb", "config/routes/"],
+        // Nuxt's `server/` directories, and a standalone Nitro app's own
+        // (`api/`, `routes/`, … beside `nitro.config`): the handlers
+        // there are auto-imported and call `defineEventHandler` bare.
+        ("nitro", "javascript" | "typescript") => &[
+            "server/api/",
+            "server/routes/",
+            "server/middleware/",
+            "server/plugins/",
+            "server/tasks/",
+            "api/",
+            "routes/",
+            "middleware/",
+            "plugins/",
+            "tasks/",
+        ],
+        _ => &[],
+    }
+}
+
+/// The directories whose files a rule's registrations are routed by
+/// (Nitro): an entry with no route string of its own takes the file's
+/// path below the directory, `GET` of `x.get.ts` as its method, `index`
+/// standing for the directory; `(dir, prefix)` maps `api` to `/api` and
+/// `routes` to `/`. A file under neither (middleware, plugins) keeps no
+/// route.
+pub fn registrar_file_route_dirs(
+    id: &str,
+    language: &str,
+) -> &'static [(&'static str, &'static str)] {
+    match (id, language) {
+        ("nitro", "javascript" | "typescript") => &[("api", "/api"), ("routes", "")],
         _ => &[],
     }
 }
@@ -31036,6 +31467,12 @@ pub fn registrar_qualifiers(id: &str, language: &str) -> Option<&'static [&'stat
     match (id, language) {
         ("c-callbacks", "c") => Some(&[""]),
         ("cpp-callbacks", "cpp") => Some(&["", "std"]),
+        // Imported functions called bare (`onMounted(…)`, `watch(…)`,
+        // `defineEventHandler(…)`): `fs.watch(p, cb)` and
+        // `editor.onMount(…)` are other objects' methods.
+        ("vue-lifecycle" | "svelte-lifecycle" | "nitro", "javascript" | "typescript") => {
+            Some(&[""])
+        }
         _ => None,
     }
 }

@@ -64,6 +64,7 @@ pub mod frameworks_apps_b;
 pub mod frameworks_dotnet_go;
 pub mod frameworks_false_entries;
 pub mod frameworks_false_entries_b;
+pub mod frameworks_js_ui;
 pub mod frameworks_jvm;
 pub mod frameworks_native;
 pub mod frameworks_perl_r_julia_ps;

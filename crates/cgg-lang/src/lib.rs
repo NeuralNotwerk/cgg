@@ -286,6 +286,47 @@ fn builtin_registrar_paths_for(
         .get(language)
 }
 
+/// Per language, the registrar verbs (lowercased) that every non-harness
+/// rule naming them takes only bare (`rules::registrar_qualifiers` of
+/// exactly `[""]`).
+fn builtin_bare_only_verbs_for(
+    language: &str,
+) -> Option<&'static std::collections::HashSet<String>> {
+    static BY_LANG: std::sync::OnceLock<
+        std::collections::HashMap<&'static str, std::collections::HashSet<String>>,
+    > = std::sync::OnceLock::new();
+    BY_LANG
+        .get_or_init(|| {
+            use std::collections::{HashMap, HashSet};
+            let mut bare: HashMap<&'static str, HashSet<String>> = HashMap::new();
+            let mut other: HashMap<&'static str, HashSet<String>> = HashMap::new();
+            for spec in cgg_core::frameworks::rules::SPECS {
+                if spec.registrars.is_empty() || is_harness(spec) {
+                    continue;
+                }
+                let only_bare = cgg_core::frameworks::rules::registrar_qualifiers(
+                    spec.id,
+                    spec.language,
+                )
+                .is_some_and(|q| q == [""]);
+                let into = if only_bare { &mut bare } else { &mut other };
+                for v in spec.registrars {
+                    let v = cgg_core::frameworks::split_registrar_slot(v).0;
+                    into.entry(spec.language)
+                        .or_default()
+                        .insert(v.to_ascii_lowercase());
+                }
+            }
+            for (lang, set) in bare.iter_mut() {
+                if let Some(o) = other.get(lang) {
+                    set.retain(|v| !o.contains(v));
+                }
+            }
+            bare
+        })
+        .get(language)
+}
+
 /// [`cgg_core::ViewRef::kind`] of a registrar wrapper: a module-level
 /// function (`name`) that hands one of its parameters to the registrar
 /// `detail` (`function addRoute(p, h) { app.get(p, h) }`). The pipeline
@@ -617,6 +658,82 @@ impl<'a> ExtractCtx<'a> {
                 || (!self.extra_verbs.is_empty() && self.extra_verbs.contains(&lower));
         }
         false
+    }
+
+    /// Whether `context`, a call written through a receiver (`fs.watch`),
+    /// names a JS/TS verb every rule naming it takes only bare
+    /// (`rules::registrar_qualifiers` of `[""]`: Vue's `watch(…)`,
+    /// Nitro's `defineEventHandler(…)`). Such a call registers nothing,
+    /// and minting its closure would move its calls off their caller. A
+    /// user verb admits it as before.
+    pub fn verb_is_bare_only(&self, context: &str) -> bool {
+        if !matches!(self.language, "javascript" | "typescript") {
+            return false;
+        }
+        let verb = context.rsplit(['.', ':']).next().unwrap_or(context);
+        if verb.len() == context.len() {
+            return false;
+        }
+        let lower = verb.to_ascii_lowercase();
+        if self.extra_verbs.contains(&lower) || self.extra_verbs.contains(verb) {
+            return false;
+        }
+        builtin_bare_only_verbs_for(self.language).is_some_and(|s| s.contains(&lower))
+    }
+
+    /// Whether a bare call of a [`Self::verb_is_bare_only`] verb (`watch(…)`,
+    /// `onMount(…)`, `defineEventHandler(…)`) may mint its closure in
+    /// this file: only where a rule naming the verb has its evidence —
+    /// an import under one of its `detect` prefixes, or a path its
+    /// `detect_paths` or registration directories name (a Svelte 5
+    /// `*.svelte.js` module, Nitro's auto-importing `server/api/`). A
+    /// gulpfile's `watch('src', () => …)` registers nothing. Every other
+    /// verb is admitted.
+    pub fn bare_only_verb_admitted(
+        &self,
+        verb: &str,
+        imports: &[cgg_core::ImportRecord],
+        path: &std::path::Path,
+    ) -> bool {
+        let lower = verb.to_ascii_lowercase();
+        if !matches!(self.language, "javascript" | "typescript")
+            || self.extra_verbs.contains(&lower)
+            || !builtin_bare_only_verbs_for(self.language)
+                .is_some_and(|s| s.contains(&lower))
+        {
+            return true;
+        }
+        let slashed = format!("/{}", path.to_string_lossy().replace('\\', "/"));
+        let path_names = |marker: &str| {
+            if let Some(ext) = marker.strip_prefix('*') {
+                slashed.ends_with(ext)
+            } else if marker.ends_with('/') {
+                slashed.contains(&format!("/{marker}"))
+            } else {
+                slashed.ends_with(&format!("/{marker}"))
+            }
+        };
+        cgg_core::frameworks::rules::SPECS.iter().any(|spec| {
+            spec.language == self.language
+                && spec.registrars.iter().any(|v| {
+                    cgg_core::frameworks::split_registrar_slot(v)
+                        .0
+                        .eq_ignore_ascii_case(verb)
+                })
+                && (imports.iter().any(|i| {
+                    spec.detect.iter().any(|d| {
+                        let d = d.trim_end_matches('/');
+                        i.path == d
+                            || i.path.strip_prefix(d).is_some_and(|r| r.starts_with('/'))
+                    })
+                }) || spec.detect_paths.iter().any(|m| path_names(m))
+                    || cgg_core::frameworks::rules::registrar_paths_for(
+                        spec.id,
+                        spec.language,
+                    )
+                    .iter()
+                    .any(|m| path_names(m)))
+        })
     }
 
     /// Whether `verb` gates only as a test-harness verb here: this is a

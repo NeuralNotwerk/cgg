@@ -230,6 +230,7 @@ pub fn detect_with_templates(
                     &import_heads,
                     &mut entries,
                 );
+                route_registrations_by_file(graph, rule, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-self-modules");
@@ -257,7 +258,7 @@ pub fn detect_with_templates(
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-containers");
-                match_container_attributes(graph, facts, rule, &mut entries);
+                match_container_attributes(graph, facts, rule, &evidence, &mut entries);
             }
             {
                 let _s = cgg_core::profile::span("frameworks::match-markup");
@@ -2261,6 +2262,7 @@ fn match_container_attributes(
     graph: &Graph,
     facts: &[FileFacts],
     rule: &FrameworkRule,
+    evidence: &Detection,
     out: &mut Vec<FrameworkEntry>,
 ) {
     let wanted: Vec<String> = rules::container_attributes_for(&rule.id, &rule.language)
@@ -2270,9 +2272,16 @@ fn match_container_attributes(
     if wanted.is_empty() {
         return;
     }
+    // A constructor-only rule's decorator (`@Injectable()`, a name NestJS
+    // shares) is its framework's only in a file carrying its evidence.
+    let constructors_only = rules::container_constructors_only(&rule.id, &rule.language);
     // (file, container span, the attribute that matched), in input order.
     let mut spans: HashMap<FileId, Vec<(u32, u32, String)>> = HashMap::new();
-    for f in facts.iter().filter(|f| f.language == rule.language) {
+    for f in facts.iter().filter(|f| {
+        f.language == rule.language
+            && (!constructors_only
+                || evidence.file_carries(&rule.id, &rule.language, f.file))
+    }) {
         for c in &f.attributed_containers {
             let hit = c.attributes.iter().find(|a| {
                 matches_ci_or_pattern(&wanted, attribute_key(a))
@@ -2303,6 +2312,9 @@ fn match_container_attributes(
         else {
             continue;
         };
+        if constructors_only && node.kind != CallableKind::Constructor {
+            continue;
+        }
         if node
             .attributes
             .iter()
@@ -2317,7 +2329,11 @@ fn match_container_attributes(
             route: String::new(),
             target: *id,
             target_name: node.qualified_name.clone(),
-            evidence: format!("member of {attr} block"),
+            evidence: if constructors_only {
+                format!("constructed by the {attr} injector")
+            } else {
+                format!("member of {attr} block")
+            },
             file: node.file,
             site_line: node.start_line,
             node: rule.node,
@@ -2518,7 +2534,9 @@ fn match_file_routes(
                     framework: rule.id.clone(),
                     kind: rule.kind,
                     shape: EntryShape::ModulePath,
-                    route: if route == "/" && *export != "default" && stem != "middleware"
+                    route: if route == "/"
+                        && *export != "default"
+                        && !matches!(stem, "middleware" | "proxy")
                     {
                         format!("{export} /")
                     } else if NEXT_LIKE_METHOD.contains(export) {
@@ -2536,6 +2554,72 @@ fn match_file_routes(
             }
         }
     }
+}
+
+/// Routes a rule's route-less registrations by the file they sit in
+/// ([`rules::registrar_file_route_dirs`]): Nitro's
+/// `server/api/users/[id].get.ts` exporting `defineEventHandler(…)`
+/// serves `GET /api/users/[id]`. The first routing directory in the path
+/// counts (`api/routes/x.ts` is `/api/routes/x`); a file under none keeps
+/// no route.
+fn route_registrations_by_file(
+    graph: &Graph,
+    rule: &FrameworkRule,
+    entries: &mut [FrameworkEntry],
+) {
+    let dirs = rules::registrar_file_route_dirs(&rule.id, &rule.language);
+    if dirs.is_empty() {
+        return;
+    }
+    for e in entries.iter_mut() {
+        if e.framework != rule.id
+            || !e.route.is_empty()
+            || !matches!(e.shape, EntryShape::Registrar | EntryShape::Closure)
+        {
+            continue;
+        }
+        let Some(f) = graph.files.get(&e.file) else {
+            continue;
+        };
+        let path = normalize_path(&f.path_below_root());
+        if let Some(route) = file_registration_route(&path, dirs) {
+            e.route = route;
+        }
+    }
+}
+
+/// The route [`route_registrations_by_file`] reads from `path`.
+fn file_registration_route(path: &str, dirs: &[(&str, &str)]) -> Option<String> {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let (file, parents) = segs.split_last()?;
+    let (at, prefix) = parents
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| dirs.iter().find(|(d, _)| d == s).map(|(_, p)| (i, *p)))?;
+    let mut parts: Vec<&str> = file.split('.').collect();
+    parts.pop(); // the extension
+    let method = parts
+        .last()
+        .map(|m| m.to_ascii_uppercase())
+        .filter(|m| NEXT_LIKE_METHOD.contains(&m.as_str()));
+    if method.is_some() {
+        parts.pop();
+    }
+    let stem = parts.join(".");
+    let mut route: Vec<&str> = parents[at + 1..].to_vec();
+    if !stem.is_empty() && stem != "index" {
+        route.push(&stem);
+    }
+    let route = format!("{prefix}/{}", route.join("/"));
+    let route = if route.len() > 1 {
+        route.trim_end_matches('/').to_string()
+    } else {
+        route
+    };
+    Some(match method {
+        Some(m) => format!("{m} {route}"),
+        None => route,
+    })
 }
 
 /// A flat-route module path's URL path (Remix): each dotted part a
@@ -4196,6 +4280,13 @@ fn match_methods(
         let harness_file =
             in_test_file || evidence.file_carries(&rule.id, &rule.language, node.file);
         if rule.kind == TrustKind::Test && !harness_file {
+            continue;
+        }
+        // A common hook name (`mounted`) is the framework's only in a file
+        // carrying its evidence.
+        if rules::methods_need_file_evidence(&rule.id, &rule.language)
+            && !evidence.file_carries(&rule.id, &rule.language, node.file)
+        {
             continue;
         }
         // A callback name an OTP behaviour defines is the behaviour's only
