@@ -615,13 +615,13 @@ APPS=(
     "app-coolify-livewire|https://github.com/coollabsio/coolify.git|laravel,laravel-lifecycle,livewire,node-test,pest,phpunit,playwright"
     "app-pelican-filament|https://github.com/pelican/panel.git|filament,laravel,laravel-lifecycle,livewire,pest,phpunit"
     "app-cospend-nextcloud|https://github.com/julien-nc/cospend-nc.git|nextcloud,nextcloud-lifecycle,phpunit"
-    "app-partdb-apiplatform|https://github.com/Part-DB/Part-DB-server.git|api-platform,doctrine-lifecycle,phpunit,symfony,symfony-console"
+    "app-partdb-apiplatform|https://github.com/Part-DB/Part-DB-server.git|api-platform,doctrine-lifecycle,phpunit,symfony,symfony-console,symfony-serializer"
     # 0.14.0 phase C: Ruby and PHP AI tool frameworks (2026-11-25).
     "app-rubyevents-rubyllm|https://github.com/rubyevents/rubyevents.git|activejob,ar-migration,minitest,rails,rails-callbacks,ruby-llm,thor,view-component,~actioncable,~active-model-validators,~puma"
     "app-canine-mcpruby|https://github.com/CanineHQ/canine.git|actioncable,activejob,ar-migration,mcp-ruby,pundit,py-argparse,py-threading,py-unittest,rails,rails-callbacks,view-component,~active-model-validators,~puma,~py-context-manager,~py-signal,~rspec,devise-omniauth"
     "app-relaticle-laravelmcp|https://github.com/relaticle/relaticle.git|filament,laravel,laravel-ai,laravel-ai-agent,laravel-lifecycle,laravel-mcp,livewire,pest,phpunit,~bash-dispatch,~js-test-globals,~laravel-events,~py-argparse,~symfony"
     "app-agentfleet-prism|https://github.com/escapeboy/agent-fleet-o.git|express,laravel,laravel-ai,laravel-ai-agent,laravel-lifecycle,laravel-mcp,livewire,phpunit,prism-php,py-signal,~go-runtime,~js-test-globals,~laravel-events,~py-argparse,~py-threading,~symfony"
-    "app-solidinvoice-mcpphp|https://github.com/SolidInvoice/SolidInvoice.git|api-platform,doctrine-lifecycle,go-testing,laravel,makepkg,mcp-php,phpunit,symfony,symfony-messenger,~cobra,~go-encoding,~go-runtime,~react,~react-hooks,~symfony-ai,symfony-console"
+    "app-solidinvoice-mcpphp|https://github.com/SolidInvoice/SolidInvoice.git|api-platform,doctrine-lifecycle,go-testing,~laravel,makepkg,mcp-php,phpunit,symfony,symfony-messenger,symfony-serializer,~cobra,~go-encoding,~go-runtime,~react,~react-hooks,~symfony-ai,symfony-console"
     # 0.14.0 framework rows: Elixir, Haskell, OCaml and Solidity (2026-11-25).
     "app-sequin-oban|https://github.com/sequinstream/sequin.git|broadway,ecto-migration,ecto-type,express,genstage,go-testing,js-test-globals,mix-task,oban,otp,otp-application,phoenix,phoenix-liveview,plug,~go-encoding,~go-runtime,~go-signal,~gorilla-mux,net-http,~phoenix-channel,~svelte"
     "app-hexpm-ecto|https://github.com/hexpm/hexpm.git|broadway,ecto-migration,ecto-type,mix-task,oban,otp,otp-application,phoenix,phoenix-liveview,plug"

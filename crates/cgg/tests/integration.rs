@@ -57,6 +57,7 @@ pub mod facade_fields;
 pub mod field_receivers;
 pub mod file_routes;
 pub mod formats;
+pub mod framework_gating;
 pub mod frameworks;
 pub mod frameworks_apps_b;
 pub mod frameworks_dotnet_go;
