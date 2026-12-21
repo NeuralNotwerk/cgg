@@ -1380,13 +1380,12 @@ fn member_field_prefix(language: &str) -> Option<&'static str> {
 /// Whether a bare name in a method reaches a field of its class where no
 /// local or parameter of the name is in scope (`realm.doImport()` for
 /// `this.realm.doImport()`). Not PHP, whose fields are only ever reached
-/// through `$this->`, and not Java, whose plugin records no locals table
-/// to tell an untyped `var` or lambda parameter of the name from the
-/// field (its fields keep the file-wide reading of its locals).
+/// through `$this->`. Kotlin reads its properties by class span
+/// ([`kotlin_property_at`]) in Strategy 3.
 fn bare_name_reaches_field(language: &str) -> bool {
     matches!(
         language,
-        "dart" | "groovy" | "scala" | "swift" | "cpp" | "csharp"
+        "dart" | "groovy" | "scala" | "swift" | "cpp" | "csharp" | "java"
     )
 }
 
@@ -2127,6 +2126,7 @@ pub fn propagate_types_with_fields(
         // declares binds the name at the site. Untyped parameters and
         // locals are in the plugin's locals table; typed parameters were
         // read by Strategy 1 above.
+        let mut hidden_field_ty: Option<&str> = None;
         if bare_fields && let Some(enc) = enclosing {
             let ty = if cpp {
                 crate::names::owner_from_qn(&enc.qualified_name)
@@ -2147,46 +2147,32 @@ pub fn propagate_types_with_fields(
                         return_types.field_type_known(&facts.language, ty, &rref.name)
                     })
             };
-            let hidden = || {
-                file_locals
-                    .get_or_init(|| crate::scope::FileLocals::build(facts))
-                    .binding_decl_at(rh, rref.site_byte)
-                    .is_some_and(|b| {
-                        b.start >= enc.start_byte || b.decl >= enc.start_byte
-                    })
-                    || facts.local_types.iter().any(|lt| {
-                        lt.var_name == rh
-                            && enc.start_byte <= lt.scope_byte
-                            && lt.scope_byte < enc.end_byte
-                    })
+            let typed_local = || {
+                facts.local_types.iter().any(|lt| {
+                    lt.var_name == rh
+                        && enc.start_byte <= lt.scope_byte
+                        && lt.scope_byte < enc.end_byte
+                })
             };
-            if let Some(ty) = ty
-                && !hidden()
-            {
-                rewrites.push((i, ty.to_string()));
-                continue;
+            // Java's locals table records every local declaration, so only
+            // one in scope at the site hides the field (`{ T x; } x.m()`
+            // reaches it); elsewhere any typed local of the calling method.
+            let bound = file_locals
+                .get_or_init(|| crate::scope::FileLocals::build(facts))
+                .binding_decl_at(rh, rref.site_byte)
+                .is_some_and(|b| b.start >= enc.start_byte || b.decl >= enc.start_byte);
+            if let Some(ty) = ty {
+                if !bound && (facts.language == "java" || !typed_local()) {
+                    rewrites.push((i, ty.to_string()));
+                    continue;
+                }
+                // An untyped parameter or local (a lambda's `store =>`, a
+                // `foreach (var store in …)`) hides the field: a reading
+                // of the name that is the field's own type is a guess.
+                if bound && !typed_local() {
+                    hidden_field_ty = Some(ty);
+                }
             }
-        }
-        // Java: a bare name no local, parameter or field of the file
-        // declares, which a field the calling class inherits from an
-        // in-tree base names (`datasetService.find()` for the base's
-        // `protected DatasetService datasetService`,
-        // [`inherit_member_fields`]). Java records no locals table, so an
-        // untyped local or lambda parameter of the name cannot be ruled
-        // out: the reading is a guess.
-        if facts.language == "java"
-            && let Some(enc) = enclosing
-            && rh.chars().all(|c| c.is_alphanumeric() || c == '_')
-            && !local_type_map.contains_key(rh)
-            && !type_map.contains_key(&(enc.start_byte, rh))
-            && !facts.local_types.iter().any(|lt| lt.var_name == rh)
-            && let Some(&ty) =
-                self_field_map.get(&(enc.start_byte, format!("this.{rh}").as_str()))
-            && return_types.field_type_known(&facts.language, ty, &rref.name)
-        {
-            weak.insert(i);
-            rewrites.push((i, ty.to_string()));
-            continue;
         }
 
         // Strategy 3: explicit local variable type declarations. C++ looks
@@ -2312,7 +2298,10 @@ pub fn propagate_types_with_fields(
                 })
                 .or_else(|| {
                     // A Kotlin property of the class around the site (or
-                    // the file's own) is declared, not guessed.
+                    // the file's own) is declared, not guessed — but not
+                    // where a parameter or local of the calling function
+                    // (a lambda's `repo ->`, a `for (repo in …)`) binds
+                    // the name.
                     kotlin
                         .then(|| {
                             kotlin_property_at(
@@ -2323,6 +2312,16 @@ pub fn propagate_types_with_fields(
                             )
                         })
                         .flatten()
+                        .filter(|_| {
+                            !file_locals
+                                .get_or_init(|| crate::scope::FileLocals::build(facts))
+                                .binding_decl_at(rh, rref.site_byte)
+                                .is_some_and(|b| {
+                                    enclosing.is_none_or(|e| {
+                                        b.start >= e.start_byte || b.decl >= e.start_byte
+                                    })
+                                })
+                        })
                         .inspect(|_| scoped_reading = true)
                 })
                 .or_else(|| local_type_map.get(rh).copied())
@@ -2366,6 +2365,9 @@ pub fn propagate_types_with_fields(
         } else {
             local_type_map.get(rh).copied()
         };
+        if local_ty.is_some() && local_ty == hidden_field_ty {
+            weak.insert(i);
+        }
         if let Some(ty) = local_ty {
             // A QL `Expr e` declaration is an explicit annotation in the
             // callable's own scope; the generic name heuristics are only

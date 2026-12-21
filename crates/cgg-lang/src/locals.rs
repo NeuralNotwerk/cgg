@@ -498,6 +498,54 @@ const CSHARP_SPEC: Spec = Spec {
     patterns: &["parenthesized_variable_designation", "tuple_pattern"],
 };
 
+/// Java: parameters of methods, constructors and lambdas (`x -> …`,
+/// `(a, b) -> …`, typed or not, varargs too); locals (`T x`, `var x`, a
+/// `for` initializer); the enhanced-`for` variable (after the value it
+/// iterates); `catch` and try-with-resources variables; pattern variables
+/// (`o instanceof Foo f`, `case Foo f`, record components), in scope to
+/// the end of the enclosing block. Fields are members, not locals: a
+/// `variable_declarator` binds only under a `local_variable_declaration`,
+/// so an anonymous class's field binds nothing in the method around it.
+const JAVA_SPEC: Spec = Spec {
+    idents: &["identifier"],
+    binders: &[
+        b("formal_parameter", &["name"], Scope::Param),
+        bp(
+            "variable_declarator",
+            &["name"],
+            "local_variable_declaration",
+        ),
+        bp("variable_declarator", &["name"], "spread_parameter"),
+        b("lambda_expression", &["parameters"], Scope::Own),
+        after_value(
+            b("enhanced_for_statement", &["name"], Scope::Own),
+            "value",
+            &[],
+        ),
+        b("catch_formal_parameter", &["name"], Scope::Decl),
+        b("resource", &["name"], Scope::Decl),
+        b("instanceof_expression", &["name"], Scope::Decl),
+        b1("type_pattern", Scope::Decl),
+        b1("record_pattern_component", Scope::Decl),
+    ],
+    functions: &[
+        "method_declaration",
+        "constructor_declaration",
+        "compact_constructor_declaration",
+        "lambda_expression",
+    ],
+    blocks: &[
+        "block",
+        "for_statement",
+        "enhanced_for_statement",
+        "catch_clause",
+        "try_with_resources_statement",
+        "switch_block_statement_group",
+        "switch_rule",
+    ],
+    patterns: &["inferred_parameters"],
+};
+
 const ZIG_SPEC: Spec = Spec {
     idents: &["identifier"],
     binders: &[
@@ -524,6 +572,7 @@ fn spec(lang: &str) -> Option<&'static Spec> {
         "zig" => &ZIG_SPEC,
         "go" => &GO_SPEC,
         "csharp" => &CSHARP_SPEC,
+        "java" => &JAVA_SPEC,
         _ => return None,
     })
 }
@@ -4676,6 +4725,50 @@ mod tests {
         assert!(!at("it", "it()", 2));
         assert!(at("e", "e()", 0));
         assert!(!at("e", "e()", 1));
+    }
+
+    fn java_locals(src: &str) -> Vec<LocalBinding> {
+        let mut p = tree_sitter::Parser::new();
+        p.set_language(&tree_sitter_java::LANGUAGE.into()).unwrap();
+        let tree = p.parse(src, None).unwrap();
+        collect("java", &tree, src.as_bytes())
+    }
+
+    /// Java's binding forms and their scopes: parameters, locals,
+    /// lambda, `for`, `catch`, resource and pattern variables; a field
+    /// (an anonymous class's too) is a member, never a local.
+    #[test]
+    fn java_binding_forms_and_scopes() {
+        let src = "class C { Repo repo; void m(Other a, String... rest) {
+            var now = now(); now();
+            { Other blk = null; blk.x(); } blk.y();
+            xs.forEach(it -> it.go()); xs.forEach((Other t, Other u) -> t.go()); ys.forEach((v, w) -> w.go());
+            for (Other e : e.all()) { e.go(); } e.after();
+            try (Res r = open()) { r.go(); } catch (Ex ex) { ex.go(); }
+            if (o instanceof Foo f) { f.go(); }
+            new Runnable() { Repo inner; public void run() { inner.go(); } };
+            int k = 0; inner.after(); repo.go();
+          } }";
+        let got = java_locals(src);
+        let at = |name: &str, needle: &str, nth: usize| {
+            let site = src.match_indices(needle).nth(nth).expect(needle).0 as u32;
+            got.iter()
+                .any(|b| b.name == name && b.start_byte <= site && site < b.end_byte)
+        };
+        assert!(at("a", "now()", 0) && at("rest", "now()", 0), "{got:?}");
+        assert!(!at("now", "now()", 0), "initializer");
+        assert!(at("now", "now()", 1));
+        assert!(at("blk", "blk.x", 0));
+        assert!(!at("blk", "blk.y", 0), "after its block");
+        assert!(at("it", "it.go", 0), "{got:?}");
+        assert!(at("t", " t.go", 0) && at("u", " t.go", 0));
+        assert!(at("v", "w.go", 0) && at("w", "w.go", 0));
+        assert!(!at("e", "e.all", 0), "the iterated value");
+        assert!(at("e", "e.go", 0));
+        assert!(!at("e", "e.after", 0));
+        assert!(at("r", "r.go", 0) && at("ex", "ex.go", 0) && at("f", "f.go", 0));
+        assert!(!at("inner", "inner.go", 0) && !at("inner", "inner.after", 0));
+        assert!(!at("repo", "repo.go", 0), "a field");
     }
 
     fn c_locals(src: &str) -> Vec<LocalBinding> {
