@@ -152,6 +152,18 @@ lto           = "thin"
 codegen-units = 1
 strip         = "symbols"
 
+# Fast optimized builds for iteration and focused A/Bs (`cargo build
+# --profile iter`, binary in `target/iter/`): release settings without
+# whole-program LTO and with parallel, incremental codegen. Output is
+# identical to `release`; only speed differs, so time iter against iter.
+# `--version` stamps the profile (`~iter`) so caches keep them apart.
+# Releases always use `--release`, built fresh by scripts/release.sh.
+[profile.iter]
+inherits      = "release"
+lto           = false
+codegen-units = 16
+incremental   = true
+
 [profile.dev]
 opt-level = 0
 
