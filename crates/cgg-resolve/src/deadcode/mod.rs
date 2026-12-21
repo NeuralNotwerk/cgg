@@ -98,6 +98,11 @@ pub struct DeadCodeOptions {
     /// under one that rooted nothing is
     /// [`Evidence::UnrecognisedFrameworkAnnotation`].
     pub framework_markers: Vec<(String, String, String)>,
+    /// Calls outside every callable that a resolver bound (`intra_file`
+    /// or `cross_file`; no edge carries them): their targets are
+    /// top-level roots, and the by-name top-level rule leaves their sites
+    /// alone.
+    pub top_level_calls: Vec<crate::factories::TopLevelBinding>,
 }
 
 /// Edges that count as "something uses this".
@@ -774,7 +779,13 @@ pub fn analyze(
     let n = adjacency.n as usize;
     let measured = caps::measure(graph, &opts.language_signals);
     let unresolved = UnresolvedIndex::build(graph, file_audits);
-    let root_set = roots::discover(graph, facts, &opts.user_roots, &opts.framework_roots);
+    let root_set = roots::discover_with(
+        graph,
+        facts,
+        &opts.user_roots,
+        &opts.framework_roots,
+        &opts.top_level_calls,
+    );
     let framework_annotations =
         annotations::FrameworkAnnotations::build(facts, &opts.framework_markers);
 
@@ -1448,7 +1459,13 @@ pub fn why_live(
     targets: &[CallableId],
 ) -> Vec<LivenessProof> {
     let adjacency = liveness_adjacency(graph, facts);
-    let root_set = roots::discover(graph, facts, &opts.user_roots, &opts.framework_roots);
+    let root_set = roots::discover_with(
+        graph,
+        facts,
+        &opts.user_roots,
+        &opts.framework_roots,
+        &opts.top_level_calls,
+    );
 
     let mut all_roots = root_set.production.clone();
     all_roots.extend_from_slice(&root_set.test);

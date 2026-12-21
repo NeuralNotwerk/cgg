@@ -67,6 +67,14 @@ pub(crate) enum Scoped {
     /// files) and nothing the caller can see singles one out: nothing
     /// binds, and the site keeps its ordinary unresolved record.
     Ambiguous,
+    /// The call is a member of the type of a module-level instance the
+    /// call is written through (`import { store } from "./db"`, `db`
+    /// building `new Store()`). `certain` as for [`Self::Bound`]; when not,
+    /// the type was read off a binding that may be written again.
+    Instance {
+        cids: Vec<CallableId>,
+        certain: bool,
+    },
     /// The call is on a value whose type comes from a dependency (a Go
     /// package function declared to return `ext.T`): the external bucket,
     /// with the import path.
@@ -215,6 +223,18 @@ pub(crate) struct ModuleIndex<'a> {
     /// dependency. A call through the name from another file is that
     /// dependency's (see [`FileModules::resolve`]).
     module_type_deps: HashMap<(FileId, String), String>,
+    /// A file's own module- or package-level binding whose type is the
+    /// tree's (`export const store = new Store()`, Python `store =
+    /// Store()`, Go `var Default = NewStore()`): `(file, name)` → the type
+    /// as the plugin wrote it, and whether the binding may be written
+    /// again (a `let`, a Python module global). `None` when the file's
+    /// records of the name disagree. A call through the name from another
+    /// file is a member of that type (see [`FileModules::resolve`]).
+    module_instances: HashMap<(FileId, String), Option<(String, bool)>>,
+    /// `(owner type's last segment, member name)` of every indexed
+    /// member: a member the instance lookup could not place is not then
+    /// looked for in the bases of a type that may declare it itself.
+    owner_members: HashSet<(&'a str, &'a str)>,
 }
 
 fn indexed(lang: &str) -> bool {
@@ -245,6 +265,10 @@ impl<'a> ModuleIndex<'a> {
                 .push(c.id);
             ix.qn_of.insert(c.id, qn);
             ix.file_of.insert(c.id, c.file);
+            if let Some((owner, _)) = qn.rsplit_once(['.', ':']) {
+                let owner = owner.rsplit(['.', ':']).next().unwrap_or(owner);
+                ix.owner_members.insert((owner, c.simple_name.as_str()));
+            }
             if c.language == "go" {
                 ix.go_sig.insert(c.id, c.signature_hint.as_str());
             }
@@ -500,6 +524,29 @@ impl<'a> ModuleIndex<'a> {
                     ix.module_type_deps.insert((f.file, name.to_string()), dep);
                 }
             }
+            for m in &f.module_types {
+                if m.decl_byte == u32::MAX
+                    || ix
+                        .module_type_deps
+                        .contains_key(&(f.file, m.var_name.clone()))
+                    || heads
+                        .binding(leading_ident(&m.type_name))
+                        .is_some_and(|(_, external, _)| external)
+                {
+                    continue;
+                }
+                let read = Some((m.type_name.clone(), m.mutable));
+                ix.module_instances
+                    .entry((f.file, m.var_name.clone()))
+                    .and_modify(|e| {
+                        if e.as_ref().is_some_and(|(t, _)| *t != m.type_name) {
+                            *e = None;
+                        } else if let Some((_, mutable)) = e {
+                            *mutable |= m.mutable;
+                        }
+                    })
+                    .or_insert(read);
+            }
         }
         ix
     }
@@ -522,6 +569,70 @@ impl<'a> ModuleIndex<'a> {
             found = Some(dep);
         }
         any.then(|| found.cloned()).flatten()
+    }
+
+    /// The type the tree's module-level binding `name` of `file` holds
+    /// (see [`Self::module_instances`]), and whether it may be written
+    /// again.
+    fn module_instance(&self, file: FileId, name: &str) -> Option<(&str, bool)> {
+        self.module_instances
+            .get(&(file, name.to_string()))?
+            .as_ref()
+            .map(|(t, m)| (t.as_str(), *m))
+    }
+
+    /// A call on the tree's instance `name` that `files` (the copies of
+    /// one module) bind at module level: the member `lookup` finds on the
+    /// instance's type in each file, else one its bases declare. One set
+    /// of callables over every copy binds; certain when the binding is
+    /// never written again and one file holds it.
+    fn instance_member(
+        &self,
+        files: &[FileId],
+        name: &str,
+        class_of: &dyn Fn(FileId, &str) -> Option<String>,
+        lookup: &dyn Fn(FileId, &str) -> Vec<CallableId>,
+        bases: &dyn Fn(&str, &str) -> Option<Vec<CallableId>>,
+        method: &str,
+    ) -> Option<Scoped> {
+        let mut found: Vec<Vec<CallableId>> = Vec::new();
+        let mut certain = files.len() == 1;
+        for &t in files {
+            let Some((written, mutable)) = self.module_instance(t, name) else {
+                continue;
+            };
+            let Some(class) = class_of(t, written) else {
+                continue;
+            };
+            let mut ids = lookup(t, &class);
+            if ids.is_empty() {
+                // Only a type that declares no member of the name reads
+                // its bases: one the lookup could not place (a class a
+                // CommonJS `require` binds) may declare it itself.
+                let last = class.rsplit('.').next().unwrap_or(&class);
+                if self.owner_members.contains(&(last, method)) {
+                    return None;
+                }
+                ids = bases(last, method).unwrap_or_default();
+                certain = false;
+            }
+            if ids.is_empty() {
+                continue;
+            }
+            certain &= !mutable;
+            ids.sort();
+            ids.dedup();
+            if !found.contains(&ids) {
+                found.push(ids);
+            }
+        }
+        match found.len() {
+            1 => Some(Scoped::Instance {
+                cids: found.pop().unwrap_or_default(),
+                certain,
+            }),
+            _ => None,
+        }
     }
 
     /// Go: the dependency a package-level `var name` of the calling
@@ -2158,6 +2269,35 @@ impl FileModules {
         {
             return Some(Scoped::External(dep));
         }
+        // `import { store } from "./db"` (or `db.store` through a
+        // namespace import), where the module's own `store` is an instance
+        // of a class of the tree (`export const store = new Store()`): a
+        // member of that class, never a same-named method of another.
+        let instance = match (&b.kind, rest.as_slice()) {
+            (JsKind::Named(orig), []) => Some(orig.as_str()),
+            (JsKind::Namespace, [name]) => Some(name.as_str()),
+            _ => None,
+        };
+        if !constructed
+            && let Some(name) = instance
+            && let Some(bound) = ix.instance_member(
+                &b.targets.files.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+                name,
+                &|t, written| {
+                    let facts = ix.facts.get(&t)?;
+                    crate::type_hints::js_module_class_type(facts, written)
+                        .map(str::to_string)
+                },
+                &|t, class| {
+                    let mut seen = HashSet::new();
+                    ix.js_lookup(t, &[class.to_string()], &r.name, 0, &mut seen)
+                },
+                bases,
+                &r.name,
+            )
+        {
+            return Some(bound);
+        }
         if b.targets.files.is_empty() {
             // A package the tree lacks: external. A relative module cgg did
             // not analyze (`types.d.ts`, `data.json`) is decisive only for
@@ -2360,6 +2500,26 @@ impl FileModules {
         {
             return Some(Scoped::External(dep));
         }
+        // `from db import store; store.get()` / `db.store.get()`, where the
+        // module's own `store` is an instance of a class of the tree
+        // (`store = Store()`): that class's member.
+        if let [name] = rest
+            && let Some(bound) = ix.instance_member(
+                &files,
+                name,
+                &|_, written| Some(written.to_string()),
+                &|t, class| {
+                    let mut seen = HashSet::new();
+                    let path: Vec<String> =
+                        class.split('.').map(str::to_string).collect();
+                    ix.py_lookup(t, &path, &r.name, 0, &mut seen)
+                },
+                bases,
+                &r.name,
+            )
+        {
+            return Some(bound);
+        }
         // `mod.f()` with the module itself as the receiver is decisive; a
         // path through a module-level value (`mod.instance.m()`) is not.
         (module_head && rest.is_empty()).then(|| Scoped::Refused(bound.clone()))
@@ -2460,6 +2620,9 @@ impl FileModules {
                 let ids = ix.go_lookup(&files, &format!("{}.{}", t.ident, r.name));
                 found(ids, true)
                     .or_else(|| bases(t.ident, &r.name).and_then(|b| found(b, false)))
+                    .or_else(|| {
+                        Self::go_package_var_member(ix, &files, t.ident, r, bases)
+                    })
             }
             // `jobs.NewRunner()`: the method of the type the function
             // declares it returns.
@@ -2471,6 +2634,62 @@ impl FileModules {
             }
             _ => None,
         }
+    }
+
+    /// `db.Default.Get()`: the method `r` names on the type of the
+    /// package-level `var` `name` one file of the package `files`
+    /// declares (`var Default = NewStore()`, `var Other = &Store{}`,
+    /// `var C = cache.New()`). A Go variable's type never changes.
+    fn go_package_var_member(
+        ix: &ModuleIndex<'_>,
+        files: &[FileId],
+        name: &str,
+        r: &RefRecord,
+        bases: &dyn Fn(&str, &str) -> Option<Vec<CallableId>>,
+    ) -> Option<Scoped> {
+        let found = |ids: Vec<CallableId>, certain: bool| {
+            (!ids.is_empty()).then_some(Scoped::Instance { cids: ids, certain })
+        };
+        let mut declared = files
+            .iter()
+            .filter_map(|f| ix.module_instance(*f, name).map(|(t, _)| (*f, t)));
+        let (decl_file, written) = declared.next()?;
+        if declared.next().is_some() {
+            return None;
+        }
+        let (pkg_files, tail) = match written.split_once('.') {
+            None => (files.to_vec(), written),
+            Some((q, tail)) => {
+                let (_, qpath, external) = ix
+                    .go_imports
+                    .get(&decl_file)?
+                    .iter()
+                    .find(|(n, _, _)| n == q)?;
+                if *external {
+                    return Some(Scoped::External(qpath.clone()));
+                }
+                (ix.go_files(qpath), tail)
+            }
+        };
+        if let Some(f) = tail.strip_suffix("()") {
+            let callee = ix.go_lookup(&pkg_files, f);
+            return Self::go_call_result(ix, &callee, r, bases, &|t| {
+                ix.go_lookup(&pkg_files, t)
+            })
+            .map(|s| match s {
+                Scoped::Bound { cids, certain } => Scoped::Instance { cids, certain },
+                other => other,
+            });
+        }
+        found(
+            ix.go_lookup(&pkg_files, &format!("{tail}.{}", r.name)),
+            true,
+        )
+        .or_else(|| {
+            (!ix.owner_members.contains(&(tail, r.name.as_str())))
+                .then(|| bases(tail, &r.name).and_then(|b| found(b, false)))
+                .flatten()
+        })
     }
 
     /// The method `r` names on the type `callee` declares it returns:

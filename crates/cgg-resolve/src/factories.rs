@@ -20,20 +20,35 @@ use std::collections::{HashMap, HashSet};
 use cgg_core::graph::{Confidence, Graph, Via};
 use cgg_core::{CallableId, FileFacts, FileId};
 
-/// A call outside every callable (no edge has a source to hang on),
-/// written as a handler factory, and what its resolver bound it to.
-/// Recorded by `intra_file` and `cross_file` for exactly the sites
-/// [`FileFacts::factory_call_sites`] names; read only here.
+/// A call outside every callable (no edge has a source to hang on) and
+/// what its resolver bound it to. Recorded by `intra_file` and
+/// `cross_file` for every such call they bind, and for a handler factory
+/// (the sites [`FileFacts::factory_call_sites`] names) also when an
+/// intra-file set could not be narrowed. Read here, for handler
+/// factories, and by the dead-code pass, whose top-level roots are the
+/// callables a bound call names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopLevelBinding {
     pub file: FileId,
     pub site_byte: u32,
+    pub site_line: u32,
     pub name: String,
     /// Every candidate the resolver kept, in its order. An intra-file
     /// set it could not narrow is recorded too (at `medium`), so a
     /// cross-file reading never overrides the file's own declarations.
     pub targets: Vec<CallableId>,
     pub confidence: Confidence,
+    /// The resolver narrowed the call to these targets. False only for a
+    /// handler factory's intra-file set it could not narrow, which the
+    /// dead-code pass does not read as a call of each.
+    pub bound: bool,
+    /// The site names exactly its targets, so the dead-code pass credits
+    /// nothing else by the name: a bare value at module level naming a
+    /// free function of its file (`on_handoff=on_handoff`). A call keeps
+    /// the by-name credit too, which stands in for calls of the name the
+    /// resolvers leave unbound elsewhere (an OCaml `M.f`, a minified
+    /// bundle).
+    pub exclusive: bool,
 }
 
 /// One handler factory whose call bound to a single callable.

@@ -1590,7 +1590,19 @@ impl<'a> LibIndex<'a> {
         caller_qn: Option<&str>,
     ) -> Option<Scoped> {
         if !r.invocant {
-            return None;
+            // `My::Util::helper()`: the sub of that package, wherever the
+            // call is written (a `.t` script's top level, another
+            // package's sub). A package the tree does not declare is left
+            // to the other readings.
+            let (pkg, sub) = r.name.rsplit_once("::")?;
+            if pkg.is_empty() || sub.is_empty() {
+                return None;
+            }
+            let cids = self.perl_subs.get(&(pkg.to_string(), sub.to_string()))?;
+            return Some(Scoped::Bound {
+                cids: cids.clone(),
+                certain: cids.len() == 1,
+            });
         }
         let pkg = caller_qn
             .and_then(|q| q.rsplit_once("::"))
