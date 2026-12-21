@@ -324,13 +324,16 @@ cargo build --release -p cgg-ffi     # libcgg.so + libcgg.a, header in
 
 Seven functions. Options go in as JSON and results come out as strings,
 which is what lets **one** shared library serve C, .NET, Java, Go, Ruby
-and anything else with an FFI — adding a cgg flag adds a JSON key, not an
-entry point, so the ABI does not change when cgg gains a feature. Analysis
-returns an opaque handle, so mermaid *and* JSON *and* the metrics cost one
-analysis rather than three. `cgg_graph_render` also takes `externals-json`
-and `externals-text` for a run with `"externals"` set. Mermaid, DOT and
-GraphML are byte-identical to the CLI's; JSON differs only in the per-run
-timings it embeds.
+and anything else with an FFI — adding a cgg flag adds a JSON key, not
+an entry point, so the ABI does not change when cgg gains a feature.
+Analysis returns an opaque handle, so mermaid *and* JSON *and* the
+metrics cost one analysis rather than three. `cgg_graph_render` also
+takes `externals-json` and `externals-text` for a run with `"externals"`
+set, and `unreferenced-json` and `unreferenced-text` for one with
+`"report_unreferenced": true` (Python `graph.unreferenced` /
+`unreferenced_text()`, Node `unreferencedJson()` /
+`unreferencedText()`). Mermaid, DOT and GraphML are byte-identical to
+the CLI's; JSON differs only in the per-run timings it embeds.
 
 Link `libcgg.a` instead and your program stays a single binary depending
 on nothing but libc — the same promise the CLI makes.

@@ -58,7 +58,7 @@ three.
 | --- | --- |
 | `cgg_version()` | Library version. Static — do not free. |
 | `cgg_analyze(options_json, &err)` | Analyze. Returns a handle, or NULL. |
-| `cgg_graph_render(g, format, &err)` | `"mermaid"`, `"json"`, `"dot"`, `"graphml"`; `"externals-json"` / `"externals-text"` when the options set `"externals"`. |
+| `cgg_graph_render(g, format, &err)` | `"mermaid"`, `"json"`, `"dot"`, `"graphml"`; `"externals-json"` / `"externals-text"` when the options set `"externals"`; `"unreferenced-json"` / `"unreferenced-text"` when they set `"report_unreferenced": true`. |
 | `cgg_graph_meta(g, &err)` | Counts, metrics and notices as one JSON object. |
 | `cgg_graph_callable_count(g)` | The commonest probe, without parsing JSON. |
 | `cgg_graph_free(g)` / `cgg_string_free(s)` | Release. NULL is a no-op. |

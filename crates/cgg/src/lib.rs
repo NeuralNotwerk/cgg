@@ -39,11 +39,12 @@ mod replay;
 mod since;
 mod stable_ids;
 mod tokens;
+pub mod unreferenced_report;
 
 use stable_ids::StableIds;
 
 pub use options::RunOptions;
-pub use outcome::{Emission, RunOutcome};
+pub use outcome::{Emission, RunOutcome, UnreferencedFinding};
 
 /// Everything needed to call this crate, re-exported.
 ///

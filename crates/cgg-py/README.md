@@ -87,6 +87,8 @@ g.notices             # what the CLI would print to stderr
 g.jobs                # worker threads the run actually used
 g.externals           # dict | None — the `cgg.externals.v1` document (externals=…)
 g.externals_text()    # str | None — the ranked text report
+g.unreferenced        # dict | None — `cgg.unreferenced.v1` (report_unreferenced=True)
+g.unreferenced_text() # str | None — the report the CLI writes instead of the graph
 
 g.callable("mypkg.mod.func")     # Callable | None
 g.callers_of("mypkg.mod.func")   # list[Callable]

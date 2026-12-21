@@ -506,6 +506,9 @@ pub struct Graph {
     /// The `externals=` inventory, kept as the Rust value; converted on
     /// access.
     externals: Option<Arc<cgg_core::ExternalsReport>>,
+    /// The `report_unreferenced=` findings, kept as the Rust value;
+    /// rendered on access.
+    unreferenced: Option<Arc<Vec<cgg::UnreferencedFinding>>>,
 
     callables_cache: OnceLock<Py<PyTuple>>,
     edges_cache: OnceLock<Py<PyTuple>>,
@@ -548,7 +551,9 @@ impl Graph {
         // `notices()` is the derived diagnostics-only view of the
         // transcript, already stripped of trailing newlines.
         let notices = o.notices().map(str::to_string).collect();
+        let unreferenced = o.unreferenced().map(|f| Arc::new(f.to_vec()));
         Self {
+            unreferenced,
             externals: o.externals.map(Arc::new),
             inner: Arc::new(o.graph),
             metrics,
@@ -710,6 +715,30 @@ impl Graph {
         let mut buf = Vec::new();
         cgg::externals_report::render_text(r, &mut buf).ok()?;
         String::from_utf8(buf).ok()
+    }
+
+    /// The `report_unreferenced=` findings as a dict (the
+    /// `cgg.unreferenced.v1` document: `unreferenced`, the callables
+    /// nothing points at and no root rule explains, and `explained`, those
+    /// a root rule does, each `{qualified_name, path, start_line}` plus
+    /// `root` when explained), or `None` when the analysis did not ask
+    /// for them.
+    #[getter]
+    fn unreferenced<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let Some(f) = &self.unreferenced else {
+            return Ok(None);
+        };
+        let s = cgg::unreferenced_report::json(f);
+        Ok(Some(py.import("json")?.call_method1("loads", (s,))?))
+    }
+
+    /// The `report_unreferenced=` findings as the text report the CLI
+    /// writes in place of the graph, or `None` when the analysis did not
+    /// ask for them.
+    fn unreferenced_text(&self) -> Option<String> {
+        self.unreferenced
+            .as_ref()
+            .map(|f| cgg::unreferenced_report::text(f))
     }
 
     /// Trace Python, JavaScript and TypeScript taint over this graph. The
@@ -1003,8 +1032,10 @@ fn confidence_from_str(s: &str) -> PyResult<cgg_core::graph::Confidence> {
 /// - `max_paths` (`1000`): path cap per match when `hops=0`.
 /// - `fanout_cap` (`5`): most same-named candidates a duck-typed call may
 ///   fan out to before it is dropped; `0` never guesses.
-/// - `report_unreferenced` (`False`): on the CLI, a list of the callables
-///   nothing calls replaces the graph; `Graph` does not carry that list.
+/// - `report_unreferenced` (`False`): list the callables nothing points
+///   at (one edge deep, no cascade); read the list with
+///   `Graph.unreferenced` or `Graph.unreferenced_text()`. The graph is
+///   unchanged.
 /// - `exclude_partial`, `exclude_glob`, `exclude_regex` (none): drop
 ///   callables whose qualified name matches.
 /// - `lang` (all): language ids to analyze.

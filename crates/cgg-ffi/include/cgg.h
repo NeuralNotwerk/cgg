@@ -103,7 +103,9 @@ const char *cgg_version(void);
  *     "since":             "main..HEAD",
  *     "ignore_file": null, "roots": null,
  *     "ignore_names": [], "ignore_attributes": [],
- *     "externals":         true                // or "all", or ["process", "native"]
+ *     "externals":         true,               // or "all", or ["process", "native"]
+ *     "fanout_cap":        5,                  // 0 = never guess by name
+ *     "report_unreferenced": false             // render "unreferenced-text"/"-json"
  *   }
  *
  * @param options_json NUL-terminated UTF-8 JSON, or NULL for defaults.
@@ -126,7 +128,14 @@ cgg_graph *cgg_analyze(const char *options_json, char **err);
  * @param format "mermaid", "json", "dot" or "graphml"; or
  *               "externals-json" / "externals-text" for the inventory of a
  *               run whose options set "externals" (true, "all", or a list
- *               of kinds). Any other name, or NULL, fails.
+ *               of kinds); or "unreferenced-text" / "unreferenced-json"
+ *               for the callables nothing points at, from a run whose
+ *               options set "report_unreferenced": true (the text is the
+ *               report the CLI writes in place of the graph, the JSON the
+ *               same findings as a "cgg.unreferenced.v1" document with
+ *               "unreferenced" and "explained" arrays). Any other name,
+ *               or NULL, fails, as does an externals or unreferenced
+ *               format on a run that did not ask for it.
  * @param err    NULL, or where to store an error message, as for
  *               cgg_analyze().
  * @return An owned NUL-terminated UTF-8 string, freed with

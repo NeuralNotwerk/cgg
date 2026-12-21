@@ -41,6 +41,20 @@ export declare class Graph {
    * prints, or `null` when the run did not ask for one.
    */
   externalsText(): string | null
+  /**
+   * The `reportUnreferenced` findings as a `cgg.unreferenced.v1` JSON
+   * string (`JSON.parse` it), or `null` when the run did not ask for
+   * them. `unreferenced` lists the callables nothing points at and no
+   * root rule explains, `explained` those a root rule does; each entry
+   * is `{qualified_name, path, start_line}`, plus `root` when explained.
+   */
+  unreferencedJson(): string | null
+  /**
+   * The `reportUnreferenced` findings as the text report the CLI
+   * writes in place of the graph, or `null` when the run did not ask
+   * for them.
+   */
+  unreferencedText(): string | null
   /** Number of callables, without materializing them. */
   get callableCount(): number
   /**
@@ -130,6 +144,19 @@ export interface AnalyzeOptions {
   /** Path cap per match when `hops` is `0` (`--max-paths`). Default `1000`. */
   maxPaths?: number
   /**
+   * Most same-named candidates a duck-typed call may fan out to before
+   * it is dropped (`--fanout-cap`). Default `5`; `0` never guesses by
+   * name.
+   */
+  fanoutCap?: number
+  /**
+   * List the callables nothing points at, one edge deep with no
+   * cascade (`--report-unreferenced`). Off by default. The graph is
+   * unchanged; read the list with `unreferencedText()` /
+   * `unreferencedJson()`. Refused alongside `pathFrom`/`pathTo`.
+   */
+  reportUnreferenced?: boolean
+  /**
    * Drop callables whose qualified name contains one of these substrings
    * (`--exclude-partial`). Default none.
    */
@@ -209,9 +236,10 @@ export interface AnalyzeOptions {
   ignoreNames?: Array<string>
   /**
    * Suppress dead-code findings on callables carrying an attribute
-   * matching this pattern (`--ignore-attributes`). Default none.
+   * matching one of these patterns (`--ignore-attributes`): one pattern
+   * as a string, or several as an array of strings. Default none.
    */
-  ignoreAttributes?: string
+  ignoreAttributes?: string | Array<string>
   /**
    * Declared-roots config for the dead-code pass (`--roots`). Default:
    * the nearest `cgg-deadcode.toml` above the analyzed paths.

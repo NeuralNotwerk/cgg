@@ -230,7 +230,8 @@ The order in `analyze_in_pool` (`crates/cgg/src/lib.rs`, phase comments
   `--guess-unique-names`, `--shared-state-edges`, `--externals`.
 - **A new graph-changing flag goes into `RunOptions`.** `From<&Cli>`
   destructures with no `..` rest, so an unrouted flag fails to compile.
-  `docs-check.py` check 8 then requires a `cgg-py` keyword. The C ABI takes
+  `docs-check.py` checks 8 and 15 then require a `cgg-py` keyword and a
+  `cgg-node` option key. The C ABI takes
   options as JSON, so never add an FFI function for a new option.
 - **Confidence means something.** `high` is structurally certain: one
   candidate, reached through an exact or import-anchored path or a
@@ -334,7 +335,7 @@ Time that grew where the output grew, in repos and languages the change targets,
 
 ### What docs-check.py actually checks
 
-Sixteen check functions, called from `main()` in `scripts/docs-check.py`. The numbering in the body runs 0–14; `check_framework_apps` is unnumbered. Any of them fails the commit:
+Seventeen check functions, called from `main()` in `scripts/docs-check.py`. The numbering in the body runs 0–15; `check_framework_apps` is unnumbered. Any of them fails the commit:
 
 - **Language counts** — `register(` calls in `plugins.rs` must equal README's `## Supported languages (N)` heading, the language-table row count, and `REPOS=( … )` in `scripts/benchmark.sh` (which may carry one extra row for the combined `xv6 (c+asm)` entry).
 - **Benchmark-table coverage** — `REPOS` in `benchmark.sh` and `ENTRIES` in `update-readme-stats.sh` must name the same set of languages.
@@ -345,7 +346,8 @@ Sixteen check functions, called from `main()` in `scripts/docs-check.py`. The nu
 - **Skill inventory** — every `skills/*/SKILL.md` must be linked from README, and README's "N bundled skills" must match how many exist.
 - **Attribute-capture count** — prose claiming "N plugins listed in Step 2" must match the plugins declaring `attributes: true`.
 - **Self-analysis showcase (check 7)** — `.githooks/pre-commit`, `scripts/update-readme-stats.sh`, `README.md` and **this file** must all name the same `--filter`; `scripts/patch-readme-stats.py` must contain the bare callable name; and the committed `<!-- cgg:begin:self -->` block must span at least three crates.
-- **Python keyword parity (check 8)** — every `RunOptions` field must be reachable as a `cgg-py` keyword argument or be listed in `PY_DEFERRED_OPTIONS` with a reason. Note this covers Python only: nothing yet checks `cgg-node` or `cgg-ffi` for the same drift.
+- **Python keyword parity (check 8)** — every `RunOptions` field must be reachable as a `cgg-py` keyword argument or be listed in `PY_DEFERRED_OPTIONS` with a reason.
+- **Node option parity (check 15)** — the same for `cgg-node`: every `RunOptions` field must be an `AnalyzeOptions` key that `build_options` reads, or be listed in `NODE_DEFERRED_OPTIONS` with a reason. The C ABI needs no check: it deserializes `RunOptions` itself, so every field is reachable.
 - **Changelog (check 10)** — `CHANGELOG.md`'s newest `## [x.y.z]` entry must equal the workspace version, versions must strictly decrease with no patch gap inside a minor (unless declared with a `changelog:skipped x.y.z` comment), and every `vX.Y.Z` tag needs an entry.
 - **Skill publish claims (check 11)** — no `SKILL.md` under `skills/`, `.claude/skills/` or `.kiro/skills/` may call a channel unpublished while `.github/workflows/release.yml` publishes it. This is the only check that reads skill *prose*; checks 3 and 4 only count skills and read their language numbers, which is why three skill files kept telling readers npm was unpublished and that the GitHub releases carried no binaries for the whole of 0.7.0.
 - **Skill check-count claims (check 12)** — a skill stating how many checks `docs-check.py` has must match its `def check_` count. Adding a check means updating the skills that name the number.

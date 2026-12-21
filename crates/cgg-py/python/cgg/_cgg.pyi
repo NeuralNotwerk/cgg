@@ -315,6 +315,20 @@ class Graph:
         """The `externals=` inventory as the ranked text report the CLI
         prints, or `None` when the analysis did not ask for one.
         """
+    @property
+    def unreferenced(self) -> dict[str, Any] | None:
+        """The `report_unreferenced=` findings as a dict (the
+        `cgg.unreferenced.v1` document: `unreferenced`, the callables
+        nothing points at and no root rule explains, and `explained`, those
+        a root rule does, each `{qualified_name, path, start_line}` plus
+        `root` when explained), or `None` when the analysis did not ask
+        for them.
+        """
+    def unreferenced_text(self) -> str | None:
+        """The `report_unreferenced=` findings as the text report the CLI
+        writes in place of the graph, or `None` when the analysis did not
+        ask for them.
+        """
     def taint_trace(
         self,
         *,
@@ -458,8 +472,10 @@ def analyze(
     - `max_paths` (`1000`): path cap per match when `hops=0`.
     - `fanout_cap` (`5`): most same-named candidates a duck-typed call may
       fan out to before it is dropped; `0` never guesses.
-    - `report_unreferenced` (`False`): on the CLI, a list of the callables
-      nothing calls replaces the graph; `Graph` does not carry that list.
+    - `report_unreferenced` (`False`): list the callables nothing points
+      at (one edge deep, no cascade); read the list with
+      `Graph.unreferenced` or `Graph.unreferenced_text()`. The graph is
+      unchanged.
     - `exclude_partial`, `exclude_glob`, `exclude_regex` (none): drop
       callables whose qualified name matches.
     - `lang` (all): language ids to analyze.
