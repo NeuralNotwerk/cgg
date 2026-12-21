@@ -318,10 +318,25 @@ fn starlette_routes_are_entries_and_playwright_route_is_not() {
         "network::starlette::route('/')",
         "network::starlette::route('/list')",
         "network::starlette::websocketroute('/ws')",
-        "network::starlette::app.Things.get ",
+        "network::starlette::route('/things')",
     ] {
         assert!(g.contains(entered), "{entered}:\n{g}");
     }
+    // The endpoint's `get` is entered through its route; the base's
+    // route-less match merges into it.
+    let things = g
+        .lines()
+        .find(|l| l.contains("[\"app.Things.get\"]"))
+        .and_then(|l| l.trim().split('[').next())
+        .expect("Things.get node")
+        .to_string();
+    assert!(
+        g.lines()
+            .any(|l| l.contains("-->|entry|")
+                && l.trim_end().ends_with(&format!(" {things}"))),
+        "{g}"
+    );
+    assert!(!g.contains("network::starlette::app.Things.get "), "{g}");
     assert!(
         !g.contains("route('**/*')"),
         "Playwright route is not Starlette:\n{g}"

@@ -148,9 +148,9 @@ REPOS=(
 APPS=(
     "app-npsp-apex|https://github.com/SalesforceFoundation/NPSP.git|apex-async,apex-aura,apex-invocable,apex-schedulable,apex-test,apex-trigger,apex-webservice,jest,lwc,py-unittest"
     "app-fastapi-dispatch|https://github.com/Netflix/dispatch.git|click,fastapi,py-signal,pydantic,slack-bolt,~py-context-manager,~py-threading,~py-unittest,~react,starlette"
-    "app-django-netbox|https://github.com/netbox-community/netbox.git|django,django-admin,django-hooks,django-lifecycle,drf-serializers,py-unittest,rq,strawberry,~py-argparse,~py-context-manager,~py-threading"
+    "app-django-netbox|https://github.com/netbox-community/netbox.git|django,django-admin,django-hooks,django-lifecycle,drf-serializers,py-unittest,rq,strawberry,~py-argparse,~py-context-manager,~py-threading,django-views,drf-actions"
     "app-flaskbb-flask|https://github.com/flaskbb/flaskbb.git|celery,click,flask,~py-context-manager,sqlalchemy-events"
-    "app-saleor-celery|https://github.com/saleor/saleor.git|celery,django,django-admin,django-hooks,django-lifecycle,graphene,py-context-manager,pydantic,~py-threading,~py-unittest"
+    "app-saleor-celery|https://github.com/saleor/saleor.git|celery,django,django-admin,django-hooks,django-lifecycle,graphene,py-context-manager,pydantic,~py-threading,celery-signals,celery-task-hooks,django-views,py-unittest"
     "app-black-click|https://github.com/psf/black.git|aiohttp,click,py-signal,py-unittest,~py-argparse,~py-context-manager,~py-threading"
     "app-torch-ultralytics|https://github.com/ultralytics/ultralytics.git|flask,py-context-manager,py-threading,rust-std-traits,torch,~py-argparse,~py-signal,~py-unittest"
     "app-ghost-express|https://github.com/TryGhost/Ghost.git|express,mocha,node-event-emitter,node-http,node-test,playwright,react,vitest,worker-threads"
@@ -276,7 +276,7 @@ APPS=(
     "app-micromdm-gokit|https://github.com/micromdm/micromdm.git|go-encoding,gorilla-mux,net-http,~go-kit"
     "app-arduinoagent-goa|https://github.com/arduino/arduino-create-agent.git|gin,net-http,~cocoa-delegate,~go-encoding,~py-signal,~uikit-appdelegate,~uikit-lifecycle,~goa"
     "app-concordium-gotham|https://github.com/Concordium/concordium-node.git|ffi-export,rust-std-traits,~hspec,~gotham"
-    "app-sdwebui-gradio|https://github.com/AUTOMATIC1111/stable-diffusion-webui.git|fastapi,py-context-manager,py-signal,py-threading,torch,~py-argparse,~pydantic,~gradio"
+    "app-sdwebui-gradio|https://github.com/AUTOMATIC1111/stable-diffusion-webui.git|fastapi,py-context-manager,py-signal,py-threading,torch,~py-argparse,~pydantic,~gradio,lightning"
     "app-streama-grails|https://github.com/streamaserver/streama.git|~grails,angularjs"
     "app-toiletmap-yoga|https://github.com/public-convenience-ltd/toiletmap.git|~react,~graphql-yoga,graphql-resolvers"
     "app-terminus-hanami|https://github.com/usetrmnl/terminus.git|sidekiq,~hanami"
@@ -306,7 +306,7 @@ APPS=(
     "app-riffraff-play|https://github.com/guardian/riff-raff.git|~play-module"
     "app-arcos-plumber|https://github.com/wpinvestigative/arcos-api.git|~r-package-hooks,~plumber"
     "app-basedosdados-prefect|https://github.com/basedosdados/pipelines.git|py-context-manager,pydantic,~py-argparse,~py-threading,~py-unittest,~r-package-hooks,~prefect"
-    "app-hypothesis-pyramid|https://github.com/hypothesis/h.git|celery,click,~py-argparse,~py-context-manager,~py-unittest,~pyramid"
+    "app-hypothesis-pyramid|https://github.com/hypothesis/h.git|celery,click,~py-argparse,~py-context-manager,~py-unittest,~pyramid,celery-signals"
     "app-lipas-reitit|https://github.com/lipas-liikuntapaikat/lipas.git|~reitit,re-frame,cljs-export,shadow-cljs-hooks"
     "app-wishlist-remix|https://github.com/Hujjat/wishlist-inspire-app.git|remix,~node-event-emitter,~react"
     "app-mediom-revel|https://github.com/huacnlee/mediom.git|~go-encoding,~net-http,~revel"
@@ -495,7 +495,7 @@ APPS=(
     "app-pixlserv-martini|https://github.com/MilanMisak/pixlserv.git|martini,~go-encoding,net-http"
     "app-ravada-mojolicious|https://github.com/UPC/ravada.git|mojolicious"
     "app-reggie-restify|https://github.com/mbrevoort/node-reggie.git|restify"
-    "app-socialhome-dramatiq|https://github.com/jaywink/socialhome.git|django,django-admin,dramatiq,py-unittest,~apscheduler"
+    "app-socialhome-dramatiq|https://github.com/jaywink/socialhome.git|django,django-admin,dramatiq,py-unittest,~apscheduler,django-views,drf-actions"
     "app-workerstunnel-cloudflare|https://github.com/zhu327/workers-tunnel.git|cloudflare-workers,~rust-std-traits"
     # 0.14.0 Python application frameworks (framework audit 2026-11-25).
     "app-ucupaint-blender|https://github.com/ucupumar/ucupaint.git|blender-addon,blender-addon-register,py-threading,py-unittest"
@@ -508,7 +508,7 @@ APPS=(
     "app-tracecat-temporal|https://github.com/TracecatHQ/tracecat.git|click,fastapi,js-test-globals,node-event-emitter,playwright,py-context-manager,py-signal,py-threading,pydantic,pytest,react,sqlalchemy-events,temporal-python,starlette"
     "app-mlserver-grpc|https://github.com/SeldonIO/MLServer.git|click,fastapi,grpc-python,py-context-manager,py-signal,pydantic,pytest,torch,~py-argparse,~py-threading,~py-unittest"
     "app-pydis-bot-discord|https://github.com/python-discord/bot.git|discord-py,discord-py-extension,py-context-manager,py-unittest,pydantic,~py-signal"
-    "app-revel-backend-ninja|https://github.com/letsrevel/revel-backend.git|celery,django,django-admin,django-hooks,django-lifecycle,django-ninja,py-context-manager,py-signal,py-threading,py-unittest,pydantic,pytest,~py-argparse"
+    "app-revel-backend-ninja|https://github.com/letsrevel/revel-backend.git|celery,django,django-admin,django-hooks,django-lifecycle,django-ninja,py-context-manager,py-signal,py-threading,py-unittest,pydantic,pytest,~py-argparse,celery-signals,django-modeladmin"
     # 0.14.0 Python AI-agent and tool-calling SDKs (agent research 2026-11-25).
     "app-hexstrike-mcp|https://github.com/0x4m4/hexstrike-ai.git|flask,mcp-python,py-threading,~py-argparse,~py-signal"
     "app-storm-dspy|https://github.com/stanford-oval/storm.git|dspy,~dspy-tools,~py-argparse,~py-context-manager,~py-setuptools-entrypoints,~py-threading,~streamlit"
@@ -521,7 +521,7 @@ APPS=(
     "app-jobapplication-crewai|https://github.com/rafaelcalassara/JobApplicationFlow.git|crewai-flow,crewai-project,crewai-tools,~gradio"
     "app-crewai-studio-crewai|https://github.com/strnad/CrewAI-Studio.git|crewai-tools,py-threading,pytest,~crewai-flow,~crewai-project,~langchain-python,~pydantic,~sqlalchemy-events,~streamlit"
     "app-wazuh-autopilot-strands|https://github.com/gensecaihq/Wazuh-Autopilot.git|fastapi,mcp-python,py-threading,pytest,sqlalchemy-events,strands-python,strands-python-hooks,~py-context-manager,~pydantic,~react,~react-hooks,starlette"
-    "app-loom-agentcore|https://github.com/awslabs/loom.git|bedrock-agentcore-python,fastapi,node-test,py-context-manager,py-threading,py-unittest,pydantic,pytest,react,sqlalchemy-events,strands-python,strands-python-hooks,~a2a-python,~mcp-python,~py-argparse,~react-hooks"
+    "app-loom-agentcore|https://github.com/awslabs/loom.git|bedrock-agentcore-python,fastapi,node-test,py-context-manager,py-threading,py-unittest,pydantic,pytest,react,sqlalchemy-events,strands-python,strands-python-hooks,~a2a-python,~mcp-python,~py-argparse,~react-hooks,py-unittest-module"
     "app-hr-breaker-pydanticai|https://github.com/btseytlin/hr-breaker.git|click,fastapi,py-context-manager,py-threading,pydantic,pydantic-ai,pydantic-ai-hooks,pytest,~py-unittest"
     "app-ai-doc-gen-pydanticai|https://github.com/divar-ir/ai-doc-gen.git|pydantic,pydantic-ai,~py-argparse,~pydantic-ai-hooks"
     "app-agentic-devops-openai|https://github.com/agenticsorg/devops.git|openai-agents-python,openai-agents-python-hooks,py-unittest,pytest,vitest,~py-argparse,~py-setuptools-entrypoints,~pydantic,~react,~react-hooks"
@@ -668,7 +668,7 @@ APPS=(
     "app-mayfly-eino|https://github.com/dromara/mayfly-go.git|eino,go-encoding,go-testing,gorm,net-http,vitest,~cobra,~eino-graph,~eino-hooks,~gin,~go-runtime,~go-signal,~gorilla-mux,~grpc-go,~mcp-go,~mcp-go-hooks,~robfig-cron,~vue"
     "app-cozestudio-eino|https://github.com/coze-dev/coze-studio.git|eino,eino-graph,eino-hooks,go-encoding,go-testing,gorm,hertz,nats,node-event-emitter,react,sarama,testify-suite,vitest,~go-runtime,~go-signal,net-http,~react-hooks"
     "app-gitea-macaron|https://github.com/go-gitea/gitea.git|go-encoding,go-testing,macaron,prometheus-collector"
-    "app-superset-fab|https://github.com/apache/superset.git|celery,click,flask,flask-appbuilder,mcp-python,pytest,sqlalchemy-events"
+    "app-superset-fab|https://github.com/apache/superset.git|celery,click,flask,flask-appbuilder,mcp-python,pytest,sqlalchemy-events,celery-signals"
     "app-quokka-flaskadmin|https://github.com/quokkaproject/quokka.git|click,flask,flask-admin"
 )
 
@@ -714,6 +714,7 @@ APPS=(
 #
 # Format: id|why no application was found
 APPS_UNVERIFIED=(
+    "flask-cli|every corpus application declaring @app.cli.command imports click in the same file, where click takes the command; verified by crates/cgg/tests/python_framework_rows.rs::web_app_and_blueprint_hooks_enter"
     "codeigniter-cli|no corpus CodeIgniter application declares a spark command (app-codeigniter-starter has none); verified by crates/cgg/tests/frameworks_false_entries_b.rs::codeigniter_enters_public_actions_and_its_own_lifecycle_apart"
     "aiohttp-signals|no corpus application registers an aiohttp signal handler (app-black-click, the aiohttp server in APPS, appends none to on_startup/on_shutdown/on_cleanup/cleanup_ctx); verified by crates/cgg/tests/python_frameworks.rs::aiohttp_server_routes_views_middlewares_and_signals"
     "py-socketserver|no corpus application subclasses a socketserver request handler; measured on scala-spark (benchmark REPOS row): PySpark's accumulator server, UpdateRequestHandler.handle (1 entry); verified by crates/cgg/tests/python_frameworks.rs::stdlib_http_socket_and_wsgi_servers_enter_their_handlers"

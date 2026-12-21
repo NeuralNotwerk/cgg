@@ -10,15 +10,22 @@
 //!   the qualified name; pointer-vs-value receivers are treated the
 //!   same, matching Go's method-set rules for calls).
 //! * **References** — `call_expression` with callee either a bare
-//!   `identifier` or a `selector_expression` (`x.y`).
+//!   `identifier` or a `selector_expression` (`x.y`), and function values
+//!   handed to a call (`reg(handler)`, `http.HandleFunc("/", h)`) as value
+//!   references.
+//! * **Function literals** — `f := func(…) {…}` is a callable named after
+//!   its variable; a literal handed to a registrar is minted as the
+//!   route's handler (`extract_inline_handler`). Any other literal's body
+//!   belongs to the enclosing function.
 //! * **Imports** — `import_declaration` specs, including aliased
 //!   (`al "path"`), dot-imports (`. "path"`), and blank imports
 //!   (`_ "path"`). Alias becomes the import's `alias`; the path is
 //!   the quoted string content.
 //!
-//! Limitations: embedded-struct method promotion, interface method
-//! dispatch, and generics are not modeled — they fall through to
-//! low-confidence cross-file lookups when the simple name is unique.
+//! Embedded-struct method promotion is resolved below `high` (the
+//! promoted method is a guess at which embedding supplies it), and
+//! interface method calls reach their implementations only through
+//! `dispatch::fanout` (`--dynamic-dispatch`).
 
 use std::path::Path;
 

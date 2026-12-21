@@ -88,6 +88,7 @@ pub mod native_extraction_rustnix;
 pub mod native_misc;
 pub mod property_edges;
 pub mod python_agent_frameworks;
+pub mod python_framework_rows;
 pub mod python_frameworks;
 pub mod razor;
 pub mod receiver_copies;

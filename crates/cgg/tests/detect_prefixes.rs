@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use assert_cmd::prelude::*;
-use cgg_core::frameworks::rules::SPECS;
+use cgg_core::frameworks::rules::{SPECS, silent_when_empty};
 use std::process::Command;
 use tempfile::TempDir;
 
@@ -205,6 +205,11 @@ fn every_detect_prefix_can_actually_fire() {
 
         let reported = reported_ids(&stderr);
         for (id, prefix) in rules {
+            // A rule the table keeps silent when it has no entries is
+            // detected without being listed.
+            if silent_when_empty(id, language) {
+                continue;
+            }
             checked += 1;
             if !reported.contains(*id) {
                 undetected.push(format!("{language}/{id} (prefix {prefix:?})"));
