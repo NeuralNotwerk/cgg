@@ -8,6 +8,525 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [Unreleased]
+
+The P0/P1 backlog round: fourteen stages of core-resolution and framework
+work in the most-used languages. Inheritance lookups respect arity, see
+bases wherever a type declares them and reach through member-less
+subclasses; Java gains a locals table; TypeScript types locals from
+declared return types; Python stops reading keyword labels as handler
+values. Framework rules are gated per file in seven more languages. Entry
+nodes are named by their full route. New rows cover React, Vue, Svelte,
+Angular, Nitro, Next.js, NestJS, Fastify, hapi, AdonisJS, the JS test
+runners, the Python web and task frameworks, Spring, JAX-RS, Jakarta, EJB,
+Quarkus, Micronaut and Android. **Entry node names change in most routed
+web apps** (see Compatibility).
+
+### Added
+
+- **Registrar handlers in more shapes.**
+  - A handler written in an options object is a callable named by its key
+    path: `methods.tasks.insert`, `serve.fetch`, `ui.reducers.reset`,
+    `tool.execute`. The path is rooted at the call's name argument, route
+    or assigned variable, else the verb. Like `handler_at_<line>`, it is
+    reached through its registration, never by a bare-name guess.
+  - Registrar wrappers in Python, JavaScript/TypeScript and Go: a
+    module-level function that forwards one of its parameters to a
+    registrar (`function addRoute(p, h) { app.get(p, h) }`, a Python
+    decorator factory calling `app.add_url_rule`, Go `func addGet(p
+    string, h gin.HandlerFunc)`) registers what its callers hand it,
+    across files.
+  - Curried registrars: `app.get("/x")(handler)`, `app.route("/x")(view)`
+    and `mcp.tool()(search)` register the outer call's arguments under the
+    inner call's verb and route.
+  - An object constructed in place and handed to a registrar
+    (`app.use("/m", new MessageService())`, Go `mux.Handle("/api",
+    &Api{})`, PHP `Route::get('/p', ShowProfile::class)`) enters the
+    methods its rule names. Laravel invokable controllers (`__invoke`) are
+    entries.
+  - `ctl.list.bind(ctl)` handed to a registrar enters `list`; Java method
+    references (`this::onMsg`, `App::onStatic`) are registrar handlers;
+    PHP `['uses' => 'C@m']`, `[$this, 'm']` and `[self::class, 'm']` name
+    their method; `call_user_func` and `call_user_func_array` reference
+    their callable.
+- **JavaScript/TypeScript framework rows.**
+  - `react-class` roots `render` and `getChildContext` of a class deriving
+    `Component` or `PureComponent` (root mark, no node).
+  - `vue-lifecycle` enters Options-API hooks (`setup`, `data`, `render`,
+    `created`, `mounted`, `beforeUnmount`, `beforeRouteEnter`, …) by name,
+    only in a file importing Vue, and the callbacks handed bare to
+    `onMounted` and its kin, `onBeforeRouteLeave`, `onBeforeRouteUpdate`,
+    `watch` and `watchEffect`.
+  - `svelte-lifecycle` enters the callbacks of `onMount`, `onDestroy`,
+    `beforeUpdate`, `afterUpdate` and `$effect` in Svelte-importing files
+    and in Svelte 5 rune modules (`*.svelte.js`, `*.svelte.ts`), which now
+    count as Svelte detection evidence.
+  - `angular-hooks` roots `ngOnInit`, `ngOnDestroy`, `ngOnChanges`,
+    `ngDoCheck`, `ngAfterView*` and `ngAfterContent*`. The constructor of
+    an `@Component`, `@Directive`, `@Injectable`, `@Pipe` or `@NgModule`
+    class is rooted as injector-built, in files importing `@angular/core`.
+  - `angular-template` enters the component members a template names, as
+    `ui` entries: the inline `template`, `host` and the `templateUrl` file.
+    An event binding `(click)="save()"` is keyed by its event; an
+    expression change detection evaluates (`{{ label() }}`, `[disabled]`,
+    `*ngFor`, `@if (…)`) is keyed `render`. A `templateUrl` is read only
+    when it names a file the walk admitted under the scan root: an
+    absolute URL, a path leaving the tree or a symlink out of it reads
+    nothing, and a single-file run or a direct `extract` call reads no
+    template.
+  - `nitro` (`network`) enters `defineEventHandler`, `eventHandler`,
+    `defineCachedEventHandler`, `defineWebSocketHandler`,
+    `defineNitroPlugin` and `defineTask` under Nitro's server directories,
+    routed by file (`server/api/auth/login.post.ts` is `POST
+    /api/auth/login`), and HTTP clients link to them.
+  - Next.js app-router entries add `layout`, `template`, `loading`,
+    `error`, `global-error`, `not-found`, `forbidden`, `unauthorized` and
+    `default`; `generateMetadata`, `generateViewport` and
+    `generateStaticParams`; the `sitemap`, `robots`, `manifest`, `icon`,
+    `apple-icon`, `opengraph-image` and `twitter-image` metadata files;
+    and the root `instrumentation`, `instrumentation-client` and `proxy`
+    files.
+  - File routers for SvelteKit (`+server` method exports, `+page`/
+    `+layout` `load`, `prerender` and `entries`, `hooks`), Astro (endpoint
+    method exports, `ALL` and `getStaticPaths`, routed by the whole file
+    name so `robots.txt.ts` serves `/robots.txt`; `middleware`
+    `onRequest`) and Remix flat routes (`users.$id_.edit.tsx` serves
+    `/users/$id/edit`; `loader`, `action`, the default export, `meta`,
+    `links`, `headers`, `ErrorBoundary`, `clientLoader`, `clientAction`).
+    These had a gap notice before.
+  - NestJS: `@Search` and the WebDAV verbs, `@GrpcMethod`/
+    `@GrpcStreamMethod`/`@GrpcStreamCall` and `@ResolveReference` are
+    entries; new rows cover lifecycle hooks (`onModuleInit` and kin),
+    `@nestjs/event-emitter` `@OnEvent`, `@nestjs/bull`/`bullmq` queue
+    listeners (`@OnQueue*`, `@OnWorkerEvent`) and `@nestjs/cqrs` handlers
+    and sagas.
+  - Fastify routes (`get`/`post`/…, `route({ url, handler })`, `addHook`,
+    `register`, `setErrorHandler`, `setNotFoundHandler`), hapi
+    `server.route({ path, handler })` (arrays too) and `server.ext`,
+    AdonisJS `router.get('/x', [Controller, 'index'])` tuples (`[Action]`
+    names `handle`), and Cloudflare Agents `this.schedule(…, "method")`/
+    `scheduleEvery` naming a member of the agent class. The verbs only
+    these rules use (`register`, `addHook`, `ext`, `schedule`, …) register
+    and mint a closure only in a file quoting the framework's package or
+    on a receiver it names (`fastify.register`).
+  - Meteor (`Meteor.methods`, `Meteor.publish`), Feathers services
+    (`app.use(path, service)`: `find`/`get`/`create`/`update`/`patch`/
+    `remove`/`setup`), `Bun.serve` (`fetch`, `error`, `websocket.*`) and
+    Redux Toolkit `createSlice` reducers (rooted, no entry node).
+  - Socket.IO `io.use(fn)`/`socket.use(fn)` middleware is an entry.
+- **JavaScript/TypeScript test runners.** AVA, `bun:test`, node-tap,
+  QUnit and `Deno.test` rows. A harness receiver may lead a test call
+  (`t.test`, `tap.test`, `QUnit.test`, `hooks.beforeEach`, `Deno.test`),
+  and a file calling `QUnit.test` or `Deno.test` uses that harness without
+  importing it. Curried modifiers (`test.each(t)(…)`, `describe.each`,
+  `it.for`, `test.skipIf(c)(…)`, `test.runIf`, bun's `test.if`),
+  Playwright and Vitest `test.extend`, config-named `globalSetup`/
+  `globalTeardown` modules and Mocha root hooks (`mochaHooks`,
+  `mochaGlobalSetup`, `mochaGlobalTeardown`) are read; a modifier's table
+  is data, never a handler. `*.e2e-spec.ts`/`*.e2e-test.ts` and Deno's
+  `*_test.ts` are test files.
+- **Python framework rows.**
+  - FastAPI `@app.on_event` and `add_event_handler`; Flask and Quart app
+    hooks (`teardown_appcontext`, `context_processor`,
+    `shell_context_processor`, `template_*`, `url_*`), Blueprint `app_*`/
+    `*_app_request` hooks and `register_error_handler`; Falcon suffixed
+    responders (`on_get_collection`); Robyn `@app.websocket` with its
+    `on_connect`/`on_close` handlers; DRF `@action` (`drf-actions`, routed
+    by `url_path` or the method name); Django `require_GET`/
+    `require_POST`/`require_safe`, the generic and DRF API view bases and
+    `handler404 =` error views, dotted strings included.
+  - New rules: `flask-cli` (`@app.cli.command`; `click` takes it where the
+    file imports click), `django-views` (class-based view and DRF hooks
+    such as `get_queryset`, `get_context_data`, `form_valid`,
+    `perform_create`), `django-modeladmin` (`ModelAdmin` hooks,
+    `@admin.display`, `@admin.action`), `celery-signals`
+    (`@worker_ready.connect`, `signals.task_failure.connect(f)`),
+    `celery-task-hooks` (`on_failure`, `on_success`, `on_retry`,
+    `after_return`, `before_start` on a `Task` base), `lightning`
+    (LightningModule, DataModule and Callback hooks, named one by one so a
+    module's own `shared_step` is not rooted) and `py-unittest-module`
+    (`setUpModule`, `tearDownModule`, `load_tests`).
+  - pytest enters `pytest_*` hooks, and a `conftest.py` is pytest's
+    whatever it imports; `py-unittest` takes Django's and DRF's test cases
+    and `setUpTestData`.
+  - Library rows: `@atexit.register`, `Thread`/`Process` subclasses'
+    `run`, SQLAlchemy `@validates` and `event.listen`, APScheduler
+    `add_listener`, `typer.run`, scrapy `parse_*` callbacks and dramatiq
+    `GenericActor.perform`.
+- **JVM and Android framework rows** (Java and Kotlin).
+  - New rules: `quarkus-scheduler` and `micronaut-scheduling`
+    (`@Scheduled`), `micronaut-events` (`@EventListener`,
+    `ApplicationEventListener`), `ejb` (`@Schedule`, `@Timeout`,
+    `TimedObject`), `microprofile-messaging` (`@Incoming`/`@Outgoing`),
+    `jakarta-websocket` (`@OnOpen`/`@OnMessage`/`@OnClose`/`@OnError`,
+    programmatic `Endpoint`), and the root-only Android rows
+    `android-adapter` (RecyclerView/List/Pager adapters, `DiffUtil`,
+    `ItemTouchHelper` callbacks), `android-listener` (view, text, sensor,
+    animation and gesture listeners), `androidx-lifecycle`
+    (`ViewModel.onCleared`, lifecycle observers, ViewModel factories) and
+    `firebase-messaging` (`FirebaseMessagingService`).
+  - Spring container callbacks: `spring-context` roots the methods the
+    context calls on beans implementing `ApplicationListener`,
+    `CommandLineRunner`/`ApplicationRunner`, `InitializingBean`/
+    `DisposableBean`, `SmartLifecycle`, `BeanPostProcessor` and the
+    factory post-processors, `FactoryBean`, every `*Aware` setter,
+    `HandlerInterceptor`, `WebMvcConfigurer`, `WebApplicationInitializer`
+    and `HealthIndicator`; `spring-jobs` roots
+    `SchedulingConfigurer.configureTasks`.
+  - Spring implicit constructor injection: a stereotype class
+    (`@Component`, `@Service`, `@Repository`, `@Controller`,
+    `@RestController`, `@Configuration`, …) in a file importing Spring has
+    its sole constructor rooted, else its no-argument one; in Kotlin, its
+    primary constructor.
+  - More container, executor, test and messaging callbacks: Servlet
+    `init`/`destroy`, `ServletContainerInitializer.onStartup`, attribute,
+    binding, session-id and async listeners; JAX-RS `ExceptionMapper`,
+    request and response filters, reader/writer interceptors, message body
+    readers and writers, `ContextResolver`, `ParamConverterProvider`,
+    `Feature`; `RecursiveTask`/`RecursiveAction`/
+    `CountedCompleter.compute`, `ThreadFactory.newThread`,
+    `UncaughtExceptionHandler`, `RejectedExecutionHandler`; JUnit 5
+    extensions, JUnit 4 rules (`TestRule`, `ExternalResource`,
+    `TestWatcher`) and `RunListener`, `@DataPoints`/`@DataPoint`/
+    `@Theory`, JUnit 5.13 parameterized-class hooks, JUnit 3 `suite()`;
+    TestNG listeners and hooks; cucumber `@Default*Transformer`; Spring
+    `@ConnectMapping`, `@MessageExceptionHandler`,
+    `@GraphQlExceptionHandler`, `@SqsListener`, `@PulsarListener`,
+    `@DltHandler`, and Spring Cloud Stream's `@StreamListener` (its
+    package is now detected).
+  - Android callbacks: Activity menus, `onSupportNavigateUp`, key and
+    window hooks, React Native's `ReactActivity`; fragment menus,
+    `onCreatePreferences`, `onActivityResult`; Quick Settings and Wear
+    tiles, `AccessibilityService.onInterrupt`, notification listener,
+    input method and wearable listener service hooks.
+  - `Externalizable.readExternal`/`writeExternal` (by signature) and
+    `@java.io.Serial` members are rooted; `AttributeConverter` moves from
+    `hibernate-listeners` to `jpa-lifecycle`. A `module-info.java`
+    `provides X with A, B;` clause constructs each provider
+    (`META-INF/services` files are still not read).
+- A `symfony-serializer` row (PHP): normalizers, denormalizers, encoders
+  and decoders are roots, called by the Symfony Serializer.
+- `cgg_core::stdlib::OUTSIDE_CONTRACTS`: members of well-known standard-
+  and test-library contracts the tree does not declare (Dart `Matcher`,
+  Java `Comparable`/`Iterator`, C# `IComparable`/`IEnumerable`, Swift
+  `Hashable`/`Codable`, PHP `ArrayAccess`, Ruby `Comparable`, Python
+  `logging.Handler`, `ast.NodeVisitor.visit_*` and others) are rooted as
+  `builtin:outside-contract` instead of reading `medium` dead.
+
+### Changed
+
+- **Entry nodes are named by the full path the tree states.** The name
+  joins the class prefix (`@RequestMapping`, JAX-RS `@Path`, ASP.NET
+  `[Route]` with `[controller]` filled in, NestJS `@Controller`), the
+  enclosing groups and scopes, and the single mount that loads the file:
+  `Get("/favicon")` becomes `Get("/api/app/favicon")`,
+  `RequestMapping("/clear")` becomes
+  `RequestMapping("/member/productCollection/clear")`. JVM prefixes keep
+  their `{param}` names (`GET("/{scopeId}/jobs/{jobId}")`). An entry under
+  a computed group keeps its own path, and so does one whose file is
+  mounted at more than one prefix.
+- **Client-to-server matching joins more prefixes**: Rails `scope`/
+  `namespace` blocks, Phoenix `scope`, Django `include()` (string module,
+  list, or `router.urls` variable, composed across files), Flask nested
+  blueprints whose prefix is set only at `register_blueprint`, Express
+  `app.use('/p', require('./r'))` and Fastify `register(fn, { prefix })`.
+  Mounts compose transitively, up to 4 hops. Next.js, SvelteKit, Astro
+  and Remix file routes take part in HTTP channel matching.
+- **An in-tree instance imported from another module resolves through its
+  type**: TS/JS `import { store } from "./db"`, Python `from db import
+  store` and Go package variables (`T`, `F()`, `pkg.T`, `pkg.F()`). The
+  edge is `high` for a single immutable binding (`const`, Go var),
+  `medium` `guessed-type` otherwise (Python always). A base-class fallback
+  is never taken when the type declares the member.
+- **Java has a locals table.** Parameters (lambdas too, typed or not),
+  locals, enhanced-`for`, `catch`, try-with-resources and pattern
+  variables are recorded with their scope, as in the other languages. A
+  bare Java call always names a method, so a local of the same name never
+  takes the call.
+- Express: route-less `use` also enters middleware on receivers whose
+  name holds `app`, `router` or `api` as a word (`membersApp.use`,
+  `adminRouter.use`), and in files that import Express through an in-tree
+  module (`require('../shared/express')`). `use(makeAuth())` enters the
+  factory, as a routed registration already did.
+- Vercel AI tools are named by their object key (`getWeather`), not by
+  the `tool(…)` call, and a handler inside a route object is routed by
+  that object's `path`/`url`.
+- A bare JS/TS value naming a renamed import (`import { a as b }`; `[b]`)
+  is credited to the import's original definition.
+
+### Fixed
+
+- **Inheritance.**
+  - A bare call to an overload the class inherits bound the class's own
+    overload: in a class declaring only `log(a, b)`, `log("x")` bound that
+    `log`, not the inherited `log(s)`. The own-class lookup now skips a
+    level whose overloads cannot take the call's argument count (Java,
+    C#, Kotlin, Groovy, Scala, Swift, Apex, QL). Constructors, attribute
+    arguments, Scala `using`/`implicit` clauses and curried lists, and
+    Kotlin/Scala `override`s (they inherit their base's defaults) are
+    never read as rejecting a call.
+  - A class that declares no member (`class Mid extends Base {}`) now
+    counts as a site of its name, so `Mid m; m.run()` reaches `Base.run`
+    at `high` when the chain is unique (Java, C#, Kotlin, Python,
+    JavaScript, TypeScript, Dart, Swift). A member-less base
+    (`class EmptyBase: XCTestCase {}`) no longer ends the base chain in
+    Swift, Dart, Objective-C and JS/TS.
+  - A subclass inherits the typed `this.`/`self.` fields its in-tree base
+    classes declare, nearest base first and never over its own (Java, C#,
+    Kotlin, Groovy, Scala, Swift, Dart, PHP, Python, JavaScript,
+    TypeScript). An ambiguous class name contributes nothing.
+  - Framework base-type rules see a type's bases wherever they are
+    declared: a member in one part of a split type (a Swift `extension`, a
+    C# `partial` part such as an EF `*.Designer.cs` or a Blazor
+    code-behind, an Objective-C category, a reopened Ruby class)
+    implements the bases every part names. C# parts are matched within one
+    namespace. XCTest cases in Swift `extension`s and EF
+    `BuildTargetModel` are now entered.
+  - Kotlin `object : Base() { … }` members carry the object expression's
+    bases, not the enclosing class's, and `super.m()` inside them resolves
+    to the expression's base; Kotlin class records are authoritative for a
+    class's bases, as Java's and C#'s are. Kotlin `typealias Base =
+    PagingSource<…>` is recorded: a class deriving from the alias matches
+    rules naming the aliased type, and a local declared with the alias
+    types its receiver.
+  - A dispatched own-member call (`cross-file:override`) and the own-class
+    lookup no longer link a production caller to an override declared in
+    a test file; test callers keep them.
+- **Typed receivers.**
+  - Java: a bare `repo.save()`, where `repo` is a field of the calling
+    class (own or inherited), reads the field's declared type at `high`
+    unless a parameter or local of the name is in scope. It used to read
+    whatever local of that name the file declared last (often another
+    method's, a wrong `medium`), and a local declared in an inner block
+    kept shadowing the field after its block ended (a wrong `high`).
+  - Kotlin and C#: a lambda parameter or loop variable shadows a field. A
+    Kotlin property no longer types a name a lambda parameter or `for`
+    variable binds; in C#, an untyped lambda parameter or `foreach (var x
+    …)` hiding a field leaves the field's type as a guess (`medium`).
+  - TypeScript: a local assigned from a bare call (`const c =
+    getChannel()`, `await load()`) is typed from the function's declared
+    return type, so its method calls bind the class instead of fanning out
+    by name. `Promise<T>` is `T` only when awaited. Only a return type the
+    tree declares members on types the local.
+  - TypeScript: computed types on function locals and `this.` fields
+    (`ReturnType<typeof f>`, `InstanceType<typeof C>`, `Awaited<…>`) are
+    read as what they name. `import P = A.B;` at file or namespace level is
+    an alias of `A.B` for calls written through it.
+  - JS/TS: `new ns.T()` through a namespace import binds the module's
+    class and its constructor, and types a function local built that way.
+    A workspace package whose `exports`, `main`, `module`, `types` or
+    `source` entry points into a build directory (`dist/`, `build/`,
+    `lib/`, `out/`, `esm/`, `cjs/`, `types/`, up to two deep) names its
+    source file.
+  - Python: a bound method handed to a registrar through a string-keyed
+    subscript (`add_node("plan", steps["plan"].run)`) is the method of the
+    one class the file constructs under that key (`{"plan": Planner()}`,
+    `dict(plan=Planner())`). LangGraph apps that build their agents in a
+    dict get an entry for every node.
+  - Python: `*args` and `**kwargs` are a tuple and a dict, so
+    `kwargs.get(…)` no longer matches in-tree `get` methods by name. A
+    call on one member of a dependency-typed parameter
+    (`request.args.get(…)` with `request: Request` from Flask) is
+    `external-module`, as a call on the parameter itself already was;
+    types from `typing`, `collections.abc`, `abc`, `types`, `argparse` and
+    mock modules are not treated as a dependency's object.
+  - Python: a class whose base is computed by a call (`class
+    A(make_base())`, `six.with_metaclass(Meta, Base)`,
+    `Manager.from_queryset(QS)`) records the call as its base, and its
+    `self` chain is open, so a `self.m()` only another class declares is a
+    `medium` guess, not dropped.
+  - Perl `Pkg::f()` written qualified binds the package's sub everywhere,
+    `high` when one candidate.
+  - Facade/delegatee narrowing no longer drops a delegatee the receiver
+    names, outside Rust too. When one fan-out candidate calls another, the
+    callee keeps its edge when the facade's class holds the callee's type
+    in a field and the receiver names that field or the callee's class,
+    but not the facade's (`dataSource.manager.save()` keeps
+    `EntityManager.save` beside `Repository.save`, while `gesture.up()`
+    stays on `TestGesture.up`), or when the callee is reached through
+    `super`, another class inherits it unchanged, and the receiver names
+    the callee's class or that heir. Python, JS/TS, Dart, Groovy, Swift,
+    C++ and PHP; restored edges are `medium`.
+  - Cypress: a command overwritten in a spec file holds for that spec
+    only; other files bind the registration nearest them, not every
+    wrapper.
+- **Top-level code and value credit.**
+  - A call or bare function value at module top level that a resolver
+    binds roots exactly its targets in `--dead-code` (rule
+    `toplevel:invocation`). Module-level calls in C# top-level statements,
+    Python scripts, F# Expecto, OCaml, Perl `.t`, Lua specs, R and Bash
+    `source()` and ScalaTest no longer leave their callees reported dead.
+  - A keyword label is no longer read as a registrar value: in
+    `on_handoff=on_handoff` only the bound function is credited, never a
+    same-named method such as `MyAgentHooks.on_handoff`. A bound top-level
+    bare value (`hooks = on_handoff`) no longer credits same-named
+    callables by name; a bound call keeps its by-name credit.
+  - A JavaScript/TypeScript named function expression passed as an
+    argument (`new CronJob(spec, function hourly() {})`,
+    `forwardRef(function Row() {})`) is referenced by the call, so
+    `--dead-code` no longer reports it.
+  - Dead code (JS/TS): top-level code in vendored directories (`vendors/`,
+    `third_party/`, `bower_components/`, …) no longer roots project
+    callables by name, and other languages' lifecycle names (`equals`,
+    `hashCode`, `Dispose`, `to_s`, `__dunder__` names) no longer root
+    JS/TS methods; only `toString` and `initialize` do.
+- **Framework rule scope.**
+  - Rules in Ruby, PHP, Dart, Elixir, Perl, Erlang and Haskell are gated
+    per file, as Python, JS/TS, Java, Kotlin, Go, Rust and Swift already
+    were: a rule's bare registrars and base types count only in a file
+    carrying its evidence, so one import no longer enables a rule
+    tree-wide. A Laravel `Command` base no longer takes a Symfony console
+    command, API Platform no longer claims Symfony Serializer normalizers
+    or an app's own `FilterInterface`, laravel-lifecycle no longer takes
+    Livewire components, and Sinatra no longer takes a `get` in a file
+    that does not use it. The unit follows each language: Ruby convention
+    directories (`app/models`, `app/controllers`, `app/jobs`, … of a tree
+    requiring Rails), route files under `config/routes/`, bases written
+    qualified (`ActiveRecord::Migration[8.0]`, `< Sinatra::Base`); Elixir
+    modules a file `use`s; Dart `part` files, which share their library's
+    imports. C#, Scala and C stay tree-scoped.
+  - Where rules of one kind enter one target from one site, the rule whose
+    evidence the site's file carries wins, in every language: xUnit keeps
+    a `[Theory]` NUnit also names, Hedgehog keeps a `prop_*` QuickCheck
+    also takes, py-unittest keeps tests in files importing only
+    `unittest`, and Plug.Router keeps a route in its own module over a
+    Phoenix helper the module `use`s.
+  - A route-less decorator no longer evicts the route of the same handler
+    (`@login_required` over a view a `path()` names left only a route-less
+    Django entry). A route-less entry, decorator or base-type, merges into
+    a routed entry of its own framework on the same handler and evicts no
+    other framework's routed entry: a Falcon resource, a DRF viewset
+    method or a Laravel invokable controller has one entry node, its
+    route, and Lambda functions named in SAM and CDK templates stay beside
+    a powertools decorator.
+  - A JS/TS bare-only registrar verb (Vue and Svelte lifecycle hooks,
+    Nitro handlers) no longer mints a closure when written through a
+    receiver (`fs.watch(p, cb)`), and, written bare, mints none in a file
+    without the rule's import, `detect_paths` or registration directory (a
+    gulpfile's `watch('src', …)`).
+  - `aws-lambda` is no longer listed under "seen, no rules" when another
+    rule entered its `lambda_handler`; a celery signal connected with
+    `signals.<name>.connect(f)` was labelled `django-hooks`;
+    `java-concurrent` drops its never-imported `java.lang.Thread` detect
+    prefix.
+- **Routes.**
+  - JAX-RS `@GET @Path("/{id}")` mints one entry, `GET("/prefix/{id}")`,
+    instead of one per annotation; a `@Path` with no verb (a sub-resource
+    locator) keeps its own entry. A verb marker with no path (`@POST`,
+    `@PostMapping`) in a class with a route prefix is named by the prefix
+    (`POST("/users")`), not by the method.
+  - A Kotlin class's route-prefix annotation (`@RequestMapping("/api")`,
+    `@Path`, `@Controller("/x")`) sat on its class-node constructor and
+    minted a false network entry; it no longer does.
+  - Routes registered with an empty path (`r.GET("", h)`, Laravel
+    `Route::get('', …)`) serve their group's path; Laravel took the route
+    `->name(...)` before. A route whose path is a same-file constant
+    (`const UsersPath = "/users"`) reads the constant's value.
+  - Actix `web::resource("/x").route(web::post().to(h))` and chained
+    `.route("/x")` builders give the resource path, and `.to(h)` takes its
+    method from `web::post()`/`web::get()`, so a GET-only handler no
+    longer links to a DELETE client.
+  - Laravel verbs count as routes only on `Route::`/`$router`:
+    `Storage::disk('x')->get('f')`, `Cache::get('k')`, `$this->get(...)`
+    and `$items->put(...)` no longer mint `laravel::get(...)` entries.
+  - chi `Method`/`MethodFunc`/`Handle` routes are read, and a
+    `http.HandlerFunc(f)` wrapped inside a registration is `f`, not a
+    separate route.
+- Rule `gap` texts that said cgg could not do what it does: pytest,
+  xUnit, XCTest (Swift and Objective-C), EUnit, Common Test, F# NUnit,
+  Expecto, `go test`, Gradle tasks, Grails, Dart tests, shelf, scotty,
+  RSpec, Catch2/doctest, `kotlin-runtime` and `kotlinx-coroutines`; the Go
+  plugin's header; a Rust dead-code blind spot (calls inside macro
+  arguments are read).
+
+### Compatibility
+
+- **Entry nodes are renamed.** Scripts that match entry names
+  (`<framework-entry>::network::...`) need updating.
+  - Routes under a class prefix, a group, a scope or a mount carry their
+    full path (`Get("/favicon")` → `Get("/api/app/favicon")`).
+  - JAX-RS handlers have one node instead of two (the `Path(...)` node is
+    gone), verb-only Spring and JAX-RS handlers are renamed to their class
+    route, and JVM prefix templates keep their parameter names (were
+    `{}`). Kotlin controller classes lose their false class-level entries.
+  - Options-object handlers that were `handler_at_<line>` nodes, and
+    Meteor method keys that were quoted (`'tasks.insert'`), carry
+    key-path names (`methods.tasks.insert`); JSON consumers see new names
+    for the same nodes. Vercel AI tool entries change from
+    `X.tool.execute_at_N` to the tool's key.
+- **Entries that used to merge are split.** Entries that shared a node
+  because they had the same local path get one node each (on the stage's
+  named repos: spring-mall +132 callables, tracecat +218, certd +256).
+  The reverse also happens: a route-less entry beside a routed entry of
+  the same framework on the same handler is merged into it (aiohttp
+  `add_view` classes, Starlette endpoints, Falcon resources, DRF router
+  viewsets, Laravel invokable controllers, NestJS middleware; every
+  handler keeps its routed entry).
+- **Minted closures.** New `handler_at_<line>` closures for Vue and Svelte
+  lifecycle callbacks, with in-tree edges moving under them. Key-path
+  callables replace options-object `handler_at_<line>` closures; Redux
+  Toolkit reducers minted under their key path are no longer the by-name
+  target of a component's `dispatch(slice.action())`. A `register`,
+  `addHook`, `ext` or `schedule` call with no Fastify, hapi or Cloudflare
+  Agents evidence mints nothing.
+- **Python unresolved counts roughly halve**: keyword labels are no longer
+  registrar values (netbox 78,018 → 36,756 unresolved sites). A few repos
+  show dead findings that the removed accidental keyword-label credit used
+  to hide.
+- **Confidence moves.**
+  - Java: on 13 named Java, Kotlin and Android repos, 8,522 edges move
+    from `medium` to `high` (same target, the field's declared type), 305
+    `medium` by-name or wrong-type edges are dropped and 474 `high` and 57
+    `medium` edges added (most replace the dropped guesses at the same
+    site).
+  - Kotlin, C# and Java: edges where an untyped local, lambda parameter
+    or loop variable shadows a field move from `high` to `medium` (Kotlin
+    54 and Java 17 on the same repos).
+  - Inheritance: empty-subclass lookups rise from `medium` to `high`. A
+    class name now shared with a member-less class (often a nested test
+    class) can lower a by-name `high` to `medium`.
+  - TypeScript: over 16 named JS/TS repos, 300 edges added (85 `high`),
+    205 `medium` by-name fan-out edges dropped and 149 raised from
+    `medium` to `high`. Receivers typed by an interface bind the
+    interface's member, not each implementation.
+  - Facade: restored delegatee edges are `medium` and none is removed
+    (ts-typeorm +2,227, dart-flutter +737, groovy-gradle +101 on 29 named
+    repos).
+- **Default graph, other changes.** Every inheritance language loses
+  wrong-overload and test-override edges and gains inherited overloads and
+  field-typed receivers. Per-file gating removes entry edges a rule took
+  outside its own files (scala-spark −1,162 pytest edges on 54 named
+  repos; none gains a wrong edge). Python drops 157 `medium` by-name edges
+  on calls through a member of a dependency-typed parameter, one of them
+  right. Test entries move between runners: JS/TS from `js-test-globals`
+  or `jest` to the runner the file imports (`bun-test`, `ava`,
+  `deno-test`, `qunit`); Django test files from `pytest` to
+  `py-unittest`. HTTP channel edges are only gained (none lost on 72
+  repos A/B tested). New `<framework-entry>` nodes come with every new row
+  above; root-only rows (`node: false`) change dead-code results only.
+- **`--dead-code`** reports far fewer false findings (ghostfolio 875 →
+  372, thingsboard 13,107 → 8,442). Where the new roots lift a language's
+  root coverage past 25%, the root-reachability pass turns on and reports
+  `reachable-only-from-dead-code` findings it withheld before. Removing
+  false roots surfaces `low` and `medium` findings where a false root kept
+  a method live (PHP apps especially). Calls in Deno `*_test.ts` files are
+  test code now, so code reached only from them can become a finding.
+- `APPS` claims: `remix` on app-wishlist-remix (was `~remix`), `sveltekit`
+  on app-axum-cratesio, `astro` on app-domainwatchdog-symfony.
+
+### Performance
+
+Measured per stage on the repos each change reaches, paired runs at
+`--jobs 4` unless noted, on a shared host: every result is within the
+max(10%, 1 s) runway. Where time grew, the output grew with it: deno-std
+0.61 → 0.80 s (4.6k more callables), lodash 0.77 → 1.06 s, dart-flutter
+about +0.9 s (4%) from the facade field index. Same-file route constants
+are not looked up in minified files and only for HTTP verbs; without that
+guard two minified bundles made coolify 36% slower. Registrar wrapper
+discovery adds about 39 ms on app-ghost-express. No full-corpus timing has
+been done yet; the release comparison (`scripts/compare-release.py`) will
+supply it.
+
 ## [0.20.2] - 2026-12-21
 
 A documentation and front-end release. Thirteen reviewers checked every
