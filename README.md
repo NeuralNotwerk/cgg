@@ -2013,11 +2013,8 @@ the corpus (the 0.20.0 CHANGELOG entry); recall was not measured:
 The languages with no SQL client, or whose query language is not SQL
 (Apex's SOQL), are listed with the reason in `cgg_core::stdlib::SQL_NA`.
 Not read: SQL query files (SQLDelight `.sq`, sqlc `query.sql`,
-HugSQL/YeSQL, MyBatis mapper XML), a Groovy command call without
-parentheses whose SQL is a bare variable (`sql.execute q`; with
-parentheses, `sql.execute(q)` is labelled `dynamic-sql:parameter`), and
-a database client spawned from another language
-(`subprocess.run(["psql", "-c", …])`).
+HugSQL/YeSQL, MyBatis mapper XML), and a database client spawned from
+another language (`subprocess.run(["psql", "-c", …])`).
 
 ## Framework entry points
 

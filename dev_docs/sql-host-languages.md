@@ -119,8 +119,9 @@ second argument. A fragment (jOOQ `DSL.table/field/condition/sql`, and every
 language's fragment rows) counts only with whitespace, an operator, a
 hole or a SQL keyword in it: `DSL.table("locks")` is a name, not SQL. Java
 parameters are read from the enclosing method or lambda (Java has no
-locals table). Not read: Groovy command calls (`sql.execute q`),
-MyBatis-Plus wrapper fragments, doobie `Query[A,B]("…")`/`Update`
+locals table); Groovy command calls (`sql.execute q`) and Scala infix
+calls (`st execute "…"`) are read like the parenthesised call since
+0.20.2. Not read: MyBatis-Plus wrapper fragments, doobie `Query[A,B]("…")`/`Update`
 constructors, Hibernate `@Formula`/`@Where`, and SQLDelight/MyBatis XML
 query files (out of scope). Apex stays in `SQL_NA` (SOQL is not SQL).
 
@@ -646,8 +647,6 @@ Known gaps left by the 0.20.0 waves (also in BACKLOG.md):
 - **Swift FMDB through an in-tree `extension FMDatabase` wrapper**: the
   graph binds the wrapper, so `--externals=sql` lists no site, though the
   function still carries `sql-call:FMDB`.
-- **Groovy command calls** without parentheses (`sql.execute q`, a
-  `command_chain`) are not read.
 - **Class-level JVM annotations** (`@NamedNativeQuery`, `@SQLDelete` on
   an entity) label the class only when the class is itself a callable.
 - **Go `QueryRow("")`** with an empty literal is read as computed text
