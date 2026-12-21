@@ -57,7 +57,9 @@ pub(crate) fn collect(tree: &Tree, source: &[u8], path: &Path, facts: &mut FileF
         let markers: Vec<String> = decorators
             .iter()
             .filter_map(|d| d.utf8_text(source).ok())
-            .filter(|t| cgg_core::frameworks::rules::is_class_annotation_marker("typescript", t))
+            .filter(|t| {
+                cgg_core::frameworks::rules::is_class_annotation_marker("typescript", t)
+            })
             .map(|t| decorator_name(t).to_string())
             .collect();
         if markers.is_empty() {
@@ -91,7 +93,10 @@ pub(crate) fn collect(tree: &Tree, source: &[u8], path: &Path, facts: &mut FileF
 fn find_classes<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
     let mut c = node.walk();
     for child in node.named_children(&mut c) {
-        if matches!(child.kind(), "class_declaration" | "abstract_class_declaration") {
+        if matches!(
+            child.kind(),
+            "class_declaration" | "abstract_class_declaration"
+        ) {
             out.push(child);
         }
         find_classes(child, out);
@@ -248,7 +253,8 @@ fn read_sibling(path: &Path, rel: &str) -> Option<String> {
         return None;
     }
     let file = path.parent()?.join(rel.trim_start_matches("./"));
-    if std::fs::metadata(&file).map_or(true, |m| !m.is_file() || m.len() > MAX_TEMPLATE_BYTES)
+    if std::fs::metadata(&file)
+        .map_or(true, |m| !m.is_file() || m.len() > MAX_TEMPLATE_BYTES)
     {
         return None;
     }
@@ -481,7 +487,8 @@ fn bare_names(expr: &str) -> Vec<&str> {
         }
         if c.is_ascii_alphabetic() || c == b'_' || c == b'$' {
             let s = i;
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$')
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'$')
             {
                 i += 1;
             }
@@ -540,7 +547,14 @@ mod tests {
         let got = read(
             "<p [disabled]=\"isBusy()\" title=\"{{ label() }}\">{{ total | number }}</p>\n@if (canEdit()) { <b *ngFor=\"let x of xs(); trackBy: byId\"></b> }\n<i [(ngModel)]=\"value\" [displayWith]=\"displayFn\"></i>",
             &[
-                "isBusy", "label", "total", "canEdit", "xs", "byId", "value", "number",
+                "isBusy",
+                "label",
+                "total",
+                "canEdit",
+                "xs",
+                "byId",
+                "value",
+                "number",
                 "displayFn",
             ],
         );

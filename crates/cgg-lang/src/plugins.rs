@@ -35,6 +35,7 @@ pub use java_lombok::{
     DELEGATE_TARGET_ATTR as LOMBOK_DELEGATE_TARGET_ATTR,
     settle_delegates as settle_lombok_delegates,
 };
+pub(crate) mod angular;
 pub mod javascript;
 pub mod julia;
 pub mod kivy;
@@ -43,7 +44,6 @@ pub mod lean;
 pub mod lua;
 pub(crate) mod manifest;
 mod markup;
-pub(crate) mod angular;
 pub mod nix;
 pub mod objc;
 pub mod ocaml;

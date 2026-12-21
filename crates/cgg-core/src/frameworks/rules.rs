@@ -30260,7 +30260,10 @@ pub fn methods_only_through_registrars(id: &str, language: &str) -> bool {
 /// `updated`) are common words, and a Phoenix LiveView hook object writes
 /// `mounted() {}` too.
 pub fn methods_need_file_evidence(id: &str, language: &str) -> bool {
-    matches!((id, language), ("vue-lifecycle", "javascript" | "typescript"))
+    matches!(
+        (id, language),
+        ("vue-lifecycle", "javascript" | "typescript")
+    )
 }
 
 /// Rules whose registrars are package functions of the framework

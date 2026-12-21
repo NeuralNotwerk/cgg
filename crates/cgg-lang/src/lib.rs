@@ -698,7 +698,8 @@ impl<'a> ExtractCtx<'a> {
         let lower = verb.to_ascii_lowercase();
         if !matches!(self.language, "javascript" | "typescript")
             || self.extra_verbs.contains(&lower)
-            || !builtin_bare_only_verbs_for(self.language).is_some_and(|s| s.contains(&lower))
+            || !builtin_bare_only_verbs_for(self.language)
+                .is_some_and(|s| s.contains(&lower))
         {
             return true;
         }
@@ -723,14 +724,15 @@ impl<'a> ExtractCtx<'a> {
                     spec.detect.iter().any(|d| {
                         let d = d.trim_end_matches('/');
                         i.path == d
-                            || i.path
-                                .strip_prefix(d)
-                                .is_some_and(|r| r.starts_with('/'))
+                            || i.path.strip_prefix(d).is_some_and(|r| r.starts_with('/'))
                     })
                 }) || spec.detect_paths.iter().any(|m| path_names(m))
-                    || cgg_core::frameworks::rules::registrar_paths_for(spec.id, spec.language)
-                        .iter()
-                        .any(|m| path_names(m)))
+                    || cgg_core::frameworks::rules::registrar_paths_for(
+                        spec.id,
+                        spec.language,
+                    )
+                    .iter()
+                    .any(|m| path_names(m)))
         })
     }
 

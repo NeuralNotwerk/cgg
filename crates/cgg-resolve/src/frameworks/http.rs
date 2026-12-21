@@ -707,7 +707,11 @@ fn served_routes(
 fn file_routed(e: &FrameworkEntry) -> Option<(&str, &str)> {
     // A registration routed by its file (Nitro's `api/x.post.ts`):
     // `rules::registrar_file_route_dirs`, which both JS languages share.
-    let by_file = !cgg_core::frameworks::rules::registrar_file_route_dirs(&e.framework, "typescript").is_empty();
+    let by_file = !cgg_core::frameworks::rules::registrar_file_route_dirs(
+        &e.framework,
+        "typescript",
+    )
+    .is_empty();
     if e.shape != EntryShape::ModulePath && !by_file {
         return None;
     }
@@ -719,7 +723,10 @@ fn file_routed(e: &FrameworkEntry) -> Option<(&str, &str)> {
     }
     // A Nitro handler with no method suffix serves every method.
     if by_file {
-        return e.route.starts_with('/').then_some(("all", e.route.as_str()));
+        return e
+            .route
+            .starts_with('/')
+            .then_some(("all", e.route.as_str()));
     }
     (e.route.starts_with("/api/") && e.evidence.ends_with("exports `default`"))
         .then_some(("all", e.route.as_str()))

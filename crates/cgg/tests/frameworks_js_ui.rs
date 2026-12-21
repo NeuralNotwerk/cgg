@@ -140,11 +140,17 @@ fn react_class_components_root_render() {
     ]);
     let d = dead(tmp.path());
     assert!(
-        d.roots.get("Board.render").is_some_and(|r| r.contains("react-class")),
+        d.roots
+            .get("Board.render")
+            .is_some_and(|r| r.contains("react-class")),
         "{:?}",
         d.roots
     );
-    assert!(d.roots.get("Tile.render").is_some_and(|r| r.contains("react-class")));
+    assert!(
+        d.roots
+            .get("Tile.render")
+            .is_some_and(|r| r.contains("react-class"))
+    );
     assert!(!d.findings.contains("Board.cell"), "{:?}", d.findings);
     assert!(d.findings.contains("Report.render"), "{:?}", d.findings);
 }
@@ -214,18 +220,46 @@ fn angular_hooks_injection_and_template_bindings() {
         "InlineComponent.toggle",
         "InlineComponent.label",
     ] {
-        assert!(!d.findings.contains(live), "{live} reported: {:?}", d.findings);
+        assert!(
+            !d.findings.contains(live),
+            "{live} reported: {:?}",
+            d.findings
+        );
     }
     // Not the injector's, and not named bare by the template
     // (`dialogRef.close()` is another object's).
-    for reported in ["Plain.constructor", "UserComponent.unused", "UserComponent.close"] {
-        assert!(d.findings.contains(reported), "{reported}: {:?}", d.findings);
+    for reported in [
+        "Plain.constructor",
+        "UserComponent.unused",
+        "UserComponent.close",
+    ] {
+        assert!(
+            d.findings.contains(reported),
+            "{reported}: {:?}",
+            d.findings
+        );
     }
     let g = graph(tmp.path());
-    assert!(entered(&g, "angular-template::(click)", "UserComponent.onSave"));
-    assert!(entered(&g, "angular-template::(click)", "InlineComponent.toggle"));
-    assert!(entered(&g, "angular-template::render", "UserComponent.isBusy"));
-    assert!(entered(&g, "angular-template::(window:resize)", "UserComponent.onResize"));
+    assert!(entered(
+        &g,
+        "angular-template::(click)",
+        "UserComponent.onSave"
+    ));
+    assert!(entered(
+        &g,
+        "angular-template::(click)",
+        "InlineComponent.toggle"
+    ));
+    assert!(entered(
+        &g,
+        "angular-template::render",
+        "UserComponent.isBusy"
+    ));
+    assert!(entered(
+        &g,
+        "angular-template::(window:resize)",
+        "UserComponent.onResize"
+    ));
 }
 
 /// The injector's decorators are Angular's only in a file importing
@@ -275,8 +309,16 @@ fn vue_lifecycle_hooks_and_composition_callbacks() {
         ),
     ]);
     let g = graph(tmp.path());
-    assert!(entered(&g, "vue-lifecycle::mounted", "mounted"), "{:?}", g.entries);
-    assert!(entered(&g, "vue-lifecycle::changed", "changed"), "{:?}", g.entries);
+    assert!(
+        entered(&g, "vue-lifecycle::mounted", "mounted"),
+        "{:?}",
+        g.entries
+    );
+    assert!(
+        entered(&g, "vue-lifecycle::changed", "changed"),
+        "{:?}",
+        g.entries
+    );
     assert!(
         g.entries
             .iter()
@@ -286,7 +328,11 @@ fn vue_lifecycle_hooks_and_composition_callbacks() {
     );
     // The hook object's method and `fs.watch`'s closure: no entry, and
     // the closure is not minted (its call stays with `follow`).
-    assert!(!g.entries.iter().any(|(_, d)| d.ends_with("Chart.mounted") || d == "Hooks.Chart.mounted"));
+    assert!(
+        !g.entries
+            .iter()
+            .any(|(_, d)| d.ends_with("Chart.mounted") || d == "Hooks.Chart.mounted")
+    );
     assert!(!g.callables.contains("handler_at_3"), "{:?}", g.callables);
 }
 
@@ -307,7 +353,11 @@ fn svelte_lifecycle_and_rune_modules() {
         ),
     ]);
     let g = graph(tmp.path());
-    assert!(entered(&g, "svelte-lifecycle::stop", "stop"), "{:?}", g.entries);
+    assert!(
+        entered(&g, "svelte-lifecycle::stop", "stop"),
+        "{:?}",
+        g.entries
+    );
     assert!(
         g.entries
             .iter()
@@ -330,7 +380,10 @@ fn svelte_lifecycle_and_rune_modules() {
 #[test]
 fn nitro_handlers_are_routed_by_their_files() {
     let tmp = tree(&[
-        ("server/nitro.config.ts", "export default defineNitroConfig({});\n"),
+        (
+            "server/nitro.config.ts",
+            "export default defineNitroConfig({});\n",
+        ),
         (
             "server/utils/user.ts",
             "import type { H3Event } from 'h3';\nexport function who(e: H3Event) { return 1; }\n",
@@ -372,7 +425,10 @@ fn nitro_handlers_are_routed_by_their_files() {
         g.http
     );
     assert_eq!(
-        g.entries.iter().filter(|(s, _)| s.contains("nitro::")).count(),
+        g.entries
+            .iter()
+            .filter(|(s, _)| s.contains("nitro::"))
+            .count(),
         3,
         "{:?}",
         g.entries
@@ -398,11 +454,11 @@ fn nextjs_layouts_boundaries_and_metadata_files() {
             "app/dashboard/loading.tsx",
             "export default function Loading() { return null; }\n",
         ),
-        ("app/sitemap.ts", "export default function sitemap() { return []; }\n"),
         (
-            "instrumentation.ts",
-            "export function register() {}\n",
+            "app/sitemap.ts",
+            "export default function sitemap() { return []; }\n",
         ),
+        ("instrumentation.ts", "export function register() {}\n"),
     ]);
     let g = graph(tmp.path());
     for (route, target) in [
@@ -414,7 +470,9 @@ fn nextjs_layouts_boundaries_and_metadata_files() {
         assert!(entered(&g, route, target), "{target}: {:?}", g.entries);
     }
     assert!(
-        g.entries.iter().any(|(s, d)| s.contains("nextjs") && d == "register"),
+        g.entries
+            .iter()
+            .any(|(s, d)| s.contains("nextjs") && d == "register"),
         "{:?}",
         g.entries
     );
