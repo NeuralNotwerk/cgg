@@ -28,6 +28,10 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
+        // A build script must not write the index (`git status` refreshes
+        // it opportunistically); a rewritten index would rerun this script
+        // on the next build.
+        .arg("--no-optional-locks")
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
         .output()
@@ -81,14 +85,26 @@ fn main() {
     let build = if official_env || !in_checkout {
         version.clone()
     } else {
+        // In a linked worktree `.git` is a file (`gitdir: …`): HEAD and the
+        // index live in the per-worktree git dir and refs in the common
+        // one. Naming `.git/HEAD` there named a missing file, which cargo
+        // treats as always changed, so every build in a worktree reran
+        // this script, recompiled the crate and relinked every test binary.
+        let git_path = |what: &str| {
+            git(&root, &["rev-parse", "--path-format=absolute", what])
+                .map(|s| std::path::PathBuf::from(s.trim()))
+                .filter(|p| p.exists())
+        };
+        let git_dir = git_path("--git-dir").unwrap_or_else(|| root.join(".git"));
+        let common_dir = git_path("--git-common-dir").unwrap_or_else(|| git_dir.clone());
         for p in [
-            ".git/HEAD",
-            ".git/index",
-            ".git/refs",
-            "crates",
-            "Cargo.toml",
-            "Cargo.lock",
+            git_dir.join("HEAD"),
+            git_dir.join("index"),
+            common_dir.join("refs"),
         ] {
+            println!("cargo:rerun-if-changed={}", p.display());
+        }
+        for p in ["crates", "Cargo.toml", "Cargo.lock"] {
             println!("cargo:rerun-if-changed={}", root.join(p).display());
         }
         let head = git(&root, &["rev-parse", "--short=7", "HEAD"])
