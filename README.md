@@ -1781,7 +1781,8 @@ enters (`@hub.expose(...)`) adds the library to the framework-coverage
 
 The inventory goes to a sidecar like the dead-code report
 (`<output>.externals.txt`, or `--externals-format json` for
-`cgg.externals.v1`; stderr when there is no `-o`). The graph composes
+`cgg.externals.v1`; with no `-o`, the text report goes to stderr and the
+JSON report to stdout under `--no-graph`). The graph composes
 with every query flag:
 
 ```bash
@@ -1865,9 +1866,9 @@ Python (`cgg.analyze(path, externals=True)` → `graph.externals`,
 `cgg_graph_render(g, "externals-json")`) return the same document.
 Every one of the 50 languages has a fixture in
 `crates/cgg/tests/externals.rs` or a recorded reason it has none (GraphQL,
-Apex and SQL have no import mechanism; a QL `import` no `.qll` in the tree
-answers is a `third-party` library named by its first segment), and the
-per-language status lives in
+Apex and SQL have no import mechanism, GLSL no library mechanism; a QL
+`import` no `.qll` in the tree answers is a `third-party` library named by
+its first segment), and the per-language status lives in
 [`dev_docs/matrix/17-external-dependencies.md`](dev_docs/matrix/17-external-dependencies.md).
 
 ## SQL labelling
@@ -2327,8 +2328,8 @@ log:
 ```text
 framework coverage
   recognised     laravel (network, 281 entries) · symfony (network, 1 entry)
-  seen, no rules wordpress — found in 5 file(s), entries NOT enumerated
-                   (cgg has no entry rules for this framework)
+  seen, no rules slim — found in 5 file(s), entries NOT enumerated
+                   cgg has no entry rules for Slim. …
   no rules      1 file(s) in languages with no framework rules (verilog)
 
   Entry-node coverage is PARTIAL. Handlers of the frameworks listed under
@@ -2415,7 +2416,7 @@ Linked today:
 | MCP | Python, JS/TS, Go, Rust, C#, Java, Kotlin, PHP, Ruby | every MCP server rule |
 | Electron IPC | `ipcRenderer.invoke/send`, `webContents.send` | `ipcMain.handle/on`, `ipcRenderer.on` |
 | Tauri | `invoke("cmd")` (JS/TS) | `#[tauri::command]` |
-| Socket.IO | `emit` (JS/TS both sides, Flask-SocketIO) | `on` handlers (JS/TS), `@sio.on` (Python) |
+| Socket.IO | `emit` (JS/TS both sides, Flask-SocketIO; Java, Kotlin, Swift and Dart clients) | `on` handlers (JS/TS), `@sio.on` (Python) |
 | SignalR | `invoke`/`send` (JS/TS), `InvokeAsync` (C#) | `Hub` methods; hub `SendAsync` reaches JS `connection.on` |
 | Celery | `task.delay()`, `apply_async`, `send_task("name")` | `@app.task`, `@shared_task` |
 | Sidekiq / ActiveJob | `Job.perform_async`, `perform_later` | the job's `perform` |
@@ -2467,7 +2468,7 @@ library's import, through `process`/`window`/`document`/jQuery, of a
 URL or POSIX-signal route, of an event only Node's core servers, streams
 and child processes emit (`data`, `end`, `exit`, `request`, …, JS/TS
 `network`/`queue` rules), through a receiver typed from Node's
-`http`/`https`/`net`/`tls` modules, or in a test file that does not
+`http`/`https`/`http2`/`net`/`tls` modules, or in a test file that does not
 import the rule's `detect` library is not the rule's. `registrar_args`
 narrows it further by the call's first string argument: exact names
 (ignoring ASCII case) or `prefix*`/`*suffix`/`prefix*suffix` patterns,
