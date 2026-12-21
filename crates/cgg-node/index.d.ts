@@ -113,27 +113,70 @@ export declare function analyze(paths: string | Array<string>, options?: Analyze
  * double negative.
  */
 export interface AnalyzeOptions {
+  /**
+   * Regexes, or `glob:` patterns, naming the callables to keep (`--filter`);
+   * `hops` sets how far around them. Default none: the whole graph.
+   */
   filter?: Array<string>
   /** Start of a single shortest call path; requires `pathTo`. */
   pathFrom?: string
   /** End of a single shortest call path; requires `pathFrom`. */
   pathTo?: string
+  /**
+   * Neighbourhood depth around each `filter` match (`-n`). Default `-1`,
+   * no query; `0` enumerates full call paths.
+   */
   hops?: number
+  /** Path cap per match when `hops` is `0` (`--max-paths`). Default `1000`. */
   maxPaths?: number
+  /**
+   * Drop callables whose qualified name contains one of these substrings
+   * (`--exclude-partial`). Default none.
+   */
   excludePartial?: Array<string>
+  /**
+   * Drop callables whose qualified name matches one of these globs
+   * (`--exclude-glob`). Default none.
+   */
   excludeGlob?: Array<string>
+  /**
+   * Drop callables whose qualified name matches one of these regexes
+   * (`--exclude-regex`). Default none.
+   */
   excludeRegex?: Array<string>
+  /**
+   * Language ids to analyze (`--lang`; `languages()` lists them).
+   * Default every language.
+   */
   lang?: Array<string>
+  /** Worker threads (`--jobs`). Default `0`: half the physical cores. */
   jobs?: number
+  /** An extra gitignore-syntax ignore file (`--ignore-file`). Default none. */
   ignoreFile?: string
   /**
    * Skip minified JS/CSS at walk time. `false` (the default)
    * analyzes bundles like any other source.
    */
   skipMinified?: boolean
+  /**
+   * Add leaf nodes for calls into third-party code (`--include-external`).
+   * Off by default.
+   */
   includeExternal?: boolean
+  /**
+   * Add leaf nodes for calls into the standard library
+   * (`--include-stdlib`). Off by default.
+   */
   includeStdlib?: boolean
+  /**
+   * Add interface → implementation fan-out edges (`--dynamic-dispatch`).
+   * Off by default.
+   */
   dynamicDispatch?: boolean
+  /**
+   * Add edges for functions passed by name as values
+   * (`--reference-edges`). Off by default.
+   */
   referenceEdges?: boolean
   /**
    * Bind an unplaced Rust call whose name is unique in the tree, at
@@ -147,13 +190,37 @@ export interface AnalyzeOptions {
    * node per test, benchmark or fuzz harness.
    */
   testEntries?: boolean
+  /**
+   * Report dead-code findings in test code too (`--include-tests`). Off
+   * by default.
+   */
   includeTests?: boolean
+  /**
+   * Mark callables nothing appears to call (`Callable.unreferenced`;
+   * `--dead-code`). Off by default.
+   */
   deadCode?: boolean
   /** `"high"` (default), `"medium"` or `"low"`. */
   deadCodeConfidence?: string
+  /**
+   * Suppress dead-code findings whose qualified name matches one of these
+   * patterns (`--ignore-names`). Default none.
+   */
   ignoreNames?: Array<string>
+  /**
+   * Suppress dead-code findings on callables carrying an attribute
+   * matching this pattern (`--ignore-attributes`). Default none.
+   */
   ignoreAttributes?: string
+  /**
+   * Declared-roots config for the dead-code pass (`--roots`). Default:
+   * the nearest `cgg-deadcode.toml` above the analyzed paths.
+   */
   roots?: string
+  /**
+   * A git revspec; the callables it changed join `filter` (`--since`).
+   * Default none.
+   */
   since?: string
   /**
    * Token budget for the rendered graph — `"100k"`, `"120000"`,
@@ -202,14 +269,14 @@ export interface AnalyzeOptions {
   /**
    * Inventory the libraries the tree reaches outside itself and add
    * one leaf per library symbol to the full graph: `true` (third-party,
-   * system, native, process), `"all"`, `"process,native"` or
+   * system, native, process, sql), `"all"`, `"process,native"` or
    * `["process", "native"]`. Read the inventory with `externalsJson()`
    * / `externalsText()`.
    */
   externals?: boolean | string | Array<string>
   /**
    * Remove names from the walker's built-in deny list (`vendor`,
-   * `third_party`, …) for this run; `.git` stays denied.
+   * `build`, …) for this run; `.git` stays denied.
    */
   allowDirs?: Array<string>
   /**
@@ -241,21 +308,45 @@ export declare function analyzeSync(paths: string | Array<string>, options?: Ana
 export interface Callable {
   /** Content-derived id — stable across runs, not a positional index. */
   id: number
+  /**
+   * Qualified name, owner and module path included, as `filter` matches
+   * it. Not unique: overloads and copies of one file can share it.
+   */
   qualifiedName: string
+  /** The bare name, without owner or module path. */
   simpleName: string
+  /**
+   * `"function"`, `"method"`, `"constructor"`, `"destructor"`,
+   * `"closure"`, `"property"`, or `"group"` on a rolled-up graph.
+   */
   kind: string
+  /** Language id of the callable's file, as `languages()` lists it. */
   language: string
-  /** The owning file's id, not a path. Look it up in `Graph::files`. */
+  /** The owning file's id, not a path. Look it up in `Graph.files`. */
   file: number
+  /**
+   * First line of the callable's span, 1-based and inclusive; see
+   * `declStartLine` for where its decorators start.
+   */
   startLine: number
+  /** Last line of the callable's span, 1-based and inclusive. */
   endLine: number
   /**
    * First line of the declaration counting leading decorators,
    * attributes and annotations; `startLine` when there are none.
    */
   declStartLine: number
+  /** A one-line preview of the signature; may be empty. */
   signatureHint: string
+  /**
+   * The visibility the language wrote (`"pub"`, `"public"`,
+   * `"internal"`), or `""` for the language's default.
+   */
   visibility: string
+  /**
+   * True for nodes cgg minted rather than found in source: framework
+   * entries, external/stdlib exit nodes, derives, minted closures.
+   */
   synthetic: boolean
   /**
    * What a synthetic node is, `undefined` otherwise. `"closure"`,
@@ -284,16 +375,27 @@ export interface Callable {
  * different words.
  */
 export interface Edge {
+  /** Id of the calling `Callable`. */
   src: number
+  /** Id of the called `Callable`. */
   dst: number
+  /**
+   * 1-based line of the call site in the caller's file; `0` on a
+   * rolled-up edge, which has no single site.
+   */
   siteLine: number
+  /**
+   * Byte offset of the call site in the caller's file; `0` on a
+   * rolled-up edge.
+   */
   siteByte: number
   /** `"high"`, `"medium"` or `"low"`. */
   confidence: string
   /**
    * How the edge was established — `"direct"`, `"dynamic"`,
-   * `"reference"`, `"external"`, `"stdlib"`, `"ffi"`, `"descriptor"`
-   * or `"framework_entry"`. Filter on this to keep only edges you trust.
+   * `"reference"`, `"property"`, `"external"`, `"stdlib"`, `"ffi"`,
+   * `"descriptor"`, `"dispatch"` or `"framework_entry"`. Filter on this to
+   * keep only edges you trust.
    */
   via: string
   /**
@@ -317,6 +419,7 @@ export interface File {
    * index (ids are content hashes now, not array offsets).
    */
   id: number
+  /** The path as walked, `/`-separated on every platform. */
   path: string
 }
 
@@ -328,14 +431,29 @@ export declare function languages(): Array<string>
  * `callables.length` on a filtered run.
  */
 export interface Metrics {
+  /** Files the walk found. */
   filesDiscovered: number
+  /** Files parsed and extracted. */
   filesAnalyzed: number
+  /**
+   * Files skipped for any reason but a parse failure (ignored, binary,
+   * minified, too deep, no language).
+   */
   filesSkipped: number
+  /** Callables in the whole analysis. */
   callables: number
+  /** Edges in the whole analysis. */
   edges: number
+  /** Call sites no resolver bound. */
   unresolvedCalls: number
+  /** Call sites into the language's standard library. */
   stdlibCalls: number
+  /**
+   * Call sites into code outside the tree and outside the standard
+   * library.
+   */
   externalCalls: number
+  /** Wall-clock time of the analysis, in milliseconds. */
   wallMs: number
 }
 
@@ -347,12 +465,14 @@ export interface RollupInfo {
   members: number
   /** Distinct source files they came from. */
   files: number
+  /** Language ids of the members. */
   languages: Array<string>
   /**
    * Calls between two members, counted rather than drawn as a
    * self-loop.
    */
   internalCalls: number
+  /** Members the dead-code pass found no caller for. */
   unreferencedMembers: number
 }
 
@@ -381,6 +501,10 @@ export interface TaintTraceOptions {
    * for a mermaid graph, the tree to reanalyze. Default `.`.
    */
   root?: string
+  /**
+   * Source selectors (`pattern[@port]`, `global:`/`literal:`/`public:`
+   * prefixes, `receiver:NAME`), as `--source` takes them.
+   */
   sources?: Array<string>
   /**
    * Sink selectors; `"sql"` or `"sql:write,schema"` selects the SQL
@@ -388,12 +512,19 @@ export interface TaintTraceOptions {
    * statement groups), and such a finding carries `sql`.
    */
   sinks?: Array<string>
+  /**
+   * Sanitizer selectors, as `--sanitizer` takes them; each needs a
+   * rule to apply to.
+   */
   sanitizers?: Array<string>
   /** Path of a JSON rules file. */
   rules?: string
   /** A rules document as text, instead of `rules`. */
   rulesJson?: string
-  /** The graph as text (`-t json` or mermaid), instead of a path. */
+  /**
+   * The graph as text (`-t json` or mermaid), instead of a path;
+   * read by `taintTraceJson` only.
+   */
   graphText?: string
   /** Worker threads for a mermaid graph's reanalysis (0 = default). */
   jobs?: number

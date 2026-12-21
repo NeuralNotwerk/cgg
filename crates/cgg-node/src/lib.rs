@@ -38,25 +38,48 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[napi(object)]
 #[derive(Default)]
 pub struct AnalyzeOptions {
+    /// Regexes, or `glob:` patterns, naming the callables to keep (`--filter`);
+    /// `hops` sets how far around them. Default none: the whole graph.
     pub filter: Option<Vec<String>>,
     /// Start of a single shortest call path; requires `pathTo`.
     pub path_from: Option<String>,
     /// End of a single shortest call path; requires `pathFrom`.
     pub path_to: Option<String>,
+    /// Neighbourhood depth around each `filter` match (`-n`). Default `-1`,
+    /// no query; `0` enumerates full call paths.
     pub hops: Option<i32>,
+    /// Path cap per match when `hops` is `0` (`--max-paths`). Default `1000`.
     pub max_paths: Option<u32>,
+    /// Drop callables whose qualified name contains one of these substrings
+    /// (`--exclude-partial`). Default none.
     pub exclude_partial: Option<Vec<String>>,
+    /// Drop callables whose qualified name matches one of these globs
+    /// (`--exclude-glob`). Default none.
     pub exclude_glob: Option<Vec<String>>,
+    /// Drop callables whose qualified name matches one of these regexes
+    /// (`--exclude-regex`). Default none.
     pub exclude_regex: Option<Vec<String>>,
+    /// Language ids to analyze (`--lang`; `languages()` lists them).
+    /// Default every language.
     pub lang: Option<Vec<String>>,
+    /// Worker threads (`--jobs`). Default `0`: half the physical cores.
     pub jobs: Option<u32>,
+    /// An extra gitignore-syntax ignore file (`--ignore-file`). Default none.
     pub ignore_file: Option<String>,
     /// Skip minified JS/CSS at walk time. `false` (the default)
     /// analyzes bundles like any other source.
     pub skip_minified: Option<bool>,
+    /// Add leaf nodes for calls into third-party code (`--include-external`).
+    /// Off by default.
     pub include_external: Option<bool>,
+    /// Add leaf nodes for calls into the standard library
+    /// (`--include-stdlib`). Off by default.
     pub include_stdlib: Option<bool>,
+    /// Add interface → implementation fan-out edges (`--dynamic-dispatch`).
+    /// Off by default.
     pub dynamic_dispatch: Option<bool>,
+    /// Add edges for functions passed by name as values
+    /// (`--reference-edges`). Off by default.
     pub reference_edges: Option<bool>,
     /// Bind an unplaced Rust call whose name is unique in the tree, at
     /// `low` confidence. Off by default.
@@ -66,13 +89,25 @@ pub struct AnalyzeOptions {
     /// `true` (the default) mints one `<framework-entry>::test::<harness>`
     /// node per test, benchmark or fuzz harness.
     pub test_entries: Option<bool>,
+    /// Report dead-code findings in test code too (`--include-tests`). Off
+    /// by default.
     pub include_tests: Option<bool>,
+    /// Mark callables nothing appears to call (`Callable.unreferenced`;
+    /// `--dead-code`). Off by default.
     pub dead_code: Option<bool>,
     /// `"high"` (default), `"medium"` or `"low"`.
     pub dead_code_confidence: Option<String>,
+    /// Suppress dead-code findings whose qualified name matches one of these
+    /// patterns (`--ignore-names`). Default none.
     pub ignore_names: Option<Vec<String>>,
+    /// Suppress dead-code findings on callables carrying an attribute
+    /// matching this pattern (`--ignore-attributes`). Default none.
     pub ignore_attributes: Option<String>,
+    /// Declared-roots config for the dead-code pass (`--roots`). Default:
+    /// the nearest `cgg-deadcode.toml` above the analyzed paths.
     pub roots: Option<String>,
+    /// A git revspec; the callables it changed join `filter` (`--since`).
+    /// Default none.
     pub since: Option<String>,
     /// Token budget for the rendered graph — `"100k"`, `"120000"`,
     /// `"1.5m"`. The graph is folded to a coarser granularity only if
@@ -108,12 +143,12 @@ pub struct AnalyzeOptions {
     pub from_graph: Option<String>,
     /// Inventory the libraries the tree reaches outside itself and add
     /// one leaf per library symbol to the full graph: `true` (third-party,
-    /// system, native, process), `"all"`, `"process,native"` or
+    /// system, native, process, sql), `"all"`, `"process,native"` or
     /// `["process", "native"]`. Read the inventory with `externalsJson()`
     /// / `externalsText()`.
     pub externals: Option<Either3<bool, String, Vec<String>>>,
     /// Remove names from the walker's built-in deny list (`vendor`,
-    /// `third_party`, …) for this run; `.git` stays denied.
+    /// `build`, …) for this run; `.git` stays denied.
     pub allow_dirs: Option<Vec<String>>,
     /// Bind calls written at module/file scope to a synthetic per-file
     /// caller. Off by default.
@@ -131,19 +166,33 @@ pub struct AnalyzeOptions {
 pub struct Callable {
     /// Content-derived id — stable across runs, not a positional index.
     pub id: i64,
+    /// Qualified name, owner and module path included, as `filter` matches
+    /// it. Not unique: overloads and copies of one file can share it.
     pub qualified_name: String,
+    /// The bare name, without owner or module path.
     pub simple_name: String,
+    /// `"function"`, `"method"`, `"constructor"`, `"destructor"`,
+    /// `"closure"`, `"property"`, or `"group"` on a rolled-up graph.
     pub kind: String,
+    /// Language id of the callable's file, as `languages()` lists it.
     pub language: String,
-    /// The owning file's id, not a path. Look it up in `Graph::files`.
+    /// The owning file's id, not a path. Look it up in `Graph.files`.
     pub file: i64,
+    /// First line of the callable's span, 1-based and inclusive; see
+    /// `declStartLine` for where its decorators start.
     pub start_line: u32,
+    /// Last line of the callable's span, 1-based and inclusive.
     pub end_line: u32,
     /// First line of the declaration counting leading decorators,
     /// attributes and annotations; `startLine` when there are none.
     pub decl_start_line: u32,
+    /// A one-line preview of the signature; may be empty.
     pub signature_hint: String,
+    /// The visibility the language wrote (`"pub"`, `"public"`,
+    /// `"internal"`), or `""` for the language's default.
     pub visibility: String,
+    /// True for nodes cgg minted rather than found in source: framework
+    /// entries, external/stdlib exit nodes, derives, minted closures.
     pub synthetic: bool,
     /// What a synthetic node is, `undefined` otherwise. `"closure"`,
     /// `"generated"`, `"module"` and `"toplevel"` are code in the tree
@@ -167,10 +216,12 @@ pub struct RollupInfo {
     pub members: u32,
     /// Distinct source files they came from.
     pub files: u32,
+    /// Language ids of the members.
     pub languages: Vec<String>,
     /// Calls between two members, counted rather than drawn as a
     /// self-loop.
     pub internal_calls: u32,
+    /// Members the dead-code pass found no caller for.
     pub unreferenced_members: u32,
 }
 
@@ -180,6 +231,7 @@ pub struct File {
     /// Content-derived id — matches `Callable.file`, not a positional
     /// index (ids are content hashes now, not array offsets).
     pub id: i64,
+    /// The path as walked, `/`-separated on every platform.
     pub path: String,
 }
 
@@ -190,15 +242,22 @@ pub struct File {
 /// different words.
 #[napi(object)]
 pub struct Edge {
+    /// Id of the calling `Callable`.
     pub src: i64,
+    /// Id of the called `Callable`.
     pub dst: i64,
+    /// 1-based line of the call site in the caller's file; `0` on a
+    /// rolled-up edge, which has no single site.
     pub site_line: u32,
+    /// Byte offset of the call site in the caller's file; `0` on a
+    /// rolled-up edge.
     pub site_byte: u32,
     /// `"high"`, `"medium"` or `"low"`.
     pub confidence: String,
     /// How the edge was established — `"direct"`, `"dynamic"`,
-    /// `"reference"`, `"external"`, `"stdlib"`, `"ffi"`, `"descriptor"`
-    /// or `"framework_entry"`. Filter on this to keep only edges you trust.
+    /// `"reference"`, `"property"`, `"external"`, `"stdlib"`, `"ffi"`,
+    /// `"descriptor"`, `"dispatch"` or `"framework_entry"`. Filter on this to
+    /// keep only edges you trust.
     pub via: String,
     /// How many call sites this edge stands for. Always `1` unless the
     /// graph was rolled up, where one group-to-group edge folds many.
@@ -214,14 +273,25 @@ pub struct Edge {
 /// `callables.length` on a filtered run.
 #[napi(object)]
 pub struct Metrics {
+    /// Files the walk found.
     pub files_discovered: u32,
+    /// Files parsed and extracted.
     pub files_analyzed: u32,
+    /// Files skipped for any reason but a parse failure (ignored, binary,
+    /// minified, too deep, no language).
     pub files_skipped: u32,
+    /// Callables in the whole analysis.
     pub callables: u32,
+    /// Edges in the whole analysis.
     pub edges: u32,
+    /// Call sites no resolver bound.
     pub unresolved_calls: u32,
+    /// Call sites into the language's standard library.
     pub stdlib_calls: u32,
+    /// Call sites into code outside the tree and outside the standard
+    /// library.
     pub external_calls: u32,
+    /// Wall-clock time of the analysis, in milliseconds.
     pub wall_ms: f64,
 }
 
@@ -723,17 +793,22 @@ pub struct TaintTraceOptions {
     /// The directory the graph's paths are relative to (where cgg ran);
     /// for a mermaid graph, the tree to reanalyze. Default `.`.
     pub root: Option<String>,
+    /// Source selectors (`pattern[@port]`, `global:`/`literal:`/`public:`
+    /// prefixes, `receiver:NAME`), as `--source` takes them.
     pub sources: Option<Vec<String>>,
     /// Sink selectors; `"sql"` or `"sql:write,schema"` selects the SQL
     /// text argument of every call cgg labels as sending SQL (of those
     /// statement groups), and such a finding carries `sql`.
     pub sinks: Option<Vec<String>>,
+    /// Sanitizer selectors, as `--sanitizer` takes them; each needs a
+    /// rule to apply to.
     pub sanitizers: Option<Vec<String>>,
     /// Path of a JSON rules file.
     pub rules: Option<String>,
     /// A rules document as text, instead of `rules`.
     pub rules_json: Option<String>,
-    /// The graph as text (`-t json` or mermaid), instead of a path.
+    /// The graph as text (`-t json` or mermaid), instead of a path;
+    /// read by `taintTraceJson` only.
     pub graph_text: Option<String>,
     /// Worker threads for a mermaid graph's reanalysis (0 = default).
     pub jobs: Option<u32>,

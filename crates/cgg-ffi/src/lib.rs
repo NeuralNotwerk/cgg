@@ -201,9 +201,10 @@ pub unsafe extern "C" fn cgg_analyze(
 
 /// Render an analyzed graph.
 ///
-/// `format` is `"mermaid"`, `"json"`, `"dot"` or `"graphml"`. Rendering
-/// does not consume the handle, so all four are available from one
-/// analysis.
+/// `format` is `"mermaid"`, `"json"`, `"dot"` or `"graphml"`, or
+/// `"externals-json"` / `"externals-text"` for the inventory of a run whose
+/// options set `externals`. Rendering does not consume the handle, so
+/// every format is available from one analysis.
 ///
 /// Returns `NULL` on failure. Free the result with [`cgg_string_free`].
 ///
