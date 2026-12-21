@@ -404,3 +404,21 @@ test("ignoreAttributes takes a string or an array, as --ignore-attributes does",
   // promise exists, so this throws rather than rejects.
   assert.throws(() => cgg.analyzeSync(MULTI, { ignoreAttributes: [1] }), /ignoreAttributes/);
 });
+
+test("integer options refuse negative, fractional and out-of-range numbers", () => {
+  for (const [key, bad] of [
+    ["fanoutCap", -1],
+    ["fanoutCap", 1.5],
+    ["maxPaths", -3],
+    ["jobs", 2 ** 40],
+    ["hops", -2],
+  ]) {
+    assert.throws(
+      () => cgg.analyzeSync(MULTI, { [key]: bad }),
+      new RegExp(`${key}. must be an integer`),
+      `${key}: ${bad} was accepted`,
+    );
+  }
+  // In range still works, including hops -1 (the default).
+  assert.ok(cgg.analyzeSync(MULTI, { fanoutCap: 0, hops: -1, jobs: 1 }).callables.length > 0);
+});

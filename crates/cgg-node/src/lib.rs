@@ -47,13 +47,13 @@ pub struct AnalyzeOptions {
     pub path_to: Option<String>,
     /// Neighbourhood depth around each `filter` match (`-n`). Default `-1`,
     /// no query; `0` enumerates full call paths.
-    pub hops: Option<i32>,
+    pub hops: Option<f64>,
     /// Path cap per match when `hops` is `0` (`--max-paths`). Default `1000`.
-    pub max_paths: Option<u32>,
+    pub max_paths: Option<f64>,
     /// Most same-named candidates a duck-typed call may fan out to before
     /// it is dropped (`--fanout-cap`). Default `5`; `0` never guesses by
     /// name.
-    pub fanout_cap: Option<u32>,
+    pub fanout_cap: Option<f64>,
     /// List the callables nothing points at, one edge deep with no
     /// cascade (`--report-unreferenced`). Off by default. The graph is
     /// unchanged; read the list with `unreferencedText()` /
@@ -72,7 +72,7 @@ pub struct AnalyzeOptions {
     /// Default every language.
     pub lang: Option<Vec<String>>,
     /// Worker threads (`--jobs`). Default `0`: half the physical cores.
-    pub jobs: Option<u32>,
+    pub jobs: Option<f64>,
     /// An extra gitignore-syntax ignore file (`--ignore-file`). Default none.
     pub ignore_file: Option<String>,
     /// Skip minified JS/CSS at walk time. `false` (the default)
@@ -345,6 +345,24 @@ fn kind_str(k: cgg::CallableKind) -> &'static str {
     }
 }
 
+/// A JavaScript number given for an integer option: `None` when absent,
+/// else the integer, refused with `InvalidArg` when it is fractional or
+/// outside `min..=max`. napi's own `u32`/`i32` conversion wraps or
+/// truncates instead (`-1` became `4294967295`, `1.5` became `1`), which
+/// turned a caller's mistake into a silently different analysis.
+fn int_opt(name: &str, v: Option<f64>, min: i64, max: i64) -> Result<Option<i64>> {
+    match v {
+        None => Ok(None),
+        Some(x) if x.fract() == 0.0 && x >= min as f64 && x <= max as f64 => {
+            Ok(Some(x as i64))
+        }
+        Some(x) => Err(Error::new(
+            Status::InvalidArg,
+            format!("`{name}` must be an integer from {min} to {max}, got {x}"),
+        )),
+    }
+}
+
 fn build_options(
     paths: Vec<String>,
     o: Option<AnalyzeOptions>,
@@ -387,15 +405,17 @@ fn build_options(
         filter: o.filter.unwrap_or_default(),
         path_from: o.path_from,
         path_to: o.path_to,
-        hops: o.hops.unwrap_or(d.hops),
-        max_paths: o.max_paths.unwrap_or(d.max_paths),
-        fanout_cap: o.fanout_cap.unwrap_or(d.fanout_cap),
+        hops: int_opt("hops", o.hops, -1, i32::MAX as i64)?.map_or(d.hops, |v| v as i32),
+        max_paths: int_opt("maxPaths", o.max_paths, 0, u32::MAX as i64)?
+            .map_or(d.max_paths, |v| v as u32),
+        fanout_cap: int_opt("fanoutCap", o.fanout_cap, 0, u32::MAX as i64)?
+            .map_or(d.fanout_cap, |v| v as u32),
         report_unreferenced: o.report_unreferenced.unwrap_or(false),
         exclude_partial: o.exclude_partial.unwrap_or_default(),
         exclude_glob: o.exclude_glob.unwrap_or_default(),
         exclude_regex: o.exclude_regex.unwrap_or_default(),
         lang: o.lang.unwrap_or_default(),
-        jobs: o.jobs.unwrap_or(0) as usize,
+        jobs: int_opt("jobs", o.jobs, 0, u32::MAX as i64)?.unwrap_or(0) as usize,
         ignore_file: o.ignore_file.map(Into::into),
         skip_minified: o.skip_minified.unwrap_or(false),
         include_external: o.include_external.unwrap_or(false),
@@ -849,7 +869,7 @@ pub struct TaintTraceOptions {
     /// read by `taintTraceJson` only.
     pub graph_text: Option<String>,
     /// Worker threads for a mermaid graph's reanalysis (0 = default).
-    pub jobs: Option<u32>,
+    pub jobs: Option<f64>,
     /// Trace only these languages (`"python"`, `"javascript"`,
     /// `"typescript"`); default every language the graph holds.
     pub languages: Option<Vec<String>>,
@@ -900,7 +920,7 @@ fn run_taint_trace(
         sinks: o.sinks.unwrap_or_default(),
         sanitizers: o.sanitizers.unwrap_or_default(),
         rules,
-        jobs: o.jobs.unwrap_or(0) as usize,
+        jobs: int_opt("jobs", o.jobs, 0, u32::MAX as i64)?.unwrap_or(0) as usize,
         languages: o.languages.unwrap_or_default(),
         include_minified: o.include_minified.unwrap_or(false),
         report_sanitized: o.report_sanitized.unwrap_or(false),
