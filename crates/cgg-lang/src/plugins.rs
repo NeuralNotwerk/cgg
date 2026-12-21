@@ -203,13 +203,16 @@ pub(crate) fn record_class_annotations(
 }
 
 /// View-ref kind recording one class declaration and the bases it names
-/// (`name`: the class's simple name; `detail`: its bases as written, one
-/// per line), for the languages whose plugins record no `ClassDecl`
-/// (JS/TS, Dart, Swift, Objective-C). A class declaring no method carries
-/// its bases nowhere else, and only with every class of a chain recorded
-/// can `super.m()` that finds no `m` up the chain be read as a call into
-/// a base outside the tree (`cgg_resolve::cross_file`, the super step).
-/// Read by nothing else.
+/// (`name`: the class's simple name, or in Swift its full path
+/// `Outer.Inner`, which an `extension` part shares; `detail`: its bases as
+/// written, one per line), for the languages whose plugins record no
+/// `ClassDecl` (JS/TS, Dart, Swift, Objective-C). A class declaring no
+/// method carries its bases nowhere else, and only with every class of a
+/// chain recorded can `super.m()` that finds no `m` up the chain be read
+/// as a call into a base outside the tree (`cgg_resolve::cross_file`, the
+/// super step). Framework base-type rules read it too
+/// (`cgg_resolve::frameworks`, the base-type index), so a chain passes
+/// through a class with no members (`class EmptyBase: XCTestCase {}`).
 pub const CLASS_BASES_KIND: &str = "class-bases";
 
 /// Records a [`CLASS_BASES_KIND`] view ref for the class `name` declared

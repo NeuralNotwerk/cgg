@@ -958,9 +958,12 @@ impl SuperChains {
                 if v.kind != cgg_lang::plugins::CLASS_BASES_KIND {
                     continue;
                 }
+                // Swift records the full path (`Outer.Inner`); the walk
+                // reads simple names.
+                let name = v.name.rsplit(['.', ':']).next().unwrap_or(&v.name);
                 let slot = out
                     .classes
-                    .entry((f.language.clone(), v.name.clone()))
+                    .entry((f.language.clone(), name.to_string()))
                     .or_default();
                 for b in v.detail.lines() {
                     let b = b.trim();

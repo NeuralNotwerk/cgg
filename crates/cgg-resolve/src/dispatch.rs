@@ -254,8 +254,9 @@ fn objc_selector(sig: &str) -> Option<String> {
 /// (`FileFacts::classes`). For them a method record's `base_types` is
 /// not read into its owner's bases: a Java anonymous class body's
 /// methods carry the anonymous class's base, which the enclosing class
-/// does not have.
-pub(crate) const CLASS_RECORDS_ARE_EXACT: &[&str] = &["java", "csharp"];
+/// does not have, and so do the members of a Kotlin object expression
+/// (`object : PagingSource<…>() { … }`).
+pub(crate) const CLASS_RECORDS_ARE_EXACT: &[&str] = &["java", "csharp", "kotlin"];
 
 /// Every class the analyzed tree declares and the bases each names, per
 /// language, keyed by bare class name (the form a qualified name's owner

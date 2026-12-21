@@ -2845,29 +2845,80 @@ impl BaseTypeIndex {
     fn build(facts: &[FileFacts], language: &str) -> Self {
         let mut bases: HashMap<(FileId, u32), Vec<String>> = HashMap::new();
         let mut by_owner: HashMap<String, Vec<OwnerBases>> = HashMap::new();
+        let aliases = kotlin_type_aliases(facts, language);
+        let php: HashMap<FileId, PhpNames> = if language == "php" {
+            facts
+                .iter()
+                .filter(|f| f.language == language)
+                .map(|f| (f.file, PhpNames::of(f)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let expand_in = |f: &FileFacts, declared: &[String]| -> Vec<String> {
+            let mut out = match php.get(&f.file) {
+                Some(names) => names.expand(declared),
+                None => declared.to_vec(),
+            };
+            if !aliases.is_empty() {
+                for d in declared {
+                    let bare = d.split(['<', '(']).next().unwrap_or(d).trim();
+                    if let Some(target) = aliases.get(last_segment(bare))
+                        && !out.contains(target)
+                    {
+                        out.push(target.clone());
+                    }
+                }
+            }
+            out
+        };
+        let parts = split_type_parts(facts, language);
+        let with_parts = |f: &FileFacts, full: &str, own: Vec<String>| -> Vec<String> {
+            let Some(all) = parts.get(&part_key(f, full)) else {
+                return own;
+            };
+            let mut out = own;
+            for b in all {
+                if !out.contains(b) {
+                    out.push(b.clone());
+                }
+            }
+            out
+        };
+        // Where every class is recorded with the bases its header writes
+        // (`dispatch::CLASS_RECORDS_ARE_EXACT`), the record is the type's
+        // reading: a member of an anonymous class or an object expression
+        // written inside it (`object : PagingSource<…>() { … }`) carries
+        // that expression's bases, which are not its owner's.
+        let exact = crate::dispatch::CLASS_RECORDS_ARE_EXACT.contains(&language);
+        if exact {
+            add_class_records(facts, language, &expand_in, &with_parts, &mut by_owner);
+        }
         for f in facts {
             if f.language != language {
                 continue;
             }
-            let php = (language == "php").then(|| PhpNames::of(f));
-            let expand = |declared: &[String]| -> Vec<String> {
-                match &php {
-                    Some(names) => names.expand(declared),
-                    None => declared.to_vec(),
-                }
-            };
             for d in &f.definitions {
+                let full = crate::names::split_last_segment(&d.qualified_name)
+                    .map(|(o, _)| o)
+                    .unwrap_or_default();
+                // A member of one part of a type split across
+                // declarations (a Swift `extension`, a C# `partial` part)
+                // implements the bases every part names.
+                let declared = with_parts(f, full, expand_in(f, &d.base_types));
+                if declared.is_empty() {
+                    continue;
+                }
+                bases.insert((f.file, d.start_byte), declared.clone());
                 if d.base_types.is_empty() {
                     continue;
                 }
-                let declared = expand(&d.base_types);
-                bases.insert((f.file, d.start_byte), declared.clone());
                 if let Some(owner) = crate::names::owner_from_qn(&d.qualified_name) {
-                    let full = crate::names::split_last_segment(&d.qualified_name)
-                        .map(|(o, _)| o)
-                        .unwrap_or(owner);
+                    let full = if full.is_empty() { owner } else { full };
                     let list = by_owner.entry(owner.to_string()).or_default();
-                    if !list.iter().any(|(o, _, _)| o == full) {
+                    if !list.iter().any(|(o, _, at)| {
+                        o == full || (exact && *at == f.file && last_segment(o) == owner)
+                    }) {
                         list.push((full.to_string(), declared, f.file));
                     }
                 }
@@ -2920,39 +2971,174 @@ impl BaseTypeIndex {
         }
         // Class records, after every method: a class with no method
         // (`class ApplicationTool < RubyLLM::Tool; end`, `class
-        // Middle(Base): pass`) carries its bases only here, and the chain
-        // through it ended at it. A class some method already speaks for
-        // keeps that reading.
-        for f in facts {
-            if f.language != language {
-                continue;
-            }
-            let php = (language == "php").then(|| PhpNames::of(f));
-            for c in &f.classes {
-                if c.base_types.is_empty() {
-                    continue;
-                }
-                let owner = c.class_qn.rsplit(['.', ':', '\\']).next().unwrap_or("");
-                if owner.is_empty() {
-                    continue;
-                }
-                let list = by_owner.entry(owner.to_string()).or_default();
-                if list.iter().any(|(o, _, at)| {
-                    o == &c.class_qn || (*at == f.file && last_segment(o) == owner)
-                }) {
-                    continue;
-                }
-                let declared = match &php {
-                    Some(names) => names.expand(&c.base_types),
-                    None => c.base_types.clone(),
-                };
-                list.push((c.class_qn.clone(), declared, f.file));
-            }
+        // Middle(Base): pass`, `class EmptyBase: XCTestCase {}`) carries
+        // its bases only here, and the chain through it ended at it. A
+        // class some method already speaks for keeps that reading.
+        if !exact {
+            add_class_records(facts, language, &expand_in, &with_parts, &mut by_owner);
         }
         if language == "javascript" || language == "typescript" {
             add_js_import_aliases(facts, language, &mut by_owner);
         }
         Self { bases, by_owner }
+    }
+}
+
+/// Languages whose types may be declared in several parts, each naming
+/// some of the bases: Swift `extension X: P`, C# `partial class`,
+/// Objective-C class extensions and categories, Ruby's reopened classes.
+/// Every part's members implement the union of the bases.
+const SPLIT_DECLARATION_LANGS: &[&str] = &["swift", "csharp", "objc", "ruby"];
+
+/// Languages whose plugins record a [`cgg_lang::plugins::CLASS_BASES_KIND`]
+/// view ref per class declaration instead of a `ClassDecl`.
+const CLASS_BASES_VIEW_REF_LANGS: &[&str] =
+    &["swift", "dart", "objc", "javascript", "typescript"];
+
+/// The class declarations of `language`, from `ClassDecl` records or
+/// [`CLASS_BASES_VIEW_REF_LANGS`] view refs, as (full type path, bases as
+/// written, file).
+fn class_records<'a>(
+    facts: &'a [FileFacts],
+    language: &'a str,
+) -> impl Iterator<Item = (&'a FileFacts, String, Vec<String>)> + 'a {
+    let view_refs = CLASS_BASES_VIEW_REF_LANGS.contains(&language);
+    facts
+        .iter()
+        .filter(move |f| f.language == language)
+        .flat_map(move |f| {
+            let decls = f
+                .classes
+                .iter()
+                .map(move |c| (f, c.class_qn.clone(), c.base_types.clone()));
+            let refs = f
+                .view_refs
+                .iter()
+                .filter(move |v| {
+                    view_refs && v.kind == cgg_lang::plugins::CLASS_BASES_KIND
+                })
+                .map(move |v| {
+                    let bases = v
+                        .detail
+                        .lines()
+                        .map(str::trim)
+                        .filter(|b| !b.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    (f, v.name.clone(), bases)
+                });
+            decls.chain(refs)
+        })
+}
+
+/// [`SPLIT_DECLARATION_LANGS`]: every base each part of a type names,
+/// by [`part_key`], in input order. Empty elsewhere.
+fn split_type_parts(facts: &[FileFacts], language: &str) -> HashMap<String, Vec<String>> {
+    let mut parts: HashMap<String, Vec<String>> = HashMap::new();
+    if !SPLIT_DECLARATION_LANGS.contains(&language) {
+        return parts;
+    }
+    let mut add = |key: &str, declared: &[String]| {
+        if declared.is_empty() {
+            return;
+        }
+        let slot = parts.entry(key.to_string()).or_default();
+        for b in declared {
+            if !slot.contains(b) {
+                slot.push(b.clone());
+            }
+        }
+    };
+    for (f, full, declared) in class_records(facts, language) {
+        if !full.is_empty() {
+            add(&part_key(f, &full), &declared);
+        }
+    }
+    for f in facts.iter().filter(|f| f.language == language) {
+        for d in &f.definitions {
+            if let Some((full, _)) = crate::names::split_last_segment(&d.qualified_name) {
+                if !full.is_empty() {
+                    add(&part_key(f, full), &d.base_types);
+                }
+            }
+        }
+    }
+    parts
+}
+
+/// The key the parts of one split type share: its full path, and in C#
+/// the namespaces its file declares, since a file-scoped `namespace X;`
+/// is not part of its members' qualified names and two unrelated
+/// `BasketService` classes of two projects would otherwise be one type.
+/// The parts of a `partial` class are declared in one namespace.
+fn part_key(f: &FileFacts, full: &str) -> String {
+    if f.language == "csharp" {
+        format!("{}|{full}", f.packages.join(","))
+    } else {
+        full.to_string()
+    }
+}
+
+/// Kotlin's `typealias A = B<…>`, as alias -> aliased type (type
+/// arguments dropped), followed through alias chains. Empty for every
+/// other language.
+fn kotlin_type_aliases(facts: &[FileFacts], language: &str) -> HashMap<String, String> {
+    let mut raw: HashMap<String, String> = HashMap::new();
+    if language != "kotlin" {
+        return raw;
+    }
+    for f in facts.iter().filter(|f| f.language == language) {
+        for a in &f.type_aliases {
+            let t = a.replacement.split(['<', '?']).next().unwrap_or("").trim();
+            if !t.is_empty() && t != a.name {
+                raw.entry(a.name.clone()).or_insert_with(|| t.to_string());
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    for name in raw.keys() {
+        let mut cur = &raw[name];
+        for _ in 0..8 {
+            match raw.get(last_segment(cur)) {
+                Some(next) if next != name => cur = next,
+                _ => break,
+            }
+        }
+        out.insert(name.clone(), cur.clone());
+    }
+    out
+}
+
+/// A type's bases with those its other parts name ([`split_type_parts`]).
+type WithParts<'a> = dyn Fn(&FileFacts, &str, Vec<String>) -> Vec<String> + 'a;
+
+/// Adds every class record of `language` to `by_owner` (see
+/// [`class_records`]), keyed by its last segment; a type already there
+/// keeps its reading.
+fn add_class_records(
+    facts: &[FileFacts],
+    language: &str,
+    expand_in: &dyn Fn(&FileFacts, &[String]) -> Vec<String>,
+    with_parts: &WithParts<'_>,
+    by_owner: &mut HashMap<String, Vec<OwnerBases>>,
+) {
+    for (f, full, written) in class_records(facts, language) {
+        let declared = with_parts(f, &full, expand_in(f, &written));
+        if declared.is_empty() {
+            continue;
+        }
+        let owner = last_segment(&full);
+        if owner.is_empty() {
+            continue;
+        }
+        let list = by_owner.entry(owner.to_string()).or_default();
+        if list
+            .iter()
+            .any(|(o, _, at)| o == &full || (*at == f.file && last_segment(o) == owner))
+        {
+            continue;
+        }
+        list.push((full.clone(), declared, f.file));
     }
 }
 
