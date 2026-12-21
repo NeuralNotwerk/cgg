@@ -3109,6 +3109,9 @@ fn kotlin_type_aliases(facts: &[FileFacts], language: &str) -> HashMap<String, S
     out
 }
 
+/// A type's bases with those its other parts name ([`split_type_parts`]).
+type WithParts<'a> = dyn Fn(&FileFacts, &str, Vec<String>) -> Vec<String> + 'a;
+
 /// Adds every class record of `language` to `by_owner` (see
 /// [`class_records`]), keyed by its last segment; a type already there
 /// keeps its reading.
@@ -3116,7 +3119,7 @@ fn add_class_records(
     facts: &[FileFacts],
     language: &str,
     expand_in: &dyn Fn(&FileFacts, &[String]) -> Vec<String>,
-    with_parts: &dyn Fn(&FileFacts, &str, Vec<String>) -> Vec<String>,
+    with_parts: &WithParts<'_>,
     by_owner: &mut HashMap<String, Vec<OwnerBases>>,
 ) {
     for (f, full, written) in class_records(facts, language) {

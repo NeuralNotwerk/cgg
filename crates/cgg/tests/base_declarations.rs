@@ -199,8 +199,14 @@ fn csharp_partial_parts_share_their_bases() {
          \x20   public Task GetBasketAsync() => null;\n}\n",
     );
     let grpc = rooted_by(tmp.path(), "grpc-dotnet");
-    assert!(grpc.iter().any(|q| q.ends_with("BasketService.GetBasket")), "{grpc:?}");
-    assert!(!grpc.iter().any(|q| q.ends_with("GetBasketAsync")), "{grpc:?}");
+    assert!(
+        grpc.iter().any(|q| q.ends_with("BasketService.GetBasket")),
+        "{grpc:?}"
+    );
+    assert!(
+        !grpc.iter().any(|q| q.ends_with("GetBasketAsync")),
+        "{grpc:?}"
+    );
     let ef = rooted_by(tmp.path(), "ef-core");
     for live in [
         "App.Migrations.Init.Up",
