@@ -530,7 +530,8 @@ through the Python plugin (`!`, `%`, `?` magics stripped automatically).
 A file's language comes from, in order: its shebang interpreter (`python3`,
 `node`, `bash`, `Rscript`, …, matched as a whole word, version suffix
 allowed), its exact file name (the names in the **Files** column), the
-OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
+OpenAPI/AsyncAPI root key (or an AWS Systems Manager document's root
+`schemaVersion`) for `.yaml`/`.yml`/`.json`, then its extension.
 `--lang` takes the ids `cgg` prints in its audit (`rust`, `python`,
 `cpp`, `csharp`, `fsharp`, `objc`, `kivy`, …).
 
@@ -590,8 +591,8 @@ OpenAPI/AsyncAPI root key for `.yaml`/`.yml`/`.json`, then its extension.
 ## Self-analysis
 
 `cgg` run on its own source <!-- cgg:begin:self-stats -->(9349 callables, 31535 edges, 7986 cross-file, 1180ms)<!-- cgg:end:self-stats -->. This is the 1-hop neighborhood of `cgg::analyze_in_pool`, the pipeline <!-- markdownlint-disable-line MD013 -->
-body — every edge is a real cross-crate function call, and the fan-out is
-the resolver ordering described under [How it works](#how-it-works):
+body — every edge is a real function call, most of them across crates,
+and the fan-out is the resolver ordering described under [How it works](#how-it-works):
 
 ```bash
 cgg ./crates -t mermaid --filter 'cgg::analyze_in_pool$' -n 1
@@ -1443,11 +1444,11 @@ quietly doing nothing.
 ## Rolling up
 
 The default graph of a real tree does not fit in a context window. This repo's
-own `crates/` is ~7,750 callables and ~25,600 edges — **333,202 tokens** of
-mermaid, measured with a real tokenizer (`o200k_base`); it would be 515,005 with
-the hashed node ids mermaid used before 0.8.2. `--rollup` folds it to one node
-per group until the rendered output fits a budget you name, and `--rollup-by`
-cuts it at a granularity you name outright.
+own `crates/` was, at 0.17.0, ~7,750 callables and ~25,600 edges — **333,202
+tokens** of mermaid, measured with a real tokenizer (`o200k_base`); it would
+be 515,005 with the hashed node ids mermaid used before 0.8.2. `--rollup`
+folds it to one node per group until the rendered output fits a budget you
+name, and `--rollup-by` cuts it at a granularity you name outright.
 
 ```bash
 # Fold only if the graph would blow a 40k-token budget.
@@ -1473,8 +1474,9 @@ release; not re-measured since):
 | `package` | 14 | 41 | 1,117 |
 | `language` | 8 | 6 | 598 |
 
-A budget escalates through those rungs in that order and stops at the
-first that fits. `package` is the nearest ancestor directory holding a
+A budget escalates through `type`, `module`, `file`, `package`, `dir:3`,
+`dir:2`, `dir:1` and `language`, in that order, and stops at the first
+that fits. `package` is the nearest ancestor directory holding a
 build manifest (`Cargo.toml`, `package.json`, `go.mod`, `pyproject.toml`,
 `Package.swift` and 28 more, `PACKAGE_MANIFESTS` in
 `crates/cgg/src/package_manifest.rs`) — the only level that reads the
@@ -1562,7 +1564,9 @@ Two limits, both stated by the tool rather than left to be discovered:
   `--dead-code` / `--why-live` / `--write-roots`, `--report-unreferenced`,
   `--since`, `--lang`, `--include-external` / `--include-stdlib`,
   `--externals`, the opt-in edge flags (`--dynamic-dispatch`,
-  `--reference-edges`, `--guess-unique-names`), `--skip-minified`,
+  `--reference-edges`, `--guess-unique-names`, `--property-edges`,
+  `--module-scope-calls`, `--shared-state-edges`), a non-default
+  `--fanout-cap`, `--allow-dir`, `--skip-minified`,
   `--no-entry-nodes`, `--no-test-entries` — are **refused with a reason**,
   not silently ignored.
 
@@ -1570,8 +1574,10 @@ A node cgg minted rather than read from a definition carries
 `"synthetic": true` and a `synthetic_kind` saying which sort it is.
 `closure` (a `handler_at_<line>` callback handed to a registrar or test
 block), `generated` (a derive, record or Lombok member), `module` and
-`toplevel` are code in the tree, with a real file and span. `entry` (a
-`<framework-entry>` node), `exit` (an external, stdlib or native leaf) and
+`toplevel` are code in the tree, with a real file (only a closure's span
+is its own: a generated member's may be empty, and the module and
+top-level callers' are). `entry` (a `<framework-entry>` node), `exit` (an
+external, stdlib, system or native leaf) and
 `rollup` stand for something outside it and have `start_line` 0. Filter on
 `synthetic_kind`, not `synthetic`, to drop stand-ins and keep the code.
 
@@ -1617,7 +1623,8 @@ function each call site actually targets:
 Edges carry confidence levels and resolver provenance so downstream
 tools can filter by quality. `high` = structurally certain; `medium` = plausible
 but chosen (by name, among candidates, or through an inferred type);
-`low` = opt-in guesses and synthesized framework entries.
+`low` = opt-in guesses, synthesized framework entries, and most
+framework and channel links tagged `dispatch`.
 
 ### Optional edge kinds (opt-in)
 
