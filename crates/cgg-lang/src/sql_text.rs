@@ -51,7 +51,7 @@ use tree_sitter::Node;
 use crate::channels::{import_has_prefix, is_call};
 use crate::embedded_sql::CALL_KIND;
 use crate::plugins::registrar;
-use crate::queues::{OPTION_KINDS, args_of, split_keyed, unwrap};
+use crate::queues::{OPTION_KINDS, split_keyed, unwrap};
 
 mod dotnet_go_php;
 mod jvm;
@@ -862,7 +862,8 @@ fn arg_node<'t>(
 ) -> Option<Node<'t>> {
     let args = match own {
         Some(a) => a.to_vec(),
-        None => native::args(lang, node, src).unwrap_or_else(|| args_of(node, src)),
+        None => native::args(lang, node, src)
+            .unwrap_or_else(|| jvm::call_args(lang, node, src)),
     };
     for (k, v) in &args {
         if let Some(k) = k
@@ -1281,6 +1282,7 @@ fn walk(
                             c,
                             c || interpolator.is_some()
                                 || is_call(node)
+                                || jvm::is_command(cx.lang, node)
                                 || dotnet_go_php::is_call(&cx, node),
                         )
                     });
@@ -1338,7 +1340,7 @@ fn walk(
                     )),
                     _ => read_call(&cx, node, api.library, call, tagged, own_args).map(
                         |mut r| {
-                            if jvm::gstring_binds(api, node, src) {
+                            if jvm::gstring_binds(api, cx.lang, node, src) {
                                 r.dynamic = false;
                                 r.param = false;
                             }
@@ -1347,7 +1349,10 @@ fn walk(
                     ),
                 };
                 if let Some(r) = reading {
-                    let at = own.as_ref().map_or(node, |c| c.site);
+                    let at = own.as_ref().map_or_else(
+                        || jvm::groovy_site(cx.lang, node).unwrap_or(node),
+                        |c| c.site,
+                    );
                     let callee = own
                         .as_ref()
                         .and_then(|c| c.claim.clone())
