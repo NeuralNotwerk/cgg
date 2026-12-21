@@ -2589,7 +2589,8 @@ jq '.[] | select(.event=="file_analyzed") | .unresolved_calls[]?' out.mmd.audit.
 
 ## Benchmark
 
-One repository per language plugin. `./scripts/benchmark.sh` clones the
+One repository per language plugin. `./scripts/benchmark.sh` (`--lang
+LANG` for one row, `--full-corpus-release-scan` for all) clones the
 corpus and prints its own (wider) terminal table; the markdown table
 below is regenerated from the same corpus by
 `./scripts/update-readme-stats.sh --full-corpus-release-scan` (a full
@@ -2789,8 +2790,10 @@ know](#adding-a-framework-cgg-does-not-know).
   function-defining macros of test and extension frameworks (`PHP_METHOD`,
   `BPF_*`, `ZTEST`, Criterion, Unity, `TEST_CASE`) name the function they
   define, and class-body macros (`Q_OBJECT`, `GENERATED_BODY()`,
-  `UFUNCTION(…)`) are rewritten same-length before parsing; nothing else is preprocessed,
-  and calls written inside an unexpanded macro body are not recorded
+  `UFUNCTION(…)`) are rewritten same-length before parsing; nothing else is preprocessed.
+  A call written in a function-like macro's replacement list is linked
+  from each invocation's caller at `medium` (resolver `c-macro-body`),
+  not expanded
 - Type inference is partial — handles parameters, constructors, return types,
   and (opt-in via `--dynamic-dispatch`) dispatch to known implementors and
   overrides: Rust traits, C++ virtuals, class inheritance in Python, Java, C#,
@@ -2798,8 +2801,8 @@ know](#adding-a-framework-cgg-does-not-know).
   (satisfied structurally) and Clojure protocols and multimethods; does not
   handle generics or fully dynamic typing, except a Rust type parameter
   with one non-marker trait bound, which is read as the bound (a struct
-  field's, and since 0.19.0 a function's own `<T: Bound>` or
-  `where T: Bound`)
+  field's, since 0.19.0 a function's own `<T: Bound>` or
+  `where T: Bound`, and since 0.19.1 an `impl<B: Bound>` block's)
 - No daemon / watch mode, and **no on-disk cache**. Every run re-walks,
   re-parses and re-resolves from source, which is what makes a run
   reproducible from the tree alone. Parsing dominates the wall clock, so
@@ -2865,8 +2868,9 @@ flight.
   parameter with one non-marker trait bound (`<T: EmbeddingClient>` or
   `where T: EmbeddingClient`), is typed by the bound, and `t.embed()`
   binds the trait's declaration (`--dynamic-dispatch` reaches the impls).
-  Still untyped: a type parameter with several non-marker bounds, and
-  bounds on `Self` or on an `impl` block's parameters.
+  Since 0.19.1 an `impl<B: Bound>` block's parameters are typed the same
+  way. Still untyped: a type parameter with several non-marker bounds,
+  and bounds on `Self`.
 - **Visibility and attribute extraction beyond the current set.**
   `visibility` is extracted for rust, solidity, go, python, java,
   csharp, kotlin and apex (typescript and javascript record class-member
