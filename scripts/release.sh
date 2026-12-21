@@ -157,8 +157,16 @@ gate "test (workspace)"       cargo test --workspace
 gate "clippy"                 cargo clippy --workspace --all-targets -- -D warnings
 gate "fmt"                    cargo fmt --all --check
 gate "docs-check"             python3 scripts/docs-check.py
-gate "detect-prefixes"        cargo test -p cgg --test detect_prefixes
-gate "determinism"            cargo test -p cgg --test determinism
+# cgg's integration tests are one binary (crates/cgg/tests/integration.rs);
+# these two gates run one file's module of it each. A filter that matches
+# nothing passes vacuously, so the helper also requires a test to have run.
+cgg_tests_ran() {
+    local n
+    n=$(cargo test -p cgg --test integration -- "$1" | tee /dev/stderr |
+        grep -Ec '^test result: ok\. [1-9]') && [ "$n" -ge 1 ]
+}
+gate "detect-prefixes"        cgg_tests_ran detect_prefixes::
+gate "determinism"            cgg_tests_ran determinism::
 
 # Windows parity: the same tree analyzed on Linux and on the Windows VM
 # must give identical output (timings aside), over corpus repositories
