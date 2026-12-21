@@ -508,6 +508,29 @@ impl WorkspaceVocab {
     }
 }
 
+/// [`FileHeads::py_external_params`] for `facts`, given its import
+/// bindings.
+fn py_external_params(
+    facts: &FileFacts,
+    bound: &HashMap<String, Binding>,
+) -> Vec<(u32, u32, String, String)> {
+    let mut out = Vec::new();
+    for d in &facts.definitions {
+        if !d.signature_hint.contains(':') {
+            continue;
+        }
+        for (_, name, ty) in crate::type_hints::collect_param_types(d, "python") {
+            let Some(b) = bound.get(leading_ident(&ty)).filter(|b| {
+                b.external && !cgg_core::stdlib::is_py_open_type_module(&b.module)
+            }) else {
+                continue;
+            };
+            out.push((d.start_byte, d.end_byte, name, b.module.clone()));
+        }
+    }
+    out
+}
+
 /// One name the calling file binds through an import.
 #[derive(Debug, Clone)]
 struct Binding {
@@ -553,6 +576,14 @@ pub(crate) struct FileHeads {
     /// JS/TS: the test-harness globals the file reaches unbound
     /// ([`cgg_core::FileFacts::harness_globals`]).
     harness_globals: HashSet<String>,
+    /// Python parameters annotated with a type the file imports from a
+    /// dependency (`request: Request`, `s: requests.Session`), as (the
+    /// function's span, the parameter, the dependency).
+    py_external_params: Vec<(u32, u32, String, String)>,
+    /// The spans of the file's Python definitions, when any parameter is
+    /// in [`Self::py_external_params`]: which function a parameter
+    /// binding belongs to.
+    py_def_spans: Vec<(u32, u32)>,
 }
 
 impl FileHeads {
@@ -859,6 +890,16 @@ impl FileHeads {
             }
             _ => {}
         }
+        if lang == "python" {
+            h.py_external_params = py_external_params(facts, &h.bound);
+            if !h.py_external_params.is_empty() {
+                h.py_def_spans = facts
+                    .definitions
+                    .iter()
+                    .map(|d| (d.start_byte, d.end_byte))
+                    .collect();
+            }
+        }
         h
     }
 
@@ -886,6 +927,42 @@ impl FileHeads {
     /// The external module a call is written through, when it is one —
     /// `Some(module)` means the call must not be name-matched onto a
     /// workspace callable. `None` means "not provably external".
+    /// Python: a call on a member of a parameter annotated with a
+    /// dependency's type (`request.args.get(…)`, `request: Request` from
+    /// Flask) is the dependency's too. The annotated parameter alone is
+    /// retyped by the propagator (`request.get` reads as `Request.get`);
+    /// its member is not, and the call's name matched any in-tree method.
+    /// One member only: a deeper chain may pass through an attribute bag
+    /// the program fills with its own objects (`app.state.manager.run()`,
+    /// `request.state.auth.check()`). Not through a typing or bag type
+    /// (`stdlib::PY_OPEN_TYPE_MODULES`), and only where that parameter is
+    /// the binding in scope at the site (a nested function's own
+    /// parameter of the name is another value).
+    fn py_external_param_chain(&self, lang: &str, r: &RefRecord) -> Option<String> {
+        if lang != "python" || self.py_external_params.is_empty() || r.retyped_receiver {
+            return None;
+        }
+        let rh = r.receiver_hint.trim();
+        let head = leading_ident(rh);
+        let member = rh.get(head.len()..).and_then(|m| m.strip_prefix('.'));
+        if head.is_empty() || !member.is_some_and(is_ident) {
+            return None;
+        }
+        let binding = self.locals.binding_decl_at(head, r.site_byte)?;
+        if !binding.param {
+            return None;
+        }
+        let owner = self
+            .py_def_spans
+            .iter()
+            .filter(|(s, e)| *s <= binding.start && binding.start < *e)
+            .min_by_key(|(s, e)| e - s)?;
+        self.py_external_params
+            .iter()
+            .find(|(s, e, name, _)| name == head && (*s, *e) == *owner)
+            .map(|(_, _, _, module)| module.clone())
+    }
+
     pub(crate) fn external_head(
         &self,
         lang: &str,
@@ -912,7 +989,7 @@ impl FileHeads {
             return None;
         }
         if !rh.is_empty() && self.locals.shadows_receiver_head(r) {
-            return None;
+            return self.py_external_param_chain(lang, r);
         }
         if rh.is_empty() {
             if r.dot_call || lang == "cpp" || self.own_defs.contains(r.name.as_str()) {

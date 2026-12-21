@@ -143,8 +143,142 @@ impl LanguagePlugin for PythonPlugin {
         // public API even when nothing in the package references it.
         out.exports = py_dunder_all(tree, source);
         retain_scoped_value_refs(&mut out);
+        type_keyed_handlers(&mut out, tree.root_node(), source);
         out
     }
+}
+
+/// A bound method handed to a registrar through a dict entry
+/// (`add_node("plan", steps["plan"].run)`) is the method of the class
+/// the file constructs under that key (`{"plan": Planner(…)}`,
+/// `dict(plan=Planner(…))`): the receiver is
+/// typed at the handler's own site, as a scoped type named by the
+/// receiver text, which the registrar matcher reads the way it reads a
+/// typed local's (`frameworks::local_type_at`). Only a key the file
+/// builds with one class everywhere it writes it; a key also holding
+/// anything else, or another class, types nothing.
+fn type_keyed_handlers(facts: &mut FileFacts, root: Node, source: &[u8]) {
+    let wanted: Vec<(usize, String)> = facts
+        .references
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.receiver_hint == cgg_core::VALUE_REF_HINT)
+        .filter_map(|(i, r)| Some((i, subscript_key(r.receiver_module.as_deref()?)?)))
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    // key -> the one class constructed under it (`None`: several, or a
+    // value that is no construction).
+    let mut keyed: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut note = |key: String, ty: Option<String>| {
+        keyed
+            .entry(key)
+            .and_modify(|t| {
+                if *t != ty {
+                    *t = None;
+                }
+            })
+            .or_insert(ty);
+    };
+    let constructed = |v: Node| -> Option<String> {
+        if v.kind() != "call" {
+            return None;
+        }
+        constructor_type(v.child_by_field_name("function")?, source)
+    };
+    // A file defining its own `dict` builds nothing through `dict(…)`.
+    let builtin_dict = !facts.definitions.iter().any(|d| d.simple_name == "dict");
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "dictionary" => {
+                let mut c = n.walk();
+                for pair in n.named_children(&mut c).filter(|p| p.kind() == "pair") {
+                    let (Some(k), Some(v)) = (
+                        pair.child_by_field_name("key"),
+                        pair.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    if let Some(key) = plain_string(k, source) {
+                        note(key, constructed(v));
+                    }
+                }
+            }
+            "call"
+                if builtin_dict
+                    && n.child_by_field_name("function").is_some_and(|f| {
+                        f.kind() == "identifier"
+                            && f.utf8_text(source).ok() == Some("dict")
+                    }) =>
+            {
+                if let Some(args) = n.child_by_field_name("arguments") {
+                    let mut c = args.walk();
+                    for kw in args
+                        .named_children(&mut c)
+                        .filter(|a| a.kind() == "keyword_argument")
+                    {
+                        let (Some(k), Some(v)) = (
+                            kw.child_by_field_name("name"),
+                            kw.child_by_field_name("value"),
+                        ) else {
+                            continue;
+                        };
+                        if let Ok(key) = k.utf8_text(source) {
+                            note(key.to_string(), constructed(v));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut c = n.walk();
+        stack.extend(n.named_children(&mut c));
+    }
+    for (i, key) in wanted {
+        let Some(Some(ty)) = keyed.get(&key) else {
+            continue;
+        };
+        let r = &facts.references[i];
+        let Some(q) = r.receiver_module.clone() else {
+            continue;
+        };
+        facts.scoped_types.push(cgg_core::ScopedType {
+            name: q,
+            type_name: ty.clone(),
+            start_byte: r.site_byte,
+            end_byte: r.site_byte + 1,
+        });
+    }
+}
+
+/// The key of a receiver written as a string-keyed subscript:
+/// `steps["plan"]`, `self.steps['plan']` → `plan`.
+fn subscript_key(receiver: &str) -> Option<String> {
+    let inner = receiver.strip_suffix(']')?;
+    let open = inner.rfind('[')?;
+    if open == 0 {
+        return None;
+    }
+    let lit = inner[open + 1..].trim();
+    let quote = lit.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let key = lit.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!key.is_empty() && !key.contains(['"', '\'', '\\', '{', '}']))
+        .then(|| key.to_string())
+}
+
+/// The text of a plain string literal (`"plan"`, `'plan'`): no
+/// prefix, interpolation or concatenation.
+fn plain_string(n: Node, source: &[u8]) -> Option<String> {
+    if n.kind() != "string" {
+        return None;
+    }
+    let t = n.utf8_text(source).ok()?;
+    let quote = t.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let key = t.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!key.is_empty() && !key.contains(['"', '\'', '\\', '{', '}']))
+        .then(|| key.to_string())
 }
 
 /// Derive a module name from the file path.
@@ -252,7 +386,8 @@ impl<'a> Walker<'a> {
                 // `class Encoder(nn.Module)` is the only thing that says
                 // the runtime calls `forward`; nothing else in the file
                 // does.
-                let bases = super::attrs::base_types(node, self.source);
+                let mut bases = super::attrs::base_types(node, self.source);
+                bases.extend(computed_bases(node, self.source));
                 // Recorded for every class, methods or not, so an
                 // inheritance chain can pass through
                 // `class Middle(Base): pass`.
@@ -837,6 +972,7 @@ impl<'a> Walker<'a> {
         }
 
         self.record_wrapper_decorators(node, &simple);
+        self.record_splat_params(node);
         self.facts.definitions.push(DefRecord {
             simple_name: simple,
             qualified_name: qn,
@@ -895,6 +1031,48 @@ impl<'a> Walker<'a> {
             start_byte: stmt.end_byte() as u32,
             end_byte: func.end_byte() as u32,
         });
+    }
+
+    /// `*args` and `**kwargs`: whatever the caller passes, the function
+    /// receives a tuple and a dict, whose methods (`kwargs.get`,
+    /// `kwargs.items`) are no class's of the tree. Recorded as scoped
+    /// types over the function, like a container local, when the
+    /// function binds the name nowhere else (an annotation types the
+    /// elements, not the parameter, so `**kw: Any` counts too).
+    fn record_splat_params(&mut self, func: Node) {
+        let Some(params) = func.child_by_field_name("parameters") else {
+            return;
+        };
+        let mut c = params.walk();
+        let splats: Vec<(String, &'static str)> = params
+            .named_children(&mut c)
+            .filter_map(|p| {
+                // `*args: T` is a typed parameter around the splat.
+                let p = if p.kind() == "typed_parameter" {
+                    p.named_child(0)?
+                } else {
+                    p
+                };
+                let ty = match p.kind() {
+                    "list_splat_pattern" => "tuple",
+                    "dictionary_splat_pattern" => "dict",
+                    _ => return None,
+                };
+                let id = p.named_child(0).filter(|n| n.kind() == "identifier")?;
+                Some((self.text(id).to_string(), ty))
+            })
+            .collect();
+        for (name, ty) in splats {
+            if name.is_empty() || python_binding_count(func, &name, self.source) != 1 {
+                continue;
+            }
+            self.facts.scoped_types.push(cgg_core::ScopedType {
+                name,
+                type_name: ty.to_string(),
+                start_byte: params.end_byte() as u32,
+                end_byte: func.end_byte() as u32,
+            });
+        }
     }
 
     /// The builtin container a value expression builds: a literal or
@@ -1858,6 +2036,26 @@ fn python_binding_count(func: Node, name: &str, source: &[u8]) -> usize {
         stack.extend(n.named_children(&mut c));
     }
     count
+}
+
+/// The bases of `class A(make_base()):` that a call computes, as written
+/// (whitespace collapsed): the class the call returns is known only at
+/// run time. Kept with its parentheses, the way the JS/TS `class-bases`
+/// view records a mixin call, so a reader can tell it from a class name:
+/// none matches a class, and the `self` lookup in `intra_file` reads the
+/// chain as open rather than closed.
+fn computed_bases(class: Node, source: &[u8]) -> Vec<String> {
+    let Some(supers) = class.child_by_field_name("superclasses") else {
+        return Vec::new();
+    };
+    let mut c = supers.walk();
+    supers
+        .named_children(&mut c)
+        .filter(|n| n.kind() == "call")
+        .filter_map(|n| n.utf8_text(source).ok())
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|t| !t.is_empty() && t.len() <= 200)
+        .collect()
 }
 
 fn constructor_type(func: Node, source: &[u8]) -> Option<String> {
@@ -3276,5 +3474,38 @@ class C:
         assert_eq!(by_qn.get("m.Base"), Some(&vec![]));
         assert_eq!(by_qn.get("m.Middle"), Some(&vec!["Base".to_string()]));
         assert_eq!(by_qn.get("m.Leaf"), Some(&vec!["Middle".to_string()]));
+    }
+
+    #[test]
+    fn a_computed_base_is_recorded_as_the_call() {
+        let f = extract(
+            "class A(Base, make_base(), six.with_metaclass(\n    M, B)):\n    pass\n",
+        );
+        assert_eq!(
+            f.classes[0].base_types,
+            ["Base", "make_base()", "six.with_metaclass( M, B)"]
+        );
+    }
+
+    #[test]
+    fn splat_parameters_are_scoped_containers_unless_rebound() {
+        let f = extract(
+            "def f(a, *args, **kw):\n    return kw\n\ndef g(**kw):\n    kw = 1\n",
+        );
+        let got: Vec<(&str, &str)> = f
+            .scoped_types
+            .iter()
+            .map(|t| (t.name.as_str(), t.type_name.as_str()))
+            .collect();
+        assert_eq!(got, [("args", "tuple"), ("kw", "dict")]);
+    }
+
+    #[test]
+    fn subscript_keys_are_plain_string_literals() {
+        assert_eq!(subscript_key("agents[\"w\"]").as_deref(), Some("w"));
+        assert_eq!(subscript_key("self.a['w']").as_deref(), Some("w"));
+        assert_eq!(subscript_key("a[k]"), None);
+        assert_eq!(subscript_key("a[f\"{k}\"]"), None);
+        assert_eq!(subscript_key("[\"w\"]"), None);
     }
 }

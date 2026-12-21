@@ -1,0 +1,373 @@
+//! Python receiver typing remainders (P0 round, 2026-12): a bound method
+//! handed to a registrar through a dict entry, `*args`/`**kwargs`, a
+//! member chain off a parameter annotated with a dependency's type, and a
+//! class whose base a call computes.
+
+use assert_cmd::Command;
+use std::fs;
+use std::path::Path;
+
+fn write(dir: &Path, name: &str, body: &str) {
+    let p = dir.join(name);
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(p, body).unwrap();
+}
+
+struct Run {
+    mermaid: String,
+    /// `(src qualified name, dst qualified name, confidence)`.
+    edges: Vec<(String, String, String)>,
+    /// `(bucket, name, receiver, reason stage)`.
+    records: Vec<(String, String, String, String)>,
+}
+
+fn run(dir: &Path) -> Run {
+    let out_dir = tempfile::TempDir::new().unwrap();
+    let out = out_dir.path().join("g.json");
+    let r = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(dir)
+        .args(["-t", "json", "-q", "--jobs", "1", "-o"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let callables = doc["callables"].as_object().unwrap();
+    let qn = |id: &serde_json::Value| {
+        callables[id.as_str().unwrap()]["qualified_name"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let edges = doc["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                qn(&e["src"]),
+                qn(&e["dst"]),
+                e["confidence"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    let audit: serde_json::Value = serde_json::from_slice(
+        &fs::read(out_dir.path().join("g.json.audit.json")).unwrap(),
+    )
+    .unwrap();
+    let mut records = Vec::new();
+    for e in audit.as_array().unwrap() {
+        if e["event"] != "file_analyzed" {
+            continue;
+        }
+        for bucket in ["unresolved_calls", "external_calls", "stdlib_calls"] {
+            for c in e[bucket].as_array().cloned().unwrap_or_default() {
+                records.push((
+                    bucket.to_string(),
+                    c["name"].as_str().unwrap_or("").to_string(),
+                    c["receiver_hint"].as_str().unwrap_or("").to_string(),
+                    c["reason"]["stage"].as_str().unwrap_or("").to_string(),
+                ));
+            }
+        }
+    }
+    let m = Command::cargo_bin("cgg")
+        .unwrap()
+        .arg(dir)
+        .args(["-t", "mermaid", "-q", "--jobs", "1"])
+        .output()
+        .unwrap();
+    assert!(m.status.success(), "{}", String::from_utf8_lossy(&m.stderr));
+    Run {
+        mermaid: String::from_utf8_lossy(&m.stdout).to_string(),
+        edges,
+        records,
+    }
+}
+
+/// The qualified names the mermaid graph's entry node for `route` points
+/// at.
+fn entry_targets(mermaid: &str, route: &str) -> Vec<String> {
+    let label = |id: &str| -> Option<String> {
+        mermaid.lines().find_map(|l| {
+            let l = l.trim();
+            let rest = l.strip_prefix(id)?.strip_prefix("[\"")?;
+            Some(rest.split('"').next()?.to_string())
+        })
+    };
+    let mut out = Vec::new();
+    for l in mermaid.lines() {
+        let l = l.trim();
+        let Some((src, rest)) = l.split_once(" -->") else {
+            continue;
+        };
+        let dst = rest.rsplit(' ').next().unwrap_or("");
+        if label(src).is_some_and(|s| s.contains(&format!("add_node('{route}')"))) {
+            out.extend(label(dst));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_bound_method_through_a_dict_entry_is_the_keyed_class_method() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let d = tmp.path();
+    write(d, "requirements.txt", "langgraph\n");
+    write(
+        d,
+        "agents.py",
+        "class Writer:\n    def run(self, s):\n        return s\n\n\n\
+         class Editor:\n    def run(self, s):\n        return s\n\n    \
+         def plan(self, s):\n        return s\n\n\n\
+         class Other:\n    def run(self, s):\n        return s\n",
+    );
+    write(
+        d,
+        "graph.py",
+        r#"from langgraph.graph import StateGraph
+from agents import Writer, Editor, Other
+
+
+class Chief:
+    def _agents(self):
+        return {
+            "writer": Writer(),
+            "editor": Editor(),
+            "mixed": Writer(),
+        }
+
+    def _more(self):
+        return dict(mixed=Other(), plain=Editor())
+
+    def _odd(self):
+        return {"loose": make_agent()}
+
+    def workflow(self, agents):
+        g = StateGraph(dict)
+        g.add_node("writer", agents["writer"].run)
+        g.add_node("editor", agents['editor'].run)
+        g.add_node("plain", self.agents["plain"].run)
+        g.add_node("mixed", agents["mixed"].run)
+        g.add_node("loose", agents["loose"].run)
+        return g
+"#,
+    );
+    let r = run(d);
+    assert_eq!(
+        entry_targets(&r.mermaid, "writer"),
+        ["agents.Writer.run"],
+        "{}",
+        r.mermaid
+    );
+    assert_eq!(entry_targets(&r.mermaid, "editor"), ["agents.Editor.run"]);
+    // `dict(k=…)` builds a keyed entry too.
+    assert_eq!(entry_targets(&r.mermaid, "plain"), ["agents.Editor.run"]);
+    // A key holding two classes, or no construction, names no class.
+    assert!(
+        entry_targets(&r.mermaid, "mixed").is_empty(),
+        "{}",
+        r.mermaid
+    );
+    assert!(
+        entry_targets(&r.mermaid, "loose").is_empty(),
+        "{}",
+        r.mermaid
+    );
+}
+
+#[test]
+fn star_args_and_kwargs_are_a_tuple_and_a_dict() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "repo.py",
+        "class Repo:\n    def get(self, k):\n        return k\n\n    \
+         def count(self, x):\n        return 0\n",
+    );
+    write(
+        d,
+        "v.py",
+        "def f(*args, **kwargs):\n    return kwargs.get(\"k\"), args.count(1)\n\n\n\
+         def g(*args: int, **kw: str):\n    return kw.get(\"k\"), args.count(1)\n\n\n\
+         def rebound(**kwargs):\n    kwargs = load()\n    return kwargs.get(\"k\")\n",
+    );
+    let r = run(d);
+    let unresolved: Vec<&(String, String, String, String)> = r
+        .records
+        .iter()
+        .filter(|(b, _, _, _)| b == "unresolved_calls")
+        .collect();
+    for recv in ["args", "kw"] {
+        assert!(
+            !unresolved.iter().any(|(_, _, rh, _)| rh == recv),
+            "`{recv}` is a builtin container: {unresolved:?}"
+        );
+    }
+    // `kwargs` bound again holds whatever `load()` returned; its reading is
+    // the untyped one it had (only `rebound` has such a site).
+    assert!(
+        unresolved
+            .iter()
+            .filter(|(_, n, rh, _)| n == "get" && rh == "kwargs")
+            .count()
+            == 1,
+        "{unresolved:?}"
+    );
+    assert!(r.edges.iter().all(|(_, dst, _)| !dst.starts_with("repo.")));
+}
+
+#[test]
+fn a_chain_off_a_parameter_typed_by_a_dependency_is_the_dependency() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "repo.py",
+        "class Repo:\n    def get(self, k):\n        return k\n\n    \
+         def items(self):\n        return []\n",
+    );
+    write(
+        d,
+        "v.py",
+        r#"from typing import Any, Self
+
+from flask import Request
+import requests
+
+
+def view(request: Request):
+    return request.args.get("x")
+
+
+def client(s: requests.Session):
+    return s.adapters.items()
+
+
+def outer(request: Request):
+    def inner(request):
+        return request.args.get("y")
+    return inner
+
+
+def bag(request: Request):
+    return request.state.repo.get("z")
+
+
+def anything(x: Any, y: Self):
+    return x.repo.get("a"), y.repo.items()
+"#,
+    );
+    let r = run(d);
+    let ext = |n: &str, rh: &str, module_stage: &str| {
+        r.records.iter().any(|(b, name, recv, stage)| {
+            b == "external_calls" && name == n && recv == rh && stage == module_stage
+        })
+    };
+    assert!(
+        ext("get", "request.args", "external-module"),
+        "{:?}",
+        r.records
+    );
+    assert!(
+        ext("items", "s.adapters", "external-module"),
+        "{:?}",
+        r.records
+    );
+    // `inner`'s own `request` is no annotated parameter: unchanged.
+    let inner_unresolved = r
+        .records
+        .iter()
+        .filter(|(b, n, rh, _)| {
+            b == "unresolved_calls" && n == "get" && rh == "request.args"
+        })
+        .count();
+    assert_eq!(inner_unresolved, 1, "{:?}", r.records);
+    // A deeper chain may pass through an attribute bag the program fills
+    // (`request.state`), and `Any`/`Self` name no dependency's object.
+    for (n, rh) in [
+        ("get", "request.state.repo"),
+        ("get", "x.repo"),
+        ("items", "y.repo"),
+    ] {
+        assert!(
+            r.records
+                .iter()
+                .any(|(b, name, recv, _)| b == "unresolved_calls"
+                    && name == n
+                    && recv == rh),
+            "{rh}.{n}: {:?}",
+            r.records
+        );
+    }
+}
+
+#[test]
+fn a_computed_base_leaves_the_self_chain_open() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let d = tmp.path();
+    write(
+        d,
+        "m.py",
+        r#"import six
+from util import make_mixin
+
+
+class Helper:
+    def assist(self):
+        return 1
+
+
+class Meta(type):
+    pass
+
+
+def make_base():
+    return Helper
+
+
+class A(make_base()):
+    def run(self):
+        return self.assist()
+
+
+class B(six.with_metaclass(Meta, Helper)):
+    def run(self):
+        return self.assist()
+
+
+class C(make_mixin(Helper)):
+    def run(self):
+        return self.assist()
+
+
+class D(object):
+    def run(self):
+        return self.assist()
+"#,
+    );
+    let r = run(d);
+    for caller in ["m.A.run", "m.B.run", "m.C.run"] {
+        let e = r
+            .edges
+            .iter()
+            .find(|(s, t, _)| s == caller && t == "m.Helper.assist");
+        assert!(
+            e.is_some_and(|(_, _, c)| c != "high"),
+            "{caller}: a guess through a computed base, never high: {:?}",
+            r.edges
+        );
+    }
+    // A plain base chain stays closed.
+    assert!(
+        !r.edges.iter().any(|(s, _, _)| s == "m.D.run"),
+        "{:?}",
+        r.edges
+    );
+}
