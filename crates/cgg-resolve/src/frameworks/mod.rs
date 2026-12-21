@@ -6526,15 +6526,19 @@ fn redirect_abstract_entries(
         return Vec::new();
     }
     let mut edges = Vec::new();
+    // Not Objective-C: its protocol and override fan-out is opt-in
+    // (`--dynamic-dispatch`, `--dead-code`) and must not move an entry in
+    // the default graph.
     if langs
         .iter()
-        .any(|l| crate::dispatch::INHERITANCE_LANGS.contains(l))
+        .any(|l| *l != "objc" && crate::dispatch::INHERITANCE_LANGS.contains(l))
     {
         // Only the overrides of the entry targets' names are read below.
         let names: HashSet<(&str, &str)> = entries
             .iter()
             .filter(|e| is_abstract(&e.target))
             .filter_map(|e| graph.callables.get(&e.target))
+            .filter(|n| n.language != "objc")
             .map(|n| (n.language.as_str(), n.simple_name.as_str()))
             .collect();
         edges.extend(crate::dispatch::inheritance_fanout_named(

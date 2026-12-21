@@ -923,8 +923,47 @@ impl QualifiedHierarchy {
         let mut all_names: Vec<Option<FileNames>> = Vec::with_capacity(facts.len());
 
         for (idx, f) in facts.iter().enumerate() {
+            // Objective-C classes and protocols, from `.m`/`.mm` files and
+            // from the `.h` headers the C and C++ plugins read. Keyed by
+            // bare name (one namespace per program).
+            let objc = crate::dispatch::objc_class_records(f);
+            if !objc.is_empty() {
+                let table = langs.entry("objc".to_string()).or_default();
+                for (class, written) in objc {
+                    let key = type_stem(&class).to_string();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    if table.declared.insert(key.clone()) {
+                        table
+                            .by_stem
+                            .entry(key_stem(&key).to_string())
+                            .or_default()
+                            .push(key.clone());
+                    }
+                    raws.push(RawBases {
+                        language: "objc".to_string(),
+                        namespace: String::new(),
+                        key,
+                        file: idx,
+                        written,
+                    });
+                }
+            }
+            if f.language == "objc" {
+                for (start, proto) in crate::dispatch::objc_protocol_members(f) {
+                    def_keys.insert((f.file, start), proto.to_string());
+                }
+            }
             if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
-                all_names.push(None);
+                if raws.last().is_some_and(|r| r.file == idx) {
+                    // A header: only its Objective-C relations are read.
+                    let mut names = FileNames::of(idx, f);
+                    names.language = "objc".to_string();
+                    all_names.push(Some(names));
+                } else {
+                    all_names.push(None);
+                }
                 continue;
             }
             let names = FileNames::of(idx, f);

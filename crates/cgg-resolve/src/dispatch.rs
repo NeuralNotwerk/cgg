@@ -139,7 +139,10 @@ pub fn fanout(graph: &Graph) -> Vec<CallEdge> {
 /// bases (`DefRecord::base_types`, and `FileFacts::classes` where the
 /// plugin writes them). Not C++ — its methods are virtual only when
 /// declared so, which `cpp_virtual_dispatch` reads — and not Rust, whose
-/// implementations name their trait (`fanout`).
+/// implementations name their trait (`fanout`). Objective-C reads its
+/// superclasses and adopted protocols from view refs instead
+/// ([`objc_class_records`], headers included), and a protocol requirement
+/// is the protocol's member ([`objc_protocol_members`]).
 pub(crate) const INHERITANCE_LANGS: &[&str] = &[
     "python",
     "java",
@@ -155,7 +158,97 @@ pub(crate) const INHERITANCE_LANGS: &[&str] = &[
     "ruby",
     "solidity",
     "ql",
+    "objc",
 ];
+
+/// Every class, category and protocol relation the Objective-C view refs
+/// of `f` write (`cgg_lang::plugins::objc::interface_decls`): a class (a
+/// category adds to its class) with its superclass and adopted
+/// protocols, a protocol with the protocols it extends. An `.m`/`.mm`
+/// file records them, and so does a `.h` header the C or C++ plugin
+/// extracted, whose relations are the class's when its `@interface` lives
+/// there. The list is in source order, one entry per declaration.
+pub(crate) fn objc_class_records(f: &FileFacts) -> Vec<(String, Vec<String>)> {
+    use cgg_lang::plugins::objc::{OBJC_CLASS_KIND, OBJC_PROTOCOL_KIND};
+    if !matches!(f.language.as_str(), "objc" | "c" | "cpp") {
+        return Vec::new();
+    }
+    f.view_refs
+        .iter()
+        .filter(|v| v.kind == OBJC_CLASS_KIND || v.kind == OBJC_PROTOCOL_KIND)
+        .map(|v| {
+            let bases = v
+                .detail
+                .lines()
+                .filter_map(|l| l.strip_prefix("super ").or(l.strip_prefix("adopts ")))
+                .map(str::to_string)
+                .collect();
+            (v.name.clone(), bases)
+        })
+        .collect()
+}
+
+/// `(start byte, protocol)` of every Objective-C protocol requirement `f`
+/// records: the requirement's callable has no owner in its qualified
+/// name, so its protocol is read from the view ref.
+pub(crate) fn objc_protocol_members(f: &FileFacts) -> impl Iterator<Item = (u32, &str)> {
+    f.view_refs
+        .iter()
+        .filter(move |v| {
+            f.language == "objc"
+                && v.kind == cgg_lang::plugins::objc::OBJC_PROTOCOL_MEMBER_KIND
+        })
+        .map(|v| (v.site_byte, v.name.as_str()))
+}
+
+/// An Objective-C method's selector with its `-`/`+` kind, read from its
+/// signature (`- (id)tableView:(id)t cellAt:(id)p` is
+/// `-tableView:cellAt:`). The plugin names a method by its first keyword,
+/// so two methods of one name may be different selectors.
+fn objc_selector(sig: &str) -> Option<String> {
+    let sig = sig.trim_start();
+    let kind = sig.chars().next().filter(|c| matches!(c, '-' | '+'))?;
+    let b = &sig.as_bytes()[1..];
+    let mut out = String::from(kind);
+    let mut depth = 0i32;
+    let mut i = 0;
+    let mut word = String::new();
+    let mut keywords = 0;
+    let mut first = String::new();
+    while i < b.len() {
+        let c = b[i] as char;
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '{' | ';' if depth == 0 => break,
+            ':' if depth == 0 => {
+                out.push_str(&word);
+                out.push(':');
+                keywords += 1;
+                word.clear();
+            }
+            c if depth == 0 && (c.is_alphanumeric() || c == '_') => word.push(c),
+            _ if depth == 0 => {
+                if first.is_empty() && !word.is_empty() {
+                    first = word.clone();
+                }
+                word.clear();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if keywords == 0 {
+        if first.is_empty() {
+            first = word;
+        }
+        if first.is_empty() {
+            return None;
+        }
+        out.push_str(&first);
+    }
+    Some(out)
+}
 
 /// Languages whose plugin records every class with exactly its own bases
 /// (`FileFacts::classes`). For them a method record's `base_types` is
@@ -206,6 +299,12 @@ impl ClassHierarchy {
             }
         };
         for f in facts {
+            for (class, list) in objc_class_records(f) {
+                if looks_like_type(&class) {
+                    declared.insert(("objc".to_string(), class.clone()));
+                    add("objc", &class, &list);
+                }
+            }
             if !INHERITANCE_LANGS.contains(&f.language.as_str()) {
                 continue;
             }
@@ -460,6 +559,13 @@ fn overrides_are_incompatible(
     child: &str,
     parent: &str,
 ) -> bool {
+    if language == "objc" {
+        // One selector, of one kind (instance or class method).
+        return match (objc_selector(child), objc_selector(parent)) {
+            (Some(c), Some(p)) => c != p,
+            _ => false,
+        };
+    }
     if ARITY_OVERRIDE_LANGS.contains(&language) {
         // A member with no parameter list of its own (a Scala paren-less
         // `def`, a property) has a signature whose first parenthesis is in
@@ -560,7 +666,9 @@ pub(crate) fn is_override_candidate(language: &str, d: &DefRecord) -> bool {
     }
     // A static member hides rather than overrides, except in Python,
     // where `self.m()` still looks a `@staticmethod` up on the instance.
-    if d.variant == DefVariant::StaticMethod && language != "python" {
+    // Objective-C class methods are looked up on the class object at run
+    // time, so a subclass's `+m` overrides its superclass's.
+    if d.variant == DefVariant::StaticMethod && !matches!(language, "python" | "objc") {
         return false;
     }
     // A C# accessor is named for its keyword (`get`/`set`), not its
@@ -658,6 +766,23 @@ mod tests {
             trait_impl_target: trait_impl.map(|s| s.to_string()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn objc_selectors_read_from_signatures() {
+        assert_eq!(objc_selector("- (void)draw").as_deref(), Some("-draw"));
+        assert_eq!(
+            objc_selector(
+                "- (id)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)p"
+            )
+            .as_deref(),
+            Some("-tableView:cellForRowAtIndexPath:")
+        );
+        assert_eq!(
+            objc_selector("+ (instancetype)shared").as_deref(),
+            Some("+shared")
+        );
+        assert_eq!(objc_selector("void f(void)"), None);
     }
 
     #[test]

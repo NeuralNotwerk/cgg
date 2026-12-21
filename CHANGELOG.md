@@ -8,6 +8,21 @@ fixes bugs or tunes existing resolution. Either may change the default
 graph, including removing edges a better resolver shows were wrong, and
 says what changed under *Compatibility*.
 
+## [0.20.2] - unreleased
+
+### Fixed
+
+- **Objective-C dispatch fan-out.** `--dynamic-dispatch` and `--dead-code`
+  added no Objective-C edges, so a subclass override called only through
+  its superclass (`[self area]` in `Shape` reaching `Circle`'s `area`)
+  and a protocol implementation were never linked. Objective-C now joins
+  the inheritance fan-out: a superclass method links to each override of
+  the same selector and kind, a protocol requirement to each adopter's
+  implementation, categories and class extensions add their protocols to
+  the class, and `@interface` relations written in `.h` headers (read as
+  C or C++) are read too. Edges are `dyn`, `low`; the default graph is
+  unchanged.
+
 ## [0.20.1] - 2026-12-20
 
 Every call cgg labels as sending SQL now says what kind of statement it
