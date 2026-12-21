@@ -203,7 +203,7 @@ cgg <paths>... [-o FILE] [-t mermaid|json|dot|graphml]
 | `--metrics` | sidecar | Force audit output to a specific file |
 | `--audit-format` | json | `json` (batched) or `jsonl` (streaming) |
 | `--no-update-check` | off | No effect — accepted for compatibility; cgg makes no network calls |
-| `-v` / `-q` | — | `-v`, `-vv` raise log verbosity; `-q` silences everything except errors (a rollup notice still prints) |
+| `-v` / `-q` | — | `-v`, `-vv` raise log verbosity; `-q` silences everything except errors and the notices the output cannot carry itself (a rollup, the `--since` summary, "no path", files `--lang` excluded, an `--ignore-attributes` that matched nothing) |
 
 ## Library
 
