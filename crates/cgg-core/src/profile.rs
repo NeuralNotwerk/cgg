@@ -9,13 +9,10 @@
 //!
 //! Design constraints, in order:
 //!
-//! 1. **Absent from release builds, not merely disabled.** [`span`] is
-//!    `#[cfg]`-compiled to a constant `None` in release, so there is no
-//!    atomic load, no clock read and no branch to argue about. Debug
-//!    builds — what tests and local debugging run — collect by default
-//!    and print with `--profile`. The published latency numbers are
-//!    measured on release binaries, and a profiler that *could* perturb
-//!    them is a profiler that makes those numbers arguable.
+//! 1. **Free when off.** Every build, release included, carries the
+//!    profiler; `--profile` turns it on ([`enable`]). Off, a [`span`] is
+//!    one relaxed atomic load and a branch: no clock read, no lock. The
+//!    published latency numbers are measured with it off.
 //! 2. **Thread-safe.** Extraction is parallel, so spans are merged under
 //!    a mutex that is only ever touched while profiling is on.
 //! 3. **Aggregating, not tracing.** The question being answered is
@@ -90,10 +87,8 @@ fn tallies() -> &'static Registry {
     T.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-// Both of these exist only to serve `span`, which is `#[cfg]`-compiled
-// away in release. Gating them the same way keeps the module's promise
-// literal — the machinery is *absent* from a release build, not merely
-// unreachable — and keeps `cargo build --release` warning-free.
+// Both of these exist only to serve `span`, and are touched only while
+// profiling is on.
 thread_local! {
     /// Per-thread cache so the registry lock is taken once per thread
     /// per span name, not once per span *entry*. Keyed on the name's
@@ -189,19 +184,13 @@ impl Drop for Span {
     }
 }
 
-/// Start a span — or, in a release build, nothing at all.
+/// Start a span, or nothing when profiling is off.
 ///
-/// In **release** this is `#[cfg]`-compiled to an unconditional `None`.
-/// The `Option<Span>` is then a compile-time constant, `Drop` is never
-/// reachable, and the whole call vanishes: no atomic load, no clock
-/// read, no branch. That is a stronger guarantee than a runtime flag,
-/// and it is the point — the numbers this project publishes are
-/// measured on release binaries, and a profiler that could perturb them
-/// is a profiler that makes those numbers arguable.
-///
-/// In **debug** it returns `Option<Span>` rather than a no-op guard so
-/// the disabled path still skips `Instant::now()`, which is a vDSO call
-/// a per-file span would otherwise pay twice per file for nothing.
+/// Off (the default, unless `--profile` called [`enable`]), this is one
+/// relaxed atomic load and returns `None`. It returns `Option<Span>`
+/// rather than a no-op guard so the disabled path skips `Instant::now()`,
+/// a vDSO call a per-file span would otherwise pay twice per file for
+/// nothing.
 #[inline(always)]
 pub fn span(name: &'static str) -> Option<Span> {
     {

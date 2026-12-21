@@ -6,8 +6,8 @@
 //! `--dead-code-report` — stays on [`crate::cli::Cli`] and is consumed
 //! by [`crate::emit`].
 //!
-//! Anything here is a question about the analysis, so both front ends
-//! need it; anything left on `Cli` is a question about I/O.
+//! Anything here is a question about the analysis, so every front end
+//! (the CLI, Python, Node and the C ABI) needs it; anything left on `Cli` is a question about I/O.
 
 use std::path::PathBuf;
 
